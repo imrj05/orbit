@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use base64::Engine as _;
@@ -3096,6 +3096,19 @@ impl Transcript {
             .map(|message| message.text())
     }
 
+    /// Timestamp of the last stamped user prompt. Assistant and tool output
+    /// do not advance a session's sidebar age.
+    pub(crate) fn last_user_message_at(&self) -> Option<SystemTime> {
+        let millis = self
+            .messages
+            .borrow()
+            .iter()
+            .rev()
+            .filter(|message| message.user)
+            .find_map(|message| message.finished_at)?;
+        UNIX_EPOCH.checked_add(Duration::from_millis(u64::try_from(millis).ok()?))
+    }
+
     /// What has crossed the wire so far, counted from the transcript itself
     /// (never estimated): prompts the user sent, assistant replies received,
     /// and tool calls with how many failed. Summary boundary rows count as
@@ -3279,7 +3292,9 @@ impl Transcript {
             }],
             images,
             elapsed: None,
-            finished_at: None,
+            // The optimistic prompt may never be echoed by RPC; stamp it
+            // once on send, not each time the sidebar asks for its age.
+            finished_at: Some(now_millis()),
             error: None,
             aborted: false,
         });

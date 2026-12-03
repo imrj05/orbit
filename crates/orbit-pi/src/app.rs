@@ -3358,6 +3358,11 @@ impl OrbitApp {
             })
             .cloned()
             .collect();
+        // A remote session's RPC path and title belong to its host, even
+        // when that path happens to match a file in the local store.
+        if self.remote.is_some() {
+            return listed;
+        }
         // An explicit rename lives in memory until the next disk scan; keep
         // the open row in step with the header so the sidebar doesn't lag.
         if let Some(name) = self
@@ -3710,6 +3715,7 @@ enum SideRow {
         name: String,
         count: usize,
         collapsed: bool,
+        status_only: bool,
         status: remote_sessions_ui::RemoteListStatus,
     },
     /// A session on a remote host; opening it resumes it there.

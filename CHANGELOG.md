@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Usage for every provider account.** Extra accounts of a provider (for
+  example a second Claude or ChatGPT sign-in) now show their own usage in the
+  top-bar usage popover, the pill and the account's provider row, instead of
+  being reported as having no usage API. Each account is metered with its own
+  credential and keeps its provider's region and endpoint.
+
+- **ChatGPT (Codex) windows are named by their length.** An account with only
+  a weekly limit no longer shows it as "5-hour"; each window's label now comes
+  from the length ChatGPT reports.
+
+- **SSH sessions follow the sidebar view.** They use the same task row,
+  prompt preview and updated-time setting as local sessions. Linked sessions
+  sort alongside their project’s local sessions; One list, Recent and By
+  date sort across both. A new SSH session appears once, under its server
+  or linked project, as soon as Orbit has the prompt and session path.
+
 ## [0.2.23] - 2026-12-01
 
 - **Model colors on Usage.** Each model now carries a consistent, vibrant

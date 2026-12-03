@@ -40,6 +40,9 @@ fn app_with_hosts(cx: &mut gpui::TestAppContext) -> Entity<OrbitApp> {
         cx.set_global(Theme::for_id(ThemeId::Orbit));
         let app = cx.new(OrbitApp::new);
         app.update(cx, |app, _| {
+            app.sidebar_group_by = SidebarGroupBy::Workspace;
+            app.workspace_sort = WorkspaceSort::Manual;
+            app.sidebar_archived_filter = SidebarArchivedFilter::Hide;
             app.remote_hosts = vec![
                 host("vps", "/home/deploy"),
                 host("demo on vps", "/home/deploy/demo"),
@@ -56,14 +59,14 @@ fn app_with_hosts(cx: &mut gpui::TestAppContext) -> Entity<OrbitApp> {
     })
 }
 
-/// What `remote_session_rows` laid out, as short labels.
+/// What the sidebar laid out for unlinked servers, as short labels.
 fn layout(app: &OrbitApp) -> Vec<String> {
-    app.remote_session_rows()
+    app.sidebar_rows(&[], &HashSet::new())
         .iter()
-        .map(|row| match row {
-            SideRow::RemoteHost { name, count, .. } => format!("# {name} ({count})"),
-            SideRow::RemoteSession(row) => row.session.id.clone(),
-            _ => "?".into(),
+        .filter_map(|row| match row {
+            SideRow::RemoteHost { name, count, .. } => Some(format!("# {name} ({count})")),
+            SideRow::RemoteSession(row) => Some(row.session.id.clone()),
+            _ => None,
         })
         .collect()
 }
@@ -106,9 +109,9 @@ fn the_sidebar_lists_servers_except_while_searching(cx: &mut gpui::TestAppContex
     cx.update(|cx| {
         app.update(cx, |app, _| {
             let has_remote = |app: &OrbitApp| {
-                app.sidebar_rows(&[], &HashSet::new())
-                    .iter()
-                    .any(|row| matches!(row, SideRow::RemoteHost { .. }))
+                app.sidebar_rows(&[], &HashSet::new()).iter().any(|row| {
+                    matches!(row, SideRow::RemoteHost { .. } | SideRow::RemoteSession(_))
+                })
             };
             assert!(has_remote(app));
             app.sidebar_query = "build".into();
@@ -127,7 +130,6 @@ fn a_linked_entry_lists_inside_its_local_project(cx: &mut gpui::TestAppContext) 
     let app = app_with_hosts(cx);
     cx.update(|cx| {
         app.update(cx, |app, _| {
-            app.sidebar_group_by = SidebarGroupBy::Workspace;
             app.workspaces = vec![
                 PathBuf::from("/Users/me/code/demo"),
                 PathBuf::from("/Users/me/code/zeta"),
@@ -149,8 +151,8 @@ fn a_linked_entry_lists_inside_its_local_project(cx: &mut gpui::TestAppContext) 
             let rows = labels(app);
             let at = |needle: &str| rows.iter().position(|row| row == needle).expect(needle);
             assert!(
-                at("@ demo") < at("# demo on vps") && at("# demo on vps") < at("d0"),
-                "the linked entry sits inside its project: {rows:?}"
+                at("@ demo") < at("d0") && !rows.iter().any(|row| row == "# demo on vps"),
+                "the linked sessions sit directly under their project: {rows:?}"
             );
             let demo_end = [at("@ zeta")]
                 .into_iter()
@@ -178,6 +180,176 @@ fn a_linked_entry_lists_inside_its_local_project(cx: &mut gpui::TestAppContext) 
                 "linked to a project that is not listed, the entry keeps its own group"
             );
         });
+    });
+}
+
+fn local_session(id: &str, cwd: &str, modified: SystemTime) -> SessionInfo {
+    SessionInfo {
+        path: PathBuf::from(format!("/local/sessions/{id}.jsonl")),
+        id: id.into(),
+        cwd: PathBuf::from(cwd),
+        title: id.into(),
+        first_message: String::new(),
+        modified,
+    }
+}
+
+#[gpui::test]
+fn remote_sessions_share_the_flat_recent_and_date_order(cx: &mut gpui::TestAppContext) {
+    let app = app_with_hosts(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            let newer = session("d0", "/home/deploy/demo", 0).modified;
+            let local = [
+                local_session("newer local", "/local/demo", newer + Duration::from_secs(1)),
+                local_session("older local", "/local/demo", newer - Duration::from_secs(2)),
+            ];
+            let pinned = HashSet::from([local[1].path.clone()]);
+            let names = |rows: &[SideRow]| -> Vec<String> {
+                rows.iter()
+                    .filter_map(|row| match row {
+                        SideRow::Session(ix) => Some(local[*ix].id.clone()),
+                        SideRow::RemoteSession(row) => Some(row.session.id.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            app.sidebar_group_by = SidebarGroupBy::OneList;
+            app.remote_sessions_collapsed.insert("demo on vps".into());
+            let rows = app.sidebar_rows(&local, &pinned);
+            assert_eq!(
+                &names(&rows)[..4],
+                ["older local", "newer local", "d0", "d1"]
+            );
+            assert_eq!(
+                rows.len(),
+                15,
+                "flat layout does not cap or collapse server history"
+            );
+
+            app.sidebar_group_by = SidebarGroupBy::Recent;
+            let names_recent = names(&app.sidebar_rows(&local, &pinned));
+            assert_eq!(
+                names_recent,
+                ["older local", "newer local", "d0", "d1", "d2", "d3", "d4"]
+            );
+
+            app.sidebar_group_by = SidebarGroupBy::Date;
+            let rows = app.sidebar_rows(&local, &pinned);
+            assert!(matches!(
+                rows[0],
+                SideRow::DateSection {
+                    bucket: sidebar::DateBucket::Pinned,
+                    count: 1
+                }
+            ));
+            assert!(matches!(
+                rows[2],
+                SideRow::DateSection {
+                    bucket: sidebar::DateBucket::Older,
+                    count: 14
+                }
+            ));
+            assert_eq!(
+                &names(&rows)[..4],
+                ["older local", "newer local", "d0", "d1"]
+            );
+
+            app.sidebar_archived_filter = SidebarArchivedFilter::Only;
+            assert!(!app
+                .sidebar_rows(&local, &pinned)
+                .iter()
+                .any(|row| matches!(row, SideRow::RemoteSession(_))));
+        })
+    });
+}
+
+#[gpui::test]
+fn linked_sessions_sort_and_count_with_their_project(cx: &mut gpui::TestAppContext) {
+    let app = app_with_hosts(cx);
+    cx.update(|cx| app.update(cx, |app, _| {
+        app.workspaces = vec![PathBuf::from("/local/alpha"), PathBuf::from("/local/demo")];
+        app.expanded_workspace_groups.insert("demo".into());
+        app.remote_hosts[1].local_dir = Some("/local/demo".into());
+        let newer = session("d0", "/home/deploy/demo", 0).modified;
+        let local = [
+            local_session("demo local", "/local/demo", newer + Duration::from_secs(1)),
+            local_session("alpha local", "/local/alpha", newer - Duration::from_secs(1)),
+        ];
+        for sort in [WorkspaceSort::LastUpdated, WorkspaceSort::SessionCount] {
+            app.workspace_sort = sort;
+            let rows = app.sidebar_rows(&local, &HashSet::new());
+            assert!(matches!(&rows[0], SideRow::Workspace { label, count: 13, .. } if label == "demo"));
+            assert!(matches!(rows[1], SideRow::Session(0)));
+            assert!(matches!(&rows[2], SideRow::RemoteSession(row) if row.session.id == "d0"));
+            assert!(matches!(&rows[4], SideRow::ShowMore { label, .. } if label == "demo"));
+        }
+
+        app.remote_hosts[1].local_dir = Some("/different/demo".into());
+        let rows = app.sidebar_rows(&local, &HashSet::new());
+        assert!(rows.iter().any(|row| matches!(row, SideRow::RemoteHost { name, .. } if name == "demo on vps")));
+        assert!(rows.iter().any(|row| matches!(row, SideRow::Workspace { label, count: 1, .. } if label == "demo")));
+    }));
+}
+
+#[gpui::test]
+fn new_remote_session_appears_once_and_stays_visible_until_the_list_catches_up(
+    cx: &mut gpui::TestAppContext,
+) {
+    let app = app_with_hosts(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let live = app.remote_hosts[1].clone();
+            let mut draft = session("new", &live.dir, 0);
+            draft.title = "First prompt".into();
+            draft.first_message = "First prompt".into();
+            app.remote = Some(live.clone());
+            app.session_id = Some(draft.id.clone());
+            app.current_workspace = Some(PathBuf::from("/local/demo"));
+            app.workspaces = vec![PathBuf::from("/local/demo")];
+            app.remote_hosts[1].local_dir = Some("/local/demo".into());
+            app.collapsed_workspaces.insert("demo".into());
+            app.current_session_path = Some(PathBuf::from(&draft.path));
+            let active = |app: &OrbitApp| {
+                app.sidebar_rows(&[], &HashSet::new())
+                    .into_iter()
+                    .filter_map(|row| match row {
+                        SideRow::RemoteSession(row) if row.active => Some(row.session),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert!(active(app).is_empty(), "empty drafts stay hidden");
+            app.transcript.append_user_message("First prompt", vec![]);
+            assert!(app.sidebar_sessions().is_empty(), "no local placeholder");
+            let before = active(app);
+            assert_eq!(before.len(), 1, "open row survives the collapsed project");
+            assert_eq!(&before[0].first_message, "First prompt");
+            assert_eq!(active(app), before, "rendering does not restamp activity");
+
+            let mut twin = live.clone();
+            twin.name = "other server".into();
+            twin.ssh = "another-vps.example".into();
+            app.remote_hosts.push(twin.clone());
+            app.remote_session_lists
+                .insert(twin.account_key(), vec![draft.clone()]);
+            app.finish_remote_sessions(live, 0, false, Ok(vec![draft]), cx);
+            assert_eq!(
+                active(app),
+                before,
+                "the fetched path replaces rather than duplicates the live row"
+            );
+            app.sidebar_group_by = SidebarGroupBy::OneList;
+            let rows = app.sidebar_rows(&[], &HashSet::new());
+            let twins: Vec<_> = rows
+                .iter()
+                .filter_map(|row| match row {
+                    SideRow::RemoteSession(row) if row.session.id == "new" => Some(row.active),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(twins, [true, false], "only the right account is selected");
+        })
     });
 }
 
@@ -293,6 +465,38 @@ fn the_server_groups_paint_in_the_sidebar(cx: &mut gpui::TestAppContext) {
         header.bottom() <= row.top() + px(1.),
         "rows sit under their header"
     );
+}
+
+#[gpui::test]
+fn remote_rows_use_the_same_preview_visibility_as_local_rows(cx: &mut gpui::TestAppContext) {
+    let app = app_with_hosts(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.sidebar_group_by = SidebarGroupBy::OneList;
+            app.sidebar_show_first_message = true;
+            app.workspaces.clear();
+        })
+    });
+    let cx = cx.add_empty_window();
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        let _ = cx.draw(
+            gpui::point(px(0.), px(0.)),
+            gpui::size(px(1280.), px(900.)),
+            |_, _| app.clone(),
+        );
+    };
+    draw(cx);
+    assert!(cx.debug_bounds("remote-session-demo on vps-d0").is_some());
+    assert!(cx.debug_bounds("session-preview").is_some());
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.sidebar_show_first_message = false;
+            cx.notify();
+        })
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("remote-session-demo on vps-d0").is_some());
+    assert!(cx.debug_bounds("session-preview").is_none());
 }
 
 /// On a remote session the Git page reads the host's own facts for the

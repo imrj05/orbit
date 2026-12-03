@@ -561,6 +561,33 @@ mod tests {
         assert_eq!(providers, ["anthropic", "zai"]);
     }
 
+    /// Extra accounts of one provider (`anthropic~work`) are separate
+    /// credentials with separate limits: each keeps its own card, and the
+    /// active account leads.
+    #[test]
+    fn usage_reports_keep_one_card_per_provider_account() {
+        let mut quota = QuotaManager::new();
+        let data = json!({"providers":[
+            {"provider":"anthropic","kind":"subscription",
+             "windows":[{"id":"five_hour","label":"5-hour","usedPercent":10.0}]},
+            {"provider":"anthropic~work","kind":"subscription",
+             "windows":[{"id":"five_hour","label":"5-hour","usedPercent":70.0}]}
+        ]});
+        assert!(quota.on_entries(&[json!({
+            "type":"custom","customType":BRIDGE_ENTRY_TYPE,"data":data
+        })]));
+        let providers: Vec<_> = quota
+            .usage_reports("anthropic~work")
+            .into_iter()
+            .map(|r| r.provider.as_str())
+            .collect();
+        assert_eq!(providers, ["anthropic~work", "anthropic"]);
+        match quota.headline("anthropic~work") {
+            QuotaHeadline::Window { report, .. } => assert_eq!(report.provider, "anthropic~work"),
+            _ => panic!("the active account meters the pill"),
+        }
+    }
+
     /// One ollama.com account, two provider ids: the popover must show one
     /// card, named after the id the active model is using.
     fn ollama_pair() -> serde_json::Value {

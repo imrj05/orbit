@@ -339,10 +339,8 @@ impl Render for OrbitApp {
                 })
                 .collect(),
         );
-        let side_rows = Rc::new(self.sidebar_rows(&sidebar_sessions, &pinned));
-        // The section label's count: the local sessions the list shows (a
-        // collapsed group still counts its sessions in its own header).
-        let listed_sessions = sidebar_sessions.len();
+        let (side_rows, listed_sessions) = self.sidebar_rows_with_count(&sidebar_sessions, &pinned);
+        let side_rows = Rc::new(side_rows);
         let old = self.sidebar_list.item_count();
         if old != side_rows.len() {
             self.sidebar_list.splice(0..old, side_rows.len());
@@ -366,7 +364,11 @@ impl Render for OrbitApp {
         // project block to sit in.
         let sessions_reorderable = self.sessions_reorderable();
         let sessions_data = Rc::new(sidebar_sessions);
-        let active_path = Rc::new(self.current_session_path.clone());
+        let active_path = Rc::new(
+            self.current_session_path
+                .clone()
+                .filter(|_| self.remote.is_none()),
+        );
         let session_menu = Rc::new(self.session_menu.clone());
         let workspace_menu = Rc::new(self.workspace_menu.clone());
         let sidebar_cursor = self.sidebar_cursor;

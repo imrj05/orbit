@@ -1005,3 +1005,16 @@ test("the local placeholder key is never sent to ollama.com", async () => {
     },
   );
 });
+
+test("an extra-account alias is metered by its provider's adapter and region", async () => {
+  const { report, requested } = await reportWithOrigin(
+    "minimax-cn~work",
+    "https://api.minimaxi.com/anthropic",
+  );
+  assert.equal(report.provider, "minimax-cn~work");
+  assert.equal(report.error, undefined);
+  assert.deepEqual(
+    requested.map((request) => request.url),
+    ["https://api.minimaxi.com/v1/token_plan/remains"],
+  );
+});

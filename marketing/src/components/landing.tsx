@@ -37,10 +37,19 @@ export async function Landing({ locale }: { locale: Locale }) {
         <Closer locale={locale} />
       </main>
       <SiteFooter locale={locale} />
+      {/* Two analytics tags on purpose: the older tracking host and a Umami
+          instance, kept side by side while both dashboards are in use. */}
       {analyticsEnabled ? (
         <Script
           src="https://tracking.rajeshwar.tech/api/script.js"
           data-site-id="f08dd17d42ca"
+          strategy="afterInteractive"
+        />
+      ) : null}
+      {analyticsEnabled ? (
+        <Script
+          src="https://analytics.rajeshwar.tech/script.js"
+          data-website-id="0cf69965-7367-4be8-9724-868bfe6b1874"
           strategy="afterInteractive"
         />
       ) : null}

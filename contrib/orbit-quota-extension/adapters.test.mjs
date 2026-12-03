@@ -916,3 +916,116 @@ test("the local placeholder key is never sent to ollama.com", async () => {
     assert.match(report.note, /API key|session cookie/);
   });
 });
+
+// ── extra provider accounts (`<provider>~<slug>` aliases) ──────────────
+
+test("an account alias is metered by its provider's adapter with its own credential", async () => {
+  await withAuth(
+    {
+      anthropic: { type: "oauth", access: "default-token", refresh: "r1" },
+      "anthropic~work": { type: "oauth", access: "work-token", refresh: "r2" },
+    },
+    async () => {
+      const sent = [];
+      const respond = jsonFetch({ five_hour: { utilization: 40 } });
+      globalThis.fetch = async (url, init) => {
+        sent.push((init && init.headers && init.headers.Authorization) || "");
+        return respond(url);
+      };
+      const [base, work] = await quotaReports(["anthropic", "anthropic~work"]);
+      assert.equal(base.provider, "anthropic");
+      assert.equal(work.provider, "anthropic~work");
+      assert.equal(work.kind, "subscription");
+      assert.ok(work.windows.length > 0, "the alias reports its own windows");
+      assert.deepEqual(sent, ["Bearer default-token", "Bearer work-token"]);
+    },
+  );
+});
+
+test("a regional account alias keeps its region's endpoint", async () => {
+  const { report, requested } = await reportWithOrigin(
+    "minimax-cn~work",
+    "https://api.minimaxi.com/anthropic",
+  );
+  assert.equal(report.provider, "minimax-cn~work");
+  assert.equal(report.error, undefined);
+  assert.deepEqual(
+    requested.map((request) => request.url),
+    ["https://api.minimaxi.com/v1/token_plan/remains"],
+  );
+});
+
+test("an Ollama account alias borrows only its own account's sibling key", async () => {
+  await withAuth(
+    {
+      ollama: { type: "api_key", key: "default-key" },
+      "ollama-cloud~work": { type: "api_key", key: "work-key" },
+    },
+    async () => {
+      const sent = [];
+      globalThis.fetch = liveOllamaFetch(sent);
+      const report = await quotaReport("ollama~work");
+      assert.equal(report.kind, "subscription");
+      assert.deepEqual([...new Set(sent)], ["Bearer work-key"]);
+    },
+  );
+});
+
+test("an Ollama account alias never meters the default account", async () => {
+  await withAuth(
+    {
+      ollama: { type: "api_key", key: "default-key" },
+      ollama_cloud_session: "default-cookie",
+    },
+    async () => {
+      const sent = [];
+      globalThis.fetch = liveOllamaFetch(sent);
+      const report = await quotaReport("ollama~work");
+      assert.equal(report.kind, "unsupported");
+      assert.deepEqual(sent, [], "no request carried the default account's credential");
+    },
+  );
+});
+
+test("an alias of an unmetered or unknown provider stays unsupported", async () => {
+  for (const id of ["acme~work", "~work", "anthropic~"]) {
+    const report = await quotaReport(id);
+    assert.equal(report.provider, id);
+    assert.equal(report.kind, "unsupported");
+  }
+});
+
+test("Codex labels each window by its length, not its slot", async () => {
+  await withAuth(
+    { "openai-codex": { type: "oauth", access: "t", refresh: "r", accountId: "a" } },
+    async () => {
+      // An account with no active 5-hour limit reports its weekly limit as
+      // the primary window and no secondary.
+      globalThis.fetch = jsonFetch({
+        plan_type: "plus",
+        rate_limit: {
+          primary_window: { used_percent: 9, limit_window_seconds: 604800, reset_after_seconds: 60 },
+          secondary_window: null,
+        },
+      });
+      const report = await quotaReport("openai-codex");
+      assert.deepEqual(
+        report.windows.map((w) => [w.id, w.label, w.usedPercent]),
+        [["primary", "Weekly", 9]],
+      );
+    },
+  );
+  await withAuth(
+    { "openai-codex": { type: "oauth", access: "t", refresh: "r" } },
+    async () => {
+      globalThis.fetch = jsonFetch({
+        rate_limit: {
+          primary_window: { used_percent: 9, limit_window_seconds: 18000 },
+          secondary_window: { used_percent: 47 },
+        },
+      });
+      const report = await quotaReport("openai-codex");
+      assert.deepEqual(report.windows.map((w) => w.label), ["5-hour", "Weekly"]);
+    },
+  );
+});

@@ -167,7 +167,8 @@ a Rust re-implementation would fork the source of truth and risk leaking secrets
 state. The extension path needs no pi patch and degrades to `unsupported` per provider (Gemini,
 for example, has no account-quota API). **Residual:** coverage is per-provider and rate-limited;
 a report is cached 60 s, and a provider without a verified adapter reports `unsupported` rather
-than an invented number.
+than an invented number. An extra provider account (`<provider>~<slug>`, D21) is metered by its
+base provider's adapter with the alias's own credential, so each account reports separately.
 
 ### D11 — Design tokens: Zed's sizing vocabulary, resolved through Orbit's theme
 **Choice:** `crates/orbit-pi/src/theme/tokens.rs` uses a Zed-derived vocabulary adapted
@@ -989,7 +990,11 @@ Plan / Build / Ask mode synced to the host's store, and the default model
 applied over RPC when the host's catalog has it, and each host's sessions listed in the sidebar (read from the host's own store over ssh, metadata only) and resumed there with `switch_session`. Covered by `orbit-rpc`'s fake-ssh transport
 test, `remote_hosts`' store tests (surgical writes, unique names, alias
 discovery) and the app's `remote_ui_tests`; not yet exercised against a real VPS
-or in the GUI by hand.
+or in the GUI by hand. In the sidebar, SSH sessions share local session row
+layout and ordering. Linked remote sessions count and sort within their
+project; **One list**, **Recent**, and **By date** sort across machines. The
+open SSH session comes from live RPC before the first SSH list refresh, and
+the sidebar matches it by account and host path, not by local path.
 
 Settings → Git Accounts provides the local-only, read-only Git diagnostics described in D16; it does not check remote access or manage credentials. Its one write is the current repository's own commit identity: *Identity for <project>* saves `user.name` / `user.email` with `git config --local` (validated, off the UI thread, shared by the repository's worktrees) and *Use global identity* unsets them; the global `~/.gitconfig` is never written (`git_identity.rs`, `app/git_accounts_ui.rs`).
 

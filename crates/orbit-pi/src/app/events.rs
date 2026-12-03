@@ -552,7 +552,11 @@ impl OrbitApp {
             }
         }
         self.busy = self.execution.status().is_in_progress();
-        if let Some(path) = &self.current_session_path {
+        if let Some(path) = self
+            .current_session_path
+            .as_ref()
+            .filter(|_| self.remote.is_none())
+        {
             self.remember_session_outcome(path.clone(), self.execution.status());
         }
         if refresh_sessions {

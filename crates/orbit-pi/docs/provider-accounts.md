@@ -45,6 +45,13 @@ changes; renaming changes only the display name, so the sign-in stays.
   `<Provider> · <name>`, next to the Default account's. Sessions, parked
   sessions and subagents can use any of them at once (the extension is
   forwarded to subagent children).
+- **Usage** — each signed-in account is metered on its own: the quota bridge
+  runs the built-in provider's adapter with the alias's credential (and the
+  base provider's region and endpoint), so the usage popover, the top-bar pill
+  and the account's provider row show that account's limits, never the
+  Default account's. Ollama's `ollama`/`ollama-cloud` key fallback stays
+  inside one account (`ollama~work` ↔ `ollama-cloud~work`), and the shared
+  Ollama session cookie belongs to the Default account only.
 - **Rename / Remove** — from the Accounts panel. Removing signs the account out:
   its entry is deleted from pi's `auth.json`.
 
