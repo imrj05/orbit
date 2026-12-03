@@ -13,7 +13,7 @@ use std::time::Duration;
 use notify_debouncer_mini::{
     new_debouncer,
     notify::{RecommendedWatcher, RecursiveMode},
-    DebounceEventResult, Debouncer,
+    DebounceEventResult, DebouncedEventBatch, Debouncer,
 };
 
 /// Start a recursive, debounced watch on `dir`. Signals `()` only when a
@@ -41,14 +41,26 @@ fn debounced_watch_mode(
     }
     let (tx, rx) = mpsc::channel();
     let mut debouncer = new_debouncer(debounce, move |result: DebounceEventResult| {
-        let Ok(events) = result else { return };
-        if events.iter().any(|event| keep(&event.path)) {
+        let Ok(batch) = result else { return };
+        if batch_wants_refresh(&batch, &keep) {
             let _ = tx.send(());
         }
     })
     .ok()?;
     debouncer.watcher().watch(dir, mode).ok()?;
     Some((debouncer, rx))
+}
+
+/// Whether a debounced batch should mark the watch dirty. A path batch
+/// counts when any path passes `keep`. A rescan means the backend dropped
+/// events (an overflowed queue, a remount), so no path list can be trusted
+/// and the caller must refresh everything; an unknown future batch kind is
+/// treated the same, since a spare refresh is cheap and a missed one is stale.
+fn batch_wants_refresh(batch: &DebouncedEventBatch, keep: impl Fn(&Path) -> bool) -> bool {
+    match batch {
+        DebouncedEventBatch::Events(events) => events.iter().any(|event| keep(&event.path)),
+        _ => true,
+    }
 }
 
 /// Drain a dirty channel into a single flag.
@@ -268,7 +280,26 @@ fn git_metadata_relevant(root: PathBuf) -> impl Fn(&Path) -> bool + Send + 'stat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use notify_debouncer_mini::{DebouncedEvent, DebouncedEventKind};
     use std::fs;
+
+    #[test]
+    fn a_batch_refreshes_only_for_kept_paths_but_a_rescan_always_does() {
+        let keep = |path: &Path| path.extension().is_some_and(|ext| ext == "rs");
+        let batch = |paths: &[&str]| {
+            DebouncedEventBatch::Events(
+                paths
+                    .iter()
+                    .map(|path| DebouncedEvent::new(PathBuf::from(path), DebouncedEventKind::Any))
+                    .collect(),
+            )
+        };
+
+        assert!(batch_wants_refresh(&batch(&["/ws/notes.txt", "/ws/main.rs"]), keep));
+        assert!(!batch_wants_refresh(&batch(&["/ws/notes.txt"]), keep));
+        assert!(!batch_wants_refresh(&batch(&[]), keep));
+        assert!(batch_wants_refresh(&DebouncedEventBatch::Rescan, keep));
+    }
 
     #[test]
     fn workspace_relevant_keeps_sources_and_git_state() {
