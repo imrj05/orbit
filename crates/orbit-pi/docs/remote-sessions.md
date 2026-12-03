@@ -262,25 +262,23 @@ pi writes a remote session's file on the host, so this Mac's
   base64 image crosses; drafts (no user message) are skipped like locally;
   files over 16 MB are read head and tail only. `remote_sessions::parse` turns
   the lines into rows.
-- **Grouping** (`remote_sessions::group`): one group per enabled host entry,
-  after this Mac's projects. A server is listed once and its sessions shared
-  by its entries; each session sits under the entry with the longest folder
-  containing its cwd, so `demo on vps` (`~/demo`) takes its sessions from a
-  `vps` entry rooted at `~`. A group shows its newest eight; a search hides
-  the groups (it filters local sessions only).
-- **Linked to a local project** (`RemoteHost::local_dir`, the `local_dir`
-  key; `~/` is the home folder): grouped by project, the entry's header and
-  sessions list inside that project's group, after its local sessions
-  (`place_remote_session_rows`), and a collapsed project hides them like its
-  own rows (the open remote session stays). "Add to a server" links the entry
-  to the project it cloned (an existing unlinked entry for the same folder
-  gains the link); Settings → Remote hosts edits it as **Local project
-  folder**. Unlinked entries, entries linked to a project that is not listed,
-  and the One list / Recent views keep the groups at the end.
-- **When:** at launch and on ⌘R without asking for anything (a server that
-  wants a password says so on its group), after a remote turn settles (the
-  new session becomes listable), and from a group's refresh button — the only
-  one that may open the password prompt (`AuthThen::SessionList`).
+- **Grouping and sorting:** a server is listed once and each session belongs
+  to the enabled entry with the deepest folder containing its cwd. In **By
+  project**, linked sessions sort by activity alongside local sessions and
+  contribute to the project's count and latest activity. **Show more** and
+  collapse use the same rules for both. Unlinked entries keep their own host
+  groups after the local projects and show their newest eight (the open
+  session stays visible). **One list**, **Recent** and **By date** sort
+  sessions across hosts and this Mac in one list. Sidebar search and
+  **Archived only** remain local.
+- **Linking:** "Add to a server" links the entry to the project it cloned.
+  Change the link in Settings → Remote hosts → **Local project folder**
+  (`RemoteHost::local_dir`; `~/` is the home folder).
+- **When:** the live row appears once a user message and its session path
+  are known, without waiting for the SSH scan. The scan runs at launch, on
+  ⌘R, and after a remote turn settles. Those scans are quiet; the refresh
+  button on a server group or a failed server's status row can open the
+  password prompt (`AuthThen::SessionList`).
 - **Resume:** the connection check (`AuthThen::ResumeSession`), then the
   remote start in the session's own cwd, then `switch_session` with the host
   path — the reattach a remote restart uses. The launch carries no
@@ -357,9 +355,9 @@ behind it is not installed on the host (only the access guard is).
 ## Not done
 
 - Remote file, Git and Review views (the panels are off, not remote-aware).
-- Remote sessions in the sidebar have no pin, rename, archive, delete or
-  "show more"; a group shows its newest eight, and the list is in memory only
-  (it is fetched again at launch, so an offline server shows no sessions).
+- Remote sessions have no pin, rename, archive or delete action in the
+  sidebar. The list is in memory only: it is fetched again at launch, so an
+  offline server shows no sessions.
 - The quota, title and subagent extensions are not installed on the host, so
   remote sessions have no usage meters, no auto-title and no `subagent` tool.
 - Non-image file attachments are refused rather than uploaded.

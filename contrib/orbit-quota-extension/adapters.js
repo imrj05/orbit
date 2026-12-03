@@ -258,6 +258,24 @@ async function orbitQuotaAnthropic(id) {
   return { kind: "subscription", windows };
 }
 
+/**
+ * A Codex window's label from its own length. The slots are not fixed: an
+ * account with no active 5-hour limit reports its weekly limit as the
+ * *primary* window (`limit_window_seconds: 604800`, no secondary), so a
+ * positional label would call a weekly meter "5-hour". `fallback` is used only
+ * when the payload carries no length.
+ */
+function orbitQuotaCodexLabel(node, fallback) {
+  const seconds = orbitQuotaNumber(node && node.limit_window_seconds);
+  if (seconds == null || seconds <= 0) return fallback;
+  if (seconds === 18_000) return "5-hour";
+  if (seconds === 86_400) return "Daily";
+  if (seconds === 604_800) return "Weekly";
+  if (seconds % 86_400 === 0) return seconds / 86_400 + "-day";
+  if (seconds % 3_600 === 0) return seconds / 3_600 + "-hour";
+  return Math.round(seconds / 60) + "-minute";
+}
+
 async function orbitQuotaCodex(id) {
   const { key, stored } = await orbitQuotaResolved(id);
   const token = orbitQuotaOAuthToken(stored) || key;
@@ -286,8 +304,8 @@ async function orbitQuotaCodex(id) {
       orbitQuotaWindow(id2, label, { usedPercent: orbitQuotaNumber(node.used_percent), resetsAt }),
     );
   };
-  add("primary", "5-hour", rl.primary_window);
-  add("secondary", "Weekly", rl.secondary_window);
+  add("primary", orbitQuotaCodexLabel(rl.primary_window, "5-hour"), rl.primary_window);
+  add("secondary", orbitQuotaCodexLabel(rl.secondary_window, "Weekly"), rl.secondary_window);
   if (Array.isArray(d.additional_rate_limits)) {
     for (const extra of d.additional_rate_limits) {
       const label = extra && (extra.limit_name || extra.metered_feature);
@@ -415,17 +433,17 @@ async function orbitQuotaDeepSeek(id) {
   return { kind: "balance", balances, note };
 }
 
-async function orbitQuotaMoonshot(id) {
+async function orbitQuotaMoonshot(id, providerBase = id) {
   const { key } = await orbitQuotaResolved(id);
   if (!key) return { kind: "unsupported", note: "No Moonshot key stored." };
-  const base = id === "moonshotai-cn" ? "https://api.moonshot.cn" : "https://api.moonshot.ai";
+  const base = providerBase === "moonshotai-cn" ? "https://api.moonshot.cn" : "https://api.moonshot.ai";
   const r = await orbitQuotaJson(base + "/v1/users/me/balance", {
     Authorization: "Bearer " + key,
     Accept: "application/json",
   });
   if (!r.ok) return { kind: "balance", error: orbitQuotaHttpError(r.status) };
   const d = (r.body && (r.body.data || r.body)) || {};
-  const currency = id === "moonshotai-cn" ? "CNY" : "USD";
+  const currency = providerBase === "moonshotai-cn" ? "CNY" : "USD";
   const balances = [];
   if (d.available_balance != null) balances.push(orbitQuotaBalance("Available", d.available_balance, currency));
   if (d.voucher_balance != null) balances.push(orbitQuotaBalance("Voucher", d.voucher_balance, currency));
@@ -433,12 +451,12 @@ async function orbitQuotaMoonshot(id) {
   return { kind: "balance", balances };
 }
 
-async function orbitQuotaMiniMax(id) {
+async function orbitQuotaMiniMax(id, providerBase = id) {
   const { key } = await orbitQuotaResolved(id);
   if (!key) return { kind: "unsupported", note: "No MiniMax key stored." };
   // A custom model base URL is never a quota credential destination. The
   // provider id alone selects MiniMax's official regional quota origin.
-  const root = id === "minimax-cn" ? "https://api.minimaxi.com" : "https://api.minimax.io";
+  const root = providerBase === "minimax-cn" ? "https://api.minimaxi.com" : "https://api.minimax.io";
   const isPayg = /^sk-api-/.test(key);
   if (isPayg) {
     const r = await orbitQuotaJson(root + "/account/query_balance", {
@@ -447,7 +465,7 @@ async function orbitQuotaMiniMax(id) {
     });
     if (!r.ok) return { kind: "balance", error: orbitQuotaHttpError(r.status) };
     const d = (r.body && (r.body.data || r.body)) || {};
-    const currency = id === "minimax-cn" ? "CNY" : "USD";
+    const currency = providerBase === "minimax-cn" ? "CNY" : "USD";
     const balances = [];
     if (d.available_balance != null) balances.push(orbitQuotaBalance("Available", d.available_balance, currency));
     if (d.cash_balance != null) balances.push(orbitQuotaBalance("Cash", d.cash_balance, currency));
@@ -502,8 +520,8 @@ async function orbitQuotaMiniMax(id) {
 
 const ORBIT_QUOTA_ZAI_HOSTS = new Set(["api.z.ai", "open.bigmodel.cn"]);
 
-function orbitQuotaZaiRoot(origin, id) {
-  const fallback = id === "zai-coding-cn" ? "https://open.bigmodel.cn" : "https://api.z.ai";
+function orbitQuotaZaiRoot(origin, providerBase) {
+  const fallback = providerBase === "zai-coding-cn" ? "https://open.bigmodel.cn" : "https://api.z.ai";
   if (!origin) return fallback;
   let url;
   try {
@@ -527,10 +545,10 @@ function orbitQuotaZaiRoot(origin, id) {
   return url.origin + rootPath;
 }
 
-async function orbitQuotaZai(id) {
+async function orbitQuotaZai(id, providerBase = id) {
   const { key, origin } = await orbitQuotaResolved(id);
   if (!key) return { kind: "unsupported", note: "No Z.AI key stored." };
-  const root = orbitQuotaZaiRoot(origin, id);
+  const root = orbitQuotaZaiRoot(origin, providerBase);
   if (!root) {
     return { kind: "unsupported", error: "Z.AI quota requests allow only the official HTTPS endpoints." };
   }
@@ -561,10 +579,10 @@ async function orbitQuotaZai(id) {
   return { kind: "subscription", windows };
 }
 
-async function orbitQuotaOpenCode(id) {
+async function orbitQuotaOpenCode(id, providerBase = id) {
   const { key } = await orbitQuotaResolved(id);
   if (!key) return { kind: "unsupported", note: "No OpenCode key stored." };
-  const path = id === "opencode-go" ? "/zen/go/v1/usage" : "/zen/v1/usage";
+  const path = providerBase === "opencode-go" ? "/zen/go/v1/usage" : "/zen/v1/usage";
   const r = await orbitQuotaJson("https://opencode.ai" + path, {
     Authorization: "Bearer " + key,
     Accept: "application/json",
@@ -1262,7 +1280,14 @@ async function orbitOllamaCloudSettings(session) {
  * and merged, so a stored key never hides the countdown. With only one
  * credential, that source is used alone.
  */
-async function orbitQuotaOllama(id) {
+/** The other Ollama id for the same account, keeping an account's suffix:
+ *  `ollama` ↔ `ollama-cloud`, `ollama~work` ↔ `ollama-cloud~work`. */
+function orbitOllamaSibling(id, base) {
+  const suffix = id.slice(base.length);
+  return (base === "ollama" ? "ollama-cloud" : "ollama") + suffix;
+}
+
+async function orbitQuotaOllama(id, providerBase = id) {
   const { stored } = await orbitQuotaResolved(id);
   const auth = await orbitQuotaReadAuth();
   // Both Ollama provider ids point at the same ollama.com account, so a key
@@ -1272,10 +1297,13 @@ async function orbitQuotaOllama(id) {
   // anything.
   const cloudKey =
     orbitOllamaCloudKey(stored) ||
-    orbitOllamaCloudKey(auth[id === "ollama" ? "ollama-cloud" : "ollama"]);
+    orbitOllamaCloudKey(auth[orbitOllamaSibling(id, providerBase)]);
   // New key first; fall back to a legacy entry stored under the provider id.
+  // The shared session-cookie key belongs to the default account: an extra
+  // account (`ollama~work`) only ever reads its own entry.
   const session =
-    orbitOllamaSession(auth[OLLAMA_SESSION_KEY]) || orbitOllamaSession(stored);
+    (providerBase === id ? orbitOllamaSession(auth[OLLAMA_SESSION_KEY]) : undefined) ||
+    orbitOllamaSession(stored);
 
   if (cloudKey && session) {
     const [api, page] = await Promise.all([
@@ -1372,12 +1400,27 @@ async function orbitQuotaKimi(id) {
   return { kind: "subscription", windows, balances };
 }
 
+/**
+ * The built-in provider behind an id. An extra provider account is an alias
+ * provider `<provider>~<slug>` (registered by Orbit's accounts extension) with
+ * its own credential in `auth.json`, so it is metered by its provider's
+ * adapter while the credential is still resolved under the alias.
+ */
+function orbitQuotaBaseId(providerId) {
+  const at = providerId.indexOf("~");
+  if (at <= 0 || at === providerId.length - 1) return providerId;
+  return providerId.slice(0, at);
+}
+
 async function orbitQuotaReport(providerId) {
   const cached = orbitQuotaCache.get(providerId);
   if (cached && Date.now() - cached.at < ORBIT_QUOTA_TTL_MS) return cached.report;
   let report;
   try {
-    const adapter = orbitQuotaAdapters[providerId];
+    const base = orbitQuotaBaseId(providerId);
+    const adapter = Object.prototype.hasOwnProperty.call(orbitQuotaAdapters, base)
+      ? orbitQuotaAdapters[base]
+      : null;
     if (!adapter) {
       report = {
         provider: providerId,
@@ -1387,7 +1430,7 @@ async function orbitQuotaReport(providerId) {
         note: "This provider exposes no account usage API.",
       };
     } else {
-      const partial = await adapter(providerId);
+      const partial = await adapter(providerId, base);
       report = Object.assign(
         { provider: providerId, kind: "unsupported", windows: [], balances: [] },
         partial,
