@@ -91,9 +91,18 @@ EOF
 info "Ad-hoc signing as $BUNDLE_ID"
 codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"
 
-# `open` would just activate an already-running Orbit; stop it so the fresh
-# bundle is what launches.
-pkill -x "$EXEC_NAME" 2>/dev/null || true
+# `open` would just activate an already-running Alpha; stop it so the fresh
+# bundle is what launches. Match this bundle's executable path, not the bare
+# `orbit-pi` name: that would also kill the installed Orbit Pi and any
+# `bacon run` / `cargo run` binary, which share the executable name.
+ALPHA_EXEC="$PWD/$APP/Contents/MacOS/$EXEC_NAME"
+if pkill -f "^$ALPHA_EXEC" 2>/dev/null; then
+    # Wait (up to ~5 s) for it to exit, or `open` activates the dying copy.
+    for _ in $(seq 50); do
+        pgrep -f "^$ALPHA_EXEC" >/dev/null || break
+        sleep 0.1
+    done
+fi
 
 info "Opening $APP"
 open "$APP"
