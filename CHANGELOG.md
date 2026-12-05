@@ -144,6 +144,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1.008–1.026:1 off the canvas in these three dark palettes, so they read as
   no card at all. Their card fill now sits one level under the raised plane,
   about 1.06:1 off the page as drawn; menus and chips still stand above it.
+- **Model colors stay readable in Orbit Paper and Flexoki Light.** Three of
+  the light chart colors (teal, violet, magenta) fell just under 4.5:1 on
+  these palettes' cards and menus. They are a shade darker now, with the same
+  hue, so every model color holds 4.5:1 on every light palette.
 
 ## [0.2.23] - 2026-12-01
 
