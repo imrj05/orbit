@@ -332,6 +332,17 @@ hairlines: in every palette `border_subtle` sits at 1.06:1 or better off
 `surface_elevated` (lighter on dark, darker on light), so a rule inside a card or menu
 still shows, and stays quieter than `border` (`every_subtle_hairline_shows_on_raised_surfaces`).
 
+The card plane has its own floor. Settings boards, Usage and Git cards, transcript
+tool cards and the composer paint `surface_secondary` on the `background` canvas, and in
+a dark palette that fill frosts at `floating_glass_alpha`, so the step is measured on
+the composite as drawn, not on the palette value: at least 1.05:1 off the page in every
+dark palette, with `surface_secondary` kept below `surface_elevated` so a chip or menu
+laid on a card never recesses (`every_dark_card_reads_off_its_page`). Orbit Darker,
+Carbon and Cobalt keep their raised planes close to the canvas, so their cards sit one
+level under `surface_elevated` and land at about 1.06:1; reaching more would mean
+lifting their whole ramp and muted ink. Light palettes paint the card opaque and part
+it from the page with its hairline, and are not held to this floor.
+
 **The Accent-Is-Not-Status Rule.** The accent may never equal `success`, `warning`,
 `error`, or `info`. If the theme's signature hue is also its success or error color,
 the accent moves to the palette's second hue; a green selection over a green checkmark

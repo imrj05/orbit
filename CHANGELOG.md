@@ -139,6 +139,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Settings shows "Remote hosts" in full.** The Experimental badge no longer
   sits in the narrow nav row, where it squeezed the label to "Remote ho:"; the
   Remote hosts page header keeps the badge and its explanation.
+- **Cards show on the page in Orbit Darker, Carbon and Cobalt.** Settings
+  boards, Usage and Git cards, tool cards and the composer were drawn only
+  1.008–1.026:1 off the canvas in these three dark palettes, so they read as
+  no card at all. Their card fill now sits one level under the raised plane,
+  about 1.06:1 off the page as drawn; menus and chips still stand above it.
 
 ## [0.2.23] - 2026-12-01
 

@@ -150,7 +150,11 @@ consecutive ramp step — `surface_elevated` → `surface_hover` →
 `surface_hover` never equals `surface_selected`. When you deepen a step, re-check
 the muted ink that is read on top of it. In every palette `border_subtle` holds
 1.06:1 off `surface_elevated` (lighter on dark, darker on light) and stays quieter
-than `border`, so internal rules on raised planes never vanish.
+than `border`, so internal rules on raised planes never vanish. A card
+(`surface_secondary` on `background`: settings boards, Usage/Git cards, tool
+cards, the composer) holds 1.05:1 off the page *as drawn* — the frosted
+composite in dark palettes — and stays below `surface_elevated`; light palettes
+part cards with their hairline instead.
 
 **The Geometry Rule.** A palette never changes geometry. A role change may not
 move a border, a radius, a size or a line height; only the user's font size
