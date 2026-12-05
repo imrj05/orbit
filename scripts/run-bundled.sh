@@ -105,4 +105,10 @@ if pkill -f "^$ALPHA_EXEC" 2>/dev/null; then
 fi
 
 info "Opening $APP"
-open "$APP"
+# LaunchServices can still list the stopped copy as running for a moment and
+# refuse the launch (-600); give it a few tries.
+for attempt in 1 2 3 4 5; do
+    open "$APP" 2>/dev/null && break
+    [ "$attempt" = 5 ] && open "$APP"
+    sleep 1
+done
