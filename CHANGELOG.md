@@ -128,8 +128,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Sidebar session rows end in "…" instead of clipping mid-letter.** A long
-  title, first-message preview, workspace, host or branch name was cut hard at
+- **Sidebar rows end in "…" instead of clipping mid-letter.** A long
+  session title, first-message preview, workspace, host or branch name, and a
+  long project or remote-host group name, was cut hard at
   the sidebar's edge with no ellipsis: GPUI's `truncate()` keeps a line's first,
   unconstrained measurement inside a flex row, so it never shortened the text.
   These lines now use `ui::text::EllipsizedLine` (moved from the Git panel into

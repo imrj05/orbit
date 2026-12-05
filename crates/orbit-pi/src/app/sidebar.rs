@@ -1855,13 +1855,15 @@ pub(crate) fn render_side_row(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .overflow_hidden()
                             .text_size(TextSize::Default.px(&theme))
                             .font_weight(FontWeight::SEMIBOLD)
                             // Keep the user's project hue on the name as
                             // well as its mark (issue #78).
                             .text_color(workspace_mark::label_ink(&theme, mark.tint.as_deref()))
-                            .child(mark.display_name(&label).to_string()),
+                            .child(EllipsizedLine::new(
+                                mark.display_name(&label).to_string(),
+                            )),
                     )
                     // Row actions, revealed on hover: a `…` menu
                     // (remove / copy path) beside the direct new-task `+`.
@@ -6248,6 +6250,11 @@ mod tests {
         assert!(!lines.contains(".truncate()"), "a stock truncate clips mid-glyph");
         // Preview, remote host, workspace and branch.
         assert_eq!(lines.matches("EllipsizedLine::new(").count(), 4);
+        // The project header's name cuts the same way.
+        let header = source
+            .find(".child(EllipsizedLine::new(\n                                mark.display_name(&label)")
+            .expect("project header name is an EllipsizedLine");
+        assert!(!source[header - 400..header].contains(".truncate()"));
     }
 
     /// A project mark shows itself, not a box: its slot paints no face and no
