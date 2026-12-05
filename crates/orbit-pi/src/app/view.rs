@@ -4,6 +4,7 @@ use super::sidebar::*;
 use super::*;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::prelude::*;
+use crate::ui::style::text::{section_count, section_label};
 
 use crate::commands::{self, CommandId};
 use crate::motion::Hover;
@@ -953,8 +954,8 @@ impl Render for OrbitApp {
                                     .flex()
                                     .flex_col()
                                     // Section label stays visible in every grouping.
-                                    // A quiet eyebrow: small semibold muted
-                                    // label, then a hairline to the edge, so
+                                    // A quiet eyebrow (the Label role), its
+                                    // count, then a hairline to the edge, so
                                     // the section reads as a heading without a
                                     // box. The left inset matches a project
                                     // header's chevron column.
@@ -965,14 +966,8 @@ impl Render for OrbitApp {
                                             .flex()
                                             .items_center()
                                             .gap(DynamicSpacing::Base08.px(&theme))
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_size(TextSize::Small.px(&theme))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(theme.text_muted)
-                                                    .child(match self.sidebar_group_by {
+                                            .child(section_label(
+                                                match self.sidebar_group_by {
                                                         SidebarGroupBy::OneList => {
                                                             tr!("sidebar.all_sessions")
                                                         }
@@ -985,20 +980,17 @@ impl Render for OrbitApp {
                                                         SidebarGroupBy::Workspace => {
                                                             tr!("sidebar.projects")
                                                         }
-                                                    }),
-                                            )
+                                                    },
+                                                &theme,
+                                            ))
                                             // How many sessions the list holds,
                                             // in the label's own quiet ink.
                                             .when(listed_sessions > 0, |label| {
                                                 label.child(
-                                                    div()
+                                                    section_count(listed_sessions, &theme)
                                                         .debug_selector(|| {
                                                             "sidebar-session-count".into()
-                                                        })
-                                                        .flex_none()
-                                                        .text_size(TextSize::Small.px(&theme))
-                                                        .text_color(theme.text_muted)
-                                                        .child(listed_sessions.to_string()),
+                                                        }),
                                                 )
                                             })
                                             .child(
@@ -5758,16 +5750,10 @@ impl OrbitApp {
                             theme.text_muted,
                         ))
                         .child(
-                            div()
+                            section_label(format!("{label} · {count}"), &theme)
                                 .id("queue-label")
                                 .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .tip(detail)
-                                .text_size(TextSize::XSmall.px(&theme))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_muted)
-                                .child(format!("{label} · {count}").to_uppercase()),
+                                .tip(detail),
                         )
                         .child(
                             IconButton::new("clear-queue", "icons/x.svg")

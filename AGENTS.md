@@ -219,7 +219,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/ui/               the component layer (INTENT.md D22): every UI element has one owner
                         here. `ui/prelude.rs` is the everyday import (`use crate::ui::prelude::*`);
                         named components come from their module. `ui/style/` control states,
-                        press, material (`card_surface`) and text (`num_font`, `text_width`);
+                        press, material (`card_surface`) and text (`num_font`, `text_width`, the group label `section_label`/`section_count`);
                         `ui/button.rs` `Button`/`IconButton`/`ButtonGroup`/`LinkButton`;
                         `ui/confirm.rs` `ConfirmPrompt` (the one blocking question before a
                         destructive action); `ui/chip.rs` `ChipButton`/`Badge`/`Pill`;

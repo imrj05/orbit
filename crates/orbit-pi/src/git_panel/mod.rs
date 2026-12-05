@@ -8615,7 +8615,7 @@ impl GitPanel {
                 .border_color(theme.hairline())
                 .flex()
                 .flex_col()
-                .child(section_label(theme, &tr!("git_panel.checks")));
+                .child(list_section_label(theme, &tr!("git_panel.checks")));
             for check in &pull.checks {
                 let label = check.label().to_string();
                 let link = check.link().to_string();
@@ -8677,7 +8677,7 @@ impl GitPanel {
                 .border_color(theme.hairline())
                 .flex()
                 .flex_col()
-                .child(section_label(theme, &tr!("git_panel.commits")));
+                .child(list_section_label(theme, &tr!("git_panel.commits")));
             for commit in &pull.commits {
                 commits = commits.child(
                     div()
@@ -8717,7 +8717,7 @@ impl GitPanel {
                 .border_color(theme.hairline())
                 .flex()
                 .flex_col()
-                .child(section_label(theme, &tr!("git_panel.files_changed")));
+                .child(list_section_label(theme, &tr!("git_panel.files_changed")));
             let nerd = nerd_font_family(cx);
             let dark = theme.mode == ThemeMode::Dark;
             let glyph_size = IconSize::XSmall.px(&theme);
@@ -11900,16 +11900,12 @@ fn fix_checks_prompt(
     prompt
 }
 
-fn section_label(theme: Theme, label: &str) -> AnyElement {
-    div()
+fn list_section_label(theme: Theme, label: &str) -> AnyElement {
+    crate::ui::style::text::section_label(label, &theme)
         .px(DynamicSpacing::Base12.px(&theme))
         .py(DynamicSpacing::Base06.px(&theme))
         .border_b_1()
         .border_color(theme.hairline())
-        .text_size(TextSize::XSmall.px(&theme))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.text_muted)
-        .child(label.to_uppercase())
         .into_any_element()
 }
 
@@ -12582,27 +12578,15 @@ fn review_toolbar_button(
         .into_any_element()
 }
 
-/// The Changes-tab section heading: a sentence-case label with the count set
-/// inline as quiet metadata (no count pill), the quieter head the reference
-/// uses.
+/// The Changes-tab section heading: the shared group label with its count
+/// set inline as quiet metadata (no count pill).
 fn section_title(label: &str, count: usize, theme: Theme) -> AnyElement {
     div()
         .flex()
         .items_center()
         .gap(DynamicSpacing::Base06.px(&theme))
-        .child(
-            div()
-                .text_size(TextSize::Small.px(&theme))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_primary)
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .text_size(TextSize::Small.px(&theme))
-                .text_color(theme.text_muted)
-                .child(count.to_string()),
-        )
+        .child(crate::ui::style::text::section_label(label, &theme))
+        .child(crate::ui::style::text::section_count(count, &theme))
         .into_any_element()
 }
 

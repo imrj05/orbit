@@ -65,6 +65,8 @@ TYPES = {
 
 # Owning functions: name → the one file that defines it (top level only).
 FUNCTIONS = {
+    "section_label": "ui/style/text.rs",
+    "section_count": "ui/style/text.rs",
     "button_frame": "ui/button.rs",
     "icon_button_frame": "ui/button.rs",
     "segmented_segment": "ui/button.rs",

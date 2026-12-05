@@ -17,6 +17,7 @@ use crate::ui::field::search_field;
 use crate::ui::field::TextField;
 use crate::ui::popover::{popover_picker, PopoverExt};
 use crate::ui::prelude::*;
+use crate::ui::style::text::{section_count, section_label};
 use crate::ui::style::surface::SurfaceExt;
 use gpui::{canvas, Bounds, DispatchPhase, Div, Hitbox, HitboxBehavior, MouseMoveEvent, Stateful};
 
@@ -748,13 +749,7 @@ impl OrbitApp {
                         div()
                             .pl(DynamicSpacing::Base20.px(&theme))
                             .pb(DynamicSpacing::Base08.px(&theme))
-                            .child(
-                                div()
-                                    .text_size(TextSize::Default.px(&theme))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_primary)
-                                    .child(tr!("settings.settings")),
-                            ),
+                            .child(section_label(tr!("settings.settings"), &theme)),
                     )
                     // Keep the navigation reachable at short window heights.
                     .child(
@@ -1683,27 +1678,15 @@ impl OrbitApp {
     /// A section label on the Providers & models page, with its count.
     fn provider_section_label(&self, label: String, count: usize, theme: Theme) -> AnyElement {
         // The same label register as `settings_section`, with the group's
-        // count trailing in muted ink.
+        // count trailing in its quiet ink.
         div()
             .w_full()
             .px(DynamicSpacing::Base04.px(&theme))
             .flex()
-            .items_baseline()
+            .items_center()
             .gap(DynamicSpacing::Base06.px(&theme))
-            .child(
-                div()
-                    .text_size(TextSize::Default.px(&theme))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text_primary)
-                    .child(label),
-            )
-            .child(
-                div()
-                    .text_size(TextSize::Small.px(&theme))
-                    .font(crate::usage::view::num_font())
-                    .text_color(theme.text_muted)
-                    .child(count.to_string()),
-            )
+            .child(section_label(label, &theme))
+            .child(section_count(count, &theme))
             .into_any_element()
     }
 
@@ -4540,18 +4523,14 @@ impl OrbitApp {
                     .flex()
                     .flex_col()
                     .gap(DynamicSpacing::Base02.px(&theme))
-                    .child(
-                        div()
-                            .text_size(TextSize::Default.px(&theme))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_primary)
-                            .child(label.to_string()),
-                    )
+                    .child(section_label(label, &theme))
+                    // The description belongs to the label: one quiet header
+                    // over the board, never louder than the name it explains.
                     .children(desc.map(|desc| {
                         div()
                             .min_w_0()
-                            .text_size(TextSize::Default.px(&theme))
-                            .text_color(theme.text_secondary)
+                            .text_size(TextSize::Small.px(&theme))
+                            .text_color(theme.text_muted)
                             .whitespace_normal()
                             .child(desc.to_string())
                     })),
@@ -7481,13 +7460,7 @@ impl OrbitApp {
                 .flex()
                 .flex_col()
                 .gap(DynamicSpacing::Base06.px(&theme))
-                .child(
-                    div()
-                        .text_size(TextSize::XSmall.px(&theme))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
-                        .child(label.to_uppercase()),
-                )
+                .child(section_label(label, &theme))
                 .child(body)
                 .into_any_element()
         };

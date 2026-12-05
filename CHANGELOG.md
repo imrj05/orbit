@@ -126,6 +126,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   editor and terminal is easier to see in every theme, and a custom accent's
   highlight is never fainter than its theme's (#204).
 
+### Changed
+
+- **One look for group labels.** The sidebar's "Projects 256", the Settings
+  navigation heading and section titles, provider, skill and subagent groups,
+  Git's Stashes and commit sections and the run queue now share one label
+  style: small, medium-weight, muted and uppercase, with the count beside it
+  in the same ink. Settings section descriptions are a step quieter than
+  before, so the name of a section always leads.
+
 ### Fixed
 
 - **Sidebar rows end in "…" instead of clipping mid-letter.** A long

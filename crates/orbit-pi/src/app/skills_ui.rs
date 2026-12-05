@@ -11,6 +11,7 @@ use crate::skills::{self, Skill, SkillScope};
 use crate::theme::tokens::{list_item, DynamicSpacing, IconSize, Radius, TextSize};
 use crate::ui::field::search_field;
 use crate::ui::prelude::*;
+use crate::ui::style::text::{section_count, section_label};
 use crate::ui::style::surface::SurfaceExt;
 
 /// A Skills-page control, dispatched through one entry point.
@@ -180,19 +181,8 @@ impl OrbitApp {
             .flex()
             .items_center()
             .gap_2()
-            .child(
-                div()
-                    .text_size(TextSize::XSmall.px(&theme))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text_muted)
-                    .child(scope.label().to_uppercase()),
-            )
-            .child(
-                div()
-                    .text_size(TextSize::XSmall.px(&theme))
-                    .text_color(theme.text_muted)
-                    .child(count.to_string()),
-            )
+            .child(section_label(scope.label(), &theme))
+            .child(section_count(count, &theme))
             .into_any_element()
     }
 

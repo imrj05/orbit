@@ -488,8 +488,17 @@ palette. The persisted key `orbit-cobalt` still accepts `orbit-minimal`, `codex`
 the default UI size; setting the UI font size to 13 yields the denser 13px body rhythm
 Linear uses, and every step below follows it.
 - **Body small** (`TextSize::Small`, 400): secondary row text, chips, buttons.
-- **Label** (`TextSize::XSmall`, 500, +0.02em, uppercase): section labels in `text_muted`,
-always paired with a count or meta on the right of the same row.
+- **Label** (`TextSize::XSmall`, 500, uppercase, `text_muted`): the eyebrow that names a
+group — the sidebar list ("PROJECTS 256"), the Settings nav heading and every Settings
+section ("THIS MACHINE"), provider, skill and subagent groups, Git's Stashes and commit
+sections, the queue. Built only by `ui::style::text::section_label`, with its count from
+`section_count` (same size and ink, tabular figures); the recipe applies the uppercase, so
+translations are written in their natural case. A section's one-line description sits
+under its label in `TextSize::Small` muted ink, never louder than the name it explains.
+No tracking: GPUI 0.2.2 has no letter-spacing, and the role does not fake one.
+`group_labels_use_the_shared_recipe` guards the adopted surfaces. A collapsible group
+header with a disclosure and actions (a sidebar project, a diff tree section) is a row,
+not a Label, and a floating menu's sub-header keeps the menu register (`menu_header`).
 - **Number** (500, 20px): one per metric cell, no accent color.
 - **Mono** (`theme.code_px`, 400): tokens, hashes, durations, exact figures.
 
