@@ -126,6 +126,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   editor and terminal is easier to see in every theme, and a custom accent's
   highlight is never fainter than its theme's (#204).
 
+### Fixed
+
+- **Sidebar session rows end in "…" instead of clipping mid-letter.** A long
+  title, first-message preview, workspace, host or branch name was cut hard at
+  the sidebar's edge with no ellipsis: GPUI's `truncate()` keeps a line's first,
+  unconstrained measurement inside a flex row, so it never shortened the text.
+  These lines now use `ui::text::EllipsizedLine` (moved from the Git panel into
+  the shared UI layer), which cuts the text at the width it is painted at.
+  Tooltips still show the full text.
+- **Settings shows "Remote hosts" in full.** The Experimental badge no longer
+  sits in the narrow nav row, where it squeezed the label to "Remote ho:"; the
+  Remote hosts page header keeps the badge and its explanation.
+
 ## [0.2.23] - 2026-12-01
 
 - **Model colors on Usage.** Each model now carries a consistent, vibrant

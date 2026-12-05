@@ -1390,6 +1390,58 @@ fn check_line(id: &str, check: &HostCheck, theme: Theme) -> AnyElement {
 mod tests {
     use super::*;
 
+    /// The Settings nav row says "Remote hosts" with nothing beside it: the
+    /// Experimental badge squeezed the label to "Remote ho:". Only the page
+    /// header carries the badge, so a page without it shows none at all.
+    #[gpui::test]
+    fn the_settings_nav_carries_no_experimental_badge(cx: &mut gpui::TestAppContext) {
+        let theme = Theme::for_id(crate::theme::ThemeId::Orbit);
+        cx.update(|cx| cx.set_global(theme));
+        let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.settings_open = true;
+                app.settings_section = SettingsSection::General;
+                cx.notify();
+            })
+        });
+        let _ = cx.draw(
+            point(px(0.), px(0.)),
+            gpui::size(px(1200.), px(820.)),
+            |_, _| app.clone(),
+        );
+        assert!(
+            cx.debug_bounds("settings-nav-settings.remote_hosts").is_some(),
+            "the nav lists Remote hosts"
+        );
+        assert!(
+            cx.debug_bounds("experimental-badge").is_none(),
+            "no badge in the nav row"
+        );
+        // The label has the row to itself, so it reads in full in English
+        // and in the longest locales (the cell does not change with the
+        // language; the measured string does).
+        let cell = cx
+            .debug_bounds("settings-nav-label-settings.remote_hosts")
+            .expect("nav label cell");
+        for locale in ["en", "de", "ru"] {
+            let label = crate::i18n::translate_in(locale, "settings.remote_hosts");
+            let width = cx.update(|window, _| {
+                crate::ui::style::text::text_width(
+                    window,
+                    &label,
+                    crate::theme::tokens::TextSize::Default.px(&theme),
+                )
+            });
+            assert!(width > px(0.), "{locale}: the label was shaped");
+            assert!(
+                width <= cell.size.width,
+                "{locale}: {label:?} is {width:?}, the cell {:?}",
+                cell.size.width
+            );
+        }
+    }
+
     /// A host card's "…" menu hangs under its trigger, right edges aligned.
     /// Mounted as a bare `anchored` inside the centred button, it took the
     /// static position of its own 220px body and opened ~100px to the left of

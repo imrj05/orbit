@@ -10220,7 +10220,7 @@ fn github_detail_details(theme: Theme) -> gpui::Div {
 fn github_detail_pinned_title(title: &str, theme: Theme) -> AnyElement {
     // Ellipsized at paint time: see `EllipsizedLine` for why the stock text
     // element painted this title as a lone `…` in the split view.
-    let line = widgets::EllipsizedLine::new(single_line(title));
+    let line = crate::ui::text::EllipsizedLine::new(single_line(title));
     #[cfg(test)]
     PINNED_TITLE_PAINTED.with(|slot| *slot.borrow_mut() = Some(line.painted()));
     div()

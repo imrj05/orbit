@@ -823,19 +823,25 @@ impl OrbitApp {
                                         ))
                                         .child(
                                             div()
+                                                .debug_selector(move || {
+                                                    format!("settings-nav-label-{label_key}")
+                                                })
                                                 .flex_1()
                                                 .min_w_0()
-                                                .truncate()
+                                                .overflow_hidden()
                                                 .text_color(if selected {
                                                     theme.text_primary
                                                 } else {
                                                     theme.text_secondary
                                                 })
-                                                .child(label.to_string()),
-                                        )
-                                        .when(section == SettingsSection::RemoteHosts, |row| {
-                                            row.child(crate::ui::chip::experimental_badge(&theme))
-                                        });
+                                                .child(crate::ui::text::EllipsizedLine::new(
+                                                    label.clone(),
+                                                )),
+                                        );
+                                    // No status badge here: the label needs
+                                    // the row's width (Remote hosts read
+                                    // "Remote ho:" beside one). The page
+                                    // header carries Experimental and its note.
                                     // The open section holds its wash; the
                                     // others fade it in under the pointer.
                                     let row = if selected {

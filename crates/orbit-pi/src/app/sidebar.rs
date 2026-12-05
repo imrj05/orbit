@@ -5,6 +5,7 @@ use crate::ui::menu::MenuKey;
 use crate::ui::popover::anchored_menu;
 use crate::ui::popover::row_menu;
 use crate::ui::prelude::*;
+use crate::ui::text::EllipsizedLine;
 
 use gpui::{point, Div, Hsla, Pixels};
 use std::{cell::Cell, rc::Rc};
@@ -2460,7 +2461,7 @@ pub(crate) fn render_side_row(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
+                                    .overflow_hidden()
                                     .debug_selector(|| "session-preview".into())
                                     .text_size(TextSize::Small.px(&theme))
                                     .line_height(BufferLineHeight::Standard.relative())
@@ -2468,7 +2469,7 @@ pub(crate) fn render_side_row(
                                     // row's one primary line.
                                     .text_color(meta_ink)
                                     .tip(message.clone())
-                                    .child(message),
+                                    .child(EllipsizedLine::new(message)),
                             ),
                         )
                     })
@@ -2493,11 +2494,11 @@ pub(crate) fn render_side_row(
                                     .child(
                                         div()
                                             .min_w_0()
-                                            .truncate()
+                                            .overflow_hidden()
                                             .text_size(TextSize::XSmall.px(&theme))
                                             .text_color(meta_ink)
                                             .tip(location)
-                                            .child(host),
+                                            .child(EllipsizedLine::new(host)),
                                     )
                                 })
                                 .when(local && show_workspace, |line| {
@@ -2520,14 +2521,16 @@ pub(crate) fn render_side_row(
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .truncate()
+                                                    .overflow_hidden()
                                                     .text_size(TextSize::XSmall.px(&theme))
                                                     .text_color(workspace_mark::label_ink(
                                                         &theme,
                                                         mark.tint.as_deref(),
                                                     ))
                                                     .tip(workspace_label.clone())
-                                                    .child(workspace_label.clone()),
+                                                    .child(EllipsizedLine::new(
+                                                        workspace_label.clone(),
+                                                    )),
                                             ),
                                     )
                                 })
@@ -2544,11 +2547,11 @@ pub(crate) fn render_side_row(
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .truncate()
+                                            .overflow_hidden()
                                             .text_size(TextSize::XSmall.px(&theme))
                                             .text_color(meta_ink)
                                             .tip(branch.name.clone())
-                                            .child(branch.name.clone()),
+                                            .child(EllipsizedLine::new(branch.name.clone())),
                                     )
                                     // Divergence is read on the open session's row;
                                     // every other row carries it in its hover card.
@@ -2650,12 +2653,12 @@ fn session_title(id: usize, title: SharedString, theme: Theme, running: bool) ->
             .debug_selector(|| "session-title".into())
             .flex_1()
             .min_w_0()
-            .truncate()
+            .overflow_hidden()
             .text_size(size)
             .line_height(line_height)
             .font_weight(weight)
             .text_color(color)
-            .child(title)
+            .child(EllipsizedLine::new(title))
             .into_any_element();
     }
     // Reduce-motion: keep the running signal (accent title) without the
@@ -2664,12 +2667,12 @@ fn session_title(id: usize, title: SharedString, theme: Theme, running: bool) ->
         return div()
             .flex_1()
             .min_w_0()
-            .truncate()
+            .overflow_hidden()
             .text_size(size)
             .line_height(line_height)
             .font_weight(weight)
             .text_color(theme.accent_text)
-            .child(title)
+            .child(EllipsizedLine::new(title))
             .into_any_element();
     }
     // The sweep catches the accent: ink at the edges, accent through the band
@@ -6226,6 +6229,26 @@ fn clamp_cursor(index: usize, count: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every text line of a session row ends in "…" inside the sidebar
+    /// (DESIGN.md: one truncating run per line). GPUI's `truncate()` never
+    /// cuts a flex child, so the lines clipped mid-glyph at the panel edge;
+    /// they are `EllipsizedLine`s, which cut at their painted width.
+    #[test]
+    fn session_row_lines_ellipsize_at_their_painted_width() {
+        let source = include_str!("sidebar.rs");
+        let start = source.find("fn session_title(").expect("session_title");
+        let end = start + source[start..].find("\n}\n").expect("fn end");
+        let title = &source[start..end];
+        assert_eq!(title.matches("EllipsizedLine::new(title)").count(), 2);
+        assert!(!title.contains(".truncate()"));
+        let start = source.find("// Line 2 — what was actually asked").expect("preview");
+        let end = start + source[start..].find("// Row actions live").expect("row end");
+        let lines = &source[start..end];
+        assert!(!lines.contains(".truncate()"), "a stock truncate clips mid-glyph");
+        // Preview, remote host, workspace and branch.
+        assert_eq!(lines.matches("EllipsizedLine::new(").count(), 4);
+    }
 
     /// A project mark shows itself, not a box: its slot paints no face and no
     /// hairline, and a logo fills the whole slot instead of sitting inside a

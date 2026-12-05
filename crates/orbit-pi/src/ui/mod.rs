@@ -54,6 +54,7 @@ pub(crate) mod style;
 pub(crate) mod switch;
 pub(crate) mod tab;
 pub(crate) mod table;
+pub(crate) mod text;
 pub(crate) mod toast;
 pub(crate) mod tooltip;
 pub(crate) mod tree;

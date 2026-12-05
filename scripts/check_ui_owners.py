@@ -60,6 +60,7 @@ TYPES = {
     "PickerRow": "ui/row.rs",
     "Column": "ui/table.rs",
     "TileLook": "ui/glyph.rs",
+    "EllipsizedLine": "ui/text.rs",
 }
 
 # Owning functions: name → the one file that defines it (top level only).
