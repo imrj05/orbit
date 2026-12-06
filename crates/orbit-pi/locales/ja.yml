@@ -1935,6 +1935,7 @@ providers.note_amazon_bedrock: "または環境の AWS 認証情報（プロフ�
 providers.note_cloudflare_gateway: "CLOUDFLARE_ACCOUNT_ID と CLOUDFLARE_GATEWAY_ID も必要です。"
 providers.note_cloudflare_workers_ai: "CLOUDFLARE_ACCOUNT_ID も必要です。"
 auth.sign_in_timed_out: "サインイン要求がタイムアウトしました。もう一度お試しください。"
+providers.default_account: "デフォルト"
 auth.interrupted_by_restart: "再起動により中断"
 auth.completed_while_restarting: "Orbit の再起動中に完了"
 auth.login_failed: "ログインに失敗しました"

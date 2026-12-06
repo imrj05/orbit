@@ -1980,3 +1980,18 @@ fn previous_shares_count_the_window_before_under_the_same_filter() {
     let all = scope(&index, DateRange::for_preset(RangePreset::All, now));
     assert!(previous_shares(&index, &all.filter).is_none());
 }
+
+/// An extra provider account is an alias id (`openai-codex~work`). The Usage
+/// page's provider row and its Provider filter must name the provider and the
+/// account, never print the raw `~` id.
+#[test]
+fn provider_labels_name_an_extra_account_by_its_provider_and_account() {
+    assert_eq!(provider_label("openai-codex"), "Openai codex");
+    // A slug no store knows: the label falls back to the slug, which is what a
+    // store that has not published yet produces.
+    assert_eq!(
+        provider_label("openai-codex~label-test"),
+        "Openai codex · label-test"
+    );
+    assert!(!provider_label("openai-codex~label-test").contains('~'));
+}

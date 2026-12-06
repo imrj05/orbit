@@ -1935,6 +1935,7 @@ providers.note_amazon_bedrock: "Oder AWS-Anmeldedaten aus der Umgebung (Profil, 
 providers.note_cloudflare_gateway: "Benötigt außerdem CLOUDFLARE_ACCOUNT_ID und CLOUDFLARE_GATEWAY_ID."
 providers.note_cloudflare_workers_ai: "Benötigt außerdem CLOUDFLARE_ACCOUNT_ID."
 auth.sign_in_timed_out: "Die Anmeldeanfrage hat das Zeitlimit überschritten. Versuche es erneut."
+providers.default_account: "Standard"
 auth.interrupted_by_restart: "durch Neustart unterbrochen"
 auth.completed_while_restarting: "während des Neustarts von Orbit abgeschlossen"
 auth.login_failed: "Anmeldung fehlgeschlagen"

@@ -1937,6 +1937,7 @@ providers.note_amazon_bedrock: "Or ambient AWS credentials (profile, IAM keys, S
 providers.note_cloudflare_gateway: "Also needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_GATEWAY_ID."
 providers.note_cloudflare_workers_ai: "Also needs CLOUDFLARE_ACCOUNT_ID."
 auth.sign_in_timed_out: "The sign-in request timed out. Try again."
+providers.default_account: "Default"
 auth.interrupted_by_restart: "interrupted by restart"
 auth.completed_while_restarting: "completed while Orbit restarted"
 auth.login_failed: "login failed"

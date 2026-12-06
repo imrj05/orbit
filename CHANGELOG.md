@@ -15,6 +15,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LC_CTYPE`). An explicit `LC_ALL` or `LC_CTYPE` is left untouched.
 - **Less idle rendering on the new-task page.** The default dithered backdrop
   stays still. Choose **Full** motion to animate it while Orbit is in front.
+- **An extra provider account keeps its usage card.** An installed `quota.list`
+  patch older than the account answers "unsupported" for `<provider>~<slug>`;
+  that empty answer no longer replaces the reading the bundled bridge fetched,
+  so the account stays in the top-bar usage popover and the menu-bar panel
+  instead of disappearing until the next snapshot. The Usage page's provider
+  row and Provider filter also read as the provider plus the account instead of
+  printing the raw alias id.
+
+- **Two accounts of one provider are told apart.** The provider's own
+  credential now reads `ChatGPT (Codex) · Default` beside
+  `ChatGPT (Codex) · Work` in the usage cards, the model picker and Settings →
+  Providers, so a reading is never taken for the other account's. The tag
+  appears only while that provider has an extra account.
 
 - **The menu-bar icon is a live dial (macOS).** While a quota window is
   being tracked, the status item draws a small 270° dial filled to the

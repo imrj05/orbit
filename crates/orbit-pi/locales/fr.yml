@@ -1935,6 +1935,7 @@ providers.note_amazon_bedrock: "Ou des identifiants AWS ambiants (profil, clés 
 providers.note_cloudflare_gateway: "Nécessite aussi CLOUDFLARE_ACCOUNT_ID et CLOUDFLARE_GATEWAY_ID."
 providers.note_cloudflare_workers_ai: "Nécessite aussi CLOUDFLARE_ACCOUNT_ID."
 auth.sign_in_timed_out: "La demande de connexion a expiré. Réessayez."
+providers.default_account: "Par défaut"
 auth.interrupted_by_restart: "interrompu par le redémarrage"
 auth.completed_while_restarting: "terminé pendant le redémarrage d'Orbit"
 auth.login_failed: "échec de la connexion"

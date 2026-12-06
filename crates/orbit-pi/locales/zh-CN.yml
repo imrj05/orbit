@@ -1935,6 +1935,7 @@ providers.note_amazon_bedrock: "或使用环境中的 AWS 凭证（profile、IAM
 providers.note_cloudflare_gateway: "还需要 CLOUDFLARE_ACCOUNT_ID 和 CLOUDFLARE_GATEWAY_ID。"
 providers.note_cloudflare_workers_ai: "还需要 CLOUDFLARE_ACCOUNT_ID。"
 auth.sign_in_timed_out: "登录请求超时。请重试。"
+providers.default_account: "默认"
 auth.interrupted_by_restart: "因重启而中断"
 auth.completed_while_restarting: "在 Orbit 重启期间已完成"
 auth.login_failed: "登录失败"

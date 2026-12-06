@@ -56,6 +56,13 @@ const LEGACY_STORE: &str = "provider-accounts.json";
 static LABELS: std::sync::RwLock<BTreeMap<String, String>> =
     std::sync::RwLock::new(BTreeMap::new());
 
+/// Provider ids that have at least one extra account, published with
+/// [`LABELS`]. The provider's own credential has no profile of its own, so
+/// this is the only way to know a bare id is one account among several and
+/// label it as the Default one.
+static PROVIDERS_WITH_ACCOUNTS: std::sync::RwLock<BTreeSet<String>> =
+    std::sync::RwLock::new(BTreeSet::new());
+
 /// `openai-codex~work` → `("openai-codex", "work")`; `None` for a plain id.
 pub(crate) fn split_alias(id: &str) -> Option<(&str, &str)> {
     id.split_once('~')
@@ -67,6 +74,16 @@ pub(crate) fn alias_label(alias: &str) -> Option<String> {
     LABELS.read().ok()?.get(alias).cloned()
 }
 
+/// Whether `provider` has an extra account beside its own credential, as last
+/// read from the store. Its bare id is then the Default account, not the whole
+/// provider, so its label says so.
+pub(crate) fn has_extra_accounts(provider: &str) -> bool {
+    split_alias(provider).is_none()
+        && PROVIDERS_WITH_ACCOUNTS
+            .read()
+            .is_ok_and(|providers| providers.contains(provider))
+}
+
 fn publish_labels(data: &Metadata) {
     if let Ok(mut labels) = LABELS.write() {
         *labels = data
@@ -75,6 +92,17 @@ fn publish_labels(data: &Metadata) {
             .map(|profile| (profile.alias.clone(), profile.label.clone()))
             .collect();
     }
+    if let Ok(mut providers) = PROVIDERS_WITH_ACCOUNTS.write() {
+        *providers = providers_with_accounts(data);
+    }
+}
+
+/// The provider ids a store holds extra accounts for.
+fn providers_with_accounts(data: &Metadata) -> BTreeSet<String> {
+    data.profiles
+        .values()
+        .map(|profile| profile.provider.clone())
+        .collect()
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -612,6 +640,32 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// The store's per-provider index is what lets a bare provider id be
+    /// labeled as the Default account, so it must name the provider behind
+    /// every extra account — not the alias.
+    #[test]
+    fn the_store_indexes_the_provider_behind_every_account() {
+        let data: Metadata = serde_json::from_value(serde_json::json!({
+            "version": 2,
+            "profiles": {
+                "account-1": {"provider": "openai-codex", "label": "Work",
+                              "alias": "openai-codex~work"},
+                "account-2": {"provider": "openai-codex", "label": "Personal",
+                              "alias": "openai-codex~personal"},
+                "account-3": {"provider": "anthropic", "label": "Client",
+                              "alias": "anthropic~client"}
+            }
+        }))
+        .unwrap();
+        let providers = providers_with_accounts(&data);
+        assert_eq!(providers.len(), 2);
+        assert!(providers.contains("openai-codex"));
+        assert!(providers.contains("anthropic"));
+        assert!(!providers.contains("openai-codex~work"));
+        // An empty store indexes nothing, so no label says "Default".
+        assert!(providers_with_accounts(&Metadata::default()).is_empty());
     }
 
     #[test]

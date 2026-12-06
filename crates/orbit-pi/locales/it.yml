@@ -1935,6 +1935,7 @@ providers.note_amazon_bedrock: "Oppure credenziali AWS dall'ambiente (profilo, c
 providers.note_cloudflare_gateway: "Richiede anche CLOUDFLARE_ACCOUNT_ID e CLOUDFLARE_GATEWAY_ID."
 providers.note_cloudflare_workers_ai: "Richiede anche CLOUDFLARE_ACCOUNT_ID."
 auth.sign_in_timed_out: "La richiesta di accesso è scaduta. Riprova."
+providers.default_account: "Predefinito"
 auth.interrupted_by_restart: "interrotto dal riavvio"
 auth.completed_while_restarting: "completato durante il riavvio di Orbit"
 auth.login_failed: "accesso non riuscito"

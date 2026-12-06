@@ -1935,6 +1935,7 @@ providers.note_amazon_bedrock: "O credenciales de AWS del entorno (perfil, clave
 providers.note_cloudflare_gateway: "También necesita CLOUDFLARE_ACCOUNT_ID y CLOUDFLARE_GATEWAY_ID."
 providers.note_cloudflare_workers_ai: "También necesita CLOUDFLARE_ACCOUNT_ID."
 auth.sign_in_timed_out: "La solicitud de inicio de sesión agotó el tiempo de espera. Inténtalo de nuevo."
+providers.default_account: "Predeterminado"
 auth.interrupted_by_restart: "interrumpido por el reinicio"
 auth.completed_while_restarting: "completado mientras Orbit se reiniciaba"
 auth.login_failed: "error de inicio de sesión"
