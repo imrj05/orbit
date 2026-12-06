@@ -124,6 +124,7 @@
       "shortcuts": "ショートカット",
       "changelog": "変更履歴",
       "github": "GitHub",
+      "x": "X (Twitter)",
       "pi": "pi コーディングエージェント",
       "reportIssue": "問題を報告",
       "email": "メール",
@@ -134,7 +135,9 @@
     },
     "latest": "最新",
     "release": "バージョン {tag}",
-    "copyright": "© {year} Orbit"
+    "copyright": "© {year} Orbit",
+    "madeBy": "<heart>♥</heart> を込めて制作：<link>{name}</link>",
+    "love": "愛"
   },
   "download": {
     "download": "ダウンロード",

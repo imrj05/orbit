@@ -124,6 +124,7 @@
       "shortcuts": "단축키",
       "changelog": "변경 내역",
       "github": "GitHub",
+      "x": "X (Twitter)",
       "pi": "pi 코딩 에이전트",
       "reportIssue": "문제 신고",
       "email": "이메일",
@@ -134,7 +135,9 @@
     },
     "latest": "최신",
     "release": "버전 {tag}",
-    "copyright": "© {year} Orbit"
+    "copyright": "© {year} Orbit",
+    "madeBy": "<link>{name}</link>이 <heart>♥</heart>을 담아 제작",
+    "love": "사랑"
   },
   "download": {
     "download": "다운로드",

@@ -124,6 +124,7 @@
       "shortcuts": "Atajos",
       "changelog": "Novedades",
       "github": "GitHub",
+      "x": "X (Twitter)",
       "pi": "agente de código pi",
       "reportIssue": "Reportar un problema",
       "email": "Correo",
@@ -134,7 +135,9 @@
     },
     "latest": "Última",
     "release": "Versión {tag}",
-    "copyright": "© {year} Orbit"
+    "copyright": "© {year} Orbit",
+    "madeBy": "Hecho con <heart>♥</heart> por <link>{name}</link>",
+    "love": "amor"
   },
   "download": {
     "download": "Descargar",

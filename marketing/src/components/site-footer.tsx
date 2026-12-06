@@ -1,10 +1,11 @@
 import Link from "next/link";
-import { GithubIcon } from "@hugeicons/core-free-icons";
+import { GithubIcon, NewTwitterIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
 import { OrbitWordmark } from "@/components/brand";
 import { Band, Shell } from "@/components/ui";
 import { getT } from "@/i18n/t";
+import type { RichTags } from "@/i18n/t";
 import { DEFAULT_LOCALE, type Locale } from "@/i18n/config";
 import { localeHref } from "@/i18n/links";
 import { getLatestRelease } from "@/lib/releases";
@@ -39,6 +40,7 @@ const COLUMNS = [
     id: "elsewhere",
     links: [
       { id: "github", href: SITE.github, external: true },
+      { id: "x", href: SITE.twitterUrl, external: true },
       {
         id: "pi",
         href: "https://github.com/earendil-works/pi",
@@ -72,6 +74,29 @@ export async function SiteFooter({
   locale?: Locale;
 } = {}) {
   const t = getT(locale, "footer");
+  const rich: RichTags = {
+    link: (chunks) => (
+      <a
+        href={SITE.portfolio}
+        target="_blank"
+        rel="noreferrer"
+        className="text-ink-2 no-underline transition-colors hover:text-ink"
+      >
+        {chunks}
+      </a>
+    ),
+    // U+2665 carries almost no side bearing, so the word spaces around it
+    // collapse: give the glyph its own optical padding. Screen readers get the
+    // word instead of "black heart suit".
+    heart: (chunks) => (
+      <>
+        <span aria-hidden="true" className="mx-[0.18em] text-heart">
+          {chunks}
+        </span>
+        <span className="sr-only">{t("love")}</span>
+      </>
+    ),
+  };
   const release = await getLatestRelease();
   const year = new Date().getFullYear();
 
@@ -101,6 +126,15 @@ export async function SiteFooter({
                 >
                   <HugeiconsIcon icon={GithubIcon} className="size-4" />
                   {t("links.github")}
+                </a>
+                <a
+                  href={SITE.twitterUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={PILL}
+                >
+                  <HugeiconsIcon icon={NewTwitterIcon} className="size-4" />
+                  {t("links.x")}
                 </a>
               </div>
 
@@ -152,7 +186,13 @@ export async function SiteFooter({
         </Band>
 
         <Band className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-edge-subtle py-6 text-[12px] text-ink-3">
-          <p>{t("copyright", { year })}</p>
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>{t("copyright", { year })}</span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {t.rich("madeBy", { ...rich, name: SITE.author })}
+            </span>
+          </p>
           <p className="flex flex-wrap items-center gap-x-5 gap-y-2">
             {release ? (
               <Link
