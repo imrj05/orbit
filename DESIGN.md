@@ -776,6 +776,15 @@ other modal floated on `surface_elevated`.
 - Sidebar rows: 28px tall, 6px radius, 14px icon (Small) in a fixed 20px slot, label in
   `text_secondary`/`text_muted`; hover fills `surface_hover`; the active destination is
   marked by `surface_selected` fill with `selection_fg`, never by accent color alone.
+- The open navigation row (a sidebar session, a Settings section) also carries the
+  "you are here" bar: `ui::row::nav_indicator`, a 2px `accent_text` stroke on the
+  leading edge, inset 6px top and bottom, laid over the wash. It is `accent_text`, not
+  `accent`, because a custom accent's fill is the raw swatch while its text role is
+  held at 4.5:1; the bar clears 3:1 on the panel and the selected wash in every palette
+  with every accent (`the_nav_indicator_reads_on_every_palette_and_accent`). Hover and
+  the keyboard cursor never show it, and the row holds no second accent mark: the
+  Settings row's glyph takes the label's ink. Master-detail lists (Git History, Skills)
+  and tabs keep the wash alone; the bar is for navigation destinations.
 - A running session row leads with a small accent arc turning in place and its title
   carries a shimmer — an accent highlight band swept left-to-right across the ink on a 2s
   loop. This is the only per-row motion in the sidebar; a settled row is still.

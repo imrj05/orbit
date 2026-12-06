@@ -20,7 +20,7 @@ use crate::theme::tokens::{
 use crate::ui::button::IconButton;
 use crate::ui::field::search_field;
 use crate::ui::popover::{popover_picker, PopoverExt};
-use crate::ui::row::{nav_row, nav_row_fill, NavRowHeight};
+use crate::ui::row::{nav_indicator, nav_row, nav_row_fill, NavRowHeight};
 
 /// How far a grouped session row sits in from its project header: the
 /// header's hairline, its leading inset and the chevron column, plus the gap
@@ -2629,6 +2629,9 @@ pub(crate) fn render_side_row(
                     ),
                 ));
             }
+            // The open session carries the accent "you are here" bar over
+            // its wash; hover and the keyboard cursor never do.
+            let card = nav_indicator(card, active, &theme);
             row = row.child(crate::motion::hover(
                 card,
                 row_name,

@@ -807,11 +807,15 @@ impl OrbitApp {
                                                 app.activate_settings_nav_row(index, cx);
                                             });
                                         })
+                                        // The leading bar carries the accent;
+                                        // the open row's glyph takes the
+                                        // label's ink, so the row holds one
+                                        // accent mark, not two.
                                         .child(icon(
                                             section_icon,
                                             IconSize::Medium.px(&theme),
                                             if selected {
-                                                theme.accent_text
+                                                theme.text_primary
                                             } else {
                                                 theme.text_muted
                                             },
@@ -840,7 +844,8 @@ impl OrbitApp {
                                     // The open section holds its wash; the
                                     // others fade it in under the pointer.
                                     let row = if selected {
-                                        row.into_any_element()
+                                        crate::ui::row::nav_indicator(row, true, &theme)
+                                            .into_any_element()
                                     } else {
                                         crate::motion::hover(
                                             row,

@@ -634,3 +634,35 @@ pub(crate) fn nav_row_fill(theme: &Theme, selected: bool, cursor: bool) -> crate
         crate::motion::Hover::over(cursor.then_some(theme.hover_wash()), theme.hover_wash())
     }
 }
+
+/// The "you are here" mark on the open navigation row: a 2px bar of
+/// `accent_text` on the row's leading edge, inset from its top and bottom so
+/// it clears the corners. It rides on top of the selected wash, so the open row
+/// reads as the destination and not just a brighter hover. `accent_text`
+/// rather than `accent`: a custom accent's fill is the raw swatch (Gin is
+/// almost white), while its text role is held at 4.5:1 on every surface and
+/// row wash (`the_nav_indicator_reads_on_every_palette_and_accent`).
+///
+/// The caller keeps the row's frame; this only positions the row and lays the
+/// bar over it, so it works on a sidebar session card and a Settings nav row
+/// alike. Rows that are not `selected` are returned untouched.
+pub(crate) fn nav_indicator<E: Styled + ParentElement>(el: E, selected: bool, theme: &Theme) -> E {
+    if !selected {
+        return el;
+    }
+    el.relative().child(
+        div()
+            .debug_selector(|| "nav-indicator".to_string())
+            .absolute()
+            .left_0()
+            .top(DynamicSpacing::Base06.px(theme))
+            .bottom(DynamicSpacing::Base06.px(theme))
+            .w(NAV_INDICATOR_WIDTH)
+            .rounded_full()
+            .bg(theme.accent_text),
+    )
+}
+
+/// The indicator's width: the caret's 2px, the other accent stroke in the
+/// app. A fixed hairline weight, so it does not grow with UI density.
+const NAV_INDICATOR_WIDTH: gpui::Pixels = gpui::px(2.);

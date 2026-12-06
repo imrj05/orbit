@@ -795,6 +795,35 @@ mod tests {
         }
     }
 
+    /// The open navigation row's leading bar (`ui::row::nav_indicator`) is a
+    /// graphic mark, so it must clear 3:1 against the panel it sits on and the
+    /// selected wash it is painted over, in every palette and with every
+    /// accent the user can pick, the palette's own included.
+    #[test]
+    fn the_nav_indicator_reads_on_every_palette_and_accent() {
+        for color in AccentColor::ALL {
+            for id in ThemeId::ALL {
+                let theme = color.apply(Theme::for_id(id));
+                let bar = theme.accent_text;
+                for (role, under) in [
+                    ("surface", theme.surface),
+                    ("background", theme.background),
+                    ("selected row", theme.surface_selected),
+                    (
+                        "selected row on its panel",
+                        over(theme.selected_wash(), theme.surface),
+                    ),
+                ] {
+                    let ratio = contrast(bar, under);
+                    assert!(
+                        ratio >= 3.0,
+                        "{color:?} {id:?}: the bar is {ratio:.2}:1 on the {role}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn persistence_errors_are_returned() {
         let dir =
