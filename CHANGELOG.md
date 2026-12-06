@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.24] - 2026-12-06
+
 - **Non-ASCII paths no longer garble in the terminal.** An Orbit opened from
   Finder or the Dock inherits no `LANG`, so its shells ran in the `C` locale
   and zsh drew a Chinese working directory as `\M-...` escapes. A terminal
@@ -3625,7 +3627,7 @@ not asked on every turn.
 - In-transcript find (⌘F) and a full-window image lightbox.
 - Native macOS app bundle, Developer-ID signed and notarizable.
 
-[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.23...HEAD
+[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.24...HEAD
 [0.0.1]: https://github.com/imrj05/orbit/releases/tag/v0.0.1
 [0.0.2]: https://github.com/imrj05/orbit/releases/tag/v0.0.2
 [0.0.3]: https://github.com/imrj05/orbit/releases/tag/v0.0.3
@@ -3669,3 +3671,4 @@ not asked on every turn.
 [0.2.21]: https://github.com/imrj05/orbit/releases/tag/v0.2.21
 [0.2.22]: https://github.com/imrj05/orbit/releases/tag/v0.2.22
 [0.2.23]: https://github.com/imrj05/orbit/releases/tag/v0.2.23
+[0.2.24]: https://github.com/imrj05/orbit/releases/tag/v0.2.24
