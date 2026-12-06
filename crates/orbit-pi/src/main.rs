@@ -58,6 +58,7 @@ mod commit_message;
 mod commit_model;
 mod composer;
 mod composer_send;
+mod computer_permissions;
 mod context_meter;
 mod custom_ui;
 mod dialog;

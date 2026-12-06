@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LC_CTYPE`). An explicit `LC_ALL` or `LC_CTYPE` is left untouched.
 - **Less idle rendering on the new-task page.** The default dithered backdrop
   stays still. Choose **Full** motion to animate it while Orbit is in front.
+- **macOS computer use, consent-gated.**
+  Orbit now includes the [computer-use helper](docs/computer-use.md) on macOS and updates it with the app. Older standalone copies are ignored and left in place. Review a single window with a preview before sharing, confirm individual button presses, or record a silent walkthrough locally. **Settings → Permissions → Computer use** has an off-by-default master switch. Enabling requests the necessary macOS grants; switching off blocks operations even in Full access and retains per-tool preferences. macOS lists the grants under **Orbit Computer Use**, not Orbit: the helper runs as its own app, so Orbit, pi and the agent's shell commands never receive screen or Accessibility access through it. In Supervised and Auto-accept edits, the approval bar no longer asks before the tool's own confirmation; a Permissions rule for other tools still applies. Building from source without Swift 6 now skips the helper with a warning instead of failing, and rebuilding Orbit no longer resets the helper's macOS grants unless the helper changed. The helper reports Orbit's version, and apps with “Orbit” in their name are no longer refused as targets.
+
 - **An extra provider account keeps its usage card.** An installed `quota.list`
   patch older than the account answers "unsupported" for `<provider>~<slug>`;
   that empty answer no longer replaces the reading the bundled bridge fetched,

@@ -1,0 +1,104 @@
+import Foundation
+
+// No AppKit initialization, window discovery, AX access or capture in this target.
+@main enum PolicyTests {
+    static func permissions() throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: temp) }
+        let directory = temp.appendingPathComponent(".orbit-pi")
+        let file = directory.appendingPathComponent("computer-use-permissions.json")
+        let operations: [Operation] = [.snapshot, .record, .buttons, .press]
+        func expect(_ denied: [Operation]) throws {
+            for op in operations {
+                do {
+                    try Policy.requireUnblocked(op, directory: directory)
+                    precondition(!denied.contains(op), "Unexpectedly permitted \(op)")
+                } catch Refusal.blocked { precondition(denied.contains(op), "Unexpectedly blocked \(op)") }
+            }
+        }
+        try expect(operations) // first run; no settings directory
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+        try expect(operations) // directory exists, policy absent
+        for mask in 0..<16 {
+            let denied = operations.enumerated().compactMap { mask & (1 << $0.offset) != 0 ? $0.element : nil }
+            let blocked = String(decoding: try JSONEncoder().encode(denied.map(\.rawValue)), as: UTF8.self)
+            for enabled: Bool? in [true, false, nil] {
+                let field = enabled.map { "\"enabled\":\($0)," } ?? ""
+                try Data("{\(field)\"blocked\":\(blocked)}".utf8).write(to: file, options: .atomic)
+                let rules = try Policy.load(directory: directory)
+                let on = enabled == true
+                precondition((rules.enabled == true) == on && rules.blocked == denied)
+                precondition(rules.needsScreen == (on && denied.count < operations.count))
+                precondition(rules.needsAccessibility == (on && (!denied.contains(.buttons) || !denied.contains(.press))))
+                try expect(on ? denied : operations) // fresh read after every replacement
+            }
+        }
+        for invalid in ["", "{", "{}", "null", "[]", #"{"blocked":true}"#, #"{"blocked":"record"}"#,
+                        #"{"blocked":["press","other"]}"#, #"{"blocked":[null]}"#, #"{"blocked":[],"allow":[]}"#,
+                        #"{"enabled":true}"#, #"{"enabled":1,"blocked":[]}"#, #"{"enabled":0,"blocked":[]}"#,
+                        #"{"enabled":null,"blocked":[]}"#, #"{"enabled":"true","blocked":[]}"#,
+                        #"{"enabled":true,"enabled":false,"blocked":[]}"#, #"{"enabled":true,"\u0065nabled":true,"blocked":[]}"#,
+                        #"{"enabled":true,"blocked":[],"blocked":["press"]}"#, #"{"enabled":true,"blocked":[],"x":false}"#,
+                        #"{"blocked":[],"blocked":["press"]}"#, #"{"blocked":["press",]}"#, #"{"blocked":[],}"#,
+                        #"{"blocked":[]}garbage"#, String(repeating: " ", count: 4096) + #"{"blocked":[]}"#] {
+            try Data(invalid.utf8).write(to: file)
+            do {
+                _ = try Policy.load(directory: directory)
+                preconditionFailure("Malformed policy accepted: \(invalid)")
+            } catch Refusal.blocked {}
+            try expect(operations)
+        }
+        try fm.removeItem(at: file)
+        try fm.createSymbolicLink(at: file, withDestinationURL: temp.appendingPathComponent("missing"))
+        try expect(operations) // dangling link is not a missing policy
+        try fm.removeItem(at: file)
+        try fm.createDirectory(at: file, withIntermediateDirectories: false)
+        try expect(operations) // existing but unreadable as a regular file
+    }
+
+    static func main() throws {
+        try permissions()
+        for op in [Operation.snapshot, .record, .buttons, .press] {
+            precondition(Operation(arguments: ["helper", op.rawValue]) == op)
+            precondition(Operation(arguments: ["helper", op.rawValue, "target"]) == nil)
+        }
+        for args in [[], ["helper"], ["helper", "--window=1"], ["helper", "PRESS"],
+                     ["helper", "permission-status"], ["helper", "request-permissions"]] {
+            precondition(Operation(arguments: args) == nil)
+        }
+        for (id, name, exe) in [
+            ("com.apple.SecurityAgent", "SecurityAgent", "/System/Library/CoreServices/SecurityAgent"),
+            ("com.apple.systempreferences", "System Settings", "/System/Applications/System Settings.app"),
+            ("com.apple.new-permission-ui", "New prompt", "/System/Library/new"),
+            ("dev.orbit.pi.alpha", "Editor", "/Applications/Editor"),
+            ("org.example.app", "Editor", "/tmp/debug/orbit-pi"),
+            ("org.example.app", "Orbit Computer Use", "/Applications/Helper"),
+            ("", "Unidentified", "/Applications/Unknown"),
+            ("dev.orbit.pi.computer-use", "Helper", "/Applications/Helper"),
+            ("org.example.app", "Helper", "/Applications/Helper.app/Contents/MacOS/orbit-computer-use"),
+        ] { precondition(!Policy.eligible(bundle: id, name: name, executable: exe)) }
+        // Orbit's helper is never a target, not even to look at.
+        precondition(!Policy.eligible(bundle: "dev.orbit.pi.computer-use", name: "Orbit Computer Use", executable: "/x/orbit-computer-use", operation: .snapshot))
+        // The word "orbit" alone doesn't exclude an unrelated app.
+        precondition(Policy.eligible(bundle: "com.example.orbital", name: "Orbital", executable: "/Applications/Orbital.app/Contents/MacOS/Orbital"))
+        precondition(Policy.eligible(bundle: "com.example.Notes", name: "Orbit Notes", executable: "/Applications/Orbit Notes.app/Contents/MacOS/Orbit Notes"))
+        precondition(Policy.eligible(bundle: "com.apple.TextEdit", name: "TextEdit", executable: "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit"))
+        precondition(Policy.eligible(bundle: "com.example.Test", name: "Example", executable: "/Applications/Example.app/Contents/MacOS/Example"))
+        for op in [Operation.snapshot, .record, .buttons, .press] {
+            precondition(Policy.eligible(bundle: "dev.orbit.pi", name: "Orbit", executable: "/Applications/Orbit.app", operation: op) == (op == .snapshot || op == .record))
+        }
+        for s in ["", " ", "OK\nCancel", "\u{1b}[31m", "\u{202e}Press", "A\u{2028}B", String(repeating: "é", count: 49)] {
+            precondition(!Policy.plain(s, bytes: 96))
+        }
+        precondition(Policy.plain("保存する", bytes: 96))
+        let landscape = try Policy.dimensions(CGSize(width: 8192, height: 4096))
+        let portrait = try Policy.dimensions(CGSize(width: 601, height: 1201))
+        precondition(landscape == (1280, 640) && portrait == (600, 1200))
+        for size in [CGSize(width: 0, height: 0), CGSize(width: CGFloat.infinity, height: 15), CGSize(width: 64, height: CGFloat.nan)] {
+            precondition((try? Policy.dimensions(size)) == nil)
+        }
+        print("Passed permissions, CLI, protected-owner, label-safety and capture-dimension checks.")
+    }
+}

@@ -42,6 +42,8 @@ slots; catalog additions/removals can reassign them):
 
 **Chat and transcript**
 
+- [Computer use on macOS](docs/computer-use.md) is bundled with Orbit and off by default: enable it in **Settings → Permissions → Computer use**, grant the macOS permissions it needs, then choose **+ → Start a computer-use task…** in a local chat to review a window, inspect or press a labeled button, or save a short silent recording. You choose the target each time.
+
 - Chat-style agent sessions — composer with model selection, thinking effort, follow-up queueing, mid-run steering, cancel, and streaming replies
 - The idle send control expands to name its action when a draft is ready; Reduce Motion shows the final state immediately.
 - Tooltips and update-notice actions use subtle transitions that respect Reduce Motion.

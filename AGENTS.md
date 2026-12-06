@@ -102,7 +102,9 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/app/settings.rs   Settings surface: General/Runtime/Agent/Skills/Subagents/Permissions/Plugins/Models/Appearance/Providers/About (+ provider CRUD, plugin install, model list)
   src/app/permissions_ui.rs  Settings → Permissions: baseline select, scope chips (every session /
                         main only / one subagent), one row per tool family with Inherit·Allow·Ask·Deny,
-                        the resolved value, and its pattern rules + inline add form
+                        the resolved value, and its pattern rules + inline add form; plus the macOS
+                        Computer use section (master switch, per-operation Needs approval / Blocked,
+                        the helper's own Screen Recording / Accessibility status, Request permissions)
   src/app/skills_ui.rs  Settings → Skills master-detail page and its controllers
   src/app/subagents_ui.rs  Settings → Subagents: master-detail list (builtins / user files) + the detail form (tier, mode, model, thinking, description, prompt, model-facing preview), with create/duplicate/rename/disable/delete/undo/reset
   src/app/mcp_ui.rs     Settings → MCP: server list, add/edit modal, probe/apply lifecycle
@@ -251,6 +253,9 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/permissions.rs    per-command / per-agent permission rules: tool families, scope, glob matching,
                         `~/.orbit-pi/access-rules.json` (the guard reads it fresh per call), lenient + atomic;
                         see docs/permissions.md
+  src/computer_permissions.rs  computer-use policy (D27): `~/.orbit-pi/computer-use-permissions.json`
+                        (off by default, per-operation blocks; strict, never overwritten when invalid)
+                        and the helper's `permission-status` / `request-permissions` replies
   src/layout.rs         persisted workbench layout: resizable panel sizes in `~/.orbit-pi/layout.json` (recorded on drag, flushed by the heartbeat once a drag settles)
   src/workflow.rs       workflow mode (Plan / Build / Ask): per-session persistence to `~/.orbit-pi/workflow.json`, which the workflow extension reads
   src/subagent_file.rs  the agent file format: a lenient reader for `~/.pi/agent/agents/*.md` and a surgical writer that changes only the five keys Orbit owns (name, description, model, thinking, tools), preserving comments, key order, foreign keys and the body
@@ -344,6 +349,24 @@ contrib/orbit-subagents-extension/  Orbit's bundled pi extension (loaded with
                         inherited guardrail extensions; log.js tees each child's
                         event lines into `~/.orbit-pi/subagent-logs/` for its live
                         Subagents entry (D24). All `node --test` covered
+contrib/orbit-computer-use-extension/  the macOS `computer_use` pi tool (D27):
+                        snapshot / buttons / press / record. Re-reads the policy
+                        file before asking, before launching the helper and before
+                        returning; never runs remote or in a subagent. SKILL.md is
+                        the `orbit-computer-use` skill. Shipped *inside* the helper
+                        bundle (Contents/Resources), not under `~/.orbit-pi/`, and
+                        loaded with `--extension` + `--skill`; `node --test` covered
+contrib/orbit-computer-use-helper/  the native Swift helper, `Orbit Computer Use.app`,
+                        nested at `Contents/Helpers/` (and in OUT_DIR for `bacon run`).
+                        Relaunches itself as its own responsible process
+                        (Responsibility.swift) so macOS grants belong to it, not
+                        Orbit; window picker + consent (main.swift), AX buttons and
+                        press (Accessibility.swift), window recording
+                        (Recording.swift), shared policy (Policy.swift, tested by
+                        tests/PolicyTests.swift). Built and signed by
+                        scripts/build-computer-use.sh (from build.rs, run-bundled.sh,
+                        make-dmg.sh), which reuses an unchanged signed bundle so
+                        grants survive rebuilds. Guide: docs/computer-use.md
 assets/icons/           logo-icon.png app-icon source + icon.icns / icon.ico / icon.png
                         + alpha-logo.png / alpha-logo.icns (macOS debug builds)
 PRODUCT.md  INTENT.md  README.md  AGENTS.md  PRIVACY.md

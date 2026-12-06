@@ -2657,8 +2657,9 @@ impl OrbitApp {
         let theme = theme::get(cx).for_floating();
         let this = cx.weak_entity();
         let mut list = div().w_full().flex().flex_col();
-        for (ix, (icon_path, label, hint)) in ADD_MENU_ITEMS.iter().enumerate() {
-            let highlighted = self.add_menu_highlight.selected(ADD_MENU_ITEMS.len()) == Some(ix);
+        let items = self.add_menu_items();
+        for (ix, (icon_path, label, hint)) in items.iter().enumerate() {
+            let highlighted = self.add_menu_highlight.selected(items.len()) == Some(ix);
             let this = this.clone();
             let entry = div().id(ElementId::NamedInteger("add-menu-row".into(), ix as u64));
             list = list.child(
@@ -2671,7 +2672,7 @@ impl OrbitApp {
                     .on_hover(move |hovered, _, cx| {
                         if *hovered {
                             this.update(cx, |app, cx| {
-                                if app.add_menu_highlight.selected(ADD_MENU_ITEMS.len()) != Some(ix)
+                                if app.add_menu_highlight.selected(items.len()) != Some(ix)
                                 {
                                     app.add_menu_highlight.highlight(ix);
                                     cx.notify();
@@ -2708,6 +2709,7 @@ impl OrbitApp {
         }
 
         let popup = picker_surface(div(), &theme)
+            .when(items.len() > 3, |menu| menu.w(picker::compact_width(&theme)))
             .py(picker::list_padding_y(&theme))
             .flex()
             .flex_col()

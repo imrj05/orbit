@@ -29,6 +29,8 @@ the Markdown you open (below):
   provider your `pi` agent is configured to use, exactly as the `pi` CLI does on
   its own. That traffic is governed by the provider's policy, not Orbit's.
 
+* **Computer use (bundled on macOS, off by default)** — after you choose a window and approve sharing, its screenshot or button labels become tool output in your pi session and are sent to the configured model. A recording saves a silent movie to the location you choose; only its path enters the conversation. A button press returns completion, not screen contents. Installing Orbit does not grant Screen Recording or Accessibility access. Turning computer use on asks macOS for the permissions required by unblocked operations; it doesn't capture anything. The switch and per-operation blocks are stored on this Mac in `~/.orbit-pi/computer-use-permissions.json`. These settings cannot grant unattended control. The helper does not monitor the desktop between requests. See [setup and limits](docs/computer-use.md).
+
 * **Images in Markdown** — an image in a GitHub issue or pull request body,
   or in an agent's reply, loads inline as soon as it is on screen. Its host
   sees an ordinary image request from your IP address, as a browser showing the

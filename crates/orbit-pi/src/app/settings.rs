@@ -8738,7 +8738,7 @@ impl OrbitApp {
         self.open_settings(cx);
     }
 
-    fn focus_settings_back(&mut self, window: &mut Window, cx: &App) {
+    pub(super) fn focus_settings_back(&mut self, window: &mut Window, cx: &App) {
         if !self.settings_open {
             self.settings_return_focus
                 .capture(&self.settings_back_focus, window, cx);

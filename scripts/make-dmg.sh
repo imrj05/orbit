@@ -129,9 +129,21 @@ make_app() {
 EOF
 
   chmod +x "$out/Contents/MacOS/$EXEC_NAME"
+  # Inspect the actual executable, including when SKIP_BUILD supplied it.
+  local helper_arch
+  helper_arch=$(lipo -archs "$out/Contents/MacOS/$EXEC_NAME")
+  case "$helper_arch" in
+    'arm64 x86_64'|'x86_64 arm64') helper_arch=universal ;;
+  esac
+  # Build outside the app, then copy the signed bundle in: the builder's reuse
+  # stamp must not end up inside Contents/Helpers, which codesign seals.
+  local helper_cache="target/package/computer-use-release-$helper_arch"
+  VERSION="$VERSION" scripts/build-computer-use.sh "$helper_cache" "$helper_arch" "$SIGN_ID"
+  mkdir -p "$out/Contents/Helpers"
+  ditto "$helper_cache/Orbit Computer Use.app" "$out/Contents/Helpers/Orbit Computer Use.app"
+
+  # The helper is already signed; seal the outer bundle last, without --deep.
   info "Signing .app with: $SIGN_ID"
-  # No `--deep`: the bundle carries no nested code, and `--deep` is deprecated
-  # and can stall `codesign` for a long time on a large universal binary.
   local args=(--force --sign "$SIGN_ID")
   # Hardened runtime and a secure timestamp need a real Developer ID; an
   # ad-hoc signature ("-") rejects them.

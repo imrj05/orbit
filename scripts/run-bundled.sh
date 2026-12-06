@@ -86,6 +86,20 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
+helper_arch=$(lipo -archs "$APP/Contents/MacOS/$EXEC_NAME")
+case "$helper_arch" in
+    'arm64 x86_64'|'x86_64 arm64') helper_arch=universal ;;
+esac
+# Build into a cache outside the app (rebuilt from scratch above) and copy the
+# signed bundle in: an unchanged helper keeps its signature, so macOS keeps its
+# Screen Recording / Accessibility grants across runs. ORBIT_DEV_SIGN_ID keeps
+# them across helper edits too.
+helper_cache="target/package/computer-use-$helper_arch"
+VERSION="$VERSION" ORBIT_SIGN_NO_TIMESTAMP=1 \
+    scripts/build-computer-use.sh "$helper_cache" "$helper_arch" "${ORBIT_DEV_SIGN_ID:--}"
+mkdir -p "$APP/Contents/Helpers"
+ditto "$helper_cache/Orbit Computer Use.app" "$APP/Contents/Helpers/Orbit Computer Use.app"
+
 # Ad-hoc signing gives the bundle its own identity — the identifier is what
 # macOS keys notification attribution and permission to.
 info "Ad-hoc signing as $BUNDLE_ID"
