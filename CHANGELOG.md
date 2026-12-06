@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Non-ASCII paths no longer garble in the terminal.** An Orbit opened from
+  Finder or the Dock inherits no `LANG`, so its shells ran in the `C` locale
+  and zsh drew a Chinese working directory as `\M-...` escapes. A terminal
+  tab now gets a UTF-8 locale when none is set (`LANG` from the system region,
+  e.g. `zh_CN.UTF-8`, else `en_US.UTF-8`; a non-UTF-8 `LANG` only gains
+  `LC_CTYPE`). An explicit `LC_ALL` or `LC_CTYPE` is left untouched.
 - **Less idle rendering on the new-task page.** The default dithered backdrop
   stays still. Choose **Full** motion to animate it while Orbit is in front.
 

@@ -406,6 +406,12 @@ impl TerminalSession {
         };
         options.env.insert("TERM".into(), "xterm-256color".into());
         options.env.insert("COLORTERM".into(), "truecolor".into());
+        #[cfg(unix)]
+        if let Some((key, value)) =
+            utf8_locale_env(|key| std::env::var(key).ok(), system_utf8_locale)
+        {
+            options.env.insert(key.into(), value);
+        }
 
         let pty = tty::new(
             &options,
@@ -458,6 +464,87 @@ impl Drop for TerminalSession {
         // plus a wait for the child.
         let _ = self.sender.send(Msg::Shutdown);
     }
+}
+
+/// The locale variable a shell needs to treat its bytes as UTF-8, if the
+/// inherited environment does not already say so.
+///
+/// An app opened from Finder or the Dock inherits no `LANG`, so the shell runs
+/// in the `C` locale: zsh prints a Chinese `cwd` in the prompt as `\M-...`
+/// escapes and line editing splits multibyte characters. Terminal.app and
+/// Alacritty set a UTF-8 locale for the same reason. An explicit `LC_ALL` or
+/// `LC_CTYPE` is the user's choice and is left alone; an unset `LANG` gets the
+/// system locale (`system` → e.g. `zh_CN.UTF-8`); a non-UTF-8 `LANG` keeps its
+/// messages and only gains a UTF-8 `LC_CTYPE`.
+#[cfg(unix)]
+fn utf8_locale_env(
+    var: impl Fn(&str) -> Option<String>,
+    system: impl FnOnce() -> Option<String>,
+) -> Option<(&'static str, String)> {
+    let set = |key: &str| var(key).filter(|value| !value.is_empty());
+    if set("LC_ALL").is_some() || set("LC_CTYPE").is_some() {
+        return None;
+    }
+    match set("LANG") {
+        Some(lang) if is_utf8_locale(&lang) => None,
+        Some(_) => Some(("LC_CTYPE", FALLBACK_UTF8_CTYPE.to_owned())),
+        None => Some((
+            "LANG",
+            system().unwrap_or_else(|| FALLBACK_UTF8_LANG.to_owned()),
+        )),
+    }
+}
+
+#[cfg(unix)]
+fn is_utf8_locale(locale: &str) -> bool {
+    let codeset = locale.split('@').next().unwrap_or(locale);
+    let codeset = codeset.rsplit_once('.').map_or("", |(_, codeset)| codeset);
+    codeset.eq_ignore_ascii_case("utf-8") || codeset.eq_ignore_ascii_case("utf8")
+}
+
+/// The ctype a non-UTF-8 `LANG` gains. It must also be valid on the far side of
+/// an `ssh` from this tab: macOS's ssh_config sends `LANG LC_*` and Debian/Ubuntu
+/// accept them, so macOS's bare `UTF-8` would make Linux hosts warn "cannot
+/// change locale (UTF-8)". `en_US.UTF-8` exists on macOS and nearly every Linux;
+/// glibc (2.35+) and musl also ship `C.UTF-8`.
+#[cfg(target_os = "macos")]
+const FALLBACK_UTF8_CTYPE: &str = "en_US.UTF-8";
+#[cfg(all(unix, not(target_os = "macos")))]
+const FALLBACK_UTF8_CTYPE: &str = "C.UTF-8";
+#[cfg(target_os = "macos")]
+const FALLBACK_UTF8_LANG: &str = "en_US.UTF-8";
+#[cfg(all(unix, not(target_os = "macos")))]
+const FALLBACK_UTF8_LANG: &str = "C.UTF-8";
+
+/// The user's macOS region as a UTF-8 POSIX locale (`zh_CN.UTF-8`), only when
+/// the system actually ships it.
+#[cfg(target_os = "macos")]
+fn system_utf8_locale() -> Option<String> {
+    use objc2_foundation::NSLocale;
+
+    let identifier = NSLocale::currentLocale().localeIdentifier().to_string();
+    let name = posix_utf8_locale(&identifier)?;
+    std::path::Path::new("/usr/share/locale")
+        .join(&name)
+        .is_dir()
+        .then_some(name)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn system_utf8_locale() -> Option<String> {
+    None
+}
+
+/// `zh-Hans_CN` / `en_US@rg=cnzzzz` → `zh_CN.UTF-8` / `en_US.UTF-8`.
+#[cfg(unix)]
+fn posix_utf8_locale(identifier: &str) -> Option<String> {
+    let base = identifier.split('@').next()?;
+    let language = base.split(['-', '_']).next()?;
+    let region = base.rsplit_once('_').map(|(_, region)| region)?;
+    let valid = |part: &str, len: std::ops::RangeInclusive<usize>| {
+        len.contains(&part.len()) && part.chars().all(|c| c.is_ascii_alphabetic())
+    };
+    (valid(language, 2..=3) && valid(region, 2..=2)).then(|| format!("{language}_{region}.UTF-8"))
 }
 
 /// The login shell a tab runs, as its tab chip shows it: a profile mark at the
@@ -2359,6 +2446,56 @@ mod tests {
             key: key.to_owned(),
             key_char: None,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_gets_a_utf8_locale_only_when_missing() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
+        let zh = || Some("zh_CN.UTF-8".to_owned());
+
+        // Finder launch: nothing set → the system locale.
+        assert_eq!(
+            utf8_locale_env(env(&[]), zh),
+            Some(("LANG", "zh_CN.UTF-8".to_owned()))
+        );
+        assert_eq!(
+            utf8_locale_env(env(&[("LANG", "")]), || None),
+            Some(("LANG", FALLBACK_UTF8_LANG.to_owned()))
+        );
+        // Already UTF-8, or an explicit user choice → untouched.
+        assert_eq!(utf8_locale_env(env(&[("LANG", "en_US.UTF-8")]), zh), None);
+        assert_eq!(utf8_locale_env(env(&[("LANG", "C.utf8")]), zh), None);
+        assert_eq!(utf8_locale_env(env(&[("LC_ALL", "C")]), zh), None);
+        assert_eq!(utf8_locale_env(env(&[("LC_CTYPE", "UTF-8")]), zh), None);
+        // A non-UTF-8 LANG keeps its messages but gains a UTF-8 ctype.
+        assert_eq!(
+            utf8_locale_env(env(&[("LANG", "C")]), zh),
+            Some(("LC_CTYPE", FALLBACK_UTF8_CTYPE.to_owned()))
+        );
+        // Whatever a tab sets travels over ssh (SendEnv LANG LC_*): never a
+        // bare codeset that only macOS understands.
+        for fallback in [FALLBACK_UTF8_CTYPE, FALLBACK_UTF8_LANG] {
+            assert!(is_utf8_locale(fallback), "{fallback} is a UTF-8 locale");
+            assert_ne!(fallback, "UTF-8", "bare UTF-8 is macOS-only");
+        }
+
+        assert_eq!(
+            posix_utf8_locale("zh-Hans_CN").as_deref(),
+            Some("zh_CN.UTF-8")
+        );
+        assert_eq!(
+            posix_utf8_locale("en_US@rg=cnzzzz").as_deref(),
+            Some("en_US.UTF-8")
+        );
+        assert_eq!(posix_utf8_locale("en"), None);
     }
 
     #[test]
