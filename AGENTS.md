@@ -228,7 +228,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         `TextField`/`FormRow`/`search_field`; `ui/menu.rs` `MenuState`/`MenuCursor`;
                         `ui/popover.rs` `dropdown_below/above`, `column_menu`, dismissal;
                         `ui/dialog.rs` `ModalHeader`/footer/`modal_button`/`ModalFocus`;
-                        `ui/row.rs` picker/nav/setting rows + `RowState`/`list_row` + the selected nav row's `nav_indicator`;
+                        `ui/row.rs` picker/nav/setting rows + `RowState`/`list_row`;
                         `ui/text.rs` `EllipsizedLine` (a one-line run that ends in "…" at its painted
                         width; GPUI's `truncate()` does not cut a flex child),
                         `ui/table.rs`, `ui/tree.rs`, `ui/tab.rs`, `ui/list.rs` (`virtual_list`),

@@ -135,13 +135,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in the same ink. Settings section descriptions are a step quieter than
   before, so the name of a section always leads.
 
-- **The open row says "you are here".** The selected session in the sidebar
-  and the open Settings section now carry a thin bar in your accent on their
-  leading edge, over the selected wash, so the destination no longer reads as
-  just a brighter hover. The bar uses the accent's readable tone, so it shows
-  with every palette and every accent swatch (Gin included); the Settings
-  row's icon now matches its label, leaving the bar as the row's one accent.
-
 ### Fixed
 
 - **Sidebar rows end in "…" instead of clipping mid-letter.** A long

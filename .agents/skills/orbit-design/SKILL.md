@@ -85,7 +85,6 @@ All pixel values here are base values before user preferences, unless noted.
 | Role | Contract |
 | --- | --- |
 | UI typography | Default 14px, large 16px, small 12px, extra-small 11px; use `TextSize` and user-adjustable UI/editor sizes. Use the UI family for interface text and the monospace family for code; preserve platform fallback. |
-| Selected nav row | The open sidebar session and Settings section: `selected_wash()` plus `ui::row::nav_indicator` (2px `accent_text` leading bar). Never per surface, never on hover or the keyboard cursor, never a second accent glyph in the same row. Lists and tabs keep the wash alone. |
 | Group labels | One role: `ui::style::text::section_label` (`XSmall`, medium, `text_muted`, uppercase applied by the recipe) with `section_count` for its count. Never rebuild it from tokens; a description under it is `Small` muted. Collapsible group rows and menu sub-headers are not labels. |
 | Headings and leading | Use `TextSize::Large` for page titles and `HeadlineSize` for modal headlines. Buffer line-height roles are 1.3 (`Standard`) and 1.618 (`Comfortable`); select per context and respect custom settings. Do not apply global tracking. |
 | Density | `DynamicSpacing` resolves the listed 14-step scale at compact 80%, default 100%, and comfortable 120%, interpolating between anchors before UI font scaling. Use semantic gaps and insets consistently. |
