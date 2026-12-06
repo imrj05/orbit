@@ -1004,6 +1004,22 @@ beat and the background pause (each screen rasters within the cost of the
 original dither); a manual pass in the
 running app, including frame cost behind frosted panes, is still outstanding.
 
+The composer's caret obeys the same rule (issue #213). A window behind another
+app keeps its focused element, so a caret blinking on focus alone repainted the
+whole window twice a second for nobody; `composer::caret_should_blink` now
+requires the window to be frontmost too, holds a solid caret otherwise, and the
+refresh GPUI issues on activation restarts it.
+
+A lost GPU exits cleanly instead of panicking twice (`gpu_crash.rs`, #213). A
+driver reset of the context (an i915 hang) makes the pinned `blade-graphics`
+renderer panic with "GPU has crashed"; nothing can draw again in that process,
+and unwinding poisons the renderer's lock into a second panic. A panic hook
+installed before GPUI starts recognises that message, writes one plain line to
+stderr (the journal) and exits with code 3 before unwinding; pi children see
+EOF on their pipes and end with it. Every other panic reaches the default hook
+unchanged. Recovering the window in place would need the renderer to rebuild
+its device, which the pinned GPUI does not offer (D4).
+
 The component layer (D22) is complete: every element family has one owner in
 `crates/orbit-pi/src/ui/`, surfaces import `crate::ui::prelude`, `app/helpers.rs`
 is gone, and `scripts/check_ui_owners.py` guards ownership. The Explorer,
