@@ -723,6 +723,12 @@ Every component below has **one owner** in `crates/orbit-pi/src/ui/`
   are divided by 1px hairlines — never a grid of separate floating cards.
 - **Content order:** 11px uppercase label → 20px number → 11.5px secondary line
   (comparison or average). Missing data reads "Unavailable", never a fabricated `0`.
+- **Small named figures** (the menu-bar panel's spend tiles, the Usage Summary strip's
+  tiles) are one owner, `ui::card::stat_tile`: the shared `section_label`, the value in
+  tabular digits at `TextSize::Large`/500, then an optional `XSmall` muted detail, each
+  line ending in "…". It carries no frame; the menu-bar panel boxes it, Usage lays it in
+  its two-column grid. The KPI board's cells (sparkline, bucket scope, active metric)
+  stay their own composition.
 
 ### Cards / Containers
 - **Corner Style:** 8px (`panel::RADIUS`).

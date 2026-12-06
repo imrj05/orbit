@@ -231,7 +231,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         `ui/row.rs` picker/nav/setting rows + `RowState`/`list_row`;
                         `ui/text.rs` `EllipsizedLine` (a one-line run that ends in "…" at its painted
                         width; GPUI's `truncate()` does not cut a flex child),
-                        `ui/table.rs`, `ui/tree.rs`, `ui/tab.rs`, `ui/list.rs` (`virtual_list`),
+                        `ui/card.rs` `card`/`section`/`stat_tile`, `ui/table.rs`, `ui/tree.rs`, `ui/tab.rs`, `ui/list.rs` (`virtual_list`),
                         `ui/diff.rs`, `ui/status_bar.rs`, `ui/rail.rs`, `ui/toast.rs`,
                         `ui/avatar.rs`, `ui/lightbox.rs`, `ui/kbd.rs`, `ui/switch.rs`,
                         `ui/resize.rs`, `ui/chrome.rs`, `ui/glyph.rs`, `ui/icon.rs`, `ui/tooltip.rs`.

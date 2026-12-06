@@ -140,6 +140,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rewind) follow them. On earlier turns those icons appear when the pointer
   is over the turn; the latest turn keeps them in view. Every action still
   has a keyboard path (⌘⇧C and the command palette).
+- **One small-figure tile.** The menu-bar panel's Today, This week and
+  Requests tiles and the figures in Usage's Summary strip are now the same
+  tile: an uppercase label, the figure, then its detail, each line ending in
+  "…" when the tile is narrow.
 - **The signed-in GitHub avatar on the Git page matches its row.** It is the
   same 28px as the branch and Sync controls beside it, not a smaller disc.
 
