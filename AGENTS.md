@@ -181,6 +181,8 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/model_selector.rs model / thinking picker popover
   src/notifications.rs  background notifications + channel prefs in ~/.orbit-pi/notifications.json: desktop banners (UNUserNotificationCenter; its delegate routes a clicked banner back to the session; osascript fallback when unbundled), system alert sound, and in-app toasts (the frontmost-window stand-in for the banner)
   src/toast.rs          the toast stack model: kinds, TTLs, fade, dedupe, cap (painted by app/toast_ui.rs)
+  src/gpu_crash.rs      panic hook: a lost GPU ("GPU has crashed" from the pinned renderer)
+                        logs one line and exits cleanly instead of a double panic (#213)
   src/run_activity.rs   the macOS App Nap activity held while any session has a run in flight
                         (ended when the last settles; a no-op off macOS)
   src/pi_update.rs      pi self-update check + delegated install: latest-version fetch (pi.dev), version ordering, `pi update self`, failure extraction

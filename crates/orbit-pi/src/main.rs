@@ -74,6 +74,7 @@ mod git_activity;
 mod git_identity;
 mod git_ops;
 mod git_panel;
+mod gpu_crash;
 mod hidden_models;
 mod highlight;
 mod http;
@@ -840,6 +841,9 @@ fn main() {
     if !platform::claim_single_instance() {
         return;
     }
+    // A driver reset of the GPU context panics inside the pinned renderer;
+    // exit with one clear line instead of a double panic (#213).
+    gpu_crash::install_hook();
 
     let mut application = Application::new().with_assets(assets::Assets);
     // Remote author avatars need an HTTP client; without one GPUI renders
