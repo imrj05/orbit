@@ -1,0 +1,250 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { after, test } from "node:test";
+
+const suiteDir = realpathSync(mkdtempSync(join(tmpdir(), "orbit-computer-use-")));
+after(() => rmSync(suiteDir, { recursive: true, force: true }));
+async function copyExtension(contents) {
+  const resources = join(contents, "Resources");
+  mkdirSync(resources, { recursive: true });
+  for (const name of ["index.js", "package.json", "SKILL.md"]) {
+    copyFileSync(new URL(name, import.meta.url), join(resources, name));
+  }
+  return (await import(pathToFileURL(join(resources, "index.js")).href)).default;
+}
+const nested = join("Helpers", "Orbit Computer Use.app", "Contents");
+const contents = join(suiteDir, "Moved #1", "Orbit Pi Alpha.app", "Contents", nested);
+const helper = join(contents, "MacOS", "orbit-computer-use");
+const packaged = await copyExtension(contents);
+const disabledMessage = "Computer use is off. Enable it in Settings → Permissions.";
+const jpeg = Buffer.from([0xff, 0xd8, 0x88, 0xff, 0xd9]); // opaque fixture, no screen access
+function fixture({ output = Buffer.from(""), run, env = {}, platform = "darwin", activate = packaged } = {}) {
+  const home = mkdtempSync(join(suiteDir, "home-"));
+  mkdirSync(join(home, ".orbit-pi"));
+  const policy = join(home, ".orbit-pi", "computer-use-permissions.json");
+  writeFileSync(policy, JSON.stringify({ enabled: true, blocked: [] }));
+  let tool;
+  const events = {}, launches = [], prompts = [];
+  activate({ registerTool(value) { tool = value; }, on(k, fn) { events[k] = fn; } }, {
+    env, platform, home,
+    run(...args) {
+      launches.push(args);
+      if (run) return run(...args);
+      args.at(-1)(null, output);
+    },
+  });
+  events.session_start?.();
+  const ctx = { hasUI: true, ui: { confirm(...args) { prompts.push(args); return true; } } };
+  const call = (params, signal) => tool.execute("id", params, signal, undefined, ctx);
+  return { tool, call, events, launches, prompts, ctx, policy };
+}
+
+test("only local macOS main sessions register a sequential model-only tool", () => {
+  const { tool, events } = fixture();
+  assert.equal(tool.name, "computer_use");
+  assert.equal(tool.exposure, "model-only");
+  assert.equal(tool.executionMode, "sequential");
+  assert.deepEqual(Object.keys(tool.parameters.properties), ["op"]);
+  assert.equal(tool.parameters.additionalProperties, false);
+  assert.equal(events.resources_discover, undefined);
+  for (const options of [{ platform: "linux" }, { env: { ORBIT_SUBAGENT_DEPTH: "1" } }, { env: { SSH_CONNECTION: "host" } }]) {
+    assert.equal(fixture(options).tool, undefined);
+  }
+});
+
+test("fresh consent on each snapshot, returning the raw JPEG as an image only", async () => {
+  const f = fixture({ output: jpeg });
+  for (let n = 1; n <= 2; n++) {
+    const response = await f.call({ op: "snapshot" });
+    assert.deepEqual(response.content, [{ type: "image", mimeType: "image/jpeg", data: jpeg.toString("base64") }]);
+    assert.equal(f.prompts.length, n);
+    assert.match(f.prompts[n - 1][1], /pi session.*model provider/);
+    const [bin, argv, options] = f.launches[n - 1];
+    assert.equal(bin, helper);
+    assert.deepEqual(argv, ["snapshot"]);
+    assert.equal(options.shell, false);
+    assert.ok(options.timeout > 0 && options.maxBuffer > 0);
+  }
+});
+
+test("record returns only a path, buttons only labels, press no native output", async () => {
+  for (const [op, output, text] of [
+    ["record", "/tmp/local movie.mov\n", "/tmp/local movie.mov"],
+    ["buttons", "Save\nCancel\n", "Save\nCancel"],
+    ["press", "private button label", "Pressed the button you selected."],
+  ]) {
+    const f = fixture({ output: Buffer.from(output) });
+    assert.deepEqual((await f.call({ op })).content, [{ type: "text", text }]);
+    assert.deepEqual(f.launches[0][1], [op]);
+    if (op === "buttons" || op === "record") assert.match(f.prompts[0][1], /pi session.*model provider/);
+    assert.ok(f.launches[0][2].timeout > 0 && f.launches[0][2].timeout <= 180_000);
+  }
+  for (const [op, output] of [["snapshot", "not jpeg"], ["record", "relative.mov"], ["record", "/ok.mov\nextra"]]) {
+    await assert.rejects(fixture({ output: Buffer.from(output) }).call({ op }), /did not return/);
+  }
+});
+
+test("no fallback launch for invalid arguments, missing helper, absent UI, or refusal", async () => {
+  const f = fixture();
+  for (const params of [{}, { op: "toString" }, { op: "enable" }, { op: "snapshot", enabled: true }, { op: "press", button: "OK" }, { op: "snapshot", helper: "/tmp/alt" }]) {
+    await assert.rejects(f.call(params), /only/);
+  }
+  f.ctx.hasUI = false;
+  await assert.rejects(f.call({ op: "buttons" }), /interactive/);
+  f.ctx.hasUI = true;
+  f.ctx.ui = {};
+  await assert.rejects(f.call({ op: "buttons" }), /interactive/);
+  for (const answer of [false, undefined, "yes"]) {
+    f.ctx.ui.confirm = () => answer;
+    await assert.rejects(f.call({ op: "press" }), /cancelled/);
+  }
+  assert.equal(f.launches.length, 0);
+  for (const code of ["ENOENT", "EACCES"]) {
+    const missing = fixture({ run: (...args) => args.at(-1)({ code }) });
+    await assert.rejects(missing.call({ op: "snapshot" }), /Repair or update Orbit/);
+    assert.equal(missing.launches.length, 1);
+  }
+});
+
+test("standalone and lookalike layouts never prompt or launch, even with the old helper env", async () => {
+  for (const dir of ["Applications/Orbit Computer Use.app/Contents", "NotHelpers/Orbit Computer Use.app/Contents", "Helpers/Other.app/Contents"]) {
+    const activate = await copyExtension(join(suiteDir, dir));
+    const f = fixture({ activate, env: { ORBIT_COMPUTER_USE_HELPER: "/Applications/Orbit Computer Use.app/Contents/MacOS/orbit-computer-use" } });
+    await assert.rejects(f.call({ op: "press" }), /Repair or update Orbit/);
+    assert.equal(f.prompts.length, 0);
+    assert.equal(f.launches.length, 0);
+  }
+});
+
+test("Cargo OUT_DIR layout runs only the adjacent fake helper, ignoring helper env", { skip: process.platform === "win32" }, async () => {
+  const contents = join(suiteDir, "build", "out", nested);
+  const activate = await copyExtension(contents);
+  const bin = join(contents, "MacOS", "orbit-computer-use");
+  mkdirSync(dirname(bin));
+  writeFileSync(bin, '#!/bin/sh\nprintf "fixture %s\\n" "$1"\n', { mode: 0o755 });
+  const f = fixture({ activate, env: { ORBIT_COMPUTER_USE_HELPER: "/tmp/other" }, run: execFile });
+  assert.deepEqual((await f.call({ op: "buttons" })).content, [{ type: "text", text: "fixture buttons" }]);
+  assert.equal(f.launches[0][0], bin);
+});
+
+test("missing, disabled and legacy policies cannot prompt or launch any operation", async () => {
+  const f = fixture();
+  rmSync(f.policy);
+  for (const policy of [undefined, { enabled: false, blocked: [] }, { blocked: ["press"] }]) {
+    if (policy) writeFileSync(f.policy, JSON.stringify(policy));
+    for (const op of ["snapshot", "record", "buttons", "press"]) {
+      await assert.rejects(f.call({ op }), { message: disabledMessage });
+    }
+  }
+  assert.equal(f.prompts.length, 0);
+  assert.equal(f.launches.length, 0);
+});
+
+test("a block is specific to its operation and precedes consent", async () => {
+  const f = fixture({ output: jpeg });
+  for (const op of ["snapshot", "buttons", "press", "record"]) {
+    writeFileSync(f.policy, JSON.stringify({ enabled: true, blocked: [op] }));
+    await assert.rejects(f.call({ op }), { message: `Computer use: ${op} is blocked.` });
+  }
+  assert.equal(f.prompts.length, 0);
+  assert.equal(f.launches.length, 0);
+  await f.call({ op: "snapshot" }); // only record is blocked now
+  assert.equal(f.prompts.length, 1);
+  assert.equal(f.launches.length, 1);
+});
+
+test("malformed or unreadable policy never prompts or launches", async () => {
+  const f = fixture();
+  const invalid = { message: "Cannot verify computer-use permissions." };
+  for (const raw of ["{private", "null", "[]", "{}", '{"blocked":"press"}', '{"blocked":[1]}', '{"blocked":["future"]}', '{"blocked":["press"],"blocked":[]}', '{"blocked":[],"extra":1}',
+    '{"enabled":true}', '{"enabled":"true","blocked":[]}', '{"enabled":null,"blocked":[]}',
+    '{"enabled":false,"enabled":true,"blocked":[]}', '{"enabled":true,"blocked":["press"],"blocked":[]}', ' '.repeat(4097)]) {
+    writeFileSync(f.policy, raw);
+    await assert.rejects(f.call({ op: "press" }), invalid);
+  }
+  rmSync(f.policy);
+  mkdirSync(f.policy); // deterministic read failure even under root
+  await assert.rejects(f.call({ op: "press" }), invalid);
+  assert.equal(f.prompts.length, 0);
+  assert.equal(f.launches.length, 0);
+});
+
+test("a policy change during approval prevents launch; during capture it withholds output", async () => {
+  for (const phase of ["approval", "capture"]) {
+    for (const [change, message] of [
+      [path => writeFileSync(path, '{"enabled":false,"blocked":[]}'), disabledMessage],
+      [path => rmSync(path), disabledMessage],
+      [path => writeFileSync(path, '{"enabled":true,"blocked":["buttons"]}'), "Computer use: buttons is blocked."],
+      [path => writeFileSync(path, "private invalid JSON"), "Cannot verify computer-use permissions."],
+      [path => { rmSync(path); mkdirSync(path); }, "Cannot verify computer-use permissions."],
+    ]) {
+      const started = Promise.withResolvers(), release = Promise.withResolvers();
+      const f = fixture({ run(...args) { started.resolve(args.at(-1)); } });
+      if (phase === "approval") f.ctx.ui.confirm = () => { started.resolve(); return release.promise; };
+      const call = f.call({ op: "buttons" });
+      const callback = await started.promise;
+      change(f.policy);
+      if (phase === "approval") release.resolve(true);
+      else callback(null, Buffer.from("private labels"));
+      await assert.rejects(call, { message });
+      assert.equal(f.launches.length, phase === "approval" ? 0 : 1);
+    }
+  }
+});
+
+test("an aborted call or replaced session cannot reuse a late confirmation", async () => {
+  for (const stop of ["abort", "session_shutdown", "session_start"]) {
+    const f = fixture(), controller = new AbortController();
+    const pending = Promise.withResolvers();
+    f.ctx.ui.confirm = (_title, _message, { signal }) => {
+      assert.equal(signal.aborted, false);
+      return pending.promise; // simulate a UI that ignores abort
+    };
+    const call = f.call({ op: "press" }, controller.signal);
+    if (stop === "abort") controller.abort(); else f.events[stop]();
+    await assert.rejects(call, /cancelled/);
+    pending.resolve(true);
+    await Promise.resolve();
+    assert.equal(f.launches.length, 0);
+    if (stop === "session_shutdown") await assert.rejects(f.call({ op: "press" }), /no longer active/);
+  }
+});
+
+test("abort or shutdown kills the running recorder and drops any late output", async () => {
+  for (const shutdown of [true, false]) {
+    const started = Promise.withResolvers(), killed = [];
+    const f = fixture({ run(...args) { started.resolve(args.at(-1)); return { kill: sig => killed.push(sig) }; } });
+    const controller = new AbortController();
+    const call = f.call({ op: "record" }, controller.signal);
+    const callback = await started.promise;
+    if (shutdown) f.events.session_shutdown(); else controller.abort();
+    await assert.rejects(call, /cancelled/);
+    assert.deepEqual(killed, ["SIGTERM"]);
+    callback(null, Buffer.from("/private/movie.mov"));
+  }
+});
+
+test("native cancellation is distinct from unavailable; arbitrary diagnostics stay private", async () => {
+  for (const [diagnostic, message] of [
+    ["Cancelled.\n", "Computer use was cancelled."],
+    ["Accessibility permission is required.", "Accessibility permission is required."],
+    ["Screen Recording permission is required.", "Screen Recording permission is required."],
+    ["private label", "Orbit Computer Use did not complete the operation. Check permissions and window availability."],
+  ]) {
+    const f = fixture({ run(...args) { args.at(-1)({ code: 1 }, jpeg, Buffer.from(diagnostic)); } });
+    await assert.rejects(f.call({ op: "snapshot" }), { message });
+  }
+});
+
+test("execFile bounds either stream of a fake helper without revealing partial output", async () => {
+  for (const stream of ["stdout", "stderr"]) {
+    const f = fixture({ run(_bin, _argv, options, cb) {
+      return execFile(process.execPath, ["-e", `process.${stream}.write('private'.repeat(3000))`], options, cb);
+    } });
+    await assert.rejects(f.call({ op: "buttons" }), { message: "Computer use output exceeded the size limit." });
+  }
+});

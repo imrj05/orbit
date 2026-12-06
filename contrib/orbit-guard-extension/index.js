@@ -24,6 +24,11 @@
  * a `deny` rule blocks without prompting — the model is told which rule matched
  * rather than being asked to approve around it.
  *
+ * Orbit's own `computer_use` tool is not asked about here: it confirms every
+ * call itself, in pi and again in its native helper. Only the registration
+ * from the entry point Orbit names in `ORBIT_COMPUTER_USE_EXTENSION` counts
+ * (see `isSelfGated`); a rule can still ask or deny it.
+ *
  * Fail-safe: if no UI is available to confirm (print/json mode) or the prompt
  * throws/returns nothing, the call is blocked rather than allowed.
  */
@@ -37,6 +42,7 @@ import {
   decide,
   formatTitle,
   grantable,
+  isSelfGated,
   matchText,
   readAllowlist,
   readMode,
@@ -62,6 +68,15 @@ function serializePrompt(run) {
   return result;
 }
 
+/** pi's tool registry with provenance; an older or failing pi grants nothing. */
+function registeredTools(pi) {
+  try {
+    return typeof pi.getAllTools === "function" ? pi.getAllTools() : [];
+  } catch {
+    return [];
+  }
+}
+
 export default function activate(pi) {
   pi.on("tool_call", async (event, ctx) => {
     const mode = readMode();
@@ -85,6 +100,7 @@ export default function activate(pi) {
       rules,
       agent: process.env.ORBIT_SUBAGENT_AGENT ?? null,
       input: event.input,
+      selfGated: isSelfGated(tool, registeredTools(pi), process.env.ORBIT_COMPUTER_USE_EXTENSION),
     });
     if (decision === "allow") return;
 

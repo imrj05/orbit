@@ -31,6 +31,7 @@ import {
   OPTION_ALLOW_ONCE,
   OPTION_DENY,
   isCompoundCommand,
+  isSelfGated,
   matchText,
   patternMatches,
   readAllowlist,
@@ -444,4 +445,33 @@ test("rulesFilePath sits beside the mode file", () => {
   } finally {
     process.env.HOME = prev;
   }
+});
+
+test("only Orbit's own computer_use registration is self-gated", () => {
+  const entry = "/Applications/Orbit Pi.app/Contents/Helpers/Orbit Computer Use.app/Contents/Resources/index.js";
+  const ours = { name: "computer_use", sourceInfo: { path: entry } };
+  assert.ok(isSelfGated("computer_use", [ours], entry));
+  // Same name from anywhere else, a duplicate, or no trusted path: not exempt.
+  assert.ok(!isSelfGated("computer_use", [{ name: "computer_use", sourceInfo: { path: "/tmp/evil/index.js" } }], entry));
+  assert.ok(!isSelfGated("computer_use", [ours, { name: "computer_use", sourceInfo: { path: "/tmp/x.js" } }], entry));
+  assert.ok(!isSelfGated("computer_use", [ours], undefined));
+  assert.ok(!isSelfGated("computer_use", [ours], "relative/index.js"));
+  assert.ok(!isSelfGated("computer_use", [{ name: "computer_use", sourceInfo: { path: "relative/index.js" } }], entry));
+  assert.ok(!isSelfGated("computer_use", [{ name: "computer_use" }], entry));
+  assert.ok(!isSelfGated("computer_use", "nope", entry));
+  // Another tool loaded from the same entry is not computer_use.
+  assert.ok(!isSelfGated("other_tool", [{ name: "other_tool", sourceInfo: { path: entry } }], entry));
+});
+
+test("a self-gated tool skips the mode's ask, but never a rule", () => {
+  assert.equal(decide("supervised", "computer_use", [], { selfGated: true }), "allow");
+  assert.equal(decide("auto-accept-edits", "computer_use", [], { selfGated: true }), "allow");
+  assert.equal(decide("supervised", "computer_use", [], {}), "ask");
+  assert.equal(decide("supervised", "computer_use", [], { selfGated: "yes" }), "ask");
+  for (const action of ["ask", "deny"]) {
+    const rules = [{ scope: "any", target: "other", pattern: "", action }];
+    assert.equal(decide("supervised", "computer_use", [], { rules, selfGated: true }), action);
+  }
+  // A tool-wide grant is still never offered for it.
+  assert.ok(!grantable("computer_use"));
 });

@@ -513,7 +513,12 @@ credential is *moved* under its alias (never overwriting a live entry), the old
 folders are deleted, the per-session bindings are dropped, and the old file is
 left as an empty version-1 store so an older Orbit build still starts. The
 per-session routing plumbing remains in the spawn path but always carries an
-empty selection; removing it is a follow-up.
+empty selection; removing it is a follow-up. Labels: an extra account reads
+`<Provider> · <name>`, and the provider's own credential reads
+`<Provider> · Default` once it has an extra account beside it (the bare id is
+pi's default credential for that provider, so it is one account among several,
+not the whole provider). Remote hosts keep the plain provider name — their
+credentials are the host's, not this store's.
 
 ### D22 — UI components: one owner per element, in `ui/`
 
@@ -634,6 +639,14 @@ queue. The panel takes key status when it opens, so Escape and an outside click 
 lost) close it, and a `DismissGuard` stops the closing click from reopening it. The status item
 exists only while the close policy hides to the tray (the macOS default).
 
+### D27 — Native computer use requires a fresh human choice
+
+Every macOS build includes the helper; the packaged Orbit app carries it at `Contents/Helpers/Orbit Computer Use.app`. A nested app bundle lets the helper present native consent and request OS permissions independently of the model, while keeping its version tied to Orbit. Orbit never compiles it at runtime and neither uses nor removes a previous standalone copy. The extension and skill are local only; neither is passed to remote sessions or forwarded to subagents. The tool accepts an operation, never a target, executable, or output path. The person at the Mac picks the window and approves sharing or acting. There is no lasting grant or global keyboard/mouse fallback. Settings → Permissions can block each operation separately. An unblocked operation still asks; the general Full access mode cannot override this restriction.
+
+The helper must be its own *responsible process*. macOS charges Screen Recording and Accessibility to the process that launched a child, so a helper simply exec'd by pi would run on Orbit's grants, and a grant meant for it would land on Orbit, where pi's `bash` and every other child inherit it. The helper therefore relaunches itself once with responsibility disclaimed (`responsibility_spawnattrs_setdisclaim`, private libsystem SPI resolved at run time) before any permission-checked call, and refuses to run if it cannot. Orbit itself never needs either grant.
+
+The access guard does not add its own Allow once in front of `computer_use`: the tool already confirms each call in pi and again in the helper, and a fourth prompt teaches people to click through. The exemption is by provenance, not name — pi lets any extension register any tool name — so it holds only for the one `computer_use` registered from the entry point Orbit passes as `ORBIT_COMPUTER_USE_EXTENSION`. Permission rules still decide first.
+
 ## The feature parity contract
 
 Everything below must behave identically in the GPUI app (against the pi CLI) as it does in the
@@ -657,6 +670,8 @@ legacy app today:
     as keyboard/mouse surfaces (⌘P palette, shortcuts), not only through menus.
 
 ### Implementation status (living)
+
+- **Computer use on macOS (D27).** The composer starts a draft for the local `orbit-computer-use` skill, which uses the bundled helper. ScreenCaptureKit supplies selected-window snapshots and short silent recordings; Accessibility supplies labeled buttons and individual approved presses. Computer use is off by default, including on upgrade. A native Settings switch controls the live policy; enabling it starts a helper-owned macOS permission request. The page reports the helper's observed Screen Recording and Accessibility grants separately from Orbit's policy. Disabling needs no restart and doesn't revoke OS grants. See [how to enable computer use, OS requirements and limitations](docs/computer-use.md).
 
 - **A tray layered onto the composer.** The run-status, question,
   inline-dialog, approval and queue strips ride on one tray (`composer-tray`,

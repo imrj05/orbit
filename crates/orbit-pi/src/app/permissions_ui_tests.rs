@@ -231,6 +231,78 @@ fn the_scope_chips_wrap_inside_the_page(cx: &mut gpui::TestAppContext) {
     }
 }
 
+/// Render policy and grant reports separately. No helper runs, no OS prompt
+/// opens, and the fixture never writes the user's real policy.
+#[gpui::test]
+fn computer_use_controls_distinguish_policy_installation_and_os_grants(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    struct SectionProbe(Entity<OrbitApp>, bool);
+    impl Render for SectionProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0
+                .read(cx)
+                .computer_use_section(*theme::get(cx), self.0.clone(), self.1)
+        }
+    }
+    let app = cx.update(|cx| cx.new(OrbitApp::new));
+    for (enabled, installed, ax, block_buttons) in [
+        (None, true, None, false),        // an unreadable policy isn't off
+        (Some(false), false, None, false), // setup guidance only
+        (Some(true), false, None, false), // even a removed helper can be disabled
+        (Some(false), true, None, false), // old helper failed its enabling probe
+        (Some(true), true, None, false),  // unreadable status is not a grant
+        (Some(true), true, Some(false), true), // no need to request Accessibility
+        (Some(true), true, Some(false), false),
+        (Some(true), true, Some(true), false),
+    ] {
+        // Debug selectors live on a window frame; don't reuse an earlier fixture's bounds.
+        let cx = cx.add_empty_window();
+        cx.update(|_, cx| {
+            app.update(cx, |view, _| {
+                view.computer_permissions = Some(match enabled {
+                    Some(enabled) => Ok(serde_json::from_value(serde_json::json!({
+                        "enabled": enabled, "blocked": if block_buttons { vec!["buttons", "press"] } else { vec![] }
+                    }))
+                    .unwrap()),
+                    None => Err("fixture: invalid policy".into()),
+                });
+                view.computer_grants.report = Some(match ax {
+                    Some(accessibility) => Ok(crate::computer_permissions::DevicePermissions {
+                        screen: true,
+                        accessibility,
+                    }),
+                    None => Err("unsupported command".into()),
+                });
+            });
+        });
+        cx.draw(
+            point(px(0.), px(0.)),
+            gpui::size(px(620.), px(960.)),
+            |_, cx| cx.new(|_| SectionProbe(app.clone(), installed)),
+        );
+        let active = enabled == Some(true) && installed;
+        assert_eq!(
+            cx.debug_bounds("computer-use-master").is_some(),
+            enabled == Some(true) || (enabled.is_some() && installed)
+        );
+        assert_eq!(
+            cx.debug_bounds("computer-use-request").is_some(),
+            active && ax == Some(false) && !block_buttons
+        );
+        assert_eq!(cx.debug_bounds("computer-use-check").is_some(), active);
+        for op in ["snapshot", "buttons", "press", "record"] {
+            assert_eq!(
+                cx.debug_bounds(name(format!("computer-permission-{op}")))
+                    .is_some(),
+                active,
+                "{op} is only relevant when the installed feature is enabled"
+            );
+        }
+    }
+}
+
 /// Full access is answered before the rule table, so the page states what the
 /// mode does instead of rendering rows whose settings cannot take effect.
 #[gpui::test]

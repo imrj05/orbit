@@ -1,0 +1,257 @@
+//! Computer use is opt-in. Even when enabled, an unblocked operation still requires consent.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const OPS: [&str; 4] = ["snapshot", "buttons", "press", "record"];
+const FILE: &str = "computer-use-permissions.json";
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ComputerPermissions {
+    #[serde(default)] // Legacy blocked-only files never opted in.
+    enabled: bool,
+    blocked: BTreeSet<String>,
+}
+
+/// The helper must check its own macOS grants; Orbit's process may have different ones.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DevicePermissions {
+    pub(crate) screen: bool,
+    pub(crate) accessibility: bool,
+}
+
+impl DevicePermissions {
+    pub(crate) fn check(helper: &Path) -> Result<Self, String> {
+        Self::run(helper, "permission-status", Duration::from_secs(5))
+    }
+
+    pub(crate) fn request(helper: &Path) -> Result<Self, String> {
+        Self::run(helper, "request-permissions", Duration::from_secs(120))
+    }
+
+    /// Runs on the background executor. Replies are tiny; don't surface a binary's
+    /// arbitrary stderr in Settings or let a stuck system prompt hold a worker forever.
+    fn run(helper: &Path, verb: &str, timeout: Duration) -> Result<Self, String> {
+        let mut child = Command::new(helper)
+            .arg(verb)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| err.to_string())?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => break,
+                Ok(Some(status)) => return Err(status.to_string()),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                other => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(other
+                        .err()
+                        .map_or_else(|| "Timed out".into(), |e| e.to_string()));
+                }
+            }
+        }
+        let mut bytes = Vec::new();
+        if let Some(stdout) = child.stdout.take() {
+            stdout
+                .take(257)
+                .read_to_end(&mut bytes)
+                .map_err(|err| err.to_string())?;
+        }
+        if bytes.len() > 256 || bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+            return Err("Invalid helper response".into());
+        }
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid helper response".into())
+    }
+}
+
+fn path() -> Result<PathBuf, String> {
+    crate::platform::home_dir_opt()
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".orbit-pi").join(FILE))
+        .ok_or_else(|| "No absolute home directory for computer-use permissions".to_owned())
+}
+
+impl ComputerPermissions {
+    pub(crate) fn load() -> Result<Self, String> {
+        Self::load_at(&path()?)
+    }
+
+    fn load_at(path: &Path) -> Result<Self, String> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = match options.open(path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(err) => return Err(err.to_string()),
+        };
+        if !file.metadata().map_err(|err| err.to_string())?.is_file() {
+            return Err("Expected a regular computer-use permissions file".into());
+        }
+        let mut bytes = Vec::new();
+        file.take(4097)
+            .read_to_end(&mut bytes)
+            .map_err(|err| err.to_string())?;
+        if bytes.len() > 4096 || bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+            return Err("Invalid computer-use permissions file".into());
+        }
+        let policy: Self = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+        if policy.blocked.iter().any(|op| !OPS.contains(&op.as_str())) {
+            return Err("Unknown operation in computer-use permissions".to_owned());
+        }
+        Ok(policy)
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub(crate) fn set_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        self.set_enabled_at(&path()?, enabled)
+    }
+
+    fn set_enabled_at(&mut self, path: &Path, enabled: bool) -> Result<(), String> {
+        let mut next = Self::load_at(path)?;
+        next.enabled = enabled;
+        self.save_at(path, next)
+    }
+
+    pub(crate) fn is_blocked(&self, op: &str) -> bool {
+        !OPS.contains(&op) || self.blocked.contains(op)
+    }
+
+    pub(crate) fn set_blocked(&mut self, op: &str, blocked: bool) -> Result<(), String> {
+        self.set_blocked_at(&path()?, op, blocked)
+    }
+
+    fn set_blocked_at(&mut self, path: &Path, op: &str, blocked: bool) -> Result<(), String> {
+        if !OPS.contains(&op) {
+            return Err("Unknown computer-use operation".to_owned());
+        }
+        let mut next = Self::load_at(path)?;
+        if blocked {
+            next.blocked.insert(op.to_owned());
+        } else {
+            next.blocked.remove(op);
+        }
+        self.save_at(path, next)
+    }
+
+    fn save_at(&mut self, path: &Path, next: Self) -> Result<(), String> {
+        let json = serde_json::to_string(&next).map_err(|err| err.to_string())?;
+        crate::mcp::config::write_atomic_secure(path, &json).map_err(|err| err.to_string())?;
+        *self = next;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn device_report_uses_distinct_verbs_and_rejects_old_helpers() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("Fake Helper");
+        std::fs::write(&helper, "#!/bin/sh\ncase \"$1\" in\npermission-status) echo '{\"screen\":true,\"accessibility\":false}' ;;\nrequest-permissions) echo '{\"screen\":false,\"accessibility\":true}' ;;\n*) exit 1 ;;\nesac").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let report = DevicePermissions::check(&helper).unwrap();
+        assert!(report.screen && !report.accessibility);
+        let report = DevicePermissions::request(&helper).unwrap();
+        assert!(!report.screen && report.accessibility);
+        for response in ["exit 2", "echo '{}'"] {
+            std::fs::write(&helper, format!("#!/bin/sh\n{response}\n")).unwrap();
+            assert!(DevicePermissions::check(&helper).is_err());
+        }
+    }
+
+    #[test]
+    fn stale_settings_edit_preserves_other_operations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let mut settings = ComputerPermissions::load_at(&path).unwrap();
+        assert!(!settings.enabled());
+        assert!(!settings.is_blocked("press"));
+        assert!(settings.is_blocked("unknown"));
+        std::fs::write(&path, r#"{"enabled":true,"blocked":["press"]}"#).unwrap();
+        settings.set_blocked_at(&path, "snapshot", true).unwrap();
+        assert!(settings.is_blocked("press"));
+        settings.set_blocked_at(&path, "press", false).unwrap();
+        assert!(settings.is_blocked("snapshot"));
+        assert!(!settings.is_blocked("press"));
+        assert!(settings.set_blocked_at(&path, "unknown", true).is_err());
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            saved,
+            serde_json::json!({"enabled": true, "blocked": ["snapshot"]})
+        );
+    }
+
+    #[test]
+    fn toggling_master_preserves_latest_blocks_including_legacy_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let mut settings = ComputerPermissions::default();
+        std::fs::write(&path, r#"{"blocked":["press"]}"#).unwrap();
+        let legacy = ComputerPermissions::load_at(&path).unwrap();
+        assert!(!legacy.enabled());
+        assert!(legacy.is_blocked("press"));
+        settings.set_enabled_at(&path, true).unwrap();
+        assert!(settings.enabled());
+        assert!(settings.is_blocked("press"));
+        let mut other = ComputerPermissions::load_at(&path).unwrap();
+        assert!(other.enabled());
+        other.set_blocked_at(&path, "buttons", true).unwrap();
+        settings.set_enabled_at(&path, false).unwrap();
+        let saved = ComputerPermissions::load_at(&path).unwrap();
+        assert!(!saved.enabled());
+        assert!(saved.is_blocked("buttons") && saved.is_blocked("press"));
+    }
+
+    #[test]
+    fn invalid_policy_is_neither_accepted_nor_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let mut settings = ComputerPermissions::default();
+        for raw in [
+            "{",
+            "{}",
+            "[]",
+            r#"{"enabled":true}"#,
+            r#"{"enabled":null,"blocked":[]}"#,
+            r#"{"enabled":"true","blocked":[]}"#,
+            r#"{"enabled":false,"enabled":true,"blocked":[]}"#,
+            r#"{"blocked":false}"#,
+            r#"{"blocked":[],"unknown":42}"#,
+            r#"{"blocked":["press"],"blocked":[]}"#,
+            r#"[["press"]]"#,
+            r#"{"blocked":["future"]}"#,
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            assert!(ComputerPermissions::load_at(&path).is_err());
+            assert!(settings.set_enabled_at(&path, true).is_err());
+            assert!(settings.set_blocked_at(&path, "buttons", false).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        }
+        assert!(ComputerPermissions::load_at(dir.path()).is_err());
+    }
+}

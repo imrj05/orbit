@@ -15,6 +15,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `LC_CTYPE`). An explicit `LC_ALL` or `LC_CTYPE` is left untouched.
 - **Less idle rendering on the new-task page.** The default dithered backdrop
   stays still. Choose **Full** motion to animate it while Orbit is in front.
+- **macOS computer use, consent-gated.**
+  Orbit now includes the [computer-use helper](docs/computer-use.md) on macOS and updates it with the app. Older standalone copies are ignored and left in place. Review a single window with a preview before sharing, confirm individual button presses, or record a silent walkthrough locally. **Settings → Permissions → Computer use** has an off-by-default master switch. Enabling requests the necessary macOS grants; switching off blocks operations even in Full access and retains per-tool preferences. macOS lists the grants under **Orbit Computer Use**, not Orbit: the helper runs as its own app, so Orbit, pi and the agent's shell commands never receive screen or Accessibility access through it. In Supervised and Auto-accept edits, the approval bar no longer asks before the tool's own confirmation; a Permissions rule for other tools still applies. Building from source without Swift 6 now skips the helper with a warning instead of failing, and rebuilding Orbit no longer resets the helper's macOS grants unless the helper changed. The helper reports Orbit's version, and apps with “Orbit” in their name are no longer refused as targets.
+
+- **An extra provider account keeps its usage card.** An installed `quota.list`
+  patch older than the account answers "unsupported" for `<provider>~<slug>`;
+  that empty answer no longer replaces the reading the bundled bridge fetched,
+  so the account stays in the top-bar usage popover and the menu-bar panel
+  instead of disappearing until the next snapshot. The Usage page's provider
+  row and Provider filter also read as the provider plus the account instead of
+  printing the raw alias id.
+
+- **Two accounts of one provider are told apart.** The provider's own
+  credential now reads `ChatGPT (Codex) · Default` beside
+  `ChatGPT (Codex) · Work` in the usage cards, the model picker and Settings →
+  Providers, so a reading is never taken for the other account's. The tag
+  appears only while that provider has an extra account.
 
 - **The menu-bar icon is a live dial (macOS).** While a quota window is
   being tracked, the status item draws a small 270° dial filled to the
@@ -125,6 +141,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A stronger text-selection highlight.** Selected text in the transcript,
   editor and terminal is easier to see in every theme, and a custom accent's
   highlight is never fainter than its theme's (#204).
+
+### Changed
+
+- **One look for group labels.** The sidebar's "Projects 256", the Settings
+  navigation heading and section titles, provider, skill and subagent groups,
+  Git's Stashes and commit sections and the run queue now share one label
+  style: small, medium-weight, muted and uppercase, with the count beside it
+  in the same ink. Settings section descriptions are a step quieter than
+  before, so the name of a section always leads.
+
+- **Quieter turn footers.** Under each answer and prompt the time and token
+  count now come first, and the action icons (copy, regenerate, export,
+  rewind) follow them. On earlier turns those icons appear when the pointer
+  is over the turn; the latest turn keeps them in view. Every action still
+  has a keyboard path (⌘⇧C and the command palette).
+- **One small-figure tile.** The menu-bar panel's Today, This week and
+  Requests tiles and the figures in Usage's Summary strip are now the same
+  tile: an uppercase label, the figure, then its detail, each line ending in
+  "…" when the tile is narrow.
+- **The signed-in GitHub avatar on the Git page matches its row.** It is the
+  same 28px as the branch and Sync controls beside it, not a smaller disc.
+
+### Fixed
+
+- **Provider usage cards have the same padding on every side.** In the top-bar
+  usage dropdown and the menu-bar panel the cards were 7px top and bottom but
+  12px at the sides (10px on an unsupported provider's card); they now use one
+  even inset, and their spacing follows the Spacing density setting.
+
+- **An unsupported or failing provider's usage card matches the others.** Its
+  name now sits beside the provider mark in the same small tile, at the same
+  size and weight as the cards around it, and a long name wraps instead of
+  being cut off.
+
+- **Sidebar rows end in "…" instead of clipping mid-letter.** A long
+  session title, first-message preview, workspace, host or branch name, and a
+  long project or remote-host group name, was cut hard at
+  the sidebar's edge with no ellipsis: GPUI's `truncate()` keeps a line's first,
+  unconstrained measurement inside a flex row, so it never shortened the text.
+  These lines now use `ui::text::EllipsizedLine` (moved from the Git panel into
+  the shared UI layer), which cuts the text at the width it is painted at.
+  Tooltips still show the full text.
+- **Settings shows "Remote hosts" in full.** The Experimental badge no longer
+  sits in the narrow nav row, where it squeezed the label to "Remote ho:"; the
+  Remote hosts page header keeps the badge and its explanation.
+- **Cards show on the page in Orbit Darker, Carbon and Cobalt.** Settings
+  boards, Usage and Git cards, tool cards and the composer were drawn only
+  1.008–1.026:1 off the canvas in these three dark palettes, so they read as
+  no card at all. Their card fill now sits one level under the raised plane,
+  about 1.06:1 off the page as drawn; menus and chips still stand above it.
+- **Model colors stay readable in Orbit Paper and Flexoki Light.** Three of
+  the light chart colors (teal, violet, magenta) fell just under 4.5:1 on
+  these palettes' cards and menus. They are a shade darker now, with the same
+  hue, so every model color holds 4.5:1 on every light palette.
 
 ## [0.2.23] - 2026-12-01
 

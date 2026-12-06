@@ -86,14 +86,43 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
+helper_arch=$(lipo -archs "$APP/Contents/MacOS/$EXEC_NAME")
+case "$helper_arch" in
+    'arm64 x86_64'|'x86_64 arm64') helper_arch=universal ;;
+esac
+# Build into a cache outside the app (rebuilt from scratch above) and copy the
+# signed bundle in: an unchanged helper keeps its signature, so macOS keeps its
+# Screen Recording / Accessibility grants across runs. ORBIT_DEV_SIGN_ID keeps
+# them across helper edits too.
+helper_cache="target/package/computer-use-$helper_arch"
+VERSION="$VERSION" ORBIT_SIGN_NO_TIMESTAMP=1 \
+    scripts/build-computer-use.sh "$helper_cache" "$helper_arch" "${ORBIT_DEV_SIGN_ID:--}"
+mkdir -p "$APP/Contents/Helpers"
+ditto "$helper_cache/Orbit Computer Use.app" "$APP/Contents/Helpers/Orbit Computer Use.app"
+
 # Ad-hoc signing gives the bundle its own identity — the identifier is what
 # macOS keys notification attribution and permission to.
 info "Ad-hoc signing as $BUNDLE_ID"
 codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"
 
-# `open` would just activate an already-running Orbit; stop it so the fresh
-# bundle is what launches.
-pkill -x "$EXEC_NAME" 2>/dev/null || true
+# `open` would just activate an already-running Alpha; stop it so the fresh
+# bundle is what launches. Match this bundle's executable path, not the bare
+# `orbit-pi` name: that would also kill the installed Orbit Pi and any
+# `bacon run` / `cargo run` binary, which share the executable name.
+ALPHA_EXEC="$PWD/$APP/Contents/MacOS/$EXEC_NAME"
+if pkill -f "^$ALPHA_EXEC" 2>/dev/null; then
+    # Wait (up to ~5 s) for it to exit, or `open` activates the dying copy.
+    for _ in $(seq 50); do
+        pgrep -f "^$ALPHA_EXEC" >/dev/null || break
+        sleep 0.1
+    done
+fi
 
 info "Opening $APP"
-open "$APP"
+# LaunchServices can still list the stopped copy as running for a moment and
+# refuse the launch (-600); give it a few tries.
+for attempt in 1 2 3 4 5; do
+    open "$APP" 2>/dev/null && break
+    [ "$attempt" = 5 ] && open "$APP"
+    sleep 1
+done

@@ -4361,21 +4361,34 @@ pub(super) fn quota_provider_card(
     let name = providers::provider_display_name(&report.provider);
     let amount = quota_amount;
 
+    // The same name row as the dial cards beside it (`menubar_ui::limit_card`):
+    // the mark in a 20px tile, then the name at Default/500, wrapping rather
+    // than truncating, so an errored or unsupported provider's card reads as
+    // one of the list.
     let mut header = div()
         .flex()
         .items_center()
-        .gap(px(7.))
-        .child(icon_dyn(
-            provider_icon(&report.provider),
-            IconSize::Small.px(&theme),
-            provider_mark_color(&report.provider, &theme, theme.text_muted),
-        ))
+        .gap(DynamicSpacing::Base06.px(&theme))
+        .child(
+            div()
+                .flex_none()
+                .size(px(20.))
+                .rounded(Radius::Medium.px(&theme))
+                .bg(theme.hairline())
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon_dyn(
+                    provider_icon(&report.provider),
+                    IconSize::XSmall.px(&theme),
+                    provider_mark_color(&report.provider, &theme, theme.text_muted),
+                )),
+        )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_size(TextSize::Small.px(&theme))
+                .text_size(TextSize::Default.px(&theme))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_primary)
                 .child(name),
@@ -4407,8 +4420,7 @@ pub(super) fn quota_provider_card(
         .border_1()
         .border_color(theme.hairline())
         .bg(theme.overlay)
-        .px(DynamicSpacing::Base12.px(&theme))
-        .py(px(10.))
+        .p(DynamicSpacing::Base12.px(&theme))
         .flex()
         .flex_col()
         .gap(DynamicSpacing::Base08.px(&theme))

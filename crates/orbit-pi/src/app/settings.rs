@@ -17,6 +17,7 @@ use crate::ui::field::search_field;
 use crate::ui::field::TextField;
 use crate::ui::popover::{popover_picker, PopoverExt};
 use crate::ui::prelude::*;
+use crate::ui::style::text::{section_count, section_label};
 use crate::ui::style::surface::SurfaceExt;
 use gpui::{canvas, Bounds, DispatchPhase, Div, Hitbox, HitboxBehavior, MouseMoveEvent, Stateful};
 
@@ -748,13 +749,7 @@ impl OrbitApp {
                         div()
                             .pl(DynamicSpacing::Base20.px(&theme))
                             .pb(DynamicSpacing::Base08.px(&theme))
-                            .child(
-                                div()
-                                    .text_size(TextSize::Default.px(&theme))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_primary)
-                                    .child(tr!("settings.settings")),
-                            ),
+                            .child(section_label(tr!("settings.settings"), &theme)),
                     )
                     // Keep the navigation reachable at short window heights.
                     .child(
@@ -823,19 +818,25 @@ impl OrbitApp {
                                         ))
                                         .child(
                                             div()
+                                                .debug_selector(move || {
+                                                    format!("settings-nav-label-{label_key}")
+                                                })
                                                 .flex_1()
                                                 .min_w_0()
-                                                .truncate()
+                                                .overflow_hidden()
                                                 .text_color(if selected {
                                                     theme.text_primary
                                                 } else {
                                                     theme.text_secondary
                                                 })
-                                                .child(label.to_string()),
-                                        )
-                                        .when(section == SettingsSection::RemoteHosts, |row| {
-                                            row.child(crate::ui::chip::experimental_badge(&theme))
-                                        });
+                                                .child(crate::ui::text::EllipsizedLine::new(
+                                                    label.clone(),
+                                                )),
+                                        );
+                                    // No status badge here: the label needs
+                                    // the row's width (Remote hosts read
+                                    // "Remote ho:" beside one). The page
+                                    // header carries Experimental and its note.
                                     // The open section holds its wash; the
                                     // others fade it in under the pointer.
                                     let row = if selected {
@@ -1677,27 +1678,15 @@ impl OrbitApp {
     /// A section label on the Providers & models page, with its count.
     fn provider_section_label(&self, label: String, count: usize, theme: Theme) -> AnyElement {
         // The same label register as `settings_section`, with the group's
-        // count trailing in muted ink.
+        // count trailing in its quiet ink.
         div()
             .w_full()
             .px(DynamicSpacing::Base04.px(&theme))
             .flex()
-            .items_baseline()
+            .items_center()
             .gap(DynamicSpacing::Base06.px(&theme))
-            .child(
-                div()
-                    .text_size(TextSize::Default.px(&theme))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text_primary)
-                    .child(label),
-            )
-            .child(
-                div()
-                    .text_size(TextSize::Small.px(&theme))
-                    .font(crate::usage::view::num_font())
-                    .text_color(theme.text_muted)
-                    .child(count.to_string()),
-            )
+            .child(section_label(label, &theme))
+            .child(section_count(count, &theme))
             .into_any_element()
     }
 
@@ -4534,18 +4523,14 @@ impl OrbitApp {
                     .flex()
                     .flex_col()
                     .gap(DynamicSpacing::Base02.px(&theme))
-                    .child(
-                        div()
-                            .text_size(TextSize::Default.px(&theme))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_primary)
-                            .child(label.to_string()),
-                    )
+                    .child(section_label(label, &theme))
+                    // The description belongs to the label: one quiet header
+                    // over the board, never louder than the name it explains.
                     .children(desc.map(|desc| {
                         div()
                             .min_w_0()
-                            .text_size(TextSize::Default.px(&theme))
-                            .text_color(theme.text_secondary)
+                            .text_size(TextSize::Small.px(&theme))
+                            .text_color(theme.text_muted)
                             .whitespace_normal()
                             .child(desc.to_string())
                     })),
@@ -7475,13 +7460,7 @@ impl OrbitApp {
                 .flex()
                 .flex_col()
                 .gap(DynamicSpacing::Base06.px(&theme))
-                .child(
-                    div()
-                        .text_size(TextSize::XSmall.px(&theme))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
-                        .child(label.to_uppercase()),
-                )
+                .child(section_label(label, &theme))
                 .child(body)
                 .into_any_element()
         };
@@ -8759,7 +8738,7 @@ impl OrbitApp {
         self.open_settings(cx);
     }
 
-    fn focus_settings_back(&mut self, window: &mut Window, cx: &App) {
+    pub(super) fn focus_settings_back(&mut self, window: &mut Window, cx: &App) {
         if !self.settings_open {
             self.settings_return_focus
                 .capture(&self.settings_back_focus, window, cx);

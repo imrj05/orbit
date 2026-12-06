@@ -1117,7 +1117,13 @@ impl Interner {
 
 /// Provider id → its display label. Provider ids are already the names pi
 /// reports (`anthropic`, `github-copilot`), so the label only title-cases them.
+/// An extra account (`openai-codex~work`) is labeled by its provider and the
+/// account name, so a provider row never prints the raw alias id.
 pub fn provider_label(id: &str) -> String {
+    if let Some((base, slug)) = crate::provider_accounts::split_alias(id) {
+        let label = crate::provider_accounts::alias_label(id).unwrap_or_else(|| slug.to_string());
+        return format!("{} · {label}", provider_label(base));
+    }
     match id {
         "" => "unknown".into(),
         "chatgpt" => "ChatGPT".into(),

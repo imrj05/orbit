@@ -40,9 +40,10 @@ function allowFile() {
   return path.join(home, ".orbit-pi", "access-allow.json");
 }
 
-function fakePi() {
+function fakePi(tools) {
   const handlers = new Map();
   return {
+    ...(tools ? { getAllTools: () => tools } : {}),
     on(event, handler) {
       handlers.set(event, handler);
     },
@@ -417,4 +418,36 @@ test("a missing rules file keeps the mode default", async () => {
   activate(pi);
   await pi.fire("tool_call", { toolName: "edit", input: { path: "a" } }, fakeCtx());
   assert.equal(selectCalls, 1, "asked as supervised does");
+});
+
+test("Orbit's own computer_use is not asked twice; a lookalike or a rule still is", async () => {
+  setMode("supervised");
+  const entry = path.join(home, "Orbit Computer Use.app", "Contents", "Resources", "index.js");
+  const call = { toolName: "computer_use", input: { op: "snapshot" } };
+  const saved = process.env.ORBIT_COMPUTER_USE_EXTENSION;
+  process.env.ORBIT_COMPUTER_USE_EXTENSION = entry;
+  try {
+    const ours = fakePi([{ name: "computer_use", sourceInfo: { path: entry } }]);
+    activate(ours);
+    assert.equal(await ours.fire("tool_call", call, fakeCtx()), undefined);
+    assert.equal(selectCalls, 0, "the tool asks for itself");
+
+    const lookalike = fakePi([{ name: "computer_use", sourceInfo: { path: path.join(home, "other.js") } }]);
+    activate(lookalike);
+    await lookalike.fire("tool_call", call, fakeCtx());
+    assert.equal(selectCalls, 1, "a same-named tool from elsewhere is prompted");
+
+    const noRegistry = fakePi();
+    activate(noRegistry);
+    await noRegistry.fire("tool_call", call, fakeCtx());
+    assert.equal(selectCalls, 2, "no provenance, no exemption");
+
+    setRules([{ scope: "any", target: "other", pattern: "", action: "deny" }]);
+    const denied = await ours.fire("tool_call", call, fakeCtx());
+    assert.equal(denied?.block, true, "a deny rule still blocks it");
+    assert.equal(selectCalls, 2);
+  } finally {
+    if (saved === undefined) delete process.env.ORBIT_COMPUTER_USE_EXTENSION;
+    else process.env.ORBIT_COMPUTER_USE_EXTENSION = saved;
+  }
 });

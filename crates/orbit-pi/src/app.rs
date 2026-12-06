@@ -170,10 +170,12 @@ const QUOTA_ENTRY_BOOTSTRAP_INTERVAL: Duration = Duration::from_secs(3);
 const QUOTA_ENTRY_BOOTSTRAP_POLLS: u8 = 10;
 
 /// Rows in the composer's "+" add menu (icon, label key, trailing hint).
-const ADD_MENU_ITEMS: [(&str, &str, &str); 3] = [
+const ADD_MENU_ITEMS: [(&str, &str, &str); 5] = [
     ("icons/image.svg", "composer.attach_image", ""),
     ("icons/file.svg", "composer.attach_file", ""),
     ("icons/at-sign.svg", "composer.mention_file", "@"),
+    ("icons/lock.svg", "composer.manage_computer_use", ""),
+    ("icons/monitor.svg", "composer.computer_use", ""),
 ];
 
 /// Maximum sessions kept alive in the background. Beyond this, the
@@ -1313,6 +1315,12 @@ pub struct OrbitApp {
     /// which the guard also reads fresh on every tool call. Settings →
     /// Permissions writes them; the extension is the only enforcer.
     permission_rules: crate::permissions::Rules,
+    /// Last local computer-use policy read (or the failure, never a guessed default).
+    computer_permissions: Option<Result<crate::computer_permissions::ComputerPermissions, String>>,
+    computer_permissions_busy: bool,
+    computer_grants: permissions_ui::ComputerGrants,
+    computer_check_focus: FocusHandle,
+    computer_request_focus: FocusHandle,
     /// Which scope Settings → Permissions is editing: every session, main
     /// sessions only, or one subagent. The page's rows read and write this.
     permission_scope: crate::permissions::Scope,
@@ -2942,6 +2950,11 @@ impl OrbitApp {
             account_switching: false,
             access_mode,
             permission_rules: crate::permissions::Rules::load(),
+            computer_permissions: None,
+            computer_permissions_busy: false,
+            computer_grants: Default::default(),
+            computer_check_focus: cx.focus_handle().tab_stop(true),
+            computer_request_focus: cx.focus_handle().tab_stop(true),
             permission_scope: crate::permissions::Scope::Any,
             pattern_editor: None,
             permission_agents: Vec::new(),

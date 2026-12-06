@@ -85,6 +85,9 @@ All pixel values here are base values before user preferences, unless noted.
 | Role | Contract |
 | --- | --- |
 | UI typography | Default 14px, large 16px, small 12px, extra-small 11px; use `TextSize` and user-adjustable UI/editor sizes. Use the UI family for interface text and the monospace family for code; preserve platform fallback. |
+| Transcript footer | Time and token metric always in view, on the message's own edge; actions after them. Older turns reveal actions with the row under the pointer (`footer_actions_on_hover` + `motion::follow`), the latest turn keeps them. A new footer action needs a keyboard or palette path before it can be hover-revealed. |
+| Small figures | `ui::card::stat_tile`: label (`section_label`) → value (tabular, Large/500) → optional muted detail. Used by the menu-bar spend tiles and Usage's Summary strip; the caller owns any frame or grid. The Usage KPI board keeps its own richer cells. |
+| Group labels | One role: `ui::style::text::section_label` (`XSmall`, medium, `text_muted`, uppercase applied by the recipe) with `section_count` for its count. Never rebuild it from tokens; a description under it is `Small` muted. Collapsible group rows and menu sub-headers are not labels. |
 | Headings and leading | Use `TextSize::Large` for page titles and `HeadlineSize` for modal headlines. Buffer line-height roles are 1.3 (`Standard`) and 1.618 (`Comfortable`); select per context and respect custom settings. Do not apply global tracking. |
 | Density | `DynamicSpacing` resolves the listed 14-step scale at compact 80%, default 100%, and comfortable 120%, interpolating between anchors before UI font scaling. Use semantic gaps and insets consistently. |
 | Corners | `Small` 4, `Medium` 6, `Large` 9, `XLarge` 12, `Full` 9999px. Fixed: no preference, density or font size scales them. |
@@ -150,7 +153,11 @@ consecutive ramp step — `surface_elevated` → `surface_hover` →
 `surface_hover` never equals `surface_selected`. When you deepen a step, re-check
 the muted ink that is read on top of it. In every palette `border_subtle` holds
 1.06:1 off `surface_elevated` (lighter on dark, darker on light) and stays quieter
-than `border`, so internal rules on raised planes never vanish.
+than `border`, so internal rules on raised planes never vanish. A card
+(`surface_secondary` on `background`: settings boards, Usage/Git cards, tool
+cards, the composer) holds 1.05:1 off the page *as drawn* — the frosted
+composite in dark palettes — and stays below `surface_elevated`; light palettes
+part cards with their hairline instead.
 
 **The Geometry Rule.** A palette never changes geometry. A role change may not
 move a border, a radius, a size or a line height; only the user's font size

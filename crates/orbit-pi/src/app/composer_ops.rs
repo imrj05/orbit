@@ -1012,6 +1012,7 @@ impl OrbitApp {
         self.autocomplete_dismissed = true;
         self.autocomplete.borrow_mut().open = false;
         self.add_menu_open = true;
+        self.refresh_computer_policy_for_menu(cx);
         self.add_menu_highlight.highlight(0);
         // Focus the menu so ↑/↓/Enter/Escape dispatch to it.
         window.focus(&self.add_menu_focus);
@@ -1028,13 +1029,27 @@ impl OrbitApp {
         }
     }
 
+    pub(super) fn add_menu_items(&self) -> &'static [(&'static str, &'static str, &'static str)] {
+        if !self.can_manage_computer_use() {
+            &ADD_MENU_ITEMS[..3]
+        } else if self.extensions.has_computer_use()
+            && matches!(&self.computer_permissions, Some(Ok(policy)) if policy.enabled())
+            && self.slash_commands.iter().any(|cmd| cmd.name == "skill:orbit-computer-use")
+        {
+            &ADD_MENU_ITEMS
+        } else {
+            // Keep setup and the off switch reachable even without the helper.
+            &ADD_MENU_ITEMS[..4]
+        }
+    }
+
     pub(super) fn on_add_menu_next(
         &mut self,
         _: &crate::AddMenuNext,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.add_menu_highlight.next(ADD_MENU_ITEMS.len());
+        self.add_menu_highlight.next(self.add_menu_items().len());
         cx.notify();
     }
 
@@ -1044,7 +1059,7 @@ impl OrbitApp {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.add_menu_highlight.prev(ADD_MENU_ITEMS.len());
+        self.add_menu_highlight.prev(self.add_menu_items().len());
         cx.notify();
     }
 
@@ -1054,7 +1069,7 @@ impl OrbitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ix) = self.add_menu_highlight.selected(ADD_MENU_ITEMS.len()) {
+        if let Some(ix) = self.add_menu_highlight.selected(self.add_menu_items().len()) {
             self.run_add_menu_item(ix, window, cx);
         }
     }
@@ -1082,9 +1097,24 @@ impl OrbitApp {
             1 => self.attach_file(window, cx),
             // Insert `@` at the caret — the file-mention autocomplete opens
             // on its own from the text trigger.
-            _ => self
+            2 => self
                 .input
                 .update(cx, |input, cx| input.insert_at_caret("@", cx)),
+            3 if self.can_manage_computer_use() => {
+                self.input.read(cx).focus(window);
+                self.focus_settings_back(window, cx);
+                self.set_settings_section(SettingsSection::Permissions, cx);
+                self.settings_open = true;
+                self.sync_terminal_active(cx);
+                return;
+            }
+            4 if self.add_menu_items().len() > 4 => self.input.update(cx, |input, cx| {
+                let draft = input.text();
+                if draft.split_whitespace().next() != Some("/skill:orbit-computer-use") {
+                    input.set_text(format!("/skill:orbit-computer-use {draft}"), cx);
+                }
+            }),
+            _ => {}
         }
         self.input.read(cx).focus(window);
         cx.notify();

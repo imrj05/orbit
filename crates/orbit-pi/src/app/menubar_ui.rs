@@ -32,6 +32,7 @@ use crate::tray::PanelAnchor;
 use crate::ui::button::{Button, ButtonGroup, ButtonVariant, IconButton, SegmentFill};
 use crate::ui::chip::{Badge, BadgeFill};
 use crate::ui::popover::DismissGuard;
+use crate::ui::card::stat_tile;
 use crate::ui::prelude::*;
 use crate::ui::style::text::num_font;
 use crate::usage::format as usage_format;
@@ -642,7 +643,7 @@ fn overview(
                 div()
                     .flex()
                     .gap(DynamicSpacing::Base06.px(&theme))
-                    .child(stat_tile(
+                    .child(spend_tile(
                         tr!("menubar.today"),
                         cost_text(&summary.today),
                         tr!(
@@ -651,7 +652,7 @@ fn overview(
                         ),
                         theme,
                     ))
-                    .child(stat_tile(
+                    .child(spend_tile(
                         tr!("menubar.this_week"),
                         cost_text(&summary.week),
                         tr!(
@@ -660,7 +661,7 @@ fn overview(
                         ),
                         theme,
                     ))
-                    .child(stat_tile(
+                    .child(spend_tile(
                         tr!("menubar.requests"),
                         usage_format::compact(summary.today.requests),
                         tr!(
@@ -799,43 +800,16 @@ fn section(
         .into_any_element()
 }
 
-/// One figure with its label above and its detail below.
-fn stat_tile(label: String, value: String, detail: String, theme: Theme) -> AnyElement {
-    div()
-        .flex_1()
-        .min_w_0()
+/// One spend figure in the panel: the shared [`stat_tile`] in the panel's
+/// own quiet box, three to a row.
+fn spend_tile(label: String, value: String, detail: String, theme: Theme) -> AnyElement {
+    stat_tile(label, value, Some(detail), &theme)
         .rounded(panel::RADIUS.px(&theme))
         .border_1()
         .border_color(theme.hairline())
         .bg(theme.overlay)
         .px(DynamicSpacing::Base06.px(&theme))
         .py(DynamicSpacing::Base08.px(&theme))
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .child(
-            div()
-                .truncate()
-                .text_size(TextSize::XSmall.px(&theme))
-                .text_color(theme.text_secondary)
-                .child(label),
-        )
-        .child(
-            div()
-                .truncate()
-                .font(num_font())
-                .text_size(TextSize::Large.px(&theme))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_primary)
-                .child(value),
-        )
-        .child(
-            div()
-                .truncate()
-                .text_size(TextSize::XSmall.px(&theme))
-                .text_color(theme.text_muted)
-                .child(detail),
-        )
         .into_any_element()
 }
 
@@ -1236,7 +1210,7 @@ fn limit_card(
     let mut name_row = div()
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(DynamicSpacing::Base06.px(&theme))
         .child(
             div()
                 .flex_none()
@@ -1278,7 +1252,7 @@ fn limit_card(
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(2.))
+        .gap(DynamicSpacing::Base02.px(&theme))
         .child(name_row)
         .child(
             div()
@@ -1377,8 +1351,7 @@ fn limit_card(
         .border_1()
         .border_color(theme.hairline())
         .bg(theme.overlay)
-        .px(DynamicSpacing::Base12.px(&theme))
-        .py(px(7.))
+        .p(DynamicSpacing::Base12.px(&theme))
         .flex()
         .items_center()
         .gap(DynamicSpacing::Base08.px(&theme))
@@ -1487,7 +1460,7 @@ fn balance_card(
     let mut name_row = div()
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(DynamicSpacing::Base06.px(&theme))
         .child(
             div()
                 .flex_none()
@@ -1522,7 +1495,7 @@ fn balance_card(
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(2.))
+        .gap(DynamicSpacing::Base02.px(&theme))
         .child(name_row)
         .child(
             div()
@@ -1584,8 +1557,7 @@ fn balance_card(
         .border_1()
         .border_color(theme.hairline())
         .bg(theme.overlay)
-        .px(DynamicSpacing::Base12.px(&theme))
-        .py(px(7.))
+        .p(DynamicSpacing::Base12.px(&theme))
         .flex()
         .items_center()
         .gap(DynamicSpacing::Base08.px(&theme))

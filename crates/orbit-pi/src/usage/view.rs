@@ -37,7 +37,7 @@ use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::button::{ButtonGroup, SegmentFill};
 use crate::ui::button::{IconButton, IconButtonVariant, LinkButton};
 use crate::ui::chip::{Badge, BadgeFill};
-use crate::ui::card::{card, section};
+use crate::ui::card::{card, section, stat_tile};
 use crate::ui::feedback::{progress_bar, ProgressSize, ProgressTrack};
 use crate::ui::field::search_field;
 use crate::ui::popover::{popover_list, PopoverExt};
@@ -5138,7 +5138,7 @@ fn strip_panel(
     for pair in tiles.chunks(2) {
         let mut row = div().w_full().flex().gap(DynamicSpacing::Base12.px(&theme));
         for (label, value) in pair {
-            row = row.child(stat_tile(label.clone(), value.clone(), theme));
+            row = row.child(stat_tile(label, value.clone(), None, &theme));
         }
         if pair.len() == 1 {
             row = row.child(div().flex_1());
@@ -5203,31 +5203,6 @@ fn strip_hero(value: String, caption: String, theme: Theme) -> AnyElement {
             TextSize::Small.px(&theme),
             theme.text_muted,
         ))
-        .into_any_element()
-}
-
-/// A label over its figure, in the KPI board's order: muted name, then the
-/// number in tabular digits, so a panel reads as named values, not prose.
-fn stat_tile(label: String, value: String, theme: Theme) -> AnyElement {
-    div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(DynamicSpacing::Base02.px(&theme))
-        .child(ellipsis_line(
-            label,
-            TextSize::Small.px(&theme),
-            theme.text_muted,
-        ))
-        .child(
-            div()
-                .font(num_font())
-                .text_size(TextSize::Default.px(&theme))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_primary)
-                .child(value),
-        )
         .into_any_element()
 }
 

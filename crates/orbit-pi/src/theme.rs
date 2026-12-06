@@ -902,7 +902,7 @@ const ORBIT: Palette = Palette {
 const ORBIT_DARKER: Palette = Palette {
     background: 0x121110,
     surface: 0x0D0C0C,
-    surface_secondary: 0x141312,
+    surface_secondary: 0x191817,
     elevated: 0x1A1918,
     hover: 0x201F1D,
     active: 0x292826,
@@ -953,7 +953,7 @@ const ORBIT_DARKER: Palette = Palette {
 const ORBIT_CARBON: Palette = Palette {
     background: 0x0E0E0E,
     surface: 0x0A0A0A,
-    surface_secondary: 0x121212,
+    surface_secondary: 0x171717,
     elevated: 0x181818,
     hover: 0x1E1E1E,
     active: 0x272727,
@@ -1004,7 +1004,7 @@ const ORBIT_CARBON: Palette = Palette {
 const ORBIT_COBALT: Palette = Palette {
     background: 0x17181A,
     surface: 0x121315,
-    surface_secondary: 0x161719,
+    surface_secondary: 0x1D1E21,
     elevated: 0x1E1F22,
     hover: 0x242528,
     active: 0x2E3034,
@@ -2105,8 +2105,8 @@ impl Theme {
             0x62c9ed, 0x6f9bf1, 0x8d8bf2, 0xb47df3, 0xd983e8, 0xef7fb4,
         ];
         const LIGHT: [u32; Theme::DATA_COLOR_COUNT] = [
-            0xa12622, 0xa34d11, 0x6f6200, 0x316f24, 0x1f6f32, 0x0d7a5a,
-            0x0b6e8f, 0x2553b8, 0x5638c8, 0x7d4fbf, 0xa33aa5, 0xad2f68,
+            0xa12622, 0xa34d11, 0x6f6200, 0x316f24, 0x1f6f32, 0x0c7153,
+            0x0b6e8f, 0x2553b8, 0x5638c8, 0x7a4bbe, 0x9f39a1, 0xad2f68,
         ];
         let colors = match self.mode {
             ThemeMode::Dark => DARK,
@@ -3109,6 +3109,43 @@ mod tests {
             assert!(
                 c(p.text_muted, p.background) >= 4.5,
                 "{id:?}: muted ink on the canvas"
+            );
+        }
+    }
+
+    /// A card has to read as a card on the page it sits on.
+    ///
+    /// Settings boards, Usage and Git cards, transcript tool cards and the
+    /// composer all paint `surface_secondary` on the `background` canvas. In a
+    /// dark palette that fill frosts: it is drawn at
+    /// [`Theme::floating_glass_alpha`] over the page, so the step the eye gets
+    /// is the composite's, not the palette value's. Orbit Darker, Carbon and
+    /// Cobalt once shipped cards 1.008–1.026:1 off the page, which read as no
+    /// card at all. The card also stays below `surface_elevated`, so a chip or
+    /// menu laid on it never recesses. Light palettes paint the card opaque
+    /// and separate it with its hairline; they are not held to this floor.
+    #[test]
+    fn every_dark_card_reads_off_its_page() {
+        const FLOOR: f32 = 1.05;
+        use crate::wallpaper::contrast_ratio;
+        let rgb = |c: Hsla| {
+            let c = gpui::Rgba::from(c);
+            [c.r, c.g, c.b]
+        };
+        for id in ThemeId::ALL {
+            if id.appearance() != ThemeMode::Dark {
+                continue;
+            }
+            let theme = Theme::for_id(id);
+            let alpha = theme.floating_glass_alpha(theme.surface_secondary);
+            let (card, page) = (rgb(theme.surface_secondary), rgb(theme.background));
+            let drawn: [f32; 3] = std::array::from_fn(|i| page[i] + (card[i] - page[i]) * alpha);
+            let step = contrast_ratio(drawn, page);
+            assert!(step >= FLOOR, "{id:?}: a card is only {step:.3}:1 off the page");
+            let p = palette(id);
+            assert!(
+                rel_lum(p.surface_secondary) < rel_lum(p.elevated),
+                "{id:?}: a card must stay below the raised plane laid on it"
             );
         }
     }

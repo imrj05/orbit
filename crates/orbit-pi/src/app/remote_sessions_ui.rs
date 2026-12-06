@@ -486,11 +486,11 @@ pub(super) fn render_remote_host_row(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .overflow_hidden()
                         .text_size(TextSize::Small.px(&theme))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text_secondary)
-                        .child(name.to_string()),
+                        .child(crate::ui::text::EllipsizedLine::new(name.to_string())),
                 )
                 .child(
                     IconButton::new(

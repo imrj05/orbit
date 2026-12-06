@@ -264,16 +264,26 @@ impl QuotaManager {
         self.merge(data)
     }
 
-    /// Insert every report carried by `data`, keyed by provider id.
+    /// Insert every report carried by `data`, keyed by provider id. A
+    /// capability-missing answer never erases a reading: an installed
+    /// `quota.list` patch older than an extra account answers `unsupported`
+    /// for `<provider>~<slug>` while the bundled bridge meters it, and the
+    /// empty report would drop the account from the popover, the menu-bar
+    /// panel and Settings until the next bridge snapshot.
     fn merge(&mut self, data: &Value) -> bool {
         let reports = parse_quota_reports(data);
         if reports.is_empty() {
             return false;
         }
+        let mut changed = false;
         for report in reports {
+            if blanks_a_reading(self.reports.get(&report.provider), &report) {
+                continue;
+            }
             self.reports.insert(report.provider.clone(), report);
+            changed = true;
         }
-        true
+        changed
     }
 
     /// The pi process went away: forget the capability probe so the next
@@ -390,6 +400,19 @@ pub fn stale_since(report: &QuotaReport, now_ms: i64) -> Option<i64> {
 /// Whether a report carries anything the UI can render.
 fn has_something(report: &QuotaReport) -> bool {
     report.has_data() || report.error.is_some() || report.note.is_some()
+}
+
+/// Whether `incoming` would replace a metered report with a capability-missing
+/// answer: `unsupported`, nothing to show, no failure. Only a `quota.list`
+/// patch that predates a provider answers that for an account the bridge
+/// meters — an extra account, `<provider>~<slug>` — so the reading is kept and
+/// the card survives. An answer carrying windows, balances, a note or an error
+/// is a real change and still replaces the old report.
+fn blanks_a_reading(existing: Option<&QuotaReport>, incoming: &QuotaReport) -> bool {
+    incoming.kind == QuotaKind::Unsupported
+        && !incoming.has_data()
+        && incoming.error.is_none()
+        && existing.is_some_and(|report| report.has_data())
 }
 
 /// Whether a window is a provider's rolling 5-hour limit, whatever the
@@ -679,6 +702,42 @@ mod tests {
             QuotaHeadline::Window { report, .. } => assert_eq!(report.provider, "anthropic~work"),
             _ => panic!("the active account meters the pill"),
         }
+    }
+
+    /// An extra account is metered by the bundled bridge, but an installed
+    /// `quota.list` patch that predates the alias answers `unsupported` for it.
+    /// That empty answer must not erase the reading — the account would drop
+    /// out of the popover, the menu-bar panel and Settings.
+    #[test]
+    fn a_capability_missing_answer_never_erases_a_reading() {
+        let mut quota = QuotaManager::new();
+        let snapshot = json!({"providers":[
+            {"provider":"openai-codex~work","kind":"subscription","plan":"plus",
+             "windows":[{"id":"primary","label":"Weekly","usedPercent":17.0,
+                          "resetsAt":1796920085000i64,"windowMs":604800000i64}]}
+        ]});
+        assert!(quota.on_entries(&[json!({
+            "type":"custom","customType":BRIDGE_ENTRY_TYPE,"data":snapshot
+        })]));
+
+        quota.on_response(
+            true,
+            Some(&json!({"providers":[
+                {"provider":"openai-codex~work","kind":"unsupported","windows":[],
+                 "balances":[],"note":"This provider exposes no account usage API."}
+            ]})),
+            None,
+        );
+
+        let report = quota.report("openai-codex~work").expect("reading kept");
+        assert_eq!(report.kind, QuotaKind::Subscription);
+        assert_eq!(report.windows[0].used_percent, Some(17.0));
+        let providers: Vec<_> = quota
+            .usage_reports("openai-codex")
+            .into_iter()
+            .map(|report| report.provider.as_str())
+            .collect();
+        assert_eq!(providers, ["openai-codex~work"]);
     }
 
     /// One ollama.com account, two provider ids: the popover must show one
