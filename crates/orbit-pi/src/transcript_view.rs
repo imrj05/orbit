@@ -2354,6 +2354,7 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
                     .child(render_message_footer(
                         copy_text,
                         last_ix,
+                        None,
                         stamp,
                         summary_usage.clone(),
                         summary_generation,
@@ -2865,11 +2866,12 @@ fn render_row(paint: RowPaint, cx: &gpui::App) -> AnyElement {
         render_assistant(message, &paint).into_any_element()
     };
 
-    div()
+    let row = div()
         .id(ElementId::NamedInteger(
             "transcript-row".into(),
             paint.ix as u64,
         ))
+        .group(TURN_GROUP)
         .w_full()
         .flex()
         .justify_center()
@@ -2898,8 +2900,15 @@ fn render_row(paint: RowPaint, cx: &gpui::App) -> AnyElement {
                 .flex_none()
                 .min_w_0()
                 .child(inner),
-        )
-        .into_any_element()
+        );
+    // A fade with no fill: it only tracks the pointer, so the footer's
+    // actions can reveal with the turn (`footer_actions_on_hover`).
+    crate::motion::hover(
+        row,
+        turn_hover_name(paint.ix),
+        &paint.theme,
+        crate::motion::Hover::none(),
+    )
 }
 
 /// A context-boundary card: pi compacted the conversation, or summarized an
@@ -3124,6 +3133,7 @@ fn render_user_bubble(message: &ChatMessage, paint: &RowPaint, cx: &gpui::App) -
         .child(render_message_footer(
             text,
             ix,
+            footer_actions_on_hover(ix, paint.row_count),
             message
                 .finished_at
                 .and_then(format_time)
@@ -3534,6 +3544,7 @@ fn render_assistant(message: &ChatMessage, paint: &RowPaint) -> impl IntoElement
         row = row.child(render_message_footer(
             message.text(),
             ix,
+            footer_actions_on_hover(ix, paint.row_count),
             message
                 .finished_at
                 .and_then(format_time)
@@ -7721,13 +7732,35 @@ fn footer_time_stamp(text: String, theme: Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// Message footer: persistent quiet copy button + timestamp stamp and, when
-/// pi reports usage, a compact `↑in ↓out · $cost` metric. Hovering the metric
-/// opens the full token/cache/cost breakdown.
+/// The hover group every transcript row carries, so a footer's actions can
+/// reveal with the turn under the pointer (gpui matches the nearest one).
+const TURN_GROUP: &str = "transcript-turn";
+
+/// The name a transcript row's hover fade is keyed by; a footer reads it to
+/// fade its actions in with the row.
+fn turn_hover_name(ix: usize) -> SharedString {
+    format!("transcript-turn-{ix}").into()
+}
+
+/// Whether a row's footer actions rest hidden: every settled turn but the
+/// last shows them only while the pointer is over it. The latest turn keeps
+/// them in view, and so does a turn whose copy was just confirmed.
+fn footer_actions_on_hover(ix: usize, row_count: usize) -> Option<usize> {
+    (ix + 1 < row_count).then_some(ix)
+}
+
+/// Message footer: the timestamp and, when pi reports usage, a compact
+/// `↑in ↓out` metric always in view (hovering the metric opens the full
+/// token/cache/cost breakdown), then the quiet actions — copy, regenerate,
+/// export, rewind. On an older turn (`reveal_with` is its row) the actions
+/// fade in with the row under the pointer; the latest turn keeps them in
+/// view. Every one of them also has a keyboard path (⌘⇧C, the palette's
+/// rewind, fork and export commands), so none is hover-only.
 #[allow(clippy::too_many_arguments)]
 fn render_message_footer(
     copy_text: String,
     ix: usize,
+    reveal_with: Option<usize>,
     stamp: Option<AnyElement>,
     usage: Option<MessageUsage>,
     generation: Option<Duration>,
@@ -7765,7 +7798,7 @@ fn render_message_footer(
         copied_at.borrow_mut().insert(ix, Instant::now());
         cx.refresh_windows();
     });
-    let mut footer = div()
+    let footer = div()
         .h(FOOTER_BUTTON.height(&theme))
         .flex()
         .items_center()
@@ -7850,27 +7883,38 @@ fn render_message_footer(
         })
         .debug_selector(move || format!("export-response-{ix}"))
     });
-    if align_right {
-        // Right-aligned footer: timestamp first, then actions.
-        if let Some(stamp) = stamp {
-            footer = footer.child(stamp);
-        }
-        footer = footer.children(rewind_button).child(button);
+    let actions = div()
+        .flex()
+        .items_center()
+        .gap(DynamicSpacing::Base01.px(&theme));
+    let actions = if align_right {
+        actions.children(rewind_button).child(button)
     } else {
-        footer = footer
+        actions
             .child(button)
             .children(regenerate_button)
             .children(export_button)
             .children(pdf_button)
-            .children(rewind_button);
-        if let Some(stamp) = stamp {
-            footer = footer.child(stamp);
-        }
+            .children(rewind_button)
+    };
+    // The readout sits on the message's own edge and the actions on its far
+    // side, so a hidden action strip leaves no gap in front of the time.
+    let actions = match reveal_with {
+        Some(row) => crate::motion::follow(
+            actions,
+            turn_hover_name(row),
+            TURN_GROUP,
+            &theme,
+            copied,
+        ),
+        None => actions,
+    };
+    let metric = usage_metric(usage, generation, ix, theme, hovered_usage);
+    if align_right {
+        footer.child(actions).children(stamp).children(metric)
+    } else {
+        footer.children(stamp).children(metric).child(actions)
     }
-    if let Some(metric) = usage_metric(usage, generation, ix, theme, hovered_usage) {
-        footer = footer.child(metric);
-    }
-    footer
 }
 
 /// The footer metric's resting text: tokens in and out, nothing else. Cache
@@ -12706,6 +12750,16 @@ mod tests {
 
     /// The run footer (copy + time + usage) lives once, on the tail summary;
     /// the last message's own footer steps aside so the details don't repeat.
+    #[test]
+    fn only_older_turns_hide_their_footer_actions() {
+        // The latest row keeps its actions in view; every earlier one reveals
+        // them with the pointer, keyed to its own row.
+        assert_eq!(footer_actions_on_hover(4, 5), None);
+        assert_eq!(footer_actions_on_hover(3, 5), Some(3));
+        assert_eq!(footer_actions_on_hover(0, 1), None);
+        assert_ne!(turn_hover_name(3), turn_hover_name(4));
+    }
+
     #[test]
     fn tail_summary_owns_the_single_footer() {
         // No summary: every message keeps its footer.

@@ -135,6 +135,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in the same ink. Settings section descriptions are a step quieter than
   before, so the name of a section always leads.
 
+- **Quieter turn footers.** Under each answer and prompt the time and token
+  count now come first, and the action icons (copy, regenerate, export,
+  rewind) follow them. On earlier turns those icons appear when the pointer
+  is over the turn; the latest turn keeps them in view. Every action still
+  has a keyboard path (⌘⇧C and the command palette).
+- **The signed-in GitHub avatar on the Git page matches its row.** It is the
+  same 28px as the branch and Sync controls beside it, not a smaller disc.
+
 ### Fixed
 
 - **Sidebar rows end in "…" instead of clipping mid-letter.** A long

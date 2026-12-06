@@ -1483,6 +1483,13 @@ Long transcripts must remain scanable.
 - Provide in-transcript find.
 - Do not repeatedly repaint unaffected content.
 - Keep timestamps and secondary metadata visually subordinate.
+- A message footer reads time, then the `↑in ↓out` metric, then its actions (copy,
+  regenerate, export, rewind or fork), each from the message's own edge. The
+  latest row keeps its actions in view; every earlier row shows only the time and
+  metric at rest, and its actions fade in with the row under the pointer
+  (`motion::follow` on the row's no-fill fade, `footer_actions_on_hover`). Each of
+  those actions also has a keyboard path (⌘⇧C, the palette's rewind, fork and
+  export commands), so none is hover-only.
 
 ### Composer
 

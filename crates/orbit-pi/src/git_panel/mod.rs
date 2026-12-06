@@ -5622,7 +5622,7 @@ impl GitPanel {
         let login = user.login.clone();
         Some(
             // Bespoke: an identity mark in a button-sized disc, not an action.
-            icon_button_frame(div().id("git-account"), &theme, ButtonSize::Default)
+            icon_button_frame(div().id("git-account"), &theme, ButtonSize::Medium)
                 .rounded_full()
                 .raised(theme.control_face(theme.surface_elevated), &theme)
                 .border_1()
