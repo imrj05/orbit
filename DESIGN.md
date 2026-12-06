@@ -736,6 +736,10 @@ Every component below has **one owner** in `crates/orbit-pi/src/ui/`
 - **Border:** 1px `border`.
 - **Internal Padding:** 12–14px; lists use full-bleed rows with 8px inner padding and a
   hover fill instead.
+- The provider usage cards (the top-bar usage dropdown and the menu-bar panel's
+  Providers tab) take one `DynamicSpacing::Base12` inset on every side, and their inner
+  gaps come from the same spacing scale, so padding and gaps scale together with
+  Spacing density.
 
 ### Inputs / Fields
 - **Style:** 1px hairline, fixed 12px radius on the chat composer

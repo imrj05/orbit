@@ -149,6 +149,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Provider usage cards have the same padding on every side.** In the top-bar
+  usage dropdown and the menu-bar panel the cards were 7px top and bottom but
+  12px at the sides (10px on an unsupported provider's card); they now use one
+  even inset, and their spacing follows the Spacing density setting.
+
 - **Sidebar rows end in "…" instead of clipping mid-letter.** A long
   session title, first-message preview, workspace, host or branch name, and a
   long project or remote-host group name, was cut hard at
