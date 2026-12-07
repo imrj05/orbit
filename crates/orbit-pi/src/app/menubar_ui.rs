@@ -1155,13 +1155,14 @@ pub(super) fn usage_card(
 /// longer than its column ellipsizes rather than wrapping into the bar.
 const ROW_LABEL_W: f32 = 56.;
 const ROW_VALUE_W: f32 = 34.;
-/// The meter: [`BAR_CELLS`] cells, the used share lit, and today's norm as a
-/// tick standing between them. The row is as tall as the tick, so a meter adds
-/// one 6px line to its provider's card. A cell is a 4px square with a 0.5px gap
-/// — square segments, tight enough that the meter still reads as one line.
-const BAR_CELLS: usize = 24;
-const CELL: f32 = 4.;
-const CELL_GAP: f32 = 0.5;
+/// The meter: up to [`BAR_CELLS`] cells, the used share lit, and today's norm as
+/// a tick standing between them. The row is as tall as the tick, so a meter
+/// adds one 6px line to its provider's card. A cell is a 5px square with a 0.25px
+/// gap — square segments packed tight, so the meter reads as one solid bar with
+/// hairline separations rather than as separate blocks.
+const BAR_CELLS: usize = 32;
+const CELL: f32 = 5.;
+const CELL_GAP: f32 = 0.25;
 const TICK_W: f32 = 2.;
 const TICK_H: f32 = 6.;
 /// How many staggered steps a card's entrance spread runs over: the first row

@@ -21,8 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   3px. The dial per provider, the solid track bars, the repeated percentage, and
   the "Today's norm: 64% · 12% to spare" line are gone; the meter is its cells —
   one lit per share of the window — and the norm is the tick standing between
-  lit and unlit, its numbers on the row's tooltip; the cells are 4px squares at
-  a 0.5px gap, so the meter reads as square segments, not dots. A card is
+  lit and unlit, its numbers on the row's tooltip; the cells are 5px squares at
+  a 0.25px gap (up to 32 of them), so the meter reads as one packed bar with
+  hairline separations, not as separate blocks. A card is
   roughly a third of its former height, so more providers fit before the list
   scrolls. A long account or window label ends in an ellipsis with the whole
   value on hover instead of wrapping into the meters. On a reading that changes,
