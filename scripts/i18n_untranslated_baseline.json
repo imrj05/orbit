@@ -62,7 +62,6 @@
   "mcp.transport_stdio",
   "mcp.url",
   "mcp.url_placeholder",
-  "menubar.limits",
   "menubar.live",
   "menubar.offline",
   "onboarding.pi_method_npm",

@@ -515,35 +515,6 @@ pub fn balance_parts(report: &QuotaReport) -> Option<BalanceParts<'_>> {
     Some(BalanceParts { head, parts })
 }
 
-/// The figure inside a balance dial, which has room for about four
-/// characters: amounts under 1 000 as they are (two decimals when there is
-/// a fraction, so `2.40`), larger ones abbreviated to `1.2K`, `13K`, `1.5M`.
-/// The second value says whether it was abbreviated, so the card can show
-/// the exact amount elsewhere.
-pub fn dial_amount(amount: f64) -> (String, bool) {
-    let magnitude = amount.abs();
-    // A unit starts where the one below would round up to 1000 (999 999 is
-    // "1M", not "1000K").
-    let (scaled, suffix) = if magnitude >= 999.5e6 {
-        (amount / 1e9, "B")
-    } else if magnitude >= 999.5e3 {
-        (amount / 1e6, "M")
-    } else if magnitude >= 1e3 {
-        (amount / 1e3, "K")
-    } else if amount.fract() == 0.0 {
-        return (format!("{amount:.0}"), false);
-    } else {
-        return (format!("{amount:.2}"), false);
-    };
-    // One decimal while it says something (1.2K), none past ten (13K), and
-    // never a trailing ".0" (1K, not 1.0K).
-    let text = if scaled.abs() < 10. && (scaled * 10.).round() % 10. != 0. {
-        format!("{scaled:.1}")
-    } else {
-        format!("{:.0}", scaled.round())
-    };
-    (format!("{text}{suffix}"), true)
-}
 
 #[cfg(test)]
 mod tests {
@@ -919,17 +890,4 @@ mod tests {
         assert!(balance_parts(&report).is_none());
     }
 
-    #[test]
-    fn a_dial_amount_fits_in_four_characters_or_so() {
-        assert_eq!(dial_amount(2.4), ("2.40".to_string(), false));
-        assert_eq!(dial_amount(0.0), ("0".to_string(), false));
-        assert_eq!(dial_amount(999.0), ("999".to_string(), false));
-        assert_eq!(dial_amount(1000.0), ("1K".to_string(), true));
-        assert_eq!(dial_amount(1234.56), ("1.2K".to_string(), true));
-        assert_eq!(dial_amount(12_500.0), ("13K".to_string(), true));
-        assert_eq!(dial_amount(999_999.0), ("1M".to_string(), true));
-        assert_eq!(dial_amount(999_400.0), ("999K".to_string(), true));
-        assert_eq!(dial_amount(1_500_000.0), ("1.5M".to_string(), true));
-        assert_eq!(dial_amount(2_000_000_000.0), ("2B".to_string(), true));
-    }
 }

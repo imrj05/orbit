@@ -1004,6 +1004,150 @@ fn quota_popup_collapses_the_ollama_ids_into_one_card(cx: &mut gpui::TestAppCont
     );
 }
 
+/// The Providers cards carry the headline figure and the reset countdown in the
+/// header, and each window row is label + meter only. The reset text exists only
+/// when the adapter reported a `resetsAt`, so the header test uses a window that
+/// has one.
+#[gpui::test]
+fn a_provider_card_header_carries_the_figure_and_the_reset(cx: &mut gpui::TestAppContext) {
+    use crate::theme::{Theme, ThemeId};
+
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    let cx = cx.add_empty_window();
+    let app = cx.update(|_, cx| cx.new(OrbitApp::new));
+    let _ = cx.draw(
+        point(px(0.), px(0.)),
+        gpui::size(px(1200.), px(820.)),
+        |_, _| app.clone(),
+    );
+
+    cx.update(|_, cx| {
+        app.update(cx, |app, _cx| {
+            let resets = chrono::Local::now().timestamp_millis() + 4 * 60 * 60 * 1000;
+            let providers = serde_json::json!({
+                "providers": [
+                    {"provider": "alpha", "kind": "subscription",
+                     "windows": [{"id": "session", "label": "5-hour session", "usedPercent": 44.0, "resetsAt": resets}]}
+                ]
+            });
+            app.quota.on_response(true, Some(&providers), None);
+            app.quota_popup_open = true;
+        });
+    });
+    let _ = cx.draw(
+        point(px(0.), px(0.)),
+        gpui::size(px(1200.), px(820.)),
+        |_, _| app.clone(),
+    );
+
+    // The card laid out, and its height covers a header plus one meter row:
+    // the figure and the reset live in the header, the row is label + meter.
+    let card = cx
+        .debug_bounds("quota-card-visible-alpha")
+        .expect("the provider card laid out");
+    assert!(
+        card.size.height >= px(44.),
+        "the card lost its header or its meter row: {card:?}"
+    );
+}
+
+/// A balance-only provider (a wallet, no windows) draws the same block: its name
+/// in the header and one row per part of the balance. It is the one path with no
+/// meter to fall back on, so a panic or a collapsed header here would take the
+/// whole popover with it.
+#[gpui::test]
+fn a_balance_only_provider_draws_its_block(cx: &mut gpui::TestAppContext) {
+    use crate::theme::{Theme, ThemeId};
+
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    let cx = cx.add_empty_window();
+    let app = cx.update(|_, cx| cx.new(OrbitApp::new));
+    let _ = cx.draw(
+        point(px(0.), px(0.)),
+        gpui::size(px(1200.), px(820.)),
+        |_, _| app.clone(),
+    );
+
+    cx.update(|_, cx| {
+        app.update(cx, |app, _cx| {
+            let providers = serde_json::json!({
+                "providers": [
+                    {"provider": "moonshotai", "kind": "balance", "windows": [],
+                     "balances": [
+                        {"label": "Available", "amount": 0.91, "currency": "USD"},
+                        {"label": "Voucher", "amount": 0.0, "currency": "USD"},
+                        {"label": "Cash", "amount": 0.91, "currency": "USD"}
+                     ]}
+                ]
+            });
+            app.quota.on_response(true, Some(&providers), None);
+            app.quota_popup_open = true;
+        });
+    });
+    let _ = cx.draw(
+        point(px(0.), px(0.)),
+        gpui::size(px(1200.), px(820.)),
+        |_, _| app.clone(),
+    );
+
+    let card = cx
+        .debug_bounds("quota-card-visible-moonshotai")
+        .expect("the balance block laid out");
+    assert!(
+        card.size.height >= px(60.),
+        "the block lost its header or its rows: {card:?}"
+    );
+}
+
+/// A window's label comes from the provider ("Weekly", "AI Credits", "Premium
+/// requests", a plan's model name), so it is not a length we control. It has to
+/// ellipsize inside its column rather than wrap, or two providers with
+/// different labels draw cards of different heights and the bars stop lining up.
+#[gpui::test]
+fn a_long_window_label_does_not_tall_a_provider_card(cx: &mut gpui::TestAppContext) {
+    use crate::theme::{Theme, ThemeId};
+
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    let cx = cx.add_empty_window();
+    let app = cx.update(|_, cx| cx.new(OrbitApp::new));
+    let _ = cx.draw(
+        point(px(0.), px(0.)),
+        gpui::size(px(1200.), px(820.)),
+        |_, _| app.clone(),
+    );
+
+    cx.update(|_, cx| {
+        app.update(cx, |app, _cx| {
+            let providers = serde_json::json!({
+                "providers": [
+                    {"provider": "short", "kind": "subscription",
+                     "windows": [{"id": "weekly", "label": "Weekly", "usedPercent": 40.0, "resetsAt": 1}]},
+                    {"provider": "long", "kind": "subscription",
+                     "windows": [{"id": "plan", "label": "Premium requests on the team plan", "usedPercent": 40.0, "resetsAt": 1}]}
+                ]
+            });
+            app.quota.on_response(true, Some(&providers), None);
+            app.quota_popup_open = true;
+        });
+    });
+    let _ = cx.draw(
+        point(px(0.), px(0.)),
+        gpui::size(px(1200.), px(820.)),
+        |_, _| app.clone(),
+    );
+
+    let short = cx
+        .debug_bounds("quota-card-visible-short")
+        .expect("the short-label card laid out");
+    let long = cx
+        .debug_bounds("quota-card-visible-long")
+        .expect("the long-label card laid out");
+    assert_eq!(
+        short.size.height, long.size.height,
+        "a long window label wrapped and grew its card: short {short:?}, long {long:?}"
+    );
+}
+
 /// The usage popover carries a second pane for MCP server status. The tab
 /// switch must swap the body — never draw both — and an MCP-only setup (no
 /// provider quota reports) must still get the chip, so the popover and the

@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **The menu-bar panel's Overview lists every provider as its own card, same as
+  the Providers tab and the top-bar popover.** The old "Limits" section — one
+  summary row per provider, repeating each window's reset — is gone; the tab now
+  shows the full card once: header with the headline figure and the
+  "resets in …" countdown when the provider reports one, then one meter row per
+  window. Window rows no longer repeat the percentage (it is in the header).
+
+- **Each provider in the usage popover is its own compact card.** In the top-bar
+  popover and the menu-bar panel's Providers tab, a provider is a hairline card
+  on the ink wash: its header line — mark, name, reset countdown, state, hide
+  toggle — then one 6px row per window (name, track meter, percentage), parted by
+  3px. The dial per provider, the solid track bars, the repeated percentage, and
+  the "Today's norm: 64% · 12% to spare" line are gone; the meter is its cells —
+  one lit per share of the window — and the norm is the tick standing between
+  lit and unlit, its numbers on the row's tooltip; the cells are 4px squares at
+  a 0.5px gap, so the meter reads as square segments, not dots. A card is
+  roughly a third of its former height, so more providers fit before the list
+  scrolls. A long account or window label ends in an ellipsis with the whole
+  value on hover instead of wrapping into the meters. On a reading that changes,
+  the meter slides from where the eye last saw it rather than snapping. Opening
+  the popover now plays that same fill: each card's meters grow on the draw
+  clock, staggered top to bottom within the card, and hovering a card fades the
+  shared row wash in over it on the interaction clock. Switching the popover's Providers and MCP panes fades instead of
+  jumping, and a hidden provider dims its mark and meters rather than its name
+  and numbers.
+
 ## [0.2.24] - 2026-12-06
 
 - **Non-ASCII paths no longer garble in the terminal.** An Orbit opened from

@@ -4,14 +4,14 @@ use super::*;
 use crate::context_meter::context_ring;
 use crate::quota::{canonical_provider, is_five_hour_window, note_should_render, QuotaHeadline};
 use crate::theme::tokens::{
-    panel, popover, ButtonSize, DynamicSpacing, IconSize, Radius, StyledExt, TextSize,
+    panel, popover, ButtonSize, DynamicSpacing, IconSize, Motion, Radius, StyledExt, TextSize,
 };
 use crate::ui::button::IconButton;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::button::{ButtonGroup, SegmentFill};
 use crate::ui::feedback::{progress_bar, ProgressSize, ProgressTrack};
 use crate::ui::popover::PopoverExt;
-use crate::ui::popover::{dropdown_below, DropdownAlign};
+use crate::ui::popover::{dropdown_below_on, DropdownAlign};
 use crate::ui::prelude::*;
 use crate::ui::style::surface::SurfaceExt;
 use gpui::{Div, Stateful};
@@ -64,14 +64,15 @@ const QUOTA_REFRESH_MIN_SPIN: Duration = Duration::from_millis(450);
 const QUOTA_REFRESH_TIMEOUT: Duration = Duration::from_millis(4000);
 
 /// Top-bar provider-quota popover width: room for a provider name, its plan
-/// badge, and a window row.
-const QUOTA_POPOVER_W: f32 = 320.;
+/// badge, and a window row. The same width the menu-bar panel takes, so the one
+/// shared card renders at one density rather than two.
+const QUOTA_POPOVER_W: f32 = crate::menubar::PANEL_W;
 /// Largest total height of the quota popover before its card list scrolls.
 const QUOTA_POPOVER_MAX_H: f32 = 460.;
-
-/// How much a hidden provider card is dimmed inside the popover's "Hidden"
-/// group: present and readable, but visibly out of the active list.
-const HIDDEN_CARD_DIM: f32 = 0.6;
+/// The popover header's vertical padding, and the hairline under it. The body's
+/// height cap subtracts this row, so it has to be one number the header and the
+/// cap both read.
+const QUOTA_HEADER_PAD_Y: f32 = 10.;
 /// The session-details dock's width: a flat pane flush with the chat column
 /// and the window's right edge, like the Explorer.
 pub(super) const SESSION_DETAILS_W: f32 = 332.;
@@ -3075,7 +3076,7 @@ impl OrbitApp {
         let header = div()
             .flex_none()
             .px(DynamicSpacing::Base12.px(&theme))
-            .py(px(10.))
+            .py(px(QUOTA_HEADER_PAD_Y))
             .border_b_1()
             .border_color(theme.hairline())
             .flex()
@@ -3107,9 +3108,16 @@ impl OrbitApp {
         // flexible child collapses and the cards get clipped instead (the
         // same reason the model picker's list carries its own `max_h`).
         // Ordinary children keep it independent of measured-layout sizing.
-        let header_h = ButtonSize::Medium.height(&theme) + px(21.);
+        let header_h = ButtonSize::Medium.height(&theme) + px(QUOTA_HEADER_PAD_Y * 2. + 1.);
         let now = chrono::Local::now().timestamp_millis();
-        let body_max_h = px(QUOTA_POPOVER_MAX_H) - header_h;
+        // The popover's own hairline comes out of the cap too: it is a
+        // border-box, so the pane under the header has `cap - edge` to live in.
+        let body_max_h = px(QUOTA_POPOVER_MAX_H) - header_h - px(1.);
+        // Switching panes replaces the whole body and changes the popover's
+        // height, so the new pane fades in on the layout clock instead of
+        // appearing between two frames. Keyed by the tab: a quota update while
+        // one pane is open keeps the same clock and does not replay it.
+        let body_id = format!("quota-popup-body-{}", tab.as_str());
         let body: AnyElement = match tab {
             QuotaPopupTab::Providers => {
                 let mut cards = div()
@@ -3123,8 +3131,8 @@ impl OrbitApp {
                     .flex_col()
                     .gap(DynamicSpacing::Base08.px(&theme))
                     .children(visible.iter().map(|report| {
-                        // The panel's cards, painted full: the popover opens
-                        // many times a day, so the fill does not replay.
+                        // Each provider is its own card, parted from the next by
+                        // the list's gap.
                         super::menubar_ui::usage_card(
                             self,
                             report,
@@ -3136,7 +3144,7 @@ impl OrbitApp {
                                 false,
                                 cx,
                             )),
-                            false,
+                            true,
                             theme,
                         )
                     }));
@@ -3146,9 +3154,20 @@ impl OrbitApp {
                 if visible.is_empty() && hidden_reports.is_empty() {
                     cards = cards.child(self.quota_popup_empty(theme, this.clone()));
                 }
-                cards.into_any_element()
+                // The pane arrives on its own node, not inside a wrapper: an
+                // extra box would stop the scroll region shrinking to the space
+                // the cap leaves under the header.
+                crate::motion::arrive(cards, body_id, &theme, Motion::Layout)
             }
-            QuotaPopupTab::Mcp => self.mcp_popup_panel(theme, body_max_h, this.clone(), cx),
+            QuotaPopupTab::Mcp => crate::motion::arrive(
+                div()
+                    .w_full()
+                    .min_h_0()
+                    .child(self.mcp_popup_panel(theme, body_max_h, this.clone(), cx)),
+                body_id,
+                &theme,
+                Motion::Layout,
+            ),
         };
 
         let popup = div()
@@ -3183,9 +3202,12 @@ impl OrbitApp {
             .child(body);
 
         // The chip sits in the top bar, so the popover hangs below it,
-        // end-aligned with the chip's right edge.
+        // end-aligned with the chip's right edge. It enters on `Travel`: this is
+        // a panel of data that moves as a whole, not a menu that follows the
+        // pointer.
         Some(
-            dropdown_below(
+            dropdown_below_on(
+                Motion::Travel,
                 DropdownAlign::End,
                 popover::MENU_OFFSET,
                 popup,
@@ -3247,6 +3269,7 @@ impl OrbitApp {
     fn quota_popup_empty(&self, theme: Theme, this: Entity<OrbitApp>) -> AnyElement {
         div()
             .w_full()
+            .px(DynamicSpacing::Base12.px(&theme))
             .py(DynamicSpacing::Base16.px(&theme))
             .flex()
             .flex_col()
@@ -3326,10 +3349,13 @@ impl OrbitApp {
                     ),
             );
         if open {
+            // The card dims its own mark and meters (`usage_card`'s `hidden`): a
+            // whole-card opacity would take the name and the numbers under the
+            // contrast floor, and those are what a hidden provider is still
+            // worth reading for.
             group = group.children(reports.iter().map(|report| {
                 div()
                     .w_full()
-                    .opacity(HIDDEN_CARD_DIM)
                     .child(super::menubar_ui::usage_card(
                         self,
                         report,
@@ -4361,26 +4387,25 @@ pub(super) fn quota_provider_card(
     let name = providers::provider_display_name(&report.provider);
     let amount = quota_amount;
 
-    // The same name row as the dial cards beside it (`menubar_ui::limit_card`):
-    // the mark in a 20px tile, then the name at Default/500, wrapping rather
-    // than truncating, so an errored or unsupported provider's card reads as
-    // one of the list.
+    // The same header as the metered blocks beside it
+    // (`menubar_ui::block_header`): a bare mark, then the name at Default/500,
+    // ellipsized, so an errored or unsupported provider reads as one of the
+    // list rather than as a box among rows.
     let mut header = div()
+        .w_full()
         .flex()
         .items_center()
         .gap(DynamicSpacing::Base06.px(&theme))
         .child(
             div()
                 .flex_none()
-                .size(px(20.))
-                .rounded(Radius::Medium.px(&theme))
-                .bg(theme.hairline())
                 .flex()
                 .items_center()
                 .justify_center()
+                .when(hidden, |mark| mark.opacity(super::menubar_ui::HIDDEN_CARD_DIM))
                 .child(icon_dyn(
                     provider_icon(&report.provider),
-                    IconSize::XSmall.px(&theme),
+                    IconSize::Small.px(&theme),
                     provider_mark_color(&report.provider, &theme, theme.text_muted),
                 )),
         )
@@ -4388,10 +4413,15 @@ pub(super) fn quota_provider_card(
             div()
                 .flex_1()
                 .min_w_0()
+                .overflow_hidden()
+                .id(ElementId::Name(
+                    format!("quota-name-{}", report.provider).into(),
+                ))
+                .tip(name.clone())
                 .text_size(TextSize::Default.px(&theme))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_primary)
-                .child(name),
+                .child(crate::ui::text::EllipsizedLine::new(name)),
         );
     if let Some(plan) = &report.plan {
         header = header.child(app.provider_badge(
@@ -4420,10 +4450,11 @@ pub(super) fn quota_provider_card(
         .border_1()
         .border_color(theme.hairline())
         .bg(theme.overlay)
-        .p(DynamicSpacing::Base12.px(&theme))
+        .px(DynamicSpacing::Base12.px(&theme))
+        .py(DynamicSpacing::Base06.px(&theme))
         .flex()
         .flex_col()
-        .gap(DynamicSpacing::Base08.px(&theme))
+        .gap(DynamicSpacing::Base04.px(&theme))
         .child(header);
 
     for window in &report.windows {

@@ -1,7 +1,7 @@
 //! The menu-bar usage panel (macOS): a `PopUp` window hung under the status
 //! item. Its Overview tab sums spend and every provider's tightest limit; its
-//! Providers tab shows the same quota cards as the top-bar popover, each with
-//! a status badge.
+//! Providers tab shows the same quota blocks as the top-bar popover: one row a
+//! provider, its meters under its name, no frame around any of it.
 //!
 //! The panel is its own GPUI window (a non-activating `NSPanel`), so it opens
 //! over whatever app is frontmost without bringing Orbit forward, and works
@@ -16,9 +16,9 @@ use std::{
 };
 
 use gpui::{
-    canvas, fill, size, Animation, AnimationExt, App, Bounds, Entity, FocusHandle, Global,
-    KeyDownEvent, PathBuilder, Subscription, WindowBackgroundAppearance, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions,
+    canvas, fill, size, Animation, AnimationExt, App, Bounds, Div, Entity, FocusHandle, Global,
+    KeyDownEvent, Subscription, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions,
 };
 
 use super::session::{quota_amount, quota_provider_card, quota_reset_hint, quota_tint};
@@ -26,15 +26,18 @@ use super::*;
 use crate::menubar::{
     self, Age, CardWindows, NormDelta, ProviderSpend, Spend, SpendSummary, PANEL_W,
 };
-use crate::theme::tokens::{chart, panel, ButtonSize, DynamicSpacing, IconSize, Radius, TextSize};
+use crate::theme::tokens::{
+    chart, panel, ButtonSize, DynamicSpacing, IconSize, Motion, Radius, TextSize,
+};
 use crate::toast::ToastKind;
 use crate::tray::PanelAnchor;
 use crate::ui::button::{Button, ButtonGroup, ButtonVariant, IconButton, SegmentFill};
-use crate::ui::chip::{Badge, BadgeFill};
 use crate::ui::popover::DismissGuard;
 use crate::ui::card::stat_tile;
+use crate::motion::Hover;
 use crate::ui::prelude::*;
 use crate::ui::style::text::num_font;
+use crate::ui::text::EllipsizedLine;
 use crate::usage::format as usage_format;
 
 /// Data older than this is re-fetched when the panel opens.
@@ -461,6 +464,8 @@ impl Render for MenuBarPanel {
 
         // The tab's content is the part that scrolls: header and footer stay
         // put, and `min_h_0` lets it give way once the card reaches its cap.
+        // Each card carries its own frame and inset, so the list is parted by
+        // one step of space between cards, not by a padding around them all.
         let mut body = div()
             .id("menubar-body")
             .min_h_0()
@@ -475,6 +480,7 @@ impl Render for MenuBarPanel {
         let overview_reveal = Rc::new(Cell::new(if reduce_motion { 1. } else { 0. }));
         body = match tab {
             PanelTab::Overview => body.children(overview(
+                app,
                 spend.as_ref(),
                 &visible,
                 threshold,
@@ -628,6 +634,7 @@ enum PanelTab {
 /// provider's tightest limit as a cell bar with its norm, and this week's
 /// spend by provider. Columns and bars fill on one clock, `reveal`.
 fn overview(
+    app: &OrbitApp,
     spend: Option<&PanelSpend>,
     reports: &[&QuotaReport],
     threshold: u8,
@@ -690,21 +697,26 @@ fn overview(
     if reports.is_empty() {
         sections.push(no_usage(theme));
     } else {
-        let rows = div()
-            .flex()
-            .flex_col()
-            .gap(DynamicSpacing::Base08.px(&theme))
-            .children(
-                reports
-                    .iter()
-                    .map(|report| limit_row(report, threshold, now, reveal.clone(), theme)),
-            );
-        sections.push(section(
-            tr!("menubar.limits"),
-            None,
-            rows.into_any_element(),
-            theme,
-        ));
+        // Every provider as its own card, reading like the Providers tab's: the
+        // same header (with the reset countdown) and meter rows the popover
+        // shows, so the panel and the popover say the same thing in the same
+        // shape. A balance-only provider keeps the compact row — it has no
+        // meters to card.
+        sections.push(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .children(reports.iter().map(|report| {
+                    if menubar::card_windows(report).is_some() {
+                        usage_card(app, report, threshold, now, false, None, true, theme)
+                    } else {
+                        limit_row(report, threshold, now, reveal.clone(), theme)
+                    }
+                }))
+                .into_any_element(),
+        );
     }
 
     if let Some(spend) = spend {
@@ -732,7 +744,7 @@ fn overview(
                             count = usage_format::compact(row.spend.tokens)
                         )
                     };
-                    let bar = cell_bar(share as f32, None, theme.accent, reveal.clone(), theme);
+                    let bar = meter_bar(share as f32, None, theme.accent, reveal.clone(), theme);
                     provider_line(
                         &row.id,
                         None,
@@ -986,7 +998,7 @@ fn limit_row(
     };
     let norm = window.and_then(|window| menubar::norm(window, now));
     let bar = match (used, head) {
-        (Some(used), _) => Some(cell_bar(used, norm, ink, reveal, theme).into_any_element()),
+        (Some(used), _) => Some(meter_bar(used, norm, ink, reveal, theme).into_any_element()),
         (None, Some(_)) if report.balances.len() > 1 => Some(
             div()
                 .flex()
@@ -1020,7 +1032,7 @@ fn limit_row(
         ),
         _ => None,
     };
-    let badge = (status != menubar::ProviderStatus::Ok).then(|| status_badge(status, theme));
+    let badge = (status != menubar::ProviderStatus::Ok).then(|| status_text(status, theme));
     let balance_caption = head.map(|head| format!("{} · {}", tr!("menubar.balance"), head.label));
     let caption = balance_caption.or_else(|| {
         window.map(|window| {
@@ -1097,13 +1109,12 @@ fn window_name(window: &orbit_rpc::QuotaWindow) -> String {
     }
 }
 
-/// The card for one provider, by what it reports: windows with a used share
-/// get the dial card, balances alone the balance card, and an error or
-/// anything else the plain quota card that can say it. Shared by the
-/// menu-bar panel and the in-app usage popover. `action` sits at the end of
-/// the name row (the popover's hide toggle); `hidden` names the card for the
-/// popover's hidden group; `animate` replays the fill — off where the surface
-/// opens often, as the popover does.
+/// The block for one provider, by what it reports: windows with a used share
+/// get the metered block, balances alone the balance block, and an error or
+/// anything else the plain block that can say it. Shared by the menu-bar panel
+/// and the in-app usage popover. `action` sits at the end of the header row (the
+/// popover's hide toggle); `hidden` names the block for the popover's hidden
+/// group and dims its mark and meters.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn usage_card(
     app: &OrbitApp,
@@ -1123,12 +1134,10 @@ pub(super) fn usage_card(
     );
     let card = match menubar::card_windows(report) {
         Some(windows) if report.error.is_none() => {
-            let animate = animate && !theme.reduce_motion();
-            limit_card(report, windows, status, now, animate, action, theme)
+            limit_card(report, windows, status, now, hidden, action, animate, theme)
         }
         None if report.error.is_none() && !report.balances.is_empty() => {
-            let animate = animate && !theme.reduce_motion();
-            balance_card(report, status, now, animate, action, theme)
+            balance_card(report, status, now, hidden, action, animate, theme)
         }
         _ => {
             return quota_provider_card(app, report, theme, hidden, action);
@@ -1141,338 +1150,349 @@ pub(super) fn usage_card(
         .into_any_element()
 }
 
-/// Ticks around the dial.
-const GAUGE_TICKS: usize = 30;
-/// The dial's box, and the arc it sweeps: 270°, open at the bottom.
-const GAUGE_BOX: f32 = 60.;
-const GAUGE_SWEEP: f32 = 1.5 * std::f32::consts::PI;
-/// Cells in a window's bar.
+/// The one width a window's or a balance's name occupies, and the one its value
+/// is right-aligned in. Fixed so the meters line up down the list; a label
+/// longer than its column ellipsizes rather than wrapping into the bar.
+const ROW_LABEL_W: f32 = 56.;
+const ROW_VALUE_W: f32 = 34.;
+/// The meter: [`BAR_CELLS`] cells, the used share lit, and today's norm as a
+/// tick standing between them. The row is as tall as the tick, so a meter adds
+/// one 6px line to its provider's card. A cell is a 4px square with a 0.5px gap
+/// — square segments, tight enough that the meter still reads as one line.
 const BAR_CELLS: usize = 24;
-const BAR_H: f32 = 8.;
-/// The narrowest a bar cell may get before the bar uses fewer cells.
-const BAR_MIN_CELL: f32 = 5.;
+const CELL: f32 = 4.;
+const CELL_GAP: f32 = 0.5;
+const TICK_W: f32 = 2.;
+const TICK_H: f32 = 6.;
+/// How many staggered steps a card's entrance spread runs over: the first row
+/// starts at progress 0 and the last at `1 - 1/steps`, so the whole fill lands
+/// on the one `chart::DRAW` clock.
+const CARD_STAGGER_STEPS: usize = 4;
+/// How far a hidden provider's block is dimmed. Only the mark and the meters
+/// carry it: the name and the numbers keep full ink, because a provider you hid
+/// is still one you might read.
+pub(super) const HIDDEN_CARD_DIM: f32 = 0.6;
 
-/// A provider's card in the Providers tab: its session window on a dial, and
-/// every metered window — the session first, then the longer ones — as cell
-/// bars with today's norm marked, and how its use
-/// stands against that norm. With `animate`, dial and bars fill on one clock
-/// when the card appears (`chart::DRAW`); without it (Reduce Motion, or a
-/// surface opened often) they paint full at once.
+/// A provider's block in the Providers tab: its name, then one line per metered
+/// window — the session first, then the longer ones — with today's norm ticked
+/// on each bar. `hidden` dims the mark and the meters, not the reading.
+#[allow(clippy::too_many_arguments)]
 fn limit_card(
     report: &QuotaReport,
     windows: CardWindows<'_>,
     status: menubar::ProviderStatus,
     now: i64,
-    animate: bool,
+    hidden: bool,
     action: Option<AnyElement>,
+    animate: bool,
     theme: Theme,
 ) -> AnyElement {
-    let reveal = Rc::new(Cell::new(if animate { 0. } else { 1. }));
+    // On open, the meters draw from zero on one clock, each window's fill
+    // starting a beat after the one above it, so a multi-window card fills top
+    // to bottom instead of all at once. Off (the popover re-opens constantly)
+    // each meter simply follows its number.
+    let entrance = (animate && !theme.reduce_motion()).then(|| Rc::new(Cell::new(0.)));
+    // The header carries the block's whole reading at a glance: the headline
+    // figure at the right (where every row puts the number you scan for), and
+    // the reset countdown when the data gives one — "Limit resets in 4h 9m".
+    // It belongs to the block, not to a line of its own: the rows below are all
+    // windows, and the one the countdown describes is the first of them.
     let gauge_used = windows.gauge.fraction().unwrap_or(0.).clamp(0., 1.);
-
-    let percent = div()
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .flex()
-                .items_end()
-                .child(
-                    div()
-                        .font(num_font())
-                        .text_size(TextSize::Large.px(&theme))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text_primary)
-                        .child(format!("{}", (gauge_used * 100.).round() as u8)),
-                )
-                .child(
-                    div()
-                        .pb(px(2.))
-                        .text_size(TextSize::XSmall.px(&theme))
-                        .text_color(theme.text_secondary)
-                        .child("%"),
-                ),
-        );
-    let dial = div()
-        .relative()
+    let figure = div()
         .flex_none()
-        .size(px(GAUGE_BOX))
-        .child(gauge_canvas(
-            vec![(gauge_used, quota_tint(gauge_used, theme))],
-            quota_tint(gauge_used, theme).opacity(0.2),
-            reveal.clone(),
-        ))
-        .child(percent);
-
-    let mut name_row = div()
-        .flex()
-        .items_center()
-        .gap(DynamicSpacing::Base06.px(&theme))
-        .child(
+        .font(num_font())
+        .text_size(TextSize::Small.px(&theme))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if matches!(
+            status,
+            menubar::ProviderStatus::Limit | menubar::ProviderStatus::Error
+        ) {
+            theme.error
+        } else {
+            theme.text_primary
+        })
+        .child(format!("{}%", (gauge_used * 100.).round() as u8))
+        .into_any_element();
+    let reset = windows.gauge.resets_at.map(|resets_at| {
+        div()
+            .flex_none()
+            .text_size(TextSize::XSmall.px(&theme))
+            .text_color(theme.text_muted)
+            .child(quota_reset_hint(resets_at, now))
+            .into_any_element()
+    });
+    let meta = match (reset, windows.gauge.resets_at.is_some()) {
+        (Some(reset), true) => Some(
             div()
-                .flex_none()
-                .size(px(20.))
-                .rounded(Radius::Medium.px(&theme))
-                .bg(theme.hairline())
                 .flex()
                 .items_center()
-                .justify_center()
-                .child(icon_dyn(
-                    crate::model_selector::provider_icon(&report.provider),
-                    IconSize::XSmall.px(&theme),
-                    provider_mark_color(&report.provider, &theme, theme.text_muted),
-                )),
-        )
-        .child(
-            // Wraps rather than truncates: a long account name ("ChatGPT
-            // (Codex) · Work") stays whole beside a badge and a toggle.
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(TextSize::Default.px(&theme))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_primary)
-                .child(crate::providers::provider_display_name(&report.provider)),
-        );
-    // Only a state worth noticing gets a badge; a calm card stays quiet.
-    if status != menubar::ProviderStatus::Ok {
-        name_row = name_row.child(status_badge(status, theme));
-    }
-    name_row = name_row.children(action);
+                .gap(DynamicSpacing::Base06.px(&theme))
+                .child(reset)
+                .child(figure)
+                .into_any_element(),
+        ),
+        _ => Some(figure),
+    };
+    let header = block_header(report, status, hidden, meta, action, theme);
 
-    let mut session = window_name(windows.gauge);
-    if let Some(resets_at) = windows.gauge.resets_at {
-        session = format!("{session} · {}", quota_reset_hint(resets_at, now));
-    }
-    let mut column = div()
-        .flex_1()
-        .min_w_0()
+    let mut meters = div()
+        .w_full()
         .flex()
         .flex_col()
-        .gap(DynamicSpacing::Base02.px(&theme))
-        .child(name_row)
-        .child(
-            div()
-                .text_size(TextSize::Small.px(&theme))
-                .text_color(theme.text_secondary)
-                .child(session),
-        );
-
-    // The dial's window gets a bar too, first, so the session and the
-    // longer limits read on one scale and can be compared at a glance.
-    for window in std::iter::once(&windows.gauge).chain(&windows.bars) {
+        .gap(px(3.));
+    for (beat, window) in std::iter::once(&windows.gauge)
+        .chain(&windows.bars)
+        .enumerate()
+    {
         let used = window.fraction().unwrap_or(0.).clamp(0., 1.);
-        column = column.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(DynamicSpacing::Base08.px(&theme))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(60.))
-                        .text_size(TextSize::XSmall.px(&theme))
-                        .text_color(theme.text_secondary)
-                        .child(window_name(window)),
-                )
-                .child(cell_bar(
-                    used,
-                    menubar::norm(window, now),
-                    quota_tint(used, theme),
-                    reveal.clone(),
-                    theme,
-                ))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(34.))
-                        .flex()
-                        .justify_end()
-                        .font(num_font())
-                        .text_size(TextSize::Small.px(&theme))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_primary)
-                        .child(format!("{}%", (used * 100.).round() as u8)),
-                ),
+        let norm = menubar::norm(window, now);
+        let label = window_name(window);
+        let bar = meter_fill(
+            |shown| meter_bar(used, norm, quota_tint(used, theme), shown, theme),
+            format!("quota-bar-{}-{}", report.provider, window.id),
+            theme,
+            used,
+            hidden,
+            entrance.clone(),
+            beat,
         );
+        meters = meters.child(meter_row(
+            format!("quota-window-{}-{}", report.provider, window.id),
+            label,
+            bar,
+            String::new(),
+            norm.map(|norm| tr!("menubar.norm", percent = (norm * 100.).round() as u8)),
+            theme,
+        ));
     }
 
-    // Today's norm for the longest window shown (the one the week's plan
-    // hangs on), else the dial's own.
+    // Only the verdict worth acting on gets a line of its own. The norm itself
+    // is the tick on the bars; saying "64% · 12% to spare" under every block was
+    // the busiest text in the list.
     let normed = windows.bars.first().copied().unwrap_or(windows.gauge);
     if let (Some(norm), Some(used)) = (menubar::norm(normed, now), normed.fraction()) {
-        column = column.child(norm_line(norm, used, theme));
+        if let NormDelta::Over(points) = menubar::norm_delta(used, norm) {
+            meters = meters.child(
+                div()
+                    .w_full()
+                    .text_size(TextSize::XSmall.px(&theme))
+                    .child(
+                        div()
+                            .text_color(theme.warning)
+                            .child(tr!("menubar.norm_over", points = points)),
+                    ),
+            );
+        }
     }
 
+    // One card a provider, on the ink wash with a hairline edge — the popup
+    // itself is the raised plane, so the card is the quiet fill that steps off
+    // it in every palette. It answers the pointer with the shared row hover:
+    // the wash fades in on the interaction clock and the edge deepens a step.
+    // Tight: the header and one row a meter.
+    let mut block = div()
+        .id(ElementId::Name(
+            format!("quota-block-{}-{}", if hidden { "hidden" } else { "visible" }, report.provider).into(),
+        ))
+        .w_full()
+        .rounded(panel::RADIUS.px(&theme))
+        .border_1()
+        .border_color(theme.hairline())
+        .bg(theme.overlay)
+        .px(DynamicSpacing::Base12.px(&theme))
+        .py(DynamicSpacing::Base06.px(&theme))
+        .flex()
+        .flex_col()
+        .gap(DynamicSpacing::Base04.px(&theme))
+        .child(header)
+        .child(meters);
+
     for balance in &report.balances {
-        let value = if balance.currency.is_empty() {
-            quota_amount(balance.amount)
-        } else {
-            format!("{} {}", quota_amount(balance.amount), balance.currency)
-        };
-        column = column.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(DynamicSpacing::Base08.px(&theme))
-                .text_size(TextSize::XSmall.px(&theme))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme.text_secondary)
-                        .child(balance.label.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .font(num_font())
-                        .text_color(theme.text_primary)
-                        .child(value),
-                ),
-        );
+        block = block.child(meter_row(
+            format!("quota-balance-{}-{}", report.provider, balance.label),
+            balance.label.clone(),
+            div().flex_1().into_any_element(),
+            if balance.currency.is_empty() {
+                quota_amount(balance.amount)
+            } else {
+                format!("{} {}", quota_amount(balance.amount), balance.currency)
+            },
+            None,
+            theme,
+        ));
     }
     if let Some(fetched) = crate::quota::stale_since(report, now) {
-        column = column.child(
+        block = block.child(
             div()
                 .text_size(TextSize::XSmall.px(&theme))
                 .text_color(theme.text_muted)
                 .child(tr!("session.quota_as_of", time = format_epoch_ms(fetched))),
         );
     }
-
-    let card = div()
-        .w_full()
-        .rounded(panel::RADIUS.px(&theme))
-        .border_1()
-        .border_color(theme.hairline())
-        .bg(theme.overlay)
-        .p(DynamicSpacing::Base12.px(&theme))
-        .flex()
-        .items_center()
-        .gap(DynamicSpacing::Base08.px(&theme))
-        .child(dial)
-        .child(column);
-    if !animate {
-        return card.into_any_element();
-    }
-    card.with_animation(
-        ElementId::Name(format!("menubar-card-{}", report.provider).into()),
-        Animation::new(chart::DRAW).with_easing(chart::ease()),
-        move |card, progress| {
-            reveal.set(progress);
-            card
-        },
+    // The pointer's answer, on the shared interaction clock: the row wash fades
+    // in over the card's fill, so a card under the pointer reads one step up
+    // from its neighbours without moving or rebuilding. The id and the hover
+    // key both carry the visible/hidden tag, so a card shown in the active list
+    // and the same provider's card in the Hidden group never share a transition.
+    crate::motion::hover(
+        block,
+        format!(
+            "quota-block-{}-{}",
+            if hidden { "hidden" } else { "visible" },
+            report.provider
+        ),
+        &theme,
+        Hover::wash(&theme),
     )
-    .into_any_element()
 }
 
-/// A balance-only provider's card in the Providers tab (credits, a wallet),
-/// laid out like [`limit_card`]: the headline balance in the dial, its ring
-/// split by what the balance is made of (each part's share, in its own ink),
-/// and each part as a cell bar of that share with its amount. Nothing here
-/// is a limit, so nothing is drawn as one — the shares are real fractions of
-/// the headline (`menubar::balance_parts`).
+/// A balance-only provider's block in the Providers tab (credits, a wallet):
+/// the headline balance in the header, then one line per part of it. Nothing
+/// here is a limit, so nothing is drawn as one — each part's bar is its real
+/// share of the headline (`menubar::balance_parts`).
+#[allow(clippy::too_many_arguments)]
 fn balance_card(
     report: &QuotaReport,
     status: menubar::ProviderStatus,
     now: i64,
-    animate: bool,
+    hidden: bool,
     action: Option<AnyElement>,
+    animate: bool,
     theme: Theme,
 ) -> AnyElement {
     let Some(balances) = menubar::balance_parts(report) else {
         return div().into_any_element();
     };
-    let reveal = Rc::new(Cell::new(if animate { 0. } else { 1. }));
-    // Categorical, not status: the parts are kinds of money, not states.
+    let entrance = (animate && !theme.reduce_motion()).then(|| Rc::new(Cell::new(0.)));
+    let head = balances.head;
+    let money = |balance: &orbit_rpc::QuotaBalance| {
+        if balance.currency.is_empty() {
+            quota_amount(balance.amount)
+        } else {
+            format!("{} {}", quota_amount(balance.amount), balance.currency)
+        }
+    };
+    // The headline is what the wallet holds, so it reads at the right of the
+    // header — where every other block puts the number you scan for.
+    let total = div()
+        .flex_none()
+        .font(num_font())
+        .text_size(TextSize::Small.px(&theme))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.text_primary)
+        .child(money(head))
+        .into_any_element();
+    let header = block_header(report, status, hidden, Some(total), action, theme);
+
+    // Categorical, not status: the parts are kinds of money, not states. The ink
+    // goes by size, so the largest part takes the accent — the colour leads with
+    // the money that is actually there.
+    let mut by_share: Vec<usize> = (0..balances.parts.len()).collect();
+    by_share.sort_by(|a, b| balances.parts[*b].1.total_cmp(&balances.parts[*a].1));
     let palette = [
         theme.accent,
         theme.text_secondary,
         theme.accent.opacity(0.5),
         theme.text_muted,
     ];
-    // Inks go by size, not by order: the largest part takes the accent, so
-    // the ring's colour is the money that is actually there.
-    let mut by_share: Vec<usize> = (0..balances.parts.len()).collect();
-    by_share.sort_by(|a, b| balances.parts[*b].1.total_cmp(&balances.parts[*a].1));
     let ink = |ix: usize| {
         let rank = by_share.iter().position(|part| *part == ix).unwrap_or(ix);
         palette[rank % palette.len()]
     };
 
-    let head = balances.head;
-    // The ring leaves about four characters of room: large amounts are
-    // abbreviated (`1.2K`) and the caption carries the exact one; the size
-    // steps down with length so even `999.99` stays clear of the ticks.
-    let (figure, abbreviated) = menubar::dial_amount(head.amount);
-    let figure_size = match figure.chars().count() {
-        0..=4 => TextSize::Small,
-        _ => TextSize::XSmall,
-    };
-    let center = div()
-        .absolute()
-        .inset_0()
+    let mut meters = div()
+        .w_full()
         .flex()
         .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(2.))
-        .child(
-            div()
-                .font(num_font())
-                .line_height(px(13.))
-                .text_size(figure_size.px(&theme))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_primary)
-                .child(figure),
-        )
-        .children((!head.currency.is_empty()).then(|| {
-            // Bespoke: a unit under the dial's figure sits a step below the
-            // text scale, at the 10px the usage charts label their axes in.
-            div()
-                .line_height(px(10.))
-                .text_size(theme.ui_px(10.))
-                .text_color(theme.text_secondary)
-                .child(head.currency.clone())
-        }));
-    let segments: Vec<(f32, Hsla)> = balances
-        .parts
-        .iter()
-        .enumerate()
-        .map(|(ix, (_, share))| (*share, ink(ix)))
-        .collect();
-    let dial = div()
-        .relative()
-        .flex_none()
-        .size(px(GAUGE_BOX))
-        .child(gauge_canvas(
-            segments,
-            theme.text_muted.opacity(0.2),
-            reveal.clone(),
+        .gap(px(3.));
+    for (beat, (ix, (part, share))) in balances.parts.iter().enumerate().enumerate() {
+        let bar = meter_fill(
+            |shown| meter_bar(*share, None, ink(ix), shown, theme),
+            format!("quota-part-bar-{}-{ix}", report.provider),
+            theme,
+            *share,
+            hidden,
+            entrance.clone(),
+            beat,
+        );
+        meters = meters.child(meter_row(
+            format!("quota-part-{}-{ix}", report.provider),
+            part.label.clone(),
+            bar,
+            quota_amount(part.amount),
+            None,
+            theme,
+        ));
+    }
+    // One card a provider, on the ink wash with a hairline edge — the popup
+    // itself is the raised plane, so the card is the quiet fill that steps off
+    // it in every palette. It answers the pointer with the shared row hover:
+    // the wash fades in on the interaction clock and the edge deepens a step.
+    // Tight: the header and one row a meter.
+    let mut block = div()
+        .id(ElementId::Name(
+            format!("quota-block-{}-{}", if hidden { "hidden" } else { "visible" }, report.provider).into(),
         ))
-        .child(center);
+        .w_full()
+        .rounded(panel::RADIUS.px(&theme))
+        .border_1()
+        .border_color(theme.hairline())
+        .bg(theme.overlay)
+        .px(DynamicSpacing::Base12.px(&theme))
+        .py(DynamicSpacing::Base06.px(&theme))
+        .flex()
+        .flex_col()
+        .gap(DynamicSpacing::Base04.px(&theme))
+        .child(header)
+        .child(meters);
+    if let Some(fetched) = crate::quota::stale_since(report, now) {
+        block = block.child(
+            div()
+                .text_size(TextSize::XSmall.px(&theme))
+                .text_color(theme.text_muted)
+                .child(tr!("session.quota_as_of", time = format_epoch_ms(fetched))),
+        );
+    }
+    crate::motion::hover(
+        block,
+        format!(
+            "quota-block-{}-{}",
+            if hidden { "hidden" } else { "visible" },
+            report.provider
+        ),
+        &theme,
+        Hover::wash(&theme),
+    )
+}
 
-    let mut name_row = div()
+/// A block's header: the provider's mark and name, what the reader needs beside
+/// them, and the caller's action. The mark is a bare glyph — a tile around it
+/// was a box inside a box — and the name ellipsizes, so every block opens on the
+/// same line and a comparison scans straight down the names.
+fn block_header(
+    report: &QuotaReport,
+    status: menubar::ProviderStatus,
+    hidden: bool,
+    meta: Option<AnyElement>,
+    action: Option<AnyElement>,
+    theme: Theme,
+) -> Div {
+    let name = crate::providers::provider_display_name(&report.provider);
+    let mut header = div()
+        .w_full()
         .flex()
         .items_center()
         .gap(DynamicSpacing::Base06.px(&theme))
         .child(
             div()
                 .flex_none()
-                .size(px(20.))
-                .rounded(Radius::Medium.px(&theme))
-                .bg(theme.hairline())
                 .flex()
                 .items_center()
                 .justify_center()
+                .when(hidden, |mark| mark.opacity(HIDDEN_CARD_DIM))
                 .child(icon_dyn(
                     crate::model_selector::provider_icon(&report.provider),
-                    IconSize::XSmall.px(&theme),
+                    IconSize::Small.px(&theme),
                     provider_mark_color(&report.provider, &theme, theme.text_muted),
                 )),
         )
@@ -1480,196 +1500,184 @@ fn balance_card(
             div()
                 .flex_1()
                 .min_w_0()
+                .overflow_hidden()
+                .id(ElementId::Name(
+                    format!("quota-name-{}", report.provider).into(),
+                ))
+                .tip(name.clone())
                 .text_size(TextSize::Default.px(&theme))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_primary)
-                .child(crate::providers::provider_display_name(&report.provider)),
+                .child(EllipsizedLine::new(name)),
         );
+    // The reset first, then the state, then the caller's control: the countdown
+    // is context for the number, the state is the verdict on it.
+    header = header.children(meta);
     if status != menubar::ProviderStatus::Ok {
-        name_row = name_row.child(status_badge(status, theme));
+        header = header.child(status_text(status, theme));
     }
-    name_row = name_row.children(action);
+    header.children(action)
+}
 
-    let mut column = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(DynamicSpacing::Base02.px(&theme))
-        .child(name_row)
-        .child(
-            div()
-                .text_size(TextSize::Small.px(&theme))
-                .text_color(theme.text_secondary)
-                .child(if abbreviated {
-                    let exact = if head.currency.is_empty() {
-                        quota_amount(head.amount)
-                    } else {
-                        format!("{} {}", quota_amount(head.amount), head.currency)
-                    };
-                    format!("{} · {} · {exact}", tr!("menubar.balance"), head.label)
-                } else {
-                    format!("{} · {}", tr!("menubar.balance"), head.label)
-                }),
-        );
-    for (ix, (part, share)) in balances.parts.iter().enumerate() {
-        column = column.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(DynamicSpacing::Base08.px(&theme))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(60.))
-                        .text_size(TextSize::XSmall.px(&theme))
-                        .text_color(theme.text_secondary)
-                        .child(part.label.clone()),
-                )
-                .child(cell_bar(*share, None, ink(ix), reveal.clone(), theme))
-                .child(
-                    // The amount, not a percent: the currency is in the dial.
-                    div()
-                        .flex_none()
-                        .min_w(px(34.))
-                        .flex()
-                        .justify_end()
-                        .font(num_font())
-                        .text_size(TextSize::Small.px(&theme))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_primary)
-                        .child(quota_amount(part.amount)),
-                ),
-        );
-    }
-    if let Some(fetched) = crate::quota::stale_since(report, now) {
-        column = column.child(
-            div()
-                .text_size(TextSize::XSmall.px(&theme))
-                .text_color(theme.text_muted)
-                .child(tr!("session.quota_as_of", time = format_epoch_ms(fetched))),
-        );
-    }
-
-    let card = div()
+/// One line of a block: a window's name, its meter, its figure. The norm, when
+/// there is one, rides the row's tooltip — it is the tick's meaning, and the
+/// tick is the mark.
+fn meter_row(
+    id: String,
+    label: String,
+    bar: AnyElement,
+    value: String,
+    norm: Option<String>,
+    theme: Theme,
+) -> impl IntoElement {
+    let mut row = div()
         .w_full()
-        .rounded(panel::RADIUS.px(&theme))
-        .border_1()
-        .border_color(theme.hairline())
-        .bg(theme.overlay)
-        .p(DynamicSpacing::Base12.px(&theme))
         .flex()
         .items_center()
-        .gap(DynamicSpacing::Base08.px(&theme))
-        .child(dial)
-        .child(column);
-    if !animate {
-        return card.into_any_element();
+        .gap(DynamicSpacing::Base06.px(&theme))
+        .id(ElementId::Name(id.clone().into()));
+    if let Some(norm) = norm {
+        row = row.tip(norm);
     }
-    card.with_animation(
-        ElementId::Name(format!("menubar-balance-{}", report.provider).into()),
-        Animation::new(chart::DRAW).with_easing(chart::ease()),
-        move |card, progress| {
-            reveal.set(progress);
-            card
-        },
+    row.child(
+        div()
+            .flex_none()
+            .w(px(ROW_LABEL_W))
+            .overflow_hidden()
+            .id(ElementId::Name(format!("{id}-label").into()))
+            .tip(label.clone())
+            .text_size(TextSize::XSmall.px(&theme))
+            .text_color(theme.text_secondary)
+            .child(EllipsizedLine::new(label)),
     )
-    .into_any_element()
+    .child(bar)
+    // The value column only exists when there is a value: the headline figure
+    // sits in the header, so a window row is label + meter and nothing else.
+    .children((!value.is_empty()).then(|| {
+        div()
+            .flex_none()
+            .w(px(ROW_VALUE_W))
+            .flex()
+            .justify_end()
+            .font(num_font())
+            .text_size(TextSize::Small.px(&theme))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.text_primary)
+            .child(value)
+    }))
 }
 
-/// The dial: [`GAUGE_TICKS`] radial ticks on a 270° arc. `segments` light
-/// it from the start of the arc, each its share in its own ink, one after
-/// another (a limit is one segment; a balance, one per part); the rest is
-/// `track`. `reveal` (0–1) grows the lit arc.
-fn gauge_canvas(
-    segments: Vec<(f32, Hsla)>,
-    track: Hsla,
-    reveal: Rc<Cell<f32>>,
-) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let side = f32::from(bounds.size.width.min(bounds.size.height));
-            let (cx, cy) = (
-                f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.,
-                f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.,
-            );
-            let outer = side / 2. - 2.;
-            let inner = outer - side * 0.14;
-            // Where each segment's ticks end, from the running share.
-            let progress = reveal.get();
-            let mut running = 0.;
-            let ends: Vec<(usize, Hsla)> = segments
-                .iter()
-                .map(|(share, ink)| {
-                    running = (running + share).min(1.);
-                    (lit_cells(running, GAUGE_TICKS, progress), *ink)
-                })
-                .collect();
-            for tick in 0..GAUGE_TICKS {
-                // Clockwise from 7:30 to 4:30, measured from 12 o'clock.
-                let angle =
-                    -GAUGE_SWEEP / 2. + GAUGE_SWEEP * tick as f32 / (GAUGE_TICKS - 1) as f32;
-                let (sin, cos) = angle.sin_cos();
-                let mut path = PathBuilder::stroke(px(3.));
-                path.move_to(point(px(cx + inner * sin), px(cy - inner * cos)));
-                path.line_to(point(px(cx + outer * sin), px(cy - outer * cos)));
-                let color = ends
-                    .iter()
-                    .find(|(end, _)| tick < *end)
-                    .map_or(track, |(_, ink)| *ink);
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            }
+/// The meter a value paints, on one of two clocks. With `entrance` (the card is
+/// arriving), the fill grows on the card's `chart::DRAW` clock, offset by the
+/// row's `beat` so a multi-row card fills top to bottom; without it, the fill
+/// follows the number through a `Motion::Layout` transition, sliding from where
+/// the eye last saw it. Reduce Motion resolves both at once. `dim` fades the
+/// meter for a hidden provider without touching the numbers beside it.
+fn meter_fill<T>(
+    build: impl FnOnce(Rc<Cell<f32>>) -> T,
+    name: String,
+    theme: Theme,
+    used: f32,
+    dim: bool,
+    entrance: Option<Rc<Cell<f32>>>,
+    beat: usize,
+) -> AnyElement
+where
+    T: Styled + IntoElement + 'static,
+{
+    let dim = if dim { HIDDEN_CARD_DIM } else { 1. };
+    let shown = Rc::new(Cell::new(1.));
+    let element = build(shown.clone()).opacity(dim);
+    // On open, the card's entrance clock drives the meter too, offset by its
+    // row: beat 0 starts at once and each next row begins a step later, so a
+    // multi-row card fills top to bottom. The offset lives in the 0-1 progress
+    // space, so it costs no extra clock — just a clamped window on the one the
+    // card already runs.
+    if entrance.is_some() {
+        let span = 1. / (CARD_STAGGER_STEPS as f32);
+        let delay = span * beat as f32;
+        let shown_at = move |progress: f32| ((progress - delay) / span).clamp(0., 1.);
+        return element
+            .with_animation(
+                ElementId::Name(format!("{name}-enter").into()),
+                Animation::new(chart::DRAW).with_easing(chart::ease()),
+                move |element, progress| {
+                    shown.set(shown_at(progress));
+                    element
+                },
+            )
+            .into_any_element();
+    }
+    crate::motion::state(
+        element,
+        name,
+        &theme,
+        Motion::Layout,
+        used,
+        move |element, target| {
+            // The bar takes a 0-1 multiplier over the share it was built with;
+            // the transition carries the share itself, so it lands at 1.
+            shown.set(if used > 0. {
+                (target / used).clamp(0., 1.)
+            } else {
+                1.
+            });
+            element
         },
     )
-    .absolute()
-    .inset_0()
 }
 
-/// A window as [`BAR_CELLS`] cells, the used share lit, with today's norm as
-/// a bright tick when the window states its length.
-fn cell_bar(
+/// One meter: [`BAR_CELLS`] cells, the used share lit, and today's norm as a
+/// tick standing between them. `shown` (0-1) is the multiplier the transition
+/// drives, so a reading that changes lights cells across rather than snapping.
+fn meter_bar(
     used: f32,
     norm: Option<f32>,
     ink: Hsla,
-    reveal: Rc<Cell<f32>>,
+    shown: Rc<Cell<f32>>,
     theme: Theme,
-) -> impl IntoElement {
+) -> impl IntoElement + Styled {
     let marker = theme.text_primary;
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             let width = f32::from(bounds.size.width);
-            let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-            let gap = 2.;
-            // As many cells as stay legible (at least BAR_MIN_CELL wide), up
-            // to BAR_CELLS: a narrow bar keeps its segments instead of
-            // squeezing 24 of them into slivers.
-            let cells =
-                (((width + gap) / (BAR_MIN_CELL + gap)).floor() as usize).clamp(6, BAR_CELLS);
-            let cell = (width - gap * (cells - 1) as f32) / cells as f32;
-            if cell <= 0. {
+            if width <= 0. {
                 return;
             }
-            let lit = lit_cells(used, cells, reveal.get());
+            let x0 = f32::from(bounds.origin.x);
+            let y0 = f32::from(bounds.origin.y);
+            let mid = y0 + TICK_H / 2.;
+            // As many cells as fit at the CELL + CELL_GAP pitch, up to
+            // BAR_CELLS; spread over the full width whatever their count, so
+            // meters of different lengths still read on one scale.
+            let cells =
+                (((width + CELL_GAP) / (CELL + CELL_GAP)).floor() as usize).clamp(6, BAR_CELLS);
+            let pitch = if cells > 1 {
+                (width - CELL) / (cells - 1) as f32
+            } else {
+                width
+            };
+            let lit = lit_cells(used, cells, shown.get());
             for ix in 0..cells {
-                let x = x0 + ix as f32 * (cell + gap);
-                let color = if ix < lit { ink } else { ink.opacity(0.18) };
+                let x = x0 + ix as f32 * pitch;
+                let color = if ix < lit { ink } else { ink.opacity(0.16) };
                 window.paint_quad(
                     fill(
-                        Bounds::new(point(px(x), px(y0 + 2.)), size(px(cell), px(BAR_H))),
+                        Bounds::new(
+                            point(px(x), px(mid - CELL / 2.)),
+                            size(px(CELL), px(CELL)),
+                        ),
                         color,
                     )
-                    .corner_radii(px(1.5)),
+                    .corner_radii(px(0.)),
                 );
             }
             if let Some(norm) = norm {
-                let x = x0 + (width * norm.clamp(0., 1.) - 1.).max(0.);
+                let x = x0 + (width * norm.clamp(0., 1.) - TICK_W / 2.).max(0.);
                 window.paint_quad(
                     fill(
-                        Bounds::new(point(px(x), px(y0)), size(px(2.), px(BAR_H + 4.))),
+                        Bounds::new(point(px(x), px(y0)), size(px(TICK_W), px(TICK_H))),
                         marker,
                     )
                     .corner_radii(px(1.)),
@@ -1679,56 +1687,13 @@ fn cell_bar(
     )
     .flex_1()
     .min_w_0()
-    .h(px(BAR_H + 4.))
+    .h(px(TICK_H))
 }
 
-/// "● Today's norm: 86% · 45% to spare", the dot and the verdict in warning
-/// ink when use runs over the norm.
-fn norm_line(norm: f32, used: f32, theme: Theme) -> AnyElement {
-    let (verdict, ink) = match menubar::norm_delta(used, norm) {
-        NormDelta::Spare(points) => (
-            tr!("menubar.norm_spare", points = points),
-            theme.text_primary,
-        ),
-        NormDelta::Over(points) => (tr!("menubar.norm_over", points = points), theme.warning),
-        NormDelta::OnNorm => (tr!("menubar.norm_on"), theme.text_primary),
-    };
-    // The dot stands for the norm tick, so it takes the tick's ink — until
-    // use runs over the norm, when it turns to the verdict's warning.
-    let dot = if matches!(menubar::norm_delta(used, norm), NormDelta::Over(_)) {
-        theme.warning
-    } else {
-        theme.text_primary
-    };
-    // Wraps rather than truncates: the verdict is the point of the line, and
-    // a long translation should move to the next line, not lose its end.
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_x(px(5.))
-        .gap_y(px(2.))
-        .text_size(TextSize::XSmall.px(&theme))
-        .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
-        .child(
-            div()
-                .flex_none()
-                .text_color(theme.text_secondary)
-                .child(tr!("menubar.norm", percent = (norm * 100.).round() as u8)),
-        )
-        .child(div().flex_none().text_color(theme.text_muted).child("·"))
-        .child(
-            div()
-                .flex_none()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ink)
-                .child(verdict),
-        )
-        .into_any_element()
-}
-
-/// The provider's state as a capsule.
-fn status_badge(status: menubar::ProviderStatus, theme: Theme) -> AnyElement {
+/// The provider's state, in the header. A word in the status ink rather than a
+/// capsule: the block is a list row, and a filled pill every other row was the
+/// loudest thing in the popover.
+fn status_text(status: menubar::ProviderStatus, theme: Theme) -> AnyElement {
     use menubar::ProviderStatus;
     let (label, ink) = match status {
         ProviderStatus::Ok => (tr!("menubar.status_ok"), theme.success),
@@ -1736,10 +1701,15 @@ fn status_badge(status: menubar::ProviderStatus, theme: Theme) -> AnyElement {
         ProviderStatus::Limit => (tr!("menubar.status_limit"), theme.error),
         ProviderStatus::Error => (tr!("menubar.status_error"), theme.error),
     };
-    Badge::new(label, ink, BadgeFill::Solid(ink.opacity(0.12)))
-        .render(&theme)
+    div()
+        .flex_none()
+        .text_size(TextSize::Small.px(&theme))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ink)
+        .child(label)
         .into_any_element()
 }
+
 
 /// "$1.20", "≥ $1.20" when some requests had no price, "—" when none did.
 fn cost_text(spend: &Spend) -> String {
@@ -1759,6 +1729,7 @@ fn cost_text(spend: &Spend) -> String {
 fn no_usage(theme: Theme) -> AnyElement {
     div()
         .w_full()
+        .px(DynamicSpacing::Base12.px(&theme))
         .py(DynamicSpacing::Base16.px(&theme))
         .flex()
         .flex_col()
