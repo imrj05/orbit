@@ -115,6 +115,7 @@ enum Policy {
     static let neverApps: Set<String> = ["com.apple.keychainaccess", "com.apple.passwords"]
 
     static func level(bundle: String, name: String, executable: String) -> Level? {
+        // Explicit view/click lists win over `eligible` (Terminal and Xcode are click, not never).
         guard plain(bundle, bytes: 255), plain(name, bytes: 128), !executable.isEmpty else { return nil }
         let id = bundle.lowercased()
         let program = executable.split(separator: "/").last.map { $0.lowercased() } ?? ""

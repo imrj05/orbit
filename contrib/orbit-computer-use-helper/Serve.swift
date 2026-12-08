@@ -207,6 +207,8 @@ private struct ResolvedApp {
     }
 
     private static func execute(_ request: ServeRequest) async throws -> [String: Any] {
+        // Only an interactive, unlocked console session; never act behind a lock screen.
+        do { try Consent.requireConsole() } catch { throw ServeError.blocked }
         try requireAutonomous()
         switch request.cmd {
         case "resolve": return try resolve(request)
@@ -263,8 +265,10 @@ private struct ResolvedApp {
         let bitmap = NSBitmapImageRep(cgImage: image)
         for quality in [0.72, 0.50, 0.30] {
             guard let jpeg = bitmap.representation(using: .jpeg, properties: [.compressionFactor: quality]), jpeg.count <= Policy.jpegLimit else { continue }
+            // `size` is the JPEG's pixel size: the model's coordinates are image pixels, and
+            // Orbit scales them to window points (`frame`) before sending `click`.
             return ["window": Int(live.id), "frame": [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height].map(Double.init),
-                    "jpeg": jpeg.base64EncodedString()]
+                    "size": [image.width, image.height], "jpeg": jpeg.base64EncodedString()]
         }
         throw ServeError.internal
     }
