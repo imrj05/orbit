@@ -4,17 +4,17 @@
 //!
 //! Threads: one accept thread, one reader per relay connection (at most one
 //! live), one short-lived thread per relay request (they may wait on the
-//! helper or on the user), and one reader per helper process, which also
-//! reaps it. The UI only calls the non-blocking methods below and drains
+//! helper or on the user), and per helper process one writer (the only code
+//! that touches its stdin, fed by an unbounded queue) and one reader (which
+//! also reaps it). The UI only calls the non-blocking methods below and drains
 //! [`HostEvent`]s on its heartbeat.
 //!
-//! Locks: `Shared::state` is the one lock over all routing state. The relay
-//! writer and the helper's stdin each have their own `Mutex`. The one allowed
-//! nesting is `state` → helper stdin: `helper_call` takes the stdin lock
-//! before it lets go of `state`, so a command checked against the grants is
-//! queued ahead of any cancel a later revoke sends. It releases `state`
-//! before writing. Nothing ever takes `state` while holding stdin, and the
-//! relay writer is never nested with anything.
+//! Locks: `Shared::state` is the one lock over all routing state, and it is
+//! never held across blocking I/O: helper commands and cancels are pushed
+//! onto the helper's unbounded queue under it (a push never blocks), and the
+//! one FIFO keeps every command ahead of a cancel queued after it. The relay
+//! writer has its own leaf `Mutex`, never held while taking `state` and never
+//! taken with `state` held. No two locks are ever nested.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -80,7 +80,8 @@ struct Relay {
 pub(super) struct Helper {
     gen: u64,
     pid: u32,
-    stdin: Arc<Mutex<ChildStdin>>,
+    /// The helper's command queue. Only its writer thread touches stdin.
+    queue: Sender<Value>,
 }
 
 struct Call {
@@ -111,8 +112,6 @@ pub(super) struct State {
     next_helper_gen: u64,
     next_helper_id: u64,
     calls: HashMap<u64, Call>,
-    /// Helper commands voided by a revoke, waiting for `flush_cancels`.
-    cancels: Vec<u64>,
 }
 
 impl State {
@@ -134,9 +133,21 @@ impl State {
         self.grants.revoke_all()
     }
 
+    /// Queues `cancel` for helper command `target` behind everything already
+    /// queued, so it can never overtake its target. Never blocks; no reply is
+    /// expected (the target itself is answered `cancelled`).
+    fn send_cancel(&mut self, target: u64) {
+        self.next_helper_id += 1;
+        let id = self.next_helper_id;
+        if let Some(helper) = &self.helper {
+            let _ = helper
+                .queue
+                .send(serde_json::json!({"id": id, "cmd": "cancel", "target": target}));
+        }
+    }
+
     /// Answers `not_granted` to every in-flight app command on `bundle` (all
-    /// of them for `None`) and queues a helper cancel for each; the caller
-    /// sends those with `Shared::flush_cancels` once it drops the lock.
+    /// of them for `None`) and queues a helper cancel for each.
     fn void_calls(&mut self, bundle: Option<&str>) {
         let ids: Vec<u64> = self
             .calls
@@ -151,7 +162,7 @@ impl State {
         for id in ids {
             if let Some(call) = self.calls.remove(&id) {
                 let _ = call.reply.send(Err(ErrorCode::NotGranted));
-                self.cancels.push(id);
+                self.send_cancel(id);
             }
         }
     }
@@ -185,36 +196,37 @@ impl Shared {
     /// for its reply. `relay_id` lets a relay cancel reach the command.
     ///
     /// With `guard`, the grant is checked under the same lock that registers
-    /// the call, so a revoke either comes first (`not_granted`, nothing sent)
-    /// or voids the registered call and cancels it in the helper.
+    /// and queues the call, so a revoke either comes first (`not_granted`,
+    /// nothing sent) or voids the call and queues its cancel behind it.
     pub(super) fn helper_call(
         self: &Arc<Self>,
         relay_id: Option<&str>,
         guard: Option<(&AppIdentity, Action)>,
         mut cmd: Value,
     ) -> Result<Value, ErrorCode> {
+        self.ensure_helper()?;
         let (tx, rx) = mpsc::channel();
-        let (id, stdin, written) = {
+        let id = {
             let mut st = self.lock();
             if let Some((app, action)) = guard {
                 st.grants
                     .check(&app.bundle, app.pid, action)
                     .map_err(|_| ErrorCode::NotGranted)?;
             }
-            if st.helper.is_none() {
-                if let Err(e) = self.spawn_helper(&mut st) {
-                    self.emit(HostEvent::Failed(format!(
-                        "Could not start the computer-use helper: {e}"
-                    )));
-                    return Err(ErrorCode::Internal);
-                }
-            }
-            let Some(helper) = st.helper.as_ref() else {
+            // The helper may have exited since `ensure_helper`.
+            let Some(gen) = st.helper.as_ref().map(|h| h.gen) else {
                 return Err(ErrorCode::Internal);
             };
-            let (gen, stdin) = (helper.gen, helper.stdin.clone());
             st.next_helper_id += 1;
             let id = st.next_helper_id;
+            cmd["id"] = Value::from(id);
+            let queued = st
+                .helper
+                .as_ref()
+                .is_some_and(|h| h.queue.send(cmd).is_ok());
+            if !queued {
+                return Err(ErrorCode::Internal);
+            }
             st.calls.insert(
                 id,
                 Call {
@@ -226,26 +238,15 @@ impl Shared {
             if let Some(rid) = relay_id {
                 st.inflight.insert(rid.to_owned(), id);
             }
-            cmd["id"] = Value::from(id);
-            // Lock order state → stdin: queue the command before any cancel
-            // a revoke may send once `state` is free (see the module header).
-            let mut sink = stdin.lock().unwrap_or_else(|e| e.into_inner());
-            drop(st);
-            let written = write_locked(&mut *sink, &cmd);
-            drop(sink);
-            (id, stdin, written)
+            id
         };
-        let outcome = if written {
-            match rx.recv_timeout(relay::HELPER_TIMEOUT) {
-                Ok(outcome) => outcome,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    self.helper_cancel(&stdin, id);
-                    Err(ErrorCode::Timeout)
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => Err(ErrorCode::Internal),
+        let outcome = match rx.recv_timeout(relay::HELPER_TIMEOUT) {
+            Ok(outcome) => outcome,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.lock().send_cancel(id);
+                Err(ErrorCode::Timeout)
             }
-        } else {
-            Err(ErrorCode::Internal)
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(ErrorCode::Internal),
         };
         let mut st = self.lock();
         st.calls.remove(&id);
@@ -257,64 +258,58 @@ impl Shared {
         outcome
     }
 
-    /// Asks the helper to cancel command `target`. No reply is expected; the
-    /// target itself is answered `cancelled`.
-    fn helper_cancel(&self, stdin: &Arc<Mutex<ChildStdin>>, target: u64) {
-        let id = {
-            let mut st = self.lock();
-            st.next_helper_id += 1;
-            st.next_helper_id
-        };
-        write_line(
-            stdin,
-            &serde_json::json!({"id": id, "cmd": "cancel", "target": target}),
-        );
-    }
-
-    /// Sends the helper cancels that revokes queued in `State::cancels`.
-    pub(super) fn flush_cancels(&self) {
-        let (stdin, targets) = {
-            let mut st = self.lock();
-            let mut targets = std::mem::take(&mut st.cancels);
-            targets.sort_unstable();
-            targets.dedup();
-            (st.helper.as_ref().map(|h| h.stdin.clone()), targets)
-        };
-        if let Some(stdin) = stdin {
-            for target in targets {
-                self.helper_cancel(&stdin, target);
-            }
-        }
-    }
-
     /// Forwards a relay cancel: withdraws a pending access card, or cancels
     /// the helper command the request is waiting on. Unknown ids are ignored.
     pub(super) fn cancel(&self, relay_id: &str) {
-        let target = {
-            let mut st = self.lock();
-            if let Some(pending) = st.access.remove(relay_id) {
-                let _ = pending.answer.send(Answer::Cancelled);
-                self.emit(HostEvent::AccessWithdrawn {
-                    request: relay_id.to_owned(),
-                });
-                return;
-            }
-            if let Some(cancelled) = st.resolving.get_mut(relay_id) {
-                *cancelled = true;
-            }
-            let Some(&target) = st.inflight.get(relay_id) else {
-                return;
-            };
-            let Some(stdin) = st.helper.as_ref().map(|h| h.stdin.clone()) else {
-                return;
-            };
-            (stdin, target)
-        };
-        self.helper_cancel(&target.0, target.1);
+        let mut st = self.lock();
+        if let Some(pending) = st.access.remove(relay_id) {
+            let _ = pending.answer.send(Answer::Cancelled);
+            self.emit(HostEvent::AccessWithdrawn {
+                request: relay_id.to_owned(),
+            });
+            return;
+        }
+        if let Some(cancelled) = st.resolving.get_mut(relay_id) {
+            *cancelled = true;
+        }
+        if let Some(&target) = st.inflight.get(relay_id) {
+            st.send_cancel(target);
+        }
     }
 
-    /// Spawns `<helper> serve` and its reader. Called with `state` held.
-    fn spawn_helper(self: &Arc<Self>, st: &mut State) -> anyhow::Result<()> {
+    /// Starts `<helper> serve` unless one is running. The process is spawned
+    /// without `state` held; if another thread installed a helper meanwhile
+    /// (or the host is shutting down), the new one is stopped.
+    fn ensure_helper(self: &Arc<Self>) -> Result<(), ErrorCode> {
+        let gen = {
+            let mut st = self.lock();
+            if st.helper.is_some() {
+                return Ok(());
+            }
+            st.next_helper_gen += 1;
+            st.next_helper_gen
+        };
+        let helper = match self.spawn_helper(gen) {
+            Ok(helper) => helper,
+            Err(e) => {
+                self.emit(HostEvent::Failed(format!(
+                    "Could not start the computer-use helper: {e}"
+                )));
+                return Err(ErrorCode::Internal);
+            }
+        };
+        let mut st = self.lock();
+        if st.helper.is_none() && !self.shutdown.load(Ordering::SeqCst) {
+            st.helper = Some(helper);
+        }
+        // Otherwise dropping `helper` drops its queue: the writer closes
+        // stdin, the helper exits on EOF and its reader reaps it.
+        Ok(())
+    }
+
+    /// Spawns `<helper> serve` with its writer and reader threads. Never
+    /// called with `state` held.
+    fn spawn_helper(self: &Arc<Self>, gen: u64) -> anyhow::Result<Helper> {
         let mut child = Command::new(&self.helper_path)
             .arg("serve")
             .stdin(Stdio::piped())
@@ -327,26 +322,28 @@ impl Shared {
             let _ = child.wait();
             anyhow::bail!("helper pipes missing");
         };
-        st.next_helper_gen += 1;
-        let gen = st.next_helper_gen;
+        let (queue, commands) = mpsc::channel::<Value>();
+        let writer = std::thread::Builder::new()
+            .name("computer-use-helper-in".into())
+            .spawn(move || helper_writer(stdin, commands));
+        if let Err(e) = writer {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e).context("helper writer thread");
+        }
         let pid = child.id();
         let shared = self.clone();
-        let spawned = std::thread::Builder::new()
-            .name("computer-use-helper".into())
+        let reader = std::thread::Builder::new()
+            .name("computer-use-helper-out".into())
             .spawn(move || helper_reader(shared, gen, child, stdout));
-        if let Err(e) = spawned {
+        if let Err(e) = reader {
             // The closure (and the Child in it) is gone; stop the process.
             // SAFETY: `pid` is our own unreaped child, so it cannot have been
             // reused; SIGKILL on it has no memory-safety implications.
             unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
             return Err(e).context("helper reader thread");
         }
-        st.helper = Some(Helper {
-            gen,
-            pid,
-            stdin: Arc::new(Mutex::new(stdin)),
-        });
-        Ok(())
+        Ok(Helper { gen, pid, queue })
     }
 
     /// The helper `gen` closed its stdout: fail its pending commands and
@@ -394,13 +391,18 @@ impl Shared {
             let _ = pending.answer.send(Answer::Cancelled);
         }
         let targets: Vec<u64> = st.inflight.drain().map(|(_, id)| id).collect();
-        st.cancels.extend(targets);
+        // App commands are voided (and cancelled) by `revoke_all`; cancel the
+        // rest (resolves) here.
         let revoked = st.revoke_all();
+        for target in targets {
+            if st.calls.contains_key(&target) {
+                st.send_cancel(target);
+            }
+        }
         drop(st);
         for request in withdrawn {
             self.emit(HostEvent::AccessWithdrawn { request });
         }
-        self.flush_cancels();
         if !revoked.is_empty() {
             self.emit(HostEvent::Revoked(revoked));
         }
@@ -493,7 +495,6 @@ impl ComputerUseHost {
 
     pub(crate) fn revoke_all(&self) {
         let revoked = self.shared.lock().revoke_all();
-        self.shared.flush_cancels();
         if !revoked.is_empty() {
             self.shared.emit(HostEvent::Revoked(revoked));
         }
@@ -670,6 +671,17 @@ fn write_line<W: Write>(sink: &Mutex<W>, value: &impl serde::Serialize) -> bool 
     write_locked(&mut *sink, value)
 }
 
+/// The helper's writer thread: the only code that writes to its stdin. It
+/// ends when the queue's sender is dropped (helper gone from the table) or a
+/// write fails (helper dead), closing stdin either way.
+fn helper_writer(mut stdin: ChildStdin, commands: Receiver<Value>) {
+    for command in commands {
+        if !write_locked(&mut stdin, &command) {
+            break;
+        }
+    }
+}
+
 /// Writes one JSON line to an already locked sink.
 fn write_locked(sink: &mut impl Write, value: &impl serde::Serialize) -> bool {
     let Ok(mut bytes) = serde_json::to_vec(value) else {
@@ -725,10 +737,14 @@ done
     }
 
     fn fixture() -> Fixture {
+        fixture_with(FAKE_HELPER)
+    }
+
+    fn fixture_with(script: &str) -> Fixture {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let helper = dir.path().join("fake-helper");
-        std::fs::write(&helper, FAKE_HELPER).unwrap();
+        std::fs::write(&helper, script).unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
         let host = ComputerUseHost::start_in(&dir.path().join("run"), helper).unwrap();
         Fixture { _dir: dir, host }
@@ -1178,6 +1194,51 @@ done
         let out = c.call("bad", "request_access", json!({"apps": "TextEdit"}));
         assert_eq!(out, json!({"id": "bad", "error": "internal"}));
         assert!(fx.host.shared.lock().resolving.is_empty());
+    }
+
+    #[test]
+    fn a_helper_that_stops_reading_never_blocks_the_ui() {
+        // Reads one line, then never reads stdin again: the pipe fills.
+        let fx = fixture_with("#!/bin/sh\nIFS= read -r line\nexec sleep 1000\n");
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        // Four ~60 KB resolve commands: well past a 64 KB pipe buffer.
+        let big = "a".repeat(60_000);
+        for i in 0..4 {
+            c.send(
+                json!({"id": format!("a{i}"), "tool": "request_access", "params": {"apps": [big]}}),
+            );
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while fx.host.shared.lock().calls.len() < 4 {
+            assert!(Instant::now() < deadline, "commands never queued");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Let the writer thread fill the pipe and block on it.
+        std::thread::sleep(Duration::from_millis(100));
+        // Run the UI calls on another thread so a hang fails instead of
+        // stalling the suite.
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let time = |f: &dyn Fn()| {
+                let started = Instant::now();
+                f();
+                started.elapsed()
+            };
+            let _ = tx.send(("granted", time(&|| drop(fx.host.granted()))));
+            let _ = tx.send(("revoke_all", time(&|| fx.host.revoke_all())));
+            let _ = tx.send(("answer_access", time(&|| fx.host.answer_access("a0", true))));
+            let started = Instant::now();
+            drop(fx);
+            let _ = tx.send(("drop", started.elapsed()));
+        });
+        for _ in 0..4 {
+            let (name, took) = rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("a UI call hung on the helper");
+            assert!(took < Duration::from_millis(200), "{name} took {took:?}");
+        }
+        drop(c);
     }
 
     #[test]

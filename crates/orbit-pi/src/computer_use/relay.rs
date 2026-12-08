@@ -184,7 +184,6 @@ fn live_grant(shared: &Shared, app: &str, action: Action) -> Result<AppIdentity,
     if !alive {
         st.release(&grant.bundle);
         drop(st);
-        shared.flush_cancels();
         shared.emit(HostEvent::Revoked(vec![grant]));
         return Err(ErrorCode::NotGranted);
     }
@@ -204,7 +203,6 @@ fn release(shared: &Shared, params: &Value) -> Outcome {
     };
     st.release(&grant.bundle);
     drop(st);
-    shared.flush_cancels();
     shared.emit(HostEvent::Revoked(vec![grant]));
     Ok(json!({"released": true}))
 }
