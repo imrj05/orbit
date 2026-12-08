@@ -59,6 +59,10 @@ mod commit_model;
 mod composer;
 mod composer_send;
 mod computer_permissions;
+// used by the host (next task)
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+mod computer_use;
 mod context_meter;
 mod custom_ui;
 mod dialog;
