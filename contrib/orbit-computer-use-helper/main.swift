@@ -182,25 +182,16 @@ private enum PermissionCommand: String {
             catch Refusal.blocked { fail(blockedMessage) }
             catch { fail("Permission check unavailable.") }
         }
+        // Autonomous mode: Orbit drives it over stdio and owns approval. No consent
+        // dialog, no deadline; it lives as long as stdin and the parent do.
+        if args.count == 2, args[1] == "serve" {
+            let lifeline = lifeline()
+            withExtendedLifetime(lifeline) { Serve.run() }
+        }
         guard let op = Operation(arguments: args) else { fail("Expected a fixed computer-use command.") }
         do { try Policy.requireUnblocked(op) } catch { fail(blockedMessage) }
-        // Independent of AppKit's modal run loop, AX IPC and ScreenCaptureKit callbacks.
-        // The OS tears down this process's capture on exit. No recorder subprocess exists.
         let parent = Consent.caller
-        guard parent > 1 else { fail("No active caller.") }
-        let watchdog = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
-        watchdog.schedule(deadline: .now(), repeating: .milliseconds(200))
-        watchdog.setEventHandler { @Sendable in if getppid() != parent { exit(1) } }
-        watchdog.resume()
-        // Run private-file cleanup for a normal abort or deadline, even if an AX
-        // call is stuck. SIGKILL still tears down the capture at the OS boundary.
-        let signals = [SIGTERM, SIGINT, SIGHUP, SIGALRM].map { number in
-            signal(number, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: number, queue: .global(qos: .userInitiated))
-            source.setEventHandler { @Sendable in exit(1) }
-            source.resume()
-            return source
-        }
+        let (watchdog, signals) = lifeline()
         alarm(300)
         let app = NSApplication.shared
         guard app.setActivationPolicy(.accessory) else { fail("No interactive desktop.") }
@@ -233,6 +224,27 @@ private enum PermissionCommand: String {
         }
         withExtendedLifetime((watchdog, signals)) { app.run() }
         exit(1)
+    }
+
+    // Independent of AppKit's modal run loop, AX IPC and ScreenCaptureKit callbacks.
+    // The OS tears down this process's capture on exit. No recorder subprocess exists.
+    @MainActor private static func lifeline() -> (any DispatchSourceTimer, [any DispatchSourceSignal]) {
+        let parent = Consent.caller
+        guard parent > 1 else { fail("No active caller.") }
+        let watchdog = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
+        watchdog.schedule(deadline: .now(), repeating: .milliseconds(200))
+        watchdog.setEventHandler { @Sendable in if getppid() != parent { exit(1) } }
+        watchdog.resume()
+        // Run private-file cleanup for a normal abort or deadline, even if an AX
+        // call is stuck. SIGKILL still tears down the capture at the OS boundary.
+        let signals = [SIGTERM, SIGINT, SIGHUP, SIGALRM].map { number in
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .global(qos: .userInitiated))
+            source.setEventHandler { @Sendable in exit(1) }
+            source.resume()
+            return source
+        }
+        return (watchdog, signals)
     }
 
     private static let blockedMessage = "Blocked in Orbit computer-use permissions."

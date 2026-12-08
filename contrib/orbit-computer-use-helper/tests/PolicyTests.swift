@@ -76,8 +76,50 @@ import Foundation
         try expect(operations) // existing but unreadable as a regular file
     }
 
+    static func levels() {
+        func level(_ id: String, _ name: String = "App") -> Level? {
+            Policy.level(bundle: id, name: name, executable: "/Applications/\(name).app/Contents/MacOS/\(name)")
+        }
+        precondition(level("com.apple.Safari", "Safari") == .view)
+        precondition(level("com.googlecode.iterm2", "iTerm2") == .click)
+        precondition(level("com.jetbrains.intellij", "IntelliJ IDEA") == .click)
+        precondition(level("com.apple.Terminal", "Terminal") == .click)
+        precondition(level("com.apple.dt.Xcode", "Xcode") == .click)
+        precondition(level("com.apple.TextEdit", "TextEdit") == .full)
+        precondition(level("com.example.notes", "Notes") == .full)
+        for id in ["com.apple.systempreferences", "dev.orbit.pi", "dev.orbit.pi.alpha", "dev.orbit.pi.computer-use",
+                   "com.apple.keychainaccess", "com.apple.Passwords", "com.apple.SecurityAgent", ""] {
+            precondition(level(id) == nil, "Unexpected level for \(id)")
+        }
+        // The helper's own executable is never a target, whatever bundle id it claims.
+        precondition(Policy.level(bundle: "com.example.app", name: "Helper", executable: "/x/orbit-computer-use") == nil)
+        print("levels ok")
+    }
+
+    static func click_refuses_stale_frame() throws {
+        // Foundation alone has no CGRect(x:y:width:height:); this target links no CoreGraphics.
+        func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect { CGRect(origin: CGPoint(x: x, y: y), size: CGSize(width: w, height: h)) }
+        let shot = rect(100, 100, 800, 600)
+        let point = try Policy.mapPoint(x: 10, y: 20, shot: shot, now: shot)
+        precondition(point.x == 110 && point.y == 120) // CGPoint is Equatable only with CoreGraphics
+        // Sub-point jitter is not a move.
+        let jitter = try Policy.mapPoint(x: 10, y: 20, shot: shot, now: rect(100.2, 99.8, 800, 600))
+        precondition(jitter.x == 110.2 && jitter.y == 119.8)
+        func refused(_ x: Double, _ y: Double, now: CGRect) -> Bool {
+            do { _ = try Policy.mapPoint(x: x, y: y, shot: shot, now: now); return false } catch Refusal.changed { return true } catch { return false }
+        }
+        precondition(refused(10, 20, now: rect(101, 100, 800, 600)))
+        precondition(refused(10, 20, now: rect(100, 100, 801, 600)))
+        for (x, y) in [(900.0, 20.0), (800, 20), (10, 600), (-1, 20), (10, -0.5), (.nan, 20), (10, .infinity)] {
+            precondition(refused(x, y, now: shot), "Accepted out-of-window point \(x),\(y)")
+        }
+        print("click_refuses_stale_frame ok")
+    }
+
     static func main() throws {
         try permissions()
+        levels()
+        try click_refuses_stale_frame()
         for op in [Operation.snapshot, .record, .buttons, .press] {
             precondition(Operation(arguments: ["helper", op.rawValue]) == op)
             precondition(Operation(arguments: ["helper", op.rawValue, "target"]) == nil)

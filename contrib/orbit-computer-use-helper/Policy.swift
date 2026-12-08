@@ -12,6 +12,9 @@ enum Operation: String, Decodable, CaseIterable {
 
 enum Refusal: Error { case unavailable, cancelled, changed, blocked }
 
+// What an autonomous (serve) session may do to an app. `nil` from `Policy.level` is never.
+enum Level: String { case view, click, full }
+
 enum Policy {
     static let jpegLimit = 256 * 1024
     static let buttonLimit = 32
@@ -98,5 +101,37 @@ enum Policy {
         guard size.width.isFinite, size.height.isFinite, min(size.width, size.height) >= 2 else { throw Refusal.changed }
         let scale = min(1, 1280 / edge)
         return (max(2, Int(size.width * scale) / 2 * 2), max(2, Int(size.height * scale) / 2 * 2))
+    }
+
+    // Bundle ids, lower-cased. Browsers are look-only; terminals and IDEs take left clicks
+    // only. These two tables are the spec's and are checked before the `eligible` opt-in,
+    // so Terminal and Xcode (com.apple.*) land at click rather than never.
+    static let viewApps: Set<String> = ["com.apple.safari", "com.google.chrome", "org.mozilla.firefox", "com.microsoft.edgemac",
+                                        "company.thebrowser.browser", "com.brave.browser", "com.kagi.kagimacos"]
+    static let clickApps: Set<String> = ["com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable", "com.mitchellh.ghostty",
+                                         "net.kovidgoyal.kitty", "com.github.wez.wezterm", "com.microsoft.vscode",
+                                         "com.todesktop.230313mzl4w4u92", "dev.zed.zed", "com.apple.dt.xcode"]
+    static let clickPrefixes = ["com.jetbrains."]
+    static let neverApps: Set<String> = ["com.apple.keychainaccess", "com.apple.passwords"]
+
+    static func level(bundle: String, name: String, executable: String) -> Level? {
+        guard plain(bundle, bytes: 255), plain(name, bytes: 128), !executable.isEmpty else { return nil }
+        let id = bundle.lowercased()
+        let program = executable.split(separator: "/").last.map { $0.lowercased() } ?? ""
+        // Orbit, its helper and the credential stores are never targets, whatever the tables say.
+        if id.hasPrefix("dev.orbit.") || program == "orbit-pi" || program == "orbit-computer-use" || neverApps.contains(id) { return nil }
+        if viewApps.contains(id) { return .view }
+        if clickApps.contains(id) || clickPrefixes.contains(where: id.hasPrefix) { return .click }
+        return eligible(bundle: bundle, name: name, executable: executable, operation: .press) ? .full : nil
+    }
+
+    // `x`/`y` are points inside the window as it was at screenshot time. Any move or
+    // resize since then (at whole-point precision) voids them: the agent re-screenshots.
+    static func mapPoint(x: Double, y: Double, shot: CGRect, now: CGRect) throws -> CGPoint {
+        func whole(_ r: CGRect) -> [CGFloat] { [r.origin.x, r.origin.y, r.size.width, r.size.height].map { $0.rounded() } }
+        guard [shot.origin.x, shot.origin.y, shot.size.width, shot.size.height, now.origin.x, now.origin.y, now.size.width, now.size.height].allSatisfy(\.isFinite),
+              whole(shot) == whole(now), x.isFinite, y.isFinite,
+              x >= 0, y >= 0, x < now.size.width, y < now.size.height else { throw Refusal.changed }
+        return CGPoint(x: now.origin.x + x, y: now.origin.y + y)
     }
 }
