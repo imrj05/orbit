@@ -261,7 +261,10 @@ private struct ResolvedApp {
         // Re-check after the await: the policy or the app may have changed meanwhile.
         try requireAutonomous()
         _ = try ResolvedApp.verify(pid: request.pid, bundle: request.bundle)
-        let frame = try LiveWindow.find(live.id, pid: pid).bounds
+        // The frame returned is the geometry the image was captured at; a move or resize
+        // during capture would pair the image with the wrong frame and defeat `mapPoint`.
+        guard Policy.sameFrame(live.bounds, try LiveWindow.find(live.id, pid: pid).bounds) else { throw ServeError.windowGone }
+        let frame = live.bounds
         let bitmap = NSBitmapImageRep(cgImage: image)
         for quality in [0.72, 0.50, 0.30] {
             guard let jpeg = bitmap.representation(using: .jpeg, properties: [.compressionFactor: quality]), jpeg.count <= Policy.jpegLimit else { continue }

@@ -126,12 +126,17 @@ enum Policy {
         return eligible(bundle: bundle, name: name, executable: executable, operation: .press) ? .full : nil
     }
 
+    // Two window frames are the same geometry when they agree at whole-point precision.
+    static func sameFrame(_ a: CGRect, _ b: CGRect) -> Bool {
+        let parts = [a.origin.x, a.origin.y, a.size.width, a.size.height, b.origin.x, b.origin.y, b.size.width, b.size.height]
+        guard parts.allSatisfy(\.isFinite) else { return false }
+        return parts[0..<4].map { $0.rounded() } == parts[4..<8].map { $0.rounded() }
+    }
+
     // `x`/`y` are points inside the window as it was at screenshot time. Any move or
     // resize since then (at whole-point precision) voids them: the agent re-screenshots.
     static func mapPoint(x: Double, y: Double, shot: CGRect, now: CGRect) throws -> CGPoint {
-        func whole(_ r: CGRect) -> [CGFloat] { [r.origin.x, r.origin.y, r.size.width, r.size.height].map { $0.rounded() } }
-        guard [shot.origin.x, shot.origin.y, shot.size.width, shot.size.height, now.origin.x, now.origin.y, now.size.width, now.size.height].allSatisfy(\.isFinite),
-              whole(shot) == whole(now), x.isFinite, y.isFinite,
+        guard sameFrame(shot, now), x.isFinite, y.isFinite,
               x >= 0, y >= 0, x < now.size.width, y < now.size.height else { throw Refusal.changed }
         return CGPoint(x: now.origin.x + x, y: now.origin.y + y)
     }

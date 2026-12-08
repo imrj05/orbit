@@ -113,6 +113,12 @@ import Foundation
         for (x, y) in [(900.0, 20.0), (800, 20), (10, 600), (-1, 20), (10, -0.5), (.nan, 20), (10, .infinity)] {
             precondition(refused(x, y, now: shot), "Accepted out-of-window point \(x),\(y)")
         }
+        // The screenshot's captured-vs-returned frame check.
+        precondition(Policy.sameFrame(shot, rect(100.3, 99.7, 800.2, 600)))
+        precondition(!Policy.sameFrame(shot, rect(100, 100, 800, 601)))
+        precondition(!Policy.sameFrame(shot, rect(99, 100, 800, 600)))
+        precondition(!Policy.sameFrame(shot, rect(.nan, 100, 800, 600)))
+        precondition(!Policy.sameFrame(rect(100, 100, .infinity, 600), rect(100, 100, .infinity, 600)))
         print("click_refuses_stale_frame ok")
     }
 
