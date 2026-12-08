@@ -62,11 +62,22 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
         .collect::<Result<_, _>>()?;
     let view_only = request.params.get("maxLevel").and_then(Value::as_str) == Some("view");
 
+    let _resolving = Resolving {
+        shared,
+        id: &request.id,
+    };
+    let cancelled = || shared.lock().resolve_cancelled(&request.id);
     let mut apps: Vec<AppIdentity> = Vec::new();
     let mut denied: Vec<String> = Vec::new();
     for name in names {
+        if cancelled() {
+            return Err(ErrorCode::Cancelled);
+        }
         let resolved =
             shared.helper_call(Some(&request.id), json!({"cmd": "resolve", "app": name}));
+        if cancelled() {
+            return Err(ErrorCode::Cancelled);
+        }
         match resolved {
             Ok(value) => {
                 let mut app: AppIdentity =
@@ -89,8 +100,9 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
     let (tx, rx) = mpsc::channel();
     {
         let mut st = shared.lock();
-        // The relay that asked may have gone while the helper resolved.
-        if !st.relay_is(conn) {
+        // The relay that asked may have gone, or cancelled, while the helper
+        // resolved: checked under the same lock that raises the card.
+        if !st.relay_is(conn) || st.resolve_cancelled(&request.id) {
             return Err(ErrorCode::Cancelled);
         }
         if st.access.contains_key(&request.id) {
@@ -138,6 +150,18 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
             Ok(json!({"granted": [], "denied": all}))
         }
         Answer::Cancelled => Err(ErrorCode::Cancelled),
+    }
+}
+
+/// Forgets a `request_access` id's resolving entry however the call ends.
+struct Resolving<'a> {
+    shared: &'a Shared,
+    id: &'a str,
+}
+
+impl Drop for Resolving<'_> {
+    fn drop(&mut self) {
+        self.shared.lock().resolving.remove(self.id);
     }
 }
 

@@ -98,6 +98,9 @@ pub(super) struct State {
     pub access: HashMap<String, PendingAccess>,
     /// Relay request id → the helper command it is waiting on.
     pub inflight: HashMap<String, u64>,
+    /// `request_access` ids still resolving, registered before their thread
+    /// starts so a cancel can never overtake them; `true` once cancelled.
+    pub resolving: HashMap<String, bool>,
     helper: Option<Helper>,
     next_helper_gen: u64,
     next_helper_id: u64,
@@ -105,6 +108,12 @@ pub(super) struct State {
 }
 
 impl State {
+    /// Whether `request_access` `id` was cancelled (or forgotten because its
+    /// relay closed) while it resolved.
+    pub(super) fn resolve_cancelled(&self, id: &str) -> bool {
+        !matches!(self.resolving.get(id), Some(false))
+    }
+
     pub(super) fn relay_is(&self, conn: u64) -> bool {
         self.relay.as_ref().is_some_and(|r| r.conn == conn)
     }
@@ -219,6 +228,9 @@ impl Shared {
                 });
                 return;
             }
+            if let Some(cancelled) = st.resolving.get_mut(relay_id) {
+                *cancelled = true;
+            }
             let Some(&target) = st.inflight.get(relay_id) else {
                 return;
             };
@@ -305,6 +317,7 @@ impl Shared {
             return;
         }
         st.relay = None;
+        st.resolving.clear();
         let withdrawn: Vec<String> = st.access.keys().cloned().collect();
         for (_, pending) in st.access.drain() {
             let _ = pending.answer.send(Answer::Cancelled);
@@ -509,6 +522,12 @@ fn relay_reader(
             Ok(RelayIn::Request(request)) => {
                 let (task_shared, task_writer) = (shared.clone(), writer.clone());
                 let id = request.id.clone();
+                // Registered here, in line order, so a cancel read next
+                // always finds it (see `relay::request_access`).
+                let access = request.tool == "request_access";
+                if access {
+                    shared.lock().resolving.insert(id.clone(), false);
+                }
                 let spawned = std::thread::Builder::new()
                     .name("computer-use-request".into())
                     .spawn(move || {
@@ -516,6 +535,9 @@ fn relay_reader(
                         write_line(&task_writer, &reply);
                     });
                 if spawned.is_err() {
+                    if access {
+                        shared.lock().resolving.remove(&id);
+                    }
                     let reply = RelayReply {
                         id,
                         result: None,
@@ -609,6 +631,7 @@ while IFS= read -r line; do
     *'"cmd":"cancel"'*) ;;
     *'"cmd":"resolve"'*)
       case "$line" in
+        *'"Slow"'*) sleep 1; printf '{"id":%s,"result":{"name":"Slow","bundle":"com.example.Slow","pid":%s,"level":"full"}}\n' "$id" "$$" ;;
         *'"TextEdit"'*) printf '{"id":%s,"result":{"name":"TextEdit","bundle":"com.apple.TextEdit","pid":%s,"level":"full"}}\n' "$id" "$$" ;;
         *'"Keychain Access"'*) printf '{"id":%s,"error":"blocked"}\n' "$id" ;;
         *) printf '{"id":%s,"error":"unsupported_by_app"}\n' "$id" ;;
@@ -852,6 +875,36 @@ done
         assert!(
             fx.host.granted().is_empty(),
             "a withdrawn card grants nothing"
+        );
+    }
+
+    #[test]
+    fn cancel_during_resolve_never_raises_a_card() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        // The fake helper takes a second to resolve "Slow"; cancel meanwhile.
+        c.send(json!({"id": "acc", "tool": "request_access", "params": {"apps": ["Slow"]}}));
+        c.send(json!({"cancel": "acc"}));
+        assert_eq!(
+            c.recv().unwrap(),
+            json!({"id": "acc", "error": "cancelled"})
+        );
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let mut seen = Vec::new();
+        while Instant::now() < deadline {
+            seen.extend(fx.host.drain());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !seen.iter().any(requested),
+            "no card after a cancel: {seen:?}"
+        );
+        assert!(fx.host.granted().is_empty());
+        // The connection is still usable.
+        assert_eq!(
+            c.call("1", "list_granted_applications", json!({})),
+            json!({"id": "1", "result": {"apps": []}})
         );
     }
 
