@@ -266,3 +266,15 @@ test("guidance differs per mode", () => {
   assert.match(guidance("ask"), /ASK MODE/);
   assert.equal(guidance("build"), "");
 });
+
+test("plan and ask let the model observe apps but not act on them", () => {
+  for (const mode of ["plan", "ask"]) {
+    assert.equal(blockReason(mode, "app_screenshot", {}), undefined);
+    assert.equal(blockReason(mode, "request_access", {}), undefined);
+    assert.equal(blockReason(mode, "list_granted_applications", {}), undefined);
+    assert.equal(blockReason(mode, "app_release", {}), undefined);
+    assert.equal(blockReason(mode, "app_click", {}), "Switch to Build to act on apps.");
+    assert.deepEqual(allowedTools(mode, ["app_screenshot", "app_click"]), ["app_screenshot"]);
+  }
+  assert.equal(blockReason("build", "app_click", {}), undefined);
+});

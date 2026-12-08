@@ -47,7 +47,7 @@ fingerprint=$(
         printf '%s\n' "arch=$2" "identity=$identity" "version=$version" "timestamp=$timestamp"
         cd "$root"
         for file in scripts/build-computer-use.sh "${src#"$root"/}"/Info.plist "${src#"$root"/}"/*.swift \
-                    "${ext#"$root"/}"/index.js "${ext#"$root"/}"/SKILL.md "${ext#"$root"/}"/package.json; do
+                    "${ext#"$root"/}"/index.js "${ext#"$root"/}"/relay.js "${ext#"$root"/}"/SKILL.md "${ext#"$root"/}"/package.json; do
             shasum -a 256 "$file"
         done
     } | shasum -a 256 | cut -d' ' -f1
@@ -66,7 +66,7 @@ cp "$src/Info.plist" "$app/Contents/Info.plist"
 # The helper ships and updates with Orbit, so it carries Orbit's version.
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$build_number" "$app/Contents/Info.plist"
-cp "$ext/index.js" "$ext/SKILL.md" "$ext/package.json" "$app/Contents/Resources/"
+cp "$ext/index.js" "$ext/relay.js" "$ext/SKILL.md" "$ext/package.json" "$app/Contents/Resources/"
 
 for slice in "${slices[@]}"; do
     xcrun --sdk macosx swiftc -parse-as-library -swift-version 6 -warnings-as-errors \

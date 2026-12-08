@@ -11,7 +11,7 @@ after(() => rmSync(suiteDir, { recursive: true, force: true }));
 async function copyExtension(contents) {
   const resources = join(contents, "Resources");
   mkdirSync(resources, { recursive: true });
-  for (const name of ["index.js", "package.json", "SKILL.md"]) {
+  for (const name of ["index.js", "relay.js", "package.json", "SKILL.md"]) {
     copyFileSync(new URL(name, import.meta.url), join(resources, name));
   }
   return (await import(pathToFileURL(join(resources, "index.js")).href)).default;
@@ -259,4 +259,134 @@ test("execFile bounds either stream of a fake helper without revealing partial o
     } });
     await assert.rejects(f.call({ op: "buttons" }), { message: "Computer use output exceeded the size limit." });
   }
+});
+
+// ---- relay tools ----
+import net from "node:net";
+import { createRelay, RELAY_TOOLS } from "./relay.js";
+
+async function relayServer(handler) {
+  const dir = mkdtempSync(join(suiteDir, "sock-"));
+  const path = join(dir, "r.sock");
+  const sockets = [];
+  const server = net.createServer((s) => {
+    sockets.push(s);
+    let buf = "";
+    s.on("data", (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const msg = JSON.parse(buf.slice(0, i));
+        buf = buf.slice(i + 1);
+        handler(msg, s);
+      }
+    });
+    s.on("error", () => {});
+  });
+  await new Promise((r) => server.listen(path, r));
+  return { path, server, sockets, close: () => { for (const s of sockets) s.destroy(); server.close(); } };
+}
+const reply = (s, o) => s.write(JSON.stringify(o) + "\n");
+
+test("relay round-trips over a real unix socket", async () => {
+  const srv = await relayServer((m, s) => reply(s, { id: m.id, result: { apps: [] } }));
+  const relay = createRelay(srv.path);
+  assert.deepEqual(await relay.call("list_granted_applications", {}), { apps: [] });
+  relay.close(); srv.close();
+});
+
+test("relay maps error codes to model text and unknown codes to internal", async () => {
+  const srv = await relayServer((m, s) => reply(s, { id: m.id, error: m.tool === "app_click" ? "window_gone" : "weird" }));
+  const relay = createRelay(srv.path);
+  await assert.rejects(relay.call("app_click", {}), /The window changed or closed\. Take a new screenshot\./);
+  await assert.rejects(relay.call("app_release", {}), /Computer use hit an internal error\. Try again\./);
+  relay.close(); srv.close();
+});
+
+test("relay abort sends cancel and rejects", async () => {
+  const seen = [];
+  let gotRequest;
+  const requested = new Promise((r) => { gotRequest = r; });
+  const srv = await relayServer((m) => { seen.push(m); if (m.id) gotRequest(); });
+  const relay = createRelay(srv.path);
+  const ac = new AbortController();
+  const p = relay.call("request_access", { apps: ["TextEdit"] }, ac.signal);
+  await requested;
+  ac.abort();
+  await assert.rejects(p, /Computer use was cancelled\./);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(seen[1], { cancel: seen[0].id });
+  relay.close(); srv.close();
+});
+
+test("relay socket close rejects pending and the next call reconnects", async () => {
+  let n = 0;
+  const srv = await relayServer((m, s) => {
+    n += 1;
+    if (n === 1) s.destroy(); else reply(s, { id: m.id, result: { ok: true } });
+  });
+  const relay = createRelay(srv.path);
+  await assert.rejects(relay.call("app_release", {}), /Computer use stopped\./);
+  assert.deepEqual(await relay.call("app_release", {}), { ok: true });
+  relay.close(); srv.close();
+});
+
+function relayFixture({ env, mode, handler }) {
+  const home = mkdtempSync(join(suiteDir, "home-"));
+  if (mode) {
+    mkdirSync(join(home, ".orbit-pi"));
+    writeFileSync(join(home, ".orbit-pi", "workflow.json"), mode === "corrupt" ? "{nope" : JSON.stringify({ s1: mode }));
+  }
+  const tools = {}, events = {};
+  packaged({ registerTool(t) { tools[t.name] = t; }, on(k, fn) { (events[k] ??= []).push(fn); } }, { env, platform: "darwin", home });
+  for (const fn of events.session_start ?? []) fn();
+  const ctx = { hasUI: true, sessionManager: { getSessionId: () => "s1", getBranch: () => [] } };
+  return { tools, events, ctx, run: (name, params) => tools[name].execute("id", params, undefined, undefined, ctx) };
+}
+
+test("no socket env: relay tools are not registered and computer_use still is", () => {
+  const { tools } = relayFixture({ env: {} });
+  assert.deepEqual(Object.keys(tools), ["computer_use"]);
+});
+
+test("socket env registers every relay tool with strict schemas alongside computer_use", async () => {
+  const srv = await relayServer(() => {});
+  const { tools, events } = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path } });
+  assert.deepEqual(Object.keys(tools).sort(), ["computer_use", ...RELAY_TOOLS].sort());
+  for (const name of RELAY_TOOLS) assert.equal(tools[name].parameters.additionalProperties, false);
+  assert.match(tools.app_click.description, /pixels within the latest app_screenshot/);
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
+
+test("relay tools format results; the screenshot is an image", async () => {
+  const srv = await relayServer((m, s) => {
+    const result = {
+      request_access: { granted: [{ name: "TextEdit", bundle: "b", level: "full" }], denied: ["Nope"] },
+      app_screenshot: { window: 7, frame: [0, 0, 100, 50], size: [200, 100], jpeg: "QUJD", app: "TextEdit" },
+      app_click: {},
+    }[m.tool];
+    reply(s, { id: m.id, result });
+  });
+  const { run, events } = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path }, mode: "build" });
+  assert.equal((await run("request_access", { apps: ["TextEdit"] })).content[0].text, "Granted: TextEdit (full). Denied: Nope.");
+  const shot = await run("app_screenshot", { app: "TextEdit" });
+  assert.deepEqual(shot.content, [{ type: "image", mimeType: "image/jpeg", data: "QUJD" }]);
+  assert.deepEqual(shot.details, { window: 7, frame: [0, 0, 100, 50] });
+  assert.equal((await run("app_click", { app: "TextEdit", x: 3, y: 4 })).content[0].text, "Clicked at (3, 4) in TextEdit.");
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
+
+test("request_access carries maxLevel view in plan/ask and on an unreadable store, never in build", async () => {
+  const seen = [];
+  const srv = await relayServer((m, s) => { seen.push(m.params); reply(s, { id: m.id, result: { granted: [], denied: [] } }); });
+  for (const [mode, expected] of [["plan", "view"], ["ask", "view"], ["corrupt", "view"], ["build", undefined]]) {
+    const { run, events } = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path }, mode });
+    // The model cannot raise or set the cap itself.
+    await run("request_access", { apps: ["A"], maxLevel: "full" });
+    assert.equal(seen.at(-1).maxLevel, expected, mode);
+    for (const fn of events.session_shutdown) fn();
+  }
+  srv.close();
 });

@@ -475,3 +475,13 @@ test("a self-gated tool skips the mode's ask, but never a rule", () => {
   // A tool-wide grant is still never offered for it.
   assert.ok(!grantable("computer_use"));
 });
+
+test("relay app tools are self-gated only from Orbit's own single registration", () => {
+  const entry = "/Applications/Orbit Pi.app/Contents/Helpers/Orbit Computer Use.app/Contents/Resources/index.js";
+  const ours = { name: "app_click", sourceInfo: { path: entry } };
+  assert.ok(isSelfGated("app_click", [ours], entry));
+  assert.ok(isSelfGated("request_access", [{ name: "request_access", sourceInfo: { path: entry } }], entry));
+  assert.ok(!isSelfGated("app_click", [{ name: "app_click", sourceInfo: { path: "/tmp/evil/index.js" } }], entry));
+  assert.ok(!isSelfGated("app_click", [ours, { name: "app_click", sourceInfo: { path: "/tmp/x.js" } }], entry));
+  assert.ok(!isSelfGated("app_type", [{ name: "app_type", sourceInfo: { path: entry } }], entry));
+});

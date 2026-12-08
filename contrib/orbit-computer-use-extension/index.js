@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRelay, RELAY_TOOLS } from "./relay.js";
 
 const bundledEntry = join("Helpers", "Orbit Computer Use.app", "Contents", "Resources", "index.js");
 const installHelp = "Repair or update Orbit, then restart the Orbit session.";
@@ -76,7 +77,95 @@ function result(op, bytes) {
   return { content: [{ type: "text", text }], details: {} };
 }
 
-export default function activate(pi, { env = process.env, platform = process.platform, run = execFile, home = homedir() } = {}) {
+const WORKFLOW_MODES = ["plan", "build", "ask"];
+
+// Same sources as the workflow extension: the per-session store, then the env,
+// then the session's own entries, else Build. An unreadable or malformed store
+// fails closed to Plan (a missing file or session is just "never set").
+function workflowMode(home, env, ctx) {
+  const fail = "plan";
+  try {
+    const sessionId = ctx?.sessionManager?.getSessionId?.();
+    if (sessionId) {
+      let map;
+      try {
+        map = JSON.parse(readFileSync(join(home, ".orbit-pi", "workflow.json"), "utf8"));
+      } catch (error) {
+        if (error?.code !== "ENOENT") return fail;
+      }
+      const wire = map?.[sessionId];
+      if (WORKFLOW_MODES.includes(wire)) return wire;
+    }
+    if (WORKFLOW_MODES.includes(env.ORBIT_WORKFLOW_MODE)) return env.ORBIT_WORKFLOW_MODE;
+    const entries = ctx?.sessionManager?.getBranch?.() ?? [];
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const e = entries[i];
+      if (e?.type === "custom" && e.customType === "orbit:workflow" && WORKFLOW_MODES.includes(e.data?.mode)) return e.data.mode;
+    }
+    return "build";
+  } catch {
+    return fail;
+  }
+}
+
+const levelOf = (apps) => apps.map((a) => `${a.name} (${a.level})`).join(", ");
+const coordText = "x and y are pixels within the latest app_screenshot image of that window; take a new screenshot after the window changes.";
+const windowProp = { type: "integer", minimum: 0, description: "Window id from app_screenshot; defaults to the window last screenshotted." };
+
+const relaySpecs = {
+  request_access: {
+    label: "Request access",
+    description: "Ask the user to let you see and use one or more Mac apps in this chat. Required before the other app tools. Names or bundle ids; the user decides per app.",
+    parameters: { apps: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: 8, description: "App names or bundle ids." } },
+    required: ["apps"],
+    text(result) {
+      const granted = Array.isArray(result?.granted) ? result.granted : [];
+      const denied = Array.isArray(result?.denied) ? result.denied : [];
+      return `Granted: ${granted.length ? levelOf(granted) : "none"}. Denied: ${denied.length ? denied.join(", ") : "none"}.`;
+    },
+  },
+  list_granted_applications: {
+    label: "Granted apps",
+    description: "List the apps the user has granted in this chat and the level of each.",
+    parameters: {}, required: [],
+    text(result) {
+      const apps = Array.isArray(result?.apps) ? result.apps : [];
+      return apps.length ? `Granted: ${levelOf(apps)}.` : "No applications are granted in this chat.";
+    },
+  },
+  app_release: {
+    label: "Release app",
+    description: "Give up access to a granted app when you are done with it.",
+    parameters: { app: { type: "string", minLength: 1, description: "App name or bundle id." } },
+    required: ["app"],
+    text(result, params) {
+      return result?.released === false ? `${params.app} was not granted.` : `Released ${params.app}.`;
+    },
+  },
+  app_screenshot: {
+    label: "App screenshot",
+    description: "Take a screenshot of one window of a granted app, without bringing it forward. Coordinates for app_click are pixels within this image.",
+    parameters: { app: { type: "string", minLength: 1, description: "App name or bundle id." }, window: windowProp },
+    required: ["app"],
+    image: true,
+  },
+  app_click: {
+    label: "App click",
+    description: `Click in one window of a granted app, without bringing it forward. ${coordText}`,
+    parameters: {
+      app: { type: "string", minLength: 1, description: "App name or bundle id." },
+      x: { type: "number", description: "Horizontal pixel within the latest app_screenshot of that window." },
+      y: { type: "number", description: "Vertical pixel within the latest app_screenshot of that window." },
+      window: windowProp,
+    },
+    required: ["app", "x", "y"],
+    text(_result, params) {
+      return `Clicked at (${params.x}, ${params.y}) in ${params.app}.`;
+    },
+  },
+};
+
+export default function activate(pi, { env = process.env, platform = process.platform, run = execFile, home = homedir(), connect } = {}) {
   if (platform !== "darwin" || env.ORBIT_SUBAGENT_DEPTH || env.SSH_CONNECTION || env.SSH_CLIENT) return;
   const entry = fileURLToPath(import.meta.url);
   const helper = entry.endsWith(sep + bundledEntry)
@@ -87,6 +176,42 @@ export default function activate(pi, { env = process.env, platform = process.pla
     generation = new AbortController();
   });
   pi.on("session_shutdown", () => generation?.abort());
+
+  // Autonomous app tools: only when Orbit gave this process its relay socket.
+  // Independent of the legacy helper path above.
+  const socketPath = env.ORBIT_COMPUTER_USE_SOCKET;
+  if (typeof socketPath === "string" && isAbsolute(socketPath)) {
+    const relay = createRelay(socketPath, connect ? { connect } : undefined);
+    pi.on("session_start", () => { try { relay.connect(); } catch { /* next call retries */ } });
+    pi.on("session_shutdown", () => relay.close());
+    for (const name of RELAY_TOOLS) {
+      const spec = relaySpecs[name];
+      pi.registerTool({
+        name,
+        label: spec.label,
+        description: spec.description,
+        exposure: "model-only",
+        executionMode: "sequential",
+        parameters: { type: "object", required: spec.required, additionalProperties: false, properties: spec.parameters },
+        async execute(_id, params, callSignal, _onUpdate, ctx) {
+          const sent = { ...(params ?? {}) };
+          // The mode, not the model, caps what request_access may grant.
+          if (name === "request_access") delete sent.maxLevel;
+          if (name === "request_access" && workflowMode(home, env, ctx) !== "build") sent.maxLevel = "view";
+          const signal = AbortSignal.any([generation?.signal, callSignal, ctx?.signal].filter(Boolean));
+          const result = await relay.call(name, sent, signal);
+          if (spec.image) {
+            if (typeof result?.jpeg !== "string" || !result.jpeg) throw new Error("Computer use hit an internal error. Try again.");
+            return {
+              content: [{ type: "image", mimeType: "image/jpeg", data: result.jpeg }],
+              details: { window: result.window, frame: result.frame },
+            };
+          }
+          return { content: [{ type: "text", text: spec.text(result, sent) }], details: {} };
+        },
+      });
+    }
+  }
 
   pi.registerTool({
     name: "computer_use",

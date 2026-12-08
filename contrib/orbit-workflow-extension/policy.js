@@ -46,9 +46,17 @@ const EXEC_TOOLS = new Set(["bash", "powershell", "shell", "exec", "terminal"]);
 /** Delegation is safe only because the child inherits this workflow policy. */
 const DELEGATE_TOOLS = new Set(["subagent"]);
 
+/**
+ * Orbit's app tools (source of truth: RELAY_TOOLS in
+ * contrib/orbit-computer-use-extension/relay.js). Observing is allowed in
+ * Plan/Ask (Orbit grants at most View there); acting is not.
+ */
+const APP_OBSERVE_TOOLS = new Set(["request_access", "list_granted_applications", "app_release", "app_screenshot"]);
+const APP_ACT_TOOLS = new Set(["app_click"]);
+
 /** Whether a tool may stay active in Plan/Ask. Everything else is untrusted. */
 function availableInReadOnlyMode(name) {
-  return READ_ONLY_TOOLS.has(name) || EXEC_TOOLS.has(name) || DELEGATE_TOOLS.has(name);
+  return READ_ONLY_TOOLS.has(name) || EXEC_TOOLS.has(name) || DELEGATE_TOOLS.has(name) || APP_OBSERVE_TOOLS.has(name);
 }
 
 /** Coerce an arbitrary value to a known mode, falling back to the default. */
@@ -494,6 +502,7 @@ export function blockReason(mode, toolName, input) {
   if ((DISABLED_TOOLS[resolved] ?? []).includes(name)) {
     return `${label(resolved)} mode: ${name} is disabled. Switch to Build to make changes.`;
   }
+  if (APP_ACT_TOOLS.has(name)) return "Switch to Build to act on apps.";
   if (EXEC_TOOLS.has(name)) {
     const command = input?.command ?? input?.cmd ?? "";
     if (!isSafeCommand(command)) {
