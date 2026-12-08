@@ -21,7 +21,16 @@ enum Policy {
         // Only an explicit JSON true opts in. Legacy files have no enabled key.
         let enabled: Bool?
         let blocked: [Operation]
+        let version: Int?
+        let autonomous: [String]?
 
+        init(enabled: Bool?, blocked: [Operation], version: Int? = nil, autonomous: [String]? = nil) {
+            self.enabled = enabled; self.blocked = blocked; self.version = version; self.autonomous = autonomous
+        }
+
+        static let capabilities = ["app", "screen", "clipboard"]
+        // Autonomous capabilities ride on the master switch; legacy files list none.
+        func allowsAutonomous(_ cap: String) -> Bool { enabled == true && autonomous?.contains(cap) == true }
         func allows(_ op: Operation) -> Bool { enabled == true && !blocked.contains(op) }
         var needsScreen: Bool { Operation.allCases.contains(where: allows) }
         var needsAccessibility: Bool { allows(.buttons) || allows(.press) }
@@ -45,9 +54,11 @@ enum Policy {
         // Foundation ignores extra keys, coalesces duplicates and accepts trailing commas.
         // Neither separator can occur inside a valid key or operation name. Count the
         // expected separators from decoded fields (an explicit null is not a missing key).
-        let fields = rules.enabled == nil ? 1 : 2
-        guard data.count(where: { $0 == 0x3a }) == fields,
-              data.count(where: { $0 == 0x2c }) == fields - 1 + max(0, rules.blocked.count - 1) else { throw Refusal.blocked }
+        let fields = 1 + (rules.enabled == nil ? 0 : 1) + (rules.version == nil ? 0 : 1) + (rules.autonomous == nil ? 0 : 1)
+        guard rules.version == nil || rules.version == 2,
+              rules.autonomous?.allSatisfy(Rules.capabilities.contains) ?? true,
+              data.count(where: { $0 == 0x3a }) == fields,
+              data.count(where: { $0 == 0x2c }) == fields - 1 + max(0, rules.blocked.count - 1) + max(0, (rules.autonomous?.count ?? 0) - 1) else { throw Refusal.blocked }
         return rules
     }
 

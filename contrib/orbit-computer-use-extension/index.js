@@ -41,7 +41,13 @@ function checkPermissions(home, op) {
     // JSON.parse collapses duplicate keys; require one separator per unique key.
     const keys = Object.keys(policy);
     if (raw.split(":").length !== keys.length + 1 ||
-        keys.some(key => key !== "enabled" && key !== "blocked")) throw invalid();
+        keys.some(key => !["enabled", "blocked", "version", "autonomous"].includes(key))) throw invalid();
+    // Commas: one between keys, one between array items. Catches duplicates and trailing commas.
+    const commas = keys.length - 1 + Math.max(0, (policy.blocked?.length ?? 0) - 1) + Math.max(0, (policy.autonomous?.length ?? 0) - 1);
+    if (raw.split(",").length !== commas + 1) throw invalid();
+    if (Object.hasOwn(policy, "version") && policy.version !== 2) throw invalid();
+    if (Object.hasOwn(policy, "autonomous") && (!Array.isArray(policy.autonomous) ||
+        !policy.autonomous.every(cap => ["app", "screen", "clipboard"].includes(cap)))) throw invalid();
   } catch {
     throw invalid();
   }

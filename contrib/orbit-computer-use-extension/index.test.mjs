@@ -157,6 +157,18 @@ test("a block is specific to its operation and precedes consent", async () => {
   assert.equal(f.launches.length, 1);
 });
 
+test("v2 policy keeps legacy ops working", async () => {
+  const f = fixture({ output: jpeg });
+  writeFileSync(f.policy, '{"version":2,"enabled":true,"blocked":["press"],"autonomous":["app"]}');
+  await f.call({ op: "snapshot" });
+  await assert.rejects(f.call({ op: "press" }), { message: "Computer use: press is blocked." });
+  for (const raw of ['{"version":2,"enabled":true,"blocked":[],"autonomous":["x"]}', '{"version":1,"enabled":true,"blocked":[]}',
+    '{"version":2,"enabled":true,"blocked":[],"autonomous":"app"}']) {
+    writeFileSync(f.policy, raw);
+    await assert.rejects(f.call({ op: "snapshot" }), { message: "Cannot verify computer-use permissions." });
+  }
+});
+
 test("malformed or unreadable policy never prompts or launches", async () => {
   const f = fixture();
   const invalid = { message: "Cannot verify computer-use permissions." };

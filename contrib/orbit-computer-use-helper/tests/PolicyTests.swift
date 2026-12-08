@@ -35,6 +35,24 @@ import Foundation
                 try expect(on ? denied : operations) // fresh read after every replacement
             }
         }
+        try Data(#"{"version":2,"enabled":true,"blocked":["press"],"autonomous":["app"]}"#.utf8).write(to: file, options: .atomic)
+        let v2 = try Policy.load(directory: directory)
+        precondition(v2.allowsAutonomous("app") && !v2.allowsAutonomous("screen"))
+        try expect([.press])
+        try Data(#"{"enabled":true,"blocked":[]}"#.utf8).write(to: file, options: .atomic)
+        let legacy = try Policy.load(directory: directory)
+        precondition(!legacy.allowsAutonomous("app"))
+        try Data(#"{"version":2,"enabled":false,"blocked":[],"autonomous":["app"]}"#.utf8).write(to: file, options: .atomic)
+        let off = try Policy.load(directory: directory)
+        precondition(!off.allowsAutonomous("app"))
+        for invalid in [#"{"version":2,"enabled":true,"blocked":[],"autonomous":["x"]}"#, #"{"version":1,"enabled":true,"blocked":[]}"#,
+                        #"{"version":2,"enabled":true,"blocked":[],"autonomous":["app",]}"#, #"{"version":2,"enabled":true,"blocked":[],"autonomous":"app"}"#] {
+            try Data(invalid.utf8).write(to: file, options: .atomic)
+            do {
+                _ = try Policy.load(directory: directory)
+                preconditionFailure("Malformed v2 policy accepted: \(invalid)")
+            } catch Refusal.blocked {}
+        }
         for invalid in ["", "{", "{}", "null", "[]", #"{"blocked":true}"#, #"{"blocked":"record"}"#,
                         #"{"blocked":["press","other"]}"#, #"{"blocked":[null]}"#, #"{"blocked":[],"allow":[]}"#,
                         #"{"enabled":true}"#, #"{"enabled":1,"blocked":[]}"#, #"{"enabled":0,"blocked":[]}"#,

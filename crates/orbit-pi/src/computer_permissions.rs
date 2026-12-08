@@ -8,6 +8,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const OPS: [&str; 4] = ["snapshot", "buttons", "press", "record"];
+/// Autonomous capabilities: a listed one is enabled (the master switch still gates it).
+#[allow(dead_code)] // Read by Settings once the autonomous toggles land.
+pub(crate) const CAPS: [&str; 3] = ["app", "screen", "clipboard"];
 const FILE: &str = "computer-use-permissions.json";
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -16,6 +19,20 @@ pub(crate) struct ComputerPermissions {
     #[serde(default)] // Legacy blocked-only files never opted in.
     enabled: bool,
     blocked: BTreeSet<String>,
+    /// Absent in legacy files (0); when present it must be 2.
+    #[serde(default, deserialize_with = "version_two")]
+    version: u8,
+    #[serde(default)]
+    autonomous: BTreeSet<String>,
+}
+
+fn version_two<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    match u8::deserialize(d)? {
+        2 => Ok(2),
+        other => Err(serde::de::Error::custom(format!(
+            "unsupported computer-use permissions version {other}"
+        ))),
+    }
 }
 
 /// The helper must check its own macOS grants; Orbit's process may have different ones.
@@ -115,6 +132,9 @@ impl ComputerPermissions {
         if policy.blocked.iter().any(|op| !OPS.contains(&op.as_str())) {
             return Err("Unknown operation in computer-use permissions".to_owned());
         }
+        if policy.autonomous.iter().any(|cap| !CAPS.contains(&cap.as_str())) {
+            return Err("Unknown capability in computer-use permissions".to_owned());
+        }
         Ok(policy)
     }
 
@@ -153,7 +173,31 @@ impl ComputerPermissions {
         self.save_at(path, next)
     }
 
-    fn save_at(&mut self, path: &Path, next: Self) -> Result<(), String> {
+    #[allow(dead_code)] // Read by Settings once the autonomous toggles land.
+    pub(crate) fn autonomous_enabled(&self, cap: &str) -> bool {
+        self.autonomous.contains(cap)
+    }
+
+    #[allow(dead_code)] // Called by Settings once the autonomous toggles land.
+    pub(crate) fn set_autonomous(&mut self, cap: &str, on: bool) -> Result<(), String> {
+        self.set_autonomous_at(&path()?, cap, on)
+    }
+
+    fn set_autonomous_at(&mut self, path: &Path, cap: &str, on: bool) -> Result<(), String> {
+        if !CAPS.contains(&cap) {
+            return Err("Unknown computer-use capability".to_owned());
+        }
+        let mut next = Self::load_at(path)?;
+        if on {
+            next.autonomous.insert(cap.to_owned());
+        } else {
+            next.autonomous.remove(cap);
+        }
+        self.save_at(path, next)
+    }
+
+    fn save_at(&mut self, path: &Path, mut next: Self) -> Result<(), String> {
+        next.version = 2;
         let json = serde_json::to_string(&next).map_err(|err| err.to_string())?;
         crate::mcp::config::write_atomic_secure(path, &json).map_err(|err| err.to_string())?;
         *self = next;
@@ -202,7 +246,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(
             saved,
-            serde_json::json!({"enabled": true, "blocked": ["snapshot"]})
+            serde_json::json!({"version": 2, "enabled": true, "blocked": ["snapshot"], "autonomous": []})
         );
     }
 
@@ -225,6 +269,35 @@ mod tests {
         let saved = ComputerPermissions::load_at(&path).unwrap();
         assert!(!saved.enabled());
         assert!(saved.is_blocked("buttons") && saved.is_blocked("press"));
+    }
+
+    #[test]
+    fn v2_round_trips_and_legacy_reads_as_no_autonomous() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(&path, r#"{"enabled":true,"blocked":[]}"#).unwrap();
+        let mut settings = ComputerPermissions::load_at(&path).unwrap();
+        assert!(settings.enabled());
+        assert!(!settings.autonomous_enabled("app"));
+        settings.set_autonomous_at(&path, "app", true).unwrap();
+        assert!(settings.autonomous_enabled("app"));
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["version"], 2);
+        assert_eq!(saved["autonomous"], serde_json::json!(["app"]));
+        assert!(settings.set_autonomous_at(&path, "bogus", true).is_err());
+        settings.set_autonomous_at(&path, "app", false).unwrap();
+        assert!(!ComputerPermissions::load_at(&path).unwrap().autonomous_enabled("app"));
+        for raw in [
+            r#"{"version":2,"enabled":true,"blocked":[],"autonomous":["bogus"]}"#,
+            r#"{"version":1,"enabled":true,"blocked":[]}"#,
+            r#"{"version":0,"enabled":true,"blocked":[]}"#,
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            assert!(ComputerPermissions::load_at(&path).is_err());
+            assert!(settings.set_autonomous_at(&path, "app", true).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        }
     }
 
     #[test]
