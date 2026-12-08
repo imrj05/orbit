@@ -78,6 +78,10 @@ impl OrbitApp {
         self.tick_wallpaper_library(cx);
         self.tick_repo_star(cx);
         self.tick_background(cx);
+        // App control: each host's access requests, withdrawals and failures,
+        // the active session's and every parked one's.
+        #[cfg(target_os = "macos")]
+        self.tick_computer_use(cx);
         // A workspace trusted mid-run reloads project resources only once
         // the current run has settled.
         self.tick_project_trust(cx);
@@ -466,6 +470,10 @@ impl OrbitApp {
                     self.dialog_focus_pending = false;
                     self.approval = None;
                     self.approval_focus_pending = false;
+                    // So did its app-control host: a restarted pi gets a
+                    // fresh one, never the old grants.
+                    #[cfg(target_os = "macos")]
+                    self.drop_computer_host();
                     // Every custom surface belonged to that process too: the
                     // promise behind it can no longer resolve, so a form left on
                     // screen would swallow keystrokes forever. Compaction and the
@@ -829,6 +837,12 @@ impl OrbitApp {
                     parked.interaction = ParkedInteraction::default();
                     parked.retry_detail = None;
                     parked.queue = PendingQueue::default();
+                    // Dropping the host revokes the dead process's grants.
+                    #[cfg(target_os = "macos")]
+                    {
+                        parked.computer = None;
+                        parked.computer_access = None;
+                    }
                 }
                 // pi emits `queue_update` only when the queue changes, so a
                 // parked session must mirror it here to restore the pending

@@ -1,0 +1,495 @@
+//! App control (autonomous computer use) in the app: the session's relay host
+//! and the approval card a `request_access` raises.
+//!
+//! **Lifecycle.** A [`ComputerUseHost`] is created beside every *local* pi
+//! (`spawn_pi`, and `OrbitApp::new` for the first one) when the helper is
+//! bundled and the policy file loads; the pi then gets its socket as
+//! `ORBIT_COMPUTER_USE_SOCKET` and the host admits that pi's pid only. The
+//! host moves wherever the client moves (into and out of `ParkedSession`), and
+//! is dropped whenever the client is dropped, replaced or exits — the drop
+//! revokes every grant. Remote sessions never get one.
+//!
+//! **The card.** Raised by the host, never by pi (the model's process cannot
+//! answer it). It shows in the composer tray beside the access guard's bar and
+//! owns the `ComputerApproval` key context (↑/↓ move, ⏎ answers, esc denies).
+//! A parked session's request waits on that session, with a toast saying so,
+//! and the card opens when the session is shown again. M1 grants every app of
+//! one request together.
+
+use super::*;
+use crate::computer_permissions::ComputerPermissions;
+use crate::computer_use::host::{ComputerUseHost, HostEvent};
+use crate::computer_use::{AppIdentity, Level};
+use crate::theme::tokens::{button, ButtonSize, DynamicSpacing, IconSize, TextSize};
+use crate::ui::button::{Button, ButtonVariant};
+use crate::ui::prelude::*;
+
+/// The card's two answers, in keyboard order.
+const ALLOW: usize = 0;
+const DENY: usize = 1;
+const CHOICES: usize = 2;
+
+/// An unanswered `request_access` card.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PendingComputerAccess {
+    pub request: String,
+    pub apps: Vec<AppIdentity>,
+    /// The keyboard cursor: [`ALLOW`] or [`DENY`].
+    pub highlight: usize,
+}
+
+impl PendingComputerAccess {
+    fn new(request: String, apps: Vec<AppIdentity>) -> Self {
+        Self {
+            request,
+            apps,
+            highlight: ALLOW,
+        }
+    }
+
+    fn app_names(&self) -> String {
+        self.apps
+            .iter()
+            .map(|app| app.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// A host for a local pi about to be spawned, or `None` when app control
+/// cannot be offered (no bundled helper, an unreadable policy, a bind
+/// failure): that pi is spawned without the socket and registers no app tools.
+pub(super) fn start_host(extensions: &BundledExtensions) -> Option<ComputerUseHost> {
+    // Tests build many apps; none of them may bind sockets under the real home.
+    if cfg!(test) {
+        return None;
+    }
+    let helper = extensions.computer_use_helper()?;
+    if let Err(err) = ComputerPermissions::load() {
+        eprintln!("[orbit] app control off for this session: {err}");
+        return None;
+    }
+    match ComputerUseHost::start(helper.to_path_buf()) {
+        Ok(host) => Some(host),
+        Err(err) => {
+            eprintln!("[orbit] app control off for this session: {err:#}");
+            None
+        }
+    }
+}
+
+/// Bind `host` to the pi that was spawned with its socket. With no client
+/// (the spawn failed) the host is dropped.
+pub(super) fn pair_host(
+    host: Option<ComputerUseHost>,
+    client: Option<&PiClient>,
+) -> Option<ComputerUseHost> {
+    let (host, client) = (host?, client?);
+    host.bind_peer(client.child_pid());
+    Some(host)
+}
+
+fn level_line(level: Level) -> String {
+    match level {
+        Level::View => tr!("computer_use.level_view"),
+        Level::Click => tr!("computer_use.level_click"),
+        Level::Full => tr!("computer_use.level_full"),
+    }
+}
+
+impl OrbitApp {
+    /// Drop the active host (revoking its grants) and its card.
+    pub(super) fn drop_computer_host(&mut self) {
+        self.computer = None;
+        self.computer_access = None;
+        self.computer_access_focus_pending = false;
+    }
+
+    /// Make a parked session's host and unanswered card the active ones.
+    pub(super) fn adopt_computer_host(
+        &mut self,
+        host: Option<ComputerUseHost>,
+        access: Option<PendingComputerAccess>,
+    ) {
+        self.computer = host;
+        self.computer_access = access;
+        self.computer_access_focus_pending = self.computer_access.is_some();
+    }
+
+    /// Heartbeat: drain every host, the active session's and each parked
+    /// one's. Returns whether anything changed.
+    pub(crate) fn tick_computer_use(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        let active = self
+            .computer
+            .as_ref()
+            .map(ComputerUseHost::drain)
+            .unwrap_or_default();
+        if !active.is_empty() {
+            self.apply_computer_events(active, cx);
+            changed = true;
+        }
+        let mut notices = Vec::new();
+        for (path, parked) in self.lives.iter_mut() {
+            let chat = self
+                .sessions
+                .iter()
+                .find(|session| &session.path == path)
+                .map(|session| session.title.clone());
+            changed |= apply_parked_computer_events(parked, chat, &mut notices);
+        }
+        for parked in &mut self.pending_parks {
+            changed |= apply_parked_computer_events(parked, None, &mut notices);
+        }
+        for notice in notices {
+            match notice {
+                Notice::Waiting(text) => self.toast_info(text),
+                Notice::Failed => self.toast_error(tr!("computer_use.helper_failed")),
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+        changed
+    }
+
+    /// Apply the active host's events (the test seam).
+    pub(crate) fn apply_computer_events(&mut self, events: Vec<HostEvent>, cx: &mut Context<Self>) {
+        for event in events {
+            match event {
+                HostEvent::AccessRequested { request, apps } => {
+                    // The relay runs one tool at a time, so a second card
+                    // while one is open is unexpected: refuse it rather than
+                    // strand the first.
+                    if self.computer_access.is_some() {
+                        self.send_computer_answer(&request, false);
+                        continue;
+                    }
+                    self.computer_access = Some(PendingComputerAccess::new(request, apps));
+                    self.computer_access_focus_pending = true;
+                }
+                HostEvent::AccessWithdrawn { request } => {
+                    if self
+                        .computer_access
+                        .as_ref()
+                        .is_some_and(|card| card.request == request)
+                    {
+                        self.computer_access = None;
+                        self.computer_access_focus_pending = false;
+                    }
+                }
+                HostEvent::Failed(detail) => {
+                    // The detail is English and for the log; the toast says it
+                    // in the user's language.
+                    eprintln!("[orbit] app control: {detail}");
+                    self.toast_error(tr!("computer_use.helper_failed"));
+                }
+                // No surface lists grants yet (M1).
+                HostEvent::Granted(_) | HostEvent::Revoked(_) => {}
+            }
+        }
+        cx.notify();
+    }
+
+    fn send_computer_answer(&mut self, request: &str, allow: bool) {
+        #[cfg(test)]
+        self.computer_answers.push((request.to_owned(), allow));
+        if let Some(host) = &self.computer {
+            host.answer_access(request, allow);
+        }
+    }
+
+    /// Answer the open card: every app in it is granted, or none is.
+    pub(crate) fn answer_computer_access(&mut self, allow: bool, cx: &mut Context<Self>) {
+        let Some(card) = self.computer_access.take() else {
+            return;
+        };
+        self.computer_access_focus_pending = false;
+        self.send_computer_answer(&card.request, allow);
+        cx.notify();
+    }
+
+    fn computer_access_choose(
+        &mut self,
+        choice: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.answer_computer_access(choice == ALLOW, cx);
+        self.input.read(cx).focus(window);
+    }
+
+    // ── keyboard (the `ComputerApproval` key context) ──────────────────
+
+    pub(super) fn on_computer_approval_next(
+        &mut self,
+        _: &crate::ComputerApprovalNext,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_computer_highlight(1, cx);
+    }
+
+    pub(super) fn on_computer_approval_prev(
+        &mut self,
+        _: &crate::ComputerApprovalPrev,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_computer_highlight(CHOICES - 1, cx);
+    }
+
+    pub(super) fn on_computer_approval_confirm(
+        &mut self,
+        _: &crate::ComputerApprovalConfirm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let choice = self
+            .computer_access
+            .as_ref()
+            .map_or(DENY, |card| card.highlight);
+        self.computer_access_choose(choice, window, cx);
+    }
+
+    pub(super) fn on_computer_approval_close(
+        &mut self,
+        _: &crate::ComputerApprovalClose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.computer_access_choose(DENY, window, cx);
+    }
+
+    fn move_computer_highlight(&mut self, step: usize, cx: &mut Context<Self>) {
+        if let Some(card) = self.computer_access.as_mut() {
+            card.highlight = (card.highlight + step) % CHOICES;
+            cx.notify();
+        }
+    }
+
+    /// Focus the card when it opens; give the keyboard back to the composer
+    /// when it closes without a keystroke (withdrawn, exited, parked).
+    pub(super) fn sync_computer_access_focus(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.computer_access_focus_pending {
+            self.computer_access_focus_pending = false;
+            if self.computer_access.is_some() {
+                window.focus(&self.computer_access_focus);
+            }
+        } else if self.computer_access.is_none() && self.computer_access_focus.is_focused(window) {
+            self.input.read(cx).focus(window);
+        }
+    }
+
+    /// The approval card, a band in the composer tray beside the access
+    /// guard's bar: what asks, which apps at which level, where their
+    /// screenshots go, and Allow for this session / Deny.
+    pub(super) fn computer_access_card(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let card = self.computer_access.as_ref()?;
+        let theme = *theme::get(cx);
+        let provider = if self.model_provider.trim().is_empty() {
+            tr!("computer_use.provider_unknown")
+        } else {
+            tr!(
+                "computer_use.provider",
+                provider = crate::providers::provider_display_name(&self.model_provider)
+            )
+        };
+
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(DynamicSpacing::Base08.px(&theme))
+            .child(
+                div()
+                    .flex_none()
+                    .size(ButtonSize::Medium.height(&theme))
+                    .rounded(button::RADIUS.px(&theme))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(theme.accent.opacity(0.16))
+                    .child(icon(
+                        "icons/monitor.svg",
+                        IconSize::Small.px(&theme),
+                        theme.accent_text,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(TextSize::Small.px(&theme))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text_primary)
+                            .child(tr!("computer_use.allow_title", app = card.app_names())),
+                    )
+                    .child(
+                        div()
+                            .text_size(TextSize::Small.px(&theme))
+                            .text_color(theme.text_muted)
+                            .child(provider),
+                    ),
+            );
+
+        let apps = card.apps.iter().map(|app| {
+            div()
+                .flex()
+                .items_baseline()
+                .gap(DynamicSpacing::Base06.px(&theme))
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(TextSize::Small.px(&theme))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text_secondary)
+                        .child(app.name.clone()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(theme::code_font_family())
+                        .text_size(TextSize::XSmall.px(&theme))
+                        .text_color(theme.text_muted)
+                        .child(app.bundle.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .ml_auto()
+                        .text_size(TextSize::Small.px(&theme))
+                        .text_color(theme.text_muted)
+                        .child(level_line(app.level)),
+                )
+        });
+
+        let choice = |ix: usize, variant: ButtonVariant, label: String, cx: &Context<Self>| {
+            let button = Button::keyed(
+                ElementId::NamedInteger("computer-access-choice".into(), ix as u64),
+                variant,
+            )
+            .label(label)
+            .on_mouse_up(
+                &theme,
+                cx.listener(move |this, _, window, cx| this.computer_access_choose(ix, window, cx)),
+            );
+            // The keyboard cursor reads as a strong edge, as on the access bar.
+            if card.highlight == ix {
+                button.border_color(theme.border_strong)
+            } else {
+                button
+            }
+        };
+        let buttons = div()
+            .flex()
+            .justify_end()
+            .gap(DynamicSpacing::Base06.px(&theme))
+            .child(choice(
+                DENY,
+                ButtonVariant::Secondary,
+                tr!("computer_use.deny"),
+                cx,
+            ))
+            .child(choice(
+                ALLOW,
+                ButtonVariant::Tinted,
+                tr!("computer_use.allow"),
+                cx,
+            ));
+
+        Some(
+            div()
+                .id("computer-access-card")
+                .w_full()
+                .px(DynamicSpacing::Base12.px(&theme))
+                .py(DynamicSpacing::Base08.px(&theme))
+                .flex()
+                .flex_col()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .key_context("ComputerApproval")
+                .track_focus(&self.computer_access_focus)
+                .on_action(cx.listener(Self::on_computer_approval_next))
+                .on_action(cx.listener(Self::on_computer_approval_prev))
+                .on_action(cx.listener(Self::on_computer_approval_confirm))
+                .on_action(cx.listener(Self::on_computer_approval_close))
+                .child(header)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(DynamicSpacing::Base02.px(&theme))
+                        .children(apps),
+                )
+                .child(buttons)
+                .into_any_element(),
+        )
+    }
+}
+
+/// What a parked session's host asks the window to say.
+enum Notice {
+    Waiting(String),
+    Failed,
+}
+
+/// Apply a parked session's host events: a request waits on the session (its
+/// card opens when it is shown) and says so in a toast.
+fn apply_parked_computer_events(
+    parked: &mut ParkedSession,
+    chat: Option<String>,
+    notices: &mut Vec<Notice>,
+) -> bool {
+    let Some(host) = parked.computer.as_ref() else {
+        return false;
+    };
+    let events = host.drain();
+    if events.is_empty() {
+        return false;
+    }
+    for event in events {
+        match event {
+            HostEvent::AccessRequested { request, apps } => {
+                if parked.computer_access.is_some() {
+                    host.answer_access(&request, false);
+                    continue;
+                }
+                let card = PendingComputerAccess::new(request, apps);
+                let chat = chat
+                    .clone()
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or_else(|| tr!("computer_use.background_chat"));
+                notices.push(Notice::Waiting(tr!(
+                    "computer_use.parked_request",
+                    chat = chat,
+                    app = card.app_names()
+                )));
+                parked.computer_access = Some(card);
+            }
+            HostEvent::AccessWithdrawn { request } => {
+                if parked
+                    .computer_access
+                    .as_ref()
+                    .is_some_and(|card| card.request == request)
+                {
+                    parked.computer_access = None;
+                }
+            }
+            HostEvent::Failed(detail) => {
+                eprintln!("[orbit] app control: {detail}");
+                notices.push(Notice::Failed);
+            }
+            HostEvent::Granted(_) | HostEvent::Revoked(_) => {}
+        }
+    }
+    true
+}

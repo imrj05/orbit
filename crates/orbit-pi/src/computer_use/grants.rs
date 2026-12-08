@@ -59,6 +59,7 @@ impl Grants {
         self.apps.clone()
     }
     /// Drops and returns a grant whose process is no longer the one granted.
+    #[allow(dead_code)] // For the app-quit revocation trigger (later milestone).
     pub(crate) fn prune_pid(&mut self, bundle: &str, live_pid: i32) -> Option<AppIdentity> {
         let ix = self
             .apps

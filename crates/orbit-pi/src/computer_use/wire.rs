@@ -20,6 +20,7 @@ pub(crate) enum ErrorCode {
 
 impl ErrorCode {
     /// Fixed English sent to the model. Not localized: it is model-facing.
+    #[allow(dead_code)] // The extension maps codes itself; kept as the reference table.
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::NotGranted => "This app is not granted for this chat. Call request_access first.",

@@ -36,6 +36,8 @@ enum ComputerChange {
     Reload,
     Enabled(bool),
     Blocked(&'static str, bool),
+    /// An autonomous capability (`computer_permissions::CAPS`) on or off.
+    Autonomous(&'static str, bool),
 }
 
 /// macOS can leave a request open while the user disables Orbit's policy.
@@ -129,6 +131,9 @@ impl OrbitApp {
                             ComputerChange::Reload => (),
                             ComputerChange::Blocked(op, blocked) => {
                                 policy.set_blocked(op, blocked)?
+                            }
+                            ComputerChange::Autonomous(cap, on) => {
+                                policy.set_autonomous(cap, on)?
                             }
                             ComputerChange::Enabled(false) => policy.set_enabled(false)?,
                             ComputerChange::Enabled(true) => {
@@ -429,6 +434,11 @@ impl OrbitApp {
                     }
                 }
                 if installed && enabled {
+                    rows.push(self.computer_app_control_row(
+                        theme,
+                        this.clone(),
+                        policy.autonomous_enabled("app"),
+                    ));
                     rows.extend(self.computer_grant_rows(theme, this.clone(), policy));
                     for (op, disclosure) in [
                         ("snapshot", tr!("permissions.computer_snapshot")),
@@ -494,6 +504,31 @@ impl OrbitApp {
             Some(disclosure),
             None,
             Some(control.into_any_element()),
+        )
+    }
+
+    /// App control: whether the model may ask to see and click apps itself,
+    /// each app approved once per chat on its own card.
+    fn computer_app_control_row(
+        &self,
+        theme: Theme,
+        this: Entity<OrbitApp>,
+        on: bool,
+    ) -> AnyElement {
+        let progress = self
+            .computer_permissions_busy
+            .then(|| tr!("explorer.saving"));
+        let control = crate::ui::switch::switch("computer-use-app-control", on, &theme, move |_, cx| {
+            this.update(cx, |app, cx| {
+                app.update_computer_permissions(ComputerChange::Autonomous("app", !on), cx);
+            });
+        });
+        self.setting_row(
+            theme,
+            &tr!("permissions.computer_app_control"),
+            Some(&tr!("permissions.computer_app_control_description")),
+            progress.as_deref(),
+            Some(control),
         )
     }
 

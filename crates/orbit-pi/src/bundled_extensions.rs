@@ -240,13 +240,24 @@ impl BundledExtensions {
         apply_default: bool,
         env: &[(String, String)],
         approve_project: bool,
+        computer_socket: Option<&Path>,
     ) -> anyhow::Result<PiClient> {
         let routes = crate::provider_accounts::ProviderAccounts::load().routes()?;
-        self.spawn_with_accounts(workspace, apply_default, env, &routes, approve_project)
+        self.spawn_with_accounts(
+            workspace,
+            apply_default,
+            env,
+            &routes,
+            approve_project,
+            computer_socket,
+        )
     }
 
     /// Spawn using an explicit per-session credential route snapshot. An
     /// empty object also overrides any routes inherited by the Orbit process.
+    ///
+    /// `computer_socket` is the session's app-control relay socket
+    /// (`ComputerUseHost`); with `None` the extension registers no app tools.
     pub(crate) fn spawn_with_accounts(
         &self,
         workspace: &Path,
@@ -254,6 +265,7 @@ impl BundledExtensions {
         env: &[(String, String)],
         routes: &str,
         approve_project: bool,
+        computer_socket: Option<&Path>,
     ) -> anyhow::Result<PiClient> {
         // A `pi update` can restore the pristine RPC bundle while Orbit is
         // running; re-check before every spawn so a session switch or Runtime
@@ -306,6 +318,15 @@ impl BundledExtensions {
         let computer_use_entry = self.computer_use_entry();
         if let Some(entry) = computer_use_entry.as_deref() {
             env_refs.push(("ORBIT_COMPUTER_USE_EXTENSION", entry));
+        }
+        // The relay socket only means something beside the extension that
+        // reads it, and only as an absolute, UTF-8 path.
+        let computer_socket = computer_socket
+            .filter(|_| self.computer_use.is_some())
+            .filter(|path| path.is_absolute())
+            .and_then(Path::to_str);
+        if let Some(socket) = computer_socket {
+            env_refs.push(("ORBIT_COMPUTER_USE_SOCKET", socket));
         }
         PiClient::spawn_with_extensions_and_env_and_args(
             workspace,

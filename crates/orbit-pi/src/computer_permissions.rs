@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 const OPS: [&str; 4] = ["snapshot", "buttons", "press", "record"];
 /// Autonomous capabilities: a listed one is enabled (the master switch still gates it).
-#[allow(dead_code)] // Read by Settings once the autonomous toggles land.
 pub(crate) const CAPS: [&str; 3] = ["app", "screen", "clipboard"];
 const FILE: &str = "computer-use-permissions.json";
 
@@ -173,12 +172,10 @@ impl ComputerPermissions {
         self.save_at(path, next)
     }
 
-    #[allow(dead_code)] // Read by Settings once the autonomous toggles land.
     pub(crate) fn autonomous_enabled(&self, cap: &str) -> bool {
         self.autonomous.contains(cap)
     }
 
-    #[allow(dead_code)] // Called by Settings once the autonomous toggles land.
     pub(crate) fn set_autonomous(&mut self, cap: &str, on: bool) -> Result<(), String> {
         self.set_autonomous_at(&path()?, cap, on)
     }

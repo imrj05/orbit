@@ -493,6 +493,7 @@ impl ComputerUseHost {
         let _ = pending.answer.send(Answer::Granted(pending.apps));
     }
 
+    #[allow(dead_code)] // For Stop and Settings' Active grants (later milestone).
     pub(crate) fn revoke_all(&self) {
         let revoked = self.shared.lock().revoke_all();
         if !revoked.is_empty() {
@@ -500,6 +501,7 @@ impl ComputerUseHost {
         }
     }
 
+    #[allow(dead_code)] // For the sidebar's "controlling <App>" mark (later milestone).
     pub(crate) fn granted(&self) -> Vec<AppIdentity> {
         self.shared.lock().grants.list()
     }

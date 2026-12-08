@@ -692,6 +692,9 @@ impl Render for OrbitApp {
                 .capture(&self.approval_focus, window, cx);
             window.focus(&self.approval_focus);
         }
+        // The app-control card owns the keyboard the same way.
+        #[cfg(target_os = "macos")]
+        self.sync_computer_access_focus(window, cx);
         // The rename/move field takes the keyboard when its dialog opens, and
         // hands it back on the first frame after the dialog is gone. Closing
         // runs through many paths (buttons, scrim, Escape, a finished move),
@@ -5649,6 +5652,8 @@ impl OrbitApp {
             self.ask_panel(cx),
             self.inline_dialog(cx),
             self.approval_bar(cx),
+            #[cfg(target_os = "macos")]
+            self.computer_access_card(cx),
             self.queue_bar(cx),
         ]
         .into_iter()

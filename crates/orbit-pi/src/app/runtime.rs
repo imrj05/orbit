@@ -231,6 +231,9 @@ impl OrbitApp {
             self.error_source = None;
         }
         self.client = None;
+        // Its app-control host goes with it: dropping it revokes every grant.
+        #[cfg(target_os = "macos")]
+        self.drop_computer_host();
         // The departing process owed us a stats reply that will never come.
         self.context_stats_in_flight = None;
         self.context_stats_pending = false;

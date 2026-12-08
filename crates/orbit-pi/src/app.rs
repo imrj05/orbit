@@ -199,6 +199,12 @@ const RENAME_FEEDBACK: Duration = Duration::from_millis(1400);
 /// resumes exactly where the stream left off.
 struct ParkedSession {
     client: PiClient,
+    /// The app-control host paired with `client` (parking keeps its grants).
+    #[cfg(target_os = "macos")]
+    computer: Option<crate::computer_use::host::ComputerUseHost>,
+    /// An app-control card this session raised that is still unanswered.
+    #[cfg(target_os = "macos")]
+    computer_access: Option<computer_use_ui::PendingComputerAccess>,
     accounts: crate::provider_accounts::AccountSelection,
     transcript: Transcript,
     busy: bool,
@@ -340,6 +346,23 @@ pub(crate) use crate::ui::dialog::{ModalFocus, ReturnFocus};
 
 pub struct OrbitApp {
     client: Option<PiClient>,
+    /// The app-control relay host paired with `client`: created with a local
+    /// pi, moved with it into and out of `ParkedSession`, and dropped (which
+    /// revokes every grant) whenever the client is dropped or replaced.
+    #[cfg(target_os = "macos")]
+    computer: Option<crate::computer_use::host::ComputerUseHost>,
+    /// The app-control approval card on screen, if any (`computer_use_ui.rs`).
+    #[cfg(target_os = "macos")]
+    computer_access: Option<computer_use_ui::PendingComputerAccess>,
+    /// Focus handle carrying the `ComputerApproval` key context.
+    #[cfg(target_os = "macos")]
+    computer_access_focus: FocusHandle,
+    /// Focus the card on the next paint (`tick` has no window).
+    #[cfg(target_os = "macos")]
+    computer_access_focus_pending: bool,
+    /// The answers the card sent, for tests that have no live host.
+    #[cfg(all(test, target_os = "macos"))]
+    computer_answers: Vec<(String, bool)>,
     /// Live state of the active pi process, surfaced in Settings → Runtime.
     runtime: RuntimeStatus,
     /// Guards Settings → General → Reload app: once a replacement process has
@@ -2212,15 +2235,25 @@ impl OrbitApp {
         } else {
             Vec::new()
         };
+        #[cfg(target_os = "macos")]
+        let computer = computer_use_ui::start_host(&extensions);
+        #[cfg(target_os = "macos")]
+        let computer_socket = computer.as_ref().map(|host| host.socket_path());
+        #[cfg(not(target_os = "macos"))]
+        let computer_socket: Option<&Path> = None;
         let (client, connect_error) = match extensions.spawn(
             &workspace,
             true,
             &initial_mcp_env,
             initial_trusted,
+            computer_socket,
         ) {
             Ok(client) => (Some(client), String::new()),
             Err(err) => (None, tr!("runtime.pi_spawn_failed", error = err)),
         };
+        // The host only ever serves the pi it was made for.
+        #[cfg(target_os = "macos")]
+        let computer = computer_use_ui::pair_host(computer, client.as_ref());
         let mcp_stamp = mcp.fingerprint();
         let runtime = RuntimeStatus {
             started_at: client.as_ref().map(|_| Instant::now()),
@@ -2560,6 +2593,16 @@ impl OrbitApp {
         });
         let mut app = Self {
             client,
+            #[cfg(target_os = "macos")]
+            computer,
+            #[cfg(target_os = "macos")]
+            computer_access: None,
+            #[cfg(target_os = "macos")]
+            computer_access_focus: cx.focus_handle(),
+            #[cfg(target_os = "macos")]
+            computer_access_focus_pending: false,
+            #[cfg(all(test, target_os = "macos"))]
+            computer_answers: Vec::new(),
             runtime,
             reloading_app: false,
             rpc_patches,
@@ -4889,6 +4932,8 @@ mod ask;
 mod auth_prompt;
 mod bug_report_ui;
 mod composer_ops;
+#[cfg(target_os = "macos")]
+mod computer_use_ui;
 mod confirm_ui;
 mod dialogs;
 mod events;
@@ -4946,6 +4991,8 @@ mod backdrop_layout_tests;
 mod cancel_tests;
 #[cfg(test)]
 mod composer_chrome_tests;
+#[cfg(test)]
+mod computer_use_tests;
 #[cfg(test)]
 mod first_launch_tests;
 #[cfg(test)]
