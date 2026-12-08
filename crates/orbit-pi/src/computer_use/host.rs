@@ -1,0 +1,989 @@
+//! The app side of autonomous computer use: the relay socket the session's pi
+//! extension connects to, the per-chat grant table, and the long-lived native
+//! helper (`<helper> serve`) that resolves apps, captures and clicks.
+//!
+//! Threads: one accept thread, one reader per relay connection (at most one
+//! live), one short-lived thread per relay request (they may wait on the
+//! helper or on the user), and one reader per helper process, which also
+//! reaps it. The UI only calls the non-blocking methods below and drains
+//! [`HostEvent`]s on its heartbeat.
+//!
+//! Locks: `Shared::state` is the one lock over all routing state. The relay
+//! writer and the helper's stdin each have a leaf `Mutex` that is never held
+//! while `state` is taken, and `state` is never held while writing to either
+//! (a slow reader must not stall the table), so there is no lock order to get
+//! wrong: never nest.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use anyhow::Context as _;
+use serde_json::Value;
+
+use super::{peer, relay, AppIdentity, ErrorCode, Grants, RelayCancel, RelayIn, RelayReply};
+
+/// A relay line longer than this ends the connection (requests are small).
+const MAX_RELAY_LINE: u64 = 64 * 1024;
+/// A helper line longer than this ends the helper (screenshots are bounded).
+const MAX_HELPER_LINE: u64 = 32 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum HostEvent {
+    AccessRequested {
+        request: String,
+        apps: Vec<AppIdentity>,
+    },
+    AccessWithdrawn {
+        request: String,
+    },
+    Granted(Vec<AppIdentity>),
+    Revoked(Vec<AppIdentity>),
+    Failed(String),
+}
+
+/// How a pending access card ended, sent to the request thread waiting on it.
+pub(super) enum Answer {
+    Granted(Vec<AppIdentity>),
+    Denied,
+    Cancelled,
+}
+
+pub(super) struct PendingAccess {
+    pub apps: Vec<AppIdentity>,
+    pub answer: Sender<Answer>,
+}
+
+/// The last screenshot of one window: its frame (window points) and the
+/// image's pixel size, so a click in image pixels can be scaled to points.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Shot {
+    pub frame: [f64; 4],
+    pub size: [f64; 2],
+}
+
+struct Relay {
+    conn: u64,
+    stream: UnixStream,
+}
+
+pub(super) struct Helper {
+    gen: u64,
+    pid: u32,
+    stdin: Arc<Mutex<ChildStdin>>,
+}
+
+struct Call {
+    gen: u64,
+    reply: Sender<Result<Value, ErrorCode>>,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    bound_pid: Option<i32>,
+    relay: Option<Relay>,
+    next_conn: u64,
+    pub grants: Grants,
+    /// Keyed by (bundle, window id).
+    pub shots: HashMap<(String, u64), Shot>,
+    /// The window each bundle was last screenshotted in.
+    pub last_window: HashMap<String, u64>,
+    /// Pending access cards, keyed by the relay request id.
+    pub access: HashMap<String, PendingAccess>,
+    /// Relay request id → the helper command it is waiting on.
+    pub inflight: HashMap<String, u64>,
+    helper: Option<Helper>,
+    next_helper_gen: u64,
+    next_helper_id: u64,
+    calls: HashMap<u64, Call>,
+}
+
+impl State {
+    pub(super) fn relay_is(&self, conn: u64) -> bool {
+        self.relay.as_ref().is_some_and(|r| r.conn == conn)
+    }
+
+    /// Revokes every grant and forgets every screenshot.
+    pub(super) fn revoke_all(&mut self) -> Vec<AppIdentity> {
+        self.shots.clear();
+        self.last_window.clear();
+        self.grants.revoke_all()
+    }
+
+    /// Releases one bundle's grant and its screenshots.
+    pub(super) fn release(&mut self, bundle: &str) -> bool {
+        self.shots.retain(|(b, _), _| b != bundle);
+        self.last_window.remove(bundle);
+        self.grants.release(bundle)
+    }
+}
+
+pub(super) struct Shared {
+    state: Mutex<State>,
+    events: Sender<HostEvent>,
+    helper_path: PathBuf,
+    shutdown: AtomicBool,
+}
+
+impl Shared {
+    pub(super) fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn emit(&self, event: HostEvent) {
+        let _ = self.events.send(event);
+    }
+
+    /// Sends one command to the helper (spawning it on first use) and waits
+    /// for its reply. `relay_id` lets a relay cancel reach the command.
+    pub(super) fn helper_call(
+        self: &Arc<Self>,
+        relay_id: Option<&str>,
+        mut cmd: Value,
+    ) -> Result<Value, ErrorCode> {
+        let (tx, rx) = mpsc::channel();
+        let (id, stdin) = {
+            let mut st = self.lock();
+            if st.helper.is_none() {
+                if let Err(e) = self.spawn_helper(&mut st) {
+                    self.emit(HostEvent::Failed(format!(
+                        "Could not start the computer-use helper: {e}"
+                    )));
+                    return Err(ErrorCode::Internal);
+                }
+            }
+            let Some(helper) = st.helper.as_ref() else {
+                return Err(ErrorCode::Internal);
+            };
+            let (gen, stdin) = (helper.gen, helper.stdin.clone());
+            st.next_helper_id += 1;
+            let id = st.next_helper_id;
+            st.calls.insert(id, Call { gen, reply: tx });
+            if let Some(rid) = relay_id {
+                st.inflight.insert(rid.to_owned(), id);
+            }
+            (id, stdin)
+        };
+        cmd["id"] = Value::from(id);
+        let outcome = if write_line(&stdin, &cmd) {
+            match rx.recv_timeout(relay::HELPER_TIMEOUT) {
+                Ok(outcome) => outcome,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    self.helper_cancel(&stdin, id);
+                    Err(ErrorCode::Timeout)
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err(ErrorCode::Internal),
+            }
+        } else {
+            Err(ErrorCode::Internal)
+        };
+        let mut st = self.lock();
+        st.calls.remove(&id);
+        if let Some(rid) = relay_id {
+            if st.inflight.get(rid) == Some(&id) {
+                st.inflight.remove(rid);
+            }
+        }
+        outcome
+    }
+
+    /// Asks the helper to cancel command `target`. No reply is expected; the
+    /// target itself is answered `cancelled`.
+    fn helper_cancel(&self, stdin: &Arc<Mutex<ChildStdin>>, target: u64) {
+        let id = {
+            let mut st = self.lock();
+            st.next_helper_id += 1;
+            st.next_helper_id
+        };
+        write_line(
+            stdin,
+            &serde_json::json!({"id": id, "cmd": "cancel", "target": target}),
+        );
+    }
+
+    /// Forwards a relay cancel: withdraws a pending access card, or cancels
+    /// the helper command the request is waiting on. Unknown ids are ignored.
+    pub(super) fn cancel(&self, relay_id: &str) {
+        let target = {
+            let mut st = self.lock();
+            if let Some(pending) = st.access.remove(relay_id) {
+                let _ = pending.answer.send(Answer::Cancelled);
+                self.emit(HostEvent::AccessWithdrawn {
+                    request: relay_id.to_owned(),
+                });
+                return;
+            }
+            let Some(&target) = st.inflight.get(relay_id) else {
+                return;
+            };
+            let Some(stdin) = st.helper.as_ref().map(|h| h.stdin.clone()) else {
+                return;
+            };
+            (stdin, target)
+        };
+        self.helper_cancel(&target.0, target.1);
+    }
+
+    /// Spawns `<helper> serve` and its reader. Called with `state` held.
+    fn spawn_helper(self: &Arc<Self>, st: &mut State) -> anyhow::Result<()> {
+        let mut child = Command::new(&self.helper_path)
+            .arg("serve")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| format!("spawn {}", self.helper_path.display()))?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("helper pipes missing");
+        };
+        st.next_helper_gen += 1;
+        let gen = st.next_helper_gen;
+        let pid = child.id();
+        let shared = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("computer-use-helper".into())
+            .spawn(move || helper_reader(shared, gen, child, stdout));
+        if let Err(e) = spawned {
+            // The closure (and the Child in it) is gone; stop the process.
+            // SAFETY: `pid` is our own unreaped child, so it cannot have been
+            // reused; SIGKILL on it has no memory-safety implications.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+            return Err(e).context("helper reader thread");
+        }
+        st.helper = Some(Helper {
+            gen,
+            pid,
+            stdin: Arc::new(Mutex::new(stdin)),
+        });
+        Ok(())
+    }
+
+    /// The helper `gen` closed its stdout: fail its pending commands and
+    /// revoke every grant (the session's eyes and hands are gone).
+    fn helper_exited(&self, gen: u64) {
+        let mut st = self.lock();
+        if st.helper.as_ref().map(|h| h.gen) != Some(gen) {
+            return;
+        }
+        st.helper = None;
+        let ids: Vec<u64> = st
+            .calls
+            .iter()
+            .filter(|(_, c)| c.gen == gen)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            if let Some(call) = st.calls.remove(&id) {
+                let _ = call.reply.send(Err(ErrorCode::Internal));
+            }
+        }
+        let revoked = st.revoke_all();
+        drop(st);
+        if !self.shutdown.load(Ordering::SeqCst) {
+            self.emit(HostEvent::Failed(
+                "The computer-use helper stopped.".to_owned(),
+            ));
+        }
+        if !revoked.is_empty() {
+            self.emit(HostEvent::Revoked(revoked));
+        }
+    }
+
+    /// The relay connection `conn` closed: withdraw its cards, cancel its
+    /// helper commands and revoke every grant.
+    fn relay_closed(&self, conn: u64) {
+        let mut st = self.lock();
+        if !st.relay_is(conn) {
+            return;
+        }
+        st.relay = None;
+        let withdrawn: Vec<String> = st.access.keys().cloned().collect();
+        for (_, pending) in st.access.drain() {
+            let _ = pending.answer.send(Answer::Cancelled);
+        }
+        let targets: Vec<u64> = st.inflight.drain().map(|(_, id)| id).collect();
+        let stdin = st.helper.as_ref().map(|h| h.stdin.clone());
+        let revoked = st.revoke_all();
+        drop(st);
+        for request in withdrawn {
+            self.emit(HostEvent::AccessWithdrawn { request });
+        }
+        if let Some(stdin) = stdin {
+            for target in targets {
+                self.helper_cancel(&stdin, target);
+            }
+        }
+        if !revoked.is_empty() {
+            self.emit(HostEvent::Revoked(revoked));
+        }
+    }
+}
+
+/// Serves the relay socket and owns the session's grants.
+pub(crate) struct ComputerUseHost {
+    socket: PathBuf,
+    shared: Arc<Shared>,
+    events: Receiver<HostEvent>,
+}
+
+impl ComputerUseHost {
+    /// Binds the relay socket under `~/.orbit-pi/run/`.
+    pub(crate) fn start(helper: PathBuf) -> anyhow::Result<Self> {
+        let home = crate::platform::home_dir_opt()
+            .filter(|home| home.is_absolute())
+            .context("no absolute home directory")?;
+        Self::start_in(&home.join(".orbit-pi").join("run"), helper)
+    }
+
+    /// Binds `cu-<16 hex>.sock` (0600) in `run_dir` (made 0700) and starts
+    /// accepting. The helper is spawned lazily, on the first command.
+    pub(crate) fn start_in(run_dir: &Path, helper: PathBuf) -> anyhow::Result<Self> {
+        std::fs::create_dir_all(run_dir)
+            .with_context(|| format!("create {}", run_dir.display()))?;
+        let meta = std::fs::symlink_metadata(run_dir)?;
+        anyhow::ensure!(meta.is_dir(), "{} is not a directory", run_dir.display());
+        std::fs::set_permissions(run_dir, std::fs::Permissions::from_mode(0o700))?;
+        let socket = run_dir.join(format!("cu-{}.sock", random_hex()?));
+        let listener =
+            UnixListener::bind(&socket).with_context(|| format!("bind {}", socket.display()))?;
+        if let Err(e) = std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)) {
+            let _ = std::fs::remove_file(&socket);
+            return Err(e.into());
+        }
+        let (events_tx, events) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State::default()),
+            events: events_tx,
+            helper_path: helper,
+            shutdown: AtomicBool::new(false),
+        });
+        let accept = shared.clone();
+        if let Err(e) = std::thread::Builder::new()
+            .name("computer-use-accept".into())
+            .spawn(move || accept_loop(accept, listener))
+        {
+            let _ = std::fs::remove_file(&socket);
+            return Err(e.into());
+        }
+        Ok(Self {
+            socket,
+            shared,
+            events,
+        })
+    }
+
+    pub(crate) fn socket_path(&self) -> &Path {
+        &self.socket
+    }
+
+    /// Admits connections from process `pid` (the session's pi) only.
+    pub(crate) fn bind_peer(&self, pid: u32) {
+        self.shared.lock().bound_pid = i32::try_from(pid).ok();
+    }
+
+    pub(crate) fn drain(&self) -> Vec<HostEvent> {
+        self.events.try_iter().collect()
+    }
+
+    /// The user's answer to the access card for relay request `request`.
+    pub(crate) fn answer_access(&self, request: &str, allow: bool) {
+        let mut st = self.shared.lock();
+        let Some(pending) = st.access.remove(request) else {
+            return;
+        };
+        if !allow {
+            let _ = pending.answer.send(Answer::Denied);
+            return;
+        }
+        for app in &pending.apps {
+            st.grants.grant(app.clone());
+        }
+        drop(st);
+        self.shared.emit(HostEvent::Granted(pending.apps.clone()));
+        let _ = pending.answer.send(Answer::Granted(pending.apps));
+    }
+
+    pub(crate) fn revoke_all(&self) {
+        let revoked = self.shared.lock().revoke_all();
+        if !revoked.is_empty() {
+            self.shared.emit(HostEvent::Revoked(revoked));
+        }
+    }
+
+    pub(crate) fn granted(&self) -> Vec<AppIdentity> {
+        self.shared.lock().grants.list()
+    }
+}
+
+impl Drop for ComputerUseHost {
+    fn drop(&mut self) {
+        self.shared.shutdown.store(true, Ordering::SeqCst);
+        {
+            let mut st = self.shared.lock();
+            if let Some(helper) = st.helper.take() {
+                // SAFETY: the helper's reader thread reaps it only after it
+                // has seen `state.helper` cleared under this same lock, so the
+                // pid is still our unreaped child here and cannot be reused.
+                unsafe { libc::kill(helper.pid as libc::pid_t, libc::SIGTERM) };
+            }
+            if let Some(relay) = st.relay.take() {
+                let _ = relay.stream.shutdown(std::net::Shutdown::Both);
+            }
+            for (_, pending) in st.access.drain() {
+                let _ = pending.answer.send(Answer::Cancelled);
+            }
+            for (_, call) in st.calls.drain() {
+                let _ = call.reply.send(Err(ErrorCode::Cancelled));
+            }
+        }
+        // Wake the accept thread so it sees `shutdown` and drops the listener.
+        let _ = UnixStream::connect(&self.socket);
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+fn accept_loop(shared: Arc<Shared>, listener: UnixListener) {
+    for stream in listener.incoming() {
+        if shared.shutdown.load(Ordering::SeqCst) {
+            break;
+        }
+        match stream {
+            Ok(stream) => admit(&shared, stream),
+            // Out of descriptors and the like: back off instead of spinning.
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
+}
+
+/// Admits the bound peer's one connection; anyone else is closed unanswered.
+fn admit(shared: &Arc<Shared>, stream: UnixStream) {
+    let refuse = |stream: UnixStream| {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+    };
+    let Ok(pid) = peer::peer_pid(&stream) else {
+        return refuse(stream);
+    };
+    let (Ok(reader), Ok(writer), Ok(held)) =
+        (stream.try_clone(), stream.try_clone(), stream.try_clone())
+    else {
+        return refuse(stream);
+    };
+    let mut st = shared.lock();
+    if st.bound_pid != Some(pid) || st.relay.is_some() {
+        drop(st);
+        return refuse(stream);
+    }
+    st.next_conn += 1;
+    let conn = st.next_conn;
+    st.relay = Some(Relay { conn, stream: held });
+    drop(st);
+    let writer = Arc::new(Mutex::new(writer));
+    let reader_shared = shared.clone();
+    let spawned = std::thread::Builder::new()
+        .name("computer-use-relay".into())
+        .spawn(move || relay_reader(reader_shared, conn, reader, writer));
+    if spawned.is_err() {
+        refuse(stream);
+        shared.relay_closed(conn);
+    }
+}
+
+fn relay_reader(
+    shared: Arc<Shared>,
+    conn: u64,
+    stream: UnixStream,
+    writer: Arc<Mutex<UnixStream>>,
+) {
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+    while let Some(()) = read_bounded(&mut reader, &mut line, MAX_RELAY_LINE) {
+        match serde_json::from_slice::<RelayIn>(&line) {
+            Ok(RelayIn::Request(request)) => {
+                let (task_shared, task_writer) = (shared.clone(), writer.clone());
+                let id = request.id.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("computer-use-request".into())
+                    .spawn(move || {
+                        let reply = relay::handle(&task_shared, conn, request);
+                        write_line(&task_writer, &reply);
+                    });
+                if spawned.is_err() {
+                    let reply = RelayReply {
+                        id,
+                        result: None,
+                        error: Some(ErrorCode::Internal),
+                    };
+                    write_line(&writer, &reply);
+                }
+            }
+            Ok(RelayIn::Cancel(RelayCancel { cancel })) => shared.cancel(&cancel),
+            // Not a request: no id to answer, so nothing is sent.
+            Err(_) => {}
+        }
+    }
+    shared.relay_closed(conn);
+}
+
+fn helper_reader(shared: Arc<Shared>, gen: u64, mut child: Child, stdout: ChildStdout) {
+    let mut reader = BufReader::new(stdout);
+    let mut line = Vec::new();
+    while let Some(()) = read_bounded(&mut reader, &mut line, MAX_HELPER_LINE) {
+        let Ok(Value::Object(mut reply)) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        let Some(id) = reply.get("id").and_then(Value::as_u64) else {
+            continue;
+        };
+        let outcome = match reply.remove("result") {
+            Some(result) => Ok(result),
+            None => Err(reply
+                .remove("error")
+                .and_then(|e| serde_json::from_value::<ErrorCode>(e).ok())
+                .unwrap_or(ErrorCode::Internal)),
+        };
+        if let Some(call) = shared.lock().calls.remove(&id) {
+            let _ = call.reply.send(outcome);
+        }
+    }
+    shared.helper_exited(gen);
+    // Stdout is closed, so the helper is on its way out; make sure, then reap.
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Reads one `\n`-terminated line (without the newline) into `buf`. `None`
+/// at EOF, on a read error, or when a line exceeds `max` bytes.
+fn read_bounded(reader: &mut impl BufRead, buf: &mut Vec<u8>, max: u64) -> Option<()> {
+    buf.clear();
+    match reader.by_ref().take(max + 1).read_until(b'\n', buf) {
+        Ok(0) | Err(_) => None,
+        Ok(_) if buf.last() == Some(&b'\n') => {
+            buf.pop();
+            Some(())
+        }
+        // No newline: either the stream ended mid-line or the line is too long.
+        Ok(_) => (buf.len() as u64 <= max).then_some(()),
+    }
+}
+
+/// Writes one JSON line through a leaf lock; false when the peer is gone.
+fn write_line<W: Write>(sink: &Mutex<W>, value: &impl serde::Serialize) -> bool {
+    let Ok(mut bytes) = serde_json::to_vec(value) else {
+        return false;
+    };
+    bytes.push(b'\n');
+    let mut sink = sink.lock().unwrap_or_else(|e| e.into_inner());
+    sink.write_all(&bytes).and_then(|()| sink.flush()).is_ok()
+}
+
+fn random_hex() -> anyhow::Result<String> {
+    let mut bytes = [0u8; 8];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .context("read /dev/urandom")?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::computer_use::Level;
+    use serde_json::{json, Value};
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
+
+    const FAKE_HELPER: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"window":99'*) exit 0 ;;
+    *'"cmd":"cancel"'*) ;;
+    *'"cmd":"resolve"'*)
+      case "$line" in
+        *'"TextEdit"'*) printf '{"id":%s,"result":{"name":"TextEdit","bundle":"com.apple.TextEdit","pid":%s,"level":"full"}}\n' "$id" "$$" ;;
+        *'"Keychain Access"'*) printf '{"id":%s,"error":"blocked"}\n' "$id" ;;
+        *) printf '{"id":%s,"error":"unsupported_by_app"}\n' "$id" ;;
+      esac ;;
+    *'"cmd":"screenshot"'*) printf '{"id":%s,"result":{"window":7,"frame":[100,100,800,600],"size":[1600,1200],"jpeg":"AAAA"}}\n' "$id" ;;
+    *'"cmd":"click"'*) printf '{"id":%s,"result":{"method":"ax","sent":%s}}\n' "$id" "$line" ;;
+    *) printf '{"id":%s,"error":"internal"}\n' "$id" ;;
+  esac
+done
+"#;
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        host: ComputerUseHost,
+    }
+
+    fn fixture() -> Fixture {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("fake-helper");
+        std::fs::write(&helper, FAKE_HELPER).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let host = ComputerUseHost::start_in(&dir.path().join("run"), helper).unwrap();
+        Fixture { _dir: dir, host }
+    }
+
+    struct Client {
+        stream: UnixStream,
+        reader: BufReader<UnixStream>,
+    }
+
+    impl Client {
+        fn connect(host: &ComputerUseHost) -> Self {
+            let stream = UnixStream::connect(host.socket_path()).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let reader = BufReader::new(stream.try_clone().unwrap());
+            Client { stream, reader }
+        }
+        fn send(&mut self, v: Value) {
+            // A refused connection may already be closed; the read reports it.
+            let _ = self.stream.write_all(format!("{v}\n").as_bytes());
+        }
+        /// The next reply, or `None` at EOF / reset. Panics after 2 s.
+        fn recv(&mut self) -> Option<Value> {
+            let mut line = String::new();
+            match self.reader.read_line(&mut line) {
+                Ok(0) => None,
+                Ok(_) => Some(serde_json::from_str(&line).unwrap()),
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => None,
+                Err(e) => panic!("no reply: {e}"),
+            }
+        }
+        fn call(&mut self, id: &str, tool: &str, params: Value) -> Value {
+            self.send(json!({"id": id, "tool": tool, "params": params}));
+            self.recv().expect("a reply")
+        }
+    }
+
+    /// Polls `drain` (≤ 2 s) until an event matches; returns everything seen.
+    fn wait_for(host: &ComputerUseHost, pred: impl Fn(&HostEvent) -> bool) -> Vec<HostEvent> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut seen = Vec::new();
+        loop {
+            seen.extend(host.drain());
+            if seen.iter().any(&pred) {
+                return seen;
+            }
+            assert!(Instant::now() < deadline, "event never arrived: {seen:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn requested(e: &HostEvent) -> bool {
+        matches!(e, HostEvent::AccessRequested { .. })
+    }
+
+    /// Asks for `apps`, waits for the card, answers it, returns the reply.
+    fn ask(fx: &Fixture, c: &mut Client, params: Value, allow: bool) -> Value {
+        c.send(json!({"id": "acc", "tool": "request_access", "params": params}));
+        let seen = wait_for(&fx.host, requested);
+        let Some(HostEvent::AccessRequested { request, .. }) = seen.into_iter().find(requested)
+        else {
+            unreachable!()
+        };
+        fx.host.answer_access(&request, allow);
+        c.recv().expect("access reply")
+    }
+
+    #[test]
+    fn socket_refuses_a_peer_that_is_not_pi() {
+        let fx = fixture();
+        fx.host.bind_peer(999_999);
+        let mut c = Client::connect(&fx.host);
+        c.send(json!({"id": "1", "tool": "list_granted_applications", "params": {}}));
+        assert_eq!(c.recv(), None);
+    }
+
+    #[test]
+    fn socket_refuses_everyone_until_a_peer_is_bound() {
+        let fx = fixture();
+        let mut c = Client::connect(&fx.host);
+        c.send(json!({"id": "1", "tool": "list_granted_applications", "params": {}}));
+        assert_eq!(c.recv(), None);
+    }
+
+    #[test]
+    fn socket_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = fixture();
+        let sock = std::fs::metadata(fx.host.socket_path()).unwrap();
+        assert_eq!(sock.permissions().mode() & 0o777, 0o600);
+        let dir = std::fs::metadata(fx.host.socket_path().parent().unwrap()).unwrap();
+        assert_eq!(dir.permissions().mode() & 0o777, 0o700);
+        let path = fx.host.socket_path().to_path_buf();
+        drop(fx.host);
+        assert!(!path.exists(), "the socket is unlinked on drop");
+    }
+
+    #[test]
+    fn socket_accepts_bound_peer_and_one_connection_only() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut first = Client::connect(&fx.host);
+        assert_eq!(
+            first.call("1", "list_granted_applications", json!({})),
+            json!({"id": "1", "result": {"apps": []}})
+        );
+        let mut second = Client::connect(&fx.host);
+        second.send(json!({"id": "2", "tool": "list_granted_applications", "params": {}}));
+        assert_eq!(second.recv(), None);
+        assert_eq!(
+            first.call("3", "nonsense", json!({})),
+            json!({"id": "3", "error": "internal"})
+        );
+    }
+
+    #[test]
+    fn request_access_waits_for_answer() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        c.send(json!({"id": "acc", "tool": "request_access", "params": {"apps": ["TextEdit"]}}));
+        let seen = wait_for(&fx.host, requested);
+        let Some(HostEvent::AccessRequested { request, apps }) = seen.into_iter().find(requested)
+        else {
+            unreachable!()
+        };
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].bundle, "com.apple.TextEdit");
+        assert!(
+            fx.host.granted().is_empty(),
+            "nothing is granted before the answer"
+        );
+        fx.host.answer_access(&request, true);
+        let reply = c.recv().unwrap();
+        assert_eq!(
+            reply,
+            json!({"id": "acc", "result": {
+                "granted": [{"name": "TextEdit", "bundle": "com.apple.TextEdit", "level": "full"}],
+                "denied": []
+            }})
+        );
+        let granted = fx.host.granted();
+        assert_eq!(granted.len(), 1);
+        assert_eq!(granted[0].name, "TextEdit");
+        wait_for(
+            &fx.host,
+            |e| matches!(e, HostEvent::Granted(a) if a.len() == 1),
+        );
+        let listed = c.call("2", "list_granted_applications", json!({}));
+        assert_eq!(listed["result"]["apps"][0]["bundle"], "com.apple.TextEdit");
+    }
+
+    #[test]
+    fn denied_access_grants_nothing() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        let reply = ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), false);
+        assert_eq!(
+            reply,
+            json!({"id": "acc", "result": {"granted": [], "denied": ["TextEdit"]}})
+        );
+        assert!(fx.host.granted().is_empty());
+    }
+
+    #[test]
+    fn max_level_view_clamps_grant() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        let reply = ask(
+            &fx,
+            &mut c,
+            json!({"apps": ["TextEdit"], "maxLevel": "view"}),
+            true,
+        );
+        assert_eq!(reply["result"]["granted"][0]["level"], "view");
+        assert_eq!(fx.host.granted()[0].level, Level::View);
+        c.call("s", "app_screenshot", json!({"app": "TextEdit"}));
+        let click = c.call("c", "app_click", json!({"app": "TextEdit", "x": 1, "y": 1}));
+        assert_eq!(click, json!({"id": "c", "error": "not_granted"}));
+    }
+
+    #[test]
+    fn blocked_apps_are_denied_without_a_card() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        let reply = c.call(
+            "acc",
+            "request_access",
+            json!({"apps": ["Keychain Access", "Nowhere"]}),
+        );
+        assert_eq!(
+            reply,
+            json!({"id": "acc", "result": {"granted": [], "denied": ["Keychain Access", "Nowhere"]}})
+        );
+        assert!(!fx.host.drain().iter().any(requested));
+    }
+
+    #[test]
+    fn cancel_withdraws_a_pending_access_request() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        c.send(json!({"id": "acc", "tool": "request_access", "params": {"apps": ["TextEdit"]}}));
+        wait_for(&fx.host, requested);
+        c.send(json!({"cancel": "acc"}));
+        assert_eq!(
+            c.recv().unwrap(),
+            json!({"id": "acc", "error": "cancelled"})
+        );
+        wait_for(
+            &fx.host,
+            |e| matches!(e, HostEvent::AccessWithdrawn { request } if request == "acc"),
+        );
+        fx.host.answer_access("acc", true);
+        assert!(
+            fx.host.granted().is_empty(),
+            "a withdrawn card grants nothing"
+        );
+    }
+
+    #[test]
+    fn click_scales_image_pixels_to_window_points_after_a_screenshot() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        assert_eq!(
+            c.call("s0", "app_screenshot", json!({"app": "TextEdit"})),
+            json!({"id": "s0", "error": "not_granted"})
+        );
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        let early = c.call(
+            "c0",
+            "app_click",
+            json!({"app": "TextEdit", "x": 10, "y": 10}),
+        );
+        assert_eq!(early, json!({"id": "c0", "error": "window_gone"}));
+        let shot = c.call("s1", "app_screenshot", json!({"app": "TextEdit"}));
+        assert_eq!(
+            shot,
+            json!({"id": "s1", "result": {
+                "window": 7, "frame": [100, 100, 800, 600], "size": [1600, 1200],
+                "jpeg": "AAAA", "app": "TextEdit"
+            }})
+        );
+        let click = c.call(
+            "c1",
+            "app_click",
+            json!({"app": "TextEdit", "x": 800, "y": 300}),
+        );
+        let sent = &click["result"]["sent"];
+        assert_eq!(click["result"]["method"], "ax");
+        assert_eq!(sent["cmd"], "click");
+        assert_eq!(sent["bundle"], "com.apple.TextEdit");
+        assert_eq!(sent["window"], 7);
+        assert_eq!(sent["x"].as_f64(), Some(400.0));
+        assert_eq!(sent["y"].as_f64(), Some(150.0));
+        let frame: Vec<f64> = serde_json::from_value(sent["frame"].clone()).unwrap();
+        assert_eq!(frame, vec![100.0, 100.0, 800.0, 600.0]);
+        for (x, y) in [(1600.0, 10.0), (10.0, 1200.0), (-1.0, 10.0)] {
+            let out = c.call(
+                "c2",
+                "app_click",
+                json!({"app": "TextEdit", "x": x, "y": y}),
+            );
+            assert_eq!(out, json!({"id": "c2", "error": "window_gone"}));
+        }
+        let other = c.call(
+            "c3",
+            "app_click",
+            json!({"app": "TextEdit", "x": 1, "y": 1, "window": 8}),
+        );
+        assert_eq!(other, json!({"id": "c3", "error": "window_gone"}));
+    }
+
+    #[test]
+    fn release_drops_one_grant() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        let out = c.call("r", "app_release", json!({"app": "TextEdit"}));
+        assert_eq!(out, json!({"id": "r", "result": {"released": true}}));
+        assert!(fx.host.granted().is_empty());
+        wait_for(
+            &fx.host,
+            |e| matches!(e, HostEvent::Revoked(a) if a.len() == 1),
+        );
+    }
+
+    #[test]
+    fn closing_relay_revokes() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        assert_eq!(fx.host.granted().len(), 1);
+        drop(c);
+        wait_for(
+            &fx.host,
+            |e| matches!(e, HostEvent::Revoked(a) if a.len() == 1),
+        );
+        assert!(fx.host.granted().is_empty());
+        // The slot is free again for the bound peer.
+        let mut again = Client::connect(&fx.host);
+        assert_eq!(
+            again.call("1", "list_granted_applications", json!({})),
+            json!({"id": "1", "result": {"apps": []}})
+        );
+    }
+
+    #[test]
+    fn helper_exit_fails_pending_and_revokes() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        let out = c.call(
+            "s",
+            "app_screenshot",
+            json!({"app": "TextEdit", "window": 99}),
+        );
+        assert_eq!(out, json!({"id": "s", "error": "internal"}));
+        let seen = wait_for(
+            &fx.host,
+            |e| matches!(e, HostEvent::Revoked(a) if a.len() == 1),
+        );
+        assert!(seen.iter().any(|e| matches!(e, HostEvent::Failed(_))));
+        assert!(fx.host.granted().is_empty());
+        // The next command starts a fresh helper.
+        let again = ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        assert_eq!(
+            again["result"]["granted"][0]["bundle"],
+            "com.apple.TextEdit"
+        );
+    }
+
+    #[test]
+    fn revoke_all_empties_the_table() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        fx.host.revoke_all();
+        assert!(fx.host.granted().is_empty());
+        wait_for(
+            &fx.host,
+            |e| matches!(e, HostEvent::Revoked(a) if a.len() == 1),
+        );
+        let out = c.call("s", "app_screenshot", json!({"app": "TextEdit"}));
+        assert_eq!(out, json!({"id": "s", "error": "not_granted"}));
+    }
+}

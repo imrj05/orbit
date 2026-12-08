@@ -59,8 +59,8 @@ mod commit_model;
 mod composer;
 mod composer_send;
 mod computer_permissions;
-// used by the host (next task)
 #[cfg(target_os = "macos")]
+// The host is not wired into the app until Task 6; only tests use it so far.
 #[allow(dead_code)]
 mod computer_use;
 mod context_meter;
