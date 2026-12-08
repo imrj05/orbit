@@ -52,6 +52,11 @@ fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, ErrorCode> {
 }
 
 fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Outcome {
+    // First, so the entry the relay reader registered goes however this ends.
+    let _resolving = Resolving {
+        shared,
+        id: &request.id,
+    };
     let names: Vec<String> = request
         .params
         .get("apps")
@@ -62,10 +67,6 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
         .collect::<Result<_, _>>()?;
     let view_only = request.params.get("maxLevel").and_then(Value::as_str) == Some("view");
 
-    let _resolving = Resolving {
-        shared,
-        id: &request.id,
-    };
     let cancelled = || shared.lock().resolve_cancelled(&request.id);
     let mut apps: Vec<AppIdentity> = Vec::new();
     let mut denied: Vec<String> = Vec::new();
@@ -73,8 +74,11 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
         if cancelled() {
             return Err(ErrorCode::Cancelled);
         }
-        let resolved =
-            shared.helper_call(Some(&request.id), json!({"cmd": "resolve", "app": name}));
+        let resolved = shared.helper_call(
+            Some(&request.id),
+            None,
+            json!({"cmd": "resolve", "app": name}),
+        );
         if cancelled() {
             return Err(ErrorCode::Cancelled);
         }
@@ -180,6 +184,7 @@ fn live_grant(shared: &Shared, app: &str, action: Action) -> Result<AppIdentity,
     if !alive {
         st.release(&grant.bundle);
         drop(st);
+        shared.flush_cancels();
         shared.emit(HostEvent::Revoked(vec![grant]));
         return Err(ErrorCode::NotGranted);
     }
@@ -199,6 +204,7 @@ fn release(shared: &Shared, params: &Value) -> Outcome {
     };
     st.release(&grant.bundle);
     drop(st);
+    shared.flush_cancels();
     shared.emit(HostEvent::Revoked(vec![grant]));
     Ok(json!({"released": true}))
 }
@@ -230,7 +236,7 @@ fn screenshot(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
     if let Some(w) = window {
         cmd["window"] = Value::from(w);
     }
-    let mut result = shared.helper_call(Some(&request.id), cmd)?;
+    let mut result = shared.helper_call(Some(&request.id), Some((&grant, Action::Observe)), cmd)?;
     let shot_window = result.get("window").and_then(Value::as_u64);
     let frame = numbers::<4>(result.get("frame"));
     let size = numbers::<2>(result.get("size")).filter(|s| s[0] > 0.0 && s[1] > 0.0);
@@ -284,8 +290,9 @@ fn click(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
         (window, shot)
     };
     let (x_pt, y_pt) = to_points(shot, x, y).ok_or(ErrorCode::WindowGone)?;
-    shared.helper_call(
+    let result = shared.helper_call(
         Some(&request.id),
+        Some((&grant, Action::Click)),
         json!({
             "cmd": "click",
             "pid": grant.pid,
@@ -295,5 +302,12 @@ fn click(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
             "x": x_pt,
             "y": y_pt,
         }),
-    )
+    )?;
+    // Revoked while the helper acted: the model must not be told it worked.
+    shared
+        .lock()
+        .grants
+        .check(&grant.bundle, grant.pid, Action::Click)
+        .map_err(|_| ErrorCode::NotGranted)?;
+    Ok(result)
 }

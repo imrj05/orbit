@@ -9,10 +9,12 @@
 //! [`HostEvent`]s on its heartbeat.
 //!
 //! Locks: `Shared::state` is the one lock over all routing state. The relay
-//! writer and the helper's stdin each have a leaf `Mutex` that is never held
-//! while `state` is taken, and `state` is never held while writing to either
-//! (a slow reader must not stall the table), so there is no lock order to get
-//! wrong: never nest.
+//! writer and the helper's stdin each have their own `Mutex`. The one allowed
+//! nesting is `state` → helper stdin: `helper_call` takes the stdin lock
+//! before it lets go of `state`, so a command checked against the grants is
+//! queued ahead of any cancel a later revoke sends. It releases `state`
+//! before writing. Nothing ever takes `state` while holding stdin, and the
+//! relay writer is never nested with anything.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -27,7 +29,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use anyhow::Context as _;
 use serde_json::Value;
 
-use super::{peer, relay, AppIdentity, ErrorCode, Grants, RelayCancel, RelayIn, RelayReply};
+use super::{
+    peer, relay, Action, AppIdentity, ErrorCode, Grants, RelayCancel, RelayIn, RelayReply,
+};
 
 /// A relay line longer than this ends the connection (requests are small).
 const MAX_RELAY_LINE: u64 = 64 * 1024;
@@ -81,6 +85,8 @@ pub(super) struct Helper {
 
 struct Call {
     gen: u64,
+    /// The app a screenshot/click acts on; revoking that app voids the call.
+    bundle: Option<String>,
     reply: Sender<Result<Value, ErrorCode>>,
 }
 
@@ -105,6 +111,8 @@ pub(super) struct State {
     next_helper_gen: u64,
     next_helper_id: u64,
     calls: HashMap<u64, Call>,
+    /// Helper commands voided by a revoke, waiting for `flush_cancels`.
+    cancels: Vec<u64>,
 }
 
 impl State {
@@ -120,13 +128,37 @@ impl State {
 
     /// Revokes every grant and forgets every screenshot.
     pub(super) fn revoke_all(&mut self) -> Vec<AppIdentity> {
+        self.void_calls(None);
         self.shots.clear();
         self.last_window.clear();
         self.grants.revoke_all()
     }
 
+    /// Answers `not_granted` to every in-flight app command on `bundle` (all
+    /// of them for `None`) and queues a helper cancel for each; the caller
+    /// sends those with `Shared::flush_cancels` once it drops the lock.
+    fn void_calls(&mut self, bundle: Option<&str>) {
+        let ids: Vec<u64> = self
+            .calls
+            .iter()
+            .filter(|(_, c)| match (&c.bundle, bundle) {
+                (Some(_), None) => true,
+                (Some(b), Some(want)) => b == want,
+                (None, _) => false,
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            if let Some(call) = self.calls.remove(&id) {
+                let _ = call.reply.send(Err(ErrorCode::NotGranted));
+                self.cancels.push(id);
+            }
+        }
+    }
+
     /// Releases one bundle's grant and its screenshots.
     pub(super) fn release(&mut self, bundle: &str) -> bool {
+        self.void_calls(Some(bundle));
         self.shots.retain(|(b, _), _| b != bundle);
         self.last_window.remove(bundle);
         self.grants.release(bundle)
@@ -151,14 +183,24 @@ impl Shared {
 
     /// Sends one command to the helper (spawning it on first use) and waits
     /// for its reply. `relay_id` lets a relay cancel reach the command.
+    ///
+    /// With `guard`, the grant is checked under the same lock that registers
+    /// the call, so a revoke either comes first (`not_granted`, nothing sent)
+    /// or voids the registered call and cancels it in the helper.
     pub(super) fn helper_call(
         self: &Arc<Self>,
         relay_id: Option<&str>,
+        guard: Option<(&AppIdentity, Action)>,
         mut cmd: Value,
     ) -> Result<Value, ErrorCode> {
         let (tx, rx) = mpsc::channel();
-        let (id, stdin) = {
+        let (id, stdin, written) = {
             let mut st = self.lock();
+            if let Some((app, action)) = guard {
+                st.grants
+                    .check(&app.bundle, app.pid, action)
+                    .map_err(|_| ErrorCode::NotGranted)?;
+            }
             if st.helper.is_none() {
                 if let Err(e) = self.spawn_helper(&mut st) {
                     self.emit(HostEvent::Failed(format!(
@@ -173,14 +215,27 @@ impl Shared {
             let (gen, stdin) = (helper.gen, helper.stdin.clone());
             st.next_helper_id += 1;
             let id = st.next_helper_id;
-            st.calls.insert(id, Call { gen, reply: tx });
+            st.calls.insert(
+                id,
+                Call {
+                    gen,
+                    bundle: guard.map(|(app, _)| app.bundle.clone()),
+                    reply: tx,
+                },
+            );
             if let Some(rid) = relay_id {
                 st.inflight.insert(rid.to_owned(), id);
             }
-            (id, stdin)
+            cmd["id"] = Value::from(id);
+            // Lock order state → stdin: queue the command before any cancel
+            // a revoke may send once `state` is free (see the module header).
+            let mut sink = stdin.lock().unwrap_or_else(|e| e.into_inner());
+            drop(st);
+            let written = write_locked(&mut *sink, &cmd);
+            drop(sink);
+            (id, stdin, written)
         };
-        cmd["id"] = Value::from(id);
-        let outcome = if write_line(&stdin, &cmd) {
+        let outcome = if written {
             match rx.recv_timeout(relay::HELPER_TIMEOUT) {
                 Ok(outcome) => outcome,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -214,6 +269,22 @@ impl Shared {
             stdin,
             &serde_json::json!({"id": id, "cmd": "cancel", "target": target}),
         );
+    }
+
+    /// Sends the helper cancels that revokes queued in `State::cancels`.
+    pub(super) fn flush_cancels(&self) {
+        let (stdin, targets) = {
+            let mut st = self.lock();
+            let mut targets = std::mem::take(&mut st.cancels);
+            targets.sort_unstable();
+            targets.dedup();
+            (st.helper.as_ref().map(|h| h.stdin.clone()), targets)
+        };
+        if let Some(stdin) = stdin {
+            for target in targets {
+                self.helper_cancel(&stdin, target);
+            }
+        }
     }
 
     /// Forwards a relay cancel: withdraws a pending access card, or cancels
@@ -323,17 +394,13 @@ impl Shared {
             let _ = pending.answer.send(Answer::Cancelled);
         }
         let targets: Vec<u64> = st.inflight.drain().map(|(_, id)| id).collect();
-        let stdin = st.helper.as_ref().map(|h| h.stdin.clone());
+        st.cancels.extend(targets);
         let revoked = st.revoke_all();
         drop(st);
         for request in withdrawn {
             self.emit(HostEvent::AccessWithdrawn { request });
         }
-        if let Some(stdin) = stdin {
-            for target in targets {
-                self.helper_cancel(&stdin, target);
-            }
-        }
+        self.flush_cancels();
         if !revoked.is_empty() {
             self.emit(HostEvent::Revoked(revoked));
         }
@@ -426,6 +493,7 @@ impl ComputerUseHost {
 
     pub(crate) fn revoke_all(&self) {
         let revoked = self.shared.lock().revoke_all();
+        self.shared.flush_cancels();
         if !revoked.is_empty() {
             self.shared.emit(HostEvent::Revoked(revoked));
         }
@@ -598,11 +666,16 @@ fn read_bounded(reader: &mut impl BufRead, buf: &mut Vec<u8>, max: u64) -> Optio
 
 /// Writes one JSON line through a leaf lock; false when the peer is gone.
 fn write_line<W: Write>(sink: &Mutex<W>, value: &impl serde::Serialize) -> bool {
+    let mut sink = sink.lock().unwrap_or_else(|e| e.into_inner());
+    write_locked(&mut *sink, value)
+}
+
+/// Writes one JSON line to an already locked sink.
+fn write_locked(sink: &mut impl Write, value: &impl serde::Serialize) -> bool {
     let Ok(mut bytes) = serde_json::to_vec(value) else {
         return false;
     };
     bytes.push(b'\n');
-    let mut sink = sink.lock().unwrap_or_else(|e| e.into_inner());
     sink.write_all(&bytes).and_then(|()| sink.flush()).is_ok()
 }
 
@@ -636,8 +709,11 @@ while IFS= read -r line; do
         *'"Keychain Access"'*) printf '{"id":%s,"error":"blocked"}\n' "$id" ;;
         *) printf '{"id":%s,"error":"unsupported_by_app"}\n' "$id" ;;
       esac ;;
+    *'"cmd":"screenshot"'*'"window":5'*|*'"window":5'*'"cmd":"screenshot"'*) sleep 1; printf '{"id":%s,"result":{"window":5,"frame":[0,0,100,100],"size":[100,100],"jpeg":"AAAA"}}\n' "$id" ;;
     *'"cmd":"screenshot"'*) printf '{"id":%s,"result":{"window":7,"frame":[100,100,800,600],"size":[1600,1200],"jpeg":"AAAA"}}\n' "$id" ;;
-    *'"cmd":"click"'*) printf '{"id":%s,"result":{"method":"ax","sent":%s}}\n' "$id" "$line" ;;
+    *'"cmd":"click"'*)
+      case "$line" in *'"y":0.0'*) sleep 1 ;; esac
+      printf '{"id":%s,"result":{"method":"ax","sent":%s}}\n' "$id" "$line" ;;
     *) printf '{"id":%s,"error":"internal"}\n' "$id" ;;
   esac
 done
@@ -1022,6 +1098,86 @@ done
             again["result"]["granted"][0]["bundle"],
             "com.apple.TextEdit"
         );
+    }
+
+    /// Polls (≤ 2 s) until relay request `id` is waiting on the helper.
+    fn wait_inflight(host: &ComputerUseHost, id: &str) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !host.shared.lock().inflight.contains_key(id) {
+            assert!(Instant::now() < deadline, "{id} never reached the helper");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn revoke_during_a_slow_click_answers_not_granted() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        c.call("s", "app_screenshot", json!({"app": "TextEdit"}));
+        // y = 0 makes the fake helper take a second over this click.
+        c.send(
+            json!({"id": "c", "tool": "app_click", "params": {"app": "TextEdit", "x": 4, "y": 0}}),
+        );
+        wait_inflight(&fx.host, "c");
+        let started = Instant::now();
+        fx.host.revoke_all();
+        assert_eq!(
+            c.recv().unwrap(),
+            json!({"id": "c", "error": "not_granted"})
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "Stop must not wait for the helper"
+        );
+        // The helper's late success for the voided click is never relayed.
+        assert_eq!(
+            c.call("1", "list_granted_applications", json!({})),
+            json!({"id": "1", "result": {"apps": []}})
+        );
+    }
+
+    #[test]
+    fn release_during_a_slow_screenshot_answers_not_granted() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        // Window 5 makes the fake helper take a second over this capture.
+        c.send(json!({"id": "s", "tool": "app_screenshot", "params": {"app": "TextEdit", "window": 5}}));
+        wait_inflight(&fx.host, "s");
+        let started = Instant::now();
+        c.send(json!({"id": "r", "tool": "app_release", "params": {"app": "TextEdit"}}));
+        let mut replies = vec![c.recv().unwrap(), c.recv().unwrap()];
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "release must not wait for the helper"
+        );
+        replies.sort_by_key(|r| r["id"].as_str().map(str::to_owned));
+        assert_eq!(
+            replies,
+            vec![
+                json!({"id": "r", "result": {"released": true}}),
+                json!({"id": "s", "error": "not_granted"}),
+            ]
+        );
+        let click = c.call(
+            "c",
+            "app_click",
+            json!({"app": "TextEdit", "x": 1, "y": 1, "window": 5}),
+        );
+        assert_eq!(click, json!({"id": "c", "error": "not_granted"}));
+    }
+
+    #[test]
+    fn malformed_request_access_leaves_no_resolving_entry() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        let out = c.call("bad", "request_access", json!({"apps": "TextEdit"}));
+        assert_eq!(out, json!({"id": "bad", "error": "internal"}));
+        assert!(fx.host.shared.lock().resolving.is_empty());
     }
 
     #[test]
