@@ -1,6 +1,7 @@
 //! Relay tool routing: one request from the pi extension in, one reply out.
 //! Every check against the grant table happens here, before the helper is
-//! asked to look at or touch anything.
+//! asked to look at or touch anything. The per-tool `app_*` routes live in
+//! `tools.rs`; they all go through [`act`].
 
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -8,15 +9,16 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::host::{Answer, HostEvent, PendingAccess, Shared, Shot};
-use super::{Action, AppIdentity, ErrorCode, Level, RelayReply, RelayRequest};
+use super::host::{Answer, Guard, HostEvent, PendingAccess, Shared, Shot, State};
+use super::{tools, Action, AppIdentity, ErrorCode, Level, RelayReply, RelayRequest};
 
 /// How long an access card waits for the user before it is withdrawn.
 pub(super) const ACCESS_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-/// How long one helper command may take before it is cancelled.
+/// How long one helper command may take before it is cancelled. `app_type`
+/// of 2000 characters (~10 s) and `open` (up to 10 s) fit well inside.
 pub(super) const HELPER_TIMEOUT: Duration = Duration::from_secs(30);
 
-type Outcome = Result<Value, ErrorCode>;
+pub(super) type Outcome = Result<Value, ErrorCode>;
 
 /// Routes one relay request on its own thread; may block on the helper or
 /// the user. `conn` is the relay connection it arrived on.
@@ -26,9 +28,8 @@ pub(super) fn handle(shared: &Arc<Shared>, conn: u64, request: RelayRequest) -> 
         "request_access" => request_access(shared, conn, &request),
         "list_granted_applications" => Ok(json!({"apps": shared.lock().grants.list()})),
         "app_release" => release(shared, &request.params),
-        "app_screenshot" => screenshot(shared, &request),
-        "app_click" => click(shared, &request),
-        _ => Err(ErrorCode::Internal),
+        "app_batch" => tools::batch(shared, conn, &request),
+        tool => tools::route(shared, tool, &request),
     };
     match outcome {
         Ok(result) => RelayReply {
@@ -44,7 +45,7 @@ pub(super) fn handle(shared: &Arc<Shared>, conn: u64, request: RelayRequest) -> 
     }
 }
 
-fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, ErrorCode> {
+pub(super) fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, ErrorCode> {
     params
         .get(key)
         .and_then(Value::as_str)
@@ -65,13 +66,17 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
         .iter()
         .map(|v| v.as_str().map(str::to_owned).ok_or(ErrorCode::Internal))
         .collect::<Result<_, _>>()?;
+    if names.is_empty() {
+        return Err(ErrorCode::Internal);
+    }
     let view_only = request.params.get("maxLevel").and_then(Value::as_str) == Some("view");
 
     let cancelled = || shared.lock().resolve_cancelled(&request.id);
     let mut apps: Vec<AppIdentity> = Vec::new();
     // Apps that never reached a card, with why: `blocked` (policy, a locked
-    // screen, an app Orbit never controls) or `unsupported_by_app` (not
-    // running, no such app). Never reported as denied: no one said no.
+    // screen, an app Orbit never controls) or `unsupported_by_app` (no such
+    // app). Never reported as denied: no one said no. An installed app that
+    // is not running resolves with `pid: null` and is a normal candidate.
     let mut unavailable: Vec<(String, ErrorCode)> = Vec::new();
     for name in names {
         if cancelled() {
@@ -109,7 +114,10 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
     if apps.is_empty() {
         // Every app blocked: computer use is off, the screen is locked, or
         // the policy refuses them all. Say so as the error it is.
-        if unavailable.iter().all(|(_, code)| *code == ErrorCode::Blocked) {
+        if unavailable
+            .iter()
+            .all(|(_, code)| *code == ErrorCode::Blocked)
+        {
             return Err(ErrorCode::Blocked);
         }
         return Ok(json!({"granted": [], "denied": [], "unavailable": unavailable_json}));
@@ -185,7 +193,22 @@ impl Drop for Resolving<'_> {
 
 /// The grant `app` names (bundle id exactly, or app name), if its process
 /// is still alive and the grant permits `action`. A dead process voids it.
-fn live_grant(shared: &Shared, app: &str, action: Action) -> Result<AppIdentity, ErrorCode> {
+pub(super) fn live_grant(
+    shared: &Shared,
+    app: &str,
+    action: Action,
+) -> Result<AppIdentity, ErrorCode> {
+    let grant = live_app(shared, app)?;
+    shared
+        .lock()
+        .grants
+        .check(&grant.bundle, grant.pid, action)
+        .cloned()
+}
+
+/// The grant `app` names at any level, if its process is still alive (or it
+/// was granted while not running). A dead process voids it.
+pub(super) fn live_app(shared: &Shared, app: &str) -> Result<AppIdentity, ErrorCode> {
     let mut st = shared.lock();
     let grant = st
         .grants
@@ -203,7 +226,7 @@ fn live_grant(shared: &Shared, app: &str, action: Action) -> Result<AppIdentity,
         shared.emit(HostEvent::Revoked(vec![grant]));
         return Err(ErrorCode::NotGranted);
     }
-    st.grants.check(&grant.bundle, grant.pid, action).cloned()
+    Ok(grant)
 }
 
 fn release(shared: &Shared, params: &Value) -> Outcome {
@@ -223,14 +246,14 @@ fn release(shared: &Shared, params: &Value) -> Outcome {
     Ok(json!({"released": true}))
 }
 
-fn window_param(params: &Value) -> Result<Option<u64>, ErrorCode> {
+pub(super) fn window_param(params: &Value) -> Result<Option<u64>, ErrorCode> {
     match params.get("window") {
         None | Some(Value::Null) => Ok(None),
         Some(w) => w.as_u64().map(Some).ok_or(ErrorCode::Internal),
     }
 }
 
-fn numbers<const N: usize>(value: Option<&Value>) -> Option<[f64; N]> {
+pub(super) fn numbers<const N: usize>(value: Option<&Value>) -> Option<[f64; N]> {
     let items = value?.as_array()?;
     if items.len() != N {
         return None;
@@ -242,86 +265,126 @@ fn numbers<const N: usize>(value: Option<&Value>) -> Option<[f64; N]> {
     Some(out)
 }
 
-fn screenshot(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
-    let app = str_param(&request.params, "app")?;
-    let window = window_param(&request.params)?;
-    let grant = live_grant(shared, app, Action::Observe)?;
-    let mut cmd = json!({"cmd": "screenshot", "pid": grant.pid, "bundle": grant.bundle});
-    if let Some(w) = window {
-        cmd["window"] = Value::from(w);
-    }
-    let mut result = shared.helper_call(Some(&request.id), Some((&grant, Action::Observe)), cmd)?;
-    let shot_window = result.get("window").and_then(Value::as_u64);
-    let frame = numbers::<4>(result.get("frame"));
-    let size = numbers::<2>(result.get("size")).filter(|s| s[0] > 0.0 && s[1] > 0.0);
-    let (Some(shot_window), Some(frame), Some(size)) = (shot_window, frame, size) else {
-        return Err(ErrorCode::Internal);
-    };
-    let mut st = shared.lock();
-    // The grant may have been revoked while the helper captured.
-    st.grants
-        .check(&grant.bundle, grant.pid, Action::Observe)
-        .map_err(|_| ErrorCode::NotGranted)?;
-    st.shots
-        .insert((grant.bundle.clone(), shot_window), Shot { frame, size });
-    st.last_window.insert(grant.bundle.clone(), shot_window);
-    drop(st);
-    result["app"] = Value::from(grant.name);
-    Ok(result)
-}
-
 /// Converts a point in screenshot image pixels to window points.
-fn to_points(shot: Shot, x: f64, y: f64) -> Option<(f64, f64)> {
+pub(super) fn to_points(shot: Shot, x: f64, y: f64) -> Option<(f64, f64)> {
     let [_, _, fw, fh] = shot.frame;
     let [sw, sh] = shot.size;
     let inside = x.is_finite() && y.is_finite() && (0.0..sw).contains(&x) && (0.0..sh).contains(&y);
     inside.then(|| (x * fw / sw, y * fh / sh))
 }
 
-fn click(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
+/// Converts a rect in window points to screenshot image pixels (the inverse
+/// of [`to_points`]).
+pub(super) fn from_points(shot: Shot, rect: [f64; 4]) -> [f64; 4] {
+    let [_, _, fw, fh] = shot.frame;
+    let [sw, sh] = shot.size;
+    let (sx, sy) = (sw / fw, sh / fh);
+    [rect[0] * sx, rect[1] * sy, rect[2] * sx, rect[3] * sy]
+}
+
+/// What a tool acts on in the granted app: the window (the `window` param,
+/// else the element's window, else the last screenshotted one), that
+/// window's last screenshot, and the element handle, if the tool took one.
+pub(super) struct Target {
+    pub window: Option<u64>,
+    pub shot: Option<Shot>,
+    /// (generation, id) from an `app_ax_find` handle `"<generation>:<id>"`.
+    pub element: Option<(u64, u64)>,
+}
+
+impl Target {
+    pub(super) fn window(&self) -> Result<u64, ErrorCode> {
+        self.window.ok_or(ErrorCode::WindowGone)
+    }
+    /// The window and its last screenshot, for tools that take coordinates.
+    pub(super) fn shot(&self) -> Result<(u64, Shot), ErrorCode> {
+        Ok((self.window()?, self.shot.ok_or(ErrorCode::WindowGone)?))
+    }
+}
+
+/// Parses an element handle `"<generation>:<id>"`.
+fn element_param(params: &Value) -> Result<Option<(u64, u64)>, ErrorCode> {
+    match params.get("element") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let (generation, id) = v
+                .as_str()
+                .and_then(|s| s.split_once(':'))
+                .ok_or(ErrorCode::Internal)?;
+            match (generation.parse(), id.parse()) {
+                (Ok(generation), Ok(id)) => Ok(Some((generation, id))),
+                _ => Err(ErrorCode::Internal),
+            }
+        }
+    }
+}
+
+/// One app action: the live grant for `action`, the window and its last
+/// screenshot, `build` the helper command (`pid` and `bundle` are added
+/// here), the helper call (checked and voidable under the state lock), then
+/// the grant re-checked: a revoke while the helper worked is `not_granted`.
+pub(super) fn act(
+    shared: &Arc<Shared>,
+    request: &RelayRequest,
+    action: Action,
+    build: impl FnOnce(&AppIdentity, &Target) -> Result<Value, ErrorCode>,
+) -> Outcome {
+    act_then(shared, request, action, build, |_, _, _, result| Ok(result))
+}
+
+/// [`act`], with `finish` run on the helper's result under the same lock as
+/// the re-check (it must not block): records a screenshot, an element table.
+pub(super) fn act_then(
+    shared: &Arc<Shared>,
+    request: &RelayRequest,
+    action: Action,
+    build: impl FnOnce(&AppIdentity, &Target) -> Result<Value, ErrorCode>,
+    finish: impl FnOnce(&mut State, &AppIdentity, &Target, Value) -> Outcome,
+) -> Outcome {
     let params = &request.params;
     let app = str_param(params, "app")?;
     let window = window_param(params)?;
-    let x = params
-        .get("x")
-        .and_then(Value::as_f64)
-        .ok_or(ErrorCode::Internal)?;
-    let y = params
-        .get("y")
-        .and_then(Value::as_f64)
-        .ok_or(ErrorCode::Internal)?;
-    let grant = live_grant(shared, app, Action::Click)?;
-    let (window, shot) = {
-        let st = shared.lock();
-        let window = window
-            .or_else(|| st.last_window.get(&grant.bundle).copied())
-            .ok_or(ErrorCode::WindowGone)?;
-        let shot = st
-            .shots
-            .get(&(grant.bundle.clone(), window))
-            .copied()
-            .ok_or(ErrorCode::WindowGone)?;
-        (window, shot)
+    let element = match request.tool.as_str() {
+        "app_click" | "app_type" => element_param(params)?,
+        _ => None,
     };
-    let (x_pt, y_pt) = to_points(shot, x, y).ok_or(ErrorCode::WindowGone)?;
-    let result = shared.helper_call(
-        Some(&request.id),
-        Some((&grant, Action::Click)),
-        json!({
-            "cmd": "click",
-            "pid": grant.pid,
-            "bundle": grant.bundle,
-            "window": window,
-            "frame": shot.frame,
-            "x": x_pt,
-            "y": y_pt,
-        }),
-    )?;
+    let grant = live_grant(shared, app, action)?;
+    let target = {
+        let st = shared.lock();
+        let window = match element {
+            Some((generation, _)) => {
+                // Generations are unique across the helper's windows.
+                let found = st
+                    .elements
+                    .iter()
+                    .find(|((bundle, _), g)| *bundle == grant.bundle && **g == generation)
+                    .map(|((_, w), _)| *w)
+                    .ok_or(ErrorCode::WindowGone)?;
+                if window.is_some_and(|w| w != found) {
+                    return Err(ErrorCode::WindowGone);
+                }
+                Some(found)
+            }
+            None => window.or_else(|| st.last_window.get(&grant.bundle).copied()),
+        };
+        let shot = window.and_then(|w| st.shots.get(&(grant.bundle.clone(), w)).copied());
+        Target {
+            window,
+            shot,
+            element,
+        }
+    };
+    let mut cmd = build(&grant, &target)?;
+    if !cmd.is_object() {
+        return Err(ErrorCode::Internal);
+    }
+    cmd["pid"] = json!(grant.pid);
+    cmd["bundle"] = Value::from(grant.bundle.clone());
+    let result = shared.helper_call(Some(&request.id), Some(Guard::Act(&grant, action)), cmd)?;
+    let mut st = shared.lock();
     // Revoked while the helper acted: the model must not be told it worked.
-    shared
-        .lock()
-        .grants
-        .check(&grant.bundle, grant.pid, Action::Click)
+    st.grants
+        .check(&grant.bundle, grant.pid, action)
         .map_err(|_| ErrorCode::NotGranted)?;
-    Ok(result)
+    finish(&mut st, &grant, &target, result)
 }

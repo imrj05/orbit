@@ -6,6 +6,7 @@ pub(crate) mod grants;
 pub(crate) mod host;
 pub(crate) mod peer;
 mod relay;
+mod tools;
 pub(crate) mod wire;
 
 pub(crate) use grants::{Action, AppIdentity, Grants, Level};

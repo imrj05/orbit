@@ -13,7 +13,6 @@ pub(crate) enum Level {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // Interact and Focus are constructed by the later app_* tools.
 pub(crate) enum Action {
     Observe,
     Click,
@@ -74,7 +73,6 @@ impl Grants {
         Some(self.apps.remove(ix))
     }
     /// Binds the pid of a grant made while the app was not running. Only once.
-    #[allow(dead_code)] // Used by open_application (later task).
     pub(crate) fn bind_pid(&mut self, bundle: &str, pid: i32) -> bool {
         match self
             .apps
@@ -87,6 +85,10 @@ impl Grants {
             }
             None => false,
         }
+    }
+    /// The grant for `bundle` (compared exactly), whatever its level.
+    pub(crate) fn get(&self, bundle: &str) -> Option<&AppIdentity> {
+        self.apps.iter().find(|a| a.bundle == bundle)
     }
     pub(crate) fn check(
         &self,
@@ -131,10 +133,13 @@ mod tests {
         let mut g = Grants::default();
         g.grant(app("com.apple.Safari", 10, Level::View));
         assert_eq!(
-            g.check("com.apple.Safari", Some(10), Action::Click).unwrap_err(),
+            g.check("com.apple.Safari", Some(10), Action::Click)
+                .unwrap_err(),
             ErrorCode::NotGranted
         );
-        assert!(g.check("com.apple.Safari", Some(10), Action::Observe).is_ok());
+        assert!(g
+            .check("com.apple.Safari", Some(10), Action::Observe)
+            .is_ok());
         assert_eq!(
             g.check("com.other", Some(10), Action::Observe).unwrap_err(),
             ErrorCode::NotGranted
@@ -202,8 +207,12 @@ mod tests {
         g.grant(app("com.apple.TextEdit", 10, Level::View));
         g.grant(app("com.apple.TextEdit", 12, Level::Click));
         assert_eq!(g.list().len(), 1);
-        assert!(g.check("com.apple.TextEdit", Some(12), Action::Click).is_ok());
-        assert!(g.check("com.apple.textedit", Some(12), Action::Click).is_err());
+        assert!(g
+            .check("com.apple.TextEdit", Some(12), Action::Click)
+            .is_ok());
+        assert!(g
+            .check("com.apple.textedit", Some(12), Action::Click)
+            .is_err());
     }
 
     #[test]

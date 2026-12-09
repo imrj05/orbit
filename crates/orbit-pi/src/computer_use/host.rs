@@ -22,9 +22,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use anyhow::Context as _;
 use serde_json::Value;
@@ -37,6 +38,9 @@ use super::{
 const MAX_RELAY_LINE: u64 = 64 * 1024;
 /// A helper line longer than this ends the helper (screenshots are bounded).
 const MAX_HELPER_LINE: u64 = 32 * 1024 * 1024;
+/// Consecutive helper timeouts after which the helper is taken as stuck and
+/// stopped; the next command starts a fresh one.
+const STUCK_AFTER_TIMEOUTS: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum HostEvent {
@@ -84,6 +88,28 @@ pub(super) struct Helper {
     queue: Sender<Value>,
 }
 
+impl Helper {
+    /// Stops the helper with SIGTERM. Dropping `self` drops its queue, so
+    /// its writer closes stdin too. Called with `state` held, right after the
+    /// helper was taken out of `state.helper`.
+    fn stop(self) {
+        // SAFETY: the helper's reader thread reaps it only after it has seen
+        // `state.helper` cleared (in `helper_exited`, under the same lock the
+        // caller holds), so the pid is still our unreaped child here and
+        // cannot have been reused. SIGTERM has no memory-safety implications.
+        unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGTERM) };
+    }
+}
+
+/// What a helper command is checked against before it is queued.
+pub(super) enum Guard<'a> {
+    /// The grant must permit the action (the same pid, a level that allows it).
+    Act(&'a AppIdentity, Action),
+    /// The grant must still exist with this pid (`None`: not running yet),
+    /// at any level: `open_application`.
+    Granted(&'a AppIdentity),
+}
+
 struct Call {
     gen: u64,
     /// The app a screenshot/click acts on; revoking that app voids the call.
@@ -101,6 +127,12 @@ pub(super) struct State {
     pub shots: HashMap<(String, u64), Shot>,
     /// The window each bundle was last screenshotted in.
     pub last_window: HashMap<String, u64>,
+    /// The helper's element-table generation of the latest `app_ax_find`,
+    /// keyed by (bundle, window id).
+    pub elements: HashMap<(String, u64), u64>,
+    /// `app_batch` ids still running, registered before their thread starts
+    /// so a cancel can never overtake them; `true` once cancelled.
+    pub batches: HashMap<String, bool>,
     /// Pending access cards, keyed by the relay request id.
     pub access: HashMap<String, PendingAccess>,
     /// Relay request id → the helper command it is waiting on.
@@ -112,6 +144,8 @@ pub(super) struct State {
     next_helper_gen: u64,
     next_helper_id: u64,
     calls: HashMap<u64, Call>,
+    /// Consecutive commands of the current helper that got no reply in time.
+    helper_timeouts: u32,
 }
 
 impl State {
@@ -119,6 +153,12 @@ impl State {
     /// relay closed) while it resolved.
     pub(super) fn resolve_cancelled(&self, id: &str) -> bool {
         !matches!(self.resolving.get(id), Some(false))
+    }
+
+    /// Whether batch `id` was cancelled (or forgotten because its relay
+    /// closed) while it ran.
+    pub(super) fn batch_cancelled(&self, id: &str) -> bool {
+        !matches!(self.batches.get(id), Some(false))
     }
 
     pub(super) fn relay_is(&self, conn: u64) -> bool {
@@ -130,6 +170,7 @@ impl State {
         self.void_calls(None);
         self.shots.clear();
         self.last_window.clear();
+        self.elements.clear();
         self.grants.revoke_all()
     }
 
@@ -171,8 +212,41 @@ impl State {
     pub(super) fn release(&mut self, bundle: &str) -> bool {
         self.void_calls(Some(bundle));
         self.shots.retain(|(b, _), _| b != bundle);
+        self.elements.retain(|(b, _), _| b != bundle);
         self.last_window.remove(bundle);
         self.grants.release(bundle)
+    }
+
+    /// Helper command `gen` got no reply in time. After
+    /// [`STUCK_AFTER_TIMEOUTS`] in a row the helper is stopped and its other
+    /// in-flight commands are answered `timeout`; the next command spawns a
+    /// fresh helper. Grants stay: the apps did not change. Never blocks.
+    fn helper_timed_out(&mut self, gen: u64) {
+        if self.helper.as_ref().map(|h| h.gen) != Some(gen) {
+            return;
+        }
+        self.helper_timeouts += 1;
+        if self.helper_timeouts < STUCK_AFTER_TIMEOUTS {
+            return;
+        }
+        self.helper_timeouts = 0;
+        if let Some(helper) = self.helper.take() {
+            helper.stop();
+        }
+        let ids: Vec<u64> = self
+            .calls
+            .iter()
+            .filter(|(_, c)| c.gen == gen)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            if let Some(call) = self.calls.remove(&id) {
+                let _ = call.reply.send(Err(ErrorCode::Timeout));
+            }
+        }
+        eprintln!(
+            "[orbit] the computer-use helper stopped answering; it was stopped and will restart"
+        );
     }
 }
 
@@ -183,6 +257,8 @@ pub(super) struct Shared {
     shutdown: AtomicBool,
     /// Whether a refused connection has been logged (once per host).
     refusal_logged: AtomicBool,
+    /// How long one helper command may take, in milliseconds.
+    helper_timeout_ms: AtomicU64,
 }
 
 impl Shared {
@@ -203,17 +279,29 @@ impl Shared {
     pub(super) fn helper_call(
         self: &Arc<Self>,
         relay_id: Option<&str>,
-        guard: Option<(&AppIdentity, Action)>,
+        guard: Option<Guard<'_>>,
         mut cmd: Value,
     ) -> Result<Value, ErrorCode> {
         self.ensure_helper()?;
         let (tx, rx) = mpsc::channel();
-        let id = {
+        let bundle = match &guard {
+            Some(Guard::Act(app, _) | Guard::Granted(app)) => Some(app.bundle.clone()),
+            None => None,
+        };
+        let (id, gen) = {
             let mut st = self.lock();
-            if let Some((app, action)) = guard {
-                st.grants
-                    .check(&app.bundle, app.pid, action)
-                    .map_err(|_| ErrorCode::NotGranted)?;
+            match guard {
+                Some(Guard::Act(app, action)) => {
+                    st.grants
+                        .check(&app.bundle, app.pid, action)
+                        .map_err(|_| ErrorCode::NotGranted)?;
+                }
+                Some(Guard::Granted(app)) => {
+                    if st.grants.get(&app.bundle).is_none_or(|g| g.pid != app.pid) {
+                        return Err(ErrorCode::NotGranted);
+                    }
+                }
+                None => {}
             }
             // The helper may have exited since `ensure_helper`.
             let Some(gen) = st.helper.as_ref().map(|h| h.gen) else {
@@ -233,20 +321,28 @@ impl Shared {
                 id,
                 Call {
                     gen,
-                    bundle: guard.map(|(app, _)| app.bundle.clone()),
+                    bundle,
                     reply: tx,
                 },
             );
             if let Some(rid) = relay_id {
                 st.inflight.insert(rid.to_owned(), id);
             }
-            id
+            (id, gen)
         };
-        let outcome = match rx.recv_timeout(relay::HELPER_TIMEOUT) {
+        let timeout = Duration::from_millis(self.helper_timeout_ms.load(Ordering::Relaxed));
+        let outcome = match rx.recv_timeout(timeout) {
             Ok(outcome) => outcome,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.lock().send_cancel(id);
-                Err(ErrorCode::Timeout)
+                let mut st = self.lock();
+                // Answered (or voided) in the instant the wait gave up.
+                if let Ok(outcome) = rx.try_recv() {
+                    outcome
+                } else {
+                    st.send_cancel(id);
+                    st.helper_timed_out(gen);
+                    Err(ErrorCode::Timeout)
+                }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(ErrorCode::Internal),
         };
@@ -272,6 +368,9 @@ impl Shared {
             return;
         }
         if let Some(cancelled) = st.resolving.get_mut(relay_id) {
+            *cancelled = true;
+        }
+        if let Some(cancelled) = st.batches.get_mut(relay_id) {
             *cancelled = true;
         }
         if let Some(&target) = st.inflight.get(relay_id) {
@@ -303,6 +402,7 @@ impl Shared {
         let mut st = self.lock();
         if st.helper.is_none() && !self.shutdown.load(Ordering::SeqCst) {
             st.helper = Some(helper);
+            st.helper_timeouts = 0;
         }
         // Otherwise dropping `helper` drops its queue: the writer closes
         // stdin, the helper exits on EOF and its reader reaps it.
@@ -388,6 +488,7 @@ impl Shared {
         }
         st.relay = None;
         st.resolving.clear();
+        st.batches.clear();
         let withdrawn: Vec<String> = st.access.keys().cloned().collect();
         for (_, pending) in st.access.drain() {
             let _ = pending.answer.send(Answer::Cancelled);
@@ -450,6 +551,7 @@ impl ComputerUseHost {
             helper_path: helper,
             shutdown: AtomicBool::new(false),
             refusal_logged: AtomicBool::new(false),
+            helper_timeout_ms: AtomicU64::new(relay::HELPER_TIMEOUT.as_millis() as u64),
         });
         let accept = shared.clone();
         if let Err(e) = std::thread::Builder::new()
@@ -505,6 +607,14 @@ impl ComputerUseHost {
         }
     }
 
+    /// Shortens the helper timeout (tests only).
+    #[cfg(test)]
+    pub(crate) fn set_helper_timeout(&self, timeout: Duration) {
+        self.shared
+            .helper_timeout_ms
+            .store(timeout.as_millis() as u64, Ordering::Relaxed);
+    }
+
     #[allow(dead_code)] // For the sidebar's "controlling <App>" mark (later milestone).
     pub(crate) fn granted(&self) -> Vec<AppIdentity> {
         self.shared.lock().grants.list()
@@ -517,10 +627,7 @@ impl Drop for ComputerUseHost {
         {
             let mut st = self.shared.lock();
             if let Some(helper) = st.helper.take() {
-                // SAFETY: the helper's reader thread reaps it only after it
-                // has seen `state.helper` cleared under this same lock, so the
-                // pid is still our unreaped child here and cannot be reused.
-                unsafe { libc::kill(helper.pid as libc::pid_t, libc::SIGTERM) };
+                helper.stop();
             }
             if let Some(relay) = st.relay.take() {
                 let _ = relay.stream.shutdown(std::net::Shutdown::Both);
@@ -640,8 +747,11 @@ fn relay_reader(
                 // Registered here, in line order, so a cancel read next
                 // always finds it (see `relay::request_access`).
                 let access = request.tool == "request_access";
+                let batch = request.tool == "app_batch";
                 if access {
                     shared.lock().resolving.insert(id.clone(), false);
+                } else if batch {
+                    shared.lock().batches.insert(id.clone(), false);
                 }
                 let spawned = std::thread::Builder::new()
                     .name("computer-use-request".into())
@@ -652,6 +762,8 @@ fn relay_reader(
                 if spawned.is_err() {
                     if access {
                         shared.lock().resolving.remove(&id);
+                    } else if batch {
+                        shared.lock().batches.remove(&id);
                     }
                     let reply = RelayReply {
                         id,
@@ -686,7 +798,12 @@ fn helper_reader(shared: Arc<Shared>, gen: u64, mut child: Child, stdout: ChildS
                 .and_then(|e| serde_json::from_value::<ErrorCode>(e).ok())
                 .unwrap_or(ErrorCode::Internal)),
         };
-        if let Some(call) = shared.lock().calls.remove(&id) {
+        let mut st = shared.lock();
+        if let Some(call) = st.calls.remove(&id) {
+            // A reply to a live command: this helper is answering.
+            if st.helper.as_ref().map(|h| h.gen) == Some(gen) {
+                st.helper_timeouts = 0;
+            }
             let _ = call.reply.send(outcome);
         }
     }
@@ -755,15 +872,20 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const FAKE_HELPER: &str = r#"#!/bin/sh
+log="$(dirname "$0")/helper.log"
+echo start >> "$log"
 while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$log"
   id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"window":99'*) exit 0 ;;
     *'"cmd":"cancel"'*) ;;
     *'"cmd":"resolve"'*)
       case "$line" in
-        *'"Slow"'*) sleep 1; printf '{"id":%s,"result":{"name":"Slow","bundle":"com.example.Slow","pid":%s,"level":"full"}}\n' "$id" "$$" ;;
-        *'"TextEdit"'*) printf '{"id":%s,"result":{"name":"TextEdit","bundle":"com.apple.TextEdit","pid":%s,"level":"full"}}\n' "$id" "$$" ;;
+        *'"Notes"'*) printf '{"id":%s,"result":{"name":"Notes","bundle":"com.apple.Notes","pid":null,"level":"full"}}\n' "$id" ;;
+        *'"Calculator"'*) printf '{"id":%s,"result":{"name":"Calculator","bundle":"com.apple.calculator","pid":%s,"level":"click"}}\n' "$id" "$PPID" ;;
+        *'"Slow"'*) sleep 1; printf '{"id":%s,"result":{"name":"Slow","bundle":"com.example.Slow","pid":%s,"level":"full"}}\n' "$id" "$PPID" ;;
+        *'"TextEdit"'*) printf '{"id":%s,"result":{"name":"TextEdit","bundle":"com.apple.TextEdit","pid":%s,"level":"full"}}\n' "$id" "$PPID" ;;
         *'"Keychain Access"'*) printf '{"id":%s,"error":"blocked"}\n' "$id" ;;
         *) printf '{"id":%s,"error":"unsupported_by_app"}\n' "$id" ;;
       esac ;;
@@ -772,6 +894,18 @@ while IFS= read -r line; do
     *'"cmd":"click"'*)
       case "$line" in *'"y":0.0'*) sleep 1 ;; esac
       printf '{"id":%s,"result":{"method":"ax","sent":%s}}\n' "$id" "$line" ;;
+    *'"cmd":"list_apps"'*) printf '{"id":%s,"result":{"apps":[{"name":"TextEdit","bundle":"com.apple.TextEdit","running":true}]}}\n' "$id" ;;
+    *'"cmd":"open"'*) printf '{"id":%s,"result":{"pid":%s}}\n' "$id" "$PPID" ;;
+    *'"cmd":"find"'*) printf '{"id":%s,"result":{"generation":3,"elements":[{"id":0,"role":"AXButton","label":"Save","frame":[10,20,30,40]},{"id":1,"role":"AXButton","label":"Far","frame":[900,20,10,10]}]}}\n' "$id" ;;
+    *'"cmd":"zoom"'*) printf '{"id":%s,"result":{"jpeg":"BBBB","size":[400,200],"sent":%s}}\n' "$id" "$line" ;;
+    *'"cmd":"key"'*)
+      case "$line" in
+        *'"keys":"hang"'*) sleep 30 </dev/null >/dev/null ;;
+        *'"keys":"slow"'*) sleep 1 ;;
+      esac
+      printf '{"id":%s,"result":{"sent":%s}}\n' "$id" "$line" ;;
+    *'"cmd":"type"'*|*'"cmd":"scroll"'*|*'"cmd":"drag"'*|*'"cmd":"menu"'*|*'"cmd":"focus"'*|*'"cmd":"windows"'*)
+      printf '{"id":%s,"result":{"sent":%s}}\n' "$id" "$line" ;;
     *) printf '{"id":%s,"error":"internal"}\n' "$id" ;;
   esac
 done
@@ -784,6 +918,21 @@ done
 
     fn fixture() -> Fixture {
         fixture_with(FAKE_HELPER)
+    }
+
+    impl Fixture {
+        /// Every line the fake helper read, plus one `start` per launch.
+        fn log(&self) -> Vec<String> {
+            std::fs::read_to_string(self._dir.path().join("helper.log"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+        fn logged(&self, cmd: &str) -> usize {
+            let needle = format!(r#""cmd":"{cmd}""#);
+            self.log().iter().filter(|l| l.contains(&needle)).count()
+        }
     }
 
     fn fixture_with(script: &str) -> Fixture {
@@ -1011,7 +1160,11 @@ done
         let fx = fixture();
         fx.host.bind_peer(std::process::id());
         let mut c = Client::connect(&fx.host);
-        let reply = c.call("acc", "request_access", json!({"apps": ["Keychain Access"]}));
+        let reply = c.call(
+            "acc",
+            "request_access",
+            json!({"apps": ["Keychain Access"]}),
+        );
         assert_eq!(reply, json!({"id": "acc", "error": "blocked"}));
         assert!(!fx.host.drain().iter().any(requested));
     }
@@ -1362,5 +1515,363 @@ done
         );
         let out = c.call("s", "app_screenshot", json!({"app": "TextEdit"}));
         assert_eq!(out, json!({"id": "s", "error": "not_granted"}));
+    }
+
+    /// A granted TextEdit with a screenshot of window 7 (800×600 pt, 1600×1200 px).
+    fn shot_session(fx: &Fixture) -> Client {
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        ask(fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        let shot = c.call("s", "app_screenshot", json!({"app": "TextEdit"}));
+        assert_eq!(shot["result"]["window"], 7);
+        c
+    }
+
+    #[test]
+    fn empty_request_access_is_internal() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        let out = c.call("acc", "request_access", json!({"apps": []}));
+        assert_eq!(out, json!({"id": "acc", "error": "internal"}));
+    }
+
+    #[test]
+    fn batch_stops_at_revoke_and_never_replays() {
+        let fx = fixture();
+        let mut c = shot_session(&fx);
+        let step = json!({"tool": "app_key", "params": {"keys": "slow"}});
+        c.send(json!({"id": "b", "tool": "app_batch", "params": {
+            "app": "TextEdit", "steps": [step.clone(), step.clone(), step]
+        }}));
+        // Step 2 has reached the helper once two keys are logged.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while fx.logged("key") < 2 {
+            assert!(Instant::now() < deadline, "step 2 never reached the helper");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        fx.host.revoke_all();
+        let reply = c.recv().expect("batch reply");
+        assert_eq!(reply["id"], "b");
+        let steps = reply["result"]["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 2, "{reply}");
+        assert_eq!(steps[0]["tool"], "app_key");
+        assert_eq!(steps[0]["ok"], true);
+        assert_eq!(steps[1]["ok"], false);
+        assert_eq!(steps[1]["error"], "not_granted");
+        assert_eq!(reply["result"]["stopped_at"], 1);
+        std::thread::sleep(Duration::from_millis(1200));
+        assert_eq!(fx.logged("key"), 2, "a stopped batch never replays");
+    }
+
+    #[test]
+    fn batch_cancel_stops_before_the_next_step() {
+        let fx = fixture();
+        let mut c = shot_session(&fx);
+        let step = json!({"tool": "app_key", "params": {"keys": "slow"}});
+        c.send(json!({"id": "b", "tool": "app_batch", "params": {
+            "app": "TextEdit", "steps": [step.clone(), step]
+        }}));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while fx.logged("key") < 1 {
+            assert!(Instant::now() < deadline, "step 1 never reached the helper");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        c.send(json!({"cancel": "b"}));
+        let reply = c.recv().expect("batch reply");
+        // The fake helper ignores cancels, so step 1 finishes; step 2 never runs.
+        assert_eq!(reply["result"]["stopped_at"], 1, "{reply}");
+        assert_eq!(reply["result"]["steps"][0]["ok"], true);
+        assert_eq!(reply["result"]["steps"][1]["error"], "cancelled");
+        std::thread::sleep(Duration::from_millis(1200));
+        assert_eq!(fx.logged("key"), 1);
+    }
+
+    #[test]
+    fn batch_rejects_nested_batch_and_early_screenshot() {
+        let fx = fixture();
+        let mut c = shot_session(&fx);
+        let key = json!({"tool": "app_key", "params": {"keys": "a"}});
+        let bad = [
+            vec![json!({"tool": "app_batch", "params": {"steps": []}})],
+            vec![json!({"tool": "app_screenshot", "params": {}}), key.clone()],
+            vec![
+                json!({"tool": "app_zoom", "params": {"region": [0, 0, 10, 10]}}),
+                key.clone(),
+            ],
+            vec![json!({"tool": "app_release", "params": {}})],
+            vec![json!({"tool": "request_access", "params": {"apps": ["TextEdit"]}})],
+            vec![],
+            vec![key.clone(); 21],
+        ];
+        for steps in bad {
+            let out = c.call("b", "app_batch", json!({"app": "TextEdit", "steps": steps}));
+            assert_eq!(out, json!({"id": "b", "error": "internal"}), "{steps:?}");
+        }
+        assert_eq!(fx.logged("key"), 0, "a refused batch runs nothing");
+        let ok = c.call(
+            "b",
+            "app_batch",
+            json!({"app": "TextEdit", "steps": [key, {"tool": "app_screenshot", "params": {}}]}),
+        );
+        let result = &ok["result"];
+        assert_eq!(result["steps"][0]["ok"], true, "{ok}");
+        assert_eq!(result["steps"][1]["ok"], true);
+        assert_eq!(result["last_image"], "AAAA");
+        assert!(result["steps"][1]["result"].get("jpeg").is_none());
+        assert!(result.get("stopped_at").is_none());
+        // The batch's app is injected into every step.
+        assert_eq!(
+            result["steps"][0]["result"]["sent"]["bundle"],
+            "com.apple.TextEdit"
+        );
+    }
+
+    #[test]
+    fn view_grant_cannot_type_and_click_grant_cannot_right_click() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        ask(
+            &fx,
+            &mut c,
+            json!({"apps": ["TextEdit"], "maxLevel": "view"}),
+            true,
+        );
+        ask(&fx, &mut c, json!({"apps": ["Calculator"]}), true);
+        c.call("s1", "app_screenshot", json!({"app": "TextEdit"}));
+        c.call("s2", "app_screenshot", json!({"app": "Calculator"}));
+        let refused = |c: &mut Client, tool: &str, params: Value| {
+            let out = c.call("x", tool, params);
+            assert_eq!(out, json!({"id": "x", "error": "not_granted"}), "{tool}");
+        };
+        let allowed = |c: &mut Client, tool: &str, params: Value| {
+            let out = c.call("x", tool, params);
+            assert!(out.get("result").is_some(), "{tool}: {out}");
+        };
+        refused(&mut c, "app_type", json!({"app": "TextEdit", "text": "hi"}));
+        refused(&mut c, "app_key", json!({"app": "TextEdit", "keys": "a"}));
+        refused(
+            &mut c,
+            "app_click",
+            json!({"app": "TextEdit", "x": 1, "y": 1}),
+        );
+        refused(
+            &mut c,
+            "app_scroll",
+            json!({"app": "TextEdit", "x": 1, "y": 1, "dx": 0, "dy": 5}),
+        );
+        refused(&mut c, "app_focus", json!({"app": "TextEdit"}));
+        allowed(&mut c, "app_list_windows", json!({"app": "TextEdit"}));
+
+        allowed(
+            &mut c,
+            "app_click",
+            json!({"app": "Calculator", "x": 1, "y": 1}),
+        );
+        allowed(
+            &mut c,
+            "app_click",
+            json!({"app": "Calculator", "x": 1, "y": 1, "count": 2}),
+        );
+        allowed(
+            &mut c,
+            "app_scroll",
+            json!({"app": "Calculator", "x": 1, "y": 1, "dx": 0, "dy": 5}),
+        );
+        refused(
+            &mut c,
+            "app_click",
+            json!({"app": "Calculator", "x": 1, "y": 1, "button": "right"}),
+        );
+        refused(
+            &mut c,
+            "app_click",
+            json!({"app": "Calculator", "x": 1, "y": 1, "modifiers": ["cmd"]}),
+        );
+        refused(
+            &mut c,
+            "app_type",
+            json!({"app": "Calculator", "text": "1"}),
+        );
+        refused(
+            &mut c,
+            "app_drag",
+            json!({"app": "Calculator", "from": [1, 1], "to": [5, 5]}),
+        );
+        refused(
+            &mut c,
+            "app_menu",
+            json!({"app": "Calculator", "path": ["View"]}),
+        );
+        refused(&mut c, "app_focus", json!({"app": "Calculator"}));
+        assert_eq!(fx.logged("type"), 0);
+    }
+
+    #[test]
+    fn open_application_binds_pid_for_a_not_running_grant() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        c.send(json!({"id": "acc", "tool": "request_access", "params": {"apps": ["Notes"]}}));
+        let seen = wait_for(&fx.host, requested);
+        let Some(HostEvent::AccessRequested { request, apps }) = seen.into_iter().find(requested)
+        else {
+            unreachable!()
+        };
+        assert_eq!(apps[0].pid, None, "an installed app is a normal candidate");
+        fx.host.answer_access(&request, true);
+        c.recv().unwrap();
+        assert_eq!(
+            c.call("s", "app_screenshot", json!({"app": "Notes"})),
+            json!({"id": "s", "error": "not_running"})
+        );
+        assert_eq!(
+            c.call("o0", "open_application", json!({"app": "Nowhere"})),
+            json!({"id": "o0", "error": "not_granted"})
+        );
+        let opened = c.call("o", "open_application", json!({"app": "Notes"}));
+        assert_eq!(opened["result"]["app"], "Notes", "{opened}");
+        assert_eq!(opened["result"]["launched"], true);
+        assert!(
+            opened["result"].get("pid").is_none(),
+            "no pid reaches the model"
+        );
+        let pid = fx.host.granted()[0].pid.expect("bound");
+        assert!(pid > 0);
+        let shot = c.call("s2", "app_screenshot", json!({"app": "Notes"}));
+        assert_eq!(shot["result"]["window"], 7, "{shot}");
+        // Already running: nothing is launched again.
+        let again = c.call("o2", "open_application", json!({"app": "Notes"}));
+        assert_eq!(again["result"]["launched"], false);
+        assert_eq!(fx.logged("open"), 1);
+        let apps = c.call("l", "list_apps", json!({}));
+        assert_eq!(apps["result"]["apps"][0]["bundle"], "com.apple.TextEdit");
+    }
+
+    #[test]
+    fn ax_find_frames_are_image_pixels() {
+        let fx = fixture();
+        let mut c = shot_session(&fx);
+        let found = c.call(
+            "f",
+            "app_ax_find",
+            json!({"app": "TextEdit", "query": "Save"}),
+        );
+        assert_eq!(
+            found,
+            json!({"id": "f", "result": {"elements": [
+                {"element": "3:0", "role": "AXButton", "label": "Save", "frame": [20.0, 40.0, 60.0, 80.0]}
+            ]}})
+        );
+        let click = c.call(
+            "c",
+            "app_click",
+            json!({"app": "TextEdit", "element": "3:0"}),
+        );
+        let sent = &click["result"]["sent"];
+        assert_eq!(
+            sent["element"],
+            json!({"id": 0, "generation": 3}),
+            "{click}"
+        );
+        assert_eq!(sent["window"], 7);
+        for bad in ["2:0", "x", "3:"] {
+            let out = c.call("c", "app_click", json!({"app": "TextEdit", "element": bad}));
+            assert_ne!(out.get("result"), Some(&Value::Null));
+            assert!(out.get("error").is_some(), "{bad}: {out}");
+        }
+        let both = c.call(
+            "c",
+            "app_click",
+            json!({"app": "TextEdit", "element": "3:0", "x": 1, "y": 1}),
+        );
+        assert_eq!(both, json!({"id": "c", "error": "internal"}));
+        // Zoom: image pixels to window points; the reply is an image, not a new shot.
+        let zoom = c.call(
+            "z",
+            "app_zoom",
+            json!({"app": "TextEdit", "region": [200, 100, 400, 300]}),
+        );
+        let region: Vec<f64> =
+            serde_json::from_value(zoom["result"]["sent"]["region"].clone()).unwrap();
+        assert_eq!(region, vec![100.0, 50.0, 200.0, 150.0]);
+        assert_eq!(zoom["result"]["jpeg"], "BBBB");
+        assert_eq!(zoom["result"]["app"], "TextEdit");
+        let click = c.call(
+            "c2",
+            "app_click",
+            json!({"app": "TextEdit", "x": 800, "y": 300}),
+        );
+        assert_eq!(
+            click["result"]["sent"]["x"].as_f64(),
+            Some(400.0),
+            "shots unchanged by zoom"
+        );
+        // Scroll and drag points are converted too; scroll deltas pass through.
+        let scroll = c.call(
+            "sc",
+            "app_scroll",
+            json!({"app": "TextEdit", "x": 800, "y": 300, "dx": -3, "dy": 120}),
+        );
+        let sent = &scroll["result"]["sent"];
+        assert_eq!(
+            (sent["x"].as_f64(), sent["dy"].as_f64(), sent["dx"].as_f64()),
+            (Some(400.0), Some(120.0), Some(-3.0))
+        );
+        let drag = c.call(
+            "d",
+            "app_drag",
+            json!({"app": "TextEdit", "from": [0, 0], "to": [1600, 1200]}),
+        );
+        assert_eq!(
+            drag,
+            json!({"id": "d", "error": "window_gone"}),
+            "to is outside the image"
+        );
+        let drag = c.call(
+            "d",
+            "app_drag",
+            json!({"app": "TextEdit", "from": [0, 0], "to": [800, 600]}),
+        );
+        let to: Vec<f64> = serde_json::from_value(drag["result"]["sent"]["to"].clone()).unwrap();
+        assert_eq!(to, vec![400.0, 300.0]);
+    }
+
+    #[test]
+    fn three_timeouts_restart_the_helper() {
+        let fx = fixture();
+        fx.host.set_helper_timeout(Duration::from_millis(300));
+        let mut c = shot_session(&fx);
+        for i in 0..3 {
+            let id = format!("k{i}");
+            let out = c.call(&id, "app_key", json!({"app": "TextEdit", "keys": "hang"}));
+            assert_eq!(out, json!({"id": id, "error": "timeout"}));
+        }
+        assert_eq!(fx.host.granted().len(), 1, "a restart keeps the grants");
+        let shot = c.call("s9", "app_screenshot", json!({"app": "TextEdit"}));
+        assert_eq!(shot["result"]["window"], 7, "{shot}");
+        let starts = fx.log().iter().filter(|l| *l == "start").count();
+        assert_eq!(starts, 2, "the stuck helper was replaced");
+    }
+
+    #[test]
+    fn a_reply_resets_the_timeout_count() {
+        let fx = fixture();
+        fx.host.set_helper_timeout(Duration::from_millis(300));
+        let mut c = shot_session(&fx);
+        let timeout = |c: &mut Client, id: &str| {
+            let out = c.call(id, "app_key", json!({"app": "TextEdit", "keys": "slow"}));
+            assert_eq!(out, json!({"id": id, "error": "timeout"}));
+            // Let the helper finish the slow key before the next command.
+            std::thread::sleep(Duration::from_millis(1000));
+        };
+        timeout(&mut c, "k1");
+        let ok = c.call("a", "app_key", json!({"app": "TextEdit", "keys": "a"}));
+        assert!(ok.get("result").is_some(), "{ok}");
+        timeout(&mut c, "k2");
+        timeout(&mut c, "k3");
+        let starts = fx.log().iter().filter(|l| *l == "start").count();
+        assert_eq!(starts, 1, "a reply between timeouts resets the count");
     }
 }
