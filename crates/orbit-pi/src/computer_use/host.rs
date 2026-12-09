@@ -220,7 +220,11 @@ impl State {
     /// Helper command `gen` got no reply in time. After
     /// [`STUCK_AFTER_TIMEOUTS`] in a row the helper is stopped and its other
     /// in-flight commands are answered `timeout`; the next command spawns a
-    /// fresh helper. Grants stay: the apps did not change. Never blocks.
+    /// fresh helper. Grants stay: the apps did not change. Element handles
+    /// do not: the new helper's element table starts its generations over,
+    /// so an old `3:0` could name a different element of a later find.
+    /// Screenshots stay: their window ids and frames are the system's, not
+    /// the helper's. Never blocks.
     fn helper_timed_out(&mut self, gen: u64) {
         if self.helper.as_ref().map(|h| h.gen) != Some(gen) {
             return;
@@ -233,6 +237,9 @@ impl State {
         if let Some(helper) = self.helper.take() {
             helper.stop();
         }
+        // `helper_exited` will see another generation and return early, so
+        // the stopped helper's handles are forgotten here.
+        self.elements.clear();
         let ids: Vec<u64> = self
             .calls
             .iter()
@@ -302,6 +309,10 @@ impl Shared {
                     }
                 }
                 None => {}
+            }
+            // A batch cancelled between its steps queues nothing more.
+            if relay_id.is_some_and(|rid| st.batches.get(rid) == Some(&true)) {
+                return Err(ErrorCode::Cancelled);
             }
             // The helper may have exited since `ensure_helper`.
             let Some(gen) = st.helper.as_ref().map(|h| h.gen) else {
@@ -902,6 +913,7 @@ while IFS= read -r line; do
       case "$line" in
         *'"keys":"hang"'*) sleep 30 </dev/null >/dev/null ;;
         *'"keys":"slow"'*) sleep 1 ;;
+        *'"keys":"slower"'*) sleep 2; echo slower-done >> "$log" ;;
       esac
       printf '{"id":%s,"result":{"sent":%s}}\n' "$id" "$line" ;;
     *'"cmd":"type"'*|*'"cmd":"scroll"'*|*'"cmd":"drag"'*|*'"cmd":"menu"'*|*'"cmd":"focus"'*|*'"cmd":"windows"'*)
@@ -1858,13 +1870,20 @@ done
     #[test]
     fn a_reply_resets_the_timeout_count() {
         let fx = fixture();
-        fx.host.set_helper_timeout(Duration::from_millis(300));
+        fx.host.set_helper_timeout(Duration::from_millis(1000));
         let mut c = shot_session(&fx);
-        let timeout = |c: &mut Client, id: &str| {
-            let out = c.call(id, "app_key", json!({"app": "TextEdit", "keys": "slow"}));
+        let mut slow = 0;
+        let mut timeout = |c: &mut Client, id: &str| {
+            let out = c.call(id, "app_key", json!({"app": "TextEdit", "keys": "slower"}));
             assert_eq!(out, json!({"id": id, "error": "timeout"}));
-            // Let the helper finish the slow key before the next command.
-            std::thread::sleep(Duration::from_millis(1000));
+            // Wait until the helper has finished the slow key, so the next
+            // command is answered at once instead of queuing behind it.
+            slow += 1;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while fx.log().iter().filter(|l| *l == "slower-done").count() < slow {
+                assert!(Instant::now() < deadline, "the slow key never finished");
+                std::thread::sleep(Duration::from_millis(20));
+            }
         };
         timeout(&mut c, "k1");
         let ok = c.call("a", "app_key", json!({"app": "TextEdit", "keys": "a"}));
@@ -1873,5 +1892,28 @@ done
         timeout(&mut c, "k3");
         let starts = fx.log().iter().filter(|l| *l == "start").count();
         assert_eq!(starts, 1, "a reply between timeouts resets the count");
+    }
+
+    #[test]
+    fn a_watchdog_restart_invalidates_element_handles() {
+        let fx = fixture();
+        fx.host.set_helper_timeout(Duration::from_millis(500));
+        let mut c = shot_session(&fx);
+        let found = c.call("f", "app_ax_find", json!({"app": "TextEdit", "query": "Save"}));
+        assert_eq!(found["result"]["elements"][0]["element"], "3:0", "{found}");
+        for i in 0..3 {
+            let id = format!("k{i}");
+            let out = c.call(&id, "app_key", json!({"app": "TextEdit", "keys": "hang"}));
+            assert_eq!(out, json!({"id": id, "error": "timeout"}));
+        }
+        // The fresh helper restarts its generations, so "3:0" must not reach it.
+        let click = c.call("c", "app_click", json!({"app": "TextEdit", "element": "3:0"}));
+        assert_eq!(click, json!({"id": "c", "error": "window_gone"}));
+        assert_eq!(fx.logged("click"), 0, "the stale handle was never sent");
+        // A new find works against the new helper.
+        let again = c.call("f2", "app_ax_find", json!({"app": "TextEdit", "query": "Save"}));
+        assert_eq!(again["result"]["elements"][0]["element"], "3:0", "{again}");
+        let starts = fx.log().iter().filter(|l| *l == "start").count();
+        assert_eq!(starts, 2, "the stuck helper was replaced");
     }
 }
