@@ -202,7 +202,106 @@ enum Policy {
     static func isSecure(chain: [(role: String?, subrole: String?)]) -> Bool {
         chain.contains { $0.role == "AXSecureTextField" || $0.subrole == "AXSecureTextField" }
     }
+
+    static let secureAncestors = 5
+
+    // `start` and at most `levels` of its ancestors, nearest first. Nothing for no start.
+    static func lineage<T>(_ start: T?, levels: Int = secureAncestors, parent: (T) -> T?) -> [T] {
+        guard var current = start else { return [] }
+        var chain = [current]
+        for _ in 0..<max(0, levels) {
+            guard let next = parent(current) else { break }
+            chain.append(next); current = next
+        }
+        return chain
+    }
+
+    // Whether an app at `level` may take `action`. Mirrors the host's Rust `Action`.
+    static func permits(_ level: Level, _ action: Action) -> Bool {
+        switch action {
+        case .observe: true
+        case .click: level != .view
+        case .interact, .focus: level == .full
+        }
+    }
+
+    // A validated click: button, click count and modifier flags.
+    struct ClickSpec: Equatable {
+        let right: Bool
+        let count: Int
+        let flags: UInt64
+
+        // A plain left single/double click is Click-level; anything else is Interact.
+        var action: Action { right || flags != 0 ? .interact : .click }
+    }
+
+    // Defaults: left, 1, no modifiers. Unknown button, count outside 1–2 or an unknown
+    // modifier refuses the whole click.
+    static func clickSpec(button: String?, count: Int?, modifiers: [String]?) throws -> ClickSpec {
+        let right: Bool
+        switch button ?? "left" {
+        case "left": right = false
+        case "right": right = true
+        default: throw Refusal.unavailable
+        }
+        let count = count ?? 1
+        guard (1...2).contains(count), (modifiers?.count ?? 0) <= modifierFlags.count else { throw Refusal.unavailable }
+        var flags: UInt64 = 0
+        for name in modifiers ?? [] {
+            guard let bit = modifierFlags[name.lowercased()] else { throw Refusal.unavailable }
+            flags |= bit
+        }
+        return ClickSpec(right: right, count: count, flags: flags)
+    }
+
+    static let typeLimit = 2000
+
+    // Typed text: not empty, at most 2000 UTF-16 code units.
+    static func typeText(_ text: String?) throws -> String {
+        guard let text, !text.isEmpty, text.utf16.count <= typeLimit else { throw Refusal.unavailable }
+        return text
+    }
+
+    static let repeatRange = 1...50
+
+    static func keyRepeat(_ value: Int?) throws -> Int {
+        let n = value ?? 1
+        guard repeatRange.contains(n) else { throw Refusal.unavailable }
+        return n
+    }
+
+    static let scrollLimit = 2000.0
+
+    // A scroll delta in points, clamped to ±2000 and rounded. Non-finite is refused.
+    static func scrollDelta(_ value: Double?) throws -> Int32 {
+        let v = value ?? 0
+        guard v.isFinite else { throw Refusal.unavailable }
+        return Int32(min(scrollLimit, max(-scrollLimit, v)).rounded())
+    }
+
+    static let dragSteps = 10
+
+    // The dragged-event points from `from` to `to`: `steps` evenly spaced, the last one `to`.
+    static func dragPoints(from: CGPoint, to: CGPoint, steps: Int = dragSteps) -> [CGPoint] {
+        guard steps > 0 else { return [] }
+        return (1...steps).map { i in
+            let t = Double(i) / Double(steps)
+            return i == steps ? to : CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
+        }
+    }
+
+    static let menuDepth = 1...6
+    static let menuItemBytes = 128
+
+    // A menu path: 1–6 plain titles, each at most 128 bytes.
+    static func menuPath(_ path: [String]?) throws -> [String] {
+        guard let path, menuDepth.contains(path.count), path.allSatisfy({ plain($0, bytes: menuItemBytes) }) else { throw Refusal.unavailable }
+        return path
+    }
 }
+
+// What a command does to an app, for the level check (the host's Rust `Action`).
+enum Action { case observe, click, interact, focus }
 
 // The elements of the latest `find`, by id. A `find` starts a new generation for one
 // window; an id from any other generation or window is stale and never resolves to

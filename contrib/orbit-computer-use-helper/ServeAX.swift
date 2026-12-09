@@ -104,6 +104,61 @@ enum AX {
         return nil
     }
 
+    static func bool(_ element: AXUIElement, _ key: String) -> Bool? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == CFBooleanGetTypeID() else { return nil }
+        // Checked: the CF type id above is CFBoolean's.
+        return CFBooleanGetValue((value as! CFBoolean))
+    }
+
+    // The app's focused element. No focus (or an app that has no such attribute) is nil;
+    // an app that does not answer in time is a timeout, never "nothing focused".
+    static func focused(_ app: AXUIElement) throws -> AXUIElement? {
+        var value: CFTypeRef?
+        switch AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value) {
+        case .success:
+            guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+            // Checked: the CF type id above is AXUIElement's.
+            return (value as! AXUIElement)
+        case .noValue, .attributeUnsupported: return nil
+        case .apiDisabled: throw ServeError.permissionAX
+        case .cannotComplete: throw ServeError.timeout
+        default: throw ServeError.unsupportedByApp
+        }
+    }
+
+    // The one secure check click, type and key share: `target` and up to five ancestors,
+    // and the app's focused element and up to five of its ancestors. Any of them with role
+    // or subrole AXSecureTextField refuses the command. Roles are read even of another
+    // process's elements on the chain: reading more can only refuse more.
+    static func requireNotSecure(target: AXUIElement?, app: AXUIElement) throws {
+        let nodes = Policy.lineage(target, parent: parent) + Policy.lineage(try focused(app), parent: parent)
+        let chain = nodes.map { (role: string($0, kAXRoleAttribute), subrole: string($0, kAXSubroleAttribute)) }
+        if Policy.isSecure(chain: chain) { throw ServeError.blocked }
+    }
+
+    // Menu bar → item by exact AXTitle → its menu → item … for each title in `path`. Every
+    // step must be this pid's, enabled and the only item with that title; else
+    // `unsupported_by_app`. Returns the last item, unpressed.
+    static func menuItem(_ app: AXUIElement, pid: pid_t, path: [String]) throws -> AXUIElement {
+        guard var container = single(app, kAXMenuBarAttribute), owned(container, by: pid) else { throw ServeError.unsupportedByApp }
+        var item: AXUIElement?
+        for title in path {
+            if let parentItem = item {
+                // A menu bar item or a submenu item holds its items in one AXMenu child.
+                guard let menu = children(parentItem, limit: 8).first(where: { string($0, kAXRoleAttribute) == kAXMenuRole as String }),
+                      owned(menu, by: pid) else { throw ServeError.unsupportedByApp }
+                container = menu
+            }
+            let matches = children(container, limit: 512).filter { owned($0, by: pid) && string($0, kAXTitleAttribute) == title }
+            guard matches.count == 1, bool(matches[0], kAXEnabledAttribute) != false else { throw ServeError.unsupportedByApp }
+            item = matches[0]
+        }
+        guard let item else { throw ServeError.unsupportedByApp }
+        return item
+    }
+
     struct Found {
         let element: AXUIElement
         let role: String

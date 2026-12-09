@@ -1,5 +1,6 @@
 import AppKit
 @preconcurrency import ApplicationServices
+import Carbon.HIToolbox
 import ScreenCaptureKit
 
 // `orbit-computer-use serve`: a long-lived worker Orbit drives over stdin/stdout JSONL,
@@ -40,6 +41,20 @@ struct ServeRequest: Sendable {
     let target: Int?
     let query: String?
     let region: CGRect?
+    let button: String?
+    let count: Int?
+    let modifiers: [String]?
+    let element: (id: Int, generation: Int)?
+    // An `element` key that is not `{"id","generation"}`: refused, never read as "no element".
+    let badElement: Bool
+    let text: String?
+    let keys: String?
+    let repeats: Int?
+    let dx: Double?
+    let dy: Double?
+    let from: CGPoint?
+    let to: CGPoint?
+    let path: [String]?
 
     static let lineLimit = 64 * 1024
 
@@ -59,6 +74,28 @@ struct ServeRequest: Sendable {
         target = Self.integer(object["target"])
         query = object["query"] as? String
         region = Self.rect(object["region"])
+        button = object["button"] as? String
+        count = Self.integer(object["count"])
+        modifiers = object["modifiers"] as? [String]
+        if let ref = object["element"] as? [String: Any], let id = Self.integer(ref["id"]), let generation = Self.integer(ref["generation"]) {
+            element = (id, generation)
+        } else { element = nil }
+        badElement = object["element"] != nil && element == nil
+        text = object["text"] as? String
+        keys = object["keys"] as? String
+        repeats = Self.integer(object["repeat"])
+        dx = Self.number(object["dx"])
+        dy = Self.number(object["dy"])
+        from = Self.point(object["from"])
+        to = Self.point(object["to"])
+        path = object["path"] as? [String]
+    }
+
+    // `[x, y]`: exactly two numbers, or nothing.
+    private static func point(_ value: Any?) -> CGPoint? {
+        guard let parts = value as? [Any], parts.count == 2 else { return nil }
+        let values = parts.compactMap(Self.number)
+        return values.count == 2 ? CGPoint(x: values[0], y: values[1]) : nil
     }
 
     // `[x, y, w, h]`: exactly four numbers, or nothing.
@@ -302,6 +339,12 @@ private struct InstalledApp {
         case "windows": return try windows(request)
         case "zoom": return try await zoom(request)
         case "find": return try find(request)
+        case "type": return try await typeText(request)
+        case "key": return try await key(request)
+        case "scroll": return try scroll(request)
+        case "drag": return try await drag(request)
+        case "menu": return try menu(request)
+        case "focus": return try focus(request)
         default: throw ServeError.internal
         }
     }
@@ -488,42 +531,287 @@ private struct InstalledApp {
         throw ServeError.internal
     }
 
-    private static func click(_ request: ServeRequest) async throws -> [String: Any] {
+    // MARK: Actions. Each one validates every argument and limit first (nothing is posted
+    // for a refused call), re-checks the pid and the app's level, and posts events only to
+    // the pid (`postToPid`), never the HID tap or the session.
+
+    static let paceMilliseconds = 4
+    static let recheckEvery = 25
+    // A posted unicode string longer than this is cut by the WindowServer.
+    static let unicodeChunk = 20
+
+    // The pid is still the granted app and its level allows `action`.
+    private static func actionApp(_ request: ServeRequest, _ action: Action) throws -> ResolvedApp {
         let resolved = try ResolvedApp.verify(pid: request.pid, bundle: request.bundle)
-        guard resolved.level != .view else { throw ServeError.blocked }
-        guard let id = request.window, let shot = request.frame, let x = request.x, let y = request.y else { throw ServeError.internal }
+        guard Policy.permits(resolved.level, action) else { throw ServeError.blocked }
+        return resolved
+    }
+
+    // A `find` element of this window, still this pid's. Stale ids are `window_gone`.
+    private static func element(_ ref: (id: Int, generation: Int), window: CGWindowID, pid: pid_t) throws -> AXUIElement {
+        let found: AXUIElement
+        do { found = try elements.lookup(id: ref.id, generation: ref.generation, window: window) } catch { throw ServeError.windowGone }
+        guard AX.owned(found, by: pid) else { throw ServeError.windowGone }
+        return found
+    }
+
+    // The point must land on this window, not on another of the app's windows above it.
+    // Other apps' windows may cover it: background events go to the pid, not the screen.
+    private static func requireTopmost(_ point: CGPoint, window id: CGWindowID, pid: pid_t) throws {
+        guard LiveWindow.onScreen().first(where: { $0.pid == pid && $0.bounds.contains(point) })?.id == id else { throw ServeError.windowGone }
+    }
+
+    // Between two posted events of a long run: a short pause (which also observes a
+    // cancel), the app still alive, and every `recheckEvery` steps the policy and, when
+    // given, the secure check again.
+    private static func pace(_ step: Int, _ resolved: ResolvedApp, secure application: AXUIElement?, target: AXUIElement? = nil) async throws {
+        try await Task.sleep(for: .milliseconds(paceMilliseconds))
+        guard !resolved.app.isTerminated else { throw ServeError.windowGone }
+        guard step % recheckEvery == 0 else { return }
+        try requireAutonomous()
+        if let application {
+            guard !IsSecureEventInputEnabled() else { throw ServeError.blocked }
+            try AX.requireNotSecure(target: target, app: application)
+        }
+    }
+
+    // `click`: `x,y` window points (with `frame`) or `element` `{id, generation}` from the
+    // latest `find` of `window`; `button` left|right, `count` 1|2, `modifiers`.
+    private static func click(_ request: ServeRequest) async throws -> [String: Any] {
+        let spec = try Policy.clickSpec(button: request.button, count: request.count, modifiers: request.modifiers)
+        guard let id = request.window, !request.badElement else { throw ServeError.internal }
+        let resolved = try actionApp(request, spec.action)
         let pid = resolved.app.processIdentifier
         guard AXIsProcessTrusted() else { throw ServeError.permissionAX }
-        let point = try Policy.mapPoint(x: x, y: y, shot: shot, now: LiveWindow.find(id, pid: pid).bounds)
-        // The point must land on this window, not on another of the app's windows above it.
-        // Other apps' windows may cover it: background clicks go to the pid, not the screen.
-        guard LiveWindow.onScreen().first(where: { $0.pid == pid && $0.bounds.contains(point) })?.id == id else { throw ServeError.windowGone }
-
+        let live = try LiveWindow.find(id, pid: pid)
         let application = AX.application(pid)
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(application, Float(point.x), Float(point.y), &hit) == .success,
-              let hit, AX.owned(hit, by: pid) else { throw ServeError.unsupportedByApp }
+        let target: AXUIElement, point: CGPoint
+        if let ref = request.element {
+            target = try element(ref, window: id, pid: pid)
+            // Posted clicks land at its centre, which must still be inside the window.
+            guard let frame = AX.frame(target), frame.width > 0, frame.height > 0 else { throw ServeError.unsupportedByApp }
+            point = CGPoint(x: frame.midX, y: frame.midY)
+            guard live.bounds.contains(point) else { throw ServeError.windowGone }
+        } else {
+            guard let shot = request.frame, let x = request.x, let y = request.y else { throw ServeError.internal }
+            point = try Policy.mapPoint(x: x, y: y, shot: shot, now: live.bounds)
+            try requireTopmost(point, window: id, pid: pid)
+            var hit: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(application, Float(point.x), Float(point.y), &hit) == .success,
+                  let hit, AX.owned(hit, by: pid) else { throw ServeError.unsupportedByApp }
+            target = hit
+        }
         // Password fields report AXSecureTextField as their subrole (some apps as the role).
-        let secure = kAXSecureTextFieldSubrole as String
-        if AX.string(hit, kAXRoleAttribute) == secure || AX.string(hit, kAXSubroleAttribute) == secure { throw ServeError.blocked }
+        try AX.requireNotSecure(target: target, app: application)
         try Task.checkCancellation()
 
-        // The element itself or its nearest ancestor within 3 levels that offers AXPress.
-        var candidate: AXUIElement? = hit
-        for _ in 0...3 {
-            guard let element = candidate, AX.owned(element, by: pid) else { break }
-            if AX.pressable(element) {
-                guard AXUIElementPerformAction(element, kAXPressAction as CFString) == .success else { throw ServeError.unsupportedByApp }
-                return ["method": "ax"]
+        if spec == Policy.ClickSpec(right: false, count: 1, flags: 0) {
+            // The element itself (or, for a point, its nearest ancestor within 3 levels) that offers AXPress.
+            var candidate: AXUIElement? = target
+            for _ in 0...(request.element == nil ? 3 : 0) {
+                guard let element = candidate, AX.owned(element, by: pid) else { break }
+                if AX.pressable(element) {
+                    guard AXUIElementPerformAction(element, kAXPressAction as CFString) == .success else { throw ServeError.unsupportedByApp }
+                    return ["method": "ax"]
+                }
+                candidate = AX.parent(element)
             }
-            candidate = AX.parent(element)
+        }
+        if request.element != nil { try requireTopmost(point, window: id, pid: pid) }
+        try postClick(point, pid: pid, spec)
+        return ["method": "event"]
+    }
+
+    // Down/up pairs (two for a double click, with the click state 1 then 2), all built before any is posted.
+    private static func postClick(_ point: CGPoint, pid: pid_t, _ spec: Policy.ClickSpec) throws {
+        guard CGPreflightPostEventAccess() else { throw ServeError.permissionEvents }
+        let (down, up, button): (CGEventType, CGEventType, CGMouseButton) =
+            spec.right ? (.rightMouseDown, .rightMouseUp, .right) : (.leftMouseDown, .leftMouseUp, .left)
+        var events: [CGEvent] = []
+        for n in 1...spec.count {
+            for type in [down, up] {
+                guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button) else { throw ServeError.internal }
+                event.setIntegerValueField(.mouseEventClickState, value: Int64(n))
+                // Explicit, so a modifier the user is holding never rides along.
+                event.flags = CGEventFlags(rawValue: spec.flags)
+                events.append(event)
+            }
+        }
+        for event in events { event.postToPid(pid) }
+    }
+
+    // `type`: into `element` (focused first) or the app's focused element. Sets the
+    // selected text (inserts at the caret) when the element allows it, else posts one
+    // unicode key event pair per character to the pid.
+    private static func typeText(_ request: ServeRequest) async throws -> [String: Any] {
+        let text = try Policy.typeText(request.text)
+        guard let id = request.window, !request.badElement else { throw ServeError.internal }
+        let resolved = try actionApp(request, .interact)
+        let pid = resolved.app.processIdentifier
+        guard AXIsProcessTrusted() else { throw ServeError.permissionAX }
+        _ = try LiveWindow.find(id, pid: pid)
+        guard !IsSecureEventInputEnabled() else { throw ServeError.blocked }
+        let application = AX.application(pid)
+        let given = try request.element.map { try element($0, window: id, pid: pid) }
+        guard let target = try given ?? AX.focused(application), AX.owned(target, by: pid) else { throw ServeError.unsupportedByApp }
+        try AX.requireNotSecure(target: target, app: application)
+        if let given {
+            _ = AXUIElementSetAttributeValue(given, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            // Focus moved: check the new focus chain too.
+            try AX.requireNotSecure(target: given, app: application)
+        }
+        try Task.checkCancellation()
+
+        var settable: DarwinBoolean = false
+        if AXUIElementIsAttributeSettable(target, kAXSelectedTextAttribute as CFString, &settable) == .success, settable.boolValue,
+           AXUIElementSetAttributeValue(target, kAXSelectedTextAttribute as CFString, text as CFString) == .success {
+            return ["method": "ax"]
         }
 
+        // Key events go to whatever has focus, so a given element must have taken it.
+        if let given { guard let now = try AX.focused(application), CFEqual(now, given) else { throw ServeError.unsupportedByApp } }
         guard CGPreflightPostEventAccess() else { throw ServeError.permissionEvents }
-        guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
-              let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else { throw ServeError.internal }
-        down.postToPid(pid)
-        up.postToPid(pid)
+        var pairs: [(CGEvent, CGEvent)] = []
+        for character in text {
+            // Return and tab go as their own keys; everything else as its unicode string.
+            let code: CGKeyCode = character == "\n" || character == "\r\n" || character == "\r" ? 36 : character == "\t" ? 48 : 0
+            let units = Array((code == 36 ? "\r" : String(character)).utf16)
+            for start in stride(from: 0, to: units.count, by: unicodeChunk) {
+                let chunk = Array(units[start..<min(start + unicodeChunk, units.count)])
+                guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
+                      let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else { throw ServeError.internal }
+                for event in [down, up] {
+                    event.flags = []
+                    event.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+                }
+                pairs.append((down, up))
+            }
+        }
+        for (step, (down, up)) in pairs.enumerated() {
+            if step > 0 { try await pace(step, resolved, secure: application, target: target) }
+            guard !IsSecureEventInputEnabled() else { throw ServeError.blocked }
+            down.postToPid(pid)
+            up.postToPid(pid)
+        }
         return ["method": "event"]
+    }
+
+    // `key`: `keys` (`parseKeys`, ≤ 16 combos) pressed `repeat` (1–50) times, to the pid.
+    private static func key(_ request: ServeRequest) async throws -> [String: Any] {
+        let strokes = try Policy.parseKeys(request.keys ?? "")
+        let times = try Policy.keyRepeat(request.repeats)
+        guard let id = request.window else { throw ServeError.internal }
+        let resolved = try actionApp(request, .interact)
+        let pid = resolved.app.processIdentifier
+        guard AXIsProcessTrusted() else { throw ServeError.permissionAX }
+        _ = try LiveWindow.find(id, pid: pid)
+        guard !IsSecureEventInputEnabled() else { throw ServeError.blocked }
+        let application = AX.application(pid)
+        try AX.requireNotSecure(target: nil, app: application)
+        guard CGPreflightPostEventAccess() else { throw ServeError.permissionEvents }
+        var pairs: [(CGEvent, CGEvent)] = []
+        for stroke in strokes {
+            guard let down = CGEvent(keyboardEventSource: nil, virtualKey: stroke.keyCode, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: nil, virtualKey: stroke.keyCode, keyDown: false) else { throw ServeError.internal }
+            down.flags = CGEventFlags(rawValue: stroke.flags)
+            up.flags = CGEventFlags(rawValue: stroke.flags)
+            pairs.append((down, up))
+        }
+        try Task.checkCancellation()
+        var step = 0
+        for _ in 0..<times {
+            for (down, up) in pairs {
+                if step > 0 { try await pace(step, resolved, secure: application) }
+                guard !IsSecureEventInputEnabled() else { throw ServeError.blocked }
+                down.postToPid(pid)
+                up.postToPid(pid)
+                step += 1
+            }
+        }
+        return [:]
+    }
+
+    // `scroll`: a pixel wheel event at `x,y` (window points). Positive `dy` scrolls down
+    // (reveals what is below), positive `dx` right; each clamped to ±2000.
+    private static func scroll(_ request: ServeRequest) throws -> [String: Any] {
+        let dx = try Policy.scrollDelta(request.dx), dy = try Policy.scrollDelta(request.dy)
+        guard let id = request.window, let shot = request.frame, let x = request.x, let y = request.y else { throw ServeError.internal }
+        let resolved = try actionApp(request, .click)
+        let pid = resolved.app.processIdentifier
+        let point = try Policy.mapPoint(x: x, y: y, shot: shot, now: LiveWindow.find(id, pid: pid).bounds)
+        try requireTopmost(point, window: id, pid: pid)
+        guard CGPreflightPostEventAccess() else { throw ServeError.permissionEvents }
+        // CGEvent wheel deltas are the other way round: positive wheel1 scrolls up.
+        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: -dy, wheel2: -dx, wheel3: 0) else { throw ServeError.internal }
+        event.location = point
+        event.flags = []
+        try Task.checkCancellation()
+        event.postToPid(pid)
+        return [:]
+    }
+
+    // `drag`: left down at `from`, ten dragged events, up at `to` (window points). A cancel
+    // mid-drag releases where the pointer last was, so nothing is dropped on `to`.
+    private static func drag(_ request: ServeRequest) async throws -> [String: Any] {
+        guard let id = request.window, let shot = request.frame, let from = request.from, let to = request.to else { throw ServeError.internal }
+        let resolved = try actionApp(request, .interact)
+        let pid = resolved.app.processIdentifier
+        let bounds = try LiveWindow.find(id, pid: pid).bounds
+        let start = try Policy.mapPoint(x: from.x, y: from.y, shot: shot, now: bounds)
+        let end = try Policy.mapPoint(x: to.x, y: to.y, shot: shot, now: bounds)
+        try requireTopmost(start, window: id, pid: pid)
+        guard CGPreflightPostEventAccess() else { throw ServeError.permissionEvents }
+        func mouse(_ type: CGEventType, _ point: CGPoint) throws -> CGEvent {
+            guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { throw ServeError.internal }
+            event.flags = []
+            return event
+        }
+        let down = try mouse(.leftMouseDown, start)
+        let moves = try Policy.dragPoints(from: start, to: end).map { (point: $0, event: try mouse(.leftMouseDragged, $0)) }
+        try Task.checkCancellation()
+        down.postToPid(pid)
+        var last = start
+        do {
+            for move in moves {
+                try await pace(1, resolved, secure: nil)
+                move.event.postToPid(pid)
+                last = move.point
+            }
+        } catch {
+            // Never leave the button down; release in place, not on the target.
+            if let release = try? mouse(.leftMouseUp, last) { release.postToPid(pid) }
+            throw error
+        }
+        try mouse(.leftMouseUp, end).postToPid(pid)
+        return [:]
+    }
+
+    // `menu`: press the item at `path` (exact titles from the menu bar down).
+    private static func menu(_ request: ServeRequest) throws -> [String: Any] {
+        let path = try Policy.menuPath(request.path)
+        let resolved = try actionApp(request, .interact)
+        let pid = resolved.app.processIdentifier
+        guard AXIsProcessTrusted() else { throw ServeError.permissionAX }
+        let item = try AX.menuItem(AX.application(pid), pid: pid, path: path)
+        try Task.checkCancellation()
+        guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else { throw ServeError.unsupportedByApp }
+        return [:]
+    }
+
+    // `focus`: raise the window and activate the app. The only command that takes focus.
+    private static func focus(_ request: ServeRequest) throws -> [String: Any] {
+        guard let id = request.window else { throw ServeError.internal }
+        let resolved = try actionApp(request, .focus)
+        let pid = resolved.app.processIdentifier
+        guard AXIsProcessTrusted() else { throw ServeError.permissionAX }
+        let live = try LiveWindow.find(id, pid: pid)
+        let title = LiveWindow.all(pid: pid).first(where: { $0.id == id })?.title
+        let window = try AX.window(pid: pid, bounds: live.bounds, title: title)
+        try Task.checkCancellation()
+        guard AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success else { throw ServeError.unsupportedByApp }
+        let activated: Bool
+        if #available(macOS 14, *) { activated = resolved.app.activate() } else { activated = resolved.app.activate(options: []) }
+        guard activated else { throw ServeError.unsupportedByApp }
+        return [:]
     }
 }

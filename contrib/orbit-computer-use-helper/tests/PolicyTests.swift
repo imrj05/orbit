@@ -190,7 +190,50 @@ import Foundation
         print("zoom_dimensions_double_up_to_the_cap ok")
     }
 
+    static func action_limits_are_checked_before_acting() throws {
+        func refused(_ body: () throws -> Void) -> Bool { do { try body(); return false } catch Refusal.unavailable { return true } catch { return false } }
+        // Levels: view observes only; click adds plain clicks and scroll; full does everything.
+        for (level, allowed) in [(Level.view, [Action.observe]), (.click, [.observe, .click]), (.full, [.observe, .click, .interact, .focus])] {
+            for action in [Action.observe, .click, .interact, .focus] { precondition(Policy.permits(level, action) == allowed.contains(action)) }
+        }
+        let plain = try Policy.clickSpec(button: nil, count: nil, modifiers: nil)
+        precondition(plain == Policy.ClickSpec(right: false, count: 1, flags: 0) && plain.action == .click)
+        precondition(try! Policy.clickSpec(button: "left", count: 2, modifiers: []).action == .click)
+        precondition(try! Policy.clickSpec(button: "right", count: 1, modifiers: nil).action == .interact)
+        let modified = try Policy.clickSpec(button: "left", count: 1, modifiers: ["cmd", "Shift"])
+        precondition(modified.flags == 0x100000 | 0x20000 && modified.action == .interact)
+        precondition(refused { _ = try Policy.clickSpec(button: "middle", count: 1, modifiers: nil) })
+        precondition(refused { _ = try Policy.clickSpec(button: nil, count: 3, modifiers: nil) })
+        precondition(refused { _ = try Policy.clickSpec(button: nil, count: 0, modifiers: nil) })
+        precondition(refused { _ = try Policy.clickSpec(button: nil, count: 1, modifiers: ["hyper"]) })
+        // Text: 1–2000 UTF-16 units (an emoji is two).
+        precondition(try! Policy.typeText(String(repeating: "a", count: 2000)).utf16.count == 2000)
+        precondition(try! Policy.typeText(String(repeating: "😀", count: 1000)).utf16.count == 2000)
+        precondition(refused { _ = try Policy.typeText(String(repeating: "😀", count: 1000) + "a") })
+        precondition(refused { _ = try Policy.typeText("") } && refused { _ = try Policy.typeText(nil) })
+        let repeats = try [Policy.keyRepeat(nil), Policy.keyRepeat(50)]
+        precondition(repeats == [1, 50])
+        precondition(refused { _ = try Policy.keyRepeat(0) } && refused { _ = try Policy.keyRepeat(51) })
+        let deltas = try [Policy.scrollDelta(5000), Policy.scrollDelta(-5000), Policy.scrollDelta(12.4), Policy.scrollDelta(nil)]
+        precondition(deltas == [2000, -2000, 12, 0])
+        precondition(refused { _ = try Policy.scrollDelta(.nan) } && refused { _ = try Policy.scrollDelta(.infinity) })
+        let points = Policy.dragPoints(from: CGPoint(x: 0, y: 100), to: CGPoint(x: 100, y: 0))
+        func at(_ i: Int, _ x: Double, _ y: Double) -> Bool { points[i].x == x && points[i].y == y }
+        precondition(points.count == 10 && at(0, 10, 90) && at(4, 50, 50) && at(9, 100, 0))
+        precondition(try! Policy.menuPath(["File", "New"]) == ["File", "New"])
+        precondition(refused { _ = try Policy.menuPath([]) } && refused { _ = try Policy.menuPath(nil) })
+        precondition(refused { _ = try Policy.menuPath(Array(repeating: "A", count: 7)) })
+        precondition(refused { _ = try Policy.menuPath(["File", String(repeating: "x", count: 129)]) })
+        precondition(refused { _ = try Policy.menuPath(["File\nQuit"]) } && refused { _ = try Policy.menuPath([" "]) })
+        // The secure chain: the start plus at most five ancestors, nearest first.
+        precondition(Policy.lineage(10) { $0 > 0 ? $0 - 1 : nil } == [10, 9, 8, 7, 6, 5])
+        precondition(Policy.lineage(2) { $0 > 0 ? $0 - 1 : nil } == [2, 1, 0])
+        precondition(Policy.lineage(nil as Int?) { $0 - 1 }.isEmpty)
+        print("action_limits_are_checked_before_acting ok")
+    }
+
     static func main() throws {
+        try action_limits_are_checked_before_acting()
         try zoom_dimensions_double_up_to_the_cap()
         try element_table_rejects_other_generation()
         try parse_keys_is_all_or_nothing()
