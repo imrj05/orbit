@@ -564,17 +564,26 @@ private struct InstalledApp {
     // Between two posted events of a long run: a short pause (which also observes a
     // cancel; `settle` waits longer, for focus to move after a focus-moving key), the app
     // still alive, every `recheckEvery` steps the policy, and, when `application` is given,
-    // the full secure check before every pair. Secure event input only covers the active
-    // app, so a background app's focused chain is the check that counts: a Tab inside one
-    // call may have just focused a password field.
-    private static func pace(_ step: Int, _ resolved: ResolvedApp, secure application: AXUIElement?, target: AXUIElement? = nil, settle: Bool = false) async throws {
+    // the secure check before every pair. Secure event input only covers the active app, so
+    // a background app's focused chain is the check that counts: a Tab inside one call may
+    // have just focused a password field. The full chain is read only when the focused
+    // element changed since the last check (`verified`), so long text stays cheap.
+    private static func pace(_ step: Int, _ resolved: ResolvedApp, secure application: AXUIElement?, verified: inout AXUIElement?, settle: Bool = false) async throws {
         try await Task.sleep(for: .milliseconds(settle ? Policy.focusSettleMilliseconds : paceMilliseconds))
         guard !resolved.app.isTerminated else { throw ServeError.windowGone }
         if step % recheckEvery == 0 { try requireAutonomous() }
         if let application {
             guard !IsSecureEventInputEnabled() else { throw ServeError.blocked }
-            try AX.requireNotSecure(target: target, app: application)
+            try secureFocus(application, verified: &verified)
         }
+    }
+
+    // The focused chain, re-read in full only when focus moved to a different element.
+    private static func secureFocus(_ application: AXUIElement, verified: inout AXUIElement?) throws {
+        let now = try AX.focused(application)
+        if let now, let seen = verified, CFEqual(now, seen) { return }
+        try AX.requireNotSecure(target: nil, app: application)
+        verified = now
     }
 
     // `click`: `x,y` window points (with `frame`) or `element` `{id, generation}` from the
@@ -656,6 +665,9 @@ private struct InstalledApp {
         _ = try LiveWindow.find(id, pid: pid)
         guard !IsSecureEventInputEnabled() else { throw ServeError.blocked }
         let application = AX.application(pid)
+        // A previous call (a batch step's tab or click) may have just moved focus: let it
+        // settle before the first check.
+        try await Task.sleep(for: .milliseconds(Policy.focusSettleMilliseconds))
         let given = try request.element.map { try element($0, window: id, pid: pid) }
         guard let target = try given ?? AX.focused(application), AX.owned(target, by: pid) else { throw ServeError.unsupportedByApp }
         try AX.requireNotSecure(target: target, app: application)
@@ -691,10 +703,11 @@ private struct InstalledApp {
                 pairs.append((down, up, Policy.movesFocus(KeyStroke(keyCode: code, flags: 0))))
             }
         }
+        var verified: AXUIElement? = nil
         for (step, pair) in pairs.enumerated() {
             // Before every pair after the first (checked above): the focused chain again,
             // after a settle when the previous pair was a tab or return.
-            if step > 0 { try await pace(step, resolved, secure: application, target: target, settle: pairs[step - 1].movesFocus) }
+            if step > 0 { try await pace(step, resolved, secure: application, verified: &verified, settle: pairs[step - 1].movesFocus) }
             guard !IsSecureEventInputEnabled() else { throw ServeError.blocked }
             pair.down.postToPid(pid)
             pair.up.postToPid(pid)
@@ -713,7 +726,11 @@ private struct InstalledApp {
         _ = try LiveWindow.find(id, pid: pid)
         guard !IsSecureEventInputEnabled() else { throw ServeError.blocked }
         let application = AX.application(pid)
-        try AX.requireNotSecure(target: nil, app: application)
+        // A previous call (a batch step's tab or click) may have just moved focus: let it
+        // settle before the first check.
+        try await Task.sleep(for: .milliseconds(Policy.focusSettleMilliseconds))
+        var verified: AXUIElement? = nil
+        try secureFocus(application, verified: &verified)
         guard CGPreflightPostEventAccess() else { throw ServeError.permissionEvents }
         var pairs: [(down: CGEvent, up: CGEvent, movesFocus: Bool)] = []
         for stroke in strokes {
@@ -730,7 +747,7 @@ private struct InstalledApp {
             for pair in pairs {
                 // Before every pair after the first (checked above): the focused chain
                 // again, after a settle when the previous key may have moved focus.
-                if step > 0 { try await pace(step, resolved, secure: application, settle: lastMovedFocus) }
+                if step > 0 { try await pace(step, resolved, secure: application, verified: &verified, settle: lastMovedFocus) }
                 guard !IsSecureEventInputEnabled() else { throw ServeError.blocked }
                 pair.down.postToPid(pid)
                 pair.up.postToPid(pid)
@@ -783,7 +800,8 @@ private struct InstalledApp {
         var last = start
         do {
             for move in moves {
-                try await pace(1, resolved, secure: nil)
+                var unused: AXUIElement? = nil
+                try await pace(1, resolved, secure: nil, verified: &unused)
                 move.event.postToPid(pid)
                 last = move.point
             }

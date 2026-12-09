@@ -1853,14 +1853,17 @@ done
     #[test]
     fn three_timeouts_restart_the_helper() {
         let fx = fixture();
-        fx.host.set_helper_timeout(Duration::from_millis(300));
         let mut c = shot_session(&fx);
+        // Short only around the hanging keys, so spawn latency under a loaded
+        // parallel run can't time out the setup or the recovery calls.
+        fx.host.set_helper_timeout(Duration::from_millis(300));
         for i in 0..3 {
             let id = format!("k{i}");
             let out = c.call(&id, "app_key", json!({"app": "TextEdit", "keys": "hang"}));
             assert_eq!(out, json!({"id": id, "error": "timeout"}));
         }
         assert_eq!(fx.host.granted().len(), 1, "a restart keeps the grants");
+        fx.host.set_helper_timeout(relay::HELPER_TIMEOUT);
         let shot = c.call("s9", "app_screenshot", json!({"app": "TextEdit"}));
         assert_eq!(shot["result"]["window"], 7, "{shot}");
         let starts = fx.log().iter().filter(|l| *l == "start").count();
@@ -1870,8 +1873,8 @@ done
     #[test]
     fn a_reply_resets_the_timeout_count() {
         let fx = fixture();
-        fx.host.set_helper_timeout(Duration::from_millis(1000));
         let mut c = shot_session(&fx);
+        fx.host.set_helper_timeout(Duration::from_millis(1000));
         let mut slow = 0;
         let mut timeout = |c: &mut Client, id: &str| {
             let out = c.call(id, "app_key", json!({"app": "TextEdit", "keys": "slower"}));
@@ -1897,15 +1900,16 @@ done
     #[test]
     fn a_watchdog_restart_invalidates_element_handles() {
         let fx = fixture();
-        fx.host.set_helper_timeout(Duration::from_millis(500));
         let mut c = shot_session(&fx);
         let found = c.call("f", "app_ax_find", json!({"app": "TextEdit", "query": "Save"}));
         assert_eq!(found["result"]["elements"][0]["element"], "3:0", "{found}");
+        fx.host.set_helper_timeout(Duration::from_millis(500));
         for i in 0..3 {
             let id = format!("k{i}");
             let out = c.call(&id, "app_key", json!({"app": "TextEdit", "keys": "hang"}));
             assert_eq!(out, json!({"id": id, "error": "timeout"}));
         }
+        fx.host.set_helper_timeout(relay::HELPER_TIMEOUT);
         // The fresh helper restarts its generations, so "3:0" must not reach it.
         let click = c.call("c", "app_click", json!({"app": "TextEdit", "element": "3:0"}));
         assert_eq!(click, json!({"id": "c", "error": "window_gone"}));
