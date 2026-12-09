@@ -354,7 +354,7 @@ test("socket env registers every relay tool with strict schemas alongside comput
   const { tools, events } = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path } });
   assert.deepEqual(Object.keys(tools).sort(), ["computer_use", ...RELAY_TOOLS].sort());
   for (const name of RELAY_TOOLS) assert.equal(tools[name].parameters.additionalProperties, false);
-  assert.match(tools.app_click.description, /pixels within the latest app_screenshot/);
+  assert.match(tools.app_click.description, /pixels in the latest app_screenshot/);
   for (const fn of events.session_shutdown) fn();
   srv.close();
 });
@@ -375,8 +375,8 @@ test("relay tools format results; the screenshot is an image", async () => {
   assert.equal((await run("request_access", { apps: ["Later"] })).content[0].text,
     "Granted: none. Denied: none. Not available: Ghost (not running), Keychain Access (Orbit does not allow controlling it).");
   const shot = await run("app_screenshot", { app: "TextEdit" });
-  assert.deepEqual(shot.content, [{ type: "image", mimeType: "image/jpeg", data: "QUJD" }]);
-  assert.deepEqual(shot.details, { window: 7, frame: [0, 0, 100, 50] });
+  assert.deepEqual(shot.content[0], { type: "image", mimeType: "image/jpeg", data: "QUJD" });
+  assert.deepEqual(shot.details, { window: 7, frame: [0, 0, 100, 50], size: [200, 100] });
   assert.equal((await run("app_click", { app: "TextEdit", x: 3, y: 4 })).content[0].text, "Clicked at (3, 4) in TextEdit.");
   for (const fn of events.session_shutdown) fn();
   srv.close();
@@ -392,5 +392,164 @@ test("request_access carries maxLevel view in plan/ask and on an unreadable stor
     assert.equal(seen.at(-1).maxLevel, expected, mode);
     for (const fn of events.session_shutdown) fn();
   }
+  srv.close();
+});
+
+// ---- milestone 2: every app tool ----
+import { ERROR_TEXT } from "./relay.js";
+
+const M2_TOOLS = [
+  "list_apps", "open_application", "app_list_windows", "app_zoom", "app_ax_find", "app_type",
+  "app_key", "app_scroll", "app_drag", "app_menu", "app_focus", "app_batch",
+];
+
+test("RELAY_TOOLS lists every app tool, and no schema mentions a pid", async () => {
+  for (const name of M2_TOOLS) assert.ok(RELAY_TOOLS.includes(name), name);
+  const srv = await relayServer(() => {});
+  const { tools, events } = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path } });
+  for (const name of RELAY_TOOLS) {
+    assert.ok(tools[name], name);
+    assert.doesNotMatch(JSON.stringify(tools[name].parameters), /pid/i, name);
+  }
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
+
+test("schemas carry the host's limits as JSON-schema bounds", async () => {
+  const srv = await relayServer(() => {});
+  const { tools, events } = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path } });
+  const p = (name) => tools[name].parameters.properties;
+  assert.equal(p("app_type").text.maxLength, 2000);
+  assert.equal(p("app_type").text.minLength, 1);
+  assert.deepEqual([p("app_key").repeat.minimum, p("app_key").repeat.maximum], [1, 50]);
+  assert.deepEqual([p("app_batch").steps.minItems, p("app_batch").steps.maxItems], [1, 20]);
+  assert.equal(p("app_ax_find").query.maxLength, 200);
+  assert.deepEqual([p("app_menu").path.minItems, p("app_menu").path.maxItems, p("app_menu").path.items.maxLength], [1, 6, 128]);
+  assert.deepEqual(p("app_click").button.enum, ["left", "right"]);
+  assert.deepEqual(p("app_click").count.enum, [1, 2]);
+  assert.deepEqual([p("app_zoom").region.minItems, p("app_zoom").region.maxItems], [4, 4]);
+  assert.deepEqual(tools.app_click.parameters.required, ["app"]);
+  assert.deepEqual(tools.app_scroll.parameters.required, ["app", "x", "y", "dx", "dy"]);
+  assert.deepEqual(tools.app_drag.parameters.required, ["app", "from", "to"]);
+  assert.deepEqual(tools.list_apps.parameters.required, []);
+  const steps = p("app_batch").steps.items.properties.tool.enum;
+  for (const banned of ["app_batch", "app_release", "request_access", "list_apps", "open_application"]) assert.ok(!steps.includes(banned), banned);
+  assert.match(tools.app_scroll.description, /positive dy scrolls down/i);
+  assert.match(tools.app_scroll.description, /positive dx scrolls right/i);
+  assert.match(tools.app_focus.description, /front/);
+  assert.match(tools.app_focus.description, /keyboard focus from the user/);
+  for (const name of ["app_key", "app_type", "app_focus"]) assert.match(tools[name].description, /app_screenshot first/, name);
+  assert.match(tools.open_application.description, /app_screenshot/);
+  assert.match(tools.app_batch.description, /20/);
+  assert.match(tools.app_batch.description, /stops at the first error/);
+  assert.match(tools.app_ax_find.description, /app_click/);
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
+
+function m2Server(results, seen = []) {
+  return relayServer((m, s) => {
+    seen.push(m);
+    const r = typeof results === "function" ? results(m) : results[m.tool];
+    reply(s, r?.error ? { id: m.id, error: r.error } : { id: m.id, result: r });
+  });
+}
+
+test("app_screenshot and app_zoom return the image plus a text block with window id and size", async () => {
+  const srv = await m2Server({
+    app_screenshot: { window: 7, frame: [0, 0, 100, 50], size: [200, 100], jpeg: "QUJD", app: "TextEdit" },
+    app_zoom: { jpeg: "Wlpa", size: [400, 300], app: "TextEdit" },
+  });
+  const { run, events } = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path }, mode: "build" });
+  const shot = await run("app_screenshot", { app: "textedit" });
+  assert.deepEqual(shot.content, [
+    { type: "image", mimeType: "image/jpeg", data: "QUJD" },
+    { type: "text", text: "TextEdit window 7, 200×100 px. Coordinates for app_* tools are pixels in this image." },
+  ]);
+  const zoom = await run("app_zoom", { app: "textedit", region: [0, 0, 20, 10] });
+  assert.deepEqual(zoom.content, [
+    { type: "image", mimeType: "image/jpeg", data: "Wlpa" },
+    { type: "text", text: "TextEdit window 7, 400×300 px. This zoom is for reading only; use app_screenshot coordinates to act." },
+  ]);
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
+
+test("plain app tools forward params unchanged and describe results without pids", async () => {
+  const seen = [];
+  const srv = await m2Server({
+    list_apps: { apps: [{ name: "Notes", bundle: "com.apple.Notes", running: false }, { name: "TextEdit", bundle: "com.apple.TextEdit", running: true }] },
+    open_application: { app: "Notes", launched: true },
+    app_list_windows: { app: "Notes", windows: [{ window: 3, title: "Inbox", frame: [0, 0, 10, 10], onscreen: true }] },
+    app_ax_find: { elements: [{ element: "4:12", role: "AXButton", label: "Save", frame: [10, 20, 30, 40] }] },
+    app_click: { method: "ax" },
+    app_type: { method: "event" },
+    app_key: {}, app_scroll: {}, app_drag: {}, app_menu: {}, app_focus: {},
+  }, seen);
+  const { run, events } = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path }, mode: "build" });
+  const text = async (name, params) => (await run(name, params)).content[0].text;
+  assert.equal(await text("list_apps", {}), "Running: TextEdit (com.apple.TextEdit). Not running: Notes (com.apple.Notes).");
+  assert.match(await text("open_application", { app: "Notes" }), /^Opened Notes\. Call app_screenshot/);
+  assert.match(await text("app_list_windows", { app: "Notes" }), /window 3: "Inbox"/);
+  assert.match(await text("app_ax_find", { app: "Notes", query: "Save" }), /4:12 AXButton "Save" at \[10, 20, 30, 40\]/);
+  const params = {
+    app_click: { app: "Notes", element: "4:12", button: "right", count: 2, modifiers: ["cmd"], window: 3 },
+    app_type: { app: "Notes", text: "hi", element: "4:12" },
+    app_key: { app: "Notes", keys: "cmd+s return", repeat: 2 },
+    app_scroll: { app: "Notes", x: 5, y: 6, dx: 0, dy: 120 },
+    app_drag: { app: "Notes", from: [1, 2], to: [3, 4] },
+    app_menu: { app: "Notes", path: ["File", "New Note"] },
+    app_focus: { app: "Notes" },
+  };
+  for (const [name, p] of Object.entries(params)) {
+    assert.ok(typeof (await text(name, p)) === "string", name);
+    assert.deepEqual(seen.at(-1).params, p, name);
+  }
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
+
+test("app_type over 2000 UTF-16 units and app_key over 16 combos fail before the relay", async () => {
+  const seen = [];
+  const srv = await m2Server({ app_type: {}, app_key: {} }, seen);
+  const { run, events } = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path }, mode: "build" });
+  await assert.rejects(run("app_type", { app: "A", text: "😀".repeat(1001) }), /2000/);
+  await assert.rejects(run("app_key", { app: "A", keys: Array(17).fill("a").join(" ") }), /16/);
+  await assert.rejects(run("app_ax_find", { app: "A", query: "é".repeat(101) }), /200 bytes/);
+  await assert.rejects(run("app_menu", { app: "A", path: ["é".repeat(65)] }), /128 bytes/);
+  assert.equal(seen.length, 0);
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
+
+test("app_batch lists each step, passes error codes through, and ends with the last image", async () => {
+  const seen = [];
+  const srv = await m2Server((m) => (m.params.steps[1].tool === "app_type"
+    ? { steps: [{ tool: "app_key", ok: true, result: {} }, { tool: "app_type", ok: false, error: "not_granted" }], stopped_at: 1 }
+    : { steps: [{ tool: "app_key", ok: true, result: {} }, { tool: "app_screenshot", ok: true, result: { window: 7, frame: [0, 0, 1, 1], size: [200, 100], app: "TextEdit" } }], last_image: "QUJD" }), seen);
+  const { run, events } = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path }, mode: "build" });
+  const failed = await run("app_batch", { app: "TextEdit", steps: [{ tool: "app_key", params: { keys: "cmd+a" } }, { tool: "app_type", params: { text: "x" } }] });
+  assert.deepEqual(failed.content, [{ type: "text", text: `1. app_key ok\n2. app_type not_granted: ${ERROR_TEXT.not_granted}\nStopped at step 2; later steps did not run.` }]);
+  assert.deepEqual(seen.at(-1).params.steps[0], { tool: "app_key", params: { keys: "cmd+a" } });
+  const shot = await run("app_batch", { app: "TextEdit", steps: [{ tool: "app_key", params: { keys: "cmd+a" } }, { tool: "app_screenshot" }] });
+  assert.deepEqual(shot.content, [
+    { type: "text", text: "1. app_key ok\n2. app_screenshot ok" },
+    { type: "image", mimeType: "image/jpeg", data: "QUJD" },
+    { type: "text", text: "TextEdit window 7, 200×100 px. Coordinates for app_* tools are pixels in this image." },
+  ]);
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
+
+test("app_batch refuses an early image step and bad step params before the relay", async () => {
+  const seen = [];
+  const srv = await m2Server({}, seen);
+  const { run, events } = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path }, mode: "build" });
+  await assert.rejects(run("app_batch", { app: "A", steps: [{ tool: "app_screenshot" }, { tool: "app_key", params: { keys: "a" } }] }), /only be the last step/);
+  await assert.rejects(run("app_batch", { app: "A", steps: [{ tool: "app_key", params: { keys: "a", pid: 3 } }] }), /Step 1 \(app_key\): unknown parameter pid/);
+  await assert.rejects(run("app_batch", { app: "A", steps: [{ tool: "app_scroll", params: { x: 1, y: 2 } }] }), /Step 1 \(app_scroll\): missing dx/);
+  await assert.rejects(run("app_batch", { app: "A", steps: [{ tool: "app_type", params: { text: "😀".repeat(1001) } }] }), /Step 1 \(app_type\).*2000/);
+  assert.equal(seen.length, 0);
+  for (const fn of events.session_shutdown) fn();
   srv.close();
 });

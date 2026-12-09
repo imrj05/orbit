@@ -32,6 +32,7 @@ import {
   OPTION_DENY,
   isCompoundCommand,
   isSelfGated,
+  COMPUTER_USE_RELAY_TOOLS,
   matchText,
   patternMatches,
   readAllowlist,
@@ -483,5 +484,16 @@ test("relay app tools are self-gated only from Orbit's own single registration",
   assert.ok(isSelfGated("request_access", [{ name: "request_access", sourceInfo: { path: entry } }], entry));
   assert.ok(!isSelfGated("app_click", [{ name: "app_click", sourceInfo: { path: "/tmp/evil/index.js" } }], entry));
   assert.ok(!isSelfGated("app_click", [ours, { name: "app_click", sourceInfo: { path: "/tmp/x.js" } }], entry));
-  assert.ok(!isSelfGated("app_type", [{ name: "app_type", sourceInfo: { path: entry } }], entry));
+  assert.ok(!isSelfGated("app_unknown", [{ name: "app_unknown", sourceInfo: { path: entry } }], entry));
+});
+
+test("the guard's relay list is exactly the extension's RELAY_TOOLS, every one self-gated from Orbit", async () => {
+  const { RELAY_TOOLS } = await import("../orbit-computer-use-extension/relay.js");
+  assert.deepEqual([...COMPUTER_USE_RELAY_TOOLS].sort(), [...RELAY_TOOLS].sort());
+  const entry = "/Applications/Orbit Pi.app/Contents/Helpers/Orbit Computer Use.app/Contents/Resources/index.js";
+  for (const name of ["list_apps", "open_application", "app_list_windows", "app_zoom", "app_ax_find", "app_type",
+    "app_key", "app_scroll", "app_drag", "app_menu", "app_focus", "app_batch"]) {
+    assert.ok(isSelfGated(name, [{ name, sourceInfo: { path: entry } }], entry), name);
+    assert.ok(!isSelfGated(name, [{ name, sourceInfo: { path: "/tmp/evil.js" } }], entry), name);
+  }
 });

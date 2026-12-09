@@ -296,3 +296,39 @@ test("context keeps active guidance in Plan/Ask", async () => {
   );
   assert.equal(kept, undefined);
 });
+
+test("app tools pass in Plan only when registered from ORBIT_COMPUTER_USE_EXTENSION", async () => {
+  const entry = path.join(home, "Orbit Computer Use.app", "Contents", "Resources", "index.js");
+  const saved = process.env.ORBIT_COMPUTER_USE_EXTENSION;
+  process.env.ORBIT_COMPUTER_USE_EXTENSION = entry;
+  try {
+    writeStore({ s1: "plan" });
+    for (const [source, extra, observe, act] of [
+      [entry, [], undefined, "Switch to Build to act on apps."],
+      ["/tmp/elsewhere/index.js", [], /is blocked/, /is blocked/],
+      [entry, [{ name: "app_screenshot", sourceInfo: { path: "/tmp/x.js" } }, { name: "app_click", sourceInfo: { path: "/tmp/x.js" } }], /is blocked/, /is blocked/],
+    ]) {
+      const pi = fakePi();
+      const base = pi.getAllTools();
+      pi.getAllTools = () => [...base, { name: "app_screenshot", sourceInfo: { path: source } }, { name: "app_click", sourceInfo: { path: source } }, ...extra];
+      pi.state.tools.push("app_screenshot", "app_click");
+      activate(pi);
+      await pi.fire("session_start", {}, fakeCtx());
+      const shot = await pi.fire("tool_call", { toolName: "app_screenshot", input: {} }, fakeCtx());
+      const click = await pi.fire("tool_call", { toolName: "app_click", input: {} }, fakeCtx());
+      if (observe === undefined) {
+        assert.equal(shot, undefined);
+        assert.ok(pi.state.tools.includes("app_screenshot"));
+      } else {
+        assert.match(shot.reason, observe);
+        assert.ok(!pi.state.tools.includes("app_screenshot"));
+      }
+      if (typeof act === "string") assert.equal(click.reason, act);
+      else assert.match(click.reason, act);
+      assert.ok(!pi.state.tools.includes("app_click"));
+    }
+  } finally {
+    if (saved === undefined) delete process.env.ORBIT_COMPUTER_USE_EXTENSION;
+    else process.env.ORBIT_COMPUTER_USE_EXTENSION = saved;
+  }
+});

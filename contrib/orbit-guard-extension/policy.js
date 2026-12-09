@@ -533,7 +533,9 @@ export const COMPUTER_USE_TOOL = "computer_use";
  * extension is materialized separately and cannot import another.
  */
 export const COMPUTER_USE_RELAY_TOOLS = [
-  "request_access", "list_granted_applications", "app_release", "app_screenshot", "app_click",
+  "request_access", "list_granted_applications", "app_release", "list_apps", "open_application",
+  "app_screenshot", "app_list_windows", "app_zoom", "app_ax_find", "app_click", "app_type", "app_key",
+  "app_scroll", "app_drag", "app_menu", "app_focus", "app_batch",
 ];
 
 /**

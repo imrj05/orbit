@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import net from "node:net";
 
 /** The tools Orbit's relay serves. Orbit (Rust) enforces grants; this side only forwards. */
-export const RELAY_TOOLS = ["request_access", "list_granted_applications", "app_release", "app_screenshot", "app_click"];
+export const RELAY_TOOLS = [
+  "request_access", "list_granted_applications", "app_release", "list_apps", "open_application",
+  "app_screenshot", "app_list_windows", "app_zoom", "app_ax_find", "app_click", "app_type", "app_key",
+  "app_scroll", "app_drag", "app_menu", "app_focus", "app_batch",
+];
 
 // One table, same order as `ErrorCode` in crates/orbit-pi/src/computer_use/wire.rs.
 // Orbit sends only the code; the model-facing text is owned here.
