@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Settings → Permissions → Computer use → App control** is a new switch, off by
   default (also after upgrade). With it on, the agent asks for an app and an
   approval card appears in Orbit: Allow for this session or Deny, keyboard
-  operable. It can then take screenshots of the window, even when covered, and
+  operable, with the cursor on Deny and never taking the keyboard from an
+  unsent draft. It can then take screenshots of the window, even when covered, and
   click, while you keep working in another app. Browsers are view-only,
   terminals and IDEs click-only; System Settings, sign-in UI, Keychain,
   Passwords and Orbit itself are never offered. Secure text fields are refused.
