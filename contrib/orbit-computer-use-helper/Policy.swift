@@ -35,8 +35,9 @@ enum Policy {
         // Autonomous capabilities ride on the master switch; legacy files list none.
         func allowsAutonomous(_ cap: String) -> Bool { enabled == true && autonomous?.contains(cap) == true }
         func allows(_ op: Operation) -> Bool { enabled == true && !blocked.contains(op) }
-        var needsScreen: Bool { Operation.allCases.contains(where: allows) }
-        var needsAccessibility: Bool { allows(.buttons) || allows(.press) }
+        // App control screenshots (Screen Recording) and clicks through AX (Accessibility).
+        var needsScreen: Bool { Operation.allCases.contains(where: allows) || allowsAutonomous("app") }
+        var needsAccessibility: Bool { allows(.buttons) || allows(.press) || allowsAutonomous("app") }
     }
 
     static let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".orbit-pi")

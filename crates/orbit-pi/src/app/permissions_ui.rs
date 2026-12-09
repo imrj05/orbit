@@ -536,8 +536,7 @@ impl OrbitApp {
         let mut rows = Vec::new();
         let mut partial = false;
         if let Some(Ok(grants)) = self.computer_grants.report.as_ref() {
-            let needs_ax = !policy.is_blocked("buttons") || !policy.is_blocked("press");
-            let needs_screen = needs_ax || !policy.is_blocked("snapshot") || !policy.is_blocked("record");
+            let (needs_screen, needs_ax) = (policy.needs_screen(), policy.needs_accessibility());
             for (label, granted, needed) in [
                 (tr!("permissions.computer_screen"), grants.screen, needs_screen),
                 (tr!("permissions.computer_ax"), grants.accessibility, needs_ax),

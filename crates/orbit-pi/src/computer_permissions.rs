@@ -176,6 +176,20 @@ impl ComputerPermissions {
         self.autonomous.contains(cap)
     }
 
+    /// Whether the allowed operations need Accessibility: buttons and press
+    /// read and act through AX, and App control clicks through it.
+    pub(crate) fn needs_accessibility(&self) -> bool {
+        !self.is_blocked("buttons") || !self.is_blocked("press") || self.autonomous_enabled("app")
+    }
+
+    /// Whether the allowed operations need Screen Recording: every legacy
+    /// operation captures, and App control takes screenshots.
+    pub(crate) fn needs_screen(&self) -> bool {
+        self.needs_accessibility()
+            || !self.is_blocked("snapshot")
+            || !self.is_blocked("record")
+    }
+
     pub(crate) fn set_autonomous(&mut self, cap: &str, on: bool) -> Result<(), String> {
         self.set_autonomous_at(&path()?, cap, on)
     }
@@ -266,6 +280,22 @@ mod tests {
         let saved = ComputerPermissions::load_at(&path).unwrap();
         assert!(!saved.enabled());
         assert!(saved.is_blocked("buttons") && saved.is_blocked("press"));
+    }
+
+    #[test]
+    fn app_control_alone_needs_screen_and_accessibility() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let every_op_blocked = r#""blocked":["snapshot","record","buttons","press"]"#;
+        std::fs::write(&path, format!(r#"{{"version":2,"enabled":true,{every_op_blocked},"autonomous":[]}}"#)).unwrap();
+        let none = ComputerPermissions::load_at(&path).unwrap();
+        assert!(!none.needs_screen() && !none.needs_accessibility());
+        std::fs::write(&path, format!(r#"{{"version":2,"enabled":true,{every_op_blocked},"autonomous":["app"]}}"#)).unwrap();
+        let app = ComputerPermissions::load_at(&path).unwrap();
+        assert!(app.needs_screen() && app.needs_accessibility());
+        std::fs::write(&path, r#"{"version":2,"enabled":true,"blocked":["buttons","press"],"autonomous":[]}"#).unwrap();
+        let snapshot = ComputerPermissions::load_at(&path).unwrap();
+        assert!(snapshot.needs_screen() && !snapshot.needs_accessibility());
     }
 
     #[test]

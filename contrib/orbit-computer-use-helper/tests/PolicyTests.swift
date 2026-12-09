@@ -39,6 +39,13 @@ import Foundation
         let v2 = try Policy.load(directory: directory)
         precondition(v2.allowsAutonomous("app") && !v2.allowsAutonomous("screen"))
         try expect([.press])
+        // App control alone still needs both grants (screenshots and AX clicks).
+        try Data(#"{"version":2,"enabled":true,"blocked":["snapshot","record","buttons","press"],"autonomous":["app"]}"#.utf8).write(to: file, options: .atomic)
+        let appOnly = try Policy.load(directory: directory)
+        precondition(appOnly.needsScreen && appOnly.needsAccessibility, "App control must request both grants")
+        try Data(#"{"version":2,"enabled":false,"blocked":["snapshot","record","buttons","press"],"autonomous":["app"]}"#.utf8).write(to: file, options: .atomic)
+        let appOff = try Policy.load(directory: directory)
+        precondition(!appOff.needsScreen && !appOff.needsAccessibility, "Off needs nothing")
         try Data(#"{"enabled":true,"blocked":[]}"#.utf8).write(to: file, options: .atomic)
         let legacy = try Policy.load(directory: directory)
         precondition(!legacy.allowsAutonomous("app"))
