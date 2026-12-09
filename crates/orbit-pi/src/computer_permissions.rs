@@ -177,17 +177,23 @@ impl ComputerPermissions {
     }
 
     /// Whether the allowed operations need Accessibility: buttons and press
-    /// read and act through AX, and App control clicks through it.
+    /// read and act through AX, and App control clicks through it. Nothing
+    /// does while the master switch is off (as the helper's `Policy.swift`).
     pub(crate) fn needs_accessibility(&self) -> bool {
-        !self.is_blocked("buttons") || !self.is_blocked("press") || self.autonomous_enabled("app")
+        self.enabled
+            && (!self.is_blocked("buttons")
+                || !self.is_blocked("press")
+                || self.autonomous_enabled("app"))
     }
 
     /// Whether the allowed operations need Screen Recording: every legacy
-    /// operation captures, and App control takes screenshots.
+    /// operation captures, and App control takes screenshots. Nothing does
+    /// while the master switch is off.
     pub(crate) fn needs_screen(&self) -> bool {
-        self.needs_accessibility()
-            || !self.is_blocked("snapshot")
-            || !self.is_blocked("record")
+        self.enabled
+            && (self.needs_accessibility()
+                || !self.is_blocked("snapshot")
+                || !self.is_blocked("record"))
     }
 
     pub(crate) fn set_autonomous(&mut self, cap: &str, on: bool) -> Result<(), String> {
@@ -280,6 +286,19 @@ mod tests {
         let saved = ComputerPermissions::load_at(&path).unwrap();
         assert!(!saved.enabled());
         assert!(saved.is_blocked("buttons") && saved.is_blocked("press"));
+    }
+
+    #[test]
+    fn needs_nothing_when_master_switch_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        // Nothing blocked and App control on: everything would need both
+        // permissions, but the master switch is off, so nothing does.
+        std::fs::write(&path, r#"{"version":2,"enabled":false,"blocked":[],"autonomous":["app"]}"#).unwrap();
+        let off = ComputerPermissions::load_at(&path).unwrap();
+        assert!(!off.enabled());
+        assert!(!off.needs_screen());
+        assert!(!off.needs_accessibility());
     }
 
     #[test]

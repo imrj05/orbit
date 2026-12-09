@@ -116,6 +116,12 @@ fn level_line(level: Level) -> String {
     }
 }
 
+/// The line under an app's row: a resolved app with no process yet says the
+/// agent may open it.
+pub(crate) fn app_note(app: &AppIdentity) -> Option<String> {
+    app.pid.is_none().then(|| tr!("computer_use.not_running"))
+}
+
 impl OrbitApp {
     /// Drop the active host (revoking its grants) and its card.
     pub(super) fn drop_computer_host(&mut self) {
@@ -387,7 +393,7 @@ impl OrbitApp {
             );
 
         let apps = card.apps.iter().map(|app| {
-            div()
+            let row = div()
                 .flex()
                 .items_baseline()
                 .gap(DynamicSpacing::Base06.px(&theme))
@@ -416,7 +422,20 @@ impl OrbitApp {
                         .text_size(TextSize::Small.px(&theme))
                         .text_color(theme.text_muted)
                         .child(level_line(app.level)),
-                )
+                );
+            // The grant binds when the agent opens it (`open_application`).
+            let not_running = app_note(app).map(|note| {
+                div()
+                    .text_size(TextSize::XSmall.px(&theme))
+                    .text_color(theme.text_muted)
+                    .child(note)
+            });
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(row)
+                .children(not_running)
         });
 
         let choice = |ix: usize, variant: ButtonVariant, label: String, cx: &Context<Self>| {

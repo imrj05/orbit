@@ -133,3 +133,144 @@ fn the_cursor_starts_on_deny_and_moves_in_painted_order(cx: &mut gpui::TestAppCo
         assert_eq!(app.computer_answers, vec![("r1".to_string(), true)]);
     });
 }
+
+/// A scripted pi: `body` is the shell script after the shebang. The tempdir
+/// (and the script) go when the returned guard drops.
+fn fake_pi(body: &str) -> (tempfile::TempDir, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().expect("fake-pi dir");
+    let bin = dir.path().join("fake-pi");
+    std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).expect("write fake pi");
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    (dir, bin)
+}
+
+fn spawn_fake(bin: &Path, cwd: &Path) -> PiClient {
+    PiClient::spawn_with_bin(bin.to_str().expect("utf-8 path"), cwd, None).expect("spawn fake pi")
+}
+
+fn new_app(cx: &mut gpui::TestAppContext) -> Entity<OrbitApp> {
+    cx.update(|cx| {
+        cx.set_global(Theme::for_id(ThemeId::Orbit));
+        let app = cx.new(OrbitApp::new);
+        app.update(cx, |app, _| {
+            app.client = None;
+            app.computer = None;
+        });
+        app
+    })
+}
+
+#[gpui::test]
+fn parking_keeps_the_card_and_resume_restores_it(cx: &mut gpui::TestAppContext) {
+    let app = new_app(cx);
+    let (dir, bin) = fake_pi("exec cat >/dev/null");
+    let path = dir.path().join("session.jsonl");
+    let session = SessionInfo {
+        path: path.clone(),
+        id: "computer-card".into(),
+        cwd: dir.path().to_path_buf(),
+        title: "App control".into(),
+        first_message: "open TextEdit".into(),
+        modified: SystemTime::now(),
+    };
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let client = spawn_fake(&bin, dir.path());
+            app.adopt_client(client);
+            app.current_session_path = Some(path.clone());
+            app.busy = true;
+            app.execution.start();
+            app.apply_computer_events(vec![requested("r1")], cx);
+
+            app.park_active_session();
+            assert!(app.computer_access.is_none(), "the card leaves with the session");
+            assert!(!app.computer_access_focus_pending);
+            let parked = app.lives.get(&path).expect("the session parks");
+            assert_eq!(
+                parked.computer_access.as_ref().map(|c| c.request.as_str()),
+                Some("r1"),
+                "parking keeps the unanswered card on the session"
+            );
+            assert!(app.computer_answers.is_empty(), "parking answers nothing");
+
+            app.switch_to_session(session.clone(), true, cx);
+            assert_eq!(
+                app.computer_access.as_ref().map(|c| c.request.as_str()),
+                Some("r1"),
+                "resuming the session reopens its card"
+            );
+            assert!(app.computer_access_focus_pending, "and it asks for focus");
+            assert!(app.computer_answers.is_empty());
+        });
+    });
+}
+
+#[gpui::test]
+fn process_exit_clears_an_open_card(cx: &mut gpui::TestAppContext) {
+    let app = new_app(cx);
+    let (dir, bin) = fake_pi("exit 0");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let client = spawn_fake(&bin, dir.path());
+            app.adopt_client(client);
+            app.apply_computer_events(vec![requested("r1")], cx);
+            assert!(app.computer_access.is_some());
+        });
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let exited = cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.tick(cx);
+                app.runtime.exited
+            })
+        });
+        if exited {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the fake pi never exited");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            assert!(app.computer_access.is_none(), "a dead pi's card goes with it");
+            assert!(!app.computer_access_focus_pending);
+            assert!(app.computer_answers.is_empty(), "nobody is left to answer");
+        });
+    });
+}
+
+#[gpui::test]
+fn drop_client_clears_an_open_card(cx: &mut gpui::TestAppContext) {
+    let app = new_app(cx);
+    let (dir, bin) = fake_pi("exec cat >/dev/null");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let client = spawn_fake(&bin, dir.path());
+            app.adopt_client(client);
+            app.apply_computer_events(vec![requested("r1")], cx);
+            assert!(app.computer_access.is_some());
+
+            app.drop_client();
+            assert!(app.client.is_none());
+            assert!(app.computer_access.is_none(), "stopping pi closes its card");
+            assert!(!app.computer_access_focus_pending);
+            assert!(app.computer_answers.is_empty());
+        });
+    });
+}
+
+#[test]
+fn only_an_app_without_a_process_says_it_is_not_running() {
+    use super::computer_use_ui::app_note;
+    assert_eq!(app_note(&text_edit()), None);
+    let closed = AppIdentity {
+        pid: None,
+        ..text_edit()
+    };
+    assert_eq!(
+        app_note(&closed).as_deref(),
+        Some("Not running — the agent may open it")
+    );
+}
