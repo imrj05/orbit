@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **App control can now type, press keys, scroll, drag and use menus (macOS).**
+  With **App control** on, the agent can list apps, open one that is not running
+  (the approval card says so), list windows, zoom, find controls, type, press
+  key combinations, scroll, drag, choose menu items, focus an app and run a short
+  batch of steps. Browsers stay view-only and terminals click-only. Secure
+  fields are refused, and a batch stops when you revoke or press Stop. Plan and
+  Ask only observe. A stuck helper restarts and keeps your approvals. Moving a
+  window to the current Space, full-screen control and the clipboard are not
+  included. See [computer use](docs/computer-use.md).
+
 - **The agent can use an app you approve, in the background (macOS).**
   **Settings → Permissions → Computer use → App control** is a new switch, off by
   default (also after upgrade). With it on, the agent asks for an app and an
@@ -19,8 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Plan and Ask only observe. Access ends when the app quits, the agent calls
   release, pi restarts, the chat closes or Orbit quits; a background chat keeps
   its grants and shows a toast until you open it. Typing, keys, scrolling,
-  dragging, menus, a live panel, full-screen control and the clipboard are not
-  part of this first step. See [computer use](docs/computer-use.md).
+  dragging, menus, a live panel, full-screen control and the clipboard came
+  later or are not built. See [computer use](docs/computer-use.md).
 
 - **The menu-bar panel's Overview lists every provider as its own card, same as
   the Providers tab and the top-bar popover.** The old "Limits" section — one
