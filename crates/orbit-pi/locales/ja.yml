@@ -3181,7 +3181,7 @@ permissions.computer_app_control_description: "エージェントが自分から
 computer_use.allow_title: "このチャットで %{app} を許可しますか？"
 computer_use.level_view: "表示のみ"
 computer_use.level_click: "表示とクリック"
-computer_use.level_full: "表示、クリック、入力"
+computer_use.level_full: "表示とクリック（入力は今後対応）"
 computer_use.provider: "スクリーンショットと画面上のテキストは %{provider} に送信されます"
 computer_use.provider_unknown: "スクリーンショットと画面上のテキストはモデルプロバイダに送信されます"
 computer_use.allow: "このセッションで許可"

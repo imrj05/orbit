@@ -28,7 +28,7 @@ impl ErrorCode {
             Self::PermissionScreen => "Orbit's computer-use helper lacks Screen Recording permission. The user can grant it in Settings → Permissions.",
             Self::PermissionAx => "Orbit's computer-use helper lacks Accessibility permission. The user can grant it in Settings → Permissions.",
             Self::PermissionEvents => "Orbit's computer-use helper cannot post input events. The user can grant Accessibility permission in Settings → Permissions.",
-            Self::Blocked => "Computer use is off or blocked for this app. The user can change this in Settings → Permissions.",
+            Self::Blocked => "Computer use is off, the Mac is locked, or Orbit does not allow this app or action. The user can change the settings in Settings → Permissions.",
             Self::UnsupportedByApp => "This app does not support that action. Try a different approach.",
             Self::Timeout => "The action timed out. Take a new screenshot and retry if needed.",
             Self::Cancelled => "The action was cancelled.",

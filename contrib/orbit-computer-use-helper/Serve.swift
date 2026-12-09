@@ -224,7 +224,9 @@ private struct ResolvedApp {
     }
 
     private static func resolve(_ request: ServeRequest) throws -> [String: Any] {
-        guard let query = request.app, Policy.plain(query, bytes: 255) else { throw ServeError.internal }
+        guard let query = request.app else { throw ServeError.internal }
+        // A name no app could have is that one app's problem, not the whole request's.
+        guard Policy.plain(query, bytes: 255) else { throw ServeError.unsupportedByApp }
         let apps = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated && $0.activationPolicy == .regular }
         let wanted = query.lowercased()
         guard let match = apps.first(where: { $0.bundleIdentifier?.lowercased() == wanted })

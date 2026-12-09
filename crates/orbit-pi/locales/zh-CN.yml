@@ -3181,7 +3181,7 @@ permissions.computer_app_control_description: "允许智能体自行请求查看
 computer_use.allow_title: "允许在此对话中使用 %{app}？"
 computer_use.level_view: "只能查看"
 computer_use.level_click: "可以查看和点击"
-computer_use.level_full: "可以查看、点击和输入"
+computer_use.level_full: "可以查看和点击（输入功能稍后提供）"
 computer_use.provider: "截图和屏幕上的文字会发送给 %{provider}"
 computer_use.provider_unknown: "截图和屏幕上的文字会发送给模型提供商"
 computer_use.allow: "在本次会话中允许"

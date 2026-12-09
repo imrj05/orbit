@@ -109,19 +109,29 @@ function workflowMode(home, env, ctx) {
 }
 
 const levelOf = (apps) => apps.map((a) => `${a.name} (${a.level})`).join(", ");
+// Why an app never reached the user's card. Not a denial: no one was asked.
+const unavailableReasons = {
+  blocked: "Orbit does not allow controlling it",
+  unsupported_by_app: "not running",
+};
+const unavailableOf = (apps) => apps
+  .filter((a) => typeof a?.name === "string")
+  .map((a) => `${a.name} (${unavailableReasons[a.code] ?? "not available"})`).join(", ");
 const coordText = "x and y are pixels within the latest app_screenshot image of that window; take a new screenshot after the window changes.";
 const windowProp = { type: "integer", minimum: 0, description: "Window id from app_screenshot; defaults to the window last screenshotted." };
 
 const relaySpecs = {
   request_access: {
     label: "Request access",
-    description: "Ask the user to let you see and use one or more Mac apps in this chat. Required before the other app tools. Names or bundle ids; the user decides per app.",
+    description: "Ask the user to let you see and use one or more running Mac apps in this chat. Required before the other app tools. Names or bundle ids; the user allows or denies the whole request at once.",
     parameters: { apps: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: 8, description: "App names or bundle ids." } },
     required: ["apps"],
     text(result) {
       const granted = Array.isArray(result?.granted) ? result.granted : [];
       const denied = Array.isArray(result?.denied) ? result.denied : [];
-      return `Granted: ${granted.length ? levelOf(granted) : "none"}. Denied: ${denied.length ? denied.join(", ") : "none"}.`;
+      const unavailable = Array.isArray(result?.unavailable) ? unavailableOf(result.unavailable) : "";
+      const text = `Granted: ${granted.length ? levelOf(granted) : "none"}. Denied: ${denied.length ? denied.join(", ") : "none"}.`;
+      return unavailable ? `${text} Not available: ${unavailable}.` : text;
     },
   },
   list_granted_applications: {

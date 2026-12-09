@@ -3181,7 +3181,7 @@ permissions.computer_app_control_description: "Permite que o agente peça por co
 computer_use.allow_title: "Permitir %{app} neste chat?"
 computer_use.level_view: "Só pode ver"
 computer_use.level_click: "Pode ver e clicar"
-computer_use.level_full: "Pode ver, clicar e digitar"
+computer_use.level_full: "Pode ver e clicar (digitação virá depois)"
 computer_use.provider: "Capturas de tela e o texto na tela vão para %{provider}"
 computer_use.provider_unknown: "Capturas de tela e o texto na tela vão para o provedor do modelo"
 computer_use.allow: "Permitir nesta sessão"

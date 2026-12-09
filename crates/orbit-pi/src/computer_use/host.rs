@@ -181,6 +181,8 @@ pub(super) struct Shared {
     events: Sender<HostEvent>,
     helper_path: PathBuf,
     shutdown: AtomicBool,
+    /// Whether a refused connection has been logged (once per host).
+    refusal_logged: AtomicBool,
 }
 
 impl Shared {
@@ -433,6 +435,7 @@ impl ComputerUseHost {
         let meta = std::fs::symlink_metadata(run_dir)?;
         anyhow::ensure!(meta.is_dir(), "{} is not a directory", run_dir.display());
         std::fs::set_permissions(run_dir, std::fs::Permissions::from_mode(0o700))?;
+        remove_stale_sockets(run_dir);
         let socket = run_dir.join(format!("cu-{}.sock", random_hex()?));
         let listener =
             UnixListener::bind(&socket).with_context(|| format!("bind {}", socket.display()))?;
@@ -446,6 +449,7 @@ impl ComputerUseHost {
             events: events_tx,
             helper_path: helper,
             shutdown: AtomicBool::new(false),
+            refusal_logged: AtomicBool::new(false),
         });
         let accept = shared.clone();
         if let Err(e) = std::thread::Builder::new()
@@ -534,6 +538,35 @@ impl Drop for ComputerUseHost {
     }
 }
 
+/// Removes `cu-*.sock` sockets in `run_dir` that nothing listens on any more
+/// (left behind when a host's `Drop` never ran: a crash, a kill). Only a
+/// socket whose connect is refused (`ECONNREFUSED`) goes; a live one, a
+/// non-socket and every other name are left alone.
+fn remove_stale_sockets(run_dir: &Path) {
+    use std::os::unix::fs::FileTypeExt;
+    let Ok(entries) = std::fs::read_dir(run_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !(name.starts_with("cu-") && name.ends_with(".sock")) {
+            continue;
+        }
+        if !entry.file_type().is_ok_and(|kind| kind.is_socket()) {
+            continue;
+        }
+        let path = entry.path();
+        if let Err(err) = UnixStream::connect(&path) {
+            if err.kind() == std::io::ErrorKind::ConnectionRefused {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
 fn accept_loop(shared: Arc<Shared>, listener: UnixListener) {
     for stream in listener.incoming() {
         if shared.shutdown.load(Ordering::SeqCst) {
@@ -562,7 +595,18 @@ fn admit(shared: &Arc<Shared>, stream: UnixStream) {
     };
     let mut st = shared.lock();
     if st.bound_pid != Some(pid) || st.relay.is_some() {
+        let bound = st.bound_pid;
         drop(st);
+        // Once per host, so a pi behind a forking `PI_BIN` wrapper (whose
+        // connecting pid is not the spawned one) is diagnosable. Orbit's own
+        // stale-socket probe (`remove_stale_sockets`) is not worth a line.
+        let own = i32::try_from(std::process::id()).ok() == Some(pid);
+        if !own && !shared.refusal_logged.swap(true, Ordering::SeqCst) {
+            eprintln!(
+                "[orbit] app control refused a relay connection: peer pid {pid}, bound pid {}",
+                bound.map_or_else(|| "none".to_owned(), |b| b.to_string())
+            );
+        }
         return refuse(stream);
     }
     st.next_conn += 1;
@@ -834,6 +878,29 @@ done
     }
 
     #[test]
+    fn start_removes_only_stale_relay_sockets() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        // Bound then dropped: the file stays and connecting is refused.
+        let stale = run.join("cu-0000000000000000.sock");
+        drop(UnixListener::bind(&stale).unwrap());
+        let foreign = run.join("other.sock");
+        drop(UnixListener::bind(&foreign).unwrap());
+        let live = run.join("cu-1111111111111111.sock");
+        let _listener = UnixListener::bind(&live).unwrap();
+        let plain = run.join("cu-2222222222222222.sock");
+        std::fs::write(&plain, b"").unwrap();
+        let helper = dir.path().join("helper");
+        let host = ComputerUseHost::start_in(&run, helper).unwrap();
+        assert!(!stale.exists(), "a dead relay socket is removed");
+        assert!(live.exists(), "a live socket is kept");
+        assert!(foreign.exists(), "other names are never touched");
+        assert!(plain.exists(), "a non-socket is never touched");
+        assert!(host.socket_path().exists());
+    }
+
+    #[test]
     fn socket_is_private() {
         use std::os::unix::fs::PermissionsExt;
         let fx = fixture();
@@ -887,7 +954,8 @@ done
             reply,
             json!({"id": "acc", "result": {
                 "granted": [{"name": "TextEdit", "bundle": "com.apple.TextEdit", "level": "full"}],
-                "denied": []
+                "denied": [],
+                "unavailable": []
             }})
         );
         let granted = fx.host.granted();
@@ -909,9 +977,43 @@ done
         let reply = ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), false);
         assert_eq!(
             reply,
-            json!({"id": "acc", "result": {"granted": [], "denied": ["TextEdit"]}})
+            json!({"id": "acc", "result": {"granted": [], "denied": ["TextEdit"], "unavailable": []}})
         );
         assert!(fx.host.granted().is_empty());
+    }
+
+    #[test]
+    fn apps_that_never_reach_a_card_are_unavailable_not_denied() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        let reply = ask(
+            &fx,
+            &mut c,
+            json!({"apps": ["TextEdit", "Keychain Access", "Nowhere"]}),
+            false,
+        );
+        assert_eq!(
+            reply,
+            json!({"id": "acc", "result": {
+                "granted": [],
+                "denied": ["TextEdit"],
+                "unavailable": [
+                    {"name": "Keychain Access", "code": "blocked"},
+                    {"name": "Nowhere", "code": "unsupported_by_app"}
+                ]
+            }})
+        );
+    }
+
+    #[test]
+    fn every_app_blocked_is_the_blocked_error() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        let reply = c.call("acc", "request_access", json!({"apps": ["Keychain Access"]}));
+        assert_eq!(reply, json!({"id": "acc", "error": "blocked"}));
+        assert!(!fx.host.drain().iter().any(requested));
     }
 
     #[test]
@@ -933,7 +1035,7 @@ done
     }
 
     #[test]
-    fn blocked_apps_are_denied_without_a_card() {
+    fn unavailable_apps_get_no_card() {
         let fx = fixture();
         fx.host.bind_peer(std::process::id());
         let mut c = Client::connect(&fx.host);
@@ -944,7 +1046,10 @@ done
         );
         assert_eq!(
             reply,
-            json!({"id": "acc", "result": {"granted": [], "denied": ["Keychain Access", "Nowhere"]}})
+            json!({"id": "acc", "result": {"granted": [], "denied": [], "unavailable": [
+                {"name": "Keychain Access", "code": "blocked"},
+                {"name": "Nowhere", "code": "unsupported_by_app"}
+            ]}})
         );
         assert!(!fx.host.drain().iter().any(requested));
     }

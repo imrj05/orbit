@@ -3181,7 +3181,7 @@ permissions.computer_app_control_description: "Permet à l’agent de demander l
 computer_use.allow_title: "Autoriser %{app} pour cette conversation ?"
 computer_use.level_view: "Peut seulement voir"
 computer_use.level_click: "Peut voir et cliquer"
-computer_use.level_full: "Peut voir, cliquer et saisir"
+computer_use.level_full: "Peut voir et cliquer (la saisie viendra plus tard)"
 computer_use.provider: "Les captures d’écran et le texte affiché sont envoyés à %{provider}"
 computer_use.provider_unknown: "Les captures d’écran et le texte affiché sont envoyés au fournisseur du modèle"
 computer_use.allow: "Autoriser pour cette session"

@@ -12,7 +12,7 @@ const ERROR_TEXT = {
   permission_screen: "Orbit's computer-use helper lacks Screen Recording permission. The user can grant it in Settings → Permissions.",
   permission_ax: "Orbit's computer-use helper lacks Accessibility permission. The user can grant it in Settings → Permissions.",
   permission_events: "Orbit's computer-use helper cannot post input events. The user can grant Accessibility permission in Settings → Permissions.",
-  blocked: "Computer use is off or blocked for this app. The user can change this in Settings → Permissions.",
+  blocked: "Computer use is off, the Mac is locked, or Orbit does not allow this app or action. The user can change the settings in Settings → Permissions.",
   unsupported_by_app: "This app does not support that action. Try a different approach.",
   timeout: "The action timed out. Take a new screenshot and retry if needed.",
   cancelled: "The action was cancelled.",

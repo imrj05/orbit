@@ -69,7 +69,10 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
 
     let cancelled = || shared.lock().resolve_cancelled(&request.id);
     let mut apps: Vec<AppIdentity> = Vec::new();
-    let mut denied: Vec<String> = Vec::new();
+    // Apps that never reached a card, with why: `blocked` (policy, a locked
+    // screen, an app Orbit never controls) or `unsupported_by_app` (not
+    // running, no such app). Never reported as denied: no one said no.
+    let mut unavailable: Vec<(String, ErrorCode)> = Vec::new();
     for name in names {
         if cancelled() {
             return Err(ErrorCode::Cancelled);
@@ -93,12 +96,23 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
                     apps.push(app);
                 }
             }
-            Err(ErrorCode::Blocked | ErrorCode::UnsupportedByApp) => denied.push(name),
+            Err(code @ (ErrorCode::Blocked | ErrorCode::UnsupportedByApp)) => {
+                unavailable.push((name, code));
+            }
             Err(code) => return Err(code),
         }
     }
+    let unavailable_json: Vec<Value> = unavailable
+        .iter()
+        .map(|(name, code)| json!({"name": name, "code": code}))
+        .collect();
     if apps.is_empty() {
-        return Ok(json!({"granted": [], "denied": denied}));
+        // Every app blocked: computer use is off, the screen is locked, or
+        // the policy refuses them all. Say so as the error it is.
+        if unavailable.iter().all(|(_, code)| *code == ErrorCode::Blocked) {
+            return Err(ErrorCode::Blocked);
+        }
+        return Ok(json!({"granted": [], "denied": [], "unavailable": unavailable_json}));
     }
 
     let (tx, rx) = mpsc::channel();
@@ -146,12 +160,12 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
                 .iter()
                 .map(|a| json!({"name": a.name, "bundle": a.bundle, "level": a.level}))
                 .collect();
-            Ok(json!({"granted": granted, "denied": denied}))
+            Ok(json!({"granted": granted, "denied": [], "unavailable": unavailable_json}))
         }
+        // The card was answered no, or left unanswered until it timed out.
         Answer::Denied => {
-            let mut all: Vec<String> = apps.into_iter().map(|a| a.name).collect();
-            all.extend(denied);
-            Ok(json!({"granted": [], "denied": all}))
+            let denied: Vec<String> = apps.into_iter().map(|a| a.name).collect();
+            Ok(json!({"granted": [], "denied": denied, "unavailable": unavailable_json}))
         }
         Answer::Cancelled => Err(ErrorCode::Cancelled),
     }

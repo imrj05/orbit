@@ -3181,7 +3181,7 @@ permissions.computer_app_control_description: "Агент может сам за
 computer_use.allow_title: "Разрешить %{app} в этом чате?"
 computer_use.level_view: "Только просмотр"
 computer_use.level_click: "Просмотр и клики"
-computer_use.level_full: "Просмотр, клики и ввод текста"
+computer_use.level_full: "Просмотр и клики (ввод текста появится позже)"
 computer_use.provider: "Снимки экрана и текст на экране отправляются в %{provider}"
 computer_use.provider_unknown: "Снимки экрана и текст на экране отправляются поставщику модели"
 computer_use.allow: "Разрешить в этом сеансе"

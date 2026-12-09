@@ -3181,7 +3181,7 @@ permissions.computer_app_control_description: "Erlaubt dem Agenten, selbst anzuf
 computer_use.allow_title: "%{app} für diesen Chat erlauben?"
 computer_use.level_view: "Kann nur sehen"
 computer_use.level_click: "Kann sehen und klicken"
-computer_use.level_full: "Kann sehen, klicken und tippen"
+computer_use.level_full: "Kann sehen und klicken (Tippen folgt später)"
 computer_use.provider: "Bildschirmfotos und Bildschirmtext gehen an %{provider}"
 computer_use.provider_unknown: "Bildschirmfotos und Bildschirmtext gehen an den Modellanbieter"
 computer_use.allow: "Für diese Sitzung erlauben"
