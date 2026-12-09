@@ -112,7 +112,7 @@ const levelOf = (apps) => apps.map((a) => `${a.name} (${a.level})`).join(", ");
 // Why an app never reached the user's card. Not a denial: no one was asked.
 const unavailableReasons = {
   blocked: "Orbit does not allow controlling it",
-  unsupported_by_app: "not running",
+  unsupported_by_app: "no app by that name or bundle id was found",
 };
 const unavailableOf = (apps) => apps
   .filter((a) => typeof a?.name === "string")

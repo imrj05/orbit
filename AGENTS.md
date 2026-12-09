@@ -258,10 +258,11 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/computer_permissions.rs  computer-use policy (D27): `~/.orbit-pi/computer-use-permissions.json`
                         (off by default, per-operation blocks; strict, never overwritten when invalid)
                         and the helper's `permission-status` / `request-permissions` replies
-  src/computer_use/     autonomous app control (D27): `grants.rs` the per-session grant table and levels,
+  src/computer_use/     autonomous app control (D27): `grants.rs` the per-session grant table, levels and `Action`,
                         `wire.rs` helper/relay JSONL types, `host.rs` helper process + per-session
                         socket server, `relay.rs` request routing to the approval card, `peer.rs`
-                        peer-pid check, `tools.rs` the app tool catalog, actions and levels; `mod.rs` ties them (macOS only)
+                        peer-pid check, `tools.rs` per-tool routing (params, image↔window points) and
+                        `app_batch`; `mod.rs` ties them (macOS only)
   src/app/computer_use_ui.rs  the per-app approval card, toast for a parked chat's request, grant
                         revocation on session close/replace
   src/layout.rs         persisted workbench layout: resizable panel sizes in `~/.orbit-pi/layout.json` (recorded on drag, flushed by the heartbeat once a drag settles)
@@ -372,7 +373,8 @@ contrib/orbit-computer-use-helper/  the native Swift helper, `Orbit Computer Use
                         Orbit; window picker + consent (main.swift), AX buttons and
                         press (Accessibility.swift), window recording
                         (Recording.swift), the per-session serve loop for app control
-                        (Serve.swift, with ServeAX.swift for the Accessibility-driven actions), shared policy (Policy.swift, tested by
+                        (Serve.swift, with ServeAX.swift for the Accessibility plumbing: element find,
+                        menu walk, the secure-field chain, window match), shared policy (Policy.swift, tested by
                         tests/PolicyTests.swift). Built and signed by
                         scripts/build-computer-use.sh (from build.rs, run-bundled.sh,
                         make-dmg.sh), which reuses an unchanged signed bundle so

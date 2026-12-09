@@ -23,7 +23,7 @@ For a first check, use a blank TextEdit document with no private data. Ask for a
 
 Separate from the four operations above, **Settings → Permissions → Computer use → App control** lets the agent work in an app for the rest of a chat. It is off by default, also after an upgrade; turn it on there.
 
-1. Ask the agent to do something in an app (for example, "take a screenshot of TextEdit and click into the document"). It calls `request_access`, and Orbit shows an approval card for that chat and app: **Allow for this session** or **Deny**. The card is keyboard operable: the arrow keys and Tab move between the two, Return answers and Escape denies. The cursor starts on Deny, and Return is ignored for a moment after the card appears, so a keystroke meant for the composer can't grant anything; while you have an unsent draft in the composer, the card waits without taking the keyboard. Apps that are not running, or that Orbit never controls, are reported to the agent as not available rather than denied, and no card is shown for them.
+1. Ask the agent to do something in an app (for example, "take a screenshot of TextEdit and click into the document"). It calls `request_access`, and Orbit shows an approval card for that chat and app: **Allow for this session** or **Deny**. The card is keyboard operable: the arrow keys and Tab move between the two, Return answers and Escape denies. The cursor starts on Deny, and Return is ignored for a moment after the card appears, so a keystroke meant for the composer can't grant anything; while you have an unsent draft in the composer, the card waits without taking the keyboard. An app that is installed but not running gets a card too (see below). Apps that can't be found, or that Orbit never controls, are reported to the agent as not available rather than denied, and no card is shown for them.
 2. Once allowed, the agent works in that app in the background. `list_granted_applications` and `app_release` show and end grants.
 3. What you get depends on the app. Browsers are view-only. Terminals and IDEs are click-only. System Settings, authentication prompts, Keychain, Passwords, Orbit and the helper are never offered. Everything else is full.
 
@@ -39,12 +39,12 @@ Tools in this release: `list_apps`, `open_application`, `app_list_windows`, `app
 
 - Coordinates are always pixels of the latest `app_screenshot` of that window. Scroll: positive `dy` is down, positive `dx` is right.
 - `app_type`, `app_key` and `app_focus` need an earlier `app_screenshot` of the app. `app_type` text is at most 2000 UTF-16 units; `app_key` takes at most 16 combos (for example `cmd+shift+s return`) and `repeat` 1 to 50, and an unknown key name refuses the whole call before any key is sent.
-- Secure fields are refused: if the target element, its ancestors up to five levels, or the app's focused element is a secure text field, or macOS secure event input is on, typing and keys are refused with `blocked` and nothing is sent.
+- Secure fields are refused with `blocked`: the helper checks the target element and up to five of its ancestors, the app's focused element and up to five of its ancestors, and macOS secure event input. Clicks, typing and keys are checked before anything is sent; when keys or characters are posted as events the focused chain is checked again before every one, after a short pause for focus to settle when the previous key could move focus (Tab, Return, the arrows, Command or Control shortcuts), so `user<Tab>secret` stops at the password field. `app_menu` is refused while a secure field is focused. Typing, keys and menus are also refused when the app's focused element can't be read.
 - `app_batch` runs up to 20 steps in order. It stops at the first failure, at a revoked grant or when you press Stop, never replays a finished step, and reports what ran.
 - If the helper stops answering three times in a row it is restarted; your grants are kept.
-- Element ids from `app_ax_find` belong to one snapshot of the window. After the window changes they are refused (`window_gone`), never applied to a different element.
+- Element ids from `app_ax_find` belong to that find. The next `app_ax_find`, an id used on a different window, or a helper restart makes them refused (`window_gone`), never applied to a different element. A content change in the window alone does not invalidate them, and an element that has left the window is refused when it is used.
 
-Screenshots go to the model and appear in the chat. Nothing else is streamed. In Plan and Ask the agent can only use the observation tools, and only for an app it names exactly.
+Screenshots go to the model and appear in the chat. Nothing else is streamed. In Plan and Ask the agent can use only Orbit's own observation tools, matched by exact tool name and by where the tool was registered, so a look-alike tool from another extension doesn't count.
 
 A grant ends when the app quits or relaunches, when the agent releases it, when pi exits or restarts, when the chat closes or is replaced, or when Orbit quits. A background chat keeps its grants and keeps working; if it asks for a new app, Orbit shows a toast and the request waits until you open that chat. A second request while a card is open is denied, and the agent can retry. A new, forked, cloned or resumed session starts with no grants: pi ends the old session's relay connection when it switches sessions, and Orbit revokes everything that connection held.
 
@@ -62,7 +62,8 @@ The extension checks the policy before prompting, before launching the helper an
 
 - This is an Orbit pi tool, not Claude’s MCP server. Per-session app grants cover the app tools above; there are no clipboard tools or full-desktop control yet. See the [connector parity plan](plans/computer-use-parity.md) for the remaining work.
 - Only visible, eligible application windows are offered. System permission dialogs and the companion are not targets. A bundled Orbit window can be captured for visual review but its approval buttons cannot be driven, and the helper itself is never a target. Other apps are not excluded just for having “Orbit” in their name. A press uses the selected Accessibility object, **not** a screen coordinate or the frontmost app. Apps without recognizable, unambiguous native buttons may support visual review only.
-- Window or button identity changes can cancel a request. Re-select the target rather than falling back to a different window. The helper doesn't type, launch apps, approve system prompts, capture the full desktop, or run continuously.
+- Window or button identity changes can cancel a request. Re-select the target rather than falling back to a different window. The four on-demand operations (Snapshot, Buttons, Press, Record) don't type, launch apps, approve system prompts, capture the full desktop, or run continuously; App control's tools are listed above.
+- Some apps (Electron apps among them) accept typed text through Accessibility and report success without inserting it. Check the result with a screenshot.
 - The tool protects **its own operations**, not the whole machine. Orbit's ordinary coding tools and third-party extensions are not sandboxed by this skill. Only load trusted extensions. Snapshots and labels you share become part of pi session history and are subject to the configured provider's policy.
 - If the menu row is missing, check that you're in a local macOS session. No helper or skill is forwarded to a remote SSH session or a delegated child. If Settings reports a missing helper or can't check its permissions, update or reinstall Orbit.
 
@@ -75,7 +76,8 @@ Automated tests do not prove these macOS interactions. Run them in a local Build
 3. Ask it to type a sentence, press `cmd+b`, then use the menu Format → Font → Bold, then drag across the text to select it. Check each result with a screenshot.
 4. Safari: grant it. It stays view-only: screenshot and `app_ax_find` work, click and type are refused.
 5. Terminal: grant it. It is click-only: `app_click` works, `app_type` is refused.
-6. In a test app with a password field, ask the agent to click into it and type: typing is refused and nothing arrives.
-7. Start a long `app_batch` and press Stop mid-way: later steps do not run and the reply lists what did.
-8. Quit and relaunch a granted app: the agent must request access again.
-9. Under Plan or Ask, only observation tools work, and only for an app named exactly.
+6. In a test app with a password field, ask the agent to click into it and type: typing is refused and nothing arrives. Then, with focus in the user-name field of a login form, have it type `user<TAB>secret` and press `app_key` `tab a b c`: both are blocked after the Tab, and nothing reaches the password field. With the password field focused, `app_menu` Edit → Paste is refused.
+7. Take a screenshot of a window with known content, then `app_zoom` a region of it: the zoomed image shows the same area as that region of the screenshot, at higher detail.
+8. Start a long `app_batch` and press Stop mid-way: later steps do not run and the reply lists what did.
+9. Quit and relaunch a granted app: the agent must request access again.
+10. Under Plan or Ask, only Orbit's own observation tools work.

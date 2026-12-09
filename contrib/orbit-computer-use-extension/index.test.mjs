@@ -373,7 +373,7 @@ test("relay tools format results; the screenshot is an image", async () => {
   const { run, events } = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path }, mode: "build" });
   assert.equal((await run("request_access", { apps: ["TextEdit"] })).content[0].text, "Granted: TextEdit (full). Denied: Nope.");
   assert.equal((await run("request_access", { apps: ["Later"] })).content[0].text,
-    "Granted: none. Denied: none. Not available: Ghost (not running), Keychain Access (Orbit does not allow controlling it).");
+    "Granted: none. Denied: none. Not available: Ghost (no app by that name or bundle id was found), Keychain Access (Orbit does not allow controlling it).");
   const shot = await run("app_screenshot", { app: "TextEdit" });
   assert.deepEqual(shot.content[0], { type: "image", mimeType: "image/jpeg", data: "QUJD" });
   assert.deepEqual(shot.details, { window: 7, frame: [0, 0, 100, 50], size: [200, 100] });
