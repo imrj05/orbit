@@ -52,7 +52,7 @@ private func elements(_ root: AXUIElement, _ key: String, limit: Int) throws -> 
     let candidates = all.filter { $0.owningApplication?.processID == pid && $0.title == title && $0.frame == sc.frame }
     guard candidates.count == 1, candidates[0].windowID == sc.windowID else { throw Refusal.changed }
     try target.verifyInstance()
-    let application = AXUIElementCreateApplication(pid)
+    let application = AX.application(pid)
     try Policy.requireUnblocked(target.operation)
     let windows = try elements(application, kAXWindowsAttribute, limit: 128)
     let matches = try windows.filter {

@@ -152,7 +152,47 @@ import Foundation
         print("secure_chain_detects_ancestor_and_focus ok")
     }
 
+    static func element_table_rejects_other_generation() throws {
+        var table = ElementTable<String>()
+        let g1 = table.reset(window: 7)
+        let a = table.add("a"), b = table.add("b")
+        precondition(a == 0 && b == 1)
+        let first = try table.lookup(id: 0, generation: g1, window: 7), second = try table.lookup(id: 1, generation: g1, window: 7)
+        precondition(first == "a" && second == "b")
+        let g2 = table.reset(window: 7)
+        precondition(g2 != g1)
+        func refused(_ id: Int, _ g: Int, _ w: UInt32) -> Bool {
+            do { _ = try table.lookup(id: id, generation: g, window: w); return false } catch Refusal.changed { return true } catch { return false }
+        }
+        precondition(refused(0, g1, 7), "Old generation accepted")
+        precondition(refused(0, g2, 8), "Other window accepted")
+        precondition(refused(5, g2, 7), "Unknown id accepted")
+        precondition(refused(-1, g2, 7), "Negative id accepted")
+        let c = table.add("c")
+        let third = try table.lookup(id: c, generation: g2, window: 7)
+        precondition(c == 0 && third == "c")
+        // A fresh table answers nothing, not even generation 0.
+        let empty = ElementTable<String>()
+        do { _ = try empty.lookup(id: 0, generation: 0, window: 0); preconditionFailure("Empty table answered") } catch Refusal.changed {}
+        print("element_table_rejects_other_generation ok")
+    }
+
+    static func zoom_dimensions_double_up_to_the_cap() throws {
+        func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect { CGRect(origin: CGPoint(x: x, y: y), size: CGSize(width: w, height: h)) }
+        let window = CGSize(width: 1600, height: 1000)
+        let small = try Policy.zoomDimensions(rect(10, 10, 100, 50), in: window)
+        let large = try Policy.zoomDimensions(rect(0, 0, 1000, 500), in: window)
+        let thin = try Policy.zoomDimensions(rect(0, 0, 1600, 1), in: window)
+        precondition(small == (200, 100) && large == (1280, 640) && thin == (1280, 2))
+        for bad in [rect(-1, 0, 10, 10), rect(0, 0, 0.5, 10), rect(1500, 0, 101, 10), rect(0, 990, 10, 11), rect(.nan, 0, 10, 10), rect(0, 0, .infinity, 10)] {
+            do { _ = try Policy.zoomDimensions(bad, in: window); preconditionFailure("Accepted region \(bad)") } catch Refusal.unavailable {}
+        }
+        print("zoom_dimensions_double_up_to_the_cap ok")
+    }
+
     static func main() throws {
+        try zoom_dimensions_double_up_to_the_cap()
+        try element_table_rejects_other_generation()
         try parse_keys_is_all_or_nothing()
         secure_chain_detects_ancestor_and_focus()
         try permissions()

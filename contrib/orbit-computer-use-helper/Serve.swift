@@ -38,6 +38,8 @@ struct ServeRequest: Sendable {
     let x: Double?
     let y: Double?
     let target: Int?
+    let query: String?
+    let region: CGRect?
 
     static let lineLimit = 64 * 1024
 
@@ -51,13 +53,19 @@ struct ServeRequest: Sendable {
         pid = Self.integer(object["pid"]).flatMap { pid_t(exactly: $0) }
         bundle = object["bundle"] as? String
         window = Self.integer(object["window"]).flatMap { CGWindowID(exactly: $0) }
-        if let parts = object["frame"] as? [Any], parts.count == 4 {
-            let values = parts.compactMap(Self.number)
-            frame = values.count == 4 ? CGRect(x: values[0], y: values[1], width: values[2], height: values[3]) : nil
-        } else { frame = nil }
+        frame = Self.rect(object["frame"])
         x = Self.number(object["x"])
         y = Self.number(object["y"])
         target = Self.integer(object["target"])
+        query = object["query"] as? String
+        region = Self.rect(object["region"])
+    }
+
+    // `[x, y, w, h]`: exactly four numbers, or nothing.
+    private static func rect(_ value: Any?) -> CGRect? {
+        guard let parts = value as? [Any], parts.count == 4 else { return nil }
+        let values = parts.compactMap(Self.number)
+        return values.count == 4 ? CGRect(x: values[0], y: values[1], width: values[2], height: values[3]) : nil
     }
 
     // JSONSerialization hands booleans over as NSNumber too; never read one as a number.
@@ -105,6 +113,19 @@ private struct LiveWindow {
         id = number.uint32Value; pid = owner.int32Value; self.bounds = bounds
     }
 
+    // Every layer-0 window of `pid`, on screen or not, front to back where on screen.
+    static func all(pid: pid_t) -> [(id: CGWindowID, bounds: CGRect, title: String?, onscreen: Bool)] {
+        let list = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { info in
+            guard let number = info[kCGWindowNumber as String] as? NSNumber, let owner = info[kCGWindowOwnerPID as String] as? NSNumber,
+                  owner.int32Value == pid, let layer = info[kCGWindowLayer as String] as? NSNumber, layer.intValue == 0,
+                  let dict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: dict as CFDictionary),
+                  bounds.width >= 2, bounds.height >= 2 else { return nil }
+            return (number.uint32Value, bounds, info[kCGWindowName as String] as? String, info[kCGWindowIsOnscreen as String] as? Bool == true)
+        }
+    }
+
     // On-screen windows, front to back.
     static func onScreen() -> [LiveWindow] {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
@@ -131,6 +152,13 @@ private struct ResolvedApp {
         self.app = app; self.name = name; self.bundle = bundle; self.level = level
     }
 
+    // A regular running instance of `bundle`, if any.
+    static func running(bundle: String) -> NSRunningApplication? {
+        NSWorkspace.shared.runningApplications.first {
+            !$0.isTerminated && $0.activationPolicy == .regular && $0.bundleIdentifier?.lowercased() == bundle.lowercased()
+        }
+    }
+
     // The pid must still be the app Orbit granted: same bundle id, still a regular app.
     static func verify(pid: pid_t?, bundle: String?) throws -> ResolvedApp {
         guard let pid, let bundle else { throw ServeError.internal }
@@ -139,10 +167,65 @@ private struct ResolvedApp {
     }
 }
 
+// An app bundle on disk, read from its Info.plist (it need not be running).
+private struct InstalledApp {
+    let url: URL
+    let name: String
+    let bundle: String
+    let level: Level
+
+    static let folders: [URL] = ["/Applications", "/Applications/Utilities", "/System/Applications"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        + [FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true)]
+
+    init(_ url: URL) throws {
+        guard let info = Bundle(url: url), let bundle = info.bundleIdentifier,
+              let executable = info.executableURL?.resolvingSymlinksInPath().path else { throw ServeError.unsupportedByApp }
+        // Agents and background-only apps have no regular instance to drive.
+        for key in ["LSUIElement", "LSBackgroundOnly"] where (info.object(forInfoDictionaryKey: key) as? NSNumber)?.boolValue == true
+            || (info.object(forInfoDictionaryKey: key) as? String).map({ ["1", "true", "yes"].contains($0.lowercased()) }) == true {
+            throw ServeError.unsupportedByApp
+        }
+        let name = (info.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (info.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? url.deletingPathExtension().lastPathComponent
+        guard let level = Policy.level(bundle: bundle, name: name, executable: executable) else { throw ServeError.blocked }
+        self.url = url; self.name = name; self.bundle = bundle; self.level = level
+    }
+
+    // `.app` bundles directly inside the four folders (no deeper).
+    static func bundles() -> [URL] {
+        folders.flatMap { folder in
+            ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [])
+                .filter { $0.pathExtension == "app" }
+        }
+    }
+
+    // By bundle id through Launch Services, else by exact name (bundle name or file name).
+    static func find(_ query: String) throws -> InstalledApp {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: query) { return try InstalledApp(url) }
+        for url in bundles() {
+            let stem = url.deletingPathExtension().lastPathComponent
+            do {
+                let app = try InstalledApp(url)
+                if app.name == query || stem == query { return app }
+            } catch ServeError.blocked where stem == query {
+                throw ServeError.blocked // a never-level app named exactly so is blocked, not missing
+            } catch { continue }
+        }
+        throw ServeError.unsupportedByApp
+    }
+}
+
 @MainActor enum Serve {
     private static var pending: [ServeRequest] = []
     private static var running: (id: Int, task: Task<Void, Never>)?
     private static var cancelled: Set<Int> = []
+    // The latest `find`'s elements; any earlier id is stale.
+    private static var elements = ElementTable<AXUIElement>()
+    static let appLimit = 300
+    static let findLimit = 50
+    static let queryBytes = 200
+    static let openSeconds = 10
+    static let windowLimit = 64
 
     // Called from `main` after the watchdog is armed. Never returns.
     static func run() -> Never {
@@ -214,6 +297,11 @@ private struct ResolvedApp {
         case "resolve": return try resolve(request)
         case "screenshot": return try await screenshot(request)
         case "click": return try await click(request)
+        case "list_apps": return listApps()
+        case "open": return try await open(request)
+        case "windows": return try windows(request)
+        case "zoom": return try await zoom(request)
+        case "find": return try find(request)
         default: throw ServeError.internal
         }
     }
@@ -229,10 +317,115 @@ private struct ResolvedApp {
         guard Policy.plain(query, bytes: 255) else { throw ServeError.unsupportedByApp }
         let apps = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated && $0.activationPolicy == .regular }
         let wanted = query.lowercased()
-        guard let match = apps.first(where: { $0.bundleIdentifier?.lowercased() == wanted })
-                ?? apps.first(where: { $0.localizedName == query }) else { throw ServeError.unsupportedByApp }
-        let resolved = try ResolvedApp(match)
-        return ["name": resolved.name, "bundle": resolved.bundle, "pid": Int(match.processIdentifier), "level": resolved.level.rawValue]
+        func reply(_ app: NSRunningApplication) throws -> [String: Any] {
+            let resolved = try ResolvedApp(app)
+            return ["name": resolved.name, "bundle": resolved.bundle, "pid": Int(app.processIdentifier), "level": resolved.level.rawValue]
+        }
+        if let match = apps.first(where: { $0.bundleIdentifier?.lowercased() == wanted }) ?? apps.first(where: { $0.localizedName == query }) {
+            return try reply(match)
+        }
+        // Installed but not running: granted by bundle, bound to a pid once opened.
+        let installed = try InstalledApp.find(query)
+        // Found on disk under a name its running instance does not show: it is running after all.
+        if let match = ResolvedApp.running(bundle: installed.bundle) { return try reply(match) }
+        return ["name": installed.name, "bundle": installed.bundle, "pid": NSNull(), "level": installed.level.rawValue]
+    }
+
+    // Regular apps Orbit could be granted, running first, then by name. Never-level apps are left out.
+    private static func listApps() -> [String: Any] {
+        var seen = Set<String>(), rows: [(name: String, bundle: String, running: Bool)] = []
+        for app in NSWorkspace.shared.runningApplications {
+            guard let resolved = try? ResolvedApp(app), seen.insert(resolved.bundle.lowercased()).inserted else { continue }
+            rows.append((resolved.name, resolved.bundle, true))
+        }
+        for url in InstalledApp.bundles() {
+            guard let installed = try? InstalledApp(url), seen.insert(installed.bundle.lowercased()).inserted else { continue }
+            rows.append((installed.name, installed.bundle, false))
+        }
+        rows.sort { $0.running != $1.running ? $0.running : $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return ["apps": rows.prefix(appLimit).map { ["name": $0.name, "bundle": $0.bundle, "running": $0.running] as [String: Any] }]
+    }
+
+    // Launch in the background (no activation, no Recent Items) and wait for its regular instance.
+    private static func open(_ request: ServeRequest) async throws -> [String: Any] {
+        guard let bundle = request.bundle, Policy.plain(bundle, bytes: 255) else { throw ServeError.internal }
+        if let app = ResolvedApp.running(bundle: bundle) { return ["pid": Int(try ResolvedApp(app).app.processIdentifier)] }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { throw ServeError.unsupportedByApp }
+        let installed = try InstalledApp(url)
+        guard installed.bundle.lowercased() == bundle.lowercased() else { throw ServeError.unsupportedByApp }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.addsToRecentItems = false
+        let launched: Bool = await withCheckedContinuation { done in
+            NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, error in done.resume(returning: error == nil) }
+        }
+        guard launched else { throw ServeError.unsupportedByApp }
+        let deadline = ContinuousClock.now + .seconds(openSeconds)
+        while true {
+            if let app = ResolvedApp.running(bundle: installed.bundle) {
+                try requireAutonomous()
+                return ["pid": Int(try ResolvedApp(app).app.processIdentifier)]
+            }
+            guard ContinuousClock.now < deadline else { throw ServeError.timeout }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    // The app's layer-0 windows. A title that could carry a control or bidi character is sent as "".
+    private static func windows(_ request: ServeRequest) throws -> [String: Any] {
+        let resolved = try ResolvedApp.verify(pid: request.pid, bundle: request.bundle)
+        guard CGPreflightScreenCaptureAccess() else { throw ServeError.permissionScreen }
+        let rows = LiveWindow.all(pid: resolved.app.processIdentifier).prefix(windowLimit).map { w -> [String: Any] in
+            ["window": Int(w.id), "title": w.title.flatMap { Policy.plain($0, bytes: 512) ? $0 : nil } ?? "",
+             "frame": [w.bounds.origin.x, w.bounds.origin.y, w.bounds.size.width, w.bounds.size.height].map(Double.init), "onscreen": w.onscreen]
+        }
+        return ["windows": Array(rows)]
+    }
+
+    // A region of the window (window points) at up to 2x, from the same frame as the screenshot.
+    private static func zoom(_ request: ServeRequest) async throws -> [String: Any] {
+        guard #available(macOS 14, *) else { throw ServeError.unsupportedByApp }
+        let resolved = try ResolvedApp.verify(pid: request.pid, bundle: request.bundle)
+        let pid = resolved.app.processIdentifier
+        guard let id = request.window, let shot = request.frame, let region = request.region else { throw ServeError.internal }
+        guard CGPreflightScreenCaptureAccess() else { throw ServeError.permissionScreen }
+        let live = try LiveWindow.find(id, pid: pid)
+        guard Policy.sameFrame(shot, live.bounds) else { throw ServeError.windowGone }
+        let size: (width: Int, height: Int)
+        do { size = try Policy.zoomDimensions(region, in: live.bounds.size) } catch { throw ServeError.internal }
+        let window = try await shareable(live, pid: pid)
+        let configuration = try captureConfig(window)
+        configuration.sourceRect = region
+        (configuration.width, configuration.height) = size
+        let image = try await capture(window, configuration)
+        try requireAutonomous()
+        _ = try ResolvedApp.verify(pid: request.pid, bundle: request.bundle)
+        guard Policy.sameFrame(live.bounds, try LiveWindow.find(id, pid: pid).bounds) else { throw ServeError.windowGone }
+        return ["jpeg": try jpeg(image), "size": [image.width, image.height]]
+    }
+
+    // Elements of one window whose name matches `query`. Ids live until the next `find`.
+    private static func find(_ request: ServeRequest) throws -> [String: Any] {
+        let resolved = try ResolvedApp.verify(pid: request.pid, bundle: request.bundle)
+        let pid = resolved.app.processIdentifier
+        guard let id = request.window, let query = request.query, Policy.plain(query, bytes: queryBytes) else { throw ServeError.internal }
+        guard AXIsProcessTrusted() else { throw ServeError.permissionAX }
+        guard CGPreflightScreenCaptureAccess() else { throw ServeError.permissionScreen }
+        let live = try LiveWindow.find(id, pid: pid)
+        let title = LiveWindow.all(pid: pid).first(where: { $0.id == id })?.title
+        let window = try AX.window(pid: pid, bounds: live.bounds, title: title)
+        let generation = elements.reset(window: id)
+        // Off-window (scrolled away) elements are left out: the agent can't see or click them.
+        let found = try AX.find(in: window, pid: pid, query: query, limit: findLimit).filter { $0.frame.intersects(live.bounds) }
+        try requireAutonomous()
+        _ = try ResolvedApp.verify(pid: request.pid, bundle: request.bundle)
+        guard Policy.sameFrame(live.bounds, try LiveWindow.find(id, pid: pid).bounds) else { throw ServeError.windowGone }
+        let origin = live.bounds.origin
+        let rows = found.map { f -> [String: Any] in
+            ["id": elements.add(f.element), "role": f.role, "label": f.label,
+             "frame": [f.frame.origin.x - origin.x, f.frame.origin.y - origin.y, f.frame.size.width, f.frame.size.height].map(Double.init)]
+        }
+        return ["generation": generation, "elements": rows]
     }
 
     private static func screenshot(_ request: ServeRequest) async throws -> [String: Any] {
@@ -248,18 +441,9 @@ private struct ResolvedApp {
             guard let front = LiveWindow.onScreen().first(where: { $0.pid == pid }) else { throw ServeError.windowGone }
             live = front
         }
-        let content: SCShareableContent
-        do { content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) }
-        catch { throw CGPreflightScreenCaptureAccess() ? ServeError.internal : ServeError.permissionScreen }
-        guard let window = content.windows.first(where: { $0.windowID == live.id }),
-              window.owningApplication?.processID == pid, window.windowLayer == 0, window.isOnScreen else { throw ServeError.windowGone }
-        try Task.checkCancellation()
+        let window = try await shareable(live, pid: pid)
         let image: CGImage
-        do {
-            image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: try captureConfig(window))
-        } catch Refusal.changed { throw ServeError.windowGone }
-          catch { throw CGPreflightScreenCaptureAccess() ? ServeError.windowGone : ServeError.permissionScreen }
-        guard image.width <= 1280, image.height <= 1280 else { throw ServeError.internal }
+        do { image = try await capture(window, try captureConfig(window)) } catch Refusal.changed { throw ServeError.windowGone }
         // Re-check after the await: the policy or the app may have changed meanwhile.
         try requireAutonomous()
         _ = try ResolvedApp.verify(pid: request.pid, bundle: request.bundle)
@@ -267,13 +451,39 @@ private struct ResolvedApp {
         // during capture would pair the image with the wrong frame and defeat `mapPoint`.
         guard Policy.sameFrame(live.bounds, try LiveWindow.find(live.id, pid: pid).bounds) else { throw ServeError.windowGone }
         let frame = live.bounds
+        // `size` is the JPEG's pixel size: the model's coordinates are image pixels, and
+        // Orbit scales them to window points (`frame`) before sending `click`.
+        return ["window": Int(live.id), "frame": [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height].map(Double.init),
+                "size": [image.width, image.height], "jpeg": try jpeg(image)]
+    }
+
+    // The ScreenCaptureKit window for a live window of `pid`, still on screen at layer 0.
+    @available(macOS 14, *)
+    private static func shareable(_ live: LiveWindow, pid: pid_t) async throws -> SCWindow {
+        let content: SCShareableContent
+        do { content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) }
+        catch { throw CGPreflightScreenCaptureAccess() ? ServeError.internal : ServeError.permissionScreen }
+        guard let window = content.windows.first(where: { $0.windowID == live.id }),
+              window.owningApplication?.processID == pid, window.windowLayer == 0, window.isOnScreen else { throw ServeError.windowGone }
+        try Task.checkCancellation()
+        return window
+    }
+
+    @available(macOS 14, *)
+    private static func capture(_ window: SCWindow, _ configuration: SCStreamConfiguration) async throws -> CGImage {
+        let image: CGImage
+        do { image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: configuration) }
+        catch { throw CGPreflightScreenCaptureAccess() ? ServeError.windowGone : ServeError.permissionScreen }
+        guard image.width <= 1280, image.height <= 1280 else { throw ServeError.internal }
+        return image
+    }
+
+    // Base64 JPEG within the 256 KiB limit, stepping the quality down; else `internal`.
+    private static func jpeg(_ image: CGImage) throws -> String {
         let bitmap = NSBitmapImageRep(cgImage: image)
         for quality in [0.72, 0.50, 0.30] {
             guard let jpeg = bitmap.representation(using: .jpeg, properties: [.compressionFactor: quality]), jpeg.count <= Policy.jpegLimit else { continue }
-            // `size` is the JPEG's pixel size: the model's coordinates are image pixels, and
-            // Orbit scales them to window points (`frame`) before sending `click`.
-            return ["window": Int(live.id), "frame": [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height].map(Double.init),
-                    "size": [image.width, image.height], "jpeg": jpeg.base64EncodedString()]
+            return jpeg.base64EncodedString()
         }
         throw ServeError.internal
     }
@@ -289,24 +499,24 @@ private struct ResolvedApp {
         // Other apps' windows may cover it: background clicks go to the pid, not the screen.
         guard LiveWindow.onScreen().first(where: { $0.pid == pid && $0.bounds.contains(point) })?.id == id else { throw ServeError.windowGone }
 
-        let application = AXUIElementCreateApplication(pid)
+        let application = AX.application(pid)
         var hit: AXUIElement?
         guard AXUIElementCopyElementAtPosition(application, Float(point.x), Float(point.y), &hit) == .success,
-              let hit, owned(hit, by: pid) else { throw ServeError.unsupportedByApp }
+              let hit, AX.owned(hit, by: pid) else { throw ServeError.unsupportedByApp }
         // Password fields report AXSecureTextField as their subrole (some apps as the role).
         let secure = kAXSecureTextFieldSubrole as String
-        if string(hit, kAXRoleAttribute) == secure || string(hit, kAXSubroleAttribute) == secure { throw ServeError.blocked }
+        if AX.string(hit, kAXRoleAttribute) == secure || AX.string(hit, kAXSubroleAttribute) == secure { throw ServeError.blocked }
         try Task.checkCancellation()
 
         // The element itself or its nearest ancestor within 3 levels that offers AXPress.
         var candidate: AXUIElement? = hit
         for _ in 0...3 {
-            guard let element = candidate, owned(element, by: pid) else { break }
-            if pressable(element) {
+            guard let element = candidate, AX.owned(element, by: pid) else { break }
+            if AX.pressable(element) {
                 guard AXUIElementPerformAction(element, kAXPressAction as CFString) == .success else { throw ServeError.unsupportedByApp }
                 return ["method": "ax"]
             }
-            candidate = parent(element)
+            candidate = AX.parent(element)
         }
 
         guard CGPreflightPostEventAccess() else { throw ServeError.permissionEvents }
@@ -315,29 +525,5 @@ private struct ResolvedApp {
         down.postToPid(pid)
         up.postToPid(pid)
         return ["method": "event"]
-    }
-
-    private static func owned(_ element: AXUIElement, by pid: pid_t) -> Bool {
-        var actual: pid_t = -1
-        return AXUIElementGetPid(element, &actual) == .success && actual == pid
-    }
-
-    private static func string(_ element: AXUIElement, _ key: String) -> String? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
-        return value as? String
-    }
-
-    private static func pressable(_ element: AXUIElement) -> Bool {
-        var actions: CFArray?
-        return AXUIElementCopyActionNames(element, &actions) == .success && (actions as? [String])?.contains(kAXPressAction as String) == true
-    }
-
-    private static func parent(_ element: AXUIElement) -> AXUIElement? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        // Checked: the CF type id above is AXUIElement's.
-        return (value as! AXUIElement)
     }
 }

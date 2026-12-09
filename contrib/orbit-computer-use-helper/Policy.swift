@@ -145,6 +145,19 @@ enum Policy {
         return CGPoint(x: now.origin.x + x, y: now.origin.y + y)
     }
 
+    // A zoom's output size for `region` (window points) inside a window of `size`: the
+    // longest edge is min(1280, 2x the region's longest edge), even, at least 2. A region
+    // that is not wholly inside the window (or not finite, or under a point) is refused.
+    static func zoomDimensions(_ region: CGRect, in size: CGSize) throws -> (Int, Int) {
+        let parts = [region.origin.x, region.origin.y, region.size.width, region.size.height, size.width, size.height]
+        guard parts.allSatisfy(\.isFinite), region.origin.x >= 0, region.origin.y >= 0,
+              region.size.width >= 1, region.size.height >= 1,
+              region.origin.x + region.size.width <= size.width, region.origin.y + region.size.height <= size.height else { throw Refusal.unavailable }
+        let edge = max(region.size.width, region.size.height)
+        let scale = min(2 * edge, 1280) / edge
+        return (max(2, Int(region.size.width * scale) / 2 * 2), max(2, Int(region.size.height * scale) / 2 * 2))
+    }
+
     static let maxKeyCombos = 16
 
     // US ANSI virtual key codes (kVK_*), as literals so this file stays Foundation-only.
@@ -188,5 +201,34 @@ enum Policy {
     // True when any element on the chain (target, ancestors, focused element) is a secure field.
     static func isSecure(chain: [(role: String?, subrole: String?)]) -> Bool {
         chain.contains { $0.role == "AXSecureTextField" || $0.subrole == "AXSecureTextField" }
+    }
+}
+
+// The elements of the latest `find`, by id. A `find` starts a new generation for one
+// window; an id from any other generation or window is stale and never resolves to
+// whatever now sits at that index.
+struct ElementTable<T> {
+    private var generation = 0
+    private var window: UInt32?
+    private var elements: [T] = []
+
+    static var limit: Int { 50 }
+
+    mutating func reset(window: UInt32) -> Int {
+        generation += 1
+        self.window = window
+        elements = []
+        return generation
+    }
+
+    mutating func add(_ e: T) -> Int {
+        elements.append(e)
+        return elements.count - 1
+    }
+
+    func lookup(id: Int, generation: Int, window: UInt32) throws -> T {
+        guard let current = self.window, current == window, generation == self.generation,
+              elements.indices.contains(id) else { throw Refusal.changed }
+        return elements[id]
     }
 }
