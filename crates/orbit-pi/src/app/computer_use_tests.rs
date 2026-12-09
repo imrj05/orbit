@@ -99,3 +99,37 @@ fn a_second_request_while_a_card_is_open_is_denied(cx: &mut gpui::TestAppContext
         assert_eq!(app.computer_answers, vec![("r2".to_string(), false)]);
     });
 }
+
+#[gpui::test]
+fn enter_right_after_the_card_opens_does_not_grant(cx: &mut gpui::TestAppContext) {
+    use std::time::{Duration, Instant};
+    with_app(cx, |app, cx| {
+        app.apply_computer_events(vec![requested("r1")], cx);
+        let opened = app.computer_access.as_ref().unwrap().armed_at;
+        // A stray Enter (meant for the composer) inside the guard is ignored.
+        assert!(!app.confirm_computer_access(opened + Duration::from_millis(50), cx));
+        assert!(app.computer_access.is_some(), "the card stays open");
+        assert!(app.computer_answers.is_empty(), "nothing was granted");
+        // Even after the guard, the default answer is Deny.
+        let later = Instant::now() + super::computer_use_ui::CONFIRM_GUARD;
+        assert!(app.confirm_computer_access(later, cx));
+        assert_eq!(app.computer_answers, vec![("r1".to_string(), false)]);
+    });
+}
+
+#[gpui::test]
+fn the_cursor_starts_on_deny_and_moves_in_painted_order(cx: &mut gpui::TestAppContext) {
+    use std::time::Instant;
+    with_app(cx, |app, cx| {
+        app.apply_computer_events(vec![requested("r1")], cx);
+        let later = Instant::now() + super::computer_use_ui::CONFIRM_GUARD;
+        let card = app.computer_access.as_ref().unwrap();
+        assert_eq!(card.confirm_choice(later), Some(false), "Deny first");
+        // → (next) lands on Allow, which is painted right of Deny.
+        app.move_computer_highlight(1, cx);
+        let card = app.computer_access.as_ref().unwrap();
+        assert_eq!(card.confirm_choice(later), Some(true));
+        assert!(app.confirm_computer_access(later, cx));
+        assert_eq!(app.computer_answers, vec![("r1".to_string(), true)]);
+    });
+}

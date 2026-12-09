@@ -11,7 +11,12 @@
 //!
 //! **The card.** Raised by the host, never by pi (the model's process cannot
 //! answer it). It shows in the composer tray beside the access guard's bar and
-//! owns the `ComputerApproval` key context (↑/↓ move, ⏎ answers, esc denies).
+//! owns the `ComputerApproval` key context (←/→, ↑/↓ and Tab move, ⏎
+//! answers, esc denies). The cursor starts on Deny, and ⏎ does nothing for
+//! [`CONFIRM_GUARD`] after the card opens or takes focus, so a keystroke meant
+//! for the composer can never grant control. It never takes focus from a
+//! composer holding an unsent draft: it waits, on screen, until the draft is
+//! sent or cleared, or the user clicks it.
 //! A parked session's request waits on that session, with a toast saying so,
 //! and the card opens when the session is shown again. M1 grants every app of
 //! one request together.
@@ -24,18 +29,24 @@ use crate::theme::tokens::{button, ButtonSize, DynamicSpacing, IconSize, TextSiz
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::prelude::*;
 
-/// The card's two answers, in keyboard order.
-const ALLOW: usize = 0;
-const DENY: usize = 1;
+/// The card's two answers, in keyboard order, which is their painted order
+/// (Deny left, Allow right).
+const DENY: usize = 0;
+const ALLOW: usize = 1;
 const CHOICES: usize = 2;
+
+/// How long ⏎ is ignored after the card opens or takes focus.
+pub(crate) const CONFIRM_GUARD: Duration = Duration::from_millis(400);
 
 /// An unanswered `request_access` card.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PendingComputerAccess {
     pub request: String,
     pub apps: Vec<AppIdentity>,
-    /// The keyboard cursor: [`ALLOW`] or [`DENY`].
+    /// The keyboard cursor: [`DENY`] (the default) or [`ALLOW`].
     pub highlight: usize,
+    /// When the card opened or last took focus; ⏎ waits [`CONFIRM_GUARD`].
+    pub armed_at: Instant,
 }
 
 impl PendingComputerAccess {
@@ -43,8 +54,16 @@ impl PendingComputerAccess {
         Self {
             request,
             apps,
-            highlight: ALLOW,
+            highlight: DENY,
+            armed_at: Instant::now(),
         }
+    }
+
+    /// What ⏎ at `now` answers: the highlighted choice, or nothing while
+    /// the guard runs (a stray Enter meant for the composer).
+    pub(crate) fn confirm_choice(&self, now: Instant) -> Option<bool> {
+        (now.saturating_duration_since(self.armed_at) >= CONFIRM_GUARD)
+            .then_some(self.highlight == ALLOW)
     }
 
     fn app_names(&self) -> String {
@@ -245,11 +264,23 @@ impl OrbitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let choice = self
+        if self.confirm_computer_access(Instant::now(), cx) {
+            self.input.read(cx).focus(window);
+        }
+    }
+
+    /// ⏎ on the card at `now`: answers the highlighted choice unless the
+    /// guard is still running. Returns whether the card was answered.
+    pub(crate) fn confirm_computer_access(&mut self, now: Instant, cx: &mut Context<Self>) -> bool {
+        let Some(allow) = self
             .computer_access
             .as_ref()
-            .map_or(DENY, |card| card.highlight);
-        self.computer_access_choose(choice, window, cx);
+            .and_then(|card| card.confirm_choice(now))
+        else {
+            return false;
+        };
+        self.answer_computer_access(allow, cx);
+        true
     }
 
     pub(super) fn on_computer_approval_close(
@@ -261,7 +292,7 @@ impl OrbitApp {
         self.computer_access_choose(DENY, window, cx);
     }
 
-    fn move_computer_highlight(&mut self, step: usize, cx: &mut Context<Self>) {
+    pub(crate) fn move_computer_highlight(&mut self, step: usize, cx: &mut Context<Self>) {
         if let Some(card) = self.computer_access.as_mut() {
             card.highlight = (card.highlight + step) % CHOICES;
             cx.notify();
@@ -270,16 +301,31 @@ impl OrbitApp {
 
     /// Focus the card when it opens; give the keyboard back to the composer
     /// when it closes without a keystroke (withdrawn, exited, parked).
+    ///
+    /// A composer with an unsent draft keeps the keyboard: the card waits on
+    /// screen and takes focus once the draft is sent or cleared, or when the
+    /// user clicks it. Taking focus re-arms the ⏎ guard.
     pub(super) fn sync_computer_access_focus(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.computer_access_focus_pending {
-            self.computer_access_focus_pending = false;
-            if self.computer_access.is_some() {
-                window.focus(&self.computer_access_focus);
+            if self.computer_access.is_none() {
+                self.computer_access_focus_pending = false;
+                return;
             }
+            let input = self.input.read(cx);
+            let drafting =
+                input.focus_handle(cx).is_focused(window) && !input.text().is_empty();
+            if drafting && !self.computer_access_focus.is_focused(window) {
+                return;
+            }
+            self.computer_access_focus_pending = false;
+            if let Some(card) = self.computer_access.as_mut() {
+                card.armed_at = Instant::now();
+            }
+            window.focus(&self.computer_access_focus);
         } else if self.computer_access.is_none() && self.computer_access_focus.is_focused(window) {
             self.input.read(cx).focus(window);
         }

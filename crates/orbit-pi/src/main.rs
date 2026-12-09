@@ -637,6 +637,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", ComputerApprovalConfirm, Some("ComputerApproval")),
         KeyBinding::new("up", ComputerApprovalPrev, Some("ComputerApproval")),
         KeyBinding::new("down", ComputerApprovalNext, Some("ComputerApproval")),
+        // The choices sit side by side (Deny, Allow): the horizontal keys and
+        // Tab move between them too, and Tab stays inside the card.
+        KeyBinding::new("left", ComputerApprovalPrev, Some("ComputerApproval")),
+        KeyBinding::new("right", ComputerApprovalNext, Some("ComputerApproval")),
+        KeyBinding::new("tab", ComputerApprovalNext, Some("ComputerApproval")),
+        KeyBinding::new("shift-tab", ComputerApprovalPrev, Some("ComputerApproval")),
         // Extension-dialog keys. `DialogSelect` rides the option card;
         // `DialogInput` rides the dialog's text field (which also carries
         // `Composer`, so caret/clipboard keys stay live). Registered after
