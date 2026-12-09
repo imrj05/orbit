@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **The agent can use an app you approve, in the background (macOS).**
+  **Settings → Permissions → Computer use → App control** is a new switch, off by
+  default (also after upgrade). With it on, the agent asks for an app and an
+  approval card appears in Orbit: Allow for this session or Deny, keyboard
+  operable. It can then take screenshots of the window, even when covered, and
+  click, while you keep working in another app. Browsers are view-only,
+  terminals and IDEs click-only; System Settings, sign-in UI, Keychain,
+  Passwords and Orbit itself are never offered. Secure text fields are refused.
+  Plan and Ask only observe. Access ends when the app quits, the agent calls
+  release, pi restarts, the chat closes or Orbit quits; a background chat keeps
+  its grants and shows a toast until you open it. Typing, keys, scrolling,
+  dragging, menus, a live panel, full-screen control and the clipboard are not
+  part of this first step. See [computer use](docs/computer-use.md).
+
 - **The menu-bar panel's Overview lists every provider as its own card, same as
   the Providers tab and the top-bar popover.** The old "Limits" section — one
   summary row per provider, repeating each window's reset — is gone; the tab now

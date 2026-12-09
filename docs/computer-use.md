@@ -19,6 +19,20 @@ The helper ships inside the Mac app at `Contents/Helpers/Orbit Computer Use.app`
 
 For a first check, use a blank TextEdit document with no private data. Ask for a snapshot, cancel at the preview, and verify that no image arrives. Repeat and approve; the reply should describe only that window. For motion, ask for a recording, stop it, then play the saved file yourself. Orbit does not analyze the movie; share a separate snapshot if you want visual feedback on a particular state.
 
+## Let the agent use an app (App control)
+
+Separate from the four operations above, **Settings → Permissions → Computer use → App control** lets the agent work in an app for the rest of a chat. It is off by default, also after an upgrade; turn it on there.
+
+1. Ask the agent to do something in an app (for example, "take a screenshot of TextEdit and click into the document"). It calls `request_access`, and Orbit shows an approval card for that chat and app: **Allow for this session** or **Deny**. The card is keyboard operable.
+2. Once allowed, the agent can use `app_screenshot` and `app_click` on that app, in the background. A covered window can still be captured. A click goes through the Accessibility press action; if the click point lands on an element that can't be pressed, a posted click is used instead. If the app exposes no Accessibility tree there, the click is refused for now. Secure text fields are refused. `list_granted_applications` and `app_release` show and end grants.
+3. What you get depends on the app. Browsers are view-only. Terminals and IDEs are click-only. System Settings, authentication prompts, Keychain, Passwords, Orbit and the helper are never offered. Everything else is full. In this first release, full and click both mean screenshot + click; there's no typing yet.
+
+Screenshots go to the model and appear in the chat. Nothing else is streamed. In Plan and Ask the agent can only observe: grants are view-level and clicks are refused.
+
+A grant ends when the app quits or relaunches, when the agent releases it, when pi exits or restarts, when the chat closes or is replaced, or when Orbit quits. A background chat keeps its grants and keeps working; if it asks for a new app, Orbit shows a toast and the request waits until you open that chat. A second request while a card is open is denied, and the agent can retry. A clone or fork of the chat made in the same session shares its grants because it shares the pi process.
+
+Orbit, not pi or the model, holds the grants. Each chat has its own local socket that accepts only that chat's pi process, and the helper re-checks the policy, the app's identity and that the Mac is unlocked on every command. macOS permissions stay with the helper. Not yet: typing, keys, scrolling, dragging, menus, a live Computer panel, full-screen control, the clipboard and batches.
+
 ## Manage computer-use permissions
 
 Open **+ → Manage computer-use permissions…** or **Settings → Permissions → Computer use**. Turn the switch off to block new operations without losing your per-tool choices. This does not revoke macOS grants; you can revoke those separately in System Settings. **Request permissions** retries needed grants when the feature is enabled. Opening this page never requests a grant.
@@ -29,7 +43,7 @@ The extension checks the policy before prompting, before launching the helper an
 
 ## Limits
 
-- This is an Orbit pi tool, not Claude’s MCP server. There are no per-session app grants, clipboard tools, input sequences, or full-desktop control. See the [connector parity plan](plans/computer-use-parity.md) for the remaining work.
+- This is an Orbit pi tool, not Claude’s MCP server. Per-session app grants exist only for screenshot and click (see above); there are no clipboard tools, typing or key input, or full-desktop control yet. See the [connector parity plan](plans/computer-use-parity.md) for the remaining work.
 - Only visible, eligible application windows are offered. System permission dialogs and the companion are not targets. A bundled Orbit window can be captured for visual review but its approval buttons cannot be driven, and the helper itself is never a target. Other apps are not excluded just for having “Orbit” in their name. A press uses the selected Accessibility object, **not** a screen coordinate or the frontmost app. Apps without recognizable, unambiguous native buttons may support visual review only.
 - Window or button identity changes can cancel a request. Re-select the target rather than falling back to a different window. The helper doesn't type, launch apps, approve system prompts, capture the full desktop, or run continuously.
 - The tool protects **its own operations**, not the whole machine. Orbit's ordinary coding tools and third-party extensions are not sandboxed by this skill. Only load trusted extensions. Snapshots and labels you share become part of pi session history and are subject to the configured provider's policy.

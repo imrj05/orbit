@@ -258,6 +258,12 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/computer_permissions.rs  computer-use policy (D27): `~/.orbit-pi/computer-use-permissions.json`
                         (off by default, per-operation blocks; strict, never overwritten when invalid)
                         and the helper's `permission-status` / `request-permissions` replies
+  src/computer_use/     autonomous app control (D27): `grants.rs` the per-session grant table and levels,
+                        `wire.rs` helper/relay JSONL types, `host.rs` helper process + per-session
+                        socket server, `relay.rs` request routing to the approval card, `peer.rs`
+                        peer-pid check; `mod.rs` ties them (macOS only)
+  src/app/computer_use_ui.rs  the per-app approval card, toast for a parked chat's request, grant
+                        revocation on session close/replace
   src/layout.rs         persisted workbench layout: resizable panel sizes in `~/.orbit-pi/layout.json` (recorded on drag, flushed by the heartbeat once a drag settles)
   src/workflow.rs       workflow mode (Plan / Build / Ask): per-session persistence to `~/.orbit-pi/workflow.json`, which the workflow extension reads
   src/subagent_file.rs  the agent file format: a lenient reader for `~/.pi/agent/agents/*.md` and a surgical writer that changes only the five keys Orbit owns (name, description, model, thinking, tools), preserving comments, key order, foreign keys and the body
@@ -352,7 +358,8 @@ contrib/orbit-subagents-extension/  Orbit's bundled pi extension (loaded with
                         event lines into `~/.orbit-pi/subagent-logs/` for its live
                         Subagents entry (D24). All `node --test` covered
 contrib/orbit-computer-use-extension/  the macOS `computer_use` pi tool (D27):
-                        snapshot / buttons / press / record. Re-reads the policy
+                        snapshot / buttons / press / record, plus (App control) the relayed
+                        `request_access` / `app_screenshot` / `app_click` tools via `relay.js`. Re-reads the policy
                         file before asking, before launching the helper and before
                         returning; never runs remote or in a subagent. SKILL.md is
                         the `orbit-computer-use` skill. Shipped *inside* the helper
@@ -364,7 +371,8 @@ contrib/orbit-computer-use-helper/  the native Swift helper, `Orbit Computer Use
                         (Responsibility.swift) so macOS grants belong to it, not
                         Orbit; window picker + consent (main.swift), AX buttons and
                         press (Accessibility.swift), window recording
-                        (Recording.swift), shared policy (Policy.swift, tested by
+                        (Recording.swift), the per-session serve loop for app control
+                        (Serve.swift), shared policy (Policy.swift, tested by
                         tests/PolicyTests.swift). Built and signed by
                         scripts/build-computer-use.sh (from build.rs, run-bundled.sh,
                         make-dmg.sh), which reuses an unchanged signed bundle so
