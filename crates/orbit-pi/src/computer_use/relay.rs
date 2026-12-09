@@ -193,8 +193,10 @@ fn live_grant(shared: &Shared, app: &str, action: Action) -> Result<AppIdentity,
         .into_iter()
         .find(|g| g.bundle == app || g.name == app)
         .ok_or(ErrorCode::NotGranted)?;
-    // SAFETY: signal 0 only checks that `grant.pid` exists; nothing is sent.
-    let alive = grant.pid > 0 && unsafe { libc::kill(grant.pid, 0) } == 0;
+    // SAFETY: signal 0 only checks that the pid exists; nothing is sent.
+    let alive = grant
+        .pid
+        .is_none_or(|pid| pid > 0 && unsafe { libc::kill(pid, 0) } == 0);
     if !alive {
         st.release(&grant.bundle);
         drop(st);

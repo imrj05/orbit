@@ -129,7 +129,32 @@ import Foundation
         print("click_refuses_stale_frame ok")
     }
 
+    static func parse_keys_is_all_or_nothing() throws {
+        let cmd: UInt64 = 0x100000, shift: UInt64 = 0x20000
+        let one = try Policy.parseKeys("cmd+s")
+        precondition(one == [KeyStroke(keyCode: 1, flags: cmd)])
+        let two = try Policy.parseKeys("cmd+shift+left return")
+        precondition(two == [KeyStroke(keyCode: 123, flags: cmd | shift), KeyStroke(keyCode: 36, flags: 0)])
+        let mixed = try Policy.parseKeys("f12 ctrl+alt+fn+/")
+        precondition(mixed == [KeyStroke(keyCode: 111, flags: 0), KeyStroke(keyCode: 44, flags: 0x40000 | 0x80000 | 0x800000)])
+        for bad in ["cmd+banana", "", "  ", "cmd", "cmd+", "+a", "a+", String(repeating: "a ", count: 17)] {
+            do { _ = try Policy.parseKeys(bad); preconditionFailure("Accepted \(bad.debugDescription)") } catch Refusal.unavailable {}
+        }
+        precondition((try? Policy.parseKeys(String(repeating: "a ", count: 16))) != nil)
+        print("parse_keys_is_all_or_nothing ok")
+    }
+
+    static func secure_chain_detects_ancestor_and_focus() {
+        precondition(Policy.isSecure(chain: [(role: "AXGroup", subrole: nil), (role: "AXTextField", subrole: "AXSecureTextField")]))
+        precondition(Policy.isSecure(chain: [(role: "AXSecureTextField", subrole: nil)]))
+        precondition(!Policy.isSecure(chain: [(role: "AXTextField", subrole: nil), (role: "AXButton", subrole: nil)]))
+        precondition(!Policy.isSecure(chain: []))
+        print("secure_chain_detects_ancestor_and_focus ok")
+    }
+
     static func main() throws {
+        try parse_keys_is_all_or_nothing()
+        secure_chain_detects_ancestor_and_focus()
         try permissions()
         levels()
         try click_refuses_stale_frame()

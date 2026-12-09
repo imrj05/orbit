@@ -12,7 +12,7 @@ fn text_edit() -> AppIdentity {
     AppIdentity {
         name: "TextEdit".into(),
         bundle: "com.apple.TextEdit".into(),
-        pid: 42,
+        pid: Some(42),
         level: Level::Click,
     }
 }

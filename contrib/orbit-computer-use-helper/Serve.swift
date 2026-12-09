@@ -12,7 +12,7 @@ import ScreenCaptureKit
 enum ServeError: String, Error {
     case notGranted = "not_granted", windowGone = "window_gone", permissionScreen = "permission_screen",
          permissionAX = "permission_ax", permissionEvents = "permission_events", blocked,
-         unsupportedByApp = "unsupported_by_app", timeout, cancelled, `internal`
+         unsupportedByApp = "unsupported_by_app", notRunning = "not_running", timeout, cancelled, `internal`
 
     init(_ error: any Error) {
         switch error {

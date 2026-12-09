@@ -13,6 +13,7 @@ pub(crate) enum ErrorCode {
     PermissionEvents,
     Blocked,
     UnsupportedByApp,
+    NotRunning,
     Timeout,
     Cancelled,
     Internal,
@@ -30,6 +31,7 @@ impl ErrorCode {
             Self::PermissionEvents => "Orbit's computer-use helper cannot post input events. The user can grant Accessibility permission in Settings → Permissions.",
             Self::Blocked => "Computer use is off, the Mac is locked, or Orbit does not allow this app or action. The user can change the settings in Settings → Permissions.",
             Self::UnsupportedByApp => "This app does not support that action. Try a different approach.",
+            Self::NotRunning => "The app is not running. Call open_application first.",
             Self::Timeout => "The action timed out. Take a new screenshot and retry if needed.",
             Self::Cancelled => "The action was cancelled.",
             Self::Internal => "Computer use hit an internal error. Try again.",
@@ -92,6 +94,15 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&e).unwrap(),
             r#"{"id":"a","error":"window_gone"}"#
+        );
+        let n = RelayReply {
+            id: "a".into(),
+            result: None,
+            error: Some(ErrorCode::NotRunning),
+        };
+        assert_eq!(
+            serde_json::to_string(&n).unwrap(),
+            r#"{"id":"a","error":"not_running"}"#
         );
     }
 

@@ -6,7 +6,7 @@ export const RELAY_TOOLS = ["request_access", "list_granted_applications", "app_
 
 // One table, same order as `ErrorCode` in crates/orbit-pi/src/computer_use/wire.rs.
 // Orbit sends only the code; the model-facing text is owned here.
-const ERROR_TEXT = {
+export const ERROR_TEXT = {
   not_granted: "This app is not granted for this chat. Call request_access first.",
   window_gone: "The window changed or closed. Take a new screenshot.",
   permission_screen: "Orbit's computer-use helper lacks Screen Recording permission. The user can grant it in Settings → Permissions.",
@@ -14,6 +14,7 @@ const ERROR_TEXT = {
   permission_events: "Orbit's computer-use helper cannot post input events. The user can grant Accessibility permission in Settings → Permissions.",
   blocked: "Computer use is off, the Mac is locked, or Orbit does not allow this app or action. The user can change the settings in Settings → Permissions.",
   unsupported_by_app: "This app does not support that action. Try a different approach.",
+  not_running: "The app is not running. Call open_application first.",
   timeout: "The action timed out. Take a new screenshot and retry if needed.",
   cancelled: "The action was cancelled.",
   internal: "Computer use hit an internal error. Try again.",
