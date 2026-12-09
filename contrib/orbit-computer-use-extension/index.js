@@ -138,6 +138,13 @@ const utf8Bytes = (text) => Buffer.byteLength(text, "utf8");
 
 // Checks the schema cannot express. Throws a model-readable reason.
 function checkLimits(name, params) {
+  if (name === "app_click") {
+    const point = params.x !== undefined || params.y !== undefined;
+    const pointOk = typeof params.x === "number" && typeof params.y === "number";
+    if (point === (params.element !== undefined) || (point && !pointOk)) {
+      throw new Error("app_click takes either x and y, or element, not both.");
+    }
+  }
   if (name === "app_type" && typeof params.text === "string" && params.text.length > MAX_TYPE_UNITS) {
     throw new Error(`app_type text is limited to ${MAX_TYPE_UNITS} UTF-16 units; split it into several calls.`);
   }
@@ -285,7 +292,7 @@ const relaySpecs = {
     },
     required: ["app", "text"],
     text(_result, params) {
-      return `Typed ${params.text.length} characters in ${params.app}.`;
+      return `Typed ${[...params.text].length} characters in ${params.app}.`;
     },
   },
   app_key: {
@@ -293,7 +300,7 @@ const relaySpecs = {
     description: `Press keys in a granted app. ${needsShot} \`keys\` is up to 16 space-separated combos such as "cmd+shift+s return"; modifiers cmd, shift, option (alt), ctrl, fn; keys a–z, 0–9, punctuation, return, tab, space, delete, forwarddelete, escape, home, end, pageup, pagedown, left, right, up, down, f1–f12. Refused in password fields.`,
     parameters: {
       app: appProp,
-      keys: { type: "string", minLength: 1, maxLength: 512, description: "Space-separated key combos, e.g. \"cmd+a delete\"." },
+      keys: { type: "string", minLength: 1, description: "Space-separated key combos, e.g. \"cmd+a delete\"." },
       repeat: { type: "integer", minimum: 1, maximum: 50, description: "Times to press the whole sequence; default 1." },
       window: windowProp,
     },
@@ -388,7 +395,8 @@ function checkBatch(steps) {
   });
 }
 
-function batchResult(result) {
+// `windowOf(app, params)`: the window a step's image shows (zoom replies carry none).
+function batchResult(result, windowOf) {
   const steps = Array.isArray(result?.steps) ? result.steps : [];
   const lines = steps.map((step, i) => {
     const tool = typeof step?.tool === "string" ? step.tool : "step";
@@ -405,7 +413,9 @@ function batchResult(result) {
   if (typeof result?.last_image === "string" && result.last_image && last?.ok === true) {
     const r = last.result ?? {};
     content.push({ type: "image", mimeType: "image/jpeg", data: result.last_image });
-    content.push({ type: "text", text: last.tool === "app_zoom" ? zoomText(r.app, r.window, r.size) : shotText(r.app, r.window, r.size) });
+    content.push({ type: "text", text: last.tool === "app_zoom"
+      ? zoomText(r.app, r.window ?? windowOf(r.app, steps.length - 1), r.size)
+      : shotText(r.app, r.window, r.size) });
   }
   return { content, details: {} };
 }
@@ -454,7 +464,8 @@ export default function activate(pi, { env = process.env, platform = process.pla
             if (last?.ok === true && last.tool === "app_screenshot" && typeof last.result?.app === "string") {
               lastWindow.set(last.result.app, last.result.window);
             }
-            return batchResult(result);
+            const app = (a) => (typeof a === "string" ? a : sent.app);
+            return batchResult(result, (a, i) => sent.steps?.[i]?.params?.window ?? lastWindow.get(app(a)) ?? lastWindow.get(sent.app));
           }
           if (spec.image) {
             if (typeof result?.jpeg !== "string" || !result.jpeg) throw new Error(errorMessage("internal"));

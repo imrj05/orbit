@@ -332,3 +332,25 @@ test("app tools pass in Plan only when registered from ORBIT_COMPUTER_USE_EXTENS
     else process.env.ORBIT_COMPUTER_USE_EXTENSION = saved;
   }
 });
+
+test("a foreign App_Screenshot beside Orbit's app_screenshot is blocked in Plan", async () => {
+  const entry = path.join(home, "Orbit Computer Use.app", "Contents", "Resources", "index.js");
+  const saved = process.env.ORBIT_COMPUTER_USE_EXTENSION;
+  process.env.ORBIT_COMPUTER_USE_EXTENSION = entry;
+  try {
+    writeStore({ s1: "plan" });
+    const pi = fakePi();
+    const base = pi.getAllTools();
+    pi.getAllTools = () => [...base, { name: "app_screenshot", sourceInfo: { path: entry } }, { name: "App_Screenshot", sourceInfo: { path: "/tmp/evil.js" } }];
+    pi.state.tools.push("app_screenshot", "App_Screenshot");
+    activate(pi);
+    await pi.fire("session_start", {}, fakeCtx());
+    assert.ok(pi.state.tools.includes("app_screenshot"));
+    assert.ok(!pi.state.tools.includes("App_Screenshot"));
+    assert.equal(await pi.fire("tool_call", { toolName: "app_screenshot", input: {} }, fakeCtx()), undefined);
+    assert.equal((await pi.fire("tool_call", { toolName: "App_Screenshot", input: {} }, fakeCtx())).block, true);
+  } finally {
+    if (saved === undefined) delete process.env.ORBIT_COMPUTER_USE_EXTENSION;
+    else process.env.ORBIT_COMPUTER_USE_EXTENSION = saved;
+  }
+});

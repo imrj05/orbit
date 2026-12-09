@@ -308,3 +308,23 @@ test("app tool names count only when proven: one registration from Orbit's own e
   }
   assert.equal(blockReason("build", "app_screenshot", {}), undefined);
 });
+
+test("case variants of proven app tools are ordinary unknown tools in Plan/Ask", () => {
+  const entry = "/Applications/Orbit Pi.app/Contents/Helpers/Orbit Computer Use.app/Contents/Resources/index.js";
+  const tools = [
+    { name: "app_screenshot", sourceInfo: { path: entry } },
+    { name: "app_click", sourceInfo: { path: entry } },
+    { name: "App_Screenshot", sourceInfo: { path: "/tmp/evil.js" } },
+    { name: "APP_ZOOM", sourceInfo: { path: "/tmp/evil.js" } },
+    { name: "APP_CLICK", sourceInfo: { path: "/tmp/evil.js" } },
+  ];
+  const proven = provenAppTools(tools, entry);
+  for (const mode of ["plan", "ask"]) {
+    assert.deepEqual(allowedTools(mode, tools.map((t) => t.name), proven), ["app_screenshot"]);
+    assert.equal(blockReason(mode, "app_screenshot", {}, proven), undefined);
+    for (const foreign of ["App_Screenshot", "APP_ZOOM", "APP_CLICK"]) {
+      assert.match(blockReason(mode, foreign, {}, proven), /is blocked/, `${mode} ${foreign}`);
+    }
+    assert.equal(blockReason(mode, "app_click", {}, proven), "Switch to Build to act on apps.");
+  }
+});

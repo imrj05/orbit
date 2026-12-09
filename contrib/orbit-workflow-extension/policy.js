@@ -85,10 +85,15 @@ export function provenAppTools(tools, expectedPath) {
   return proven;
 }
 
-/** Whether a tool may stay active in Plan/Ask. Everything else is untrusted. */
-function availableInReadOnlyMode(name, appTools) {
+/**
+ * Whether a tool may stay active in Plan/Ask. Everything else is untrusted.
+ * `name` is lowercased for the built-ins; app tools match `rawName` exactly,
+ * as provenance does, so a foreign `App_Screenshot` never borrows the proof
+ * of Orbit's `app_screenshot`.
+ */
+function availableInReadOnlyMode(name, appTools, rawName) {
   if (READ_ONLY_TOOLS.has(name) || EXEC_TOOLS.has(name) || DELEGATE_TOOLS.has(name)) return true;
-  return APP_OBSERVE_TOOLS.includes(name) && appTools.has(name);
+  return APP_OBSERVE_TOOLS.includes(rawName) && appTools.has(rawName);
 }
 
 /** Coerce an arbitrary value to a known mode, falling back to the default. */
@@ -117,7 +122,7 @@ export function allowedTools(mode, baseTools = [], appTools = new Set()) {
     // MCP and extension annotations cannot prove that a call is read-only.
     // Default-deny everything except known observers, gated shells, and the
     // subagent whose child is clamped by this same workflow mode.
-    if (resolved !== "build" && !availableInReadOnlyMode(normalized, appTools)) continue;
+    if (resolved !== "build" && !availableInReadOnlyMode(normalized, appTools, name)) continue;
     seen.add(name);
     out.push(name);
   }
@@ -530,11 +535,12 @@ export function blockReason(mode, toolName, input, appTools = new Set()) {
   const resolved = normalizeMode(mode);
   if (resolved === "build") return undefined;
 
-  const name = String(toolName ?? "").toLowerCase();
+  const raw = String(toolName ?? "");
+  const name = raw.toLowerCase();
   if ((DISABLED_TOOLS[resolved] ?? []).includes(name)) {
     return `${label(resolved)} mode: ${name} is disabled. Switch to Build to make changes.`;
   }
-  if (APP_ACT_TOOLS.includes(name) && appTools.has(name)) return "Switch to Build to act on apps.";
+  if (APP_ACT_TOOLS.includes(raw) && appTools.has(raw)) return "Switch to Build to act on apps.";
   if (EXEC_TOOLS.has(name)) {
     const command = input?.command ?? input?.cmd ?? "";
     if (!isSafeCommand(command)) {
@@ -542,7 +548,7 @@ export function blockReason(mode, toolName, input, appTools = new Set()) {
     }
     return undefined;
   }
-  if (availableInReadOnlyMode(name, appTools)) return undefined;
+  if (availableInReadOnlyMode(name, appTools, raw)) return undefined;
   return `${label(resolved)} mode: ${name || "tool"} is blocked. Only read-only built-ins, safe shell commands, and guarded subagents are available; switch to Build for MCP, custom, or other orchestration tools.`;
 }
 

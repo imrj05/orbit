@@ -553,3 +553,28 @@ test("app_batch refuses an early image step and bad step params before the relay
   for (const fn of events.session_shutdown) fn();
   srv.close();
 });
+
+test("fix round 1: click target check, batch zoom window, keys bound, typed count", async () => {
+  const seen = [];
+  const srv = await m2Server((m) => ({
+    app_click: {},
+    app_type: { method: "event" },
+    app_key: {},
+    app_screenshot: { window: 9, frame: [0, 0, 1, 1], size: [10, 10], jpeg: "QUJD", app: "TextEdit" },
+    app_batch: { steps: [{ tool: "app_zoom", ok: true, result: { size: [40, 30], app: "TextEdit" } }], last_image: "Wlpa" },
+  }[m.tool]), seen);
+  const { run, tools, events } = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path }, mode: "build" });
+  await assert.rejects(run("app_click", { app: "A", x: 1, y: 2, element: "1:2" }), /either x and y, or element/);
+  await assert.rejects(run("app_click", { app: "A" }), /either x and y, or element/);
+  await assert.rejects(run("app_click", { app: "A", x: 1 }), /either x and y, or element/);
+  assert.equal(seen.length, 0);
+  assert.equal(tools.app_key.parameters.properties.keys.maxLength, undefined);
+  assert.equal((await run("app_type", { app: "TextEdit", text: "😀a" })).content[0].text, "Typed 2 characters in TextEdit.");
+  await run("app_screenshot", { app: "TextEdit" });
+  const zoom = await run("app_batch", { app: "TextEdit", steps: [{ tool: "app_zoom", params: { region: [0, 0, 4, 3] } }] });
+  assert.match(zoom.content.at(-1).text, /^TextEdit window 9, 40×30 px\. This zoom is for reading only/);
+  const explicit = await run("app_batch", { app: "TextEdit", steps: [{ tool: "app_zoom", params: { region: [0, 0, 4, 3], window: 5 } }] });
+  assert.match(explicit.content.at(-1).text, /^TextEdit window 5,/);
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
