@@ -144,6 +144,22 @@ import Foundation
         print("parse_keys_is_all_or_nothing ok")
     }
 
+    static func focus_moving_keys_wait_before_the_next_secure_check() throws {
+        for spec in ["tab", "return", "enter", "escape", "space", "up", "down", "left", "right",
+                     "home", "end", "pageup", "pagedown", "cmd+a", "ctrl+f", "cmd+shift+n", "shift+tab"] {
+            let strokes = try Policy.parseKeys(spec)
+            precondition(strokes.allSatisfy(Policy.movesFocus), spec)
+        }
+        for spec in ["a", "shift+h", "1", "delete", "f5", "alt+e", "/"] {
+            let strokes = try Policy.parseKeys(spec)
+            precondition(!strokes.contains(where: Policy.movesFocus), spec)
+        }
+        // Typed text posts "\t" and "\n" as tab and return, everything else as key code 0.
+        precondition(Policy.movesFocus(KeyStroke(keyCode: 48, flags: 0)) && Policy.movesFocus(KeyStroke(keyCode: 36, flags: 0)))
+        precondition(!Policy.movesFocus(KeyStroke(keyCode: 0, flags: 0)))
+        print("focus_moving_keys_wait_before_the_next_secure_check ok")
+    }
+
     static func secure_chain_detects_ancestor_and_focus() {
         precondition(Policy.isSecure(chain: [(role: "AXGroup", subrole: nil), (role: "AXTextField", subrole: "AXSecureTextField")]))
         precondition(Policy.isSecure(chain: [(role: "AXSecureTextField", subrole: nil)]))
@@ -238,6 +254,7 @@ import Foundation
         try element_table_rejects_other_generation()
         try parse_keys_is_all_or_nothing()
         secure_chain_detects_ancestor_and_focus()
+        try focus_moving_keys_wait_before_the_next_secure_check()
         try permissions()
         levels()
         try click_refuses_stale_frame()

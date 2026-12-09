@@ -562,13 +562,15 @@ private struct InstalledApp {
     }
 
     // Between two posted events of a long run: a short pause (which also observes a
-    // cancel), the app still alive, and every `recheckEvery` steps the policy and, when
-    // given, the secure check again.
-    private static func pace(_ step: Int, _ resolved: ResolvedApp, secure application: AXUIElement?, target: AXUIElement? = nil) async throws {
-        try await Task.sleep(for: .milliseconds(paceMilliseconds))
+    // cancel; `settle` waits longer, for focus to move after a focus-moving key), the app
+    // still alive, every `recheckEvery` steps the policy, and, when `application` is given,
+    // the full secure check before every pair. Secure event input only covers the active
+    // app, so a background app's focused chain is the check that counts: a Tab inside one
+    // call may have just focused a password field.
+    private static func pace(_ step: Int, _ resolved: ResolvedApp, secure application: AXUIElement?, target: AXUIElement? = nil, settle: Bool = false) async throws {
+        try await Task.sleep(for: .milliseconds(settle ? Policy.focusSettleMilliseconds : paceMilliseconds))
         guard !resolved.app.isTerminated else { throw ServeError.windowGone }
-        guard step % recheckEvery == 0 else { return }
-        try requireAutonomous()
+        if step % recheckEvery == 0 { try requireAutonomous() }
         if let application {
             guard !IsSecureEventInputEnabled() else { throw ServeError.blocked }
             try AX.requireNotSecure(target: target, app: application)
@@ -602,7 +604,9 @@ private struct InstalledApp {
             target = hit
         }
         // Password fields report AXSecureTextField as their subrole (some apps as the role).
-        try AX.requireNotSecure(target: target, app: application)
+        // A background app with nothing focused may answer the focus read with a failure;
+        // a click checks its target chain and reads that as no focus.
+        try AX.requireNotSecure(target: target, app: application, unreadableFocusIsNone: true)
         try Task.checkCancellation()
 
         if spec == Policy.ClickSpec(right: false, count: 1, flags: 0) {
@@ -671,7 +675,7 @@ private struct InstalledApp {
         // Key events go to whatever has focus, so a given element must have taken it.
         if let given { guard let now = try AX.focused(application), CFEqual(now, given) else { throw ServeError.unsupportedByApp } }
         guard CGPreflightPostEventAccess() else { throw ServeError.permissionEvents }
-        var pairs: [(CGEvent, CGEvent)] = []
+        var pairs: [(down: CGEvent, up: CGEvent, movesFocus: Bool)] = []
         for character in text {
             // Return and tab go as their own keys; everything else as its unicode string.
             let code: CGKeyCode = character == "\n" || character == "\r\n" || character == "\r" ? 36 : character == "\t" ? 48 : 0
@@ -684,14 +688,16 @@ private struct InstalledApp {
                     event.flags = []
                     event.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
                 }
-                pairs.append((down, up))
+                pairs.append((down, up, Policy.movesFocus(KeyStroke(keyCode: code, flags: 0))))
             }
         }
-        for (step, (down, up)) in pairs.enumerated() {
-            if step > 0 { try await pace(step, resolved, secure: application, target: target) }
+        for (step, pair) in pairs.enumerated() {
+            // Before every pair after the first (checked above): the focused chain again,
+            // after a settle when the previous pair was a tab or return.
+            if step > 0 { try await pace(step, resolved, secure: application, target: target, settle: pairs[step - 1].movesFocus) }
             guard !IsSecureEventInputEnabled() else { throw ServeError.blocked }
-            down.postToPid(pid)
-            up.postToPid(pid)
+            pair.down.postToPid(pid)
+            pair.up.postToPid(pid)
         }
         return ["method": "event"]
     }
@@ -709,22 +715,26 @@ private struct InstalledApp {
         let application = AX.application(pid)
         try AX.requireNotSecure(target: nil, app: application)
         guard CGPreflightPostEventAccess() else { throw ServeError.permissionEvents }
-        var pairs: [(CGEvent, CGEvent)] = []
+        var pairs: [(down: CGEvent, up: CGEvent, movesFocus: Bool)] = []
         for stroke in strokes {
             guard let down = CGEvent(keyboardEventSource: nil, virtualKey: stroke.keyCode, keyDown: true),
                   let up = CGEvent(keyboardEventSource: nil, virtualKey: stroke.keyCode, keyDown: false) else { throw ServeError.internal }
             down.flags = CGEventFlags(rawValue: stroke.flags)
             up.flags = CGEventFlags(rawValue: stroke.flags)
-            pairs.append((down, up))
+            pairs.append((down, up, Policy.movesFocus(stroke)))
         }
         try Task.checkCancellation()
         var step = 0
+        var lastMovedFocus = false
         for _ in 0..<times {
-            for (down, up) in pairs {
-                if step > 0 { try await pace(step, resolved, secure: application) }
+            for pair in pairs {
+                // Before every pair after the first (checked above): the focused chain
+                // again, after a settle when the previous key may have moved focus.
+                if step > 0 { try await pace(step, resolved, secure: application, settle: lastMovedFocus) }
                 guard !IsSecureEventInputEnabled() else { throw ServeError.blocked }
-                down.postToPid(pid)
-                up.postToPid(pid)
+                pair.down.postToPid(pid)
+                pair.up.postToPid(pid)
+                lastMovedFocus = pair.movesFocus
                 step += 1
             }
         }
@@ -786,13 +796,17 @@ private struct InstalledApp {
         return [:]
     }
 
-    // `menu`: press the item at `path` (exact titles from the menu bar down).
+    // `menu`: press the item at `path` (exact titles from the menu bar down). Refused while
+    // a secure field is focused (Paste, AutoFill and the like act on it), and, like type
+    // and key, when the app's focus cannot be read.
     private static func menu(_ request: ServeRequest) throws -> [String: Any] {
         let path = try Policy.menuPath(request.path)
         let resolved = try actionApp(request, .interact)
         let pid = resolved.app.processIdentifier
         guard AXIsProcessTrusted() else { throw ServeError.permissionAX }
-        let item = try AX.menuItem(AX.application(pid), pid: pid, path: path)
+        let application = AX.application(pid)
+        let item = try AX.menuItem(application, pid: pid, path: path)
+        try AX.requireNotSecure(target: nil, app: application)
         try Task.checkCancellation()
         guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else { throw ServeError.unsupportedByApp }
         return [:]

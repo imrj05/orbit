@@ -198,6 +198,19 @@ enum Policy {
         }
     }
 
+    // Keys that commonly move keyboard focus to another element: tab, return/enter,
+    // escape, space (presses a button, which may open a sheet), the arrows, home/end and
+    // page up/down; and any combo with command or control (shortcuts that open windows,
+    // sheets or fields). After posting one the helper waits `focusSettle` for the app to
+    // move focus before it re-reads the focused element for the next secure check.
+    static let focusMovingKeys: Set<UInt16> = [36, 48, 53, 49, 76, 123, 124, 125, 126, 115, 119, 116, 121]
+    static let focusSettleMilliseconds = 40
+
+    static func movesFocus(_ stroke: KeyStroke) -> Bool {
+        let commandOrControl: UInt64 = 0x100000 | 0x40000
+        return stroke.flags & commandOrControl != 0 || focusMovingKeys.contains(stroke.keyCode)
+    }
+
     // True when any element on the chain (target, ancestors, focused element) is a secure field.
     static func isSecure(chain: [(role: String?, subrole: String?)]) -> Bool {
         chain.contains { $0.role == "AXSecureTextField" || $0.subrole == "AXSecureTextField" }

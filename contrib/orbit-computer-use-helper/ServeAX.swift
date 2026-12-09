@@ -113,8 +113,10 @@ enum AX {
     }
 
     // The app's focused element. No focus (or an app that has no such attribute) is nil;
-    // an app that does not answer in time is a timeout, never "nothing focused".
-    static func focused(_ app: AXUIElement) throws -> AXUIElement? {
+    // an app that does not answer in time is a timeout, never "nothing focused". A failed
+    // read (common for a background app with nothing focused) is nil only with
+    // `unreadableIsNone` (click); type, key and menu refuse when focus can't be read.
+    static func focused(_ app: AXUIElement, unreadableIsNone: Bool = false) throws -> AXUIElement? {
         var value: CFTypeRef?
         switch AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value) {
         case .success:
@@ -124,16 +126,18 @@ enum AX {
         case .noValue, .attributeUnsupported: return nil
         case .apiDisabled: throw ServeError.permissionAX
         case .cannotComplete: throw ServeError.timeout
+        case .failure where unreadableIsNone: return nil
         default: throw ServeError.unsupportedByApp
         }
     }
 
-    // The one secure check click, type and key share: `target` and up to five ancestors,
-    // and the app's focused element and up to five of its ancestors. Any of them with role
-    // or subrole AXSecureTextField refuses the command. Roles are read even of another
-    // process's elements on the chain: reading more can only refuse more.
-    static func requireNotSecure(target: AXUIElement?, app: AXUIElement) throws {
-        let nodes = Policy.lineage(target, parent: parent) + Policy.lineage(try focused(app), parent: parent)
+    // The one secure check click, type, key and menu share: `target` and up to five
+    // ancestors, and the app's focused element and up to five of its ancestors. Any of them
+    // with role or subrole AXSecureTextField refuses the command. Roles are read even of
+    // another process's elements on the chain: reading more can only refuse more.
+    static func requireNotSecure(target: AXUIElement?, app: AXUIElement, unreadableFocusIsNone: Bool = false) throws {
+        let focus = try focused(app, unreadableIsNone: unreadableFocusIsNone)
+        let nodes = Policy.lineage(target, parent: parent) + Policy.lineage(focus, parent: parent)
         let chain = nodes.map { (role: string($0, kAXRoleAttribute), subrole: string($0, kAXSubroleAttribute)) }
         if Policy.isSecure(chain: chain) { throw ServeError.blocked }
     }
