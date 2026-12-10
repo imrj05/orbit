@@ -22,7 +22,6 @@ use super::{AppIdentity, RelayRequest};
 
 /// The latest frame of the streamed window (`jpeg` already decoded).
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))] // Read by the Computer dock (M3 Task 3).
 pub(crate) struct PreviewFrame {
     pub serial: u64,
     pub bundle: String,
@@ -35,7 +34,6 @@ pub(crate) struct PreviewFrame {
 /// Why a stream ended: the helper's own `preview_stopped` reasons, or Stop
 /// / a release (`Revoked`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // Read by the Computer dock (M3 Task 3).
 pub(crate) enum PreviewStop {
     WindowGone,
     Blocked,
@@ -44,7 +42,6 @@ pub(crate) enum PreviewStop {
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
-#[cfg_attr(not(test), allow(dead_code))] // Read by the Computer dock (M3 Task 3).
 pub(crate) enum PreviewState {
     #[default]
     Idle,
@@ -57,7 +54,6 @@ pub(crate) enum PreviewState {
 
 /// A window the dock can pin: a live grant's window that has a screenshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // Read by the Computer dock (M3 Task 3).
 pub(crate) struct PreviewWindow {
     pub bundle: String,
     pub app: String,
@@ -68,7 +64,6 @@ pub(crate) struct PreviewWindow {
 /// One successful app tool, for the dock's action line and ring. `point` is
 /// a fraction (0..1) of the window, from the screenshot the tool used.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))] // Read by the Computer dock (M3 Task 3).
 pub(crate) struct Acted {
     pub app: String,
     pub action: ActedKind,
@@ -76,7 +71,6 @@ pub(crate) struct Acted {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // Read by the Computer dock (M3 Task 3).
 pub(crate) enum ActedKind {
     Screenshot,
     Zoom,
@@ -95,6 +89,10 @@ pub(crate) enum ActedKind {
 
 /// (bundle id, window id).
 type WindowKey = (String, u64);
+
+/// A frame whose JPEG decodes to more than this is dropped. The helper caps
+/// its frames at 192 KiB; this is the host's own bound, with headroom.
+const MAX_FRAME_BYTES: usize = 256 * 1024;
 
 /// The preview half of the host state, under the one state lock.
 #[derive(Default)]
@@ -140,7 +138,7 @@ impl Push {
             let jpeg = base64::engine::general_purpose::STANDARD
                 .decode(p.get("jpeg")?.as_str()?)
                 .ok()
-                .filter(|bytes| !bytes.is_empty())?;
+                .filter(|bytes| !bytes.is_empty() && bytes.len() <= MAX_FRAME_BYTES)?;
             let size = p.get("size")?.as_array()?;
             let side = |i: usize| {
                 size.get(i)?
@@ -295,7 +293,11 @@ impl State {
 
     /// Grants ended (`None`: all of them): a stream of those apps stops with
     /// `Revoked` and their pin, followed window and titles are forgotten.
-    pub(super) fn preview_revoked(&mut self, bundle: Option<&str>) {
+    /// True when the stream moves to another app's window and no helper
+    /// runs: the caller starts one off the lock, as after
+    /// [`Self::preview_reconcile`].
+    #[must_use]
+    pub(super) fn preview_revoked(&mut self, bundle: Option<&str>) -> bool {
         let hit = |b: &str| bundle.is_none_or(|want| want == b);
         let p = &mut self.preview;
         let shown = match &p.slot {
@@ -317,8 +319,8 @@ impl State {
                 reason: PreviewStop::Revoked,
             });
         }
-        // Queues `preview_stop`; nothing left can need a new helper here.
-        let _ = self.preview_reconcile();
+        // Queues `preview_stop`, or the start of a remaining target.
+        self.preview_reconcile()
     }
 }
 
@@ -443,7 +445,6 @@ pub(super) fn report_open(shared: &Shared, grant: &AppIdentity) {
     }));
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // Called by the Computer dock (M3 Task 3).
 impl ComputerUseHost {
     /// Whether the UI shows this session's preview (session on screen, dock
     /// visible). Only locks and queues; repeating the same value is a no-op.
@@ -462,6 +463,11 @@ impl ComputerUseHost {
             p.halted = None;
             true
         });
+    }
+
+    /// The window the stream is pinned to (`None`: following the agent).
+    pub(crate) fn preview_pin(&self) -> Option<(String, u64)> {
+        self.shared.lock().preview.pinned.clone()
     }
 
     /// The slot: a clone of the latest frame or why the stream stopped. Call
@@ -814,6 +820,52 @@ mod tests {
         assert_eq!(frame.title, "T1");
         assert_eq!(frame.serial, 1, "the bad frames changed nothing");
         assert_eq!(fx.host.preview_serial(), 1);
+    }
+
+    #[test]
+    fn a_release_that_moves_the_stream_asks_for_a_helper() {
+        use crate::computer_use::{AppIdentity, Level};
+        let app = |bundle: &str, pid| AppIdentity {
+            name: bundle.into(),
+            bundle: bundle.into(),
+            pid: Some(pid),
+            level: Level::Full,
+        };
+        let mut st = State::default();
+        st.grants.grant(app("a", 1));
+        st.grants.grant(app("b", 2));
+        st.preview.wanted = true;
+        st.preview.pinned = Some(("a".into(), 1));
+        st.preview.followed = Some(("b".into(), 2));
+        // No helper runs: the stream moving to b's window needs one, and the
+        // release must say so rather than leave `spawning` set for nobody.
+        assert!(st.release("a"), "the caller starts the helper");
+        assert!(st.preview.spawning);
+        assert!(!st.release("b"), "nothing left to stream");
+    }
+
+    #[test]
+    fn opening_a_pinned_app_starts_its_stream() {
+        let fx = fixture_with(&preview_helper(":"));
+        fx.host.bind_peer(std::process::id());
+        let mut c = crate::computer_use::host::tests::Client::connect(&fx.host);
+        crate::computer_use::host::tests::ask(&fx, &mut c, json!({"apps": ["Notes"]}), true);
+        fx.host.set_preview_wanted(true);
+        fx.host.pin_preview(Some(("com.apple.Notes".into(), 7)));
+        let opened = c.call("o", "open_application", json!({"app": "Notes"}));
+        assert_eq!(opened["result"]["launched"], true, "{opened}");
+        until("the opened app streams", || starts(&fx) == [7]);
+    }
+
+    #[test]
+    fn an_oversized_frame_is_dropped() {
+        let line = |len: usize| {
+            let jpeg = base64::engine::general_purpose::STANDARD.encode(vec![0u8; len]);
+            json!({"preview": {"window": 7, "jpeg": jpeg, "size": [960, 600], "title": ""}})
+        };
+        let parse = |v: Value| Push::parse(v.as_object().unwrap()).is_some();
+        assert!(parse(line(256 * 1024)), "256 KiB is allowed");
+        assert!(!parse(line(256 * 1024 + 1)), "a byte more is dropped");
     }
 
     #[test]

@@ -812,6 +812,9 @@ impl OrbitApp {
         let widgets = std::mem::take(&mut self.extension_widgets);
         // The host and any unanswered app-control card stay with the session:
         // parking keeps its grants (the card reopens when it is shown again).
+        // A parked session streams no preview; its dock state goes with it.
+        #[cfg(target_os = "macos")]
+        let computer_dock = self.take_computer_dock();
         #[cfg(target_os = "macos")]
         let computer = self.computer.take();
         #[cfg(target_os = "macos")]
@@ -826,6 +829,8 @@ impl OrbitApp {
             computer,
             #[cfg(target_os = "macos")]
             computer_access,
+            #[cfg(target_os = "macos")]
+            computer_dock,
             accounts: self.provider_accounts.selection(),
             transcript,
             busy,
@@ -1753,7 +1758,7 @@ impl OrbitApp {
             // the process channel streams in from the next tick on.
             self.adopt_client(parked.client);
             #[cfg(target_os = "macos")]
-            self.adopt_computer_host(parked.computer, parked.computer_access);
+            self.adopt_computer_host(parked.computer, parked.computer_access, parked.computer_dock);
             self.transcript = parked.transcript;
             self.turns = parked.turns;
             self.push_turn_records(cx);
@@ -1940,6 +1945,7 @@ impl OrbitApp {
     pub(super) fn open_session_details(&mut self, cx: &mut Context<Self>) {
         self.session_details_open = true;
         self.subagent_dock_open = false;
+        self.computer_dock_open = false;
         // The quota popover floats over the dock; do not leave it hanging.
         self.quota_popup_open = false;
         // One right dock at a time.
@@ -2123,6 +2129,7 @@ impl OrbitApp {
         self.worktrees_open = false;
         self.session_details_open = false;
         self.subagent_dock_open = false;
+        self.computer_dock_open = false;
         // Files is another main-area feature; leave it for the Git card.
         self.close_files(cx);
         // Review owns the right dock and would otherwise show beside the Git
@@ -2190,6 +2197,7 @@ impl OrbitApp {
         // One right dock at a time.
         self.session_details_open = false;
         self.subagent_dock_open = false;
+        self.computer_dock_open = false;
         self.sidepane.update(cx, |pane, cx| pane.show_review(cx));
     }
 
@@ -2200,6 +2208,7 @@ impl OrbitApp {
         self.worktrees_open = false;
         self.session_details_open = false;
         self.subagent_dock_open = false;
+        self.computer_dock_open = false;
         // Files is another main-area feature; leave it for the Usage card.
         self.close_files(cx);
         self.usage.update(cx, |page, cx| page.open(cx));
@@ -3780,6 +3789,7 @@ impl OrbitApp {
             // One right dock at a time.
             self.session_details_open = false;
             self.subagent_dock_open = false;
+            self.computer_dock_open = false;
         }
         self.sidepane.update(cx, |pane, cx| pane.toggle(cx));
         cx.notify();
@@ -3884,6 +3894,7 @@ impl OrbitApp {
             self.sidepane.update(cx, |pane, cx| pane.close(cx));
             self.session_details_open = false;
             self.subagent_dock_open = false;
+            self.computer_dock_open = false;
         }
         cx.notify();
     }

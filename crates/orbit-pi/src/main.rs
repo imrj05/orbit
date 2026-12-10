@@ -61,6 +61,8 @@ mod composer_send;
 mod computer_permissions;
 #[cfg(target_os = "macos")]
 mod computer_use;
+#[cfg(target_os = "macos")]
+mod computer_dock;
 mod context_meter;
 mod custom_ui;
 mod dialog;

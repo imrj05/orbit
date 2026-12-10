@@ -228,6 +228,8 @@ fn missing_parked_session_stays_parked_and_shows_unavailable(cx: &mut gpui::Test
             computer: None,
             #[cfg(target_os = "macos")]
             computer_access: None,
+            #[cfg(target_os = "macos")]
+            computer_dock: Default::default(),
             accounts: app.provider_accounts.selection(),
             transcript: Transcript::new(),
             busy: true,
@@ -295,6 +297,8 @@ fn shortcut_switch_to_a_warm_session_keeps_the_running_process(cx: &mut gpui::Te
                     computer: None,
                     #[cfg(target_os = "macos")]
                     computer_access: None,
+                    #[cfg(target_os = "macos")]
+                    computer_dock: Default::default(),
                     transcript: Transcript::new(),
                     busy: false,
                     added: 0,
@@ -386,6 +390,8 @@ exec cat >/dev/null
                     computer: None,
                     #[cfg(target_os = "macos")]
                     computer_access: None,
+                    #[cfg(target_os = "macos")]
+                    computer_dock: Default::default(),
                     transcript: Transcript::new(),
                     busy: false,
                     added: 0,
@@ -546,6 +552,8 @@ fn cross_workspace_switch_back_resumes_the_running_session(cx: &mut gpui::TestAp
                     computer: None,
                     #[cfg(target_os = "macos")]
                     computer_access: None,
+                    #[cfg(target_os = "macos")]
+                    computer_dock: Default::default(),
                     transcript: Transcript::new(),
                     busy: false,
                     added: 0,
@@ -631,6 +639,8 @@ fn queued_messages_survive_a_switch_away_and_back(cx: &mut gpui::TestAppContext)
                     computer: None,
                     #[cfg(target_os = "macos")]
                     computer_access: None,
+                    #[cfg(target_os = "macos")]
+                    computer_dock: Default::default(),
                     transcript: Transcript::new(),
                     busy: false,
                     added: 0,
@@ -715,6 +725,8 @@ exec cat >/dev/null
                     computer: None,
                     #[cfg(target_os = "macos")]
                     computer_access: None,
+                    #[cfg(target_os = "macos")]
+                    computer_dock: Default::default(),
                     transcript: Transcript::new(),
                     busy: false,
                     added: 0,

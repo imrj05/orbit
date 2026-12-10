@@ -205,6 +205,9 @@ struct ParkedSession {
     /// An app-control card this session raised that is still unanswered.
     #[cfg(target_os = "macos")]
     computer_access: Option<computer_use_ui::PendingComputerAccess>,
+    /// The session's Computer dock state (steps, last action, auto-open).
+    #[cfg(target_os = "macos")]
+    computer_dock: crate::computer_dock::ComputerDock,
     accounts: crate::provider_accounts::AccountSelection,
     transcript: Transcript,
     busy: bool,
@@ -340,6 +343,8 @@ pub(crate) enum RightDock {
     Details,
     /// The Subagents dock: one entry per opened delegated child (#190).
     Subagents,
+    /// The Computer dock: the agent's window, live, with Stop.
+    Computer,
 }
 
 pub(crate) use crate::ui::dialog::{ModalFocus, ReturnFocus};
@@ -1210,6 +1215,17 @@ pub struct OrbitApp {
     /// the other docks; its entries ride on the session's transcript, so the
     /// dock shows only while the current session has one.
     subagent_dock_open: bool,
+    /// Whether the Computer dock (the agent's window, live) is open in the
+    /// right dock. App-wide like the others; its state rides on the session
+    /// (`computer_dock`), so it shows only while this session has app control.
+    computer_dock_open: bool,
+    /// The on-screen session's Computer dock: steps, last action, ring.
+    #[cfg(target_os = "macos")]
+    computer_dock: crate::computer_dock::ComputerDock,
+    /// The decoded preview frame the dock paints, and the frames waiting for
+    /// a window to drop them (`computer_dock_ui.rs`).
+    #[cfg(target_os = "macos")]
+    computer_preview: computer_dock_ui::PreviewView,
     /// Whether the session rename dialog is open.
     session_name_editing: bool,
     session_rename_focus: ModalFocus,
@@ -2367,6 +2383,7 @@ impl OrbitApp {
             if pane.read(cx).is_open() {
                 this.project_panel.update(cx, |panel, cx| panel.close(cx));
                 this.subagent_dock_open = false;
+                this.computer_dock_open = false;
             }
             // A full-width Review pane hides the terminal's chat column.
             this.sync_terminal_active(cx);
@@ -2427,6 +2444,7 @@ impl OrbitApp {
                 // whichever path opened it.
                 if panel.read(cx).is_open() {
                     app.subagent_dock_open = false;
+                    app.computer_dock_open = false;
                 }
                 app.record_arrangement(cx);
             }),
@@ -2941,6 +2959,11 @@ impl OrbitApp {
             refreshing: false,
             session_details_open: false,
             subagent_dock_open: false,
+            computer_dock_open: false,
+            #[cfg(target_os = "macos")]
+            computer_dock: Default::default(),
+            #[cfg(target_os = "macos")]
+            computer_preview: Default::default(),
             session_name_editing: false,
             session_rename_focus: ModalFocus::default(),
             session_rename_target: None,
@@ -4932,6 +4955,8 @@ mod ask;
 mod auth_prompt;
 mod bug_report_ui;
 mod composer_ops;
+#[cfg(target_os = "macos")]
+mod computer_dock_ui;
 #[cfg(target_os = "macos")]
 mod computer_use_ui;
 mod confirm_ui;

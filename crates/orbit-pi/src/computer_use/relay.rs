@@ -194,7 +194,7 @@ impl Drop for Resolving<'_> {
 /// The grant `app` names (bundle id exactly, or app name), if its process
 /// is still alive and the grant permits `action`. A dead process voids it.
 pub(super) fn live_grant(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     app: &str,
     action: Action,
 ) -> Result<AppIdentity, ErrorCode> {
@@ -208,7 +208,7 @@ pub(super) fn live_grant(
 
 /// The grant `app` names at any level, if its process is still alive (or it
 /// was granted while not running). A dead process voids it.
-pub(super) fn live_app(shared: &Shared, app: &str) -> Result<AppIdentity, ErrorCode> {
+pub(super) fn live_app(shared: &Arc<Shared>, app: &str) -> Result<AppIdentity, ErrorCode> {
     let mut st = shared.lock();
     let grant = st
         .grants
@@ -221,15 +221,18 @@ pub(super) fn live_app(shared: &Shared, app: &str) -> Result<AppIdentity, ErrorC
         .pid
         .is_none_or(|pid| pid > 0 && unsafe { libc::kill(pid, 0) } == 0);
     if !alive {
-        st.release(&grant.bundle);
+        let spawn = st.release(&grant.bundle);
         drop(st);
         shared.emit(HostEvent::Revoked(vec![grant]));
+        if spawn {
+            shared.preview_start_helper();
+        }
         return Err(ErrorCode::NotGranted);
     }
     Ok(grant)
 }
 
-fn release(shared: &Shared, params: &Value) -> Outcome {
+fn release(shared: &Arc<Shared>, params: &Value) -> Outcome {
     let app = str_param(params, "app")?;
     let mut st = shared.lock();
     let found = st
@@ -240,9 +243,12 @@ fn release(shared: &Shared, params: &Value) -> Outcome {
     let Some(grant) = found else {
         return Ok(json!({"released": false}));
     };
-    st.release(&grant.bundle);
+    let spawn = st.release(&grant.bundle);
     drop(st);
     shared.emit(HostEvent::Revoked(vec![grant]));
+    if spawn {
+        shared.preview_start_helper();
+    }
     Ok(json!({"released": true}))
 }
 

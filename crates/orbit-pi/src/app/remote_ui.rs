@@ -41,11 +41,7 @@ impl OrbitApp {
         // client goes now: dropping it revokes every grant. A remote session
         // never gets a host.
         #[cfg(target_os = "macos")]
-        {
-            self.computer = None;
-            self.computer_access = None;
-            self.computer_access_focus_pending = false;
-        }
+        self.drop_computer_host();
         match &self.remote {
             Some(host) => {
                 let secret = self.remote_secret(host);

@@ -5,6 +5,7 @@
   "branch_picker.branches",
   "bug_report.screenshots",
   "bug_report.what_details",
+  "computer_dock.title",
   "git_accounts.repository",
   "git_accounts.scope_global",
   "git_accounts.scope_local",
@@ -449,6 +450,7 @@
  "it": [
   "app.name",
   "autocomplete.scope_orbit",
+  "computer_dock.title",
   "context_meter.input",
   "context_meter.output",
   "git_accounts.repository",

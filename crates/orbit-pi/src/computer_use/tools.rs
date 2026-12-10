@@ -110,6 +110,8 @@ fn open_application(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
         _ => return Err(ErrorCode::NotGranted),
     }
     drop(st);
+    // A pinned or followed window of this app can stream now it has a pid.
+    shared.preview_sync();
     preview::report_open(shared, &grant);
     Ok(json!({"app": grant.name, "launched": true}))
 }

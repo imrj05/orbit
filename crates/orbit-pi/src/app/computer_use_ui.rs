@@ -123,22 +123,27 @@ pub(crate) fn app_note(app: &AppIdentity) -> Option<String> {
 }
 
 impl OrbitApp {
-    /// Drop the active host (revoking its grants) and its card.
+    /// Drop the active host (revoking its grants), its card and its dock
+    /// state: a new process starts with none of them.
     pub(super) fn drop_computer_host(&mut self) {
         self.computer = None;
         self.computer_access = None;
         self.computer_access_focus_pending = false;
+        self.adopt_computer_dock(Default::default());
     }
 
-    /// Make a parked session's host and unanswered card the active ones.
+    /// Make a parked session's host, unanswered card and dock state the
+    /// active ones.
     pub(super) fn adopt_computer_host(
         &mut self,
         host: Option<ComputerUseHost>,
         access: Option<PendingComputerAccess>,
+        dock: crate::computer_dock::ComputerDock,
     ) {
         self.computer = host;
         self.computer_access = access;
         self.computer_access_focus_pending = self.computer_access.is_some();
+        self.adopt_computer_dock(dock);
     }
 
     /// Heartbeat: drain every host, the active session's and each parked
@@ -172,6 +177,9 @@ impl OrbitApp {
                 Notice::Failed => self.toast_error(tr!("computer_use.helper_failed")),
             }
         }
+        // The Computer dock: the stream follows its visibility, and a new
+        // frame or stop is taken from the slot.
+        self.tick_computer_dock(cx);
         if changed {
             cx.notify();
         }
@@ -209,8 +217,10 @@ impl OrbitApp {
                     eprintln!("[orbit] app control: {detail}");
                     self.toast_error(tr!("computer_use.helper_failed"));
                 }
-                // No surface lists grants yet (M1).
-                HostEvent::Granted(_) | HostEvent::Revoked(_) | HostEvent::Acted(_) => {}
+                // The Computer dock: the first grant opens it, actions count.
+                HostEvent::Granted(_) | HostEvent::Revoked(_) | HostEvent::Acted(_) => {
+                    self.apply_dock_event(&event, cx);
+                }
             }
         }
         cx.notify();
@@ -553,7 +563,11 @@ fn apply_parked_computer_events(
                 eprintln!("[orbit] app control: {detail}");
                 notices.push(Notice::Failed);
             }
-            HostEvent::Granted(_) | HostEvent::Revoked(_) | HostEvent::Acted(_) => {}
+            // A parked session's dock keeps count; it never opens itself
+            // while the session is not on screen.
+            HostEvent::Granted(_) => parked.computer_dock.set_granted(true),
+            HostEvent::Revoked(_) => parked.computer_dock.set_granted(!host.granted().is_empty()),
+            HostEvent::Acted(acted) => parked.computer_dock.on_acted(acted, Instant::now()),
         }
     }
     true

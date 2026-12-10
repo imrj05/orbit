@@ -842,6 +842,7 @@ impl OrbitApp {
                     {
                         parked.computer = None;
                         parked.computer_access = None;
+                        parked.computer_dock = Default::default();
                     }
                 }
                 // pi emits `queue_update` only when the queue changes, so a

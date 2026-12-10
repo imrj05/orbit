@@ -57,6 +57,7 @@ impl OrbitApp {
             self.project_panel.update(cx, |panel, cx| panel.close(cx));
         }
         self.session_details_open = false;
+        self.computer_dock_open = false;
         // The quota popover floats over the dock; do not leave it hanging.
         self.quota_popup_open = false;
         // Set last: closing Review above clears it through the pane observer.
