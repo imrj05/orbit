@@ -46,6 +46,14 @@ import Foundation
         try Data(#"{"version":2,"enabled":false,"blocked":["snapshot","record","buttons","press"],"autonomous":["app"]}"#.utf8).write(to: file, options: .atomic)
         let appOff = try Policy.load(directory: directory)
         precondition(!appOff.needsScreen && !appOff.needsAccessibility, "Off needs nothing")
+        // Full-screen control needs all three grants; app control alone never asks for Input Monitoring.
+        precondition(!appOnly.needsInputMonitoring && !appOff.needsInputMonitoring)
+        try Data(#"{"version":2,"enabled":true,"blocked":["snapshot","record","buttons","press"],"autonomous":["screen"]}"#.utf8).write(to: file, options: .atomic)
+        let screen = try Policy.load(directory: directory)
+        precondition(screen.needsInputMonitoring && screen.needsScreen && screen.needsAccessibility, "Full control must request all grants")
+        try Data(#"{"version":2,"enabled":false,"blocked":[],"autonomous":["screen"]}"#.utf8).write(to: file, options: .atomic)
+        let screenOff = try Policy.load(directory: directory)
+        precondition(!screenOff.needsInputMonitoring, "Off needs nothing")
         try Data(#"{"enabled":true,"blocked":[]}"#.utf8).write(to: file, options: .atomic)
         let legacy = try Policy.load(directory: directory)
         precondition(!legacy.allowsAutonomous("app"))
@@ -280,7 +288,85 @@ import Foundation
         print("preview_start_yields_to_a_later_stop ok")
     }
 
+    static func screen_input_respects_levels_under_pointer_and_front() {
+        let all: [ScreenAction] = [.leftClick, .otherClick, .type, .key, .scroll, .move]
+        // A browser under the pointer is look-only, whatever is in front.
+        precondition(!Policy.screenAllows(front: .full, underPointer: .view, action: .leftClick))
+        precondition(Policy.screenAllows(front: .full, underPointer: .view, action: .move))
+        // A terminal under the pointer takes a plain left click and scroll, nothing else.
+        precondition(Policy.screenAllows(front: .full, underPointer: .click, action: .leftClick))
+        precondition(Policy.screenAllows(front: .full, underPointer: .click, action: .scroll))
+        for action in [ScreenAction.type, .key, .otherClick] {
+            precondition(!Policy.screenAllows(front: .full, underPointer: .click, action: action))
+            precondition(!Policy.screenAllows(front: .click, underPointer: .full, action: action))
+        }
+        // Never (nil) under the pointer or in front refuses everything, a move included.
+        for action in all {
+            precondition(!Policy.screenAllows(front: .full, underPointer: nil, action: action))
+            precondition(!Policy.screenAllows(front: nil, underPointer: .full, action: action))
+            precondition(Policy.screenAllows(front: .full, underPointer: .full, action: action))
+        }
+        print("screen_input_respects_levels_under_pointer_and_front ok")
+    }
+
+    static func escape_twice_within_half_a_second_stops() {
+        var d = EscapeDetector()
+        precondition(!d.keyDown(isEscape: true, at: 0.0))
+        precondition(d.keyDown(isEscape: true, at: 0.4))
+        d = EscapeDetector()
+        precondition(!d.keyDown(isEscape: true, at: 0.0))
+        precondition(!d.keyDown(isEscape: true, at: 0.6))
+        d = EscapeDetector()
+        precondition(!d.keyDown(isEscape: true, at: 0.0))
+        precondition(!d.keyDown(isEscape: false, at: 0.1))
+        precondition(!d.keyDown(isEscape: true, at: 0.2))
+        print("escape_twice_within_half_a_second_stops ok")
+    }
+
+    static func real_motion_pauses_but_ours_does_not() {
+        var m = MotionDetector()
+        precondition(!m.moved(to: CGPoint(x: 0, y: 0), at: 0, ours: true))
+        precondition(!m.moved(to: CGPoint(x: 50, y: 0), at: 0.05, ours: true)) // ours: 50 pt
+        m = MotionDetector()
+        precondition(!m.moved(to: CGPoint(x: 100, y: 100), at: 1.0, ours: true)) // where our last event left the pointer
+        precondition(!m.moved(to: CGPoint(x: 103, y: 100), at: 1.05, ours: false))
+        precondition(!m.moved(to: CGPoint(x: 106, y: 100), at: 1.1, ours: false))
+        precondition(m.moved(to: CGPoint(x: 109, y: 100), at: 1.2, ours: false))
+        m = MotionDetector()
+        precondition(!m.moved(to: CGPoint(x: 0, y: 0), at: 0, ours: true))
+        for i in 1...5 { precondition(!m.moved(to: CGPoint(x: Double(i) * 2, y: 0), at: Double(i) * 0.25, ours: false)) }
+        // Our own jump (a click elsewhere) moves the anchor; it never counts as the person's.
+        m = MotionDetector()
+        precondition(!m.moved(to: CGPoint(x: 0, y: 0), at: 0, ours: false))
+        precondition(!m.moved(to: CGPoint(x: 800, y: 500), at: 0.05, ours: true))
+        precondition(!m.moved(to: CGPoint(x: 801, y: 500), at: 0.1, ours: false))
+        print("real_motion_pauses_but_ours_does_not ok")
+    }
+
+    static func screen_shot_and_clipboard_limits() throws {
+        func size(_ w: CGFloat, _ h: CGFloat, _ s: CGFloat) -> String? {
+            Policy.screenSize(points: CGSize(width: w, height: h), scale: s).map { "\(Int($0.width))x\(Int($0.height))" }
+        }
+        precondition(size(1440, 900, 2) == "1600x1000")
+        precondition(size(1440, 900, 1) == "1440x900")
+        precondition(size(3840, 2160, 1) == "1600x900")
+        precondition(size(0, 900, 2) == nil && size(.nan, 900, 2) == nil && size(1440, 900, .infinity) == nil)
+        precondition(Policy.screenJPEGLimit == 384 * 1024)
+        let empty = try Policy.clipboardText("")
+        precondition(empty == "")
+        let longest = try Policy.clipboardText(String(repeating: "a", count: 100_000))
+        precondition(longest.utf16.count == 100_000)
+        for bad in [nil, String(repeating: "a", count: 100_001), String(repeating: "😀", count: 50_001)] as [String?] {
+            precondition((try? Policy.clipboardText(bad)) == nil)
+        }
+        print("screen_shot_and_clipboard_limits ok")
+    }
+
     static func main() throws {
+        screen_input_respects_levels_under_pointer_and_front()
+        escape_twice_within_half_a_second_stops()
+        real_motion_pauses_but_ours_does_not()
+        try screen_shot_and_clipboard_limits()
         preview_size_bounds()
         preview_start_yields_to_a_later_stop()
         try action_limits_are_checked_before_acting()

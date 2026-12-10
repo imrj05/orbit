@@ -5,7 +5,8 @@ import os
 import UniformTypeIdentifiers
 import VideoToolbox
 
-// The live preview Orbit's Computer dock shows: one window, ~5 fps, small JPEG frames
+// The live preview Orbit's Computer dock shows: one window (or, under full-screen control,
+// one display with Orbit's own windows left out; its id then rides in the `window` field), ~5 fps, small JPEG frames
 // written to stdout as `{"preview":{...}}` lines with no `id`. They go through
 // `ServeOutput`, the same serialized writer command replies use, so lines never
 // interleave. Frames carry pixels and the window title only (never accessibility text
@@ -36,7 +37,8 @@ enum PreviewWatch {
     // Off the main thread: each sample is turned into a JPEG here, one at a time.
     private static let queue = DispatchQueue(label: "dev.orbit.computer-use.preview", qos: .utility)
 
-    let window: CGWindowID
+    // The window id, or the display id for a display preview: what `preview` lines carry as `window`.
+    let window: UInt32
     private let stream: SCStream
     private let sink: PreviewSink
     private let token: Int
@@ -47,7 +49,7 @@ enum PreviewWatch {
     private var size: CGSize
     private var timer: Task<Void, Never>?
 
-    private init(window: CGWindowID, stream: SCStream, sink: PreviewSink, token: Int, size: CGSize, watch: @escaping (Bool) -> PreviewWatch) {
+    private init(window: UInt32, stream: SCStream, sink: PreviewSink, token: Int, size: CGSize, watch: @escaping (Bool) -> PreviewWatch) {
         self.window = window; self.stream = stream; self.sink = sink; self.token = token; self.size = size; self.watch = watch
     }
 
@@ -59,8 +61,24 @@ enum PreviewWatch {
         guard Policy.previewStartCurrent(token: token, generation: generation) else { throw ServeError.cancelled }
         guard let size = Policy.previewSize(window.frame.size) else { throw ServeError.windowGone }
         let config = try configuration(window, size: size)
+        try await begin(SCContentFilter(desktopIndependentWindow: window), id: window.windowID, size: size, config: config, token: token, watch: watch)
+    }
+
+    // The display form: the whole display minus `excluding` (Orbit and this helper), sized
+    // like a window of the display's point size. Same token, checks and stop rules.
+    static func start(display: SCDisplay, excluding: [SCRunningApplication], token: Int, watch: @escaping (Bool) -> PreviewWatch) async throws {
+        guard Policy.previewStartCurrent(token: token, generation: generation) else { throw ServeError.cancelled }
+        guard let size = Policy.previewSize(CGSize(width: display.width, height: display.height)) else { throw ServeError.windowGone }
+        let config = SCStreamConfiguration()
+        applyStreamSettings(config, size: size)
+        let filter = SCContentFilter(display: display, excludingApplications: excluding, exceptingWindows: [])
+        try await begin(filter, id: display.displayID, size: size, config: config, token: token, watch: watch)
+    }
+
+    private static func begin(_ filter: SCContentFilter, id: UInt32, size: CGSize, config: SCStreamConfiguration, token: Int,
+                              watch: @escaping (Bool) -> PreviewWatch) async throws {
         let sink = PreviewSink(token: token)
-        let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: window), configuration: config, delegate: sink)
+        let stream = SCStream(filter: filter, configuration: config, delegate: sink)
         do { try stream.addStreamOutput(sink, type: .screen, sampleHandlerQueue: queue) } catch { throw ServeError.internal }
         do { try await stream.startCapture() } catch { throw CGPreflightScreenCaptureAccess() ? ServeError.windowGone : ServeError.permissionScreen }
         // A `preview_stop` or another start overtook this one while capture was starting.
@@ -68,7 +86,7 @@ enum PreviewWatch {
             Task { try? await stream.stopCapture() }
             throw ServeError.cancelled
         }
-        let preview = PreviewStream(window: window.windowID, stream: stream, sink: sink, token: token, size: size, watch: watch)
+        let preview = PreviewStream(window: id, stream: stream, sink: sink, token: token, size: size, watch: watch)
         current = preview
         // Frames only arrive when the window changes, so a still window would never be
         // re-checked; the timer covers that at the same cadence (25 frames at 5 fps).

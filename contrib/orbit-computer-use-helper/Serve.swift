@@ -13,7 +13,7 @@ import ScreenCaptureKit
 enum ServeError: String, Error {
     case notGranted = "not_granted", windowGone = "window_gone", permissionScreen = "permission_screen",
          permissionAX = "permission_ax", permissionEvents = "permission_events", blocked,
-         unsupportedByApp = "unsupported_by_app", notRunning = "not_running", timeout, cancelled, `internal`
+         unsupportedByApp = "unsupported_by_app", notRunning = "not_running", paused, inUse = "in_use", timeout, cancelled, `internal`
 
     init(_ error: any Error) {
         switch error {
@@ -55,6 +55,9 @@ struct ServeRequest: Sendable {
     let from: CGPoint?
     let to: CGPoint?
     let path: [String]?
+    // Full-screen control: a display id, and the pid whose windows a capture leaves out (Orbit's).
+    let display: CGDirectDisplayID?
+    let excludePid: pid_t?
 
     static let lineLimit = 64 * 1024
 
@@ -89,6 +92,8 @@ struct ServeRequest: Sendable {
         from = Self.point(object["from"])
         to = Self.point(object["to"])
         path = object["path"] as? [String]
+        display = Self.integer(object["display"]).flatMap { CGDirectDisplayID(exactly: $0) }
+        excludePid = Self.integer(object["exclude_pid"]).flatMap { pid_t(exactly: $0) }
     }
 
     // `[x, y]`: exactly two numbers, or nothing.
@@ -299,6 +304,13 @@ private struct InstalledApp {
             ServeOutput.result(request.id, [:])
             return
         }
+        // Stopping the watch tap overtakes the queue for the same reason (Esc Esc already
+        // ended control) and needs no checks: it only ever takes the tap away.
+        if request.cmd == "watch_stop" {
+            Watch.stop()
+            ServeOutput.result(request.id, [:])
+            return
+        }
         pending.append(request)
         pump()
     }
@@ -342,6 +354,9 @@ private struct InstalledApp {
         if request.cmd == "preview_start" { return try await previewStart(request) }
         // Only an interactive, unlocked console session; never act behind a lock screen.
         do { try Consent.requireConsole() } catch { throw ServeError.blocked }
+        // Full-screen control and the clipboard run under their own capabilities.
+        if let reply = try await ScreenControl.execute(request) { return reply }
+        if let reply = try Clipboard.execute(request) { return reply }
         try requireAutonomous()
         switch request.cmd {
         case "resolve": return try resolve(request)
@@ -363,8 +378,8 @@ private struct InstalledApp {
     }
 
     // Fresh read every time: a Settings change re-arms or disarms a live session.
-    private static func requireAutonomous() throws {
-        guard (try? Policy.load())?.allowsAutonomous("app") == true else { throw ServeError.blocked }
+    static func requireAutonomous(_ capability: String = "app") throws {
+        guard (try? Policy.load())?.allowsAutonomous(capability) == true else { throw ServeError.blocked }
     }
 
     private static func resolve(_ request: ServeRequest) throws -> [String: Any] {
@@ -533,7 +548,7 @@ private struct InstalledApp {
             let console = (error as? PreviewStopReason) == .console
             let failure = console ? ServeError.blocked : ServeError(error)
             let superseded = !Policy.previewStartCurrent(token: token, generation: PreviewStream.generation)
-            if let window = request.window,
+            if let window = request.window ?? request.display,
                let reason = Policy.previewStartStop(error: console ? "console" : failure.rawValue, superseded: superseded) {
                 ServeOutput.send(["preview_stopped": ["window": Int(window), "reason": reason] as [String: Any]])
             }
@@ -545,6 +560,11 @@ private struct InstalledApp {
     private static func startPreview(_ request: ServeRequest, token: Int) async throws {
         // Only an interactive, unlocked console session; never capture behind a lock screen.
         do { try Consent.requireConsole() } catch { throw PreviewStopReason.console }
+        // The display form (`display` + `exclude_pid`, no app) belongs to full-screen control.
+        if request.display != nil {
+            guard request.window == nil, request.pid == nil, request.bundle == nil else { throw ServeError.internal }
+            return try await ScreenControl.startPreview(request, token: token)
+        }
         try requireAutonomous()
         let resolved = try ResolvedApp.verify(pid: request.pid, bundle: request.bundle)
         let pid = resolved.app.processIdentifier
@@ -590,11 +610,11 @@ private struct InstalledApp {
         return image
     }
 
-    // Base64 JPEG within the 256 KiB limit, stepping the quality down; else `internal`.
-    private static func jpeg(_ image: CGImage) throws -> String {
+    // Base64 JPEG within `limit` (256 KiB for a window), stepping the quality down; else `internal`.
+    static func jpeg(_ image: CGImage, limit: Int = Policy.jpegLimit) throws -> String {
         let bitmap = NSBitmapImageRep(cgImage: image)
         for quality in [0.72, 0.50, 0.30] {
-            guard let jpeg = bitmap.representation(using: .jpeg, properties: [.compressionFactor: quality]), jpeg.count <= Policy.jpegLimit else { continue }
+            guard let jpeg = bitmap.representation(using: .jpeg, properties: [.compressionFactor: quality]), jpeg.count <= limit else { continue }
             return jpeg.base64EncodedString()
         }
         throw ServeError.internal
@@ -648,7 +668,7 @@ private struct InstalledApp {
     }
 
     // The focused chain, re-read in full only when focus moved to a different element.
-    private static func secureFocus(_ application: AXUIElement, verified: inout AXUIElement?) throws {
+    static func secureFocus(_ application: AXUIElement, verified: inout AXUIElement?) throws {
         let now = try AX.focused(application)
         if let now, let seen = verified, CFEqual(now, seen) { return }
         try AX.requireNotSecure(target: nil, app: application)
@@ -756,9 +776,26 @@ private struct InstalledApp {
         // Key events go to whatever has focus, so a given element must have taken it.
         if let given { guard let now = try AX.focused(application), CFEqual(now, given) else { throw ServeError.unsupportedByApp } }
         guard CGPreflightPostEventAccess() else { throw ServeError.permissionEvents }
-        var pairs: [(down: CGEvent, up: CGEvent, movesFocus: Bool)] = []
+        let pairs = try textPairs(text)
+        var verified: AXUIElement? = nil
+        for (step, pair) in pairs.enumerated() {
+            // Before every pair after the first (checked above): the focused chain again,
+            // after a settle when the previous pair was a tab or return.
+            if step > 0 { try await pace(step, resolved, secure: application, verified: &verified, settle: pairs[step - 1].movesFocus) }
+            guard !IsSecureEventInputEnabled() else { throw ServeError.blocked }
+            pair.down.postToPid(pid)
+            pair.up.postToPid(pid)
+        }
+        return ["method": "event"]
+    }
+
+    typealias KeyPair = (down: CGEvent, up: CGEvent, movesFocus: Bool)
+
+    // One unicode key event pair per character (cut into chunks the WindowServer keeps whole);
+    // return and tab go as their own keys. Shared by `type` and full control's `screen_type`.
+    static func textPairs(_ text: String) throws -> [KeyPair] {
+        var pairs: [KeyPair] = []
         for character in text {
-            // Return and tab go as their own keys; everything else as its unicode string.
             let code: CGKeyCode = character == "\n" || character == "\r\n" || character == "\r" ? 36 : character == "\t" ? 48 : 0
             let units = Array((code == 36 ? "\r" : String(character)).utf16)
             for start in stride(from: 0, to: units.count, by: unicodeChunk) {
@@ -772,16 +809,18 @@ private struct InstalledApp {
                 pairs.append((down, up, Policy.movesFocus(KeyStroke(keyCode: code, flags: 0))))
             }
         }
-        var verified: AXUIElement? = nil
-        for (step, pair) in pairs.enumerated() {
-            // Before every pair after the first (checked above): the focused chain again,
-            // after a settle when the previous pair was a tab or return.
-            if step > 0 { try await pace(step, resolved, secure: application, verified: &verified, settle: pairs[step - 1].movesFocus) }
-            guard !IsSecureEventInputEnabled() else { throw ServeError.blocked }
-            pair.down.postToPid(pid)
-            pair.up.postToPid(pid)
+        return pairs
+    }
+
+    // One down/up pair per stroke with exactly its modifiers. Shared by `key` and `screen_key`.
+    static func keyPairs(_ strokes: [KeyStroke]) throws -> [KeyPair] {
+        try strokes.map { stroke in
+            guard let down = CGEvent(keyboardEventSource: nil, virtualKey: stroke.keyCode, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: nil, virtualKey: stroke.keyCode, keyDown: false) else { throw ServeError.internal }
+            down.flags = CGEventFlags(rawValue: stroke.flags)
+            up.flags = CGEventFlags(rawValue: stroke.flags)
+            return (down, up, Policy.movesFocus(stroke))
         }
-        return ["method": "event"]
     }
 
     // `key`: `keys` (`parseKeys`, ≤ 16 combos) pressed `repeat` (1–50) times, to the pid.
@@ -801,14 +840,7 @@ private struct InstalledApp {
         var verified: AXUIElement? = nil
         try secureFocus(application, verified: &verified)
         guard CGPreflightPostEventAccess() else { throw ServeError.permissionEvents }
-        var pairs: [(down: CGEvent, up: CGEvent, movesFocus: Bool)] = []
-        for stroke in strokes {
-            guard let down = CGEvent(keyboardEventSource: nil, virtualKey: stroke.keyCode, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: nil, virtualKey: stroke.keyCode, keyDown: false) else { throw ServeError.internal }
-            down.flags = CGEventFlags(rawValue: stroke.flags)
-            up.flags = CGEventFlags(rawValue: stroke.flags)
-            pairs.append((down, up, Policy.movesFocus(stroke)))
-        }
+        let pairs = try keyPairs(strokes)
         try Task.checkCancellation()
         var step = 0
         var lastMovedFocus = false

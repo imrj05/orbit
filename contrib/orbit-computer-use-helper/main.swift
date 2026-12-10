@@ -37,8 +37,14 @@ private enum PermissionCommand: String {
                     _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
                 }
             }
+            // Full-screen control's watch tap (Esc Esc, pause on a real mouse movement).
+            if try liveRules().needsInputMonitoring && !CGPreflightListenEventAccess() {
+                try Consent.requireConsole()
+                if try liveRules().needsInputMonitoring { _ = CGRequestListenEventAccess() }
+            }
         }
-        let status = ["screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted()]
+        let status = ["screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(),
+                      "input_monitoring": CGPreflightListenEventAccess()]
         try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(status))
     }
 }

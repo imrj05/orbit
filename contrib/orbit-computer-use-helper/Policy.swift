@@ -38,9 +38,12 @@ enum Policy {
         // Autonomous capabilities ride on the master switch; legacy files list none.
         func allowsAutonomous(_ cap: String) -> Bool { enabled == true && autonomous?.contains(cap) == true }
         func allows(_ op: Operation) -> Bool { enabled == true && !blocked.contains(op) }
-        // App control screenshots (Screen Recording) and clicks through AX (Accessibility).
-        var needsScreen: Bool { Operation.allCases.contains(where: allows) || allowsAutonomous("app") }
-        var needsAccessibility: Bool { allows(.buttons) || allows(.press) || allowsAutonomous("app") }
+        // App control screenshots (Screen Recording) and clicks through AX (Accessibility);
+        // full-screen control captures the display and posts events (both again).
+        var needsScreen: Bool { Operation.allCases.contains(where: allows) || allowsAutonomous("app") || allowsAutonomous("screen") }
+        var needsAccessibility: Bool { allows(.buttons) || allows(.press) || allowsAutonomous("app") || allowsAutonomous("screen") }
+        // Full-screen control's listen-only tap (Esc Esc, pause on a real mouse movement).
+        var needsInputMonitoring: Bool { allowsAutonomous("screen") }
     }
 
     static let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".orbit-pi")
@@ -144,6 +147,51 @@ enum Policy {
         // Multiply before dividing so 1440x900 lands on exactly 600, not 599.99….
         func side(_ v: CGFloat) -> CGFloat { v == edge ? target : max(1, (v * target / edge).rounded(.down)) }
         return CGSize(width: side(w), height: side(h))
+    }
+
+    // Full-screen control's screenshot: the display's longest edge becomes min(1600, its
+    // pixel edge), aspect kept, each side rounded down and at least 1. `nil` for a zero,
+    // negative or non-finite size or scale.
+    static let screenEdge: CGFloat = 1600
+    static let screenJPEGLimit = 384 * 1024
+
+    static func screenSize(points: CGSize, scale: CGFloat) -> CGSize? {
+        let (w, h) = (points.width, points.height)
+        guard w.isFinite, h.isFinite, scale.isFinite, w > 0, h > 0, scale > 0 else { return nil }
+        let edge = max(w, h)
+        let target = min(screenEdge, (edge * max(1, scale)).rounded(.down))
+        func side(_ v: CGFloat) -> CGFloat { v == edge ? target : max(1, (v * target / edge).rounded(.down)) }
+        return CGSize(width: side(w), height: side(h))
+    }
+
+    // Whether full-screen control may post `action` with the frontmost app at `front` and
+    // the app owning the window under the target point at `underPointer`. `nil` is never
+    // (Orbit, the helper, auth UI, no app at all). Full control never lifts a level: a
+    // `move` only needs neither to be never; any view app refuses everything else; a click
+    // app allows a plain left click and scroll; only full on both sides allows the rest.
+    static func screenAllows(front: Level?, underPointer: Level?, action: ScreenAction) -> Bool {
+        guard let front, let underPointer else { return false }
+        if action == .move { return true }
+        func permits(_ level: Level) -> Bool {
+            switch level {
+            case .view: false
+            case .click: action == .leftClick || action == .scroll
+            case .full: true
+            }
+        }
+        return permits(front) && permits(underPointer)
+    }
+
+    // `eventSourceUserData` on every event the helper posts ("ORBI"), so the watch tap
+    // can tell its own input from the person's.
+    static let eventMarker: Int64 = 0x4F524249
+
+    static let clipboardLimit = 100_000
+
+    // Clipboard text either way: at most 100 000 UTF-16 code units; empty is allowed.
+    static func clipboardText(_ text: String?) throws -> String {
+        guard let text, text.utf16.count <= clipboardLimit else { throw Refusal.unavailable }
+        return text
     }
 
     // Bundle ids, lower-cased. Browsers are look-only; terminals and IDEs take left clicks
@@ -349,6 +397,48 @@ enum Policy {
     static func menuPath(_ path: [String]?) throws -> [String] {
         guard let path, menuDepth.contains(path.count), path.allSatisfy({ plain($0, bytes: menuItemBytes) }) else { throw Refusal.unavailable }
         return path
+    }
+}
+
+// One full-screen control event, for `Policy.screenAllows`.
+enum ScreenAction { case leftClick, otherClick, type, key, scroll, move }
+
+// Esc Esc: true on the second Escape key-down within 0.5 s of the first. Any other key
+// in between starts over, and a detection starts over too (a third Esc is a new first).
+struct EscapeDetector {
+    static let window: TimeInterval = 0.5
+    private var last: TimeInterval?
+
+    mutating func keyDown(isEscape: Bool, at time: TimeInterval) -> Bool {
+        guard isEscape else { last = nil; return false }
+        if let last, time >= last, time - last <= Self.window {
+            self.last = nil
+            return true
+        }
+        last = time
+        return false
+    }
+}
+
+// A real mouse movement: true once at least 8 points of motion the helper did not cause
+// add up within 0.25 s. Every event (ours too) moves the anchor the next distance is
+// measured from, so the pointer jumping to where the helper clicked never counts.
+struct MotionDetector {
+    static let distance: CGFloat = 8
+    static let window: TimeInterval = 0.25
+    private var anchor: CGPoint?
+    private var steps: [(time: TimeInterval, distance: CGFloat)] = []
+
+    mutating func moved(to point: CGPoint, at time: TimeInterval, ours: Bool) -> Bool {
+        guard point.x.isFinite, point.y.isFinite, time.isFinite else { return false }
+        defer { anchor = point }
+        guard !ours, let anchor else { return false }
+        let step = hypot(point.x - anchor.x, point.y - anchor.y)
+        steps.removeAll { time - $0.time > Self.window || $0.time > time }
+        if step > 0 { steps.append((time, step)) }
+        guard steps.reduce(0, { $0 + $1.distance }) >= Self.distance else { return false }
+        steps.removeAll()
+        return true
     }
 }
 
