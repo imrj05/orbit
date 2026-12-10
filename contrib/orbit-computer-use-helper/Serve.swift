@@ -288,6 +288,13 @@ private struct InstalledApp {
             if let target = request.target { cancel(target) }
             return // a cancel has no reply of its own
         }
+        // Stopping the preview overtakes the queue (a hidden dock should stop at once) and
+        // needs no checks: it only ever takes capture away.
+        if request.cmd == "preview_stop" {
+            if #available(macOS 14, *) { PreviewStream.stop(nil) }
+            ServeOutput.result(request.id, [:])
+            return
+        }
         pending.append(request)
         pump()
     }
@@ -345,6 +352,7 @@ private struct InstalledApp {
         case "drag": return try await drag(request)
         case "menu": return try menu(request)
         case "focus": return try focus(request)
+        case "preview_start": return try await previewStart(request)
         default: throw ServeError.internal
         }
     }
@@ -498,6 +506,34 @@ private struct InstalledApp {
         // Orbit scales them to window points (`frame`) before sending `click`.
         return ["window": Int(live.id), "frame": [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height].map(Double.init),
                 "size": [image.width, image.height], "jpeg": try jpeg(image)]
+    }
+
+    // Start (or replace) the live preview of one window: the same checks as `screenshot`,
+    // then frames until `preview_stop`, another start, or one of the stream's own stops.
+    private static func previewStart(_ request: ServeRequest) async throws -> [String: Any] {
+        guard #available(macOS 14, *) else { throw ServeError.unsupportedByApp }
+        let resolved = try ResolvedApp.verify(pid: request.pid, bundle: request.bundle)
+        let pid = resolved.app.processIdentifier
+        guard let id = request.window, let bundle = request.bundle else { throw ServeError.internal }
+        guard CGPreflightScreenCaptureAccess() else { throw ServeError.permissionScreen }
+        let window = try await shareable(try LiveWindow.find(id, pid: pid), pid: pid)
+        // Re-check after the await, as `screenshot` does.
+        try requireAutonomous()
+        _ = try ResolvedApp.verify(pid: pid, bundle: bundle)
+        try await PreviewStream.start(window) { full in
+            if full {
+                do { try Consent.requireConsole() } catch { return .stop(.console) }
+                do { try requireAutonomous() } catch { return .stop(.blocked) }
+                do { _ = try ResolvedApp.verify(pid: pid, bundle: bundle) }
+                catch ServeError.blocked { return .stop(.blocked) } // the app's level is now never
+                catch { return .stop(.windowGone) }
+            }
+            // Closed, or no longer this pid's: gone. Minimized or on another Space is not
+            // closed, so this looks at every layer-0 window of the pid, not just on-screen ones.
+            guard let w = LiveWindow.all(pid: pid).first(where: { $0.id == id }) else { return .stop(.windowGone) }
+            return .live(title: w.title.flatMap { Policy.plain($0, bytes: 512) ? $0 : nil } ?? "", points: w.bounds.size)
+        }
+        return [:]
     }
 
     // The ScreenCaptureKit window for a live window of `pid`, still on screen at layer 0.

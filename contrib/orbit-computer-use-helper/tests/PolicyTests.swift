@@ -248,7 +248,25 @@ import Foundation
         print("action_limits_are_checked_before_acting ok")
     }
 
+    static func preview_size_bounds() {
+        // As "WxH" so a fractional side can't pass as its rounded value.
+        func size(_ w: CGFloat, _ h: CGFloat) -> String? {
+            Policy.previewSize(CGSize(width: w, height: h)).map { "\($0.width)x\($0.height)" }
+        }
+        // The longest edge is min(960, 2x the window's); aspect kept, rounded down, at least 1.
+        precondition(size(1440, 900) == "960.0x600.0")
+        precondition(size(300, 200) == "600.0x400.0")
+        precondition(size(5000, 100) == "960.0x19.0")
+        precondition(size(100, 5000) == "19.0x960.0")
+        precondition(size(100_000, 1) == "960.0x1.0")
+        for (w, h) in [(0, 10), (10, 0), (-5, 10), (CGFloat.nan, 10), (10, CGFloat.nan), (CGFloat.infinity, 10)] as [(CGFloat, CGFloat)] {
+            precondition(size(w, h) == nil, "Accepted \(w)x\(h)")
+        }
+        print("preview_size_bounds ok")
+    }
+
     static func main() throws {
+        preview_size_bounds()
         try action_limits_are_checked_before_acting()
         try zoom_dimensions_double_up_to_the_cap()
         try element_table_rejects_other_generation()

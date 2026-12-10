@@ -107,6 +107,27 @@ enum Policy {
         return (max(2, Int(size.width * scale) / 2 * 2), max(2, Int(size.height * scale) / 2 * 2))
     }
 
+    // The live preview: ~5 fps, JPEG at 0.6 then once at 0.4, a frame over the cap is dropped,
+    // and a full policy/console re-check every `previewAuditFrames` frames.
+    static let previewEdge: CGFloat = 960
+    static let previewFPS: Int32 = 5
+    static let previewJPEGLimit = 192 * 1024
+    static let previewQualities: [Double] = [0.6, 0.4]
+    static let previewAuditFrames = 25
+
+    // Preview pixel size for a window of `window` points: the longest edge becomes
+    // min(960, 2x the window's), aspect kept, each side rounded down and at least 1.
+    // `nil` for a zero, negative, NaN or infinite size.
+    static func previewSize(_ window: CGSize) -> CGSize? {
+        let (w, h) = (window.width, window.height)
+        guard w.isFinite, h.isFinite, w > 0, h > 0 else { return nil }
+        let edge = max(w, h)
+        let target = min(previewEdge, edge * 2)
+        // Multiply before dividing so 1440x900 lands on exactly 600, not 599.99….
+        func side(_ v: CGFloat) -> CGFloat { v == edge ? target : max(1, (v * target / edge).rounded(.down)) }
+        return CGSize(width: side(w), height: side(h))
+    }
+
     // Bundle ids, lower-cased. Browsers are look-only; terminals and IDEs take left clicks
     // only. These two tables are the spec's and are checked before the `eligible` opt-in,
     // so Terminal and Xcode (com.apple.*) land at click rather than never.
