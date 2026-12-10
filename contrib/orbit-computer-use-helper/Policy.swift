@@ -467,6 +467,18 @@ struct EscapeDetector {
     }
 }
 
+// After the watch starts or the person presses Resume, their hand is still on the mouse
+// (they just clicked the badge or the card): motion within this grace is not a new pause.
+// Esc Esc is never held back.
+extension Policy {
+    static let motionGrace: Duration = .seconds(1)
+
+    static func pauseCounts(at now: ContinuousClock.Instant, quietFrom: ContinuousClock.Instant?) -> Bool {
+        guard let quietFrom else { return true }
+        return now - quietFrom >= motionGrace || now < quietFrom
+    }
+}
+
 // A real mouse movement: true once at least 8 points of motion the helper did not cause
 // add up within 0.25 s. Every event (ours too) moves the anchor the next distance is
 // measured from, so the pointer jumping to where the helper clicked never counts.

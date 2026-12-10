@@ -46,10 +46,21 @@ impl Global for Shell {}
 /// the user asked for.
 pub fn install_reopen_handler(application: &mut Application) {
     application.on_reopen(|cx| {
-        if cx.windows().is_empty() {
+        // Only the main window counts: the usage panel or the full-control
+        // badge being open must not stand in for it.
+        if main_window(cx).is_none() {
             open(cx);
         }
     });
+}
+
+/// The main window, if one is open: the window whose root is the shell.
+/// Orbit's other windows (the menu-bar usage panel, the full-control badge)
+/// have roots of their own and are never it.
+pub(crate) fn main_window(cx: &App) -> Option<gpui::WindowHandle<OrbitApp>> {
+    cx.windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<OrbitApp>())
 }
 
 /// The one [`OrbitApp`], parked in the [`Shell`] global across window closes.
@@ -300,7 +311,7 @@ fn handle_tray_events(cx: &mut App) {
 /// one onto the parked shell when it was closed (macOS).
 pub(crate) fn reveal(cx: &mut App) -> Option<gpui::AnyWindowHandle> {
     crate::app::menubar_ui::close_menu_bar_panel(cx);
-    if let Some(window) = cx.windows().into_iter().next() {
+    if let Some(window) = main_window(cx) {
         window
             .update(cx, |_, window, _| {
                 tray::show_window(window);
@@ -308,10 +319,10 @@ pub(crate) fn reveal(cx: &mut App) -> Option<gpui::AnyWindowHandle> {
             })
             .ok();
         cx.activate(true);
-        return Some(window);
+        return Some(window.into());
     }
     open(cx);
-    cx.windows().into_iter().next()
+    main_window(cx).map(Into::into)
 }
 
 /// Drain pi events into the UI for the life of the app.
@@ -478,6 +489,36 @@ mod tests {
                     .map(Entity::entity_id),
                 Some(first),
                 "the shell stays parked for the next window"
+            );
+        });
+    }
+
+    /// Another window of Orbit's (the usage panel, the full-control badge)
+    /// is never taken for the main window: a Dock reopen and `reveal` must
+    /// still open the main one.
+    #[gpui::test]
+    fn another_window_is_not_the_main_window(cx: &mut TestAppContext) {
+        struct Other;
+        impl gpui::Render for Other {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                gpui::div()
+            }
+        }
+        cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+        cx.add_window(|_, _| Other);
+        cx.update(|cx| {
+            assert_eq!(cx.windows().len(), 1);
+            assert!(main_window(cx).is_none(), "the badge is not the main window");
+        });
+        let main = cx.add_window(|_, cx| OrbitApp::new(cx));
+        cx.update(|cx| {
+            assert_eq!(
+                main_window(cx).map(|w| w.window_id()),
+                Some(main.window_id()),
             );
         });
     }

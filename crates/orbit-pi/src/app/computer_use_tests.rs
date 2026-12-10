@@ -274,3 +274,48 @@ fn only_an_app_without_a_process_says_it_is_not_running() {
         Some("Not running — the agent may open it")
     );
 }
+
+#[gpui::test]
+fn a_second_full_control_or_clipboard_card_is_refused(cx: &mut gpui::TestAppContext) {
+    use super::computer_use_ui::CardKind;
+    use crate::computer_use::screen::FullControlEvent;
+    with_app(cx, |app, cx| {
+        app.apply_computer_events(
+            vec![
+                HostEvent::FullControl(FullControlEvent::Requested {
+                    request: "f".into(),
+                }),
+                HostEvent::ClipboardRequested {
+                    request: "c".into(),
+                },
+                requested("r"),
+            ],
+            cx,
+        );
+        let card = app.computer_access.as_ref().expect("the first card stays");
+        assert_eq!((card.kind, card.request.as_str()), (CardKind::FullControl, "f"));
+        assert_eq!(
+            app.computer_answers,
+            vec![("c".to_string(), false), ("r".to_string(), false)],
+            "the later cards are denied at once"
+        );
+        // Withdrawn like any card.
+        app.apply_computer_events(
+            vec![HostEvent::AccessWithdrawn {
+                request: "f".into(),
+            }],
+            cx,
+        );
+        assert!(app.computer_access.is_none());
+        // A clipboard card answers through its own kind.
+        app.apply_computer_events(
+            vec![HostEvent::ClipboardRequested {
+                request: "c2".into(),
+            }],
+            cx,
+        );
+        assert_eq!(app.computer_access.as_ref().map(|c| c.kind), Some(CardKind::Clipboard));
+        app.answer_computer_access(false, cx);
+        assert_eq!(app.computer_answers.last(), Some(&("c2".to_string(), false)));
+    });
+}

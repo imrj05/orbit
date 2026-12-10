@@ -3202,6 +3202,8 @@ computer_use.full_control_title: "Разрешить управление все
 computer_use.full_control_body: "Orbit будет управлять мышью и клавиатурой и сможет видеть весь экран, включая другие приложения."
 computer_use.clipboard_title: "Разрешить доступ к буферу обмена?"
 computer_use.clipboard_body: "В этом чате агент может читать и заменять текст в буфере обмена."
+computer_use.clipboard_provider: "Текст из буфера обмена отправляется в %{provider}"
+computer_use.clipboard_provider_unknown: "Текст из буфера обмена отправляется поставщику модели"
 computer_use.parked_full_control: "%{chat} запрашивает управление всем экраном"
 computer_use.parked_clipboard: "%{chat} запрашивает доступ к буферу обмена"
 computer_use.badge: "Orbit управляет вашим экраном"

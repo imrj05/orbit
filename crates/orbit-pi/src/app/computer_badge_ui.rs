@@ -41,8 +41,9 @@ use crate::ui::prelude::*;
 // component metric. Opened wide, then fitted to the pill on its first frame.
 const OPEN_W: f32 = 560.;
 const BADGE_H: f32 = 40.;
-/// Below the menu bar, where the system's own recording indicators sit.
-const TOP: f32 = 34.;
+/// The gap between the top of the display's visible frame (under the menu
+/// bar, and the notch where there is one) and the badge.
+const GAP: f64 = 6.;
 
 /// The badge window, if open, and the state it was last given.
 #[derive(Default)]
@@ -51,6 +52,8 @@ pub(crate) struct BadgeSlot {
     shown: Option<FullControlState>,
     /// An open is deferred to the end of the current update.
     opening: bool,
+    /// The last open failed (logged once); the next heartbeat tries again.
+    failed: bool,
 }
 
 impl OrbitApp {
@@ -130,14 +133,24 @@ impl OrbitApp {
                 // Opened after this update: the window's first frame must not
                 // find the shell already borrowed.
                 cx.defer(move |cx| {
-                    let handle = open_badge(shell.clone(), state, cx);
+                    let logged = shell
+                        .read_with(cx, |app, _| app.computer_badge.failed)
+                        .unwrap_or(true);
+                    let handle = open_badge(shell.clone(), state, logged, cx);
                     shell
                         .update(cx, |app, cx| {
-                            app.computer_badge.opening = false;
-                            app.computer_badge.window = handle;
-                            // It may have ended (or changed) meanwhile.
-                            app.computer_badge.shown = handle.map(|_| state);
-                            app.sync_computer_badge(cx);
+                            let slot = &mut app.computer_badge;
+                            slot.opening = false;
+                            slot.window = handle;
+                            slot.shown = handle.map(|_| state);
+                            slot.failed = handle.is_none();
+                            // It may have ended (or changed) meanwhile. A
+                            // failed open is not retried here, which would
+                            // loop within this frame: the next heartbeat
+                            // syncs again.
+                            if handle.is_some() {
+                                app.sync_computer_badge(cx);
+                            }
                         })
                         .ok();
                 });
@@ -162,9 +175,12 @@ impl OrbitApp {
     }
 }
 
+/// Open the badge on the main display; `logged`: a failure was already
+/// reported, so a retry that fails again stays quiet.
 fn open_badge(
     shell: WeakEntity<OrbitApp>,
     state: FullControlState,
+    logged: bool,
     cx: &mut App,
 ) -> Option<WindowHandle<ComputerBadge>> {
     let display = cx.primary_display();
@@ -172,8 +188,10 @@ fn open_badge(
         .as_ref()
         .map_or(OPEN_W, |display| f32::from(display.bounds().size.width));
     let options = WindowOptions {
+        // Centred at the top; `configure_native` then moves it under the
+        // menu bar (and notch) from the screen's visible frame.
         window_bounds: Some(WindowBounds::Windowed(Bounds {
-            origin: point(px(((display_w - OPEN_W) / 2.).max(0.)), px(TOP)),
+            origin: point(px(((display_w - OPEN_W) / 2.).max(0.)), px(GAP as f32)),
             size: size(px(OPEN_W), px(BADGE_H)),
         })),
         titlebar: None,
@@ -200,18 +218,22 @@ fn open_badge(
     match opened {
         Ok(handle) => Some(handle),
         Err(err) => {
-            eprintln!("Orbit: could not open the full-control badge: {err}");
+            if !logged {
+                eprintln!("Orbit: could not open the full-control badge: {err}");
+            }
             None
         }
     }
 }
 
-/// Status level, every Space, never captured. Test windows have no AppKit
-/// window (their raw handle panics).
+/// Never key, status level, every Space, never captured, and placed under
+/// the menu bar. Test windows have no AppKit window (their raw handle
+/// panics).
 #[cfg(not(test))]
 fn configure_native(window: &Window) {
+    use objc2::runtime::AnyObject;
     use objc2_app_kit::{
-        NSStatusWindowLevel, NSView, NSWindowCollectionBehavior, NSWindowSharingType,
+        NSPanel, NSStatusWindowLevel, NSView, NSWindowCollectionBehavior, NSWindowSharingType,
     };
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
@@ -236,6 +258,23 @@ fn configure_native(window: &Window) {
             | NSWindowCollectionBehavior::FullScreenAuxiliary,
     );
     native.setLevel(NSStatusWindowLevel);
+    // GPUI's pop-up panel may become key on a click; only a control that
+    // needs the keyboard should make it so, and the badge has none. A
+    // click on Stop or Resume then leaves the frontmost app's key window
+    // (and the keyboard focus the agent types into) where it was.
+    let object: &AnyObject = &native;
+    if let Some(panel) = object.downcast_ref::<NSPanel>() {
+        panel.setBecomesKeyOnlyIfNeeded(true);
+    }
+    // Centred, just under the top of the visible frame: below the menu bar,
+    // and below the notch on displays that have one.
+    if let Some(screen) = native.screen() {
+        let visible = screen.visibleFrame();
+        let mut frame = native.frame();
+        frame.origin.x = visible.origin.x + (visible.size.width - frame.size.width) / 2.;
+        frame.origin.y = visible.origin.y + visible.size.height - GAP - frame.size.height;
+        native.setFrame_display(frame, true);
+    }
 }
 
 #[cfg(test)]

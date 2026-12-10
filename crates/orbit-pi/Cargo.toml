@@ -123,6 +123,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSControl",
     "NSMenu",
     "NSMenuItem",
+    # The full-control badge is GPUI's pop-up `NSPanel`: it must become key
+    # only if needed (never, for its buttons) so a click on Stop leaves the
+    # keyboard with the app the agent works in.
+    "NSPanel",
     "NSResponder",
     "NSStatusBar",
     "NSStatusBarButton",

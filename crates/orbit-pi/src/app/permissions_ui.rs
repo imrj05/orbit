@@ -47,6 +47,10 @@ pub(super) struct ComputerGrants {
     generation: u64,
     pending: bool,
     pub(super) report: Option<Result<DevicePermissions, String>>,
+    /// The person turned full-screen control on while no usable status was
+    /// in hand (a check in flight, or none yet): ask macOS once that check
+    /// lands, on the same path as Request permissions.
+    ask_when_checked: bool,
 }
 
 impl ComputerGrants {
@@ -54,6 +58,21 @@ impl ComputerGrants {
         self.generation += 1;
         self.pending = false;
         self.report = None;
+        self.ask_when_checked = false;
+    }
+
+    /// Whether a request can go out now; when not, it is remembered.
+    fn ask_now_or_later(&mut self) -> bool {
+        let now = !self.pending && matches!(self.report, Some(Ok(_)));
+        self.ask_when_checked = !now;
+        now
+    }
+
+    /// After a check lands: whether the remembered request goes out now. A
+    /// failed check drops it (an incompatible helper is never asked).
+    fn take_deferred_ask(&mut self) -> bool {
+        let ask = std::mem::take(&mut self.ask_when_checked);
+        ask && !self.pending && matches!(self.report, Some(Ok(_)))
     }
 
     fn finish(&mut self, generation: u64, report: Result<DevicePermissions, String>) {
@@ -174,13 +193,11 @@ impl OrbitApp {
                     app.inspect_computer_grants(request, cx);
                 } else if enabled && saved {
                     if let ComputerChange::Autonomous(cap, on) = change {
-                        // Full-screen control's first turn-on asks macOS for
-                        // Input Monitoring (only what is still missing is
-                        // asked for); any other capability re-reads the
-                        // status so its rows appear.
-                        let ask = on
-                            && cap == "screen"
-                            && matches!(app.computer_grants.report, Some(Ok(_)));
+                        // Full-screen control's turn-on asks macOS for Input
+                        // Monitoring (only what is still missing is asked
+                        // for) — now, or once a status check lands; any other
+                        // capability re-reads the status so its rows appear.
+                        let ask = on && cap == "screen" && app.computer_grants.ask_now_or_later();
                         app.inspect_computer_grants(ask, cx);
                     }
                 }
@@ -218,6 +235,9 @@ impl OrbitApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.computer_grants.finish(generation, report);
+                if app.computer_grants.take_deferred_ask() {
+                    app.inspect_computer_grants(true, cx);
+                }
                 cx.notify();
             });
         })
@@ -1241,5 +1261,51 @@ mod grant_tests {
         assert!(grants.pending && grants.report.is_none());
         grants.finish(grants.generation, Err("helper unavailable".into()));
         assert!(!grants.pending && matches!(grants.report, Some(Err(_))));
+    }
+
+    /// The Full-screen switch turned on while a check was in flight (or with
+    /// no status yet) asks once that check lands. The end-to-end path runs
+    /// the helper and writes the real policy, which tests never do (the
+    /// switch is recorded instead), so the state machine is covered here.
+    #[test]
+    fn turning_full_screen_on_mid_check_asks_when_the_check_lands() {
+        let ok = || {
+            Ok(DevicePermissions {
+                screen: true,
+                accessibility: true,
+                input_monitoring: Some(false),
+                clipboard: None,
+            })
+        };
+        let mut grants = ComputerGrants {
+            pending: true,
+            ..Default::default()
+        };
+        assert!(!grants.ask_now_or_later(), "busy: remembered");
+        grants.finish(grants.generation, ok());
+        assert!(grants.take_deferred_ask(), "asked once the check lands");
+        assert!(!grants.take_deferred_ask(), "and only once");
+
+        // With a usable status in hand it goes out at once.
+        assert!(grants.ask_now_or_later());
+        assert!(!grants.take_deferred_ask());
+
+        // A failed check (an incompatible helper) is never asked.
+        let mut grants = ComputerGrants::default();
+        assert!(!grants.ask_now_or_later(), "no status yet: remembered");
+        grants.pending = true;
+        grants.finish(grants.generation, Err("unsupported command".into()));
+        assert!(!grants.take_deferred_ask());
+
+        // Turning computer use off forgets it.
+        let mut grants = ComputerGrants {
+            pending: true,
+            ..Default::default()
+        };
+        grants.ask_now_or_later();
+        grants.invalidate();
+        grants.pending = true;
+        grants.finish(grants.generation, ok());
+        assert!(!grants.take_deferred_ask());
     }
 }

@@ -368,6 +368,16 @@ import Foundation
         print("real_motion_pauses_but_ours_does_not ok")
     }
 
+    static func motion_right_after_resume_does_not_pause() {
+        let resumed = ContinuousClock.now
+        precondition(Policy.pauseCounts(at: resumed, quietFrom: nil), "no grace before any start")
+        precondition(!Policy.pauseCounts(at: resumed + .milliseconds(500), quietFrom: resumed))
+        precondition(!Policy.pauseCounts(at: resumed + .milliseconds(999), quietFrom: resumed))
+        precondition(Policy.pauseCounts(at: resumed + .seconds(1), quietFrom: resumed))
+        precondition(Policy.pauseCounts(at: resumed + .seconds(5), quietFrom: resumed))
+        print("motion_right_after_resume_does_not_pause ok")
+    }
+
     static func screen_shot_and_clipboard_limits() throws {
         func size(_ w: CGFloat, _ h: CGFloat, _ s: CGFloat) -> String? {
             Policy.screenSize(points: CGSize(width: w, height: h), scale: s).map { "\(Int($0.width))x\(Int($0.height))" }
@@ -400,6 +410,7 @@ import Foundation
         try keys_check_the_focus_owner_and_refuse_system_shortcuts()
         escape_twice_within_half_a_second_stops()
         real_motion_pauses_but_ours_does_not()
+        motion_right_after_resume_does_not_pause()
         try screen_shot_and_clipboard_limits()
         preview_size_bounds()
         preview_start_yields_to_a_later_stop()

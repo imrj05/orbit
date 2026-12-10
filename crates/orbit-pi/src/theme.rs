@@ -2317,8 +2317,10 @@ fn rebuild_theme_for(cx: &mut App, ui: UiPrefs, system: gpui::WindowAppearance) 
     // opaque otherwise. Deferred, because a rebuild can run inside a window's
     // own update, where that window cannot be updated again.
     let appearance = window_background(theme);
+    // Only the main window: the usage panel and the full-control badge stay
+    // clear around their own cards.
     cx.defer(move |cx| {
-        for window in cx.windows() {
+        if let Some(window) = crate::main_window::main_window(cx) {
             window
                 .update(cx, |_, window, _| window.set_background_appearance(appearance))
                 .ok();

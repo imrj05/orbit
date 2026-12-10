@@ -334,6 +334,8 @@ enum WatchEvent: String, Sendable { case stop, pause }
     private static var tap: WatchTap?
     private static var generation = 0
     private static var lastPause: ContinuousClock.Instant?
+    // When the watch started or last resumed: a pause needs `Policy.motionGrace` after it.
+    private static var quietFrom: ContinuousClock.Instant?
     // Set by a detection and checked before every posted pair, so a running screen_type,
     // screen_key, click or scroll stops at once: Esc Esc is `cancelled`, a pause `paused`.
     // A new `watch_start` clears both; `watch_resume` clears a pause.
@@ -346,6 +348,7 @@ enum WatchEvent: String, Sendable { case stop, pause }
     static func start() -> Bool {
         stop()
         halt = nil
+        quietFrom = .now
         guard CGPreflightListenEventAccess(), let tap = WatchTap(generation: generation) else { return false }
         self.tap = tap
         return true
@@ -360,8 +363,10 @@ enum WatchEvent: String, Sendable { case stop, pause }
 
     static func resume() {
         if halt == .paused { halt = nil }
-        // A movement right after Resume is a new pause, not one throttled away.
+        // A movement right after Resume is a new pause, not one throttled away — once the
+        // grace has passed (the hand that clicked Resume is still moving away).
         lastPause = nil
+        quietFrom = .now
     }
 
     static func requireRunning() throws {
@@ -374,6 +379,7 @@ enum WatchEvent: String, Sendable { case stop, pause }
 
     private static func report(_ event: WatchEvent, generation: Int) {
         guard generation == self.generation, tap != nil else { return }
+        if event == .pause, !Policy.pauseCounts(at: .now, quietFrom: quietFrom) { return }
         switch event {
         case .stop: halt = .cancelled
         case .pause: if halt == nil { halt = .paused }

@@ -325,9 +325,9 @@ impl OrbitApp {
                 // Restore focus before dropping the loading picker.
                 let opener = self.rewind_return_focus.take();
                 let fallback = self.input.read(cx).focus_handle(cx);
-                if let Some(window) = cx.windows().into_iter().next() {
+                if let Some(window) = crate::main_window::main_window(cx) {
                     cx.defer(move |cx| {
-                        let _ = cx.update_window(window, |_, window, _| {
+                        let _ = cx.update_window(window.into(), |_, window, _| {
                             window.focus(opener.as_ref().unwrap_or(&fallback));
                         });
                     });

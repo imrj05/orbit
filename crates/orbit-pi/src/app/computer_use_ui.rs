@@ -538,18 +538,20 @@ impl OrbitApp {
                 Some(tr!("computer_use.clipboard_body")),
             ),
         };
-        // Clipboard text is not a screenshot: that card says where its text
-        // goes in its body instead.
-        let provider = (card.kind != CardKind::Clipboard).then(|| {
-            if self.model_provider.trim().is_empty() {
-                tr!("computer_use.provider_unknown")
-            } else {
-                tr!(
-                    "computer_use.provider",
-                    provider = crate::providers::provider_display_name(&self.model_provider)
-                )
-            }
-        });
+        // Where what the agent sees goes: screenshots and on-screen text for
+        // apps and the screen, the clipboard's text for the clipboard card.
+        let provider = match (card.kind, self.model_provider.trim().is_empty()) {
+            (CardKind::Clipboard, true) => tr!("computer_use.clipboard_provider_unknown"),
+            (CardKind::Clipboard, false) => tr!(
+                "computer_use.clipboard_provider",
+                provider = crate::providers::provider_display_name(&self.model_provider)
+            ),
+            (_, true) => tr!("computer_use.provider_unknown"),
+            (_, false) => tr!(
+                "computer_use.provider",
+                provider = crate::providers::provider_display_name(&self.model_provider)
+            ),
+        };
 
         let header = div()
             .flex()
@@ -583,12 +585,13 @@ impl OrbitApp {
                             .text_color(theme.text_primary)
                             .child(title),
                     )
-                    .children(provider.map(|provider| {
+                    .child(
                         div()
+                            .debug_selector(|| "computer-access-provider".to_string())
                             .text_size(TextSize::Small.px(&theme))
                             .text_color(theme.text_muted)
-                            .child(provider)
-                    })),
+                            .child(provider),
+                    ),
             );
         let body = body.map(|body| {
             div()
@@ -772,4 +775,28 @@ fn apply_parked_computer_events(
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computer_cards_of_every_kind_name_themselves_in_the_parked_toast() {
+        let card = |event| PendingComputerAccess::from_event(&event).expect("a card");
+        let full = card(HostEvent::FullControl(FullControlEvent::Requested {
+            request: "f".into(),
+        }));
+        assert_eq!((full.kind, full.request.as_str()), (CardKind::FullControl, "f"));
+        assert_eq!(full.parked_notice("Fix the README"), "Fix the README wants full-screen control");
+        let clip = card(HostEvent::ClipboardRequested { request: "c".into() });
+        assert_eq!(clip.kind, CardKind::Clipboard);
+        assert_eq!(clip.parked_notice("Notes"), "Notes wants to use the clipboard");
+        assert!(full.apps.is_empty() && clip.apps.is_empty());
+        assert!(
+            PendingComputerAccess::from_event(&HostEvent::FullControl(FullControlEvent::Paused))
+                .is_none(),
+            "only requests raise cards"
+        );
+    }
 }
