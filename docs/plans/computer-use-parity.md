@@ -4,7 +4,9 @@
 
 **Implemented:** Orbit bundles the helper on macOS for four local pi tool operations. Computer use is off by default. A composer shortcut opens Settings → Permissions, where enabling computer use requests the necessary macOS grants. Each operation has its own Needs approval / Blocked setting independent of the coding access mode. The person chooses a window and approves sharing or acting on each call. See [the current user guide](../computer-use.md).
 
-**Milestone 2 (shipped, manual smoke pending):** `list_apps`, `open_application`, `app_list_windows`, `app_zoom`, `app_ax_find`, richer `app_click`, `app_type`, `app_key`, `app_scroll`, `app_drag`, `app_menu`, `app_focus` and `app_batch`. Not built: `app_bring_to_current_space` (no public macOS API; a tool that only activates would be fake), the MCP transport, clipboard and full-screen control, a live Computer panel.
+**Milestone 2 (shipped, manual smoke pending):** `list_apps`, `open_application`, `app_list_windows`, `app_zoom`, `app_ax_find`, richer `app_click`, `app_type`, `app_key`, `app_scroll`, `app_drag`, `app_menu`, `app_focus` and `app_batch`. Not built: `app_bring_to_current_space` (no public macOS API; a tool that only activates would be fake), the MCP transport, clipboard and full-screen control.
+
+**Milestone 3 (shipped, manual smoke pending):** the Computer dock (live window preview, follow/pin, step and last action, Stop), readable app actions in the chat and a controlling mark with Stop in the sidebar. Not built: full-screen control and its badge, Escape-twice stop, clipboard, Settings → Active grants, app icon in the dock header. Smoke checklist: `docs/computer-use.md` items 11 to 20.
 
 **Milestone 1 (shipped):** `request_access`, `list_granted_applications`, `app_release`, `app_screenshot` and `app_click` with Orbit-owned, per-chat, per-app grants and an approval card. Manual end-to-end smoke is still pending.
 

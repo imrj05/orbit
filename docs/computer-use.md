@@ -44,11 +44,24 @@ Tools in this release: `list_apps`, `open_application`, `app_list_windows`, `app
 - If the helper stops answering three times in a row it is restarted; your grants are kept.
 - Element ids from `app_ax_find` belong to that find. The next `app_ax_find`, an id used on a different window, or a helper restart makes them refused (`window_gone`), never applied to a different element. A content change in the window alone does not invalidate them, and an element that has left the window is refused when it is used.
 
-Screenshots go to the model and appear in the chat. Nothing else is streamed. In Plan and Ask the agent can use only Orbit's own observation tools, matched by exact tool name and by where the tool was registered, so a look-alike tool from another extension doesn't count.
+Screenshots go to the model and appear in the chat. The Computer dock's live preview (see below) is shown in Orbit only and never sent to the model. In Plan and Ask the agent can use only Orbit's own observation tools, matched by exact tool name and by where the tool was registered, so a look-alike tool from another extension doesn't count.
 
 A grant ends when the app quits or relaunches, when the agent releases it, when pi exits or restarts, when the chat closes or is replaced, or when Orbit quits. A background chat keeps its grants and keeps working; if it asks for a new app, Orbit shows a toast and the request waits until you open that chat. A second request while a card is open is denied, and the agent can retry. A new, forked, cloned or resumed session starts with no grants: pi ends the old session's relay connection when it switches sessions, and Orbit revokes everything that connection held.
 
-Orbit, not pi or the model, holds the grants. Each chat has its own local socket that accepts only that chat's pi process, and the helper re-checks the policy, the app's identity and that the Mac is unlocked on every command. macOS permissions stay with the helper. Not built: a live Computer panel, full-screen control, the clipboard, and `app_bring_to_current_space` (macOS has no public API to move another app's window to the current Space, and a tool that only activated the app would be a fake).
+Orbit, not pi or the model, holds the grants. Each chat has its own local socket that accepts only that chat's pi process, and the helper re-checks the policy, the app's identity and that the Mac is unlocked on every command. macOS permissions stay with the helper. Not built: full-screen control, the clipboard, and `app_bring_to_current_space` (macOS has no public API to move another app's window to the current Space, and a tool that only activated the app would be a fake).
+
+## Watching the agent
+
+The first time you approve an app in a chat, the **Computer** dock opens by itself in the right-hand dock slot (it shares the slot with Review, the Explorer, session details and the Subagents dock; opening one closes the others). After that only you open or hide it, from the monitor button in the top bar.
+
+- **The picture.** The dock shows the window the agent is working in, live, at about 5 frames per second. By default it follows the agent: when the agent acts in another window or app, the picture switches. The window switcher above the picture lists every granted window; pick one to pin the picture to it, or choose **Follow the agent** to go back.
+- **What it is doing.** The header shows the step count ("Step 3") and the last action in plain words ("Clicked in TextEdit", "Typed “hello” in TextEdit"). Typed text is shortened to 40 characters. These lines are local UI text only; nothing is logged or sent. A ring fades over the spot of the last click or drag (600 ms; with reduce motion on it shows for 600 ms and disappears without fading).
+- **Stop.** **Stop** ends every app grant of this chat at once, without asking. A batch in progress stops before its next step and the agent's remaining calls are refused as not granted. The dock then says "Stopped".
+- **Streams only while you look.** The helper captures the window only while this chat is on screen and the dock is visible. Hiding the dock, switching to another chat or closing the window stops the stream. The preview frames go to Orbit's dock only: they never reach pi, the model or the session history. (Screenshots the agent asks for are separate and still appear in the chat.)
+- **When the picture ends.** If the window closes or the app quits the dock says "The window closed"; it also says why when app control is turned off ("App control was turned off") or the screen is locked ("The screen is locked"). The next action in a window streams again.
+- **In the chat and sidebar.** App actions in the transcript read as one sentence with a monitor icon (for example "Clicked in TextEdit"). A chat with a grant shows "Controlling TextEdit" under its sidebar row, or "Waiting for your approval" while a request is open; the row's menu has **Stop controlling apps**.
+
+Not built: full-screen control and its badge, an Escape-twice stop, the clipboard, a Settings list of active grants, and the app icon in the dock header.
 
 ## Manage computer-use permissions
 
@@ -81,3 +94,18 @@ Automated tests do not prove these macOS interactions. Run them in a local Build
 8. Start a long `app_batch` and press Stop mid-way: later steps do not run and the reply lists what did.
 9. Quit and relaunch a granted app: the agent must request access again.
 10. Under Plan or Ask, only Orbit's own observation tools work.
+
+### The Computer dock (milestone 3)
+
+Automated tests do not prove these either. Run them in the same setup as above, with TextEdit.
+
+11. Ask the agent to take a screenshot of TextEdit. On approval the Computer dock opens by itself and shows the window live. Close the dock and ask for another app: it does not reopen on its own.
+12. Open the dock, grant TextEdit, and ask the agent to type a long paragraph. Switch to another app and keep typing there: the dock keeps showing TextEdit, not your window.
+13. Open Activity Monitor and watch "Orbit Computer Use". Hide the dock (top-bar monitor button): the helper's CPU drops to idle. Show it again: the picture resumes.
+14. With the dock showing TextEdit, close the TextEdit window (or quit it): the dock says "The window closed", not a frozen last frame, and no error banner appears.
+15. Start a long `app_batch` and press **Stop** mid-batch: later steps do not run, the dock says "Stopped", the stream ends and the sidebar mark disappears.
+16. Grant two apps and use the window switcher to pin one; the picture stays on it while the agent works in the other. Choose **Follow the agent**: the picture follows again.
+17. Open another chat, then come back: the first chat's stream stops while it is parked and resumes on return. A dock you hid stays hidden.
+18. While a chat is controlling an app, the sidebar row shows "Controlling TextEdit"; during an open approval card it shows "Waiting for your approval". The row menu's **Stop controlling apps** ends the grants.
+19. Click and drag actions draw a ring that fades. Turn on Settings reduce motion: the ring shows for about 600 ms and disappears without fading.
+20. Repeat 11 to 19 in light and dark themes.

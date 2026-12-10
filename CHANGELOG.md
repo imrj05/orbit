@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Watch the agent work in a Computer dock, with Stop (macOS).**
+  When you approve an app for a chat, a Computer dock opens on the right and
+  shows the agent's window live. It follows the agent between windows, or you
+  can pin one from the switcher, and it shows the step count, the last action
+  and a ring where it clicked. **Stop** ends all app control for the chat at
+  once. The picture streams only while that chat and the dock are on screen,
+  stays inside Orbit and is never sent to the model. If the window closes the
+  dock says so. App actions read as plain sentences in the chat, and the
+  sidebar marks a chat that is controlling apps, with Stop in its menu.
+  Full-screen control and the clipboard are not included. See
+  [computer use](docs/computer-use.md).
+
 - **App control can now type, press keys, scroll, drag and use menus (macOS).**
   With **App control** on, the agent can list apps, open one that is not running
   (the approval card says so), list windows, zoom, find controls, type, press

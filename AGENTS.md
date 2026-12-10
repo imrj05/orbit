@@ -265,6 +265,11 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         `app_batch`; `mod.rs` ties them (macOS only)
   src/app/computer_use_ui.rs  the per-app approval card, toast for a parked chat's request, grant
                         revocation on session close/replace
+  src/computer_use/preview.rs  the live-preview slot (D27): the latest decoded-ready frame per session,
+                        the wanted switch, window pinning, stop reasons and `Acted` events
+  src/computer_dock.rs  the Computer dock's per-session state (steps, last action, fading ring)
+  src/app/computer_dock_ui.rs  the Computer dock: window switcher with Follow the agent, Stop, the
+                        picture decoded off-thread, the top-bar chip and the heartbeat wiring
   src/layout.rs         persisted workbench layout: resizable panel sizes in `~/.orbit-pi/layout.json` (recorded on drag, flushed by the heartbeat once a drag settles)
   src/workflow.rs       workflow mode (Plan / Build / Ask): per-session persistence to `~/.orbit-pi/workflow.json`, which the workflow extension reads
   src/subagent_file.rs  the agent file format: a lenient reader for `~/.pi/agent/agents/*.md` and a surgical writer that changes only the five keys Orbit owns (name, description, model, thinking, tools), preserving comments, key order, foreign keys and the body
@@ -373,7 +378,7 @@ contrib/orbit-computer-use-helper/  the native Swift helper, `Orbit Computer Use
                         Orbit; window picker + consent (main.swift), AX buttons and
                         press (Accessibility.swift), window recording
                         (Recording.swift), the per-session serve loop for app control
-                        (Serve.swift, with ServeAX.swift for the Accessibility plumbing: element find,
+                        (Serve.swift, with Preview.swift the one-window ScreenCaptureKit preview stream, and ServeAX.swift for the Accessibility plumbing: element find,
                         menu walk, the secure-field chain, window match), shared policy (Policy.swift, tested by
                         tests/PolicyTests.swift). Built and signed by
                         scripts/build-computer-use.sh (from build.rs, run-bundled.sh,
