@@ -195,6 +195,36 @@ enum Policy {
         return screenAllows(front: front, underPointer: underPointer, action: action) ? nil : .pointerOverProtected
     }
 
+    // Why a full-control pointer event is refused, if it is, with each app's `Standing`.
+    // An app another chat holds is never, and says so. Orbit in front (approving the card
+    // brings it there) does not refuse a move, a click or a scroll on its own: those go to
+    // the app under the pointer, which alone decides (a click into it activates it); keys
+    // and text would land in Orbit, so they are refused as `orbitInFront`.
+    enum ScreenRefusal: Equatable { case protectedApp, orbitInFront, heldByOtherChat }
+
+    static func screenRefusal(front: Standing, underPointer: Standing, action: ScreenAction) -> ScreenRefusal? {
+        if front == .held || underPointer == .held { return .heldByOtherChat }
+        if front == .orbit {
+            if action == .type || action == .key { return .orbitInFront }
+            return screenAllows(front: underPointer.level, underPointer: underPointer.level, action: action) ? nil : .protectedApp
+        }
+        return screenAllows(front: front.level, underPointer: underPointer.level, action: action) ? nil : .protectedApp
+    }
+
+    // `keysRefusal` with each app's `Standing`: an app another chat holds anywhere (front,
+    // pointer, key focus) is `heldByOtherChat`; Orbit in front is `orbitInFront`.
+    enum KeysRefusal: Equatable { case protectedApp, pointerOverProtected, orbitInFront, heldByOtherChat }
+
+    static func keysRefusal(front: Standing, underPointer: Standing, focusOwner: Standing, action: ScreenAction) -> KeysRefusal? {
+        if [front, underPointer, focusOwner].contains(.held) { return .heldByOtherChat }
+        if front == .orbit { return .orbitInFront }
+        switch keysRefusal(front: front.level, underPointer: underPointer.level, focusOwner: focusOwner.level, action: action) {
+        case .protectedApp: return .protectedApp
+        case .pointerOverProtected: return .pointerOverProtected
+        case nil: return nil
+        }
+    }
+
     // System shortcuts full control never presses, whatever app is in front: Spotlight,
     // Force Quit, log out, lock screen, screenshots and the app switcher. A combo matches
     // when it is that key with at least those modifiers (cmd+shift+tab is still cmd+tab).
@@ -207,6 +237,7 @@ enum Policy {
         KeyStroke(keyCode: 21, flags: 0x100000 | 0x20000), // cmd+shift+4
         KeyStroke(keyCode: 23, flags: 0x100000 | 0x20000), // cmd+shift+5
         KeyStroke(keyCode: 48, flags: 0x100000), // cmd+tab
+        KeyStroke(keyCode: 96, flags: 0x100000), // cmd+f5 (VoiceOver; alt+cmd+f5, Accessibility shortcuts)
     ]
 
     static func reservedShortcut(_ stroke: KeyStroke) -> Bool {
@@ -449,6 +480,18 @@ enum Policy {
 
 // One full-screen control event, for `Policy.screenAllows`.
 enum ScreenAction { case leftClick, otherClick, type, key, scroll, move }
+
+// An app as full control sees it: its access level, Orbit itself (or this helper), an app
+// another chat holds, or never (no app, auth UI, anything not identifiable).
+enum Standing: Equatable {
+    case app(Level), orbit, held, never
+
+    // The level `screenAllows` takes: nil for everything but an app.
+    var level: Level? {
+        if case .app(let level) = self { return level }
+        return nil
+    }
+}
 
 // Esc Esc: true on the second Escape key-down within 0.5 s of the first. Any other key
 // in between starts over, and a detection starts over too (a third Esc is a new first).

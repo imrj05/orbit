@@ -677,6 +677,97 @@ mod tests {
         }
     }
 
+    /// Grants the clipboard through the app's card.
+    fn grant_clipboard(cx: &mut gpui::TestAppContext, app: &Entity<OrbitApp>, c: &mut Client) {
+        c.send(json!({"id": "r", "tool": "read_clipboard", "params": {}}));
+        until(cx, app, "the clipboard card", |app, _| {
+            app.computer_access.as_ref().map(|card| card.kind)
+                == Some(super::super::computer_use_ui::CardKind::Clipboard)
+        });
+        cx.update(|cx| app.update(cx, |app, cx| app.answer_computer_access(true, cx)));
+        assert_eq!(c.recv().unwrap()["result"]["text"], "hello");
+    }
+
+    fn settings_change(
+        cx: &mut gpui::TestAppContext,
+        app: &Entity<OrbitApp>,
+        change: super::super::permissions_ui::ComputerChange,
+    ) {
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.computer_permissions_busy = false;
+                app.update_computer_permissions(change, cx);
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn turning_capabilities_off_in_settings_ends_them_in_a_parked_session(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::permissions_ui::ComputerChange;
+        let app = new_app(cx);
+        let (fx, mut c) = host("");
+        let (dir, host) = take_host(fx);
+        let path = dir.path().join("session.jsonl");
+        let pi = fake_pi(dir.path());
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.adopt_client(pi);
+                app.current_session_path = Some(path.clone());
+                app.busy = true;
+                app.execution.start();
+                app.computer = Some(host);
+            })
+        });
+        grant_full_control(cx, &app, &mut c);
+        grant_clipboard(cx, &app, &mut c);
+        cx.update(|cx| app.update(cx, |app, _| app.park_active_session()));
+        let parked = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                let app = app.read(cx);
+                let host = app.lives.get(&path).and_then(|p| p.computer.as_ref()).expect("parked host");
+                (host.full_control().is_some(), host.clipboard_granted())
+            })
+        };
+        assert_eq!(parked(cx), (true, true));
+        settings_change(cx, &app, ComputerChange::Autonomous("clipboard", false));
+        assert_eq!(parked(cx), (true, false), "only the clipboard ends");
+        cx.update(|cx| app.update(cx, |app, _| app.computer_grants.ask_when_checked = true));
+        settings_change(cx, &app, ComputerChange::Autonomous("screen", false));
+        assert_eq!(parked(cx), (false, false));
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert!(!app.computer_grants.ask_when_checked, "no macOS ask after turning it off");
+            assert!(app.full_control_state().is_none());
+        });
+        until(cx, &app, "the badge closes", |app, _| !app.computer_badge_open());
+        let later = c.call("k", "key", json!({"keys": "a"}));
+        assert_eq!(later["error"], "not_granted", "{later}");
+    }
+
+    #[gpui::test]
+    fn the_master_switch_off_ends_full_control_and_the_clipboard(cx: &mut gpui::TestAppContext) {
+        use super::super::permissions_ui::ComputerChange;
+        let app = new_app(cx);
+        let (fx, mut c) = host("");
+        let (_dir, host) = take_host(fx);
+        cx.update(|cx| app.update(cx, |app, _| app.computer = Some(host)));
+        grant_full_control(cx, &app, &mut c);
+        grant_clipboard(cx, &app, &mut c);
+        cx.update(|cx| app.update(cx, |app, _| app.computer_grants.ask_when_checked = true));
+        settings_change(cx, &app, ComputerChange::Enabled(false));
+        cx.update(|cx| {
+            let app = app.read(cx);
+            let host = app.computer.as_ref().expect("its host");
+            assert_eq!(host.full_control(), None);
+            assert!(!host.clipboard_granted());
+            assert!(app.full_control_state().is_none());
+            assert!(!app.computer_grants.ask_when_checked);
+            assert_eq!(app.computer_changes, vec![ComputerChange::Enabled(false)]);
+        });
+    }
+
     fn fake_pi(dir: &std::path::Path) -> PiClient {
         use std::os::unix::fs::PermissionsExt as _;
         let bin = dir.join("fake-pi");

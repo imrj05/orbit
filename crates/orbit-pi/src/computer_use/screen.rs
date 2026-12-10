@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::host::{CallOn, ComputerUseHost, Guard, HostEvent, Shared, Shot, State};
+use super::host::{CallOn, Capability, ComputerUseHost, Guard, HostEvent, Shared, Shot, State};
 use super::preview::{Acted, ActedKind};
 use super::relay::{numbers, str_param, to_points};
 use super::wire::{self, Failure};
@@ -255,12 +255,17 @@ impl State {
         }
     }
 
-    /// Ends the clipboard grant and voids its in-flight commands.
+    /// Ends the clipboard grant and voids its in-flight commands: a read
+    /// is `not_granted`, a write `cancelled` (it may have happened).
     pub(super) fn screen_revoke_clipboard(&mut self) {
         self.screen.clipboard = false;
         self.void_where(
             Failure::with(ErrorCode::NotGranted, wire::CLIPBOARD_ENDED),
-            |on| *on == CallOn::Clipboard,
+            |on| *on == CallOn::Clipboard(false),
+        );
+        self.void_where(
+            Failure::with(ErrorCode::Cancelled, wire::CLIPBOARD_WRITE_ENDED_MIDWAY),
+            |on| *on == CallOn::Clipboard(true),
         );
     }
 
@@ -393,6 +398,19 @@ impl ComputerUseHost {
         }
     }
 
+    /// Settings turned the clipboard (or computer use) off: the clipboard
+    /// grant ends and its in-flight commands are voided; the next clipboard
+    /// tool finds it off. Never blocks.
+    pub(crate) fn revoke_clipboard(&self) {
+        self.shared.lock().screen_revoke_clipboard();
+    }
+
+    /// Whether this session holds the clipboard grant.
+    #[cfg(test)]
+    pub(crate) fn clipboard_granted(&self) -> bool {
+        self.shared.lock().screen.clipboard
+    }
+
     /// Resume on the badge: clears a pause, here and in the helper. Never
     /// blocks.
     pub(crate) fn resume_full_control(&self) {
@@ -519,40 +537,30 @@ fn request_full_control(
             None => st.screen.phase = Some(Phase::Claiming),
         }
     }
-    // Gives the reservation back when this request ends before the card.
-    let unreserve = || {
-        let mut st = shared.lock();
-        if matches!(st.screen.phase, Some(Phase::Claiming)) {
-            st.screen.phase = None;
-        }
+    // Gives the reservation (and a claim made under it) back however this
+    // request ends before the card, a panic included.
+    let mut reserved = Reservation {
+        shared,
+        gen: None,
+        carded: false,
     };
-    if let Err(failure) =
-        shared.helper_call_full(Some(&request.id), None, json!({"cmd": "displays"}))
-    {
-        unreserve();
-        return Err(failure);
-    }
+    shared.helper_call_full(Some(&request.id), None, json!({"cmd": "displays"}))?;
     // Not under `state`: the lock map is a leaf (R1).
-    let gen = match shared.locks.claim_screen(shared.session) {
-        Ok(gen) => gen,
-        Err(chat) => {
-            unreserve();
-            return Err(Failure::with(ErrorCode::InUse, wire::screen_in_use(&chat)));
-        }
-    };
+    let gen = shared
+        .locks
+        .claim_screen(shared.session)
+        .map_err(|chat| Failure::with(ErrorCode::InUse, wire::screen_in_use(&chat)))?;
+    reserved.gen = Some(gen);
     let (tx, rx) = mpsc::channel();
     {
         let mut st = shared.lock();
         // The relay may have gone while the helper answered.
         if !st.relay_is(conn) || !matches!(st.screen.phase, Some(Phase::Claiming)) {
-            if matches!(st.screen.phase, Some(Phase::Claiming)) {
-                st.screen.phase = None;
-            }
-            st.unclaimed_screen.push(gen);
+            // `reserved` takes `state` as it drops.
             drop(st);
-            shared.settle();
             return Err(ErrorCode::Cancelled.into());
         }
+        reserved.carded = true;
         st.screen.phase = Some(Phase::Asking {
             card: Card {
                 request: request.id.clone(),
@@ -601,6 +609,32 @@ fn request_full_control(
         shared.settle();
     }
     started
+}
+
+/// A `request_full_control`'s reservation before its card is up: dropped
+/// without `carded`, it clears `Claiming` and hands back the claim it made.
+struct Reservation<'a> {
+    shared: &'a Arc<Shared>,
+    gen: Option<u64>,
+    carded: bool,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if self.carded {
+            return;
+        }
+        {
+            let mut st = self.shared.lock();
+            if matches!(st.screen.phase, Some(Phase::Claiming)) {
+                st.screen.phase = None;
+            }
+            if let Some(gen) = self.gen {
+                st.unclaimed_screen.push(gen);
+            }
+        }
+        self.shared.settle();
+    }
 }
 
 /// The allowed half: the watch tap, the displays, then active.
@@ -813,7 +847,13 @@ fn act(
             active.shots.get(&active.display).copied(),
         )
     };
-    let cmd = build(display, shot)?;
+    let mut cmd = build(display, shot)?;
+    // One chat per app: the apps other chats hold are never to the helper,
+    // in front, under the pointer or holding key focus. Read from the lock
+    // map outside `state` (R1). Orbit's own pid rides along: Orbit in front
+    // (the card just brought it there) is not a reason to refuse a click.
+    cmd["held"] = json!(shared.locks.held_by_others(shared.session));
+    cmd["exclude_pid"] = json!(std::process::id());
     let result = shared.helper_call_full(
         Some(&request.id),
         Some(Guard::Screen { gen, act: true }),
@@ -1073,8 +1113,13 @@ fn clipboard(
         Some(text) => json!({"cmd": "clipboard_write", "text": text}),
         None => json!({"cmd": "clipboard_read"}),
     };
-    // Done by the helper: the result stands even if the grant ended since.
-    let result = shared.helper_call_full(Some(&request.id), Some(Guard::Clipboard), cmd)?;
+    // The grant is checked where the call is queued (`not_granted` with
+    // `CLIPBOARD_ENDED` when it ended before); a revoke after that voids the
+    // call. Once the helper has answered, its result stands.
+    let guard = Guard::Clipboard {
+        write: text.is_some(),
+    };
+    let result = shared.helper_call_full(Some(&request.id), Some(guard), cmd)?;
     match text {
         Some(_) => Ok(json!({})),
         None => {
@@ -1098,8 +1143,12 @@ fn ensure_clipboard(
         return Ok(());
     }
     // Off the lock: it reads the policy file.
-    if !shared.capability_on("clipboard") {
-        return Err(Failure::with(ErrorCode::Blocked, wire::CLIPBOARD_OFF));
+    match shared.capability("clipboard") {
+        Capability::On => {}
+        Capability::Off => return Err(Failure::with(ErrorCode::Blocked, wire::CLIPBOARD_OFF)),
+        Capability::MasterOff => {
+            return Err(Failure::with(ErrorCode::Blocked, wire::COMPUTER_USE_OFF))
+        }
     }
     let (tx, rx) = mpsc::channel();
     {
@@ -1160,6 +1209,9 @@ pub(crate) mod tests {
     /// "protected" is refused with a detail.
     const SCREEN_CASES: &str = r#"    *'"cmd":"displays"'*) DISPLAYS ;;
     *'"cmd":"watch_start"'*) WATCH printf '{"id":%s,"result":{"tap":true}}\n' "$id" ;;
+    *'"cmd":"clipboard_write"'*'"text":"slow"'*) sleep 1; printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"cmd":"screen_type"'*'"text":"orbitfront"'*) printf '{"id":%s,"error":"blocked","detail":"orbit_in_front"}\n' "$id" ;;
+    *'"cmd":"screen_key"'*'"keys":"held"'*) printf '{"id":%s,"error":"blocked","detail":"held_by_other_chat"}\n' "$id" ;;
     *'"cmd":"watch_stop"'*|*'"cmd":"watch_resume"'*|*'"cmd":"preview_start"'*|*'"cmd":"preview_stop"'*|*'"cmd":"clipboard_write"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
     *'"cmd":"screen_shot"'*) printf '{"id":%s,"result":{"jpeg":"SSSS","size":[1600,1000],"frame":[0,0,1440,900]}}\n' "$id" ;;
     *'"cmd":"screen_key"'*'"keys":"slowpause"'*) printf '{"screen_event":"pause"}\n'; sleep 0.3; printf '{"id":%s,"result":{"sent":%s}}\n' "$id" "$line" ;;
@@ -1451,11 +1503,103 @@ pub(crate) mod tests {
     fn helper_details_reach_the_model() {
         let (fx, mut c) = session(Locks::default());
         full(&fx, &mut c, "f", true);
-        let out = c.call("t", "type", json!({"text": "protected"}));
+        for (id, tool, params, text) in [
+            (
+                "t",
+                "type",
+                json!({"text": "protected"}),
+                wire::POINTER_OVER_PROTECTED,
+            ),
+            (
+                "o",
+                "type",
+                json!({"text": "orbitfront"}),
+                wire::ORBIT_IN_FRONT,
+            ),
+            (
+                "h",
+                "key",
+                json!({"keys": "held"}),
+                wire::HELD_BY_OTHER_CHAT,
+            ),
+        ] {
+            let out = c.call(id, tool, params);
+            assert_eq!(out, json!({"id": id, "error": "blocked", "message": text}));
+        }
+    }
+
+    #[test]
+    fn screen_commands_carry_other_chats_apps_and_orbits_pid() {
+        let locks = Locks::default();
+        let (fx, mut c) = session(locks.clone());
+        let (other, mut oc) = session(locks);
+        ask(&fx, &mut c, json!({"apps": ["Notes"]}), true);
+        ask(&other, &mut oc, json!({"apps": ["TextEdit"]}), true);
+        full(&fx, &mut c, "f", true);
+        c.call("s", "screenshot", json!({}));
+        let click = c.call("c", "left_click", json!({"x": 1, "y": 1}));
+        let sent = &click["result"]["sent"];
+        assert_eq!(
+            sent["held"],
+            json!(["com.apple.TextEdit"]),
+            "only the other chat's"
+        );
+        assert_eq!(sent["exclude_pid"], std::process::id());
+        let typed = c.call("t", "type", json!({"text": "hi"}));
+        assert_eq!(
+            typed["result"]["sent"]["held"],
+            json!(["com.apple.TextEdit"])
+        );
+        // Released there: no longer held.
+        oc.call("r", "app_release", json!({"app": "TextEdit"}));
+        let key = c.call("k", "key", json!({"keys": "a"}));
+        assert_eq!(key["result"]["sent"]["held"], json!([]));
+    }
+
+    #[test]
+    fn a_failed_probe_gives_the_reservation_back() {
+        let blocked = fixture_with(&screen_helper(
+            r#"printf '{"id":%s,"error":"blocked"}\n' "$id""#,
+        ));
+        blocked.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&blocked.host);
+        for id in ["a", "b"] {
+            let out = c.call(id, "request_full_control", json!({}));
+            assert_eq!(
+                out,
+                json!({"id": id, "error": "blocked"}),
+                "not already-asking"
+            );
+        }
+    }
+
+    #[test]
+    fn clipboard_off_with_computer_use_off_says_so() {
+        let (fx, mut c) = session(Locks::default());
+        fx.host.set_computer_use_enabled(false);
+        let out = c.call("r", "read_clipboard", json!({}));
         assert_eq!(
             out,
-            json!({"id": "t", "error": "blocked", "message": wire::POINTER_OVER_PROTECTED})
+            json!({"id": "r", "error": "blocked", "message": wire::COMPUTER_USE_OFF})
         );
+    }
+
+    #[test]
+    fn a_clipboard_write_cut_off_by_a_revoke_may_have_happened() {
+        let (fx, mut c) = session(Locks::default());
+        clip(&fx, &mut c, "r", "read_clipboard", json!({}), true);
+        assert!(fx.host.clipboard_granted());
+        c.send(json!({"id": "w", "tool": "write_clipboard", "params": {"text": "slow"}}));
+        crate::computer_use::host::tests::wait_inflight(&fx.host, "w");
+        fx.host.revoke_clipboard();
+        assert_eq!(
+            c.recv().unwrap(),
+            json!({"id": "w", "error": "cancelled", "message": wire::CLIPBOARD_WRITE_ENDED_MIDWAY})
+        );
+        assert!(!fx.host.clipboard_granted());
+        // A later write never reaches the helper without a new card.
+        c.send(json!({"id": "w2", "tool": "write_clipboard", "params": {"text": "x"}}));
+        wait_for(&fx.host, |e| clip_requested(e).is_some());
     }
 
     fn clip_requested(e: &HostEvent) -> Option<String> {

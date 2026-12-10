@@ -46,7 +46,7 @@ Tools in this release: `list_apps`, `open_application`, `app_list_windows`, `app
 
 Screenshots go to the model and appear in the chat. The Computer dock's live preview (see below) is shown in Orbit only and never sent to the model. In Plan and Ask the agent can use only Orbit's own observation tools, matched by exact tool name and by where the tool was registered, so a look-alike tool from another extension doesn't count.
 
-A grant ends when the app quits or relaunches, when the agent releases it, when pi exits or restarts, when the chat closes or is replaced, or when Orbit quits. A background chat keeps its grants and keeps working; if it asks for a new app, Orbit shows a toast and the request waits until you open that chat. A second request while a card is open is denied, and the agent can retry. A new, forked, cloned or resumed session starts with no grants: pi ends the old session's relay connection when it switches sessions, and Orbit revokes everything that connection held.
+A grant ends when the app quits or relaunches, when the agent releases it, when pi exits or restarts, when the chat closes or is replaced, when the helper exits unexpectedly (a crash), or when Orbit quits. Each of these also ends the chat's full control and clipboard grant. Only a watchdog restart of a helper that stopped answering keeps app grants (it ends full control, whose tap ran in the old helper). A background chat keeps its grants and keeps working; if it asks for a new app, Orbit shows a toast and the request waits until you open that chat. A second request while a card is open is denied, and the agent can retry. A new, forked, cloned or resumed session starts with no grants: pi ends the old session's relay connection when it switches sessions, and Orbit revokes everything that connection held.
 
 Orbit, not pi or the model, holds the grants. Each chat has its own local socket that accepts only that chat's pi process, and the helper re-checks the policy, the app's identity and that the Mac is unlocked on every command. macOS permissions stay with the helper. Not built: `app_bring_to_current_space` (macOS has no public API to move another app's window to the current Space, and a tool that only activated the app would be a fake).
 
@@ -73,22 +73,26 @@ Full-screen control lets the agent use your real mouse and keyboard on the whole
 - **The badge.** While a chat holds full control, a small badge shows "Orbit is controlling your screen" with **Stop**, centred at the top of the main display under the menu bar (and the notch). It shows on every Space and over full-screen apps, never takes keyboard focus from the app being controlled, and is left out of the agent's screenshots and of the dock preview. If you close Orbit's main window, the badge stays; a Dock click reopens the window, and **Usage details** in the menu-bar panel brings it back. The helper refuses an agent click on the badge.
 - **Stop.** **Stop** on the badge ends full control and keeps the chat's app grants. **Stop** in the Computer dock ends full control and every app grant of the chat. Pressing **Esc twice** (within half a second) anywhere ends full control and keeps app grants.
 - **Pause.** If you move the real mouse (8 points within a quarter second), the agent is paused: the badge reads "Paused — you moved the mouse" and shows **Resume**. New full-control actions are answered `paused` and the agent is told to wait. After Resume, movement within 1 second does not pause again, because your hand is still on the mouse; later movement does. Esc Esc is never held back by that grace. Pausing does not affect `app_*` tools.
-- **Levels still apply.** Full control never lifts an app's level. A click or scroll needs both the frontmost app and the app under the pointer to allow it, so a click over Safari (view-only) is blocked, and over Terminal (click-only) a plain left click works. Typing and keys go to the app that owns the keyboard focus as well as the frontmost one, and typing is also refused while the pointer is over a protected app; the agent is told to `mouse_move` over its target first. `mouse_move` is allowed unless the app under the pointer is one Orbit never controls (Orbit, the helper, System Settings, sign-in UI, Keychain, Passwords). The menu bar and the Dock can't be clicked; use key shortcuts.
-- **Refused shortcuts.** cmd+space, cmd+alt+esc, cmd+shift+q, ctrl+cmd+q, cmd+shift+3/4/5 and cmd+tab are refused, with any extra modifiers.
+- **Levels still apply.** Full control never lifts an app's level. A click or scroll needs both the frontmost app and the app under the pointer to allow it, so a click over Safari (view-only) is blocked, and over Terminal (click-only) a plain left click works. Typing and keys go to the app that owns the keyboard focus as well as the frontmost one, and typing is also refused while the pointer is over a protected app; the agent is told to `mouse_move` over its target first.
+- **Orbit in front.** Allowing the card brings Orbit to the front. With Orbit frontmost, a move, click or scroll is decided by the app under the pointer alone (a click into it brings that app forward), so the agent can click into its target first. Typing and keys would land in Orbit and are refused; the agent is told to click into the target app's window first, or to ask you to switch to it.
+- **`mouse_move`** is refused when the app under the pointer is one Orbit never controls (Orbit, the helper, System Settings, sign-in UI, Keychain, Passwords), when the point is on the bare desktop, the menu bar or the Dock (none of them belongs to an app full control may use), or when the frontmost app is one Orbit never controls other than Orbit itself. The menu bar and the Dock can't be clicked; use key shortcuts.
+- **Refused shortcuts.** cmd+space, cmd+alt+esc, cmd+shift+q, ctrl+cmd+q, cmd+shift+3/4/5, cmd+tab and cmd+f5 (VoiceOver; alt+cmd+f5, the Accessibility shortcuts panel, too) are refused, with any extra modifiers.
 - **Secure fields.** The checks for secure fields under App control apply here too.
 - **Without Input Monitoring.** Full control still works, but Esc Esc and pausing on mouse movement are unavailable. Settings says so. **Stop** on the badge and the dock still works. Grant it in System Settings → Privacy & Security → Input Monitoring for Orbit Computer Use, then use **Request permissions**.
-- **It ends** when the agent releases it, you press Stop or Esc Esc, you turn the switch off or the grant is revoked, the chat closes or is replaced, pi restarts, or the helper is replaced. An action in progress then says it "may or may not have happened"; the agent must take a screenshot before retrying. App grants stay except with the dock's Stop.
+- **It ends** when the agent releases it, you press Stop or Esc Esc, you turn **Full-screen control** or computer use off in Settings (every chat holding it, on screen or in the background, loses it at once), the grant is revoked, the chat closes or is replaced, pi restarts, or the helper exits or is replaced. An action in progress then says it "may or may not have happened"; the agent must take a screenshot before retrying. App grants stay except with the dock's Stop.
 - **Plan and Ask.** Asking for full control, every action under it, `switch_display` and `write_clipboard` need Build. `screenshot`, `read_clipboard` and `release_full_control` stay available but still need an active grant.
 
 ## The clipboard
 
-`read_clipboard` and `write_clipboard` handle plain text only; a write is at most 100 000 UTF-16 units. They have their own switch, **Settings → Permissions → Computer use → Clipboard**, off by default. The first clipboard call in a chat shows a card ("Allow clipboard access?") that names where the text goes ("Clipboard text goes to" the model provider); Allow covers the rest of that chat. The text a read returns goes to the model provider. A write replaces what is on the clipboard.
+`read_clipboard` and `write_clipboard` handle plain text only; a write is at most 100 000 UTF-16 units. They have their own switch, **Settings → Permissions → Computer use → Clipboard**, off by default. The first clipboard call in a chat shows a card ("Allow clipboard access?") that names where the text goes ("Clipboard text goes to" the model provider); Allow covers the rest of that chat. With the switch (or computer use) off no card is shown and the agent is told it is off. Turning **Clipboard** or computer use off in Settings ends every chat's clipboard grant at once; a write cut off that way "may or may not have happened", and the agent is told to read the clipboard to check. The text a read returns goes to the model provider. A write replaces what is on the clipboard.
 
 On macOS 26 and newer, macOS also asks before another app reads the clipboard. Allow **Orbit Computer Use** under **System Settings → Privacy & Security → Paste from Other Apps**; **Request permissions** in Settings starts that prompt, and the page shows the grant. A read the agent starts never raises the prompt itself. Clipboard content that password managers mark as concealed, transient or auto-generated is refused.
 
 ## One chat per app, one chat in full control
 
 An app can be granted to only one chat at a time, and only one chat can hold full control. A second chat asking for the same app, or for full control, is refused. The refusal names the other chat by its title, so that title is sent to this chat's model provider. Release or stop it in the other chat first.
+
+This holds under full control too: an app another chat holds counts as one Orbit never controls, whether it is frontmost, under the pointer or holding keyboard focus. Every full-control action is refused while it is in the way, and the agent is told that another chat is controlling that app.
 
 ## Known limits
 
@@ -154,19 +158,22 @@ Automated tests do not prove these either. Use a Mac with Input Monitoring, Scre
 23. Move the mouse: the badge says paused and the agent's next action is answered `paused`. Press **Resume** and the agent continues.
 24. Press Esc twice: full control ends and the badge closes. Repeat with **Stop** on the badge, then with **Stop** in the dock (which also ends app grants).
 25. Start a second chat and ask for TextEdit while the first holds it, then for full control: both are refused and name the first chat.
-26. Ask the agent to write a sentence to the clipboard: the clipboard card appears once; then it reads it back. On macOS 26, deny Paste from Other Apps: the read reports it, and **Request permissions** brings the prompt back.
+26. Ask the agent to write a sentence to the clipboard: the clipboard card appears once; then it reads it back. On macOS 26, set Paste from Other Apps for Orbit Computer Use to Ask or Deny: the read reports it, and **Request permissions** does not prompt over that choice; change it to Allow in System Settings → Privacy & Security → Paste from Other Apps, then the read works.
 27. Deny Input Monitoring in System Settings: Settings notes that Esc Esc and pausing are unavailable, and **Stop** on the badge and the dock still works.
+28. Right after allowing the card (Orbit in front), ask for a click into TextEdit: it works and TextEdit comes forward; asking it to type before that click is refused with "click into the target app's window first".
+29. While a chat holds full control (on screen, then parked), turn **Full-screen control** off in Settings: the badge closes and the agent's next action is refused. Turn **Clipboard** off: the next clipboard call is refused without a card.
+30. With TextEdit granted to a second chat, have the first chat (in full control) click or type into TextEdit: refused, naming that another chat controls it.
 
 Badge checks:
 
-28. The badge appears centred under the menu bar (and the notch), and the frontmost app keeps keyboard focus.
-29. **Stop** and **Resume** work on the first click while another app is frontmost, without activating Orbit.
-30. It shows on every Space and over full-screen apps.
-31. It is absent from agent screenshots and from the dock preview.
-32. Its width fits its text, including the paused text, and it stays centred.
-33. The helper refuses an agent click on the badge.
-34. Press Resume, then move the mouse within about 1 second: it does not pause again. Later movement does. Esc Esc right after Resume stops control.
-35. Close the main window during full control: the badge stays, a Dock click reopens the main window, and **Usage details** in the menu-bar panel reveals it.
-36. The Desktop background setting changes only the main window, not the badge.
-37. The badge closes on release, Stop (badge or dock), Esc Esc and session end.
-38. Click **Resume**, then have the agent type: it succeeds.
+31. The badge appears centred under the menu bar (and the notch), and the frontmost app keeps keyboard focus.
+32. **Stop** and **Resume** work on the first click while another app is frontmost, without activating Orbit.
+33. It shows on every Space and over full-screen apps.
+34. It is absent from agent screenshots and from the dock preview.
+35. Its width fits its text, including the paused text, and it stays centred.
+36. The helper refuses an agent click on the badge.
+37. Press Resume, then move the mouse within about 1 second: it does not pause again. Later movement does. Esc Esc right after Resume stops control.
+38. Close the main window during full control: the badge stays, a Dock click reopens the main window, and **Usage details** in the menu-bar panel reveals it.
+39. The Desktop background setting changes only the main window, not the badge.
+40. The badge closes on release, Stop (badge or dock), Esc Esc and session end.
+41. Click **Resume**, then have the agent type: it succeeds.

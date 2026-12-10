@@ -96,6 +96,20 @@ impl Locks {
         }
     }
 
+    /// The bundle ids other sessions hold, sorted: full-screen control
+    /// treats them as never (one chat per app).
+    pub(crate) fn held_by_others(&self, owner: SessionId) -> Vec<String> {
+        let table = self.table();
+        let mut held: Vec<String> = table
+            .apps
+            .iter()
+            .filter(|(_, claim)| claim.owner != owner)
+            .map(|(bundle, _)| bundle.clone())
+            .collect();
+        held.sort();
+        held
+    }
+
     /// Releases each `(bundle, generation)` that is still `owner`'s claim of
     /// exactly that generation.
     pub(crate) fn release_apps(&self, owner: SessionId, claims: &[(String, u64)]) {
@@ -214,6 +228,22 @@ mod tests {
         assert!(locks.claim_app(b, "x").is_err(), "the newer claim survives");
         locks.release_apps(a, &[("x".into(), new)]);
         assert!(locks.claim_app(b, "x").is_ok());
+    }
+
+    #[test]
+    fn held_by_others_lists_only_other_sessions_apps() {
+        let locks = Locks::default();
+        let (a, b) = (SessionId::next(), SessionId::next());
+        locks.claim_app(a, "com.apple.TextEdit").unwrap();
+        locks.claim_app(b, "com.apple.Notes").unwrap();
+        locks.claim_app(b, "com.apple.calculator").unwrap();
+        assert_eq!(
+            locks.held_by_others(a),
+            vec!["com.apple.Notes", "com.apple.calculator"]
+        );
+        assert_eq!(locks.held_by_others(b), vec!["com.apple.TextEdit"]);
+        locks.release_all(b);
+        assert!(locks.held_by_others(a).is_empty());
     }
 
     #[test]

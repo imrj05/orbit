@@ -135,8 +135,9 @@ pub(super) enum Guard<'a> {
     /// Full-screen control must be active under screen-lock generation
     /// `gen`, and (`act`) not paused. Ending it voids the call.
     Screen { gen: u64, act: bool },
-    /// The clipboard must be granted. Revoking it voids the call.
-    Clipboard,
+    /// The clipboard must be granted. Revoking it voids the call; `write`
+    /// says which text the voided call gets.
+    Clipboard { write: bool },
 }
 
 /// What a helper command acts on, so the matching revocation voids it.
@@ -145,7 +146,18 @@ pub(super) enum CallOn {
     Nothing,
     App(String),
     Screen,
-    Clipboard,
+    /// A clipboard command; `true` for a write.
+    Clipboard(bool),
+}
+
+/// Settings' answer for one autonomous capability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Capability {
+    On,
+    /// The capability is off.
+    Off,
+    /// Computer use is off altogether (the master switch).
+    MasterOff,
 }
 
 struct Call {
@@ -363,10 +375,10 @@ pub(super) struct Shared {
     helper_timeout_ms: AtomicU64,
     /// How long a full-control or clipboard card waits, in milliseconds.
     card_timeout_ms: AtomicU64,
-    /// Tests only: the policy's `autonomous` capabilities, instead of the
-    /// policy file.
+    /// Tests only: the master switch and the policy's `autonomous`
+    /// capabilities, instead of the policy file.
     #[cfg(test)]
-    test_capabilities: Mutex<Vec<&'static str>>,
+    test_capabilities: Mutex<(bool, Vec<&'static str>)>,
     /// The app-wide lock map, shared with every other session's host. Never
     /// taken with `state` held.
     pub locks: Locks,
@@ -384,20 +396,28 @@ impl Shared {
         Duration::from_millis(self.card_timeout_ms.load(Ordering::Relaxed))
     }
 
-    /// Whether Settings has autonomous capability `cap` on. Reads the policy
-    /// file: never call with `state` held. Unreadable is off.
-    pub(super) fn capability_on(&self, cap: &str) -> bool {
+    /// Whether Settings has computer use on and autonomous capability `cap`
+    /// with it. Reads the policy file: never call with `state` held. An
+    /// unreadable policy is off.
+    pub(super) fn capability(&self, cap: &str) -> Capability {
         #[cfg(test)]
-        {
-            let caps = self
+        let (enabled, on) = {
+            let policy = self
                 .test_capabilities
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            caps.contains(&cap)
-        }
+            (policy.0, policy.1.contains(&cap))
+        };
         #[cfg(not(test))]
-        crate::computer_permissions::ComputerPermissions::load()
-            .is_ok_and(|policy| policy.autonomous_enabled(cap))
+        let (enabled, on) = match crate::computer_permissions::ComputerPermissions::load() {
+            Ok(policy) => (policy.enabled(), policy.autonomous_enabled(cap)),
+            Err(_) => (true, false),
+        };
+        match (enabled, on) {
+            (false, _) => Capability::MasterOff,
+            (true, false) => Capability::Off,
+            (true, true) => Capability::On,
+        }
     }
 
     pub(super) fn shutting_down(&self) -> bool {
@@ -471,7 +491,7 @@ impl Shared {
         let on = match &guard {
             Some(Guard::Act(app, _) | Guard::Granted(app)) => CallOn::App(app.bundle.clone()),
             Some(Guard::Screen { .. }) => CallOn::Screen,
-            Some(Guard::Clipboard) => CallOn::Clipboard,
+            Some(Guard::Clipboard { write }) => CallOn::Clipboard(*write),
             None => CallOn::Nothing,
         };
         let (id, gen) = {
@@ -488,7 +508,7 @@ impl Shared {
                     }
                 }
                 Some(Guard::Screen { gen, act }) => st.screen.check(gen, act)?,
-                Some(Guard::Clipboard) => st.screen.check_clipboard()?,
+                Some(Guard::Clipboard { .. }) => st.screen.check_clipboard()?,
                 None => {}
             }
             // A batch cancelled between its steps queues nothing more.
@@ -758,7 +778,7 @@ impl ComputerUseHost {
             helper_timeout_ms: AtomicU64::new(relay::HELPER_TIMEOUT.as_millis() as u64),
             card_timeout_ms: AtomicU64::new(relay::ACCESS_TIMEOUT.as_millis() as u64),
             #[cfg(test)]
-            test_capabilities: Mutex::new(vec!["clipboard"]),
+            test_capabilities: Mutex::new((true, vec!["clipboard"])),
             locks,
             session: SessionId::next(),
         });
@@ -888,11 +908,21 @@ impl ComputerUseHost {
     /// The `autonomous` capabilities Settings has on (tests only).
     #[cfg(test)]
     pub(crate) fn set_capabilities(&self, caps: Vec<&'static str>) {
-        *self
-            .shared
+        self.shared
             .test_capabilities
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = caps;
+            .unwrap_or_else(|e| e.into_inner())
+            .1 = caps;
+    }
+
+    /// Settings' master switch (tests only).
+    #[cfg(test)]
+    pub(crate) fn set_computer_use_enabled(&self, enabled: bool) {
+        self.shared
+            .test_capabilities
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0 = enabled;
     }
 
     /// Shortens the helper timeout (tests only).

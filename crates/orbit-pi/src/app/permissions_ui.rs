@@ -50,7 +50,7 @@ pub(super) struct ComputerGrants {
     /// The person turned full-screen control on while no usable status was
     /// in hand (a check in flight, or none yet): ask macOS once that check
     /// lands, on the same path as Request permissions.
-    ask_when_checked: bool,
+    pub(super) ask_when_checked: bool,
 }
 
 impl ComputerGrants {
@@ -128,9 +128,30 @@ impl OrbitApp {
     }
 
     /// Serialize policy I/O, but never hold the write gate during a system prompt.
-    fn update_computer_permissions(&mut self, change: ComputerChange, cx: &mut Context<Self>) {
+    pub(super) fn update_computer_permissions(
+        &mut self,
+        change: ComputerChange,
+        cx: &mut Context<Self>,
+    ) {
         if self.computer_permissions_busy || !self.can_manage_computer_use() {
             return;
+        }
+        // Turning a capability off ends it now in every session that holds
+        // it, before the file is written (ending control is safe whatever
+        // the write does). A deferred macOS ask for full control goes too.
+        match change {
+            ComputerChange::Autonomous("screen", false) => {
+                self.computer_grants.ask_when_checked = false;
+                self.end_computer_capabilities(true, false);
+            }
+            ComputerChange::Autonomous("clipboard", false) => {
+                self.end_computer_capabilities(false, true);
+            }
+            ComputerChange::Enabled(false) => {
+                self.computer_grants.ask_when_checked = false;
+                self.end_computer_capabilities(true, true);
+            }
+            _ => {}
         }
         // Tests never write the user's real policy: an edit is recorded and
         // goes no further (the file half is `computer_permissions`' tests).

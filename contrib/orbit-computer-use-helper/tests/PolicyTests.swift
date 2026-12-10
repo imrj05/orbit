@@ -319,15 +319,54 @@ import Foundation
         precondition(Policy.keysRefusal(front: .full, underPointer: .view, focusOwner: .full, action: .type) == .pointerOverProtected)
         precondition(Policy.keysRefusal(front: .full, underPointer: nil, focusOwner: .full, action: .key) == .pointerOverProtected)
         for spec in ["cmd+space", "cmd+alt+escape", "cmd+shift+q", "cmd+alt+shift+q", "ctrl+cmd+q", "cmd+shift+3",
-                     "cmd+shift+4", "cmd+shift+5", "cmd+ctrl+shift+4", "cmd+tab", "cmd+shift+tab"] {
+                     "cmd+shift+4", "cmd+shift+5", "cmd+ctrl+shift+4", "cmd+tab", "cmd+shift+tab", "cmd+f5", "alt+cmd+f5"] {
             let strokes = try Policy.parseKeys(spec)
             precondition(strokes.contains(where: Policy.reservedShortcut), "Not reserved: \(spec)")
         }
-        for spec in ["space", "tab", "escape", "q", "cmd+q", "cmd+s", "shift+3", "cmd+3", "ctrl+tab", "alt+escape"] {
+        for spec in ["space", "tab", "escape", "q", "cmd+q", "cmd+s", "shift+3", "cmd+3", "ctrl+tab", "alt+escape", "f5", "alt+f5"] {
             let strokes = try Policy.parseKeys(spec)
             precondition(!strokes.contains(where: Policy.reservedShortcut), "Reserved: \(spec)")
         }
         print("keys_check_the_focus_owner_and_refuse_system_shortcuts ok")
+    }
+
+    static func orbit_in_front_and_held_apps() {
+        let full = Standing.app(.full), click = Standing.app(.click), view = Standing.app(.view)
+        // Orbit in front: the app under the pointer alone decides pointer events.
+        precondition(Policy.screenRefusal(front: .orbit, underPointer: full, action: .move) == nil)
+        precondition(Policy.screenRefusal(front: .orbit, underPointer: full, action: .leftClick) == nil)
+        precondition(Policy.screenRefusal(front: .orbit, underPointer: full, action: .scroll) == nil)
+        precondition(Policy.screenRefusal(front: .orbit, underPointer: full, action: .otherClick) == nil)
+        precondition(Policy.screenRefusal(front: .orbit, underPointer: click, action: .leftClick) == nil)
+        precondition(Policy.screenRefusal(front: .orbit, underPointer: click, action: .otherClick) == .protectedApp)
+        precondition(Policy.screenRefusal(front: .orbit, underPointer: view, action: .leftClick) == .protectedApp)
+        precondition(Policy.screenRefusal(front: .orbit, underPointer: view, action: .move) == nil)
+        for pointer in [Standing.orbit, .never] {
+            precondition(Policy.screenRefusal(front: .orbit, underPointer: pointer, action: .move) == .protectedApp)
+        }
+        // ...but keys and text would land in Orbit.
+        for action in [ScreenAction.type, .key] {
+            precondition(Policy.screenRefusal(front: .orbit, underPointer: full, action: action) == .orbitInFront)
+            precondition(Policy.keysRefusal(front: .orbit, underPointer: full, focusOwner: full, action: action) == .orbitInFront)
+        }
+        // Orbit under the pointer with another app in front is never, as before.
+        precondition(Policy.screenRefusal(front: full, underPointer: .orbit, action: .leftClick) == .protectedApp)
+        // An app another chat holds is never, wherever it is, and says so.
+        for action in [ScreenAction.move, .leftClick, .scroll, .otherClick, .type, .key] {
+            precondition(Policy.screenRefusal(front: .held, underPointer: full, action: action) == .heldByOtherChat)
+            precondition(Policy.screenRefusal(front: full, underPointer: .held, action: action) == .heldByOtherChat)
+            precondition(Policy.screenRefusal(front: .orbit, underPointer: .held, action: action) == .heldByOtherChat)
+        }
+        precondition(Policy.keysRefusal(front: full, underPointer: full, focusOwner: .held, action: .type) == .heldByOtherChat)
+        precondition(Policy.keysRefusal(front: full, underPointer: .held, focusOwner: full, action: .key) == .heldByOtherChat)
+        // Otherwise the level rules stand.
+        precondition(Policy.screenRefusal(front: full, underPointer: full, action: .type) == nil)
+        precondition(Policy.screenRefusal(front: full, underPointer: view, action: .leftClick) == .protectedApp)
+        precondition(Policy.screenRefusal(front: .never, underPointer: full, action: .move) == .protectedApp)
+        precondition(Policy.keysRefusal(front: full, underPointer: view, focusOwner: full, action: .type) == .pointerOverProtected)
+        precondition(Policy.keysRefusal(front: full, underPointer: full, focusOwner: .never, action: .type) == .protectedApp)
+        precondition(Policy.keysRefusal(front: full, underPointer: full, focusOwner: full, action: .key) == nil)
+        print("orbit_in_front_and_held_apps ok")
     }
 
     static func escape_twice_within_half_a_second_stops() {
@@ -408,6 +447,7 @@ import Foundation
     static func main() throws {
         screen_input_respects_levels_under_pointer_and_front()
         try keys_check_the_focus_owner_and_refuse_system_shortcuts()
+        orbit_in_front_and_held_apps()
         escape_twice_within_half_a_second_stops()
         real_motion_pauses_but_ours_does_not()
         motion_right_after_resume_does_not_pause()

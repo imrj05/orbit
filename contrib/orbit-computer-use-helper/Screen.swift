@@ -137,6 +137,29 @@ import Carbon.HIToolbox
         return Policy.level(bundle: bundle, name: name, executable: executable)
     }
 
+    // Who the host says is off limits beyond the levels: the apps other chats hold (by
+    // bundle id) and Orbit's own pid (`exclude_pid`), sent with every screen_* command.
+    struct Others {
+        let held: Set<String>
+        let orbit: pid_t?
+
+        init(_ request: ServeRequest) {
+            held = Set((request.held ?? []).map { $0.lowercased() })
+            orbit = request.excludePid
+        }
+    }
+
+    // An app's `Standing`: Orbit (by pid or bundle id) or this helper, an app another chat
+    // holds, else its level (never when it has none).
+    private static func standing(of app: NSRunningApplication?, _ others: Others) -> Standing {
+        guard let app, !app.isTerminated else { return .never }
+        let pid = app.processIdentifier
+        let bundle = app.bundleIdentifier?.lowercased() ?? ""
+        if pid == getpid() || pid == Consent.caller || pid == others.orbit || bundle.hasPrefix("dev.orbit.") { return .orbit }
+        if others.held.contains(bundle) { return .held }
+        return level(of: app).map(Standing.app) ?? .never
+    }
+
     // The owner of the frontmost visible on-screen window (any layer) containing `point`.
     // Nothing there (the bare desktop) is nil, so never.
     private static func owner(at point: CGPoint) -> NSRunningApplication? {
@@ -157,11 +180,16 @@ import Carbon.HIToolbox
     }
 
     // Before every posted pair: not halted by Esc Esc or a pause, and the frontmost app and
-    // the app under `point` allow `action`.
-    private static func require(_ action: ScreenAction, at point: CGPoint) throws {
+    // the app under `point` allow `action` (`Policy.screenRefusal`).
+    private static func require(_ action: ScreenAction, at point: CGPoint, _ others: Others) throws {
         try Watch.requireRunning()
-        guard Policy.screenAllows(front: level(of: NSWorkspace.shared.frontmostApplication), underPointer: level(of: owner(at: point)),
-                                  action: action) else { throw ServeError.blocked }
+        switch Policy.screenRefusal(front: standing(of: NSWorkspace.shared.frontmostApplication, others),
+                                    underPointer: standing(of: owner(at: point), others), action: action) {
+        case nil: return
+        case .protectedApp: throw ServeError.blocked
+        case .orbitInFront: throw ServeFailure(.blocked, detail: "orbit_in_front")
+        case .heldByOtherChat: throw ServeFailure(.blocked, detail: "held_by_other_chat")
+        }
     }
 
     // The system-wide focused element and the pid that owns it: where key events land.
@@ -202,6 +230,7 @@ import Carbon.HIToolbox
     // `screen_click`: move there, then down/up pairs (two for a double click). A plain left
     // click is `leftClick`; a right or modifier click is `otherClick` (full apps only).
     private static func click(_ request: ServeRequest) throws -> [String: Any] {
+        let others = Others(request)
         let spec = try Policy.clickSpec(button: request.button, count: request.count, modifiers: request.modifiers)
         let point = try target(request)
         guard CGPreflightPostEventAccess() else { throw ServeError.permissionEvents }
@@ -216,10 +245,10 @@ import Carbon.HIToolbox
             return pair
         }
         try Task.checkCancellation()
-        try require(.move, at: point)
+        try require(.move, at: point, others)
         post(moveEvent)
         for (d, u) in pairs {
-            try require(action, at: point)
+            try require(action, at: point, others)
             post(d)
             post(u)
         }
@@ -228,6 +257,7 @@ import Carbon.HIToolbox
 
     // `screen_scroll`: a pixel wheel event at the point. Positive `dy` scrolls down, `dx` right.
     private static func scroll(_ request: ServeRequest) throws -> [String: Any] {
+        let others = Others(request)
         let dx = try Policy.scrollDelta(request.dx), dy = try Policy.scrollDelta(request.dy)
         let point = try target(request)
         guard CGPreflightPostEventAccess() else { throw ServeError.permissionEvents }
@@ -237,19 +267,20 @@ import Carbon.HIToolbox
         wheel.location = point
         wheel.flags = []
         try Task.checkCancellation()
-        try require(.move, at: point)
+        try require(.move, at: point, others)
         post(moveEvent)
-        try require(.scroll, at: point)
+        try require(.scroll, at: point, others)
         post(wheel)
         return [:]
     }
 
     private static func move(_ request: ServeRequest) throws -> [String: Any] {
+        let others = Others(request)
         let point = try target(request)
         guard CGPreflightPostEventAccess() else { throw ServeError.permissionEvents }
         let event = try mouse(.mouseMoved, point)
         try Task.checkCancellation()
-        try require(.move, at: point)
+        try require(.move, at: point, others)
         post(event)
         return [:]
     }
@@ -259,7 +290,7 @@ import Carbon.HIToolbox
         let text = try Policy.typeText(request.text)
         guard AXIsProcessTrusted() else { throw ServeError.permissionAX }
         guard CGPreflightPostEventAccess() else { throw ServeError.permissionEvents }
-        try await send(try Serve.textPairs(text), times: 1, as: .type)
+        try await send(try Serve.textPairs(text), times: 1, as: .type, Others(request))
         return [:]
     }
 
@@ -270,7 +301,7 @@ import Carbon.HIToolbox
         guard !strokes.contains(where: Policy.reservedShortcut) else { throw ServeError.blocked }
         guard AXIsProcessTrusted() else { throw ServeError.permissionAX }
         guard CGPreflightPostEventAccess() else { throw ServeError.permissionEvents }
-        try await send(try Serve.keyPairs(strokes), times: times, as: .key)
+        try await send(try Serve.keyPairs(strokes), times: times, as: .key, Others(request))
         return [:]
     }
 
@@ -283,7 +314,7 @@ import Carbon.HIToolbox
     // secure event input, the focused element's chain and its owner's focus (re-read in
     // full when the focused element changed), and the frontmost app's own focused chain
     // when another process holds key focus.
-    private static func send(_ pairs: [Serve.KeyPair], times: Int, as action: ScreenAction) async throws {
+    private static func send(_ pairs: [Serve.KeyPair], times: Int, as action: ScreenAction, _ others: Others) async throws {
         var verified: AXUIElement?
         var frontVerified: AXUIElement?
         var frontPid: pid_t?
@@ -296,10 +327,12 @@ import Carbon.HIToolbox
                 if step > 0, step % Serve.recheckEvery == 0 { try Serve.requireAutonomous("screen") }
                 let front = NSWorkspace.shared.frontmostApplication
                 let focus = try keyFocus()
-                switch Policy.keysRefusal(front: level(of: front), underPointer: level(of: owner(at: try pointer())),
-                                          focusOwner: level(of: NSRunningApplication(processIdentifier: focus.pid)), action: action) {
+                switch Policy.keysRefusal(front: standing(of: front, others), underPointer: standing(of: owner(at: try pointer()), others),
+                                          focusOwner: standing(of: NSRunningApplication(processIdentifier: focus.pid), others), action: action) {
                 case .protectedApp: throw ServeError.blocked
                 case .pointerOverProtected: throw ServeFailure(.blocked, detail: "pointer_over_protected")
+                case .orbitInFront: throw ServeFailure(.blocked, detail: "orbit_in_front")
+                case .heldByOtherChat: throw ServeFailure(.blocked, detail: "held_by_other_chat")
                 case nil: break
                 }
                 guard let front, !IsSecureEventInputEnabled() else { throw ServeError.blocked }

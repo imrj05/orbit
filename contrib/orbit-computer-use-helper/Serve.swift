@@ -28,9 +28,11 @@ enum ServeError: String, Error {
     }
 }
 
-// An error reply with an optional machine-readable `detail` the host may pass on (for now
-// only "pointer_over_protected": full-control typing refused because of the app under the
-// pointer, not the one receiving keys). Every other error is a bare code.
+// An error reply with an optional machine-readable `detail` the host passes on as model
+// text: "pointer_over_protected" (full-control typing refused because of the app under the
+// pointer, not the one receiving keys), "orbit_in_front" (keys would land in Orbit),
+// "held_by_other_chat" (an app another chat controls), "clipboard_needs_allow" (paste
+// privacy). Every other error is a bare code.
 struct ServeFailure: Error {
     let code: ServeError
     let detail: String?
@@ -73,6 +75,8 @@ struct ServeRequest: Sendable {
     // Full-screen control: a display id, and the pid whose windows a capture leaves out (Orbit's).
     let display: CGDirectDisplayID?
     let excludePid: pid_t?
+    // Full-screen control: bundle ids other chats hold, treated as never.
+    let held: [String]?
 
     // Room for `clipboard_write` of 100 000 UTF-16 units, JSON-escaped.
     static let lineLimit = 1024 * 1024
@@ -110,6 +114,7 @@ struct ServeRequest: Sendable {
         path = object["path"] as? [String]
         display = Self.integer(object["display"]).flatMap { CGDirectDisplayID(exactly: $0) }
         excludePid = Self.integer(object["exclude_pid"]).flatMap { pid_t(exactly: $0) }
+        held = object["held"] as? [String]
     }
 
     // `[x, y]`: exactly two numbers, or nothing.

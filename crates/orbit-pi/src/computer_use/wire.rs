@@ -51,6 +51,8 @@ pub(crate) fn detail_message(detail: &str) -> Option<&'static str> {
     match detail {
         "pointer_over_protected" => Some(POINTER_OVER_PROTECTED),
         "clipboard_needs_allow" => Some(CLIPBOARD_NEEDS_ALLOW),
+        "orbit_in_front" => Some(ORBIT_IN_FRONT),
+        "held_by_other_chat" => Some(HELD_BY_OTHER_CHAT),
         _ => None,
     }
 }
@@ -59,6 +61,15 @@ pub(crate) fn detail_message(detail: &str) -> Option<&'static str> {
 pub(crate) const POINTER_OVER_PROTECTED: &str = "Typing was refused because the pointer is over an app Orbit does not let the agent control. Move the pointer over the app you are typing into (mouse_move), then try again.";
 /// `blocked` with detail `clipboard_needs_allow`.
 pub(crate) const CLIPBOARD_NEEDS_ALLOW: &str = "macOS asks before another app reads the clipboard. The person must allow Orbit Computer Use under System Settings → Privacy & Security → Paste from Other Apps, then you can try again.";
+/// `blocked` with detail `orbit_in_front`: keys or text would land in Orbit.
+pub(crate) const ORBIT_IN_FRONT: &str = "Orbit is the frontmost app, so keys and text would go to Orbit. Click into the target app's window first (left_click), or ask the person to switch to that app.";
+/// `blocked` with detail `held_by_other_chat`: one chat per app.
+pub(crate) const HELD_BY_OTHER_CHAT: &str = "An app in the way (in front, under the pointer or holding keyboard focus) is being controlled by another chat. Ask the person to stop it there first, or work in another app.";
+/// A capability needed while Settings has computer use off altogether.
+pub(crate) const COMPUTER_USE_OFF: &str =
+    "Computer use is off. The person can enable it in Settings → Permissions.";
+/// A clipboard write whose grant ended while the helper worked.
+pub(crate) const CLIPBOARD_WRITE_ENDED_MIDWAY: &str = "Clipboard access ended while this write was in progress; it may or may not have happened. Read the clipboard to check.";
 /// A full-control tool called while this chat does not hold full control.
 pub(crate) const FULL_CONTROL_INACTIVE: &str =
     "Full-screen control is not active for this chat. Call request_full_control first.";
@@ -73,7 +84,8 @@ pub(crate) const CLIPBOARD_OFF: &str =
 /// `write_clipboard` over 100 000 UTF-16 units.
 pub(crate) const CLIPBOARD_TOO_LONG: &str =
     "The text is too long for the clipboard (limit 100 000 characters).";
-/// A clipboard command whose grant ended while the helper worked.
+/// A clipboard command whose grant ended before it reached the helper (or a
+/// read voided while the helper worked).
 pub(crate) const CLIPBOARD_ENDED: &str =
     "Clipboard access for this chat ended. Call the clipboard tool again to ask the person.";
 /// A clipboard tool whose card was answered no (or left unanswered).

@@ -264,6 +264,29 @@ impl OrbitApp {
         marks
     }
 
+    /// Settings turned a capability off (`screen`: full-screen control or
+    /// the master switch; `clipboard`: the clipboard or the master switch):
+    /// every session that holds it loses it now, on screen, parked or
+    /// waiting to park. App grants are left to their own triggers.
+    pub(super) fn end_computer_capabilities(&mut self, screen: bool, clipboard: bool) {
+        let docks = std::iter::once((self.computer.as_ref(), &mut self.computer_dock)).chain(
+            self.lives
+                .values_mut()
+                .chain(self.pending_parks.iter_mut())
+                .map(|parked| (parked.computer.as_ref(), &mut parked.computer_dock)),
+        );
+        for (host, dock) in docks {
+            let Some(host) = host else { continue };
+            if screen {
+                host.stop_full_control();
+                dock.set_full_control(host.full_control());
+            }
+            if clipboard {
+                host.revoke_clipboard();
+            }
+        }
+    }
+
     /// The row menu's Stop: every grant of that one session ends, now,
     /// without a question; other sessions keep theirs.
     pub(crate) fn stop_computer_on(&mut self, session: &Path, cx: &mut Context<Self>) {
