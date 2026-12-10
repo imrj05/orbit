@@ -293,6 +293,12 @@ test("app tool sets: observe has list_apps/list_windows/zoom/find; act has the r
   assert.deepEqual([...APP_OBSERVE_TOOLS, ...APP_ACT_TOOLS, ...SCREEN_OBSERVE_TOOLS, ...SCREEN_ACT_TOOLS].sort(), [...RELAY_TOOLS].sort());
 });
 
+test("the computer-use extension's screen lists are exactly these", async () => {
+  const relay = await import("../orbit-computer-use-extension/relay.js");
+  assert.deepEqual(relay.SCREEN_OBSERVE_TOOLS, SCREEN_OBSERVE_TOOLS);
+  assert.deepEqual(relay.SCREEN_ACT_TOOLS, SCREEN_ACT_TOOLS);
+});
+
 test("screen tools: plan and ask observe (screenshot, read_clipboard, release) but never act", () => {
   assert.deepEqual(SCREEN_OBSERVE_TOOLS, ["screenshot", "read_clipboard", "release_full_control"]);
   for (const t of ["request_full_control", "left_click", "type", "key", "scroll", "mouse_move", "computer_batch", "switch_display", "write_clipboard"]) {

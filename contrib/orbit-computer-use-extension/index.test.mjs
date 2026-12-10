@@ -722,10 +722,26 @@ test("a host message replaces the code's text; paused and in_use keep theirs", a
   srv.close();
 });
 
+const COMPUTER_USE_OFF = "Computer use is off. The person can enable it in Settings → Permissions.";
+const writePolicy = (home, policy) => writeFileSync(join(home, ".orbit-pi", "computer-use-permissions.json"), JSON.stringify(policy));
+
+test("a bare blocked with computer use off as a whole says so, not the capability", async () => {
+  const srv = await m4Server(() => ({ error: "blocked" }));
+  const f = m4Fixture(srv.path);
+  // No permissions file, then the master switch off.
+  for (const policy of [undefined, { version: 2, enabled: false, blocked: [], autonomous: ["screen", "clipboard"] }]) {
+    if (policy) writePolicy(f.home, policy);
+    await assert.rejects(f.run("request_full_control", {}), { message: COMPUTER_USE_OFF });
+    await assert.rejects(f.run("read_clipboard", {}), { message: COMPUTER_USE_OFF });
+  }
+  for (const fn of f.events.session_shutdown) fn();
+  srv.close();
+});
+
 test("a bare blocked with the capability off names the capability", async () => {
   const srv = await m4Server(() => ({ error: "blocked" }));
-  const { run, events } = m4Fixture(srv.path);
-  // relayFixture writes no permissions file: every capability reads as off.
+  const { run, events, home } = m4Fixture(srv.path);
+  writePolicy(home, { version: 2, enabled: true, blocked: [], autonomous: ["app"] });
   await assert.rejects(run("request_full_control", {}), { message: SCREEN_OFF });
   await assert.rejects(run("left_click", { x: 1, y: 2 }), { message: SCREEN_OFF });
   await assert.rejects(run("read_clipboard", {}), { message: CLIPBOARD_OFF });
@@ -783,4 +799,50 @@ test("plan and ask refuse acting under full control and writing the clipboard, b
     for (const fn of events.session_shutdown) fn();
     srv.close();
   }
+});
+
+test("request_full_control lists the displays with their ids", async () => {
+  const srv = await m4Server({ request_full_control: { granted: true, display: 1, shortcut: false, displays: [
+    { display: 1, frame: [0, 0, 1440, 900], main: true }, { display: 2, frame: [1440, 0, 1920, 1080], main: false }] } });
+  const { run, events } = m4Fixture(srv.path);
+  assert.equal((await run("request_full_control", {})).content[0].text,
+    "Full-screen control is on (display 1). Displays: 1 ([0, 0, 1440, 900], main), 2 ([1440, 0, 1920, 1080]). Take a screenshot before acting.");
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
+
+test("a bare blocked batch step names the capability when it is off, else the generic text", async () => {
+  const srv = await m4Server({ computer_batch: { steps: [{ tool: "left_click", ok: false, error: "blocked" }], stopped_at: 0 } });
+  const f = m4Fixture(srv.path);
+  const steps = { steps: [{ tool: "left_click", params: { x: 1, y: 2 } }] };
+  writePolicy(f.home, { version: 2, enabled: true, blocked: [], autonomous: ["app"] });
+  assert.equal((await f.run("computer_batch", steps)).content[0].text,
+    `1. left_click blocked: ${SCREEN_OFF}\nStopped at step 1; later steps did not run.`);
+  writePolicy(f.home, { version: 2, enabled: true, blocked: [], autonomous: ["screen"] });
+  assert.equal((await f.run("computer_batch", steps)).content[0].text,
+    `1. left_click blocked: ${ERROR_TEXT.blocked}\nStopped at step 1; later steps did not run.`);
+  for (const fn of f.events.session_shutdown) fn();
+  srv.close();
+});
+
+test("no session id, or a store that is not an object, reads as Plan", async () => {
+  const seen = [];
+  const srv = await m4Server({ request_access: { granted: [], denied: [] } }, seen);
+  const noId = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path }, mode: "build" });
+  const ctx = { hasUI: true, sessionManager: { getSessionId: () => undefined, getBranch: () => [] } };
+  await assert.rejects(noId.tools.left_click.execute("id", { x: 1, y: 2 }, undefined, undefined, ctx), { message: "Switch to Build to act on apps." });
+  await noId.tools.request_access.execute("id", { apps: ["A"] }, undefined, undefined, ctx);
+  assert.equal(seen.at(-1).params.maxLevel, "view");
+  for (const store of ["[]", "null", "\"build\"", "3"]) {
+    const f = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path }, mode: "build" });
+    writeFileSync(join(f.home, ".orbit-pi", "workflow.json"), store);
+    await assert.rejects(f.run("left_click", { x: 1, y: 2 }), { message: "Switch to Build to act on apps." }, store);
+    for (const fn of f.events.session_shutdown) fn();
+  }
+  // A missing store, or no entry for this session, is still Build.
+  const missing = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path } });
+  await missing.run("request_access", { apps: ["A"] });
+  assert.equal(seen.at(-1).params.maxLevel, undefined);
+  for (const fn of [...noId.events.session_shutdown, ...missing.events.session_shutdown]) fn();
+  srv.close();
 });

@@ -110,6 +110,8 @@ struct Active {
     display: u64,
     /// The displays listed at start.
     displays: Vec<u64>,
+    /// The same list as the model sees it: `{"display","frame","main"}`.
+    listing: Vec<Value>,
     /// Each display's latest screenshot: image pixels → display points.
     shots: HashMap<u64, Shot>,
 }
@@ -490,7 +492,12 @@ fn step(shared: &Arc<Shared>, request: &RelayRequest) -> Result<Value, Failure> 
 }
 
 fn granted(active: &Active) -> Value {
-    json!({"granted": true, "display": active.display, "shortcut": active.tap})
+    json!({
+        "granted": true,
+        "display": active.display,
+        "shortcut": active.tap,
+        "displays": active.listing,
+    })
 }
 
 /// Asks for full-screen control: the helper first (the `"screen"`
@@ -605,7 +612,7 @@ fn start(shared: &Arc<Shared>, request: &RelayRequest, gen: u64) -> Result<Value
     let watch = shared.helper_call_full(id, None, json!({"cmd": "watch_start"}))?;
     let tap = watch.get("tap").and_then(Value::as_bool).unwrap_or(false);
     let listed = shared.helper_call_full(id, None, json!({"cmd": "displays"}))?;
-    let (displays, main) = parse_displays(&listed).ok_or(ErrorCode::Internal)?;
+    let (displays, main, listing) = parse_displays(&listed).ok_or(ErrorCode::Internal)?;
     let (reply, spawn) = {
         let mut st = shared.lock();
         // Stopped, revoked or Esc Esc'd while the helper set up.
@@ -619,6 +626,7 @@ fn start(shared: &Arc<Shared>, request: &RelayRequest, gen: u64) -> Result<Value
             tap,
             display: main,
             displays,
+            listing,
             shots: HashMap::new(),
         };
         let reply = granted(&active);
@@ -638,20 +646,29 @@ fn start(shared: &Arc<Shared>, request: &RelayRequest, gen: u64) -> Result<Value
     Ok(reply)
 }
 
-/// `{"displays":[{"display","frame","main"}]}` → the ids and the main one
-/// (else the first). `None` when malformed or empty.
-fn parse_displays(listed: &Value) -> Option<(Vec<u64>, u64)> {
+/// `{"displays":[{"display","frame","main"}]}` → the ids, the main one
+/// (else the first), and the list rebuilt from those three fields only (the
+/// model's copy). `None` when malformed or empty.
+fn parse_displays(listed: &Value) -> Option<(Vec<u64>, u64, Vec<Value>)> {
     let mut ids = Vec::new();
+    let mut listing = Vec::new();
     let mut main = None;
     for d in listed.get("displays")?.as_array()? {
         let id = d.get("display")?.as_u64()?;
-        if d.get("main").and_then(Value::as_bool) == Some(true) {
+        let frame = numbers::<4>(d.get("frame"))?;
+        let is_main = d.get("main").and_then(Value::as_bool) == Some(true);
+        if is_main {
             main = Some(id);
         }
         ids.push(id);
+        listing.push(json!({"display": id, "frame": frame, "main": is_main}));
     }
     let main = main.or_else(|| ids.first().copied())?;
-    Some((ids, main))
+    // The main display is the one marked, or else the first.
+    for entry in &mut listing {
+        entry["main"] = Value::from(entry["display"].as_u64() == Some(main));
+    }
+    Some((ids, main, listing))
 }
 
 /// The `display` param, if present.
@@ -1246,10 +1263,13 @@ mod tests {
         );
         assert_eq!(fx.host.full_control(), None);
         assert!(sent(&fx, "watch_start").is_empty(), "a no starts nothing");
-        assert_eq!(
-            full(&fx, &mut c, "f2", true),
-            json!({"id": "f2", "result": {"granted": true, "display": 1, "shortcut": true}})
-        );
+        // The reply lists the displays, so the model learns their ids.
+        let listed = json!([
+            {"display": 1, "frame": [0.0, 0.0, 1440.0, 900.0], "main": true},
+            {"display": 2, "frame": [1440.0, 0.0, 1920.0, 1080.0], "main": false},
+        ]);
+        let granted = json!({"id": "f2", "result": {"granted": true, "display": 1, "shortcut": true, "displays": listed}});
+        assert_eq!(full(&fx, &mut c, "f2", true), granted);
         wait_for(&fx.host, |e| {
             *e == HostEvent::FullControl(FullControlEvent::Started { tap: true })
         });
@@ -1263,7 +1283,7 @@ mod tests {
         );
         // Asking again while it is held: no second card.
         let again = c.call("f3", "request_full_control", json!({}));
-        assert_eq!(again["result"]["granted"], true);
+        assert_eq!(again["result"], granted["result"], "displays included");
         assert!(!fx.host.drain().iter().any(|e| requested(e).is_some()));
 
         // Another chat is refused at once, by this chat's title.
