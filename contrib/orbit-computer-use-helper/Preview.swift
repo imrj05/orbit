@@ -1,5 +1,6 @@
 import AppKit
 import ImageIO
+import os
 @preconcurrency import ScreenCaptureKit
 import UniformTypeIdentifiers
 import VideoToolbox
@@ -145,16 +146,28 @@ enum PreviewWatch {
 // Receives samples on `PreviewStream.queue`. Immutable, so it may cross threads.
 @available(macOS 14, *) private final class PreviewSink: NSObject, SCStreamOutput, SCStreamDelegate, Sendable {
     let token: Int
+    // At most one encoded frame waiting for the main actor; later samples are dropped
+    // until it lands, so a busy main thread can't pile up frames in memory.
+    private let inFlight = OSAllocatedUnfairLock(initialState: false)
 
     init(token: Int) { self.token = token }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, sampleBuffer.isValid, Self.complete(sampleBuffer), let pixels = sampleBuffer.imageBuffer else { return }
+        guard inFlight.withLock({ busy in
+            if busy { return false }
+            busy = true
+            return true
+        }) else { return }
+        var handedOff = false
+        defer { if !handedOff { inFlight.withLock { $0 = false } } }
         var image: CGImage?
         guard VTCreateCGImageFromCVPixelBuffer(pixels, options: nil, imageOut: &image) == noErr, let image,
               let jpeg = Self.jpeg(image) else { return } // over the cap at 0.4 too: drop this frame
         let encoded = jpeg.base64EncodedString(), token = token, width = image.width, height = image.height
-        DispatchQueue.main.async {
+        handedOff = true
+        DispatchQueue.main.async { [self] in
+            inFlight.withLock { $0 = false }
             MainActor.assumeIsolated { PreviewStream.deliver(token, jpeg: encoded, width: width, height: height) }
         }
     }

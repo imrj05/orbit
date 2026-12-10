@@ -291,6 +291,10 @@ private struct InstalledApp {
         // Stopping the preview overtakes the queue (a hidden dock should stop at once) and
         // needs no checks: it only ever takes capture away.
         if request.cmd == "preview_stop" {
+            // The last word wins: a start still waiting in the queue must not undo this stop.
+            // (A start already running sees the generation change after its await.)
+            for queued in pending where queued.cmd == "preview_start" { ServeOutput.error(queued.id, .cancelled) }
+            pending.removeAll { $0.cmd == "preview_start" }
             if #available(macOS 14, *) { PreviewStream.stop(nil) }
             ServeOutput.result(request.id, [:])
             return
