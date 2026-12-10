@@ -47,12 +47,28 @@ impl ErrorCode {
 
 /// A helper's error reply: the code, and an optional machine-readable
 /// `detail` (e.g. `{"error":"blocked","detail":"pointer_over_protected"}`).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct HelperError {
     pub error: ErrorCode,
-    #[serde(default)]
     #[allow(dead_code)] // Carried for full-screen control's model text (Task 3).
     pub detail: Option<String>,
+}
+
+impl HelperError {
+    /// Reads `error` and `detail` independently, so neither can spoil the
+    /// other: an unknown or missing code is `internal`, and a `detail` that
+    /// is not a string is dropped without touching the code.
+    pub(crate) fn from_reply(reply: &serde_json::Map<String, Value>) -> Self {
+        let error = reply
+            .get("error")
+            .and_then(|e| ErrorCode::deserialize(e).ok())
+            .unwrap_or(ErrorCode::Internal);
+        let detail = reply
+            .get("detail")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Self { error, detail }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -138,13 +154,25 @@ mod tests {
 
     #[test]
     fn helper_errors_carry_an_optional_detail() {
-        let e: HelperError =
-            serde_json::from_str(r#"{"id":4,"error":"blocked","detail":"pointer_over_protected"}"#)
-                .unwrap();
+        let parse = |line: &str| {
+            let Value::Object(reply) = serde_json::from_str::<Value>(line).unwrap() else {
+                unreachable!()
+            };
+            HelperError::from_reply(&reply)
+        };
+        let e = parse(r#"{"id":4,"error":"blocked","detail":"pointer_over_protected"}"#);
         assert_eq!(e.error, ErrorCode::Blocked);
         assert_eq!(e.detail.as_deref(), Some("pointer_over_protected"));
-        let e: HelperError = serde_json::from_str(r#"{"id":4,"error":"in_use"}"#).unwrap();
+        let e = parse(r#"{"id":4,"error":"in_use"}"#);
         assert_eq!((e.error, e.detail), (ErrorCode::InUse, None));
+        // A detail of another shape never loses a known code.
+        let e = parse(r#"{"id":4,"error":"paused","detail":{"why":1}}"#);
+        assert_eq!((e.error, e.detail), (ErrorCode::Paused, None));
+        // An unknown code is internal; its detail still rides along.
+        let e = parse(r#"{"id":4,"error":"brand_new","detail":"x"}"#);
+        assert_eq!(e.error, ErrorCode::Internal);
+        assert_eq!(e.detail.as_deref(), Some("x"));
+        assert_eq!(parse(r#"{"id":4}"#).error, ErrorCode::Internal);
     }
 
     #[test]

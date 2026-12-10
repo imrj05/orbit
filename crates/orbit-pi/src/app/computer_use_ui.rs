@@ -105,6 +105,15 @@ fn app_locks() -> Locks {
     LOCKS.get_or_init(Locks::default).clone()
 }
 
+/// A host's label: the session list's title when it has one, else
+/// `fallback`.
+fn computer_label(listed: Option<&str>, fallback: impl FnOnce() -> String) -> String {
+    listed
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map_or_else(fallback, str::to_owned)
+}
+
 /// Bind `host` to the pi that was spawned with its socket. With no client
 /// (the spawn failed) the host is dropped.
 pub(super) fn pair_host(
@@ -211,12 +220,22 @@ impl OrbitApp {
     pub(crate) fn tick_computer_use(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         // Each host's label is its chat's title, so another chat's refusal
-        // names it; set every beat so a rename follows.
+        // names it; set every beat so a rename follows. Active and parked
+        // chats read the same source: the session list's title, else (the
+        // active chat only) its live name or title.
         if let Some(host) = &self.computer {
-            host.set_label(&super::format::session_display_title(
-                self.session_name.as_deref(),
-                self.current_title.as_deref(),
-            ));
+            let listed = self.current_session_path.as_deref().and_then(|path| {
+                self.sessions
+                    .iter()
+                    .find(|session| session.path == path)
+                    .map(|session| session.title.as_str())
+            });
+            host.set_label(&computer_label(listed, || {
+                super::format::session_display_title(
+                    self.session_name.as_deref(),
+                    self.current_title.as_deref(),
+                )
+            }));
         }
         let active = self
             .computer
@@ -235,10 +254,14 @@ impl OrbitApp {
                 .find(|session| &session.path == path)
                 .map(|session| session.title.clone());
             if let Some(host) = &parked.computer {
-                host.set_label(&super::format::session_display_title(chat.as_deref(), None));
+                host.set_label(&computer_label(chat.as_deref(), || {
+                    super::format::session_display_title(None, None)
+                }));
             }
             changed |= apply_parked_computer_events(parked, chat, &mut notices);
         }
+        // A pending park has no session file yet, so no list title: its
+        // host keeps the label it had while it was the active chat.
         for parked in &mut self.pending_parks {
             changed |= apply_parked_computer_events(parked, None, &mut notices);
         }

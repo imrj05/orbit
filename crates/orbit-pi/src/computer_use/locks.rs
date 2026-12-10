@@ -19,19 +19,38 @@ impl SessionId {
     }
 }
 
+/// One claim: who holds it, and the generation `claim_*` handed out for it.
+/// A release names the generation it read beside the grant, so a late release
+/// of an older claim never drops a newer one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Claim {
+    owner: SessionId,
+    gen: u64,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct LockTable {
-    /// Bundle id → the session holding it.
-    apps: HashMap<String, SessionId>,
-    /// The session in full-screen control, if any.
-    screen: Option<SessionId>,
+    /// Bundle id → its claim.
+    apps: HashMap<String, Claim>,
+    /// The claim on full-screen control, if any.
+    screen: Option<Claim>,
     /// Each session's label (its chat title), for refusals.
     labels: HashMap<SessionId, String>,
+    /// The last generation handed out.
+    gen: u64,
 }
 
 impl LockTable {
     fn label(&self, owner: SessionId) -> String {
         self.labels.get(&owner).cloned().unwrap_or_default()
+    }
+
+    fn next(&mut self, owner: SessionId) -> Claim {
+        self.gen += 1;
+        Claim {
+            owner,
+            gen: self.gen,
+        }
     }
 }
 
@@ -40,10 +59,12 @@ impl LockTable {
 /// **Lock order (R1):** `Locks` is a leaf lock and is never taken while a
 /// host's `State` lock is held, nor is `State` taken while `Locks` is held.
 /// A grant claims its apps before the `State` section that records it (and
-/// releases the claims again when that section fails to record them); a
-/// revocation releases them after the `State` section that dropped the grant.
-/// The cost is a brief window where a claim outlives its grant (or precedes
-/// it), never a deadlock.
+/// records the claim's generation beside the grant there, or hands the claim
+/// back after that section when the grant was not recorded); a revocation
+/// reads the generation in the `State` section that drops the grant and
+/// releases `(bundle, generation)` after it. Every claim gets a fresh
+/// generation and a release removes a claim only when owner and generation
+/// both match, so a late release never drops a newer grant's claim.
 #[derive(Clone, Default)]
 pub(crate) struct Locks(Arc<Mutex<LockTable>>);
 
@@ -52,16 +73,16 @@ impl Locks {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Claims `bundle` for `owner`; a claim it already holds succeeds. Err:
-    /// the holder's label.
-    pub(crate) fn claim_app(&self, owner: SessionId, bundle: &str) -> Result<(), String> {
+    /// Claims `bundle` for `owner` (again, if it already holds it) and
+    /// returns the claim's fresh generation. Err: the holder's label.
+    pub(crate) fn claim_app(&self, owner: SessionId, bundle: &str) -> Result<u64, String> {
         let mut table = self.table();
         match table.apps.get(bundle) {
-            Some(&holder) if holder != owner => Err(table.label(holder)),
-            Some(_) => Ok(()),
-            None => {
-                table.apps.insert(bundle.to_owned(), owner);
-                Ok(())
+            Some(claim) if claim.owner != owner => Err(table.label(claim.owner)),
+            _ => {
+                let claim = table.next(owner);
+                table.apps.insert(bundle.to_owned(), claim);
+                Ok(claim.gen)
             }
         }
     }
@@ -70,59 +91,64 @@ impl Locks {
     pub(crate) fn app_holder(&self, owner: SessionId, bundle: &str) -> Option<String> {
         let table = self.table();
         match table.apps.get(bundle) {
-            Some(&holder) if holder != owner => Some(table.label(holder)),
+            Some(claim) if claim.owner != owner => Some(table.label(claim.owner)),
             _ => None,
         }
     }
 
-    /// Releases those of `bundles` that `owner` holds.
-    pub(crate) fn release_apps(&self, owner: SessionId, bundles: &[String]) {
+    /// Releases each `(bundle, generation)` that is still `owner`'s claim of
+    /// exactly that generation.
+    pub(crate) fn release_apps(&self, owner: SessionId, claims: &[(String, u64)]) {
         let mut table = self.table();
-        for bundle in bundles {
-            if table.apps.get(bundle) == Some(&owner) {
+        for (bundle, gen) in claims {
+            if table.apps.get(bundle) == Some(&Claim { owner, gen: *gen }) {
                 table.apps.remove(bundle);
             }
         }
     }
 
-    /// Claims full-screen control for `owner`; a claim it already holds
-    /// succeeds. Err: the holder's label.
+    /// Claims full-screen control for `owner` (again, if it already holds
+    /// it) and returns the claim's fresh generation. Err: the holder's label.
     #[allow(dead_code)] // Full-screen control (Task 3) claims it.
-    pub(crate) fn claim_screen(&self, owner: SessionId) -> Result<(), String> {
+    pub(crate) fn claim_screen(&self, owner: SessionId) -> Result<u64, String> {
         let mut table = self.table();
         match table.screen {
-            Some(holder) if holder != owner => Err(table.label(holder)),
+            Some(claim) if claim.owner != owner => Err(table.label(claim.owner)),
             _ => {
-                table.screen = Some(owner);
-                Ok(())
+                let claim = table.next(owner);
+                table.screen = Some(claim);
+                Ok(claim.gen)
             }
         }
     }
 
-    /// Releases full-screen control if `owner` holds it.
+    /// Releases full-screen control if it is still `owner`'s claim of
+    /// generation `gen`.
     #[allow(dead_code)] // Full-screen control (Task 3) releases it.
-    pub(crate) fn release_screen(&self, owner: SessionId) {
+    pub(crate) fn release_screen(&self, owner: SessionId, gen: u64) {
         let mut table = self.table();
-        if table.screen == Some(owner) {
+        if table.screen == Some(Claim { owner, gen }) {
             table.screen = None;
         }
     }
 
-    /// Releases everything `owner` holds and forgets its label.
+    /// Releases everything `owner` holds, whatever the generation, and
+    /// forgets its label (the host is gone).
     pub(crate) fn release_all(&self, owner: SessionId) {
         let mut table = self.table();
-        table.apps.retain(|_, holder| *holder != owner);
-        if table.screen == Some(owner) {
+        table.apps.retain(|_, claim| claim.owner != owner);
+        if table.screen.is_some_and(|claim| claim.owner == owner) {
             table.screen = None;
         }
         table.labels.remove(&owner);
     }
 
-    /// Sets the label a refusal shows for `owner`'s claims.
-    pub(crate) fn set_label(&self, owner: SessionId, label: String) {
+    /// Sets the label a refusal shows for `owner`'s claims. Allocates only
+    /// when it changed, so it is cheap on every heartbeat.
+    pub(crate) fn set_label(&self, owner: SessionId, label: &str) {
         let mut table = self.table();
-        if table.labels.get(&owner) != Some(&label) {
-            table.labels.insert(owner, label);
+        if table.labels.get(&owner).map(String::as_str) != Some(label) {
+            table.labels.insert(owner, label.to_owned());
         }
     }
 }
@@ -135,46 +161,70 @@ mod tests {
     fn screen_lock_is_exclusive() {
         let locks = Locks::default();
         let (a, b) = (SessionId::next(), SessionId::next());
-        locks.set_label(a, "Fix the README".into());
-        assert_eq!(locks.claim_screen(a), Ok(()));
-        assert_eq!(locks.claim_screen(a), Ok(()), "a holder may claim again");
+        locks.set_label(a, "Fix the README");
+        let first = locks.claim_screen(a).unwrap();
+        let again = locks.claim_screen(a).unwrap();
+        assert_ne!(first, again, "a re-claim gets a fresh generation");
         assert_eq!(locks.claim_screen(b), Err("Fix the README".into()));
-        locks.release_screen(b);
+        locks.release_screen(b, again);
         assert!(locks.claim_screen(b).is_err(), "only the holder releases");
-        locks.release_screen(a);
-        assert_eq!(locks.claim_screen(b), Ok(()));
+        locks.release_screen(a, first);
+        assert!(
+            locks.claim_screen(b).is_err(),
+            "a stale generation releases nothing"
+        );
+        locks.release_screen(a, again);
+        let held = locks.claim_screen(b).unwrap();
         assert!(locks.claim_screen(a).is_err());
+        locks.release_all(b);
+        assert!(
+            locks.claim_screen(a).is_ok(),
+            "release_all ignores generations"
+        );
+        let _ = held;
     }
 
     #[test]
     fn app_locks_are_per_bundle_and_release_all_frees_everything() {
         let locks = Locks::default();
         let (a, b) = (SessionId::next(), SessionId::next());
-        locks.set_label(a, "A".into());
-        assert_eq!(locks.claim_app(a, "com.apple.TextEdit"), Ok(()));
-        assert_eq!(locks.claim_app(a, "com.apple.Notes"), Ok(()));
-        assert_eq!(locks.claim_app(a, "com.apple.TextEdit"), Ok(()));
+        locks.set_label(a, "A");
+        let text = locks.claim_app(a, "com.apple.TextEdit").unwrap();
+        locks.claim_app(a, "com.apple.Notes").unwrap();
         assert_eq!(locks.claim_app(b, "com.apple.TextEdit"), Err("A".into()));
         assert_eq!(locks.app_holder(b, "com.apple.TextEdit"), Some("A".into()));
         assert_eq!(locks.app_holder(a, "com.apple.TextEdit"), None);
-        assert_eq!(locks.claim_app(b, "com.apple.calculator"), Ok(()));
-        locks.release_apps(b, &["com.apple.TextEdit".into()]);
-        assert!(locks.claim_app(b, "com.apple.TextEdit").is_err());
-        locks.release_apps(a, &["com.apple.TextEdit".into()]);
-        assert_eq!(locks.claim_app(b, "com.apple.TextEdit"), Ok(()));
+        let calc = locks.claim_app(b, "com.apple.calculator").unwrap();
+        locks.release_apps(b, &[("com.apple.TextEdit".into(), calc)]);
+        assert!(locks.claim_app(b, "com.apple.TextEdit").is_err(), "not b's");
+        locks.release_apps(a, &[("com.apple.TextEdit".into(), text)]);
+        assert!(locks.claim_app(b, "com.apple.TextEdit").is_ok());
         locks.claim_screen(a).unwrap();
         locks.release_all(a);
-        assert_eq!(locks.claim_app(b, "com.apple.Notes"), Ok(()));
-        assert_eq!(locks.claim_screen(b), Ok(()));
+        assert!(locks.claim_app(b, "com.apple.Notes").is_ok());
+        assert!(locks.claim_screen(b).is_ok());
+    }
+
+    #[test]
+    fn a_late_release_of_an_older_claim_keeps_the_newer_one() {
+        let locks = Locks::default();
+        let (a, b) = (SessionId::next(), SessionId::next());
+        let old = locks.claim_app(a, "x").unwrap();
+        let new = locks.claim_app(a, "x").unwrap();
+        assert!(new > old);
+        locks.release_apps(a, &[("x".into(), old)]);
+        assert!(locks.claim_app(b, "x").is_err(), "the newer claim survives");
+        locks.release_apps(a, &[("x".into(), new)]);
+        assert!(locks.claim_app(b, "x").is_ok());
     }
 
     #[test]
     fn a_label_change_shows_in_later_refusals() {
         let locks = Locks::default();
         let (a, b) = (SessionId::next(), SessionId::next());
-        locks.set_label(a, "Old".into());
+        locks.set_label(a, "Old");
         locks.claim_app(a, "x").unwrap();
-        locks.set_label(a, "New".into());
+        locks.set_label(a, "New");
         assert_eq!(locks.claim_app(b, "x"), Err("New".into()));
     }
 }

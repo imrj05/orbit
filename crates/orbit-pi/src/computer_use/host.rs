@@ -136,6 +136,13 @@ pub(super) struct State {
     relay: Option<Relay>,
     next_conn: u64,
     pub grants: Grants,
+    /// Bundle → the generation of this session's claim in the app-wide
+    /// [`Locks`], beside its grant: written where the grant is recorded,
+    /// moved to `unclaimed` where it is dropped.
+    pub claims: HashMap<String, u64>,
+    /// Claims of grants dropped by a `state` section, waiting to be released
+    /// right after it (R1: never inside it). See [`Shared::revoked`].
+    unclaimed: Vec<(String, u64)>,
     /// Keyed by (bundle, window id).
     pub shots: HashMap<(String, u64), Shot>,
     /// The window each bundle was last screenshotted in.
@@ -188,6 +195,7 @@ impl State {
         self.last_window.clear();
         self.elements.clear();
         let revoked = self.grants.revoke_all();
+        self.unclaimed.extend(self.claims.drain());
         // No grant is left, so no stream target is either: nothing can
         // need a helper (a target needs a live grant's pid).
         let spawn = self.preview_revoked(None);
@@ -255,6 +263,9 @@ impl State {
         self.elements.retain(|(b, _), _| b != bundle);
         self.last_window.remove(bundle);
         self.grants.release(bundle);
+        if let Some(gen) = self.claims.remove(bundle) {
+            self.unclaimed.push((bundle.to_owned(), gen));
+        }
         self.preview_revoked(Some(bundle))
     }
 
@@ -328,15 +339,15 @@ impl Shared {
     }
 
     /// Grants `revoked` were dropped (in a `state` section that has ended):
-    /// their app locks are released and the UI is told. Never call with
-    /// `state` held.
+    /// the claims that section set aside are released, each by the
+    /// generation read there, and the UI is told. Never call with `state`
+    /// held.
     pub(super) fn revoked(&self, revoked: Vec<AppIdentity>) {
-        if revoked.is_empty() {
-            return;
+        let unclaimed = std::mem::take(&mut self.lock().unclaimed);
+        self.locks.release_apps(self.session, &unclaimed);
+        if !revoked.is_empty() {
+            self.emit(HostEvent::Revoked(revoked));
         }
-        let bundles: Vec<String> = revoked.iter().map(|a| a.bundle.clone()).collect();
-        self.locks.release_apps(self.session, &bundles);
-        self.emit(HostEvent::Revoked(revoked));
     }
 
     /// Sends one command to the helper (spawning it on first use) and waits
@@ -661,9 +672,7 @@ impl ComputerUseHost {
     /// The chat's title, which another chat's refusal names. Cheap: call it
     /// on every heartbeat so a rename follows.
     pub(crate) fn set_label(&self, label: &str) {
-        self.shared
-            .locks
-            .set_label(self.shared.session, label.to_owned());
+        self.shared.locks.set_label(self.shared.session, label);
     }
 
     pub(crate) fn drain(&self) -> Vec<HostEvent> {
@@ -678,7 +687,7 @@ impl ComputerUseHost {
     /// back the claims this answer made.
     pub(crate) fn answer_access(&self, request: &str, allow: bool) {
         let shared = &self.shared;
-        let (apps, held) = {
+        let apps = {
             let mut st = shared.lock();
             if !allow {
                 if let Some(pending) = st.access.remove(request) {
@@ -689,35 +698,53 @@ impl ComputerUseHost {
             let Some(pending) = st.access.get(request) else {
                 return;
             };
-            let held: Vec<String> = pending
-                .apps
-                .iter()
-                .filter(|a| st.grants.get(&a.bundle).is_some())
-                .map(|a| a.bundle.clone())
-                .collect();
-            (pending.apps.clone(), held)
+            pending.apps.clone()
         };
-        let mut granted = Vec::new();
+        let mut claimed = Vec::new();
         let mut in_use = Vec::new();
         for app in apps {
             match shared.locks.claim_app(shared.session, &app.bundle) {
-                Ok(()) => granted.push(app),
+                Ok(gen) => claimed.push((app, gen)),
                 Err(label) => in_use.push((app.name, label)),
             }
         }
+        self.settle_access(request, claimed, in_use);
+    }
+
+    /// The second half of an allowed answer, once the apps are claimed:
+    /// records the grants with their claims' generations, or (the card was
+    /// withdrawn meanwhile) keeps a claim only where its app is still
+    /// granted and hands the rest back. Never holds `state` and `Locks`
+    /// together.
+    fn settle_access(
+        &self,
+        request: &str,
+        claimed: Vec<(AppIdentity, u64)>,
+        in_use: Vec<(String, String)>,
+    ) {
+        let shared = &self.shared;
         let mut st = shared.lock();
         let Some(pending) = st.access.remove(request) else {
+            // Withdrawn meanwhile. A claim of an app this session still has
+            // granted is now that grant's claim (it replaced the older
+            // generation); every other claim goes back.
+            let mut give_back = Vec::new();
+            for (app, gen) in claimed {
+                if st.grants.get(&app.bundle).is_some() {
+                    st.claims.insert(app.bundle, gen);
+                } else {
+                    give_back.push((app.bundle, gen));
+                }
+            }
             drop(st);
-            let claimed: Vec<String> = granted
-                .iter()
-                .map(|a| a.bundle.clone())
-                .filter(|b| !held.contains(b))
-                .collect();
-            shared.locks.release_apps(shared.session, &claimed);
+            shared.locks.release_apps(shared.session, &give_back);
             return;
         };
-        for app in &granted {
+        let mut granted = Vec::with_capacity(claimed.len());
+        for (app, gen) in claimed {
             st.grants.grant(app.clone());
+            st.claims.insert(app.bundle.clone(), gen);
+            granted.push(app);
         }
         drop(st);
         if !granted.is_empty() {
@@ -925,9 +952,7 @@ fn helper_reader(shared: Arc<Shared>, gen: u64, mut child: Child, stdout: ChildS
         };
         let outcome = match reply.remove("result") {
             Some(result) => Ok(result),
-            None => Err(serde_json::from_value::<HelperError>(Value::Object(reply))
-                .map(|e| e.error)
-                .unwrap_or(ErrorCode::Internal)),
+            None => Err(HelperError::from_reply(&reply).error),
         };
         let mut st = shared.lock();
         if let Some(call) = st.calls.remove(&id) {
@@ -1523,7 +1548,7 @@ done
         };
         // Another chat got TextEdit while this card waited.
         let other = SessionId::next();
-        locks.set_label(other, "Elsewhere".into());
+        locks.set_label(other, "Elsewhere");
         locks.claim_app(other, "com.apple.TextEdit").unwrap();
         fx.host.answer_access(&request, true);
         let reply = c.recv().unwrap();
@@ -1544,9 +1569,117 @@ done
         ask(&a, &mut ca, json!({"apps": ["TextEdit"]}), true);
         let other = SessionId::next();
         assert!(locks.claim_app(other, "com.apple.TextEdit").is_err());
-        drop(ca);
+        // The relay is still connected: only the host's drop releases.
         drop(a);
-        assert_eq!(locks.claim_app(other, "com.apple.TextEdit"), Ok(()));
+        assert!(locks.claim_app(other, "com.apple.TextEdit").is_ok());
+        drop(ca);
+    }
+
+    #[test]
+    fn a_helper_exit_releases_the_app_lock() {
+        let locks = Locks::default();
+        let fx = fixture_sharing(FAKE_HELPER, locks.clone());
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        let other = SessionId::next();
+        assert!(locks.claim_app(other, "com.apple.TextEdit").is_err());
+        let out = c.call(
+            "s",
+            "app_screenshot",
+            json!({"app": "TextEdit", "window": 99}),
+        );
+        assert_eq!(out["error"], "internal");
+        wait_for(&fx.host, |e| matches!(e, HostEvent::Revoked(_)));
+        assert!(locks.claim_app(other, "com.apple.TextEdit").is_ok());
+    }
+
+    #[test]
+    fn a_dead_app_process_releases_the_app_lock() {
+        // TextEdit resolves to a pid that never exists (above pid_max).
+        let live = r#""bundle":"com.apple.TextEdit","pid":%s,"level":"full"}}\n' "$id" "$PPID""#;
+        let dead = r#""bundle":"com.apple.TextEdit","pid":999999,"level":"full"}}\n' "$id""#;
+        assert!(FAKE_HELPER.contains(live));
+        let locks = Locks::default();
+        let fx = fixture_sharing(&FAKE_HELPER.replacen(live, dead, 1), locks.clone());
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        let other = SessionId::next();
+        assert!(locks.claim_app(other, "com.apple.TextEdit").is_err());
+        let out = c.call("s", "app_screenshot", json!({"app": "TextEdit"}));
+        assert_eq!(out["error"], "not_granted");
+        assert!(locks.claim_app(other, "com.apple.TextEdit").is_ok());
+    }
+
+    /// Raises a card for `apps` with id `id` and returns once it is up.
+    fn raise(fx: &Fixture, c: &mut Client, id: &str, apps: Value) {
+        c.send(json!({"id": id, "tool": "request_access", "params": {"apps": apps}}));
+        wait_for(&fx.host, requested);
+    }
+
+    #[test]
+    fn a_withdrawn_card_hands_back_its_claims_but_keeps_a_live_grants() {
+        let locks = Locks::default();
+        let fx = fixture_sharing(FAKE_HELPER, locks.clone());
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        let session = fx.host.shared.session;
+        let old = fx.host.shared.lock().claims["com.apple.TextEdit"];
+        raise(&fx, &mut c, "w", json!(["TextEdit", "Calculator"]));
+        let apps = fx.host.shared.lock().access["w"].apps.clone();
+        // Claimed (the first half of an answer), then the card is withdrawn
+        // before the second half runs.
+        let claimed: Vec<(AppIdentity, u64)> = apps
+            .into_iter()
+            .map(|app| {
+                let gen = locks.claim_app(session, &app.bundle).unwrap();
+                (app, gen)
+            })
+            .collect();
+        c.send(json!({"cancel": "w"}));
+        assert_eq!(c.recv().unwrap()["error"], "cancelled");
+        fx.host.settle_access("w", claimed.clone(), Vec::new());
+        let other = SessionId::next();
+        assert!(
+            locks.claim_app(other, "com.apple.calculator").is_ok(),
+            "a claim with no grant goes back"
+        );
+        assert!(
+            locks.claim_app(other, "com.apple.TextEdit").is_err(),
+            "the live grant keeps its claim"
+        );
+        let now = fx.host.shared.lock().claims["com.apple.TextEdit"];
+        assert_ne!(now, old, "the grant took the newer claim's generation");
+        assert_eq!(fx.host.granted().len(), 1);
+    }
+
+    #[test]
+    fn a_late_release_with_a_stale_generation_keeps_a_regranted_claim() {
+        let locks = Locks::default();
+        let fx = fixture_sharing(FAKE_HELPER, locks.clone());
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        let stale = fx.host.shared.lock().claims["com.apple.TextEdit"];
+        // Granted again: a fresh claim generation replaces the old one.
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        assert_ne!(fx.host.shared.lock().claims["com.apple.TextEdit"], stale);
+        // A revocation that read the old generation releases only after
+        // the new grant was recorded.
+        fx.host
+            .shared
+            .lock()
+            .unclaimed
+            .push(("com.apple.TextEdit".into(), stale));
+        fx.host.shared.revoked(Vec::new());
+        let other = SessionId::next();
+        assert!(
+            locks.claim_app(other, "com.apple.TextEdit").is_err(),
+            "the live grant's claim survives a stale release"
+        );
+        assert_eq!(fx.host.granted().len(), 1);
     }
 
     #[test]
@@ -1560,14 +1693,14 @@ done
         ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
         assert!(locks.claim_app(other, "com.apple.TextEdit").is_err());
         fx.host.revoke_all();
-        assert_eq!(locks.claim_app(other, "com.apple.TextEdit"), Ok(()));
+        assert!(locks.claim_app(other, "com.apple.TextEdit").is_ok());
         locks.release_all(other);
         // The relay closing.
         ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
         assert!(locks.claim_app(other, "com.apple.TextEdit").is_err());
         drop(c);
         wait_for(&fx.host, |e| matches!(e, HostEvent::Revoked(_)));
-        assert_eq!(locks.claim_app(other, "com.apple.TextEdit"), Ok(()));
+        assert!(locks.claim_app(other, "com.apple.TextEdit").is_ok());
     }
 
     #[test]
