@@ -109,7 +109,6 @@ impl Locks {
 
     /// Claims full-screen control for `owner` (again, if it already holds
     /// it) and returns the claim's fresh generation. Err: the holder's label.
-    #[allow(dead_code)] // Full-screen control (Task 3) claims it.
     pub(crate) fn claim_screen(&self, owner: SessionId) -> Result<u64, String> {
         let mut table = self.table();
         match table.screen {
@@ -124,7 +123,6 @@ impl Locks {
 
     /// Releases full-screen control if it is still `owner`'s claim of
     /// generation `gen`.
-    #[allow(dead_code)] // Full-screen control (Task 3) releases it.
     pub(crate) fn release_screen(&self, owner: SessionId, gen: u64) {
         let mut table = self.table();
         if table.screen == Some(Claim { owner, gen }) {

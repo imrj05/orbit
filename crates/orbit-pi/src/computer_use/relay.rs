@@ -10,7 +10,10 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::host::{Answer, Guard, HostEvent, PendingAccess, Shared, Shot, State};
-use super::{preview, tools, Action, AppIdentity, ErrorCode, Level, RelayReply, RelayRequest};
+use super::{
+    preview, screen, tools, Action, AppIdentity, ErrorCode, Failure, Level, RelayReply,
+    RelayRequest,
+};
 
 /// How long an access card waits for the user before it is withdrawn.
 pub(super) const ACCESS_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -24,23 +27,26 @@ pub(super) type Outcome = Result<Value, ErrorCode>;
 /// the user. `conn` is the relay connection it arrived on.
 pub(super) fn handle(shared: &Arc<Shared>, conn: u64, request: RelayRequest) -> RelayReply {
     let id = request.id.clone();
-    let outcome = match request.tool.as_str() {
-        "request_access" => request_access(shared, conn, &request),
+    let outcome: Result<Value, Failure> = match request.tool.as_str() {
+        "request_access" => request_access(shared, conn, &request).map_err(Failure::from),
         "list_granted_applications" => Ok(json!({"apps": shared.lock().grants.list()})),
-        "app_release" => release(shared, &request.params),
-        "app_batch" => tools::batch(shared, conn, &request),
-        tool => tools::route(shared, tool, &request),
+        "app_release" => release(shared, &request.params).map_err(Failure::from),
+        "app_batch" => tools::batch(shared, conn, &request).map_err(Failure::from),
+        tool if screen::is_tool(tool) => screen::route(shared, conn, &request),
+        tool => tools::route(shared, tool, &request).map_err(Failure::from),
     };
     match outcome {
         Ok(result) => RelayReply {
             id,
             result: Some(result),
             error: None,
+            message: None,
         },
-        Err(code) => RelayReply {
+        Err(failure) => RelayReply {
             id,
             result: None,
-            error: Some(code),
+            error: Some(failure.code),
+            message: failure.message,
         },
     }
 }

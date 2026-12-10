@@ -25,7 +25,6 @@ pub(crate) enum ErrorCode {
 
 impl ErrorCode {
     /// Fixed English sent to the model. Not localized: it is model-facing.
-    #[allow(dead_code)] // The extension maps codes itself; kept as the reference table.
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::NotGranted => "This app is not granted for this chat. Call request_access first.",
@@ -45,13 +44,95 @@ impl ErrorCode {
     }
 }
 
+/// Model text for a helper `detail`, which replaces the code's own text.
+/// Fixed English (model-facing, not localized). `None`: an unknown detail,
+/// for which the code's text stands.
+pub(crate) fn detail_message(detail: &str) -> Option<&'static str> {
+    match detail {
+        "pointer_over_protected" => Some(POINTER_OVER_PROTECTED),
+        "clipboard_needs_allow" => Some(CLIPBOARD_NEEDS_ALLOW),
+        _ => None,
+    }
+}
+
+/// `blocked` with detail `pointer_over_protected`.
+pub(crate) const POINTER_OVER_PROTECTED: &str = "Typing was refused because the pointer is over an app Orbit does not let the agent control. Move the pointer over the app you are typing into (mouse_move), then try again.";
+/// `blocked` with detail `clipboard_needs_allow`.
+pub(crate) const CLIPBOARD_NEEDS_ALLOW: &str = "macOS asks before another app reads the clipboard. The person must allow Orbit Computer Use under System Settings → Privacy & Security → Paste from Other Apps, then you can try again.";
+/// A full-control tool called while this chat does not hold full control.
+pub(crate) const FULL_CONTROL_INACTIVE: &str =
+    "Full-screen control is not active for this chat. Call request_full_control first.";
+/// A clipboard command whose grant ended while the helper worked.
+pub(crate) const CLIPBOARD_ENDED: &str =
+    "Clipboard access for this chat ended. Call the clipboard tool again to ask the person.";
+/// A clipboard tool whose card was answered no (or left unanswered).
+pub(crate) const CLIPBOARD_DENIED: &str =
+    "The person did not allow clipboard access for this chat.";
+
+/// `in_use` for full-screen control: another chat, by its title, holds it.
+pub(crate) fn screen_in_use(chat: &str) -> String {
+    if chat.trim().is_empty() {
+        return ErrorCode::InUse.message().to_owned();
+    }
+    format!(
+        "Another chat is controlling the screen: “{chat}”. Ask the person to stop it there first."
+    )
+}
+
 /// A helper's error reply: the code, and an optional machine-readable
 /// `detail` (e.g. `{"error":"blocked","detail":"pointer_over_protected"}`).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct HelperError {
     pub error: ErrorCode,
-    #[allow(dead_code)] // Carried for full-screen control's model text (Task 3).
     pub detail: Option<String>,
+}
+
+impl From<ErrorCode> for HelperError {
+    fn from(error: ErrorCode) -> Self {
+        Self {
+            error,
+            detail: None,
+        }
+    }
+}
+
+/// A tool's refusal: its code and, when set, the model text that replaces
+/// the code's own (a helper detail, the other chat's title).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Failure {
+    pub code: ErrorCode,
+    pub message: Option<String>,
+}
+
+impl Failure {
+    pub(crate) fn with(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: Some(message.into()),
+        }
+    }
+}
+
+impl From<ErrorCode> for Failure {
+    fn from(code: ErrorCode) -> Self {
+        Self {
+            code,
+            message: None,
+        }
+    }
+}
+
+impl From<HelperError> for Failure {
+    fn from(e: HelperError) -> Self {
+        Self {
+            code: e.error,
+            message: e
+                .detail
+                .as_deref()
+                .and_then(detail_message)
+                .map(str::to_owned),
+        }
+    }
 }
 
 impl HelperError {
@@ -98,6 +179,9 @@ pub(crate) struct RelayReply {
     pub result: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorCode>,
+    /// Model text that replaces the code's own (`Failure::message`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[cfg(test)]
@@ -122,6 +206,7 @@ mod tests {
             id: "a".into(),
             result: None,
             error: Some(ErrorCode::WindowGone),
+            message: None,
         };
         assert_eq!(
             serde_json::to_string(&e).unwrap(),
@@ -131,6 +216,7 @@ mod tests {
             id: "a".into(),
             result: None,
             error: Some(ErrorCode::NotRunning),
+            message: None,
         };
         assert_eq!(
             serde_json::to_string(&n).unwrap(),
@@ -173,6 +259,36 @@ mod tests {
         assert_eq!(e.error, ErrorCode::Internal);
         assert_eq!(e.detail.as_deref(), Some("x"));
         assert_eq!(parse(r#"{"id":4}"#).error, ErrorCode::Internal);
+    }
+
+    #[test]
+    fn helper_details_become_model_text() {
+        let failure = |detail: Option<&str>| {
+            Failure::from(HelperError {
+                error: ErrorCode::Blocked,
+                detail: detail.map(str::to_owned),
+            })
+        };
+        let f = failure(Some("clipboard_needs_allow"));
+        assert_eq!(f.code, ErrorCode::Blocked);
+        assert_eq!(f.message.as_deref(), Some(CLIPBOARD_NEEDS_ALLOW));
+        assert!(CLIPBOARD_NEEDS_ALLOW.contains("Paste from Other Apps"));
+        let f = failure(Some("pointer_over_protected"));
+        assert_eq!(f.message.as_deref(), Some(POINTER_OVER_PROTECTED));
+        assert_eq!(failure(Some("brand_new")).message, None);
+        assert_eq!(failure(None).message, None);
+        assert!(screen_in_use("Fix the README").contains("“Fix the README”"));
+        assert_eq!(screen_in_use(" "), ErrorCode::InUse.message());
+        let reply = RelayReply {
+            id: "a".into(),
+            result: None,
+            error: Some(ErrorCode::Paused),
+            message: Some("m".into()),
+        };
+        assert_eq!(
+            serde_json::to_string(&reply).unwrap(),
+            r#"{"id":"a","error":"paused","message":"m"}"#
+        );
     }
 
     #[test]

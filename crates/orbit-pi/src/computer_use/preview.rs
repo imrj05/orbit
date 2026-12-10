@@ -4,8 +4,10 @@
 //! The host keeps one slot per session: the latest frame, replaced on every
 //! frame and never queued, or why the stream stopped. It streams only while
 //! the UI wants it (`set_preview_wanted(true)`: this session is on screen and
-//! its dock is visible). The target is the pinned window while its grant is
-//! live, else the window of the last successful action. `preview_start` and
+//! its dock is visible). The target is the current display while the session
+//! holds full-screen control (Orbit's own windows left out), else the pinned
+//! window while its grant is live, else the window of the last successful
+//! action. `preview_start` and
 //! `preview_stop` are fire-and-forget: queued on the helper's writer under the
 //! state lock, their replies dropped by the reader (no `calls` entry). Frames
 //! go only to this slot, never to the relay socket, pi or the model.
@@ -24,7 +26,9 @@ use super::{AppIdentity, RelayRequest};
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PreviewFrame {
     pub serial: u64,
+    /// The window's app; empty for a display (full-screen control).
     pub bundle: String,
+    /// The window id, or the display id when `bundle` is empty.
     pub window: u64,
     pub jpeg: Vec<u8>,
     pub size: [u32; 2],
@@ -92,6 +96,31 @@ pub(crate) enum ActedKind {
 /// (bundle id, window id).
 type WindowKey = (String, u64);
 
+/// What a stream shows: one app window, or a whole display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum StreamKey {
+    Window(WindowKey),
+    Display(u64),
+}
+
+impl StreamKey {
+    /// The id the helper's `preview` lines carry as `window`.
+    fn id(&self) -> u64 {
+        match self {
+            Self::Window((_, window)) => *window,
+            Self::Display(display) => *display,
+        }
+    }
+
+    /// Whether a revocation of `bundle` (`None`: everything) ends it.
+    fn hit_by(&self, bundle: Option<&str>) -> bool {
+        match self {
+            Self::Window((b, _)) => bundle.is_none_or(|want| want == b),
+            Self::Display(_) => bundle.is_none(),
+        }
+    }
+}
+
 /// A frame whose JPEG decodes to more than this is dropped. The helper caps
 /// its frames at 192 KiB; this is the host's own bound, with headroom.
 const MAX_FRAME_BYTES: usize = 256 * 1024;
@@ -104,10 +133,10 @@ pub(super) struct Preview {
     /// The window of the last successful action.
     followed: Option<WindowKey>,
     /// The stream the helper was last told to run, on helper generation `.0`.
-    streaming: Option<(u64, WindowKey)>,
+    streaming: Option<(u64, StreamKey)>,
     /// A target the helper stopped on its own (gone, blocked, locked): not
     /// restarted until the target changes or the window is acted on again.
-    halted: Option<WindowKey>,
+    halted: Option<StreamKey>,
     /// A thread is starting a helper for the stream.
     spawning: bool,
     /// Bumped on every slot change; a frame carries the value it set.
@@ -184,19 +213,22 @@ impl State {
         self.preview.slot = slot;
     }
 
-    /// The window to stream and its app's pid: none unless wanted; the
-    /// pinned window while its grant is live (and running), else the
-    /// followed one; none when that target was halted by the helper.
-    fn preview_target(&mut self) -> Option<(WindowKey, i32)> {
+    /// What to stream (with the window's app pid): none unless wanted; the
+    /// current display while full-screen control is on; else the pinned
+    /// window while its grant is live (and running), else the followed one;
+    /// none when that target was halted by the helper.
+    fn preview_target(&mut self) -> Option<(StreamKey, Option<i32>)> {
         let live = |key: &WindowKey| {
             let pid = self.grants.get(&key.0)?.pid?;
-            Some((key.clone(), pid))
+            Some((StreamKey::Window(key.clone()), Some(pid)))
         };
-        let target = if self.preview.wanted {
+        let target = if !self.preview.wanted {
+            None
+        } else if let Some(display) = self.screen.display() {
+            Some((StreamKey::Display(display), None))
+        } else {
             let pinned = self.preview.pinned.as_ref().and_then(live);
             pinned.or_else(|| self.preview.followed.as_ref().and_then(live))
-        } else {
-            None
         };
         if self.preview.halted.as_ref() != target.as_ref().map(|(key, _)| key) {
             self.preview.halted = None;
@@ -231,16 +263,25 @@ impl State {
                 false
             }
             Some((key, _)) if current.as_ref() == Some(&key) => false,
-            Some(((bundle, window), pid)) => {
+            Some((key, pid)) => {
                 let Some(gen) = gen else {
                     let spawn = !self.preview.spawning;
                     self.preview.spawning = true;
                     return spawn;
                 };
-                let cmd =
-                    json!({"cmd": "preview_start", "pid": pid, "bundle": bundle, "window": window});
+                let cmd = match &key {
+                    StreamKey::Window((bundle, window)) => {
+                        json!({"cmd": "preview_start", "pid": pid, "bundle": bundle, "window": window})
+                    }
+                    // Orbit's own windows are left out of the display.
+                    StreamKey::Display(display) => json!({
+                        "cmd": "preview_start",
+                        "display": display,
+                        "exclude_pid": std::process::id(),
+                    }),
+                };
                 if self.helper_send(cmd) {
-                    self.preview.streaming = Some((gen, (bundle, window)));
+                    self.preview.streaming = Some((gen, key));
                 }
                 false
             }
@@ -251,12 +292,17 @@ impl State {
     /// a late line of a replaced stream, another helper or another window is
     /// dropped.
     pub(super) fn preview_push(&mut self, gen: u64, push: Push) {
-        let Some((g, (bundle, window))) = self.preview.streaming.clone() else {
+        let Some((g, key)) = self.preview.streaming.clone() else {
             return;
         };
         if g != gen {
             return;
         }
+        let window = key.id();
+        let bundle = match &key {
+            StreamKey::Window((bundle, _)) => bundle.clone(),
+            StreamKey::Display(_) => String::new(),
+        };
         match push {
             Push::Frame {
                 window: w,
@@ -264,9 +310,11 @@ impl State {
                 size,
                 title,
             } if w == window => {
-                self.preview
-                    .titles
-                    .insert((bundle.clone(), window), title.clone());
+                if matches!(key, StreamKey::Window(_)) {
+                    self.preview
+                        .titles
+                        .insert((bundle.clone(), window), title.clone());
+                }
                 let serial = self.preview.serial + 1;
                 self.preview_slot(PreviewState::Live(PreviewFrame {
                     serial,
@@ -279,16 +327,15 @@ impl State {
             }
             Push::Stopped { window: w, reason } if w == window => {
                 self.preview.streaming = None;
-                if reason == PreviewStop::WindowGone {
-                    let key = (bundle.clone(), window);
+                if let (PreviewStop::WindowGone, StreamKey::Window(gone)) = (reason, &key) {
                     // A pin on a window that no longer exists falls back
                     // to following the agent.
-                    if self.preview.pinned.as_ref() == Some(&key) {
+                    if self.preview.pinned.as_ref() == Some(gone) {
                         self.preview.pinned = None;
                     }
-                    self.preview.gone.insert(key);
+                    self.preview.gone.insert(gone.clone());
                 }
-                self.preview.halted = Some((bundle, window));
+                self.preview.halted = Some(key);
                 self.preview_slot(PreviewState::Stopped { window, reason });
             }
             _ => {}
@@ -299,7 +346,7 @@ impl State {
     /// window the helper had stopped is tried again.
     fn preview_follow(&mut self, bundle: &str, window: u64) {
         let key = (bundle.to_owned(), window);
-        if self.preview.halted.as_ref() == Some(&key) {
+        if self.preview.halted == Some(StreamKey::Window(key.clone())) {
             self.preview.halted = None;
         }
         self.preview.gone.remove(&key);
@@ -322,11 +369,11 @@ impl State {
         let streamed = p
             .streaming
             .as_ref()
-            .filter(|(_, (b, _))| hit(b))
-            .map(|(_, (_, w))| *w);
+            .filter(|(_, key)| key.hit_by(bundle))
+            .map(|(_, key)| key.id());
         p.pinned = p.pinned.take().filter(|(b, _)| !hit(b));
         p.followed = p.followed.take().filter(|(b, _)| !hit(b));
-        p.halted = p.halted.take().filter(|(b, _)| !hit(b));
+        p.halted = p.halted.take().filter(|key| !key.hit_by(bundle));
         p.titles.retain(|(b, _), _| !hit(b));
         p.gone.retain(|(b, _)| !hit(b));
         if let Some(window) = shown.or(streamed) {
@@ -337,6 +384,30 @@ impl State {
         }
         // Queues `preview_stop`, or the start of a remaining target.
         self.preview_reconcile()
+    }
+
+    /// Full-screen control ended: a display frame on show becomes `Revoked`
+    /// and a halt on a display is forgotten. The caller reconciles: the
+    /// target falls back to the window rules.
+    pub(super) fn preview_screen_ended(&mut self) {
+        let p = &mut self.preview;
+        if matches!(p.halted, Some(StreamKey::Display(_))) {
+            p.halted = None;
+        }
+        let shown = match &p.slot {
+            PreviewState::Live(frame) if frame.bundle.is_empty() => Some(frame.window),
+            _ => None,
+        };
+        let streamed = match &p.streaming {
+            Some((_, StreamKey::Display(d))) => Some(*d),
+            _ => None,
+        };
+        if let Some(window) = shown.or(streamed) {
+            self.preview_slot(PreviewState::Stopped {
+                window,
+                reason: PreviewStop::Revoked,
+            });
+        }
     }
 }
 

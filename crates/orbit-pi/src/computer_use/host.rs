@@ -35,13 +35,15 @@ use anyhow::Context as _;
 use serde_json::Value;
 
 use super::preview::{self, Acted, Preview};
+use super::screen::{self, EndReason, FullControlEvent, ScreenState};
 use super::{
-    peer, relay, Action, AppIdentity, ErrorCode, Grants, HelperError, Locks, RelayCancel, RelayIn,
-    RelayReply, SessionId,
+    peer, relay, Action, AppIdentity, ErrorCode, Failure, Grants, HelperError, Locks, RelayCancel,
+    RelayIn, RelayReply, SessionId,
 };
 
-/// A relay line longer than this ends the connection (requests are small).
-const MAX_RELAY_LINE: u64 = 64 * 1024;
+/// A relay line longer than this ends the connection. Requests are small,
+/// except `write_clipboard` (≤ 100 000 UTF-16 units, JSON-escaped).
+const MAX_RELAY_LINE: u64 = 1024 * 1024;
 /// A helper line longer than this ends the helper (screenshots are bounded).
 const MAX_HELPER_LINE: u64 = 32 * 1024 * 1024;
 /// Consecutive helper timeouts after which the helper is taken as stuck and
@@ -61,7 +63,16 @@ pub(crate) enum HostEvent {
     Revoked(Vec<AppIdentity>),
     Failed(String),
     /// An app tool succeeded (after its grant re-check): what the dock draws.
+    /// A full-control action has an empty `app` and its display as `window`.
     Acted(Acted),
+    /// Full-screen control: its card, start, pause, resume and end.
+    FullControl(FullControlEvent),
+    /// The clipboard card for relay request `request`. A card withdrawn
+    /// (timeout, cancel) is `AccessWithdrawn` with the same id, as is a
+    /// full-control card.
+    ClipboardRequested {
+        request: String,
+    },
 }
 
 /// How a pending access card ended, sent to the request thread waiting on it.
@@ -121,13 +132,26 @@ pub(super) enum Guard<'a> {
     /// The grant must still exist with this pid (`None`: not running yet),
     /// at any level: `open_application`.
     Granted(&'a AppIdentity),
+    /// Full-screen control must be active under screen-lock generation
+    /// `gen`, and (`act`) not paused. Ending it voids the call.
+    Screen { gen: u64, act: bool },
+    /// The clipboard must be granted. Revoking it voids the call.
+    Clipboard,
+}
+
+/// What a helper command acts on, so the matching revocation voids it.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum CallOn {
+    Nothing,
+    App(String),
+    Screen,
+    Clipboard,
 }
 
 struct Call {
     gen: u64,
-    /// The app a screenshot/click acts on; revoking that app voids the call.
-    bundle: Option<String>,
-    reply: Sender<Result<Value, ErrorCode>>,
+    on: CallOn,
+    reply: Sender<Result<Value, HelperError>>,
 }
 
 #[derive(Default)]
@@ -141,8 +165,14 @@ pub(super) struct State {
     /// moved to `unclaimed` where it is dropped.
     pub claims: HashMap<String, u64>,
     /// Claims of grants dropped by a `state` section, waiting to be released
-    /// right after it (R1: never inside it). See [`Shared::revoked`].
+    /// right after it (R1: never inside it). See [`Shared::settle`].
     unclaimed: Vec<(String, u64)>,
+    /// Screen-lock generations dropped the same way.
+    pub unclaimed_screen: Vec<u64>,
+    /// Events a `state` section raised, emitted by [`Shared::settle`] after it.
+    pub outbox: Vec<HostEvent>,
+    /// Full-screen control and the clipboard grant.
+    pub screen: ScreenState,
     /// Keyed by (bundle, window id).
     pub shots: HashMap<(String, u64), Shot>,
     /// The window each bundle was last screenshotted in.
@@ -187,9 +217,13 @@ impl State {
         self.relay.as_ref().is_some_and(|r| r.conn == conn)
     }
 
-    /// Revokes every grant and forgets every screenshot; the preview stops
-    /// (`Revoked`).
+    /// Revokes every grant (full-screen control and the clipboard included)
+    /// and forgets every screenshot; the preview stops (`Revoked`).
     pub(super) fn revoke_all(&mut self) -> Vec<AppIdentity> {
+        // Full control first, without re-targeting the stream: the app
+        // revocation below reconciles it once, with nothing left to stream.
+        self.screen_take(EndReason::Revoked);
+        self.screen_revoke_clipboard();
         self.void_calls(None);
         self.shots.clear();
         self.last_window.clear();
@@ -235,19 +269,25 @@ impl State {
     /// Answers `not_granted` to every in-flight app command on `bundle` (all
     /// of them for `None`) and queues a helper cancel for each.
     fn void_calls(&mut self, bundle: Option<&str>) {
+        self.void_where(ErrorCode::NotGranted, |on| match (on, bundle) {
+            (CallOn::App(_), None) => true,
+            (CallOn::App(b), Some(want)) => b == want,
+            _ => false,
+        });
+    }
+
+    /// Answers `error` to every in-flight command whose target matches and
+    /// queues a helper cancel for each.
+    pub(super) fn void_where(&mut self, error: ErrorCode, hit: impl Fn(&CallOn) -> bool) {
         let ids: Vec<u64> = self
             .calls
             .iter()
-            .filter(|(_, c)| match (&c.bundle, bundle) {
-                (Some(_), None) => true,
-                (Some(b), Some(want)) => b == want,
-                (None, _) => false,
-            })
+            .filter(|(_, c)| hit(&c.on))
             .map(|(id, _)| *id)
             .collect();
         for id in ids {
             if let Some(call) = self.calls.remove(&id) {
-                let _ = call.reply.send(Err(ErrorCode::NotGranted));
+                let _ = call.reply.send(Err(error.into()));
                 self.send_cancel(id);
             }
         }
@@ -300,7 +340,7 @@ impl State {
             .collect();
         for id in ids {
             if let Some(call) = self.calls.remove(&id) {
-                let _ = call.reply.send(Err(ErrorCode::Timeout));
+                let _ = call.reply.send(Err(ErrorCode::Timeout.into()));
             }
         }
         eprintln!(
@@ -339,14 +379,36 @@ impl Shared {
     }
 
     /// Grants `revoked` were dropped (in a `state` section that has ended):
-    /// the claims that section set aside are released, each by the
-    /// generation read there, and the UI is told. Never call with `state`
-    /// held.
+    /// the claims that section set aside are released and the UI is told.
+    /// Never call with `state` held.
     pub(super) fn revoked(&self, revoked: Vec<AppIdentity>) {
-        let unclaimed = std::mem::take(&mut self.lock().unclaimed);
-        self.locks.release_apps(self.session, &unclaimed);
+        self.settle();
         if !revoked.is_empty() {
             self.emit(HostEvent::Revoked(revoked));
+        }
+    }
+
+    /// After a `state` section has ended: emits the events it raised and
+    /// releases the claims it set aside (apps and the screen, each by the
+    /// generation read there). Never call with `state` held (R1).
+    pub(super) fn settle(&self) {
+        let (apps, screens) = {
+            let mut st = self.lock();
+            // Emitted under the lock (a send never blocks), so two threads
+            // settling at once can never reorder them.
+            for event in st.outbox.drain(..) {
+                self.emit(event);
+            }
+            (
+                std::mem::take(&mut st.unclaimed),
+                std::mem::take(&mut st.unclaimed_screen),
+            )
+        };
+        if !apps.is_empty() {
+            self.locks.release_apps(self.session, &apps);
+        }
+        for gen in screens {
+            self.locks.release_screen(self.session, gen);
         }
     }
 
@@ -360,13 +422,27 @@ impl Shared {
         self: &Arc<Self>,
         relay_id: Option<&str>,
         guard: Option<Guard<'_>>,
-        mut cmd: Value,
+        cmd: Value,
     ) -> Result<Value, ErrorCode> {
+        self.helper_call_full(relay_id, guard, cmd)
+            .map_err(|f| f.code)
+    }
+
+    /// [`Self::helper_call`], keeping the model text a helper `detail` or a
+    /// guard gives (full-screen control, the clipboard).
+    pub(super) fn helper_call_full(
+        self: &Arc<Self>,
+        relay_id: Option<&str>,
+        guard: Option<Guard<'_>>,
+        mut cmd: Value,
+    ) -> Result<Value, Failure> {
         self.ensure_helper()?;
         let (tx, rx) = mpsc::channel();
-        let bundle = match &guard {
-            Some(Guard::Act(app, _) | Guard::Granted(app)) => Some(app.bundle.clone()),
-            None => None,
+        let on = match &guard {
+            Some(Guard::Act(app, _) | Guard::Granted(app)) => CallOn::App(app.bundle.clone()),
+            Some(Guard::Screen { .. }) => CallOn::Screen,
+            Some(Guard::Clipboard) => CallOn::Clipboard,
+            None => CallOn::Nothing,
         };
         let (id, gen) = {
             let mut st = self.lock();
@@ -378,18 +454,20 @@ impl Shared {
                 }
                 Some(Guard::Granted(app)) => {
                     if st.grants.get(&app.bundle).is_none_or(|g| g.pid != app.pid) {
-                        return Err(ErrorCode::NotGranted);
+                        return Err(ErrorCode::NotGranted.into());
                     }
                 }
+                Some(Guard::Screen { gen, act }) => st.screen.check(gen, act)?,
+                Some(Guard::Clipboard) => st.screen.check_clipboard()?,
                 None => {}
             }
             // A batch cancelled between its steps queues nothing more.
             if relay_id.is_some_and(|rid| st.batches.get(rid) == Some(&true)) {
-                return Err(ErrorCode::Cancelled);
+                return Err(ErrorCode::Cancelled.into());
             }
             // The helper may have exited since `ensure_helper`.
             let Some(gen) = st.helper.as_ref().map(|h| h.gen) else {
-                return Err(ErrorCode::Internal);
+                return Err(ErrorCode::Internal.into());
             };
             st.next_helper_id += 1;
             let id = st.next_helper_id;
@@ -399,16 +477,9 @@ impl Shared {
                 .as_ref()
                 .is_some_and(|h| h.queue.send(cmd).is_ok());
             if !queued {
-                return Err(ErrorCode::Internal);
+                return Err(ErrorCode::Internal.into());
             }
-            st.calls.insert(
-                id,
-                Call {
-                    gen,
-                    bundle,
-                    reply: tx,
-                },
-            );
+            st.calls.insert(id, Call { gen, on, reply: tx });
             if let Some(rid) = relay_id {
                 st.inflight.insert(rid.to_owned(), id);
             }
@@ -425,11 +496,12 @@ impl Shared {
                 } else {
                     st.send_cancel(id);
                     st.helper_timed_out(gen);
-                    Err(ErrorCode::Timeout)
+                    Err(ErrorCode::Timeout.into())
                 }
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(ErrorCode::Internal),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(ErrorCode::Internal.into()),
         };
+        let outcome = outcome.map_err(Failure::from);
         let mut st = self.lock();
         st.calls.remove(&id);
         if let Some(rid) = relay_id {
@@ -438,7 +510,7 @@ impl Shared {
             }
         }
         drop(st);
-        if matches!(outcome, Err(ErrorCode::Timeout)) {
+        if matches!(&outcome, Err(f) if f.code == ErrorCode::Timeout) {
             // The watchdog may have replaced the helper: a wanted stream is
             // started again on the next one.
             self.preview_sync();
@@ -450,6 +522,14 @@ impl Shared {
     /// the helper command the request is waiting on. Unknown ids are ignored.
     pub(super) fn cancel(&self, relay_id: &str) {
         let mut st = self.lock();
+        if st.screen_withdraw_card(relay_id) {
+            drop(st);
+            self.emit(HostEvent::AccessWithdrawn {
+                request: relay_id.to_owned(),
+            });
+            self.settle();
+            return;
+        }
         if let Some(pending) = st.access.remove(relay_id) {
             let _ = pending.answer.send(Answer::Cancelled);
             self.emit(HostEvent::AccessWithdrawn {
@@ -557,9 +637,11 @@ impl Shared {
             .collect();
         for id in ids {
             if let Some(call) = st.calls.remove(&id) {
-                let _ = call.reply.send(Err(ErrorCode::Internal));
+                let _ = call.reply.send(Err(ErrorCode::Internal.into()));
             }
         }
+        // Before `revoke_all`, so full control ends for the reason it did.
+        st.screen_take(EndReason::HelperExited);
         let revoked = st.revoke_all();
         drop(st);
         if !self.shutdown.load(Ordering::SeqCst) {
@@ -580,10 +662,11 @@ impl Shared {
         st.relay = None;
         st.resolving.clear();
         st.batches.clear();
-        let withdrawn: Vec<String> = st.access.keys().cloned().collect();
+        let mut withdrawn: Vec<String> = st.access.keys().cloned().collect();
         for (_, pending) in st.access.drain() {
             let _ = pending.answer.send(Answer::Cancelled);
         }
+        withdrawn.extend(st.screen_withdraw_all_cards());
         let targets: Vec<u64> = st.inflight.drain().map(|(_, id)| id).collect();
         // App commands are voided (and cancelled) by `revoke_all`; cancel the
         // rest (resolves) here.
@@ -788,8 +871,9 @@ impl Drop for ComputerUseHost {
                 let _ = pending.answer.send(Answer::Cancelled);
             }
             for (_, call) in st.calls.drain() {
-                let _ = call.reply.send(Err(ErrorCode::Cancelled));
+                let _ = call.reply.send(Err(ErrorCode::Cancelled.into()));
             }
+            st.screen_withdraw_all_cards();
         }
         // After the `state` section: every claim of this session goes.
         self.shared.locks.release_all(self.shared.session);
@@ -901,7 +985,7 @@ fn relay_reader(
                 // Registered here, in line order, so a cancel read next
                 // always finds it (see `relay::request_access`).
                 let access = request.tool == "request_access";
-                let batch = request.tool == "app_batch";
+                let batch = matches!(request.tool.as_str(), "app_batch" | "computer_batch");
                 if access {
                     shared.lock().resolving.insert(id.clone(), false);
                 } else if batch {
@@ -923,6 +1007,7 @@ fn relay_reader(
                         id,
                         result: None,
                         error: Some(ErrorCode::Internal),
+                        message: None,
                     };
                     write_line(&writer, &reply);
                 }
@@ -943,6 +1028,11 @@ fn helper_reader(shared: Arc<Shared>, gen: u64, mut child: Child, stdout: ChildS
             continue;
         };
         let Some(id) = reply.get("id").and_then(Value::as_u64) else {
+            // A watch-tap line (Esc Esc, a real mouse movement).
+            if let Some(event) = reply.get("screen_event").and_then(Value::as_str) {
+                screen::on_screen_event(&shared, gen, event);
+                continue;
+            }
             // A preview frame or stop: decoded here, off the lock; it never
             // touches `calls` or the watchdog count.
             if let Some(push) = preview::Push::parse(&reply) {
@@ -952,7 +1042,7 @@ fn helper_reader(shared: Arc<Shared>, gen: u64, mut child: Child, stdout: ChildS
         };
         let outcome = match reply.remove("result") {
             Some(result) => Ok(result),
-            None => Err(HelperError::from_reply(&reply).error),
+            None => Err(HelperError::from_reply(&reply)),
         };
         let mut st = shared.lock();
         if let Some(call) = st.calls.remove(&id) {

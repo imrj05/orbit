@@ -25,6 +25,7 @@ use super::sidebar::ComputerMark;
 use super::*;
 use crate::computer_permissions::ComputerPermissions;
 use crate::computer_use::host::{ComputerUseHost, HostEvent};
+use crate::computer_use::screen::FullControlEvent;
 use crate::computer_use::{AppIdentity, Level, Locks};
 use crate::theme::tokens::{button, ButtonSize, DynamicSpacing, IconSize, TextSize};
 use crate::ui::button::{Button, ButtonVariant};
@@ -315,6 +316,19 @@ impl OrbitApp {
                 HostEvent::Granted(_) | HostEvent::Revoked(_) | HostEvent::Acted(_) => {
                     self.apply_dock_event(&event, cx);
                 }
+                // No full-control or clipboard card is painted yet: refused
+                // at once, so the model is never left waiting on one.
+                HostEvent::FullControl(FullControlEvent::Requested { request }) => {
+                    if let Some(host) = &self.computer {
+                        host.answer_full_control(&request, false);
+                    }
+                }
+                HostEvent::ClipboardRequested { request } => {
+                    if let Some(host) = &self.computer {
+                        host.answer_clipboard(&request, false);
+                    }
+                }
+                HostEvent::FullControl(_) => {}
             }
         }
         cx.notify();
@@ -663,6 +677,12 @@ fn apply_parked_computer_events(
                 parked.computer_dock.set_apps(granted_names(host));
             }
             HostEvent::Acted(acted) => parked.computer_dock.on_acted(acted, Instant::now()),
+            // As for the active session: refused until the cards exist.
+            HostEvent::FullControl(FullControlEvent::Requested { request }) => {
+                host.answer_full_control(&request, false);
+            }
+            HostEvent::ClipboardRequested { request } => host.answer_clipboard(&request, false),
+            HostEvent::FullControl(_) => {}
         }
     }
     true
