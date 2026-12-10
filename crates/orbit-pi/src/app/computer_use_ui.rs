@@ -21,6 +21,7 @@
 //! and the card opens when the session is shown again. M1 grants every app of
 //! one request together.
 
+use super::sidebar::ComputerMark;
 use super::*;
 use crate::computer_permissions::ComputerPermissions;
 use crate::computer_use::host::{ComputerUseHost, HostEvent};
@@ -122,6 +123,12 @@ pub(crate) fn app_note(app: &AppIdentity) -> Option<String> {
     app.pid.is_none().then(|| tr!("computer_use.not_running"))
 }
 
+/// The names of the apps `host` has granted, in grant order. Takes the host's
+/// lock: call it on a `Granted` / `Revoked` event, never per frame.
+pub(super) fn granted_names(host: &ComputerUseHost) -> Vec<String> {
+    host.granted().into_iter().map(|app| app.name).collect()
+}
+
 impl OrbitApp {
     /// Drop the active host (revoking its grants), its card and its dock
     /// state: a new process starts with none of them.
@@ -144,6 +151,52 @@ impl OrbitApp {
         self.computer_access = access;
         self.computer_access_focus_pending = self.computer_access.is_some();
         self.adopt_computer_dock(dock);
+    }
+
+    /// The apps session `session` (its file; the on-screen session's own
+    /// path for the live one) controls, joined with ", ". Read from the
+    /// dock's cache, so it is cheap to call while painting.
+    pub(crate) fn controlling(&self, session: &Path) -> Option<String> {
+        let dock = if self.current_session_path.as_deref() == Some(session) {
+            &self.computer_dock
+        } else {
+            &self.lives.get(session)?.computer_dock
+        };
+        dock.controlling()
+    }
+
+    /// The sidebar's app-control line per session: "Waiting for your
+    /// approval" for a parked session whose card waits (the on-screen card
+    /// speaks for itself), else "Controlling <apps>" while it holds grants.
+    pub(crate) fn sidebar_computer_marks(&self) -> HashMap<PathBuf, ComputerMark> {
+        let mut marks = HashMap::new();
+        for (path, parked) in &self.lives {
+            if parked.computer_access.is_some() {
+                marks.insert(path.clone(), ComputerMark::Waiting);
+            } else if let Some(apps) = parked.computer_dock.controlling() {
+                marks.insert(path.clone(), ComputerMark::Controlling(apps));
+            }
+        }
+        if let Some(path) = &self.current_session_path {
+            if let Some(apps) = self.computer_dock.controlling() {
+                marks.insert(path.clone(), ComputerMark::Controlling(apps));
+            }
+        }
+        marks
+    }
+
+    /// The row menu's Stop: every grant of that one session ends, now,
+    /// without a question; other sessions keep theirs.
+    pub(crate) fn stop_computer_on(&mut self, session: &Path, cx: &mut Context<Self>) {
+        if self.current_session_path.as_deref() == Some(session) {
+            self.stop_computer_use(cx);
+        } else if let Some(parked) = self.lives.get_mut(session) {
+            if let Some(host) = &parked.computer {
+                host.revoke_all();
+            }
+            parked.computer_dock.set_granted(false);
+            cx.notify();
+        }
     }
 
     /// Heartbeat: drain every host, the active session's and each parked
@@ -565,8 +618,9 @@ fn apply_parked_computer_events(
             }
             // A parked session's dock keeps count; it never opens itself
             // while the session is not on screen.
-            HostEvent::Granted(_) => parked.computer_dock.set_granted(true),
-            HostEvent::Revoked(_) => parked.computer_dock.set_granted(!host.granted().is_empty()),
+            HostEvent::Granted(_) | HostEvent::Revoked(_) => {
+                parked.computer_dock.set_apps(granted_names(host));
+            }
             HostEvent::Acted(acted) => parked.computer_dock.on_acted(acted, Instant::now()),
         }
     }

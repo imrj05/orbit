@@ -36,6 +36,9 @@ pub(crate) struct ComputerDock {
     /// The session holds at least one grant (refreshed from the host on
     /// `Granted` / `Revoked`).
     granted: bool,
+    /// The granted apps' names, cached from the host on `Granted` /
+    /// `Revoked` so the sidebar reads them without taking the host's lock.
+    apps: Vec<String>,
 }
 
 impl ComputerDock {
@@ -60,9 +63,24 @@ impl ComputerDock {
         self.stopped = true;
     }
 
-    /// Whether the session still holds a grant.
+    /// Whether the session still holds a grant. No grant clears the cached
+    /// app names too.
     pub(crate) fn set_granted(&mut self, granted: bool) {
         self.granted = granted;
+        if !granted {
+            self.apps.clear();
+        }
+    }
+
+    /// The host's granted apps, by name (refreshed on `Granted` / `Revoked`).
+    pub(crate) fn set_apps(&mut self, apps: Vec<String>) {
+        self.granted = !apps.is_empty();
+        self.apps = apps;
+    }
+
+    /// The apps this session controls, joined with ", "; `None` with none.
+    pub(crate) fn controlling(&self) -> Option<String> {
+        (!self.apps.is_empty()).then(|| self.apps.join(", "))
     }
 
     pub(crate) fn granted(&self) -> bool {

@@ -395,6 +395,7 @@ impl Render for OrbitApp {
         let review_marks: Rc<HashMap<PathBuf, crate::app::ReviewMark>> =
             Rc::new(self.awaiting_review.clone());
         let session_statuses = Rc::new(self.sidebar_session_statuses());
+        let computer_marks = Rc::new(self.sidebar_computer_marks());
         // Pinned header for the expanded workspace group currently at the top
         // of the session list: it stays there while that group's own sessions
         // scroll, and the next group's header pushes it away (see
@@ -432,6 +433,7 @@ impl Render for OrbitApp {
                     &branches,
                     &review_marks,
                     &session_statuses,
+                    &computer_marks,
                     session_menu.as_ref().as_ref(),
                     workspace_menu.as_ref().as_ref(),
                     // The overlay is a second paint of a header that already
@@ -1085,6 +1087,7 @@ impl Render for OrbitApp {
                                                                     &branches,
                                                                     &review_marks,
                                                                     &session_statuses,
+                                                                    &computer_marks,
                                                                     session_menu.as_ref().as_ref(),
                                                                     row_workspace_menu,
                                                                     &SidebarDragPaint {

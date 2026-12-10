@@ -23,6 +23,7 @@
 //! No app icon in the header: the host has no icon source, and a generic
 //! glyph would pretend otherwise.
 
+use super::computer_use_ui::granted_names;
 use super::*;
 use crate::computer_dock::ComputerDock;
 use crate::computer_use::host::HostEvent;
@@ -183,16 +184,21 @@ impl OrbitApp {
     pub(super) fn apply_dock_event(&mut self, event: &HostEvent, cx: &mut Context<Self>) {
         match event {
             HostEvent::Granted(_) => {
-                if self.computer_dock.on_granted() {
+                let open = self.computer_dock.on_granted();
+                if let Some(host) = &self.computer {
+                    self.computer_dock.set_apps(granted_names(host));
+                }
+                if open {
                     self.show_computer_dock(cx);
                 }
             }
             HostEvent::Revoked(_) => {
-                let granted = self
+                let apps = self
                     .computer
                     .as_ref()
-                    .is_some_and(|host| !host.granted().is_empty());
-                self.computer_dock.set_granted(granted);
+                    .map(granted_names)
+                    .unwrap_or_default();
+                self.computer_dock.set_apps(apps);
             }
             HostEvent::Acted(acted) => {
                 self.computer_dock.on_acted(acted.clone(), Instant::now());
@@ -1046,6 +1052,120 @@ mod tests {
                 Some("Waiting for the agent's first action")
             );
         });
+    }
+
+    #[gpui::test]
+    fn the_row_mark_follows_grants(cx: &mut gpui::TestAppContext) {
+        let (dir, mut guard) = granted_host("");
+        let (app, session) = app_on_session(cx, dir.path(), &mut guard);
+        let path = session.path.clone();
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                assert_eq!(app.controlling(&path).as_deref(), Some("TextEdit"));
+                assert_eq!(
+                    app.sidebar_computer_marks()
+                        .get(&path)
+                        .map(|mark| mark.text())
+                        .as_deref(),
+                    Some("Controlling TextEdit")
+                );
+                app.computer.as_ref().expect("host").revoke_all();
+            });
+        });
+        until(cx, &app, "the mark goes with the grant", |app, _| {
+            app.controlling(&path).is_none()
+        });
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                assert!(app.sidebar_computer_marks().is_empty());
+                // A parked session whose card waits says so on its row.
+                app.park_active_session();
+                let parked = app.lives.get_mut(&path).expect("parked");
+                parked.computer_access =
+                    Some(super::super::computer_use_ui::PendingComputerAccess {
+                        request: "r1".into(),
+                        apps: Vec::new(),
+                        highlight: 0,
+                        armed_at: Instant::now(),
+                    });
+                assert_eq!(
+                    app.sidebar_computer_marks()
+                        .get(&path)
+                        .map(|mark| mark.text())
+                        .as_deref(),
+                    Some("Waiting for your approval")
+                );
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn the_row_menu_stop_revokes_a_parked_session(cx: &mut gpui::TestAppContext) {
+        let (dir, mut parked_guard) = granted_host("");
+        let (live_dir, mut live_guard) = granted_host("");
+        let (app, session) = app_on_session(cx, dir.path(), &mut parked_guard);
+        let live = live_dir.path().join("live.jsonl");
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.park_active_session();
+                app.current_session_path = Some(live.clone());
+                app.computer = live_guard.host.take();
+            });
+        });
+        until(cx, &app, "the live session controls TextEdit", |app, _| {
+            app.controlling(&live).is_some()
+        });
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                assert_eq!(app.controlling(&session.path).as_deref(), Some("TextEdit"));
+                let menu = SessionMenu {
+                    path: session.path.clone(),
+                    title: session.title.clone(),
+                    deletable: false,
+                    at: None,
+                    reorderable: false,
+                    can_move_up: false,
+                    can_move_down: false,
+                    controlling: app.controlling(&session.path).is_some(),
+                    cursor: Default::default(),
+                };
+                assert!(super::super::sidebar::session_menu_items(&menu)
+                    .contains(&(super::super::sidebar::RowMenuItem::StopComputer, true)));
+                app.session_menu = Some(menu);
+                app.on_menu_stop_computer(cx);
+                assert!(app.session_menu.is_none(), "the menu closes");
+                let parked = app.lives.get(&session.path).expect("still parked");
+                assert!(parked
+                    .computer
+                    .as_ref()
+                    .expect("its host")
+                    .granted()
+                    .is_empty());
+                assert_eq!(app.controlling(&session.path), None);
+                assert_eq!(
+                    app.computer.as_ref().expect("live host").granted().len(),
+                    1,
+                    "the live session keeps its grant"
+                );
+                assert_eq!(app.controlling(&live).as_deref(), Some("TextEdit"));
+            });
+        });
+        // A menu without a grant behind it offers no Stop.
+        let menu = SessionMenu {
+            path: session.path.clone(),
+            title: session.title.clone(),
+            deletable: false,
+            at: None,
+            reorderable: false,
+            can_move_up: false,
+            can_move_down: false,
+            controlling: false,
+            cursor: Default::default(),
+        };
+        assert!(!super::super::sidebar::session_menu_items(&menu)
+            .iter()
+            .any(|(item, _)| *item == super::super::sidebar::RowMenuItem::StopComputer));
+        drop((dir, live_dir));
     }
 
     #[gpui::test]

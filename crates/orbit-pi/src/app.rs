@@ -4470,6 +4470,9 @@ struct SessionMenu {
     /// painted disabled instead of quietly doing nothing.
     can_move_up: bool,
     can_move_down: bool,
+    /// Whether the session holds app-control grants, resolved when the menu
+    /// opens: the menu then offers Stop controlling apps.
+    controlling: bool,
     /// The keyboard cursor over [`session_menu_items`]; ignored by `==`.
     cursor: crate::ui::menu::MenuCursor,
 }
