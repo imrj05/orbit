@@ -360,6 +360,8 @@ enum WatchEvent: String, Sendable { case stop, pause }
 
     static func resume() {
         if halt == .paused { halt = nil }
+        // A movement right after Resume is a new pause, not one throttled away.
+        lastPause = nil
     }
 
     static func requireRunning() throws {

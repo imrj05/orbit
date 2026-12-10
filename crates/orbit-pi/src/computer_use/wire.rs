@@ -62,6 +62,17 @@ pub(crate) const CLIPBOARD_NEEDS_ALLOW: &str = "macOS asks before another app re
 /// A full-control tool called while this chat does not hold full control.
 pub(crate) const FULL_CONTROL_INACTIVE: &str =
     "Full-screen control is not active for this chat. Call request_full_control first.";
+/// A second `request_full_control` while one waits for its card.
+pub(crate) const FULL_CONTROL_ALREADY_ASKING: &str =
+    "A full-control request is already waiting for the person's answer.";
+/// A full-control action whose control ended while the helper worked.
+pub(crate) const CONTROL_ENDED_MIDWAY: &str = "Control ended while this action was in progress; it may or may not have happened. Take a screenshot to check.";
+/// A clipboard tool while Settings has the clipboard off.
+pub(crate) const CLIPBOARD_OFF: &str =
+    "Clipboard access is off. The person can enable it in Settings → Permissions.";
+/// `write_clipboard` over 100 000 UTF-16 units.
+pub(crate) const CLIPBOARD_TOO_LONG: &str =
+    "The text is too long for the clipboard (limit 100 000 characters).";
 /// A clipboard command whose grant ended while the helper worked.
 pub(crate) const CLIPBOARD_ENDED: &str =
     "Clipboard access for this chat ended. Call the clipboard tool again to ask the person.";

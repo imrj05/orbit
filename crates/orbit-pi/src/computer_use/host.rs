@@ -151,7 +151,7 @@ pub(super) enum CallOn {
 struct Call {
     gen: u64,
     on: CallOn,
-    reply: Sender<Result<Value, HelperError>>,
+    reply: Sender<Result<Value, Failure>>,
 }
 
 #[derive(Default)]
@@ -269,7 +269,7 @@ impl State {
     /// Answers `not_granted` to every in-flight app command on `bundle` (all
     /// of them for `None`) and queues a helper cancel for each.
     fn void_calls(&mut self, bundle: Option<&str>) {
-        self.void_where(ErrorCode::NotGranted, |on| match (on, bundle) {
+        self.void_where(ErrorCode::NotGranted.into(), |on| match (on, bundle) {
             (CallOn::App(_), None) => true,
             (CallOn::App(b), Some(want)) => b == want,
             _ => false,
@@ -278,7 +278,7 @@ impl State {
 
     /// Answers `error` to every in-flight command whose target matches and
     /// queues a helper cancel for each.
-    pub(super) fn void_where(&mut self, error: ErrorCode, hit: impl Fn(&CallOn) -> bool) {
+    pub(super) fn void_where(&mut self, error: Failure, hit: impl Fn(&CallOn) -> bool) {
         let ids: Vec<u64> = self
             .calls
             .iter()
@@ -287,7 +287,7 @@ impl State {
             .collect();
         for id in ids {
             if let Some(call) = self.calls.remove(&id) {
-                let _ = call.reply.send(Err(error.into()));
+                let _ = call.reply.send(Err(error.clone()));
                 self.send_cancel(id);
             }
         }
@@ -343,6 +343,9 @@ impl State {
                 let _ = call.reply.send(Err(ErrorCode::Timeout.into()));
             }
         }
+        // Full control watched through that helper's tap: it ends (the
+        // caller settles, releasing the screen claim).
+        self.screen_take(EndReason::HelperExited);
         eprintln!(
             "[orbit] the computer-use helper stopped answering; it was stopped and will restart"
         );
@@ -358,6 +361,12 @@ pub(super) struct Shared {
     refusal_logged: AtomicBool,
     /// How long one helper command may take, in milliseconds.
     helper_timeout_ms: AtomicU64,
+    /// How long a full-control or clipboard card waits, in milliseconds.
+    card_timeout_ms: AtomicU64,
+    /// Tests only: the policy's `autonomous` capabilities, instead of the
+    /// policy file.
+    #[cfg(test)]
+    test_capabilities: Mutex<Vec<&'static str>>,
     /// The app-wide lock map, shared with every other session's host. Never
     /// taken with `state` held.
     pub locks: Locks,
@@ -368,6 +377,27 @@ pub(super) struct Shared {
 impl Shared {
     pub(super) fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How long a full-control or clipboard card waits for the person.
+    pub(super) fn card_timeout(&self) -> Duration {
+        Duration::from_millis(self.card_timeout_ms.load(Ordering::Relaxed))
+    }
+
+    /// Whether Settings has autonomous capability `cap` on. Reads the policy
+    /// file: never call with `state` held. Unreadable is off.
+    pub(super) fn capability_on(&self, cap: &str) -> bool {
+        #[cfg(test)]
+        {
+            let caps = self
+                .test_capabilities
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            caps.contains(&cap)
+        }
+        #[cfg(not(test))]
+        crate::computer_permissions::ComputerPermissions::load()
+            .is_ok_and(|policy| policy.autonomous_enabled(cap))
     }
 
     pub(super) fn shutting_down(&self) -> bool {
@@ -501,7 +531,6 @@ impl Shared {
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(ErrorCode::Internal.into()),
         };
-        let outcome = outcome.map_err(Failure::from);
         let mut st = self.lock();
         st.calls.remove(&id);
         if let Some(rid) = relay_id {
@@ -511,8 +540,10 @@ impl Shared {
         }
         drop(st);
         if matches!(&outcome, Err(f) if f.code == ErrorCode::Timeout) {
-            // The watchdog may have replaced the helper: a wanted stream is
-            // started again on the next one.
+            // The watchdog may have replaced the helper (ending full
+            // control): its claim goes, and a wanted stream is started again
+            // on the next one.
+            self.settle();
             self.preview_sync();
         }
         outcome
@@ -725,6 +756,9 @@ impl ComputerUseHost {
             shutdown: AtomicBool::new(false),
             refusal_logged: AtomicBool::new(false),
             helper_timeout_ms: AtomicU64::new(relay::HELPER_TIMEOUT.as_millis() as u64),
+            card_timeout_ms: AtomicU64::new(relay::ACCESS_TIMEOUT.as_millis() as u64),
+            #[cfg(test)]
+            test_capabilities: Mutex::new(vec!["clipboard"]),
             locks,
             session: SessionId::next(),
         });
@@ -841,6 +875,24 @@ impl ComputerUseHost {
     pub(crate) fn revoke_all(&self) {
         let revoked = self.shared.lock().revoke_all();
         self.shared.revoked(revoked);
+    }
+
+    /// Shortens the full-control and clipboard card timeout (tests only).
+    #[cfg(test)]
+    pub(crate) fn set_card_timeout(&self, timeout: Duration) {
+        self.shared
+            .card_timeout_ms
+            .store(timeout.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// The `autonomous` capabilities Settings has on (tests only).
+    #[cfg(test)]
+    pub(crate) fn set_capabilities(&self, caps: Vec<&'static str>) {
+        *self
+            .shared
+            .test_capabilities
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = caps;
     }
 
     /// Shortens the helper timeout (tests only).
@@ -1042,7 +1094,7 @@ fn helper_reader(shared: Arc<Shared>, gen: u64, mut child: Child, stdout: ChildS
         };
         let outcome = match reply.remove("result") {
             Some(result) => Ok(result),
-            None => Err(HelperError::from_reply(&reply)),
+            None => Err(Failure::from(HelperError::from_reply(&reply))),
         };
         let mut st = shared.lock();
         if let Some(call) = st.calls.remove(&id) {

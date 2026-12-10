@@ -74,7 +74,8 @@ struct ServeRequest: Sendable {
     let display: CGDirectDisplayID?
     let excludePid: pid_t?
 
-    static let lineLimit = 64 * 1024
+    // Room for `clipboard_write` of 100 000 UTF-16 units, JSON-escaped.
+    static let lineLimit = 1024 * 1024
 
     init?(line: String) {
         guard line.utf8.count <= Self.lineLimit,

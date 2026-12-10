@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 
 use super::host::{CallOn, ComputerUseHost, Guard, HostEvent, Shared, Shot, State};
 use super::preview::{Acted, ActedKind};
-use super::relay::{numbers, str_param, to_points, ACCESS_TIMEOUT};
+use super::relay::{numbers, str_param, to_points};
 use super::wire::{self, Failure};
 use super::{ErrorCode, RelayRequest};
 
@@ -35,9 +35,6 @@ const MAX_KEY_REPEAT: u64 = 50;
 const MAX_SCROLL: f64 = 2000.0;
 /// `write_clipboard` text limit, in UTF-16 code units.
 const MAX_CLIPBOARD_UNITS: usize = 100_000;
-/// The helper ignores a command line longer than this (`ServeRequest.lineLimit`),
-/// so a longer `clipboard_write` would only time out: refused here instead.
-const HELPER_LINE_LIMIT: usize = 64 * 1024;
 /// `computer_batch` step limit.
 const MAX_BATCH_STEPS: usize = 20;
 /// Tools a `computer_batch` step may name. `screenshot` only last.
@@ -118,23 +115,30 @@ struct Active {
 }
 
 enum Phase {
+    /// Reserved by one `request_full_control` while it probes the helper
+    /// and claims the screen, so a second one is refused at once. Only the
+    /// thread that set it clears it (on failure) or moves it on.
+    Claiming,
     /// The card is up; the screen is claimed under `gen`.
     Asking {
         card: Card,
         gen: u64,
     },
     /// Allowed: the watch tap and the display list are being set up.
+    /// `paused`: a pause line arrived meanwhile, applied once active.
     Starting {
         gen: u64,
+        paused: bool,
     },
     Active(Active),
 }
 
 impl Phase {
-    fn gen(&self) -> u64 {
+    fn gen(&self) -> Option<u64> {
         match self {
-            Self::Asking { gen, .. } | Self::Starting { gen } => *gen,
-            Self::Active(active) => active.gen,
+            Self::Claiming => None,
+            Self::Asking { gen, .. } | Self::Starting { gen, .. } => Some(*gen),
+            Self::Active(active) => Some(active.gen),
         }
     }
 }
@@ -212,10 +216,13 @@ impl State {
         ) {
             return false;
         }
-        if let Some(phase) = self.screen.phase.take() {
-            self.unclaimed_screen.push(phase.gen());
+        if let Some(gen) = self.screen.phase.take().as_ref().and_then(Phase::gen) {
+            self.unclaimed_screen.push(gen);
         }
-        self.void_where(ErrorCode::Cancelled, |on| *on == CallOn::Screen);
+        self.void_where(
+            Failure::with(ErrorCode::Cancelled, wire::CONTROL_ENDED_MIDWAY),
+            |on| *on == CallOn::Screen,
+        );
         // Overtakes the helper's queue; a no-op when no helper runs.
         self.helper_send(json!({"cmd": "watch_stop"}));
         self.outbox
@@ -233,20 +240,26 @@ impl State {
     }
 
     /// The person moved the mouse: new actions get `paused` until Resume.
+    /// While starting it is remembered and applied once active.
     fn screen_pause(&mut self) {
-        if let Some(Phase::Active(active)) = &mut self.screen.phase {
-            if !active.paused {
+        match &mut self.screen.phase {
+            Some(Phase::Active(active)) if !active.paused => {
                 active.paused = true;
                 self.outbox
                     .push(HostEvent::FullControl(FullControlEvent::Paused));
             }
+            Some(Phase::Starting { paused, .. }) => *paused = true,
+            _ => {}
         }
     }
 
     /// Ends the clipboard grant and voids its in-flight commands.
     pub(super) fn screen_revoke_clipboard(&mut self) {
         self.screen.clipboard = false;
-        self.void_where(ErrorCode::NotGranted, |on| *on == CallOn::Clipboard);
+        self.void_where(
+            Failure::with(ErrorCode::NotGranted, wire::CLIPBOARD_ENDED),
+            |on| *on == CallOn::Clipboard,
+        );
     }
 
     /// Withdraws the full-control or clipboard card of relay request `id`
@@ -334,7 +347,7 @@ impl ComputerUseHost {
                 return;
             };
             if allow {
-                st.screen.phase = Some(Phase::Starting { gen });
+                st.screen.phase = Some(Phase::Starting { gen, paused: false });
                 let _ = card.answer.send(CardAnswer::Allow);
             } else {
                 st.unclaimed_screen.push(gen);
@@ -449,9 +462,13 @@ pub(super) fn route(
         "computer_batch" => batch(shared, request),
         "read_clipboard" => clipboard(shared, conn, request, None),
         "write_clipboard" => {
+            // Before any card: a refusal the person could not fix by allowing.
             let text = str_param(&request.params, "text")?;
             if text.encode_utf16().count() > MAX_CLIPBOARD_UNITS {
-                return Err(ErrorCode::UnsupportedByApp.into());
+                return Err(Failure::with(
+                    ErrorCode::UnsupportedByApp,
+                    wire::CLIPBOARD_TOO_LONG,
+                ));
             }
             clipboard(shared, conn, request, Some(text))
         }
@@ -486,25 +503,47 @@ fn request_full_control(
     request: &RelayRequest,
 ) -> Result<Value, Failure> {
     {
-        let st = shared.lock();
+        let mut st = shared.lock();
         match &st.screen.phase {
             Some(Phase::Active(active)) => return Ok(granted(active)),
-            Some(_) => return Err(ErrorCode::Internal.into()),
-            None => {}
+            Some(_) => {
+                return Err(Failure::with(
+                    ErrorCode::Cancelled,
+                    wire::FULL_CONTROL_ALREADY_ASKING,
+                ))
+            }
+            None => st.screen.phase = Some(Phase::Claiming),
         }
     }
-    shared.helper_call_full(Some(&request.id), None, json!({"cmd": "displays"}))?;
+    // Gives the reservation back when this request ends before the card.
+    let unreserve = || {
+        let mut st = shared.lock();
+        if matches!(st.screen.phase, Some(Phase::Claiming)) {
+            st.screen.phase = None;
+        }
+    };
+    if let Err(failure) =
+        shared.helper_call_full(Some(&request.id), None, json!({"cmd": "displays"}))
+    {
+        unreserve();
+        return Err(failure);
+    }
     // Not under `state`: the lock map is a leaf (R1).
-    let gen = shared
-        .locks
-        .claim_screen(shared.session)
-        .map_err(|chat| Failure::with(ErrorCode::InUse, wire::screen_in_use(&chat)))?;
+    let gen = match shared.locks.claim_screen(shared.session) {
+        Ok(gen) => gen,
+        Err(chat) => {
+            unreserve();
+            return Err(Failure::with(ErrorCode::InUse, wire::screen_in_use(&chat)));
+        }
+    };
     let (tx, rx) = mpsc::channel();
     {
         let mut st = shared.lock();
-        // The relay may have gone, or another request raced this one, while
-        // the helper answered.
-        if !st.relay_is(conn) || st.screen.phase.is_some() {
+        // The relay may have gone while the helper answered.
+        if !st.relay_is(conn) || !matches!(st.screen.phase, Some(Phase::Claiming)) {
+            if matches!(st.screen.phase, Some(Phase::Claiming)) {
+                st.screen.phase = None;
+            }
             st.unclaimed_screen.push(gen);
             drop(st);
             shared.settle();
@@ -521,7 +560,7 @@ fn request_full_control(
             request: request.id.clone(),
         }));
     }
-    let answer = match rx.recv_timeout(ACCESS_TIMEOUT) {
+    let answer = match rx.recv_timeout(shared.card_timeout()) {
         Ok(answer) => answer,
         Err(_) => {
             let mut st = shared.lock();
@@ -548,7 +587,7 @@ fn request_full_control(
     let started = start(shared, request, gen);
     if started.is_err() {
         let mut st = shared.lock();
-        if matches!(st.screen.phase, Some(Phase::Starting { gen: g }) if g == gen) {
+        if matches!(st.screen.phase, Some(Phase::Starting { gen: g, .. }) if g == gen) {
             st.screen.phase = None;
             st.unclaimed_screen.push(gen);
         }
@@ -570,12 +609,13 @@ fn start(shared: &Arc<Shared>, request: &RelayRequest, gen: u64) -> Result<Value
     let (reply, spawn) = {
         let mut st = shared.lock();
         // Stopped, revoked or Esc Esc'd while the helper set up.
-        if !matches!(st.screen.phase, Some(Phase::Starting { gen: g }) if g == gen) {
-            return Err(ErrorCode::Cancelled.into());
-        }
+        let paused = match st.screen.phase {
+            Some(Phase::Starting { gen: g, paused }) if g == gen => paused,
+            _ => return Err(ErrorCode::Cancelled.into()),
+        };
         let active = Active {
             gen,
-            paused: false,
+            paused,
             tap,
             display: main,
             displays,
@@ -585,6 +625,10 @@ fn start(shared: &Arc<Shared>, request: &RelayRequest, gen: u64) -> Result<Value
         st.screen.phase = Some(Phase::Active(active));
         st.outbox
             .push(HostEvent::FullControl(FullControlEvent::Started { tap }));
+        if paused {
+            st.outbox
+                .push(HostEvent::FullControl(FullControlEvent::Paused));
+        }
         (reply, st.preview_reconcile())
     };
     shared.settle();
@@ -632,6 +676,9 @@ fn switch_display(shared: &Arc<Shared>, request: &RelayRequest) -> Result<Value,
             return Err(ErrorCode::Internal.into());
         }
         active.display = display;
+        // Its old shot may be stale (the person may have changed it since):
+        // the next action needs a fresh screenshot.
+        active.shots.remove(&display);
         st.preview_reconcile()
     };
     if spawn {
@@ -667,13 +714,19 @@ fn screenshot(shared: &Arc<Shared>, request: &RelayRequest) -> Result<Value, Fai
     if frame[2] <= 0.0 || frame[3] <= 0.0 {
         return Err(ErrorCode::WindowGone.into());
     }
+    // Ended meanwhile: the image is still what the screen showed, so it is
+    // returned; only the record and the dock's report are skipped.
     let spawn = {
         let mut st = shared.lock();
-        let active = st.screen.active_mut(gen)?;
-        active.shots.insert(display, Shot { frame, size });
-        let switched = std::mem::replace(&mut active.display, display) != display;
-        st.outbox.push(acted(ActedKind::Screenshot, display, None));
-        switched && st.preview_reconcile()
+        match st.screen.active_mut(gen) {
+            Ok(active) => {
+                active.shots.insert(display, Shot { frame, size });
+                let switched = std::mem::replace(&mut active.display, display) != display;
+                st.outbox.push(acted(ActedKind::Screenshot, display, None));
+                switched && st.preview_reconcile()
+            }
+            Err(_) => false,
+        }
     };
     shared.settle();
     if spawn {
@@ -757,9 +810,10 @@ fn act(
         match &result {
             Err(f) if f.code == ErrorCode::Paused => st.screen_pause(),
             Err(_) => {}
+            // The helper did it: the model is told so even if control ended
+            // meanwhile; only the dock's report is skipped then.
+            Ok(_) if st.screen.active_mut(gen).is_err() => {}
             Ok(_) => {
-                // Ended while the helper acted: never report it as done.
-                st.screen.active_mut(gen)?;
                 if let Some((kind, point)) = report {
                     let point = point.and_then(|(x, y)| fraction(shot, x, y));
                     st.outbox.push(acted(kind, display, point));
@@ -1005,13 +1059,8 @@ fn clipboard(
         Some(text) => json!({"cmd": "clipboard_write", "text": text}),
         None => json!({"cmd": "clipboard_read"}),
     };
-    // With room for the `id` the call adds.
-    if cmd.to_string().len() + 32 > HELPER_LINE_LIMIT {
-        return Err(ErrorCode::UnsupportedByApp.into());
-    }
+    // Done by the helper: the result stands even if the grant ended since.
     let result = shared.helper_call_full(Some(&request.id), Some(Guard::Clipboard), cmd)?;
-    // Revoked while the helper worked: the model must not be told it did.
-    shared.lock().screen.check_clipboard()?;
     match text {
         Some(_) => Ok(json!({})),
         None => {
@@ -1025,11 +1074,19 @@ fn clipboard(
 }
 
 /// The clipboard grant, asking with the card (5 min) when there is none.
+/// No card while Settings has the clipboard off: `blocked`.
 fn ensure_clipboard(
     shared: &Arc<Shared>,
     conn: u64,
     request: &RelayRequest,
 ) -> Result<(), Failure> {
+    if shared.lock().screen.clipboard {
+        return Ok(());
+    }
+    // Off the lock: it reads the policy file.
+    if !shared.capability_on("clipboard") {
+        return Err(Failure::with(ErrorCode::Blocked, wire::CLIPBOARD_OFF));
+    }
     let (tx, rx) = mpsc::channel();
     {
         let mut st = shared.lock();
@@ -1050,7 +1107,7 @@ fn ensure_clipboard(
             request: request.id.clone(),
         });
     }
-    let answer = match rx.recv_timeout(ACCESS_TIMEOUT) {
+    let answer = match rx.recv_timeout(shared.card_timeout()) {
         Ok(answer) => answer,
         Err(_) => {
             let mut st = shared.lock();
@@ -1088,10 +1145,13 @@ mod tests {
     /// "escesc" reports Esc Esc and is halted `cancelled`; `type`
     /// "protected" is refused with a detail.
     const SCREEN_CASES: &str = r#"    *'"cmd":"displays"'*) DISPLAYS ;;
-    *'"cmd":"watch_start"'*) printf '{"id":%s,"result":{"tap":true}}\n' "$id" ;;
+    *'"cmd":"watch_start"'*) WATCH printf '{"id":%s,"result":{"tap":true}}\n' "$id" ;;
     *'"cmd":"watch_stop"'*|*'"cmd":"watch_resume"'*|*'"cmd":"preview_start"'*|*'"cmd":"preview_stop"'*|*'"cmd":"clipboard_write"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
     *'"cmd":"screen_shot"'*) printf '{"id":%s,"result":{"jpeg":"SSSS","size":[1600,1000],"frame":[0,0,1440,900]}}\n' "$id" ;;
     *'"cmd":"screen_key"'*'"keys":"slowpause"'*) printf '{"screen_event":"pause"}\n'; sleep 0.3; printf '{"id":%s,"result":{"sent":%s}}\n' "$id" "$line" ;;
+    *'"cmd":"screen_key"'*'"keys":"hang"'*) sleep 30 </dev/null >/dev/null ;;
+    *'"cmd":"screen_key"'*'"keys":"slow"'*) sleep 1; printf '{"id":%s,"result":{"sent":%s}}\n' "$id" "$line" ;;
+    *'"cmd":"screen_key"'*'"keys":"die"'*) exit 0 ;;
     *'"cmd":"screen_type"'*'"text":"escesc"'*) printf '{"screen_event":"stop"}\n'; printf '{"id":%s,"error":"cancelled"}\n' "$id" ;;
     *'"cmd":"screen_type"'*'"text":"protected"'*) printf '{"id":%s,"error":"blocked","detail":"pointer_over_protected"}\n' "$id" ;;
     *'"cmd":"screen_'*) printf '{"id":%s,"result":{"sent":%s}}\n' "$id" "$line" ;;
@@ -1100,8 +1160,15 @@ mod tests {
     const TWO_DISPLAYS: &str = r#"printf '{"id":%s,"result":{"displays":[{"display":1,"frame":[0,0,1440,900],"main":true},{"display":2,"frame":[1440,0,1920,1080],"main":false}]}}\n' "$id""#;
 
     fn screen_helper(displays: &str) -> String {
+        screen_helper_with(displays, "")
+    }
+
+    /// `watch` runs before `watch_start` answers (shell ending in `;`).
+    fn screen_helper_with(displays: &str, watch: &str) -> String {
         assert!(FAKE_HELPER.contains(CATCH_ALL));
-        let cases = SCREEN_CASES.replace("DISPLAYS", displays);
+        let cases = SCREEN_CASES
+            .replace("DISPLAYS", displays)
+            .replace("WATCH", watch);
         FAKE_HELPER.replacen(CATCH_ALL, &format!("{cases}{CATCH_ALL}"), 1)
     }
 
@@ -1347,7 +1414,9 @@ mod tests {
         ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
         full(&fx, &mut c, "f", true);
         let out = c.call("t", "type", json!({"text": "escesc"}));
-        assert_eq!(out, json!({"id": "t", "error": "cancelled"}));
+        // The helper's own `cancelled`, or the host's (the stop line came
+        // first and voided the call): either way, cancelled.
+        assert_eq!(out["error"], "cancelled", "{out}");
         ended(&fx, EndReason::EscEsc);
         assert_eq!(fx.host.full_control(), None);
         until("watch_stop", || !sent(&fx, "watch_stop").is_empty());
@@ -1417,12 +1486,231 @@ mod tests {
         );
         let big = "x".repeat(MAX_CLIPBOARD_UNITS + 1);
         let out = c.call("w2", "write_clipboard", json!({"text": big}));
-        assert_eq!(out["error"], "unsupported_by_app");
-        // Within the limit but past the helper's line: refused, not hung.
-        let long = "x".repeat(70_000);
-        let out = c.call("w3", "write_clipboard", json!({"text": long}));
-        assert_eq!(out["error"], "unsupported_by_app");
-        assert_eq!(sent(&fx, "clipboard_write").len(), 1);
+        assert_eq!(
+            out,
+            json!({"id": "w2", "error": "unsupported_by_app", "message": wire::CLIPBOARD_TOO_LONG})
+        );
+        // The limit itself goes through to the helper.
+        let most = "x".repeat(MAX_CLIPBOARD_UNITS);
+        let out = c.call("w3", "write_clipboard", json!({"text": most}));
+        assert_eq!(out, json!({"id": "w3", "result": {}}));
+        assert_eq!(sent(&fx, "clipboard_write").len(), 2);
+    }
+
+    #[test]
+    fn clipboard_off_in_settings_is_blocked_without_a_card() {
+        let (fx, mut c) = session(Locks::default());
+        fx.host.set_capabilities(vec![]);
+        let out = c.call("r", "read_clipboard", json!({}));
+        assert_eq!(
+            out,
+            json!({"id": "r", "error": "blocked", "message": wire::CLIPBOARD_OFF})
+        );
+        // Too long is refused before anything else, card or policy.
+        let big = "x".repeat(MAX_CLIPBOARD_UNITS + 1);
+        let out = c.call("w", "write_clipboard", json!({"text": big}));
+        assert_eq!(out["message"], wire::CLIPBOARD_TOO_LONG);
+        assert!(!fx.host.drain().iter().any(|e| clip_requested(e).is_some()));
+        assert!(sent(&fx, "clipboard_read").is_empty());
+    }
+
+    fn screen_free(locks: &Locks) -> bool {
+        let probe = crate::computer_use::SessionId::next();
+        let free = locks.claim_screen(probe);
+        if free.is_ok() {
+            locks.release_all(probe);
+        }
+        free.is_ok()
+    }
+
+    #[test]
+    fn a_helper_watchdog_restart_ends_full_control() {
+        let locks = Locks::default();
+        let (fx, mut c) = session(locks.clone());
+        full(&fx, &mut c, "f", true);
+        fx.host.set_helper_timeout(Duration::from_millis(300));
+        for i in 0..3 {
+            let id = format!("k{i}");
+            let out = c.call(&id, "key", json!({"keys": "hang"}));
+            assert_eq!(out, json!({"id": id, "error": "timeout"}));
+        }
+        ended(&fx, EndReason::HelperExited);
+        assert_eq!(fx.host.full_control(), None);
+        assert!(screen_free(&locks));
+    }
+
+    #[test]
+    fn a_second_request_while_one_waits_is_refused() {
+        let slow = format!("sleep 0.3; {TWO_DISPLAYS}");
+        let fx = fixture_sharing(&screen_helper(&slow), Locks::default());
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        let refused = json!({"error": "cancelled", "message": wire::FULL_CONTROL_ALREADY_ASKING});
+        // The first is still probing the helper (reserved, no claim yet).
+        c.send(json!({"id": "a", "tool": "request_full_control", "params": {}}));
+        crate::computer_use::host::tests::wait_inflight(&fx.host, "a");
+        let mut b = c.call("b", "request_full_control", json!({}));
+        b.as_object_mut().unwrap().remove("id");
+        assert_eq!(b, refused);
+        // The first's card is up: still refused, still one card.
+        let seen = wait_for(&fx.host, |e| requested(e).is_some());
+        let mut b = c.call("b2", "request_full_control", json!({}));
+        b.as_object_mut().unwrap().remove("id");
+        assert_eq!(b, refused);
+        let cards: Vec<_> = seen.iter().filter_map(requested).collect();
+        assert_eq!(cards, vec!["a".to_owned()]);
+        fx.host.answer_full_control("a", true);
+        assert_eq!(c.recv().unwrap()["result"]["granted"], true);
+    }
+
+    #[test]
+    fn switching_displays_needs_a_fresh_screenshot() {
+        let (fx, mut c) = session(Locks::default());
+        full(&fx, &mut c, "f", true);
+        c.call("s", "screenshot", json!({}));
+        assert!(c
+            .call("c0", "left_click", json!({"x": 1, "y": 1}))
+            .get("result")
+            .is_some());
+        c.call("d2", "switch_display", json!({"display": 2}));
+        c.call("d1", "switch_display", json!({"display": 1}));
+        let out = c.call("c1", "left_click", json!({"x": 1, "y": 1}));
+        assert_eq!(out, json!({"id": "c1", "error": "window_gone"}));
+        c.call("s2", "screenshot", json!({}));
+        assert!(c
+            .call("c2", "left_click", json!({"x": 1, "y": 1}))
+            .get("result")
+            .is_some());
+    }
+
+    #[test]
+    fn a_pause_while_starting_is_applied_once_started() {
+        let fx = fixture_sharing(
+            &screen_helper_with(TWO_DISPLAYS, r#"printf '{"screen_event":"pause"}\n';"#),
+            Locks::default(),
+        );
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        full(&fx, &mut c, "f", true);
+        let seen = wait_for(&fx.host, |e| {
+            *e == HostEvent::FullControl(FullControlEvent::Paused)
+        });
+        let order: Vec<_> = seen
+            .iter()
+            .filter(|e| matches!(e, HostEvent::FullControl(_)))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                &HostEvent::FullControl(FullControlEvent::Started { tap: true }),
+                &HostEvent::FullControl(FullControlEvent::Paused),
+            ]
+        );
+        assert!(fx.host.full_control().unwrap().paused);
+        let out = c.call("k", "key", json!({"keys": "a"}));
+        assert_eq!(out, json!({"id": "k", "error": "paused"}));
+    }
+
+    #[test]
+    fn every_way_out_releases_the_screen_claim() {
+        // The helper exits.
+        let locks = Locks::default();
+        let (fx, mut c) = session(locks.clone());
+        full(&fx, &mut c, "f", true);
+        assert!(!screen_free(&locks));
+        let out = c.call("k", "key", json!({"keys": "die"}));
+        assert_eq!(out["error"], "internal");
+        ended(&fx, EndReason::HelperExited);
+        assert!(screen_free(&locks), "helper exit");
+
+        // The relay closes.
+        let locks = Locks::default();
+        let (fx, mut c) = session(locks.clone());
+        full(&fx, &mut c, "f", true);
+        drop(c);
+        ended(&fx, EndReason::Revoked);
+        assert!(screen_free(&locks), "relay close");
+
+        // The card times out.
+        let locks = Locks::default();
+        let (fx, mut c) = session(locks.clone());
+        fx.host.set_card_timeout(Duration::from_millis(200));
+        let out = c.call("f", "request_full_control", json!({}));
+        assert_eq!(out, json!({"id": "f", "result": {"granted": false}}));
+        wait_for(
+            &fx.host,
+            |e| matches!(e, HostEvent::AccessWithdrawn { request } if request == "f"),
+        );
+        assert!(screen_free(&locks), "card timeout");
+
+        // The relay cancels the card.
+        let locks = Locks::default();
+        let (fx, mut c) = session(locks.clone());
+        c.send(json!({"id": "f", "tool": "request_full_control", "params": {}}));
+        wait_for(&fx.host, |e| requested(e).is_some());
+        assert!(!screen_free(&locks), "claimed while the card is up");
+        c.send(json!({"cancel": "f"}));
+        assert_eq!(c.recv().unwrap(), json!({"id": "f", "error": "cancelled"}));
+        wait_for(
+            &fx.host,
+            |e| matches!(e, HostEvent::AccessWithdrawn { request } if request == "f"),
+        );
+        assert!(screen_free(&locks), "relay cancel");
+    }
+
+    #[test]
+    fn stop_cancels_an_action_in_flight() {
+        let (fx, mut c) = session(Locks::default());
+        full(&fx, &mut c, "f", true);
+        c.send(json!({"id": "k", "tool": "key", "params": {"keys": "slow"}}));
+        crate::computer_use::host::tests::wait_inflight(&fx.host, "k");
+        fx.host.stop_full_control();
+        assert_eq!(
+            c.recv().unwrap(),
+            json!({"id": "k", "error": "cancelled", "message": wire::CONTROL_ENDED_MIDWAY})
+        );
+        ended(&fx, EndReason::Stopped);
+    }
+
+    #[test]
+    fn stop_while_starting_ends_it() {
+        let locks = Locks::default();
+        let fx = fixture_sharing(
+            &screen_helper_with(TWO_DISPLAYS, "sleep 0.5;"),
+            locks.clone(),
+        );
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        c.send(json!({"id": "f", "tool": "request_full_control", "params": {}}));
+        wait_for(&fx.host, |e| requested(e).is_some());
+        fx.host.answer_full_control("f", true);
+        crate::computer_use::host::tests::wait_inflight(&fx.host, "f");
+        until("watch_start sent", || !sent(&fx, "watch_start").is_empty());
+        fx.host.stop_full_control();
+        assert_eq!(c.recv().unwrap(), json!({"id": "f", "error": "cancelled"}));
+        ended(&fx, EndReason::Stopped);
+        assert_eq!(fx.host.full_control(), None);
+        assert!(screen_free(&locks));
+        assert!(!fx
+            .host
+            .drain()
+            .iter()
+            .any(|e| matches!(e, HostEvent::FullControl(FullControlEvent::Started { .. }))));
+    }
+
+    #[test]
+    fn revoke_all_frees_the_screen_for_another_chat() {
+        let locks = Locks::default();
+        let (a, mut ac) = session(locks.clone());
+        let (b, mut bc) = session(locks);
+        full(&a, &mut ac, "f", true);
+        assert_eq!(
+            bc.call("g", "request_full_control", json!({}))["error"],
+            "in_use"
+        );
+        a.host.revoke_all();
+        let out = full(&b, &mut bc, "g2", true);
+        assert_eq!(out["result"]["granted"], true, "{out}");
     }
 
     #[test]
