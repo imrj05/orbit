@@ -219,6 +219,22 @@ enum Policy {
 
     static let clipboardLimit = 100_000
 
+    // The general pasteboard's paste-privacy setting for this helper (AppKit's
+    // `NSPasteboard.AccessBehavior`, mirrored so this file stays Foundation-only).
+    enum PasteAccess { case systemDefault, ask, alwaysAllow, alwaysDeny, unknown }
+
+    // Whether a programmatic clipboard read goes through without the system asking the
+    // person (a prompt would stall the serve loop). `nil` is an OS without paste privacy
+    // (before 15.4). On macOS 26 and later the default asks on programmatic access, so only
+    // an explicit Always Allow reads; on 15.4–15.x the default still reads silently.
+    static func clipboardReadAllowed(_ access: PasteAccess?, defaultAsks: Bool) -> Bool {
+        switch access {
+        case nil, .alwaysAllow: true
+        case .systemDefault: !defaultAsks
+        case .ask, .alwaysDeny, .unknown: false
+        }
+    }
+
     // Clipboard text either way: at most 100 000 UTF-16 code units; empty is allowed.
     static func clipboardText(_ text: String?) throws -> String {
         guard let text, text.utf16.count <= clipboardLimit else { throw Refusal.unavailable }

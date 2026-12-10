@@ -384,6 +384,14 @@ import Foundation
         for bad in [nil, String(repeating: "a", count: 100_001), String(repeating: "😀", count: 50_001)] as [String?] {
             precondition((try? Policy.clipboardText(bad)) == nil)
         }
+        // Paste privacy: never a read that would raise the system's paste prompt.
+        precondition(Policy.clipboardReadAllowed(nil, defaultAsks: false) && Policy.clipboardReadAllowed(nil, defaultAsks: true))
+        precondition(Policy.clipboardReadAllowed(.alwaysAllow, defaultAsks: true))
+        precondition(Policy.clipboardReadAllowed(.systemDefault, defaultAsks: false)) // 15.4–15.x
+        precondition(!Policy.clipboardReadAllowed(.systemDefault, defaultAsks: true)) // 26+
+        for access: Policy.PasteAccess in [.ask, .alwaysDeny, .unknown] {
+            precondition(!Policy.clipboardReadAllowed(access, defaultAsks: false) && !Policy.clipboardReadAllowed(access, defaultAsks: true))
+        }
         print("screen_shot_and_clipboard_limits ok")
     }
 

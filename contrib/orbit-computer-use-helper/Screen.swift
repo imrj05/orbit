@@ -366,16 +366,6 @@ enum WatchEvent: String, Sendable { case stop, pause }
         if let halt { throw halt }
     }
 
-    // The system turned the tap off (it took too long, or secure input): turn the current one back on.
-    nonisolated static func reenable(generation: Int) {
-        DispatchQueue.main.async {
-            MainActor.assumeIsolated {
-                guard generation == self.generation else { return }
-                tap?.enable()
-            }
-        }
-    }
-
     nonisolated static func detected(_ event: WatchEvent, generation: Int) {
         DispatchQueue.main.async { MainActor.assumeIsolated { report(event, generation: generation) } }
     }
@@ -417,6 +407,8 @@ final class WatchTap: @unchecked Sendable {
                                            }, userInfo: Unmanaged.passUnretained(detector).toOpaque()) else { return nil }
         self.port = port
         self.detector = detector
+        // Before the thread starts, so the tap thread sees it.
+        detector.tap = self
         let thread = Thread { [self] in run() }
         thread.name = "dev.orbit.computer-use.watch"
         thread.start()
@@ -436,6 +428,7 @@ final class WatchTap: @unchecked Sendable {
         CFRunLoopRun()
     }
 
+    // Lock-guarded, so the tap thread may call it: never re-enables an invalidated tap.
     func enable() {
         lock.lock()
         defer { lock.unlock() }
@@ -453,17 +446,21 @@ final class WatchTap: @unchecked Sendable {
     }
 }
 
-// The tap callback's state. Touched only on the tap thread.
+// The tap callback's state. Touched only on the tap thread (`tap` is set once, before it starts).
 private final class WatchDetector: @unchecked Sendable {
     let generation: Int
+    // Weak: the tap owns this detector.
+    weak var tap: WatchTap?
     private var escape = EscapeDetector()
     private var motion = MotionDetector()
 
     init(generation: Int) { self.generation = generation }
 
     func handle(_ type: CGEventType, _ event: CGEvent) {
+        // The system turned the tap off (too slow, or secure input): back on from this
+        // thread, so Esc Esc never waits for a busy main actor.
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            Watch.reenable(generation: generation)
+            tap?.enable()
             return
         }
         let ours = event.getIntegerValueField(.eventSourceUserData) == Policy.eventMarker

@@ -37,6 +37,12 @@ private enum PermissionCommand: String {
                     _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
                 }
             }
+            // Clipboard reads: only while the system would still ask (Default). Ask and Always
+            // Deny are the person's own choice in System Settings; never re-prompt over them.
+            if try liveRules().allowsAutonomous("clipboard") && !Clipboard.readsAllowed && Clipboard.access == .systemDefault {
+                try Consent.requireConsole()
+                if try liveRules().allowsAutonomous("clipboard") { Clipboard.requestAccess() }
+            }
             // Full-screen control's watch tap (Esc Esc, pause on a real mouse movement).
             if try liveRules().needsInputMonitoring && !CGPreflightListenEventAccess() {
                 try Consent.requireConsole()
@@ -44,7 +50,7 @@ private enum PermissionCommand: String {
             }
         }
         let status = ["screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(),
-                      "input_monitoring": CGPreflightListenEventAccess()]
+                      "input_monitoring": CGPreflightListenEventAccess(), "clipboard": Clipboard.readsAllowed]
         try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(status))
     }
 }
