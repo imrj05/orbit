@@ -5,6 +5,7 @@
 pub(crate) mod grants;
 pub(crate) mod host;
 pub(crate) mod peer;
+pub(crate) mod preview;
 mod relay;
 mod tools;
 pub(crate) mod wire;

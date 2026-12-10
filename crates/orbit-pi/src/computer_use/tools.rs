@@ -13,7 +13,7 @@ use super::relay::{
     self, act, act_then, from_points, live_app, numbers, str_param, to_points, window_param,
     Outcome,
 };
-use super::{Action, ErrorCode, RelayRequest};
+use super::{preview, Action, ErrorCode, RelayRequest};
 
 /// `app_type` text limit, in UTF-16 code units (as the helper counts).
 const MAX_TYPE_UNITS: usize = 2000;
@@ -85,6 +85,7 @@ fn open_application(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
     let app = str_param(&request.params, "app")?;
     let grant = live_app(shared, app)?;
     if grant.pid.is_some() {
+        preview::report_open(shared, &grant);
         return Ok(json!({"app": grant.name, "launched": false}));
     }
     let result = shared.helper_call(
@@ -108,6 +109,8 @@ fn open_application(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
         // Released, or bound to another process, while the helper launched.
         _ => return Err(ErrorCode::NotGranted),
     }
+    drop(st);
+    preview::report_open(shared, &grant);
     Ok(json!({"app": grant.name, "launched": true}))
 }
 

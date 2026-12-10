@@ -7,7 +7,9 @@
 //! helper or on the user), and per helper process one writer (the only code
 //! that touches its stdin, fed by an unbounded queue) and one reader (which
 //! also reaps it). The UI only calls the non-blocking methods below and drains
-//! [`HostEvent`]s on its heartbeat.
+//! [`HostEvent`]s on its heartbeat. The live window preview (its slot, the
+//! stream policy and the action reports) is in `preview.rs`; it shares the
+//! one state lock and the helper's writer queue.
 //!
 //! Locks: `Shared::state` is the one lock over all routing state, and it is
 //! never held across blocking I/O: helper commands and cancels are pushed
@@ -30,6 +32,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use serde_json::Value;
 
+use super::preview::{self, Acted, Preview};
 use super::{
     peer, relay, Action, AppIdentity, ErrorCode, Grants, RelayCancel, RelayIn, RelayReply,
 };
@@ -54,6 +57,8 @@ pub(crate) enum HostEvent {
     Granted(Vec<AppIdentity>),
     Revoked(Vec<AppIdentity>),
     Failed(String),
+    /// An app tool succeeded (after its grant re-check): what the dock draws.
+    Acted(Acted),
 }
 
 /// How a pending access card ended, sent to the request thread waiting on it.
@@ -146,6 +151,8 @@ pub(super) struct State {
     calls: HashMap<u64, Call>,
     /// Consecutive commands of the current helper that got no reply in time.
     helper_timeouts: u32,
+    /// The live preview: slot, wanted switch, pin, the stream in flight.
+    pub preview: Preview,
 }
 
 impl State {
@@ -165,13 +172,32 @@ impl State {
         self.relay.as_ref().is_some_and(|r| r.conn == conn)
     }
 
-    /// Revokes every grant and forgets every screenshot.
+    /// Revokes every grant and forgets every screenshot; the preview stops
+    /// (`Revoked`).
     pub(super) fn revoke_all(&mut self) -> Vec<AppIdentity> {
         self.void_calls(None);
         self.shots.clear();
         self.last_window.clear();
         self.elements.clear();
-        self.grants.revoke_all()
+        let revoked = self.grants.revoke_all();
+        self.preview_revoked(None);
+        revoked
+    }
+
+    /// The running helper's generation, if one is running.
+    pub(super) fn helper_gen(&self) -> Option<u64> {
+        self.helper.as_ref().map(|h| h.gen)
+    }
+
+    /// Queues a fire-and-forget command on the running helper: it gets an
+    /// id but no `calls` entry, so its reply is dropped by the reader. Never
+    /// blocks. False when no helper is running.
+    pub(super) fn helper_send(&mut self, mut cmd: Value) -> bool {
+        self.next_helper_id += 1;
+        cmd["id"] = Value::from(self.next_helper_id);
+        self.helper
+            .as_ref()
+            .is_some_and(|h| h.queue.send(cmd).is_ok())
     }
 
     /// Queues `cancel` for helper command `target` behind everything already
@@ -214,7 +240,9 @@ impl State {
         self.shots.retain(|(b, _), _| b != bundle);
         self.elements.retain(|(b, _), _| b != bundle);
         self.last_window.remove(bundle);
-        self.grants.release(bundle)
+        let released = self.grants.release(bundle);
+        self.preview_revoked(Some(bundle));
+        released
     }
 
     /// Helper command `gen` got no reply in time. After
@@ -271,6 +299,10 @@ pub(super) struct Shared {
 impl Shared {
     pub(super) fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn shutting_down(&self) -> bool {
+        self.shutdown.load(Ordering::SeqCst)
     }
 
     pub(super) fn emit(&self, event: HostEvent) {
@@ -364,6 +396,12 @@ impl Shared {
                 st.inflight.remove(rid);
             }
         }
+        drop(st);
+        if matches!(outcome, Err(ErrorCode::Timeout)) {
+            // The watchdog may have replaced the helper: a wanted stream is
+            // started again on the next one.
+            self.preview_sync();
+        }
         outcome
     }
 
@@ -393,6 +431,17 @@ impl Shared {
     /// without `state` held; if another thread installed a helper meanwhile
     /// (or the host is shutting down), the new one is stopped.
     fn ensure_helper(self: &Arc<Self>) -> Result<(), ErrorCode> {
+        self.start_helper().map_err(|e| {
+            self.emit(HostEvent::Failed(format!(
+                "Could not start the computer-use helper: {e}"
+            )));
+            ErrorCode::Internal
+        })
+    }
+
+    /// [`Self::ensure_helper`] without the `Failed` event (the preview's
+    /// own start must never raise one).
+    pub(super) fn start_helper(self: &Arc<Self>) -> anyhow::Result<()> {
         let gen = {
             let mut st = self.lock();
             if st.helper.is_some() {
@@ -401,15 +450,7 @@ impl Shared {
             st.next_helper_gen += 1;
             st.next_helper_gen
         };
-        let helper = match self.spawn_helper(gen) {
-            Ok(helper) => helper,
-            Err(e) => {
-                self.emit(HostEvent::Failed(format!(
-                    "Could not start the computer-use helper: {e}"
-                )));
-                return Err(ErrorCode::Internal);
-            }
-        };
+        let helper = self.spawn_helper(gen)?;
         let mut st = self.lock();
         if st.helper.is_none() && !self.shutdown.load(Ordering::SeqCst) {
             st.helper = Some(helper);
@@ -526,7 +567,7 @@ impl Shared {
 /// Serves the relay socket and owns the session's grants.
 pub(crate) struct ComputerUseHost {
     socket: PathBuf,
-    shared: Arc<Shared>,
+    pub(super) shared: Arc<Shared>,
     events: Receiver<HostEvent>,
 }
 
@@ -610,7 +651,9 @@ impl ComputerUseHost {
         let _ = pending.answer.send(Answer::Granted(pending.apps));
     }
 
-    #[allow(dead_code)] // For Stop and Settings' Active grants (later milestone).
+    /// Stop: ends every grant, voids in-flight helper commands
+    /// (`not_granted`) and stops the preview stream (`Revoked`). Never blocks.
+    #[cfg_attr(not(test), allow(dead_code))] // Called by the Computer dock's Stop (M3 Task 3).
     pub(crate) fn revoke_all(&self) {
         let revoked = self.shared.lock().revoke_all();
         if !revoked.is_empty() {
@@ -626,7 +669,7 @@ impl ComputerUseHost {
             .store(timeout.as_millis() as u64, Ordering::Relaxed);
     }
 
-    #[allow(dead_code)] // For the sidebar's "controlling <App>" mark (later milestone).
+    #[cfg_attr(not(test), allow(dead_code))] // Read by the Computer dock (M3 Task 3).
     pub(crate) fn granted(&self) -> Vec<AppIdentity> {
         self.shared.lock().grants.list()
     }
@@ -800,6 +843,11 @@ fn helper_reader(shared: Arc<Shared>, gen: u64, mut child: Child, stdout: ChildS
             continue;
         };
         let Some(id) = reply.get("id").and_then(Value::as_u64) else {
+            // A preview frame or stop: decoded here, off the lock; it never
+            // touches `calls` or the watchdog count.
+            if let Some(push) = preview::Push::parse(&reply) {
+                shared.lock().preview_push(gen, push);
+            }
             continue;
         };
         let outcome = match reply.remove("result") {
@@ -874,7 +922,7 @@ fn random_hex() -> anyhow::Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::computer_use::Level;
     use serde_json::{json, Value};
@@ -882,7 +930,7 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
 
-    const FAKE_HELPER: &str = r#"#!/bin/sh
+    pub(in crate::computer_use) const FAKE_HELPER: &str = r#"#!/bin/sh
 log="$(dirname "$0")/helper.log"
 echo start >> "$log"
 while IFS= read -r line; do
@@ -923,9 +971,9 @@ while IFS= read -r line; do
 done
 "#;
 
-    struct Fixture {
-        _dir: tempfile::TempDir,
-        host: ComputerUseHost,
+    pub(in crate::computer_use) struct Fixture {
+        pub(in crate::computer_use) _dir: tempfile::TempDir,
+        pub(in crate::computer_use) host: ComputerUseHost,
     }
 
     fn fixture() -> Fixture {
@@ -934,20 +982,20 @@ done
 
     impl Fixture {
         /// Every line the fake helper read, plus one `start` per launch.
-        fn log(&self) -> Vec<String> {
+        pub(in crate::computer_use) fn log(&self) -> Vec<String> {
             std::fs::read_to_string(self._dir.path().join("helper.log"))
                 .unwrap_or_default()
                 .lines()
                 .map(str::to_owned)
                 .collect()
         }
-        fn logged(&self, cmd: &str) -> usize {
+        pub(in crate::computer_use) fn logged(&self, cmd: &str) -> usize {
             let needle = format!(r#""cmd":"{cmd}""#);
             self.log().iter().filter(|l| l.contains(&needle)).count()
         }
     }
 
-    fn fixture_with(script: &str) -> Fixture {
+    pub(in crate::computer_use) fn fixture_with(script: &str) -> Fixture {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let helper = dir.path().join("fake-helper");
@@ -957,13 +1005,13 @@ done
         Fixture { _dir: dir, host }
     }
 
-    struct Client {
-        stream: UnixStream,
-        reader: BufReader<UnixStream>,
+    pub(in crate::computer_use) struct Client {
+        pub(in crate::computer_use) stream: UnixStream,
+        pub(in crate::computer_use) reader: BufReader<UnixStream>,
     }
 
     impl Client {
-        fn connect(host: &ComputerUseHost) -> Self {
+        pub(in crate::computer_use) fn connect(host: &ComputerUseHost) -> Self {
             let stream = UnixStream::connect(host.socket_path()).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
@@ -971,12 +1019,12 @@ done
             let reader = BufReader::new(stream.try_clone().unwrap());
             Client { stream, reader }
         }
-        fn send(&mut self, v: Value) {
+        pub(in crate::computer_use) fn send(&mut self, v: Value) {
             // A refused connection may already be closed; the read reports it.
             let _ = self.stream.write_all(format!("{v}\n").as_bytes());
         }
         /// The next reply, or `None` at EOF / reset. Panics after 2 s.
-        fn recv(&mut self) -> Option<Value> {
+        pub(in crate::computer_use) fn recv(&mut self) -> Option<Value> {
             let mut line = String::new();
             match self.reader.read_line(&mut line) {
                 Ok(0) => None,
@@ -985,14 +1033,22 @@ done
                 Err(e) => panic!("no reply: {e}"),
             }
         }
-        fn call(&mut self, id: &str, tool: &str, params: Value) -> Value {
+        pub(in crate::computer_use) fn call(
+            &mut self,
+            id: &str,
+            tool: &str,
+            params: Value,
+        ) -> Value {
             self.send(json!({"id": id, "tool": tool, "params": params}));
             self.recv().expect("a reply")
         }
     }
 
     /// Polls `drain` (≤ 2 s) until an event matches; returns everything seen.
-    fn wait_for(host: &ComputerUseHost, pred: impl Fn(&HostEvent) -> bool) -> Vec<HostEvent> {
+    pub(in crate::computer_use) fn wait_for(
+        host: &ComputerUseHost,
+        pred: impl Fn(&HostEvent) -> bool,
+    ) -> Vec<HostEvent> {
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut seen = Vec::new();
         loop {
@@ -1010,7 +1066,12 @@ done
     }
 
     /// Asks for `apps`, waits for the card, answers it, returns the reply.
-    fn ask(fx: &Fixture, c: &mut Client, params: Value, allow: bool) -> Value {
+    pub(in crate::computer_use) fn ask(
+        fx: &Fixture,
+        c: &mut Client,
+        params: Value,
+        allow: bool,
+    ) -> Value {
         c.send(json!({"id": "acc", "tool": "request_access", "params": params}));
         let seen = wait_for(&fx.host, requested);
         let Some(HostEvent::AccessRequested { request, .. }) = seen.into_iter().find(requested)
@@ -1389,7 +1450,7 @@ done
     }
 
     /// Polls (≤ 2 s) until relay request `id` is waiting on the helper.
-    fn wait_inflight(host: &ComputerUseHost, id: &str) {
+    pub(in crate::computer_use) fn wait_inflight(host: &ComputerUseHost, id: &str) {
         let deadline = Instant::now() + Duration::from_secs(2);
         while !host.shared.lock().inflight.contains_key(id) {
             assert!(Instant::now() < deadline, "{id} never reached the helper");
@@ -1530,7 +1591,7 @@ done
     }
 
     /// A granted TextEdit with a screenshot of window 7 (800×600 pt, 1600×1200 px).
-    fn shot_session(fx: &Fixture) -> Client {
+    pub(in crate::computer_use) fn shot_session(fx: &Fixture) -> Client {
         fx.host.bind_peer(std::process::id());
         let mut c = Client::connect(&fx.host);
         ask(fx, &mut c, json!({"apps": ["TextEdit"]}), true);

@@ -210,7 +210,7 @@ impl OrbitApp {
                     self.toast_error(tr!("computer_use.helper_failed"));
                 }
                 // No surface lists grants yet (M1).
-                HostEvent::Granted(_) | HostEvent::Revoked(_) => {}
+                HostEvent::Granted(_) | HostEvent::Revoked(_) | HostEvent::Acted(_) => {}
             }
         }
         cx.notify();
@@ -553,7 +553,7 @@ fn apply_parked_computer_events(
                 eprintln!("[orbit] app control: {detail}");
                 notices.push(Notice::Failed);
             }
-            HostEvent::Granted(_) | HostEvent::Revoked(_) => {}
+            HostEvent::Granted(_) | HostEvent::Revoked(_) | HostEvent::Acted(_) => {}
         }
     }
     true

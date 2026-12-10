@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::host::{Answer, Guard, HostEvent, PendingAccess, Shared, Shot, State};
-use super::{tools, Action, AppIdentity, ErrorCode, Level, RelayReply, RelayRequest};
+use super::{preview, tools, Action, AppIdentity, ErrorCode, Level, RelayReply, RelayRequest};
 
 /// How long an access card waits for the user before it is withdrawn.
 pub(super) const ACCESS_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -386,5 +386,9 @@ pub(super) fn act_then(
     st.grants
         .check(&grant.bundle, grant.pid, action)
         .map_err(|_| ErrorCode::NotGranted)?;
-    finish(&mut st, &grant, &target, result)
+    let out = finish(&mut st, &grant, &target, result)?;
+    // Still under the re-check's lock: the dock's report and the stream's
+    // target follow only what really happened.
+    preview::report(shared, st, request, &grant, &target);
+    Ok(out)
 }
