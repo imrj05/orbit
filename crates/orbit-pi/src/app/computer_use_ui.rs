@@ -20,6 +20,13 @@
 //! A parked session's request waits on that session, with a toast saying so,
 //! and the card opens when the session is shown again. M1 grants every app of
 //! one request together.
+//!
+//! **Card kinds.** The same card, keyboard, Deny default and ⏎ guard answer
+//! three questions ([`CardKind`]): apps (`request_access`), full-screen
+//! control and the clipboard. Each answer goes back to the host call that
+//! asked it; a withdrawn card of any kind arrives as `AccessWithdrawn`.
+//! While a session holds full control, the floating badge
+//! (`computer_badge_ui.rs`) shows, whichever session it is.
 
 use super::sidebar::ComputerMark;
 use super::*;
@@ -40,10 +47,24 @@ const CHOICES: usize = 2;
 /// How long ⏎ is ignored after the card opens or takes focus.
 pub(crate) const CONFIRM_GUARD: Duration = Duration::from_millis(400);
 
-/// An unanswered `request_access` card.
+/// What a card asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum CardKind {
+    /// `request_access`: the apps in `apps`.
+    #[default]
+    Apps,
+    /// `request_full_control`: the mouse, keyboard and whole screen.
+    FullControl,
+    /// The first `read_clipboard` / `write_clipboard` of the session.
+    Clipboard,
+}
+
+/// An unanswered card.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PendingComputerAccess {
     pub request: String,
+    pub kind: CardKind,
+    /// The apps asked for (empty for the full-control and clipboard cards).
     pub apps: Vec<AppIdentity>,
     /// The keyboard cursor: [`DENY`] (the default) or [`ALLOW`].
     pub highlight: usize,
@@ -53,8 +74,13 @@ pub(crate) struct PendingComputerAccess {
 
 impl PendingComputerAccess {
     fn new(request: String, apps: Vec<AppIdentity>) -> Self {
+        Self::of(CardKind::Apps, request, apps)
+    }
+
+    fn of(kind: CardKind, request: String, apps: Vec<AppIdentity>) -> Self {
         Self {
             request,
+            kind,
             apps,
             highlight: DENY,
             armed_at: Instant::now(),
@@ -66,6 +92,33 @@ impl PendingComputerAccess {
     pub(crate) fn confirm_choice(&self, now: Instant) -> Option<bool> {
         (now.saturating_duration_since(self.armed_at) >= CONFIRM_GUARD)
             .then_some(self.highlight == ALLOW)
+    }
+
+    /// The host event that raises a card, as a card; `None` for any other.
+    fn from_event(event: &HostEvent) -> Option<Self> {
+        Some(match event {
+            HostEvent::AccessRequested { request, apps } => Self::new(request.clone(), apps.clone()),
+            HostEvent::FullControl(FullControlEvent::Requested { request }) => {
+                Self::of(CardKind::FullControl, request.clone(), Vec::new())
+            }
+            HostEvent::ClipboardRequested { request } => {
+                Self::of(CardKind::Clipboard, request.clone(), Vec::new())
+            }
+            _ => return None,
+        })
+    }
+
+    /// The toast a parked session's card raises.
+    fn parked_notice(&self, chat: &str) -> String {
+        match self.kind {
+            CardKind::Apps => tr!(
+                "computer_use.parked_request",
+                chat = chat,
+                app = self.app_names()
+            ),
+            CardKind::FullControl => tr!("computer_use.parked_full_control", chat = chat),
+            CardKind::Clipboard => tr!("computer_use.parked_clipboard", chat = chat),
+        }
     }
 
     fn app_names(&self) -> String {
@@ -140,6 +193,15 @@ pub(crate) fn app_note(app: &AppIdentity) -> Option<String> {
     app.pid.is_none().then(|| tr!("computer_use.not_running"))
 }
 
+/// Send `allow` for `card` to the host call that asked it.
+fn answer_card(host: &ComputerUseHost, card: &PendingComputerAccess, allow: bool) {
+    match card.kind {
+        CardKind::Apps => host.answer_access(&card.request, allow),
+        CardKind::FullControl => host.answer_full_control(&card.request, allow),
+        CardKind::Clipboard => host.answer_clipboard(&card.request, allow),
+    }
+}
+
 /// The names of the apps `host` has granted, in grant order. Takes the host's
 /// lock: call it on a `Granted` / `Revoked` event, never per frame.
 pub(super) fn granted_names(host: &ComputerUseHost) -> Vec<String> {
@@ -209,9 +271,11 @@ impl OrbitApp {
             self.stop_computer_use(cx);
         } else if let Some(parked) = self.lives.get_mut(session) {
             if let Some(host) = &parked.computer {
+                host.stop_full_control();
                 host.revoke_all();
             }
             parked.computer_dock.set_granted(false);
+            parked.computer_dock.set_full_control(None);
             cx.notify();
         }
     }
@@ -275,6 +339,8 @@ impl OrbitApp {
         // The Computer dock: the stream follows its visibility, and a new
         // frame or stop is taken from the slot.
         self.tick_computer_dock(cx);
+        // The badge follows whichever session holds full control.
+        self.sync_computer_badge(cx);
         if changed {
             cx.notify();
         }
@@ -284,18 +350,22 @@ impl OrbitApp {
     /// Apply the active host's events (the test seam).
     pub(crate) fn apply_computer_events(&mut self, events: Vec<HostEvent>, cx: &mut Context<Self>) {
         for event in events {
-            match event {
-                HostEvent::AccessRequested { request, apps } => {
-                    // The relay runs one tool at a time, so a second card
-                    // while one is open is unexpected: refuse it rather than
-                    // strand the first.
-                    if self.computer_access.is_some() {
-                        self.send_computer_answer(&request, false);
-                        continue;
-                    }
-                    self.computer_access = Some(PendingComputerAccess::new(request, apps));
-                    self.computer_access_focus_pending = true;
+            if let Some(card) = PendingComputerAccess::from_event(&event) {
+                // The relay runs one tool at a time, so a second card while
+                // one is open is unexpected: refuse it rather than strand
+                // the first.
+                if self.computer_access.is_some() {
+                    self.send_computer_answer(&card, false);
+                    continue;
                 }
+                self.computer_access = Some(card);
+                self.computer_access_focus_pending = true;
+                continue;
+            }
+            match event {
+                HostEvent::AccessRequested { .. }
+                | HostEvent::ClipboardRequested { .. }
+                | HostEvent::FullControl(FullControlEvent::Requested { .. }) => {}
                 HostEvent::AccessWithdrawn { request } => {
                     if self
                         .computer_access
@@ -316,29 +386,19 @@ impl OrbitApp {
                 HostEvent::Granted(_) | HostEvent::Revoked(_) | HostEvent::Acted(_) => {
                     self.apply_dock_event(&event, cx);
                 }
-                // No full-control or clipboard card is painted yet: refused
-                // at once, so the model is never left waiting on one.
-                HostEvent::FullControl(FullControlEvent::Requested { request }) => {
-                    if let Some(host) = &self.computer {
-                        host.answer_full_control(&request, false);
-                    }
-                }
-                HostEvent::ClipboardRequested { request } => {
-                    if let Some(host) = &self.computer {
-                        host.answer_clipboard(&request, false);
-                    }
-                }
-                HostEvent::FullControl(_) => {}
+                // Started, paused, resumed or ended (an end may come with
+                // no start: Stop during the start): the host's state now.
+                HostEvent::FullControl(_) => self.apply_dock_event(&event, cx),
             }
         }
         cx.notify();
     }
 
-    fn send_computer_answer(&mut self, request: &str, allow: bool) {
+    fn send_computer_answer(&mut self, card: &PendingComputerAccess, allow: bool) {
         #[cfg(test)]
-        self.computer_answers.push((request.to_owned(), allow));
+        self.computer_answers.push((card.request.clone(), allow));
         if let Some(host) = &self.computer {
-            host.answer_access(request, allow);
+            answer_card(host, card, allow);
         }
     }
 
@@ -348,7 +408,7 @@ impl OrbitApp {
             return;
         };
         self.computer_access_focus_pending = false;
-        self.send_computer_answer(&card.request, allow);
+        self.send_computer_answer(&card, allow);
         cx.notify();
     }
 
@@ -461,14 +521,35 @@ impl OrbitApp {
     pub(super) fn computer_access_card(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let card = self.computer_access.as_ref()?;
         let theme = *theme::get(cx);
-        let provider = if self.model_provider.trim().is_empty() {
-            tr!("computer_use.provider_unknown")
-        } else {
-            tr!(
-                "computer_use.provider",
-                provider = crate::providers::provider_display_name(&self.model_provider)
-            )
+        let (glyph, title, body) = match card.kind {
+            CardKind::Apps => (
+                "icons/monitor.svg",
+                tr!("computer_use.allow_title", app = card.app_names()),
+                None,
+            ),
+            CardKind::FullControl => (
+                "icons/monitor.svg",
+                tr!("computer_use.full_control_title"),
+                Some(tr!("computer_use.full_control_body")),
+            ),
+            CardKind::Clipboard => (
+                "icons/copy.svg",
+                tr!("computer_use.clipboard_title"),
+                Some(tr!("computer_use.clipboard_body")),
+            ),
         };
+        // Clipboard text is not a screenshot: that card says where its text
+        // goes in its body instead.
+        let provider = (card.kind != CardKind::Clipboard).then(|| {
+            if self.model_provider.trim().is_empty() {
+                tr!("computer_use.provider_unknown")
+            } else {
+                tr!(
+                    "computer_use.provider",
+                    provider = crate::providers::provider_display_name(&self.model_provider)
+                )
+            }
+        });
 
         let header = div()
             .flex()
@@ -484,7 +565,7 @@ impl OrbitApp {
                     .justify_center()
                     .bg(theme.accent.opacity(0.16))
                     .child(icon(
-                        "icons/monitor.svg",
+                        glyph,
                         IconSize::Small.px(&theme),
                         theme.accent_text,
                     )),
@@ -500,15 +581,22 @@ impl OrbitApp {
                             .text_size(TextSize::Small.px(&theme))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_primary)
-                            .child(tr!("computer_use.allow_title", app = card.app_names())),
+                            .child(title),
                     )
-                    .child(
+                    .children(provider.map(|provider| {
                         div()
                             .text_size(TextSize::Small.px(&theme))
                             .text_color(theme.text_muted)
-                            .child(provider),
-                    ),
+                            .child(provider)
+                    })),
             );
+        let body = body.map(|body| {
+            div()
+                .debug_selector(|| "computer-access-body".to_string())
+                .text_size(TextSize::Small.px(&theme))
+                .text_color(theme.text_secondary)
+                .child(body)
+        });
 
         let apps = card.apps.iter().map(|app| {
             let row = div()
@@ -606,6 +694,7 @@ impl OrbitApp {
                 .on_action(cx.listener(Self::on_computer_approval_confirm))
                 .on_action(cx.listener(Self::on_computer_approval_close))
                 .child(header)
+                .children(body)
                 .child(
                     div()
                         .flex()
@@ -640,24 +729,23 @@ fn apply_parked_computer_events(
         return false;
     }
     for event in events {
-        match event {
-            HostEvent::AccessRequested { request, apps } => {
-                if parked.computer_access.is_some() {
-                    host.answer_access(&request, false);
-                    continue;
-                }
-                let card = PendingComputerAccess::new(request, apps);
-                let chat = chat
-                    .clone()
-                    .filter(|title| !title.trim().is_empty())
-                    .unwrap_or_else(|| tr!("computer_use.background_chat"));
-                notices.push(Notice::Waiting(tr!(
-                    "computer_use.parked_request",
-                    chat = chat,
-                    app = card.app_names()
-                )));
-                parked.computer_access = Some(card);
+        if let Some(card) = PendingComputerAccess::from_event(&event) {
+            if parked.computer_access.is_some() {
+                answer_card(host, &card, false);
+                continue;
             }
+            let chat = chat
+                .clone()
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or_else(|| tr!("computer_use.background_chat"));
+            notices.push(Notice::Waiting(card.parked_notice(&chat)));
+            parked.computer_access = Some(card);
+            continue;
+        }
+        match event {
+            HostEvent::AccessRequested { .. }
+            | HostEvent::ClipboardRequested { .. }
+            | HostEvent::FullControl(FullControlEvent::Requested { .. }) => {}
             HostEvent::AccessWithdrawn { request } => {
                 if parked
                     .computer_access
@@ -677,12 +765,10 @@ fn apply_parked_computer_events(
                 parked.computer_dock.set_apps(granted_names(host));
             }
             HostEvent::Acted(acted) => parked.computer_dock.on_acted(acted, Instant::now()),
-            // As for the active session: refused until the cards exist.
-            HostEvent::FullControl(FullControlEvent::Requested { request }) => {
-                host.answer_full_control(&request, false);
+            // The badge reads the cached state, whichever session holds it.
+            HostEvent::FullControl(_) => {
+                parked.computer_dock.set_full_control(host.full_control());
             }
-            HostEvent::ClipboardRequested { request } => host.answer_clipboard(&request, false),
-            HostEvent::FullControl(_) => {}
         }
     }
     true

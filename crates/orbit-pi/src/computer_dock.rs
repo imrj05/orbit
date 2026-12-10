@@ -13,6 +13,7 @@
 use std::time::{Duration, Instant};
 
 use crate::computer_use::preview::{Acted, ActedKind};
+use crate::computer_use::screen::FullControlState;
 
 /// How long the ring at an action's point shows.
 pub(crate) const RING: Duration = Duration::from_millis(600);
@@ -39,6 +40,10 @@ pub(crate) struct ComputerDock {
     /// The granted apps' names, cached from the host on `Granted` /
     /// `Revoked` so the sidebar reads them without taking the host's lock.
     apps: Vec<String>,
+    /// Full-screen control while this session holds it, cached from the
+    /// host on every `FullControl` event so a paint (and the badge) takes
+    /// no lock.
+    full_control: Option<FullControlState>,
 }
 
 impl ComputerDock {
@@ -78,9 +83,31 @@ impl ComputerDock {
         self.apps = apps;
     }
 
-    /// The apps this session controls, joined with ", "; `None` with none.
+    /// Full control as the host now reports it (`None`: not held).
+    /// Returns true when it just started: the caller opens the dock then,
+    /// once per session, as for a first grant.
+    pub(crate) fn set_full_control(&mut self, state: Option<FullControlState>) -> bool {
+        let started = state.is_some() && self.full_control.is_none();
+        self.full_control = state;
+        if started {
+            self.stopped = false;
+            return !std::mem::replace(&mut self.auto_opened, true);
+        }
+        false
+    }
+
+    pub(crate) fn full_control(&self) -> Option<FullControlState> {
+        self.full_control
+    }
+
+    /// What this session controls, joined with ", " — its apps, then the
+    /// screen while it holds full control; `None` with neither.
     pub(crate) fn controlling(&self) -> Option<String> {
-        (!self.apps.is_empty()).then(|| self.apps.join(", "))
+        let mut parts = self.apps.clone();
+        if self.full_control.is_some() {
+            parts.push(tr!("computer_dock.the_screen"));
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
     }
 
     pub(crate) fn granted(&self) -> bool {
@@ -90,16 +117,20 @@ impl ComputerDock {
     /// Whether the dock has anything to show: a live grant, or a stream
     /// that stopped and says why.
     pub(crate) fn has_content(&self) -> bool {
-        self.granted || self.stopped
+        self.granted || self.stopped || self.full_control.is_some()
     }
 
     pub(crate) fn stopped(&self) -> bool {
         self.stopped
     }
 
-    /// The app the last action was in.
+    /// The app the last action was in; `None` for a full-control action,
+    /// which names no app.
     pub(crate) fn last_app(&self) -> Option<&str> {
-        self.last.as_ref().map(|acted| acted.app.as_str())
+        self.last
+            .as_ref()
+            .map(|acted| acted.app.as_str())
+            .filter(|app| !app.is_empty())
     }
 
     /// The window the last action was in, when the host knew it.
@@ -137,6 +168,10 @@ impl ComputerDock {
     pub(crate) fn summary(&self) -> Option<String> {
         let acted = self.last.as_ref()?;
         let app = acted.app.as_str();
+        // A full-control action has no app (its display is the window).
+        if app.is_empty() {
+            return Some(screen_summary(&acted.action));
+        }
         Some(match &acted.action {
             ActedKind::Screenshot => tr!("computer_dock.did_screenshot", app = app),
             ActedKind::Zoom => tr!("computer_dock.did_zoom", app = app),
@@ -156,6 +191,22 @@ impl ComputerDock {
             ActedKind::Focus => tr!("computer_dock.did_focus", app = app),
             ActedKind::Open => tr!("computer_dock.did_open", app = app),
         })
+    }
+}
+
+/// A full-control action in words ("Clicked on the screen"). The host only
+/// reports screenshots, clicks, typing, keys and scrolls without an app; any
+/// other kind reads as a click-free "Acted on the screen".
+fn screen_summary(action: &ActedKind) -> String {
+    match action {
+        ActedKind::Screenshot => tr!("computer_dock.did_screen_screenshot"),
+        ActedKind::Click => tr!("computer_dock.did_screen_click"),
+        ActedKind::RightClick => tr!("computer_dock.did_screen_right_click"),
+        ActedKind::DoubleClick => tr!("computer_dock.did_screen_double_click"),
+        ActedKind::Type(text) => tr!("computer_dock.did_screen_type", text = typed(text)),
+        ActedKind::Key(keys) => tr!("computer_dock.did_screen_key", keys = keys),
+        ActedKind::Scroll => tr!("computer_dock.did_screen_scroll"),
+        _ => tr!("computer_dock.did_screen_other"),
     }
 }
 
@@ -230,6 +281,44 @@ mod tests {
             Some("Chose File › Save in TextEdit")
         );
         assert_eq!(dock.steps(), 4);
+    }
+
+    #[test]
+    fn computer_screen_actions_read_without_an_app() {
+        let mut dock = ComputerDock::default();
+        let now = Instant::now();
+        let screen = |action| Acted {
+            app: String::new(),
+            action,
+            window: Some(1),
+            point: None,
+        };
+        dock.on_acted(screen(ActedKind::Click), now);
+        assert_eq!(dock.summary().as_deref(), Some("Clicked on the screen"));
+        assert_eq!(dock.last_app(), None, "no app to name in the header");
+        dock.on_acted(screen(ActedKind::Type("hi".into())), now);
+        assert_eq!(dock.summary().as_deref(), Some("Typed “hi”"));
+        dock.on_acted(screen(ActedKind::Key("cmd+s".into())), now);
+        assert_eq!(dock.summary().as_deref(), Some("Pressed cmd+s"));
+    }
+
+    #[test]
+    fn computer_full_control_opens_the_dock_once_and_counts_as_control() {
+        let mut dock = ComputerDock::default();
+        let state = FullControlState {
+            paused: false,
+            tap: true,
+            display: 1,
+        };
+        assert!(dock.set_full_control(Some(state)), "the first start opens it");
+        assert!(dock.has_content());
+        assert_eq!(dock.controlling().as_deref(), Some("the screen"));
+        assert!(!dock.set_full_control(Some(state)), "still on: no reopen");
+        dock.set_full_control(None);
+        assert!(!dock.set_full_control(Some(state)), "never again on its own");
+        dock.set_apps(vec!["TextEdit".into()]);
+        assert_eq!(dock.controlling().as_deref(), Some("TextEdit, the screen"));
+        assert!(!dock.on_granted(), "the grant shares the one auto-open");
     }
 
     #[test]

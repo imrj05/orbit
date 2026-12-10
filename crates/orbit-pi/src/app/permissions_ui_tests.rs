@@ -272,6 +272,8 @@ fn computer_use_controls_distinguish_policy_installation_and_os_grants(
                     Some(accessibility) => Ok(crate::computer_permissions::DevicePermissions {
                         screen: true,
                         accessibility,
+                        input_monitoring: None,
+                        clipboard: None,
                     }),
                     None => Err("unsupported command".into()),
                 });
@@ -327,4 +329,48 @@ fn full_access_replaces_the_rule_board_with_a_statement(cx: &mut gpui::TestAppCo
     );
     // The baseline row is still there, so the mode can be changed back.
     assert!(cx.debug_bounds("settings-page-title").is_some());
+}
+
+/// The full-screen and clipboard switches ask for a policy edit of their own
+/// capability (recorded, never written to the real file, in tests).
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn the_full_screen_and_clipboard_switches_ask_for_their_capability(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    struct SectionProbe(Entity<OrbitApp>);
+    impl Render for SectionProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0
+                .read(cx)
+                .computer_use_section(*theme::get(cx), self.0.clone(), true)
+        }
+    }
+    let app = cx.update(|cx| cx.new(OrbitApp::new));
+    cx.update(|cx| {
+        app.update(cx, |view, _| {
+            view.computer_permissions_busy = false;
+            view.computer_permissions = Some(Ok(serde_json::from_value(serde_json::json!({
+                "version": 2, "enabled": true, "blocked": [], "autonomous": ["clipboard"]
+            }))
+            .unwrap()));
+        });
+    });
+    // The probe is the window's root, so a click hit-tests the section.
+    let (_, cx) = cx.add_window_view(|_, _| SectionProbe(app.clone()));
+    cx.run_until_parked();
+    for id in ["computer-use-full-screen", "computer-use-clipboard"] {
+        let bounds = cx.debug_bounds(id).expect("the switch");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    }
+    cx.update(|_, cx| {
+        assert_eq!(
+            app.read(cx).computer_changes,
+            vec![
+                super::permissions_ui::ComputerChange::Autonomous("screen", true),
+                super::permissions_ui::ComputerChange::Autonomous("clipboard", false),
+            ]
+        );
+    });
 }

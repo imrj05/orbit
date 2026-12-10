@@ -1226,6 +1226,9 @@ pub struct OrbitApp {
     /// a window to drop them (`computer_dock_ui.rs`).
     #[cfg(target_os = "macos")]
     computer_preview: computer_dock_ui::PreviewView,
+    /// The full-control badge window, app-wide (`computer_badge_ui.rs`).
+    #[cfg(target_os = "macos")]
+    computer_badge: computer_badge_ui::BadgeSlot,
     /// Whether the session rename dialog is open.
     session_name_editing: bool,
     session_rename_focus: ModalFocus,
@@ -1358,6 +1361,9 @@ pub struct OrbitApp {
     computer_permissions: Option<Result<crate::computer_permissions::ComputerPermissions, String>>,
     computer_permissions_busy: bool,
     computer_grants: permissions_ui::ComputerGrants,
+    /// Policy edits Settings asked for, recorded instead of written (tests).
+    #[cfg(test)]
+    computer_changes: Vec<permissions_ui::ComputerChange>,
     computer_check_focus: FocusHandle,
     computer_request_focus: FocusHandle,
     /// Which scope Settings → Permissions is editing: every session, main
@@ -2964,6 +2970,8 @@ impl OrbitApp {
             computer_dock: Default::default(),
             #[cfg(target_os = "macos")]
             computer_preview: Default::default(),
+            #[cfg(target_os = "macos")]
+            computer_badge: Default::default(),
             session_name_editing: false,
             session_rename_focus: ModalFocus::default(),
             session_rename_target: None,
@@ -3019,6 +3027,8 @@ impl OrbitApp {
             computer_permissions: None,
             computer_permissions_busy: false,
             computer_grants: Default::default(),
+            #[cfg(test)]
+            computer_changes: Vec::new(),
             computer_check_focus: cx.focus_handle().tab_stop(true),
             computer_request_focus: cx.focus_handle().tab_stop(true),
             permission_scope: crate::permissions::Scope::Any,
@@ -4958,6 +4968,8 @@ mod ask;
 mod auth_prompt;
 mod bug_report_ui;
 mod composer_ops;
+#[cfg(target_os = "macos")]
+mod computer_badge_ui;
 #[cfg(target_os = "macos")]
 mod computer_dock_ui;
 #[cfg(target_os = "macos")]

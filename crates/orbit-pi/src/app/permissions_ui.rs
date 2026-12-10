@@ -31,8 +31,8 @@ use crate::ui::button::{ButtonGroup, SegmentFill};
 use crate::ui::chip::{ChipButton, ChipStyle};
 use crate::ui::field::TextField;
 
-#[derive(Clone, Copy)]
-enum ComputerChange {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ComputerChange {
     Reload,
     Enabled(bool),
     Blocked(&'static str, bool),
@@ -113,6 +113,13 @@ impl OrbitApp {
         if self.computer_permissions_busy || !self.can_manage_computer_use() {
             return;
         }
+        // Tests never write the user's real policy: an edit is recorded and
+        // goes no further (the file half is `computer_permissions`' tests).
+        #[cfg(test)]
+        if change != ComputerChange::Reload {
+            self.computer_changes.push(change);
+            return;
+        }
         let helper = self.extensions.computer_use_helper().map(Path::to_owned);
         if matches!(change, ComputerChange::Enabled(true)) && helper.is_none() {
             return;
@@ -160,10 +167,22 @@ impl OrbitApp {
                 } else if matches!(change, ComputerChange::Reload) && !enabled {
                     app.computer_grants.invalidate();
                 }
+                let saved = policy.is_ok();
                 app.computer_permissions = Some(policy);
                 app.computer_permissions_busy = false;
                 if request || (enabled && matches!(change, ComputerChange::Reload)) {
                     app.inspect_computer_grants(request, cx);
+                } else if enabled && saved {
+                    if let ComputerChange::Autonomous(cap, on) = change {
+                        // Full-screen control's first turn-on asks macOS for
+                        // Input Monitoring (only what is still missing is
+                        // asked for); any other capability re-reads the
+                        // status so its rows appear.
+                        let ask = on
+                            && cap == "screen"
+                            && matches!(app.computer_grants.report, Some(Ok(_)));
+                        app.inspect_computer_grants(ask, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -439,6 +458,29 @@ impl OrbitApp {
                         this.clone(),
                         policy.autonomous_enabled("app"),
                     ));
+                    for (cap, id, title, description) in [
+                        (
+                            "screen",
+                            "computer-use-full-screen",
+                            tr!("permissions.full_screen"),
+                            tr!("permissions.full_screen_description"),
+                        ),
+                        (
+                            "clipboard",
+                            "computer-use-clipboard",
+                            tr!("permissions.clipboard"),
+                            tr!("permissions.clipboard_description"),
+                        ),
+                    ] {
+                        rows.push(self.computer_capability_row(
+                            theme,
+                            this.clone(),
+                            (cap, id),
+                            &title,
+                            &description,
+                            policy.autonomous_enabled(cap),
+                        ));
+                    }
                     rows.extend(self.computer_grant_rows(theme, this.clone(), policy));
                     for (op, disclosure) in [
                         ("snapshot", tr!("permissions.computer_snapshot")),
@@ -532,15 +574,72 @@ impl OrbitApp {
         )
     }
 
+    /// Full-screen control or the clipboard: whether the model may ask for
+    /// it, approved once per chat on its own card.
+    fn computer_capability_row(
+        &self,
+        theme: Theme,
+        this: Entity<OrbitApp>,
+        (cap, id): (&'static str, &'static str),
+        title: &str,
+        description: &str,
+        on: bool,
+    ) -> AnyElement {
+        let progress = self
+            .computer_permissions_busy
+            .then(|| tr!("explorer.saving"));
+        let control = crate::ui::switch::switch(id, on, &theme, move |_, cx| {
+            this.update(cx, |app, cx| {
+                app.update_computer_permissions(ComputerChange::Autonomous(cap, !on), cx);
+            });
+        });
+        self.setting_row(
+            theme,
+            title,
+            Some(description),
+            progress.as_deref(),
+            Some(control),
+        )
+    }
+
     fn computer_grant_rows(&self, theme: Theme, this: Entity<OrbitApp>, policy: &ComputerPermissions) -> Vec<AnyElement> {
         let mut rows = Vec::new();
         let mut partial = false;
+        let mut notes = Vec::new();
         if let Some(Ok(grants)) = self.computer_grants.report.as_ref() {
             let (needs_screen, needs_ax) = (policy.needs_screen(), policy.needs_accessibility());
-            for (label, granted, needed) in [
-                (tr!("permissions.computer_screen"), grants.screen, needs_screen),
-                (tr!("permissions.computer_ax"), grants.accessibility, needs_ax),
-            ] {
+            let mut statuses = vec![
+                (tr!("permissions.computer_screen"), Some(grants.screen), needs_screen),
+                (tr!("permissions.computer_ax"), Some(grants.accessibility), needs_ax),
+            ];
+            // An older helper reports neither: its rows are left out, not
+            // guessed.
+            if policy.needs_input_monitoring() {
+                statuses.push((
+                    tr!("permissions.computer_input_monitoring"),
+                    grants.input_monitoring,
+                    true,
+                ));
+                // Full control still works without it: Stop on the badge
+                // and the dock.
+                if grants.input_monitoring == Some(false) {
+                    notes.push(("computer-input-monitoring-off", tr!("permissions.input_monitoring_off")));
+                }
+            }
+            if policy.needs_clipboard() {
+                statuses.push((
+                    tr!("permissions.computer_clipboard"),
+                    grants.clipboard,
+                    true,
+                ));
+                if grants.clipboard == Some(false) {
+                    notes.push(("computer-clipboard-off", tr!("permissions.clipboard_off")));
+                }
+            }
+            for (label, granted, needed) in statuses {
+                let Some(granted) = granted else {
+                    continue;
+                };
                 let status = if granted {
                     tr!("permissions.computer_granted")
                 } else {
@@ -549,6 +648,14 @@ impl OrbitApp {
                 rows.push(self.setting_row(theme, &label, None, Some(&status), None));
                 partial |= needed && !granted;
             }
+        }
+        for (selector, note) in notes {
+            rows.push(
+                div()
+                    .debug_selector(move || selector.to_owned())
+                    .child(note_row(&note, theme.text_secondary, theme))
+                    .into_any_element(),
+            );
         }
         if partial {
             rows.push(note_row(
@@ -1127,6 +1234,8 @@ mod grant_tests {
             Ok(DevicePermissions {
                 screen: true,
                 accessibility: true,
+                input_monitoring: None,
+                clipboard: None,
             }),
         );
         assert!(grants.pending && grants.report.is_none());

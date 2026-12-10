@@ -385,7 +385,6 @@ impl ComputerUseHost {
 
     /// Stop on the badge or the dock: ends full control only; app grants and
     /// the clipboard stay. Never blocks.
-    #[allow(dead_code)] // The badge and the dock (Task 5) call it.
     pub(crate) fn stop_full_control(&self) {
         let spawn = self.shared.lock().screen_end(EndReason::Stopped);
         self.shared.settle();
@@ -396,7 +395,6 @@ impl ComputerUseHost {
 
     /// Resume on the badge: clears a pause, here and in the helper. Never
     /// blocks.
-    #[allow(dead_code)] // The badge (Task 5) calls it.
     pub(crate) fn resume_full_control(&self) {
         {
             let mut st = self.shared.lock();
@@ -417,7 +415,6 @@ impl ComputerUseHost {
     }
 
     /// Full control as the badge shows it, if this session holds it.
-    #[allow(dead_code)] // The badge (Task 5) reads it.
     pub(crate) fn full_control(&self) -> Option<FullControlState> {
         let st = self.shared.lock();
         let Some(Phase::Active(active)) = &st.screen.phase else {
@@ -1148,7 +1145,7 @@ fn ensure_clipboard(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::computer_use::host::tests::{
         ask, fixture_sharing, fixture_with, wait_for, Client, Fixture, FAKE_HELPER,
@@ -1174,14 +1171,14 @@ mod tests {
     *'"cmd":"screen_'*) printf '{"id":%s,"result":{"sent":%s}}\n' "$id" "$line" ;;
     *'"cmd":"clipboard_read"'*) printf '{"id":%s,"result":{"text":"hello"}}\n' "$id" ;;
 "#;
-    const TWO_DISPLAYS: &str = r#"printf '{"id":%s,"result":{"displays":[{"display":1,"frame":[0,0,1440,900],"main":true},{"display":2,"frame":[1440,0,1920,1080],"main":false}]}}\n' "$id""#;
+    pub(crate) const TWO_DISPLAYS: &str = r#"printf '{"id":%s,"result":{"displays":[{"display":1,"frame":[0,0,1440,900],"main":true},{"display":2,"frame":[1440,0,1920,1080],"main":false}]}}\n' "$id""#;
 
     fn screen_helper(displays: &str) -> String {
         screen_helper_with(displays, "")
     }
 
     /// `watch` runs before `watch_start` answers (shell ending in `;`).
-    fn screen_helper_with(displays: &str, watch: &str) -> String {
+    pub(crate) fn screen_helper_with(displays: &str, watch: &str) -> String {
         assert!(FAKE_HELPER.contains(CATCH_ALL));
         let cases = SCREEN_CASES
             .replace("DISPLAYS", displays)

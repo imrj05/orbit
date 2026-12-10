@@ -40,6 +40,15 @@ fn version_two<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
 pub(crate) struct DevicePermissions {
     pub(crate) screen: bool,
     pub(crate) accessibility: bool,
+    /// Full control's watch tap (Esc Esc, pause on a real mouse movement).
+    /// `None` from a helper that predates full control.
+    #[serde(default)]
+    pub(crate) input_monitoring: Option<bool>,
+    /// Whether the helper may read the clipboard without the system asking
+    /// (Privacy & Security → Paste from Other Apps). `None` from an older
+    /// helper.
+    #[serde(default)]
+    pub(crate) clipboard: Option<bool>,
 }
 
 impl DevicePermissions {
@@ -196,6 +205,19 @@ impl ComputerPermissions {
                 || !self.is_blocked("record"))
     }
 
+    /// Whether full-screen control is on, so its watch tap (Esc Esc, pause
+    /// on a real mouse movement) needs Input Monitoring. As the helper's
+    /// `Policy.needsInputMonitoring`, nothing does with the master switch off.
+    pub(crate) fn needs_input_monitoring(&self) -> bool {
+        self.enabled && self.autonomous_enabled("screen")
+    }
+
+    /// Whether clipboard access is on, so the helper needs Paste from Other
+    /// Apps to read it. Nothing does with the master switch off.
+    pub(crate) fn needs_clipboard(&self) -> bool {
+        self.enabled && self.autonomous_enabled("clipboard")
+    }
+
     pub(crate) fn set_autonomous(&mut self, cap: &str, on: bool) -> Result<(), String> {
         self.set_autonomous_at(&path()?, cap, on)
     }
@@ -242,6 +264,53 @@ mod tests {
             std::fs::write(&helper, format!("#!/bin/sh\n{response}\n")).unwrap();
             assert!(DevicePermissions::check(&helper).is_err());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn old_helpers_without_input_monitoring_parse() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("Fake Helper");
+        let reply = |json: &str| format!("#!/bin/sh\necho '{json}'\n");
+        std::fs::write(&helper, reply(r#"{"screen":true,"accessibility":true}"#)).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let old = DevicePermissions::check(&helper).unwrap();
+        assert!(old.screen && old.accessibility);
+        assert_eq!((old.input_monitoring, old.clipboard), (None, None));
+        std::fs::write(
+            &helper,
+            reply(r#"{"clipboard":true,"input_monitoring":false,"screen":true,"accessibility":true}"#),
+        )
+        .unwrap();
+        let new = DevicePermissions::check(&helper).unwrap();
+        assert_eq!((new.input_monitoring, new.clipboard), (Some(false), Some(true)));
+        std::fs::write(&helper, reply(r#"{"screen":true,"accessibility":true,"future":1}"#))
+            .unwrap();
+        assert!(DevicePermissions::check(&helper).is_err(), "unknown keys still fail");
+    }
+
+    #[test]
+    fn the_screen_and_clipboard_switches_write_the_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(&path, r#"{"version":2,"enabled":true,"blocked":[],"autonomous":["app"]}"#)
+            .unwrap();
+        let mut settings = ComputerPermissions::load_at(&path).unwrap();
+        assert!(!settings.needs_input_monitoring() && !settings.needs_clipboard());
+        settings.set_autonomous_at(&path, "screen", true).unwrap();
+        settings.set_autonomous_at(&path, "clipboard", true).unwrap();
+        let saved = ComputerPermissions::load_at(&path).unwrap();
+        assert!(saved.autonomous_enabled("screen") && saved.autonomous_enabled("clipboard"));
+        assert!(saved.autonomous_enabled("app"), "app control is untouched");
+        assert!(saved.needs_input_monitoring() && saved.needs_clipboard());
+        settings.set_autonomous_at(&path, "screen", false).unwrap();
+        let saved = ComputerPermissions::load_at(&path).unwrap();
+        assert!(!saved.needs_input_monitoring() && saved.needs_clipboard());
+        // The master switch off: nothing needs either.
+        settings.set_enabled_at(&path, false).unwrap();
+        let off = ComputerPermissions::load_at(&path).unwrap();
+        assert!(!off.needs_input_monitoring() && !off.needs_clipboard());
     }
 
     #[test]

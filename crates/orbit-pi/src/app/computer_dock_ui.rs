@@ -17,8 +17,10 @@
 //! only when its serial changed, decodes the JPEG off the UI thread, and the
 //! frame it replaces is dropped from the GPU on the next paint.
 //!
-//! **Stop** ends every grant of the session (`revoke_all`) without asking:
-//! in-flight app commands fail `not_granted` and the stream stops.
+//! **Stop** ends full-screen control and every grant of the session
+//! (`stop_full_control`, then `revoke_all`) without asking: in-flight app
+//! commands fail `not_granted` and the stream stops. While the session holds
+//! full control the header says so instead of naming a window.
 //!
 //! No app icon in the header: the host has no icon source, and a generic
 //! glyph would pretend otherwise.
@@ -274,6 +276,15 @@ impl OrbitApp {
             HostEvent::Acted(acted) => {
                 self.computer_dock.on_acted(acted.clone(), Instant::now());
             }
+            // Read the host's state rather than the event: an end may come
+            // with no start (Stop while it was starting), and a drained batch
+            // may already be stale.
+            HostEvent::FullControl(_) => {
+                let state = self.computer.as_ref().and_then(ComputerUseHost::full_control);
+                if self.computer_dock.set_full_control(state) {
+                    self.show_computer_dock(cx);
+                }
+            }
             _ => return,
         }
         // A new screenshot, grant or release changes the switcher.
@@ -432,9 +443,12 @@ impl OrbitApp {
     /// Stop: every grant of this session ends, now, without a question.
     pub(super) fn stop_computer_use(&mut self, cx: &mut Context<Self>) {
         if let Some(host) = &self.computer {
+            // Full control first, so it ends as Stopped (not Revoked).
+            host.stop_full_control();
             host.revoke_all();
         }
         self.computer_dock.set_granted(false);
+        self.computer_dock.set_full_control(None);
         // The dock stays, saying it stopped, until the reader closes it.
         self.computer_dock.on_stopped();
         cx.notify();
@@ -479,7 +493,13 @@ impl OrbitApp {
     ) -> impl IntoElement {
         let stop = cx.entity();
         let close = cx.entity();
-        let subject = self.computer_dock_subject(windows);
+        let subject = match self.computer_dock.full_control() {
+            Some(state) if state.paused => Some(tr!("computer_dock.full_screen_paused")),
+            Some(_) => Some(tr!("computer_dock.full_screen")),
+            None => self.computer_dock_subject(windows),
+        };
+        let stoppable =
+            self.computer_dock.granted() || self.computer_dock.full_control().is_some();
         div()
             .debug_selector(|| "right-dock-computer-header".to_string())
             .h(px(super::session::SESSION_DETAILS_HEADER_H))
@@ -509,7 +529,7 @@ impl OrbitApp {
                     .text_color(theme.text_muted)
                     .children(subject),
             )
-            .children(self.computer_dock.granted().then(|| {
+            .children(stoppable.then(|| {
                 Button::new("computer-dock-stop", ButtonVariant::Danger)
                     .size(ButtonSize::Default)
                     .icon("icons/stop.svg")
@@ -1157,6 +1177,7 @@ mod tests {
                 parked.computer_access =
                     Some(super::super::computer_use_ui::PendingComputerAccess {
                         request: "r1".into(),
+                        kind: Default::default(),
                         apps: Vec::new(),
                         highlight: 0,
                         armed_at: Instant::now(),
