@@ -12,8 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shows the agent's window live. It follows the agent between windows, or you
   can pin one from the switcher, and it shows the step count, the last action
   and a ring where it clicked. **Stop** ends all app control for the chat at
-  once. The picture streams only while that chat and the dock are on screen,
-  stays inside Orbit and is never sent to the model. If the window closes the
+  once. The picture streams only while that chat and the dock are on screen
+  (not while Orbit's window is minimized, hidden or covered), stays inside
+  Orbit and is never sent to the model. If the window closes the
   dock says so. App actions read as plain sentences in the chat, and the
   sidebar marks a chat that is controlling apps, with Stop in its menu.
   Full-screen control and the clipboard are not included. See
