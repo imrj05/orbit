@@ -63,7 +63,22 @@ export const APP_ACT_TOOLS = [
   "app_click", "app_type", "app_key", "app_scroll", "app_drag", "app_menu", "app_focus",
   "app_batch", "open_application",
 ];
-const APP_TOOLS = new Set([...APP_OBSERVE_TOOLS, ...APP_ACT_TOOLS]);
+/**
+ * Orbit's full-screen control and clipboard tools, under the same provenance
+ * rule. Observing (`screenshot`, `read_clipboard`) and giving control back
+ * stay in Plan/Ask — each still needs its own grant from the person; asking
+ * for full control, every action under it and writing the clipboard do not.
+ * Names such as `screenshot` or `type` are generic, so they count only when
+ * proven to be Orbit's; anyone else's tool of that name is unknown.
+ */
+export const SCREEN_OBSERVE_TOOLS = ["screenshot", "read_clipboard", "release_full_control"];
+export const SCREEN_ACT_TOOLS = [
+  "request_full_control", "left_click", "type", "key", "scroll", "mouse_move",
+  "computer_batch", "switch_display", "write_clipboard",
+];
+const APP_TOOLS = new Set([...APP_OBSERVE_TOOLS, ...APP_ACT_TOOLS, ...SCREEN_OBSERVE_TOOLS, ...SCREEN_ACT_TOOLS]);
+const OBSERVE_TOOLS = [...APP_OBSERVE_TOOLS, ...SCREEN_OBSERVE_TOOLS];
+const ACT_TOOLS = [...APP_ACT_TOOLS, ...SCREEN_ACT_TOOLS];
 
 /**
  * The app tool names this process may treat as Orbit's: exactly one tool of
@@ -93,7 +108,7 @@ export function provenAppTools(tools, expectedPath) {
  */
 function availableInReadOnlyMode(name, appTools, rawName) {
   if (READ_ONLY_TOOLS.has(name) || EXEC_TOOLS.has(name) || DELEGATE_TOOLS.has(name)) return true;
-  return APP_OBSERVE_TOOLS.includes(rawName) && appTools.has(rawName);
+  return OBSERVE_TOOLS.includes(rawName) && appTools.has(rawName);
 }
 
 /** Coerce an arbitrary value to a known mode, falling back to the default. */
@@ -540,7 +555,7 @@ export function blockReason(mode, toolName, input, appTools = new Set()) {
   if ((DISABLED_TOOLS[resolved] ?? []).includes(name)) {
     return `${label(resolved)} mode: ${name} is disabled. Switch to Build to make changes.`;
   }
-  if (APP_ACT_TOOLS.includes(raw) && appTools.has(raw)) return "Switch to Build to act on apps.";
+  if (ACT_TOOLS.includes(raw) && appTools.has(raw)) return "Switch to Build to act on apps.";
   if (EXEC_TOOLS.has(name)) {
     const command = input?.command ?? input?.cmd ?? "";
     if (!isSafeCommand(command)) {

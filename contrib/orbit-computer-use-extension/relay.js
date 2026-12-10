@@ -6,6 +6,20 @@ export const RELAY_TOOLS = [
   "request_access", "list_granted_applications", "app_release", "list_apps", "open_application",
   "app_screenshot", "app_list_windows", "app_zoom", "app_ax_find", "app_click", "app_type", "app_key",
   "app_scroll", "app_drag", "app_menu", "app_focus", "app_batch",
+  // Full-screen control and the clipboard (crates/orbit-pi/src/computer_use/screen.rs).
+  "request_full_control", "release_full_control", "screenshot", "left_click", "type", "key",
+  "scroll", "mouse_move", "computer_batch", "switch_display", "read_clipboard", "write_clipboard",
+];
+
+/**
+ * The full-control and clipboard tools that observe: Plan and Ask keep them
+ * (each still needs its grant). Every other screen tool acts — the same split
+ * as the workflow extension's SCREEN_OBSERVE_TOOLS / SCREEN_ACT_TOOLS.
+ */
+export const SCREEN_OBSERVE_TOOLS = ["screenshot", "read_clipboard", "release_full_control"];
+export const SCREEN_ACT_TOOLS = [
+  "request_full_control", "left_click", "type", "key", "scroll", "mouse_move",
+  "computer_batch", "switch_display", "write_clipboard",
 ];
 
 // One table, same order as `ErrorCode` in crates/orbit-pi/src/computer_use/wire.rs.
@@ -28,6 +42,17 @@ export const ERROR_TEXT = {
 
 export function errorMessage(code) {
   return Object.hasOwn(ERROR_TEXT, code) ? ERROR_TEXT[code] : ERROR_TEXT.internal;
+}
+
+/**
+ * The model text for an error reply: Orbit's own `message` when it sent one
+ * (it replaces the code's text, e.g. "Typing was refused because the pointer
+ * is over …"), else the code's text. The error keeps the code as `code`.
+ */
+export function replyError(code, message) {
+  const known = typeof code === "string" && Object.hasOwn(ERROR_TEXT, code) ? code : "internal";
+  const text = typeof message === "string" && message.trim() ? message : ERROR_TEXT[known];
+  return Object.assign(new Error(text), { code: known, fromHost: typeof message === "string" && message.trim() !== "" });
 }
 
 const STOPPED = "Computer use stopped.";
@@ -53,8 +78,7 @@ export function createRelay(socketPath, { connect = net.createConnection } = {})
     const call = typeof reply?.id === "string" ? pending.get(reply.id) : undefined;
     if (!call) return; // late reply to a cancelled call, or noise
     pending.delete(reply.id);
-    if (typeof reply.error === "string") call.reject(new Error(errorMessage(reply.error)));
-    else if (reply.error !== undefined) call.reject(new Error(errorMessage("internal")));
+    if (reply.error !== undefined) call.reject(replyError(reply.error, reply.message));
     else call.resolve(reply.result ?? {});
   }
 

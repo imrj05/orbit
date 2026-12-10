@@ -11782,8 +11782,11 @@ pub(crate) fn activity_icon(name: &str) -> &'static str {
     }
 }
 
-/// The app-control tools Orbit's relay serves (`relay.js` `RELAY_TOOLS`).
-/// An `app_*` name outside this list is someone else's tool.
+/// The computer-use tools Orbit's relay serves (`relay.js` `RELAY_TOOLS`):
+/// the app tools, full-screen control and the clipboard. An `app_*` name
+/// outside this list is someone else's tool. The full-control names are
+/// generic (`screenshot`, `type`), so another extension's tool of that name
+/// also reads as Computer here: a label only, it grants nothing.
 fn is_computer_tool(name: &str) -> bool {
     matches!(
         name,
@@ -11804,6 +11807,18 @@ fn is_computer_tool(name: &str) -> bool {
             | "app_menu"
             | "app_focus"
             | "app_batch"
+            | "request_full_control"
+            | "release_full_control"
+            | "screenshot"
+            | "left_click"
+            | "type"
+            | "key"
+            | "scroll"
+            | "mouse_move"
+            | "computer_batch"
+            | "switch_display"
+            | "read_clipboard"
+            | "write_clipboard"
     )
 }
 
@@ -13027,10 +13042,29 @@ mod tests {
             "app_screenshot",
             "app_zoom",
             "app_batch",
+            "request_full_control",
+            "release_full_control",
+            "screenshot",
+            "left_click",
+            "type",
+            "key",
+            "scroll",
+            "mouse_move",
+            "computer_batch",
+            "switch_display",
+            "read_clipboard",
+            "write_clipboard",
         ] {
             assert_eq!(activity_action_label(name), "Computer", "{name}");
             assert_eq!(activity_icon(name), "icons/monitor.svg", "{name}");
         }
+        // Full-control tools carry no app: the generic detail, never a
+        // sentence claiming an app.
+        assert_eq!(
+            computer_tool_line("left_click", Some(&serde_json::json!({"x": 1, "y": 2}))),
+            None
+        );
+        assert_eq!(computer_tool_line("read_clipboard", Some(&serde_json::json!({}))), None);
         // Typed text is cut at 40 characters and stays one line.
         let long = serde_json::json!({"app": "TextEdit", "text": format!("a\n{}", "b".repeat(60))});
         assert_eq!(

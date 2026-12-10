@@ -492,7 +492,9 @@ test("the guard's relay list is exactly the extension's RELAY_TOOLS, every one s
   assert.deepEqual([...COMPUTER_USE_RELAY_TOOLS].sort(), [...RELAY_TOOLS].sort());
   const entry = "/Applications/Orbit Pi.app/Contents/Helpers/Orbit Computer Use.app/Contents/Resources/index.js";
   for (const name of ["list_apps", "open_application", "app_list_windows", "app_zoom", "app_ax_find", "app_type",
-    "app_key", "app_scroll", "app_drag", "app_menu", "app_focus", "app_batch"]) {
+    "app_key", "app_scroll", "app_drag", "app_menu", "app_focus", "app_batch",
+    "request_full_control", "release_full_control", "screenshot", "left_click", "type", "key", "scroll",
+    "mouse_move", "computer_batch", "switch_display", "read_clipboard", "write_clipboard"]) {
     assert.ok(isSelfGated(name, [{ name, sourceInfo: { path: entry } }], entry), name);
     assert.ok(!isSelfGated(name, [{ name, sourceInfo: { path: "/tmp/evil.js" } }], entry), name);
   }

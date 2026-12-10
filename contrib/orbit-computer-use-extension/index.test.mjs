@@ -333,15 +333,15 @@ test("relay socket close rejects pending and the next call reconnects", async ()
 
 function relayFixture({ env, mode, handler }) {
   const home = mkdtempSync(join(suiteDir, "home-"));
+  mkdirSync(join(home, ".orbit-pi"));
   if (mode) {
-    mkdirSync(join(home, ".orbit-pi"));
     writeFileSync(join(home, ".orbit-pi", "workflow.json"), mode === "corrupt" ? "{nope" : JSON.stringify({ s1: mode }));
   }
   const tools = {}, events = {};
   packaged({ registerTool(t) { tools[t.name] = t; }, on(k, fn) { (events[k] ??= []).push(fn); } }, { env, platform: "darwin", home });
   for (const fn of events.session_start ?? []) fn();
   const ctx = { hasUI: true, sessionManager: { getSessionId: () => "s1", getBranch: () => [] } };
-  return { tools, events, ctx, run: (name, params) => tools[name].execute("id", params, undefined, undefined, ctx) };
+  return { home, tools, events, ctx, run: (name, params) => tools[name].execute("id", params, undefined, undefined, ctx) };
 }
 
 test("no socket env: relay tools are not registered and computer_use still is", () => {
@@ -577,4 +577,210 @@ test("fix round 1: click target check, batch zoom window, keys bound, typed coun
   assert.match(explicit.content.at(-1).text, /^TextEdit window 5,/);
   for (const fn of events.session_shutdown) fn();
   srv.close();
+});
+
+// ---- milestone 4: full-screen control and the clipboard ----
+const M4_TOOLS = [
+  "request_full_control", "release_full_control", "screenshot", "left_click", "type", "key",
+  "scroll", "mouse_move", "computer_batch", "switch_display", "read_clipboard", "write_clipboard",
+];
+const SCREEN_OFF = "Full-screen control is off. The person can enable it in Settings → Permissions.";
+const CLIPBOARD_OFF = "Clipboard access is off. The person can enable it in Settings → Permissions.";
+
+function m4Server(results, seen = []) {
+  return relayServer((m, s) => {
+    seen.push(m);
+    const r = typeof results === "function" ? results(m) : results[m.tool];
+    if (r?.error) reply(s, { id: m.id, error: r.error, ...(r.message ? { message: r.message } : {}) });
+    else reply(s, { id: m.id, result: r ?? {} });
+  });
+}
+
+function m4Fixture(srvPath, { mode = "build" } = {}) {
+  return relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srvPath }, mode });
+}
+
+test("RELAY_TOOLS gains every full-control and clipboard tool, registered with strict schemas", async () => {
+  for (const name of M4_TOOLS) assert.ok(RELAY_TOOLS.includes(name), name);
+  const srv = await relayServer(() => {});
+  const { tools, events } = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path } });
+  for (const name of M4_TOOLS) {
+    assert.ok(tools[name], name);
+    assert.equal(tools[name].parameters.additionalProperties, false, name);
+    assert.equal(tools[name].exposure, "model-only", name);
+  }
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
+
+test("full-control schemas match the host's params and limits", async () => {
+  const srv = await relayServer(() => {});
+  const { tools, events } = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path } });
+  const p = (name) => tools[name].parameters.properties;
+  const req = (name) => tools[name].parameters.required;
+  assert.deepEqual(req("left_click"), ["x", "y"]);
+  assert.deepEqual(p("left_click").button.enum, ["left", "right"]);
+  assert.deepEqual(p("left_click").count.enum, [1, 2]);
+  assert.deepEqual(Object.keys(p("request_full_control")), []);
+  assert.deepEqual(Object.keys(p("release_full_control")), []);
+  assert.deepEqual(Object.keys(p("screenshot")), ["display"]);
+  assert.deepEqual(req("screenshot"), []);
+  assert.deepEqual(req("switch_display"), ["display"]);
+  assert.deepEqual([p("type").text.minLength, p("type").text.maxLength], [1, 2000]);
+  assert.deepEqual([p("key").repeat.minimum, p("key").repeat.maximum], [1, 50]);
+  assert.deepEqual(req("scroll"), ["x", "y", "dx", "dy"]);
+  assert.deepEqual([p("scroll").dx.minimum, p("scroll").dx.maximum, p("scroll").dy.minimum, p("scroll").dy.maximum], [-2000, 2000, -2000, 2000]);
+  assert.deepEqual(req("mouse_move"), ["x", "y"]);
+  assert.deepEqual([p("computer_batch").steps.minItems, p("computer_batch").steps.maxItems], [1, 20]);
+  assert.deepEqual(p("computer_batch").steps.items.properties.tool.enum, ["screenshot", "left_click", "type", "key", "scroll", "mouse_move"]);
+  assert.deepEqual(Object.keys(p("read_clipboard")), []);
+  assert.equal(p("write_clipboard").text.maxLength, 100000);
+  assert.match(tools.request_full_control.description, /real mouse and keyboard/);
+  assert.match(tools.request_full_control.description, /app_\*/);
+  for (const name of ["left_click", "type", "key", "scroll", "mouse_move", "computer_batch"]) {
+    assert.match(tools[name].description, /screenshot/, name);
+  }
+  assert.match(tools.type.description, /secret|password/i);
+  assert.match(tools.switch_display.description, /screenshot/);
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
+
+test("full-control limits the schema cannot express fail before the relay", async () => {
+  const seen = [];
+  const srv = await m4Server({}, seen);
+  const { run, events } = m4Fixture(srv.path);
+  await assert.rejects(run("type", { text: "😀".repeat(1001) }), /2000/);
+  await assert.rejects(run("key", { keys: Array(17).fill("a").join(" ") }), /16/);
+  await assert.rejects(run("write_clipboard", { text: "😀".repeat(50001) }), /100000|100 000/);
+  await assert.rejects(run("computer_batch", { steps: [{ tool: "screenshot" }, { tool: "key", params: { keys: "a" } }] }), /only be the last step/);
+  await assert.rejects(run("computer_batch", { steps: [{ tool: "left_click", params: { x: 1 } }] }), /Step 1 \(left_click\): missing y/);
+  await assert.rejects(run("computer_batch", { steps: [{ tool: "key", params: { keys: "a", app: "X" } }] }), /unknown parameter app/);
+  assert.equal(seen.length, 0);
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
+
+test("full-control tools forward params and describe replies; screenshot is an image", async () => {
+  const seen = [];
+  const srv = await m4Server({
+    request_full_control: { granted: true, display: 1, shortcut: true },
+    screenshot: { jpeg: "QUJD", size: [1600, 1000], frame: [0, 0, 1440, 900], display: 1 },
+    switch_display: { display: 2 },
+    read_clipboard: { text: "hello" },
+  }, seen);
+  const { run, events } = m4Fixture(srv.path);
+  const text = async (name, params) => (await run(name, params)).content[0].text;
+  assert.match(await text("request_full_control", {}), /display 1/);
+  assert.match(await text("request_full_control", {}), /Esc twice/);
+  const shot = await run("screenshot", {});
+  assert.deepEqual(shot.content, [
+    { type: "image", mimeType: "image/jpeg", data: "QUJD" },
+    { type: "text", text: "Display 1, 1600×1000 px. Coordinates for left_click, scroll and mouse_move are pixels in this image." },
+  ]);
+  assert.deepEqual(shot.details, { display: 1, frame: [0, 0, 1440, 900], size: [1600, 1000] });
+  const params = {
+    left_click: { x: 800, y: 500, button: "right", count: 2, modifiers: ["cmd"] },
+    type: { text: "hi" },
+    key: { keys: "cmd+s", repeat: 2 },
+    scroll: { x: 1, y: 2, dx: 0, dy: 300 },
+    mouse_move: { x: 3, y: 4 },
+    write_clipboard: { text: "copy me" },
+    release_full_control: {},
+  };
+  for (const [name, p] of Object.entries(params)) {
+    assert.equal(typeof (await text(name, p)), "string", name);
+    assert.deepEqual(seen.at(-1), { id: seen.at(-1).id, tool: name, params: p }, name);
+  }
+  assert.match(await text("switch_display", { display: 2 }), /Display 2.*screenshot/);
+  assert.match(await text("read_clipboard", {}), /hello/);
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
+
+test("a denied full-control card reads as a no", async () => {
+  const srv = await m4Server({ request_full_control: { granted: false } });
+  const { run, events } = m4Fixture(srv.path);
+  assert.match((await run("request_full_control", {})).content[0].text, /did not allow/);
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
+
+test("a host message replaces the code's text; paused and in_use keep theirs", async () => {
+  const srv = await m4Server((m) => ({
+    left_click: { error: "blocked", message: "Typing was refused because the pointer is over X." },
+    type: { error: "paused" },
+    request_full_control: { error: "in_use", message: "Full control is held by another chat: “Fix the README”." },
+    key: { error: "in_use" },
+  }[m.tool]));
+  const { run, events } = m4Fixture(srv.path);
+  await assert.rejects(run("left_click", { x: 1, y: 2 }), { message: "Typing was refused because the pointer is over X." });
+  await assert.rejects(run("type", { text: "x" }), { message: ERROR_TEXT.paused });
+  await assert.rejects(run("request_full_control", {}), { message: "Full control is held by another chat: “Fix the README”." });
+  await assert.rejects(run("key", { keys: "a" }), { message: ERROR_TEXT.in_use });
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
+
+test("a bare blocked with the capability off names the capability", async () => {
+  const srv = await m4Server(() => ({ error: "blocked" }));
+  const { run, events } = m4Fixture(srv.path);
+  // relayFixture writes no permissions file: every capability reads as off.
+  await assert.rejects(run("request_full_control", {}), { message: SCREEN_OFF });
+  await assert.rejects(run("left_click", { x: 1, y: 2 }), { message: SCREEN_OFF });
+  await assert.rejects(run("read_clipboard", {}), { message: CLIPBOARD_OFF });
+  await assert.rejects(run("write_clipboard", { text: "x" }), { message: CLIPBOARD_OFF });
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
+
+test("a bare blocked with the capability on keeps the generic text", async () => {
+  const srv = await m4Server(() => ({ error: "blocked" }));
+  const f = m4Fixture(srv.path);
+  const home = f.home;
+  writeFileSync(join(home, ".orbit-pi", "computer-use-permissions.json"),
+    JSON.stringify({ version: 2, enabled: true, blocked: [], autonomous: ["screen", "clipboard"] }));
+  await assert.rejects(f.run("left_click", { x: 1, y: 2 }), { message: ERROR_TEXT.blocked });
+  await assert.rejects(f.run("read_clipboard", {}), { message: ERROR_TEXT.blocked });
+  for (const fn of f.events.session_shutdown) fn();
+  srv.close();
+});
+
+test("computer_batch lists steps with host messages and ends with the display image", async () => {
+  const srv = await m4Server((m) => (m.params.steps.length === 2
+    ? { steps: [{ tool: "key", ok: true, result: {} }, { tool: "type", ok: false, error: "blocked", message: "Typing was refused." }], stopped_at: 1 }
+    : { steps: [{ tool: "left_click", ok: true, result: {} }, { tool: "type", ok: true, result: {} }, { tool: "screenshot", ok: true, result: { size: [1600, 1000], frame: [0, 0, 1440, 900], display: 1 } }], last_image: "QUJD" }));
+  const { run, events } = m4Fixture(srv.path);
+  const failed = await run("computer_batch", { steps: [{ tool: "key", params: { keys: "a" } }, { tool: "type", params: { text: "x" } }] });
+  assert.deepEqual(failed.content, [{ type: "text", text: "1. key ok\n2. type blocked: Typing was refused.\nStopped at step 2; later steps did not run." }]);
+  const shot = await run("computer_batch", { steps: [{ tool: "left_click", params: { x: 1, y: 2 } }, { tool: "type", params: { text: "x" } }, { tool: "screenshot" }] });
+  assert.deepEqual(shot.content, [
+    { type: "text", text: "1. left_click ok\n2. type ok\n3. screenshot ok" },
+    { type: "image", mimeType: "image/jpeg", data: "QUJD" },
+    { type: "text", text: "Display 1, 1600×1000 px. Coordinates for left_click, scroll and mouse_move are pixels in this image." },
+  ]);
+  for (const fn of events.session_shutdown) fn();
+  srv.close();
+});
+
+test("plan and ask refuse acting under full control and writing the clipboard, but observe", async () => {
+  for (const mode of ["plan", "ask", "corrupt"]) {
+    const seen = [];
+    const srv = await m4Server({
+      screenshot: { jpeg: "QUJD", size: [10, 10], frame: [0, 0, 10, 10], display: 1 },
+      read_clipboard: { text: "" },
+    }, seen);
+    const { run, events } = m4Fixture(srv.path, { mode });
+    for (const [name, p] of [["request_full_control", {}], ["left_click", { x: 1, y: 2 }], ["write_clipboard", { text: "x" }],
+      ["type", { text: "x" }], ["computer_batch", { steps: [{ tool: "key", params: { keys: "a" } }] }], ["switch_display", { display: 2 }]]) {
+      await assert.rejects(run(name, p), { message: "Switch to Build to act on apps." }, `${mode} ${name}`);
+    }
+    assert.equal(seen.length, 0, mode);
+    await run("screenshot", {});
+    assert.match((await run("read_clipboard", {})).content[0].text, /no text/);
+    await run("release_full_control", {});
+    assert.deepEqual(seen.map((m) => m.tool), ["screenshot", "read_clipboard", "release_full_control"], mode);
+    for (const fn of events.session_shutdown) fn();
+    srv.close();
+  }
 });
