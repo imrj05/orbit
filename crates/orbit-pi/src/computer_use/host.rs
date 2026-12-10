@@ -16,7 +16,9 @@
 //! onto the helper's unbounded queue under it (a push never blocks), and the
 //! one FIFO keeps every command ahead of a cancel queued after it. The relay
 //! writer has its own leaf `Mutex`, never held while taking `state` and never
-//! taken with `state` held. No two locks are ever nested.
+//! taken with `state` held. The app-wide [`Locks`] map is the same kind of
+//! leaf: claimed before and released after `state` sections, never inside
+//! one (see `locks.rs`). No two locks are ever nested.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -34,7 +36,8 @@ use serde_json::Value;
 
 use super::preview::{self, Acted, Preview};
 use super::{
-    peer, relay, Action, AppIdentity, ErrorCode, Grants, RelayCancel, RelayIn, RelayReply,
+    peer, relay, Action, AppIdentity, ErrorCode, Grants, HelperError, Locks, RelayCancel, RelayIn,
+    RelayReply, SessionId,
 };
 
 /// A relay line longer than this ends the connection (requests are small).
@@ -63,7 +66,12 @@ pub(crate) enum HostEvent {
 
 /// How a pending access card ended, sent to the request thread waiting on it.
 pub(super) enum Answer {
-    Granted(Vec<AppIdentity>),
+    /// The apps granted, and (name, holder label) for each app another chat
+    /// claimed while the card was open.
+    Granted {
+        granted: Vec<AppIdentity>,
+        in_use: Vec<(String, String)>,
+    },
     Denied,
     Cancelled,
 }
@@ -299,6 +307,11 @@ pub(super) struct Shared {
     refusal_logged: AtomicBool,
     /// How long one helper command may take, in milliseconds.
     helper_timeout_ms: AtomicU64,
+    /// The app-wide lock map, shared with every other session's host. Never
+    /// taken with `state` held.
+    pub locks: Locks,
+    /// This host's identity in `locks`.
+    pub session: SessionId,
 }
 
 impl Shared {
@@ -312,6 +325,18 @@ impl Shared {
 
     pub(super) fn emit(&self, event: HostEvent) {
         let _ = self.events.send(event);
+    }
+
+    /// Grants `revoked` were dropped (in a `state` section that has ended):
+    /// their app locks are released and the UI is told. Never call with
+    /// `state` held.
+    pub(super) fn revoked(&self, revoked: Vec<AppIdentity>) {
+        if revoked.is_empty() {
+            return;
+        }
+        let bundles: Vec<String> = revoked.iter().map(|a| a.bundle.clone()).collect();
+        self.locks.release_apps(self.session, &bundles);
+        self.emit(HostEvent::Revoked(revoked));
     }
 
     /// Sends one command to the helper (spawning it on first use) and waits
@@ -531,9 +556,7 @@ impl Shared {
                 "The computer-use helper stopped.".to_owned(),
             ));
         }
-        if !revoked.is_empty() {
-            self.emit(HostEvent::Revoked(revoked));
-        }
+        self.revoked(revoked);
     }
 
     /// The relay connection `conn` closed: withdraw its cards, cancel its
@@ -563,9 +586,7 @@ impl Shared {
         for request in withdrawn {
             self.emit(HostEvent::AccessWithdrawn { request });
         }
-        if !revoked.is_empty() {
-            self.emit(HostEvent::Revoked(revoked));
-        }
+        self.revoked(revoked);
     }
 }
 
@@ -577,17 +598,18 @@ pub(crate) struct ComputerUseHost {
 }
 
 impl ComputerUseHost {
-    /// Binds the relay socket under `~/.orbit-pi/run/`.
-    pub(crate) fn start(helper: PathBuf) -> anyhow::Result<Self> {
+    /// Binds the relay socket under `~/.orbit-pi/run/`. `locks` is the
+    /// app-wide map shared by every session's host.
+    pub(crate) fn start(helper: PathBuf, locks: Locks) -> anyhow::Result<Self> {
         let home = crate::platform::home_dir_opt()
             .filter(|home| home.is_absolute())
             .context("no absolute home directory")?;
-        Self::start_in(&home.join(".orbit-pi").join("run"), helper)
+        Self::start_in(&home.join(".orbit-pi").join("run"), helper, locks)
     }
 
     /// Binds `cu-<16 hex>.sock` (0600) in `run_dir` (made 0700) and starts
     /// accepting. The helper is spawned lazily, on the first command.
-    pub(crate) fn start_in(run_dir: &Path, helper: PathBuf) -> anyhow::Result<Self> {
+    pub(crate) fn start_in(run_dir: &Path, helper: PathBuf, locks: Locks) -> anyhow::Result<Self> {
         std::fs::create_dir_all(run_dir)
             .with_context(|| format!("create {}", run_dir.display()))?;
         let meta = std::fs::symlink_metadata(run_dir)?;
@@ -609,6 +631,8 @@ impl ComputerUseHost {
             shutdown: AtomicBool::new(false),
             refusal_logged: AtomicBool::new(false),
             helper_timeout_ms: AtomicU64::new(relay::HELPER_TIMEOUT.as_millis() as u64),
+            locks,
+            session: SessionId::next(),
         });
         let accept = shared.clone();
         if let Err(e) = std::thread::Builder::new()
@@ -634,35 +658,79 @@ impl ComputerUseHost {
         self.shared.lock().bound_pid = i32::try_from(pid).ok();
     }
 
+    /// The chat's title, which another chat's refusal names. Cheap: call it
+    /// on every heartbeat so a rename follows.
+    pub(crate) fn set_label(&self, label: &str) {
+        self.shared
+            .locks
+            .set_label(self.shared.session, label.to_owned());
+    }
+
     pub(crate) fn drain(&self) -> Vec<HostEvent> {
         self.events.try_iter().collect()
     }
 
     /// The user's answer to the access card for relay request `request`.
+    ///
+    /// Allowing claims each app in the app-wide lock map first (outside the
+    /// `state` lock); an app another chat claimed while the card was open is
+    /// reported `in_use` instead of granted. A card withdrawn meanwhile gives
+    /// back the claims this answer made.
     pub(crate) fn answer_access(&self, request: &str, allow: bool) {
-        let mut st = self.shared.lock();
+        let shared = &self.shared;
+        let (apps, held) = {
+            let mut st = shared.lock();
+            if !allow {
+                if let Some(pending) = st.access.remove(request) {
+                    let _ = pending.answer.send(Answer::Denied);
+                }
+                return;
+            }
+            let Some(pending) = st.access.get(request) else {
+                return;
+            };
+            let held: Vec<String> = pending
+                .apps
+                .iter()
+                .filter(|a| st.grants.get(&a.bundle).is_some())
+                .map(|a| a.bundle.clone())
+                .collect();
+            (pending.apps.clone(), held)
+        };
+        let mut granted = Vec::new();
+        let mut in_use = Vec::new();
+        for app in apps {
+            match shared.locks.claim_app(shared.session, &app.bundle) {
+                Ok(()) => granted.push(app),
+                Err(label) => in_use.push((app.name, label)),
+            }
+        }
+        let mut st = shared.lock();
         let Some(pending) = st.access.remove(request) else {
+            drop(st);
+            let claimed: Vec<String> = granted
+                .iter()
+                .map(|a| a.bundle.clone())
+                .filter(|b| !held.contains(b))
+                .collect();
+            shared.locks.release_apps(shared.session, &claimed);
             return;
         };
-        if !allow {
-            let _ = pending.answer.send(Answer::Denied);
-            return;
-        }
-        for app in &pending.apps {
+        for app in &granted {
             st.grants.grant(app.clone());
         }
         drop(st);
-        self.shared.emit(HostEvent::Granted(pending.apps.clone()));
-        let _ = pending.answer.send(Answer::Granted(pending.apps));
+        if !granted.is_empty() {
+            shared.emit(HostEvent::Granted(granted.clone()));
+        }
+        let _ = pending.answer.send(Answer::Granted { granted, in_use });
     }
 
     /// Stop: ends every grant, voids in-flight helper commands
     /// (`not_granted`) and stops the preview stream (`Revoked`). Never blocks.
     pub(crate) fn revoke_all(&self) {
         let revoked = self.shared.lock().revoke_all();
-        if !revoked.is_empty() {
-            self.shared.emit(HostEvent::Revoked(revoked));
-        }
+        self.shared.revoked(revoked);
     }
 
     /// Shortens the helper timeout (tests only).
@@ -696,6 +764,8 @@ impl Drop for ComputerUseHost {
                 let _ = call.reply.send(Err(ErrorCode::Cancelled));
             }
         }
+        // After the `state` section: every claim of this session goes.
+        self.shared.locks.release_all(self.shared.session);
         // Wake the accept thread so it sees `shutdown` and drops the listener.
         let _ = UnixStream::connect(&self.socket);
         let _ = std::fs::remove_file(&self.socket);
@@ -855,9 +925,8 @@ fn helper_reader(shared: Arc<Shared>, gen: u64, mut child: Child, stdout: ChildS
         };
         let outcome = match reply.remove("result") {
             Some(result) => Ok(result),
-            None => Err(reply
-                .remove("error")
-                .and_then(|e| serde_json::from_value::<ErrorCode>(e).ok())
+            None => Err(serde_json::from_value::<HelperError>(Value::Object(reply))
+                .map(|e| e.error)
                 .unwrap_or(ErrorCode::Internal)),
         };
         let mut st = shared.lock();
@@ -927,6 +996,7 @@ fn random_hex() -> anyhow::Result<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::computer_use::locks::{Locks, SessionId};
     use crate::computer_use::Level;
     use serde_json::{json, Value};
     use std::io::{BufRead, BufReader, Write};
@@ -999,12 +1069,17 @@ done
     }
 
     pub(crate) fn fixture_with(script: &str) -> Fixture {
+        fixture_sharing(script, Locks::default())
+    }
+
+    /// A host whose lock map is `locks` (shared with other hosts).
+    pub(crate) fn fixture_sharing(script: &str, locks: Locks) -> Fixture {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let helper = dir.path().join("fake-helper");
         std::fs::write(&helper, script).unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let host = ComputerUseHost::start_in(&dir.path().join("run"), helper).unwrap();
+        let host = ComputerUseHost::start_in(&dir.path().join("run"), helper, locks).unwrap();
         Fixture { _dir: dir, host }
     }
 
@@ -1117,7 +1192,7 @@ done
         let plain = run.join("cu-2222222222222222.sock");
         std::fs::write(&plain, b"").unwrap();
         let helper = dir.path().join("helper");
-        let host = ComputerUseHost::start_in(&run, helper).unwrap();
+        let host = ComputerUseHost::start_in(&run, helper, Locks::default()).unwrap();
         assert!(!stale.exists(), "a dead relay socket is removed");
         assert!(live.exists(), "a live socket is kept");
         assert!(foreign.exists(), "other names are never touched");
@@ -1388,6 +1463,111 @@ done
             json!({"app": "TextEdit", "x": 1, "y": 1, "window": 8}),
         );
         assert_eq!(other, json!({"id": "c3", "error": "window_gone"}));
+    }
+
+    #[test]
+    fn a_second_session_is_refused_until_the_first_releases() {
+        let locks = Locks::default();
+        let a = fixture_sharing(FAKE_HELPER, locks.clone());
+        let b = fixture_sharing(FAKE_HELPER, locks.clone());
+        a.host.set_label("Fix the README");
+        b.host.set_label("Other chat");
+        a.host.bind_peer(std::process::id());
+        b.host.bind_peer(std::process::id());
+        let mut ca = Client::connect(&a.host);
+        let mut cb = Client::connect(&b.host);
+        ask(&a, &mut ca, json!({"apps": ["TextEdit"]}), true);
+        assert_eq!(a.host.granted().len(), 1);
+
+        // B never reaches a card: TextEdit is A's.
+        let reply = cb.call("b1", "request_access", json!({"apps": ["TextEdit"]}));
+        assert_eq!(
+            reply,
+            json!({"id": "b1", "result": {
+                "granted": [],
+                "denied": [],
+                "unavailable": [{"name": "TextEdit", "code": "in_use", "chat": "Fix the README"}]
+            }})
+        );
+        assert!(
+            !b.host.drain().iter().any(requested),
+            "no card for an app another chat holds"
+        );
+        assert!(b.host.granted().is_empty());
+
+        // A releases it: B's next request reaches the card.
+        let out = ca.call("r", "app_release", json!({"app": "TextEdit"}));
+        assert_eq!(out["result"]["released"], true);
+        let reply = ask(&b, &mut cb, json!({"apps": ["TextEdit"]}), true);
+        assert_eq!(
+            reply["result"]["granted"][0]["bundle"],
+            "com.apple.TextEdit"
+        );
+
+        // Now A is the one refused, with B's label.
+        let reply = ca.call("a2", "request_access", json!({"apps": ["TextEdit"]}));
+        assert_eq!(reply["result"]["unavailable"][0]["chat"], "Other chat");
+    }
+
+    #[test]
+    fn a_claim_lost_while_the_card_was_open_is_in_use_not_granted() {
+        let locks = Locks::default();
+        let fx = fixture_sharing(FAKE_HELPER, locks.clone());
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        c.send(json!({"id": "acc", "tool": "request_access", "params": {"apps": ["TextEdit"]}}));
+        let seen = wait_for(&fx.host, requested);
+        let Some(HostEvent::AccessRequested { request, .. }) = seen.into_iter().find(requested)
+        else {
+            unreachable!()
+        };
+        // Another chat got TextEdit while this card waited.
+        let other = SessionId::next();
+        locks.set_label(other, "Elsewhere".into());
+        locks.claim_app(other, "com.apple.TextEdit").unwrap();
+        fx.host.answer_access(&request, true);
+        let reply = c.recv().unwrap();
+        assert_eq!(reply["result"]["granted"], json!([]));
+        assert_eq!(
+            reply["result"]["unavailable"],
+            json!([{"name": "TextEdit", "code": "in_use", "chat": "Elsewhere"}])
+        );
+        assert!(fx.host.granted().is_empty());
+    }
+
+    #[test]
+    fn dropping_a_host_releases_its_locks() {
+        let locks = Locks::default();
+        let a = fixture_sharing(FAKE_HELPER, locks.clone());
+        a.host.bind_peer(std::process::id());
+        let mut ca = Client::connect(&a.host);
+        ask(&a, &mut ca, json!({"apps": ["TextEdit"]}), true);
+        let other = SessionId::next();
+        assert!(locks.claim_app(other, "com.apple.TextEdit").is_err());
+        drop(ca);
+        drop(a);
+        assert_eq!(locks.claim_app(other, "com.apple.TextEdit"), Ok(()));
+    }
+
+    #[test]
+    fn every_revocation_releases_the_app_lock() {
+        let locks = Locks::default();
+        let fx = fixture_sharing(FAKE_HELPER, locks.clone());
+        fx.host.bind_peer(std::process::id());
+        let other = SessionId::next();
+        // Stop (revoke_all).
+        let mut c = Client::connect(&fx.host);
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        assert!(locks.claim_app(other, "com.apple.TextEdit").is_err());
+        fx.host.revoke_all();
+        assert_eq!(locks.claim_app(other, "com.apple.TextEdit"), Ok(()));
+        locks.release_all(other);
+        // The relay closing.
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        assert!(locks.claim_app(other, "com.apple.TextEdit").is_err());
+        drop(c);
+        wait_for(&fx.host, |e| matches!(e, HostEvent::Revoked(_)));
+        assert_eq!(locks.claim_app(other, "com.apple.TextEdit"), Ok(()));
     }
 
     #[test]

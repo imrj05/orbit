@@ -74,10 +74,11 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
     let cancelled = || shared.lock().resolve_cancelled(&request.id);
     let mut apps: Vec<AppIdentity> = Vec::new();
     // Apps that never reached a card, with why: `blocked` (policy, a locked
-    // screen, an app Orbit never controls) or `unsupported_by_app` (no such
-    // app). Never reported as denied: no one said no. An installed app that
-    // is not running resolves with `pid: null` and is a normal candidate.
-    let mut unavailable: Vec<(String, ErrorCode)> = Vec::new();
+    // screen, an app Orbit never controls), `unsupported_by_app` (no such
+    // app) or `in_use` (another chat holds it; its label rides along). Never
+    // reported as denied: no one said no. An installed app that is not
+    // running resolves with `pid: null` and is a normal candidate.
+    let mut unavailable: Vec<Unavailable> = Vec::new();
     for name in names {
         if cancelled() {
             return Err(ErrorCode::Cancelled);
@@ -97,30 +98,34 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
                 if view_only {
                     app.level = Level::View;
                 }
-                if !apps.iter().any(|a| a.bundle == app.bundle) {
+                // Not under `state`: the lock map is a leaf (R1).
+                if let Some(chat) = shared.locks.app_holder(shared.session, &app.bundle) {
+                    if !unavailable.iter().any(|u| u.name == app.name) {
+                        unavailable.push(Unavailable::in_use(app.name, chat));
+                    }
+                } else if !apps.iter().any(|a| a.bundle == app.bundle) {
                     apps.push(app);
                 }
             }
             Err(code @ (ErrorCode::Blocked | ErrorCode::UnsupportedByApp)) => {
-                unavailable.push((name, code));
+                unavailable.push(Unavailable {
+                    name,
+                    code,
+                    chat: None,
+                });
             }
             Err(code) => return Err(code),
         }
     }
-    let unavailable_json: Vec<Value> = unavailable
-        .iter()
-        .map(|(name, code)| json!({"name": name, "code": code}))
-        .collect();
     if apps.is_empty() {
         // Every app blocked: computer use is off, the screen is locked, or
         // the policy refuses them all. Say so as the error it is.
-        if unavailable
-            .iter()
-            .all(|(_, code)| *code == ErrorCode::Blocked)
-        {
+        if unavailable.iter().all(|u| u.code == ErrorCode::Blocked) {
             return Err(ErrorCode::Blocked);
         }
-        return Ok(json!({"granted": [], "denied": [], "unavailable": unavailable_json}));
+        return Ok(
+            json!({"granted": [], "denied": [], "unavailable": Unavailable::json(&unavailable)}),
+        );
     }
 
     let (tx, rx) = mpsc::channel();
@@ -163,19 +168,55 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
         }
     };
     match answer {
-        Answer::Granted(granted) => {
+        Answer::Granted { granted, in_use } => {
             let granted: Vec<Value> = granted
                 .iter()
                 .map(|a| json!({"name": a.name, "bundle": a.bundle, "level": a.level}))
                 .collect();
-            Ok(json!({"granted": granted, "denied": [], "unavailable": unavailable_json}))
+            unavailable.extend(
+                in_use
+                    .into_iter()
+                    .map(|(name, chat)| Unavailable::in_use(name, chat)),
+            );
+            Ok(
+                json!({"granted": granted, "denied": [], "unavailable": Unavailable::json(&unavailable)}),
+            )
         }
         // The card was answered no, or left unanswered until it timed out.
         Answer::Denied => {
             let denied: Vec<String> = apps.into_iter().map(|a| a.name).collect();
-            Ok(json!({"granted": [], "denied": denied, "unavailable": unavailable_json}))
+            Ok(
+                json!({"granted": [], "denied": denied, "unavailable": Unavailable::json(&unavailable)}),
+            )
         }
         Answer::Cancelled => Err(ErrorCode::Cancelled),
+    }
+}
+
+/// An app that never reached (or left) the card, and why.
+struct Unavailable {
+    name: String,
+    code: ErrorCode,
+    /// For `in_use`: the label of the chat holding the app.
+    chat: Option<String>,
+}
+
+impl Unavailable {
+    fn in_use(name: String, chat: String) -> Self {
+        Self {
+            name,
+            code: ErrorCode::InUse,
+            chat: Some(chat),
+        }
+    }
+
+    fn json(all: &[Self]) -> Vec<Value> {
+        all.iter()
+            .map(|u| match &u.chat {
+                Some(chat) => json!({"name": u.name, "code": u.code, "chat": chat}),
+                None => json!({"name": u.name, "code": u.code}),
+            })
+            .collect()
     }
 }
 
@@ -223,7 +264,7 @@ pub(super) fn live_app(shared: &Arc<Shared>, app: &str) -> Result<AppIdentity, E
     if !alive {
         let spawn = st.release(&grant.bundle);
         drop(st);
-        shared.emit(HostEvent::Revoked(vec![grant]));
+        shared.revoked(vec![grant]);
         if spawn {
             shared.preview_start_helper();
         }
@@ -245,7 +286,7 @@ fn release(shared: &Arc<Shared>, params: &Value) -> Outcome {
     };
     let spawn = st.release(&grant.bundle);
     drop(st);
-    shared.emit(HostEvent::Revoked(vec![grant]));
+    shared.revoked(vec![grant]);
     if spawn {
         shared.preview_start_helper();
     }

@@ -25,7 +25,7 @@ use super::sidebar::ComputerMark;
 use super::*;
 use crate::computer_permissions::ComputerPermissions;
 use crate::computer_use::host::{ComputerUseHost, HostEvent};
-use crate::computer_use::{AppIdentity, Level};
+use crate::computer_use::{AppIdentity, Level, Locks};
 use crate::theme::tokens::{button, ButtonSize, DynamicSpacing, IconSize, TextSize};
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::prelude::*;
@@ -89,13 +89,20 @@ pub(super) fn start_host(extensions: &BundledExtensions) -> Option<ComputerUseHo
         eprintln!("[orbit] app control off for this session: {err}");
         return None;
     }
-    match ComputerUseHost::start(helper.to_path_buf()) {
+    match ComputerUseHost::start(helper.to_path_buf(), app_locks()) {
         Ok(host) => Some(host),
         Err(err) => {
             eprintln!("[orbit] app control off for this session: {err:#}");
             None
         }
     }
+}
+
+/// The process-wide lock map every session's host shares: one chat per app,
+/// one chat in full-screen control.
+fn app_locks() -> Locks {
+    static LOCKS: std::sync::OnceLock<Locks> = std::sync::OnceLock::new();
+    LOCKS.get_or_init(Locks::default).clone()
 }
 
 /// Bind `host` to the pi that was spawned with its socket. With no client
@@ -203,6 +210,14 @@ impl OrbitApp {
     /// one's. Returns whether anything changed.
     pub(crate) fn tick_computer_use(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
+        // Each host's label is its chat's title, so another chat's refusal
+        // names it; set every beat so a rename follows.
+        if let Some(host) = &self.computer {
+            host.set_label(&super::format::session_display_title(
+                self.session_name.as_deref(),
+                self.current_title.as_deref(),
+            ));
+        }
         let active = self
             .computer
             .as_ref()
@@ -219,6 +234,9 @@ impl OrbitApp {
                 .iter()
                 .find(|session| &session.path == path)
                 .map(|session| session.title.clone());
+            if let Some(host) = &parked.computer {
+                host.set_label(&super::format::session_display_title(chat.as_deref(), None));
+            }
             changed |= apply_parked_computer_events(parked, chat, &mut notices);
         }
         for parked in &mut self.pending_parks {

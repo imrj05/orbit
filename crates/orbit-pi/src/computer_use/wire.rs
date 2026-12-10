@@ -14,6 +14,10 @@ pub(crate) enum ErrorCode {
     Blocked,
     UnsupportedByApp,
     NotRunning,
+    /// Full-screen control is paused: the person moved the mouse.
+    Paused,
+    /// Another chat holds the app or full-screen control.
+    InUse,
     Timeout,
     Cancelled,
     Internal,
@@ -32,11 +36,23 @@ impl ErrorCode {
             Self::Blocked => "Computer use is off, the Mac is locked, or Orbit does not allow this app or action. The user can change the settings in Settings → Permissions.",
             Self::UnsupportedByApp => "This app does not support that action. Try a different approach.",
             Self::NotRunning => "The app is not running. Call open_application first.",
+            Self::Paused => "The person moved the mouse, so control is paused. Wait until they press Resume.",
+            Self::InUse => "Another chat is controlling this. Ask the person to stop it there first.",
             Self::Timeout => "The action timed out. Take a new screenshot and retry if needed.",
             Self::Cancelled => "The action was cancelled.",
             Self::Internal => "Computer use hit an internal error. Try again.",
         }
     }
+}
+
+/// A helper's error reply: the code, and an optional machine-readable
+/// `detail` (e.g. `{"error":"blocked","detail":"pointer_over_protected"}`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct HelperError {
+    pub error: ErrorCode,
+    #[serde(default)]
+    #[allow(dead_code)] // Carried for full-screen control's model text (Task 3).
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -104,6 +120,31 @@ mod tests {
             serde_json::to_string(&n).unwrap(),
             r#"{"id":"a","error":"not_running"}"#
         );
+    }
+
+    #[test]
+    fn paused_and_in_use_round_trip_after_not_running() {
+        for (code, text) in [(ErrorCode::Paused, "paused"), (ErrorCode::InUse, "in_use")] {
+            let json = format!("\"{text}\"");
+            assert_eq!(serde_json::to_string(&code).unwrap(), json);
+            assert_eq!(serde_json::from_str::<ErrorCode>(&json).unwrap(), code);
+        }
+        // Same order as Swift `ServeError` and Node `ERROR_TEXT`.
+        assert_eq!(ErrorCode::NotRunning as u8 + 1, ErrorCode::Paused as u8);
+        assert_eq!(ErrorCode::Paused as u8 + 1, ErrorCode::InUse as u8);
+        assert_eq!(ErrorCode::InUse as u8 + 1, ErrorCode::Timeout as u8);
+        assert!(ErrorCode::InUse.message().contains("Another chat"));
+    }
+
+    #[test]
+    fn helper_errors_carry_an_optional_detail() {
+        let e: HelperError =
+            serde_json::from_str(r#"{"id":4,"error":"blocked","detail":"pointer_over_protected"}"#)
+                .unwrap();
+        assert_eq!(e.error, ErrorCode::Blocked);
+        assert_eq!(e.detail.as_deref(), Some("pointer_over_protected"));
+        let e: HelperError = serde_json::from_str(r#"{"id":4,"error":"in_use"}"#).unwrap();
+        assert_eq!((e.error, e.detail), (ErrorCode::InUse, None));
     }
 
     #[test]

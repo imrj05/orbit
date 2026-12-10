@@ -4,6 +4,7 @@
 
 pub(crate) mod grants;
 pub(crate) mod host;
+pub(crate) mod locks;
 pub(crate) mod peer;
 pub(crate) mod preview;
 mod relay;
@@ -11,4 +12,5 @@ mod tools;
 pub(crate) mod wire;
 
 pub(crate) use grants::{Action, AppIdentity, Grants, Level};
-pub(crate) use wire::{ErrorCode, RelayCancel, RelayIn, RelayReply, RelayRequest};
+pub(crate) use locks::{Locks, SessionId};
+pub(crate) use wire::{ErrorCode, HelperError, RelayCancel, RelayIn, RelayReply, RelayRequest};

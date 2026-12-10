@@ -19,6 +19,8 @@ export const ERROR_TEXT = {
   blocked: "Computer use is off, the Mac is locked, or Orbit does not allow this app or action. The user can change the settings in Settings → Permissions.",
   unsupported_by_app: "This app does not support that action. Try a different approach.",
   not_running: "The app is not running. Call open_application first.",
+  paused: "The person moved the mouse, so control is paused. Wait until they press Resume.",
+  in_use: "Another chat is controlling this. Ask the person to stop it there first.",
   timeout: "The action timed out. Take a new screenshot and retry if needed.",
   cancelled: "The action was cancelled.",
   internal: "Computer use hit an internal error. Try again.",

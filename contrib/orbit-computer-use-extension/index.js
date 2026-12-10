@@ -113,10 +113,14 @@ const levelOf = (apps) => apps.map((a) => `${a.name} (${a.level})`).join(", ");
 const unavailableReasons = {
   blocked: "Orbit does not allow controlling it",
   unsupported_by_app: "no app by that name or bundle id was found",
+  in_use: "being controlled by another chat",
 };
+const unavailableReason = (a) => a.code === "in_use" && typeof a.chat === "string" && a.chat.trim()
+  ? `being controlled by another chat: “${a.chat.trim()}”`
+  : unavailableReasons[a.code] ?? "not available";
 const unavailableOf = (apps) => apps
   .filter((a) => typeof a?.name === "string")
-  .map((a) => `${a.name} (${unavailableReasons[a.code] ?? "not available"})`).join(", ");
+  .map((a) => `${a.name} (${unavailableReason(a)})`).join(", ");
 const coordText = "Coordinates are pixels in the latest app_screenshot image of that window (never app_zoom pixels); take a new screenshot after the window changes.";
 const windowProp = { type: "integer", minimum: 0, description: "Window id from app_screenshot or app_list_windows; defaults to the window last screenshotted." };
 const appProp = { type: "string", minLength: 1, description: "App name or bundle id." };

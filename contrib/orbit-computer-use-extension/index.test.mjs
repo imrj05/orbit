@@ -363,7 +363,7 @@ test("relay tools format results; the screenshot is an image", async () => {
   const srv = await relayServer((m, s) => {
     const result = {
       request_access: m.params?.apps?.[0] === "Later"
-        ? { granted: [], denied: [], unavailable: [{ name: "Ghost", code: "unsupported_by_app" }, { name: "Keychain Access", code: "blocked" }] }
+        ? { granted: [], denied: [], unavailable: [{ name: "Ghost", code: "unsupported_by_app" }, { name: "Keychain Access", code: "blocked" }, { name: "Notes", code: "in_use", chat: "Fix the README" }] }
         : { granted: [{ name: "TextEdit", bundle: "b", level: "full" }], denied: ["Nope"], unavailable: [] },
       app_screenshot: { window: 7, frame: [0, 0, 100, 50], size: [200, 100], jpeg: "QUJD", app: "TextEdit" },
       app_click: {},
@@ -373,7 +373,7 @@ test("relay tools format results; the screenshot is an image", async () => {
   const { run, events } = relayFixture({ env: { ORBIT_COMPUTER_USE_SOCKET: srv.path }, mode: "build" });
   assert.equal((await run("request_access", { apps: ["TextEdit"] })).content[0].text, "Granted: TextEdit (full). Denied: Nope.");
   assert.equal((await run("request_access", { apps: ["Later"] })).content[0].text,
-    "Granted: none. Denied: none. Not available: Ghost (no app by that name or bundle id was found), Keychain Access (Orbit does not allow controlling it).");
+    "Granted: none. Denied: none. Not available: Ghost (no app by that name or bundle id was found), Keychain Access (Orbit does not allow controlling it), Notes (being controlled by another chat: “Fix the README”).");
   const shot = await run("app_screenshot", { app: "TextEdit" });
   assert.deepEqual(shot.content[0], { type: "image", mimeType: "image/jpeg", data: "QUJD" });
   assert.deepEqual(shot.details, { window: 7, frame: [0, 0, 100, 50], size: [200, 100] });
