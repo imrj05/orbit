@@ -115,6 +115,24 @@ enum Policy {
     static let previewQualities: [Double] = [0.6, 0.4]
     static let previewAuditFrames = 25
 
+    // A `preview_start` reads the preview generation before its first await. Capture may
+    // start only while it is unchanged: a `preview_stop` or a newer start that landed
+    // during the await bumped it and wins.
+    static func previewStartCurrent(token: Int, generation: Int) -> Bool { token == generation }
+
+    // The `preview_stopped` reason owed for a `preview_start` that failed with `error` (a
+    // serve error code, or "console" for a locked or switched-away console), so the host
+    // stops waiting on a stream that never began. None when a stop or newer start took
+    // over (the host asked for that) or the start was cancelled.
+    static func previewStartStop(error: String, superseded: Bool) -> String? {
+        guard !superseded, error != "cancelled" else { return nil }
+        switch error {
+        case "blocked": return "blocked"
+        case "console": return "console"
+        default: return "window_gone" // closed, minimized, another Space, not running, capture failed
+        }
+    }
+
     // Preview pixel size for a window of `window` points: the longest edge becomes
     // min(960, 2x the window's), aspect kept, each side rounded down and at least 1.
     // `nil` for a zero, negative, NaN or infinite size.

@@ -338,6 +338,8 @@ private struct InstalledApp {
     }
 
     private static func execute(_ request: ServeRequest) async throws -> [String: Any] {
+        // Runs its own console and policy checks, after stopping the stream it replaces.
+        if request.cmd == "preview_start" { return try await previewStart(request) }
         // Only an interactive, unlocked console session; never act behind a lock screen.
         do { try Consent.requireConsole() } catch { throw ServeError.blocked }
         try requireAutonomous()
@@ -356,7 +358,6 @@ private struct InstalledApp {
         case "drag": return try await drag(request)
         case "menu": return try menu(request)
         case "focus": return try focus(request)
-        case "preview_start": return try await previewStart(request)
         default: throw ServeError.internal
         }
     }
@@ -514,8 +515,37 @@ private struct InstalledApp {
 
     // Start (or replace) the live preview of one window: the same checks as `screenshot`,
     // then frames until `preview_stop`, another start, or one of the stream's own stops.
+    //
+    // The running stream stops first, so a start that fails never leaves the previous
+    // window streaming behind a host that has moved on. The generation is read right after,
+    // before any await: a `preview_stop` (or newer start) that arrives while this one awaits
+    // `shareable` bumps it, and `PreviewStream.start` then cancels instead of capturing.
+    // A start that fails on its own also writes `preview_stopped` for its window, so the
+    // host shows why rather than waiting for frames that will never come.
     private static func previewStart(_ request: ServeRequest) async throws -> [String: Any] {
         guard #available(macOS 14, *) else { throw ServeError.unsupportedByApp }
+        PreviewStream.stop(nil)
+        let token = PreviewStream.generation
+        do {
+            try await startPreview(request, token: token)
+            return [:]
+        } catch {
+            let console = (error as? PreviewStopReason) == .console
+            let failure = console ? ServeError.blocked : ServeError(error)
+            let superseded = !Policy.previewStartCurrent(token: token, generation: PreviewStream.generation)
+            if let window = request.window,
+               let reason = Policy.previewStartStop(error: console ? "console" : failure.rawValue, superseded: superseded) {
+                ServeOutput.send(["preview_stopped": ["window": Int(window), "reason": reason] as [String: Any]])
+            }
+            throw failure
+        }
+    }
+
+    @available(macOS 14, *)
+    private static func startPreview(_ request: ServeRequest, token: Int) async throws {
+        // Only an interactive, unlocked console session; never capture behind a lock screen.
+        do { try Consent.requireConsole() } catch { throw PreviewStopReason.console }
+        try requireAutonomous()
         let resolved = try ResolvedApp.verify(pid: request.pid, bundle: request.bundle)
         let pid = resolved.app.processIdentifier
         guard let id = request.window, let bundle = request.bundle else { throw ServeError.internal }
@@ -524,7 +554,7 @@ private struct InstalledApp {
         // Re-check after the await, as `screenshot` does.
         try requireAutonomous()
         _ = try ResolvedApp.verify(pid: pid, bundle: bundle)
-        try await PreviewStream.start(window) { full in
+        try await PreviewStream.start(window, token: token) { full in
             if full {
                 do { try Consent.requireConsole() } catch { return .stop(.console) }
                 do { try requireAutonomous() } catch { return .stop(.blocked) }
@@ -537,7 +567,6 @@ private struct InstalledApp {
             guard let w = LiveWindow.all(pid: pid).first(where: { $0.id == id }) else { return .stop(.windowGone) }
             return .live(title: w.title.flatMap { Policy.plain($0, bytes: 512) ? $0 : nil } ?? "", points: w.bounds.size)
         }
-        return [:]
     }
 
     // The ScreenCaptureKit window for a live window of `pid`, still on screen at layer 0.

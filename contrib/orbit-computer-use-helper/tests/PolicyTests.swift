@@ -265,8 +265,24 @@ import Foundation
         print("preview_size_bounds ok")
     }
 
+    static func preview_start_yields_to_a_later_stop() {
+        // A stop (or newer start) during the start's await moved the generation: no capture.
+        precondition(Policy.previewStartCurrent(token: 4, generation: 4))
+        precondition(!Policy.previewStartCurrent(token: 4, generation: 5))
+        // A start that failed on its own owes the host a stop line; one that was overtaken does not.
+        precondition(Policy.previewStartStop(error: "window_gone", superseded: false) == "window_gone")
+        precondition(Policy.previewStartStop(error: "internal", superseded: false) == "window_gone")
+        precondition(Policy.previewStartStop(error: "permission_screen", superseded: false) == "window_gone")
+        precondition(Policy.previewStartStop(error: "blocked", superseded: false) == "blocked")
+        precondition(Policy.previewStartStop(error: "console", superseded: false) == "console")
+        precondition(Policy.previewStartStop(error: "cancelled", superseded: false) == nil)
+        precondition(Policy.previewStartStop(error: "window_gone", superseded: true) == nil)
+        print("preview_start_yields_to_a_later_stop ok")
+    }
+
     static func main() throws {
         preview_size_bounds()
+        preview_start_yields_to_a_later_stop()
         try action_limits_are_checked_before_acting()
         try zoom_dimensions_double_up_to_the_cap()
         try element_table_rejects_other_generation()

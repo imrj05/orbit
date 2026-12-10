@@ -14,8 +14,9 @@ import VideoToolbox
 // One stream per helper: starting another replaces it. The stream stops itself, and says
 // so with `{"preview_stopped":{"window","reason"}}`, when the window closes or capture
 // fails (`window_gone`), the policy no longer allows `app` (`blocked`) or the console is
-// locked or switched away (`console`). An explicit `preview_stop` or a replacement writes
-// no such line: the host asked for it.
+// locked or switched away (`console`). A `preview_start` that fails writes the same line
+// for its window (besides its error reply), after stopping the stream it replaced. An
+// explicit `preview_stop` or a replacement writes no such line: the host asked for it.
 
 enum PreviewStopReason: String, Error { case windowGone = "window_gone", blocked, console }
 
@@ -29,8 +30,9 @@ enum PreviewWatch {
 
 @available(macOS 14, *) @MainActor final class PreviewStream {
     private static var current: PreviewStream?
-    // Bumped on every start and stop, so a frame or error from a replaced stream is dropped.
-    private static var generation = 0
+    // Bumped on every start and stop, so a frame or error from a replaced stream is dropped
+    // and a start that was overtaken while it awaited never begins capture.
+    private(set) static var generation = 0
     // Off the main thread: each sample is turned into a JPEG here, one at a time.
     private static let queue = DispatchQueue(label: "dev.orbit.computer-use.preview", qos: .utility)
 
@@ -49,10 +51,12 @@ enum PreviewWatch {
         self.window = window; self.stream = stream; self.sink = sink; self.token = token; self.size = size; self.watch = watch
     }
 
-    // Replace any running stream with one of `window`. Returns once capture has started.
-    static func start(_ window: SCWindow, watch: @escaping (Bool) -> PreviewWatch) async throws {
-        stop(nil)
-        let token = generation
+    // Start the stream of `window` for a `preview_start` that stopped the running stream
+    // and read `token` (the generation) before its first await. Returns once capture has
+    // started; throws `cancelled` when a stop or newer start landed in between.
+    static func start(_ window: SCWindow, token: Int, watch: @escaping (Bool) -> PreviewWatch) async throws {
+        // `token` is already unique to this start: the caller's `stop(nil)` bumped it.
+        guard Policy.previewStartCurrent(token: token, generation: generation) else { throw ServeError.cancelled }
         guard let size = Policy.previewSize(window.frame.size) else { throw ServeError.windowGone }
         let config = try configuration(window, size: size)
         let sink = PreviewSink(token: token)
@@ -60,7 +64,7 @@ enum PreviewWatch {
         do { try stream.addStreamOutput(sink, type: .screen, sampleHandlerQueue: queue) } catch { throw ServeError.internal }
         do { try await stream.startCapture() } catch { throw CGPreflightScreenCaptureAccess() ? ServeError.windowGone : ServeError.permissionScreen }
         // A `preview_stop` or another start overtook this one while capture was starting.
-        guard generation == token, !Task.isCancelled else {
+        guard Policy.previewStartCurrent(token: token, generation: generation), !Task.isCancelled else {
             Task { try? await stream.stopCapture() }
             throw ServeError.cancelled
         }
