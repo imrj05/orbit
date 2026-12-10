@@ -267,7 +267,8 @@ impl OrbitApp {
     /// Settings turned a capability off (`screen`: full-screen control or
     /// the master switch; `clipboard`: the clipboard or the master switch):
     /// every session that holds it loses it now, on screen, parked or
-    /// waiting to park. App grants are left to their own triggers.
+    /// waiting to park, and an open card asking for it is withdrawn. App
+    /// grants are left to their own triggers.
     pub(super) fn end_computer_capabilities(&mut self, screen: bool, clipboard: bool) {
         let docks = std::iter::once((self.computer.as_ref(), &mut self.computer_dock)).chain(
             self.lives
@@ -277,6 +278,8 @@ impl OrbitApp {
         );
         for (host, dock) in docks {
             let Some(host) = host else { continue };
+            // Its open card goes too (the UI drops it on `AccessWithdrawn`).
+            host.withdraw_cards(screen, clipboard);
             if screen {
                 host.stop_full_control();
                 dock.set_full_control(host.full_control());

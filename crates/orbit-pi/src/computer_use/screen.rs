@@ -405,6 +405,43 @@ impl ComputerUseHost {
         self.shared.lock().screen_revoke_clipboard();
     }
 
+    /// Settings turned a capability off: an open (or still probing)
+    /// full-control card (`screen`) and an open clipboard card
+    /// (`clipboard`) are withdrawn. The waiting request is answered
+    /// `cancelled`, a claim made for the card is released, and the UI gets
+    /// `AccessWithdrawn`. Never blocks.
+    pub(crate) fn withdraw_cards(&self, screen: bool, clipboard: bool) {
+        {
+            let mut st = self.shared.lock();
+            let mut withdrawn = Vec::new();
+            if screen {
+                match st.screen.phase.take() {
+                    // The probing request sees its reservation gone and
+                    // hands back any claim it made.
+                    Some(Phase::Claiming) => {}
+                    Some(Phase::Asking { card, gen }) => {
+                        let _ = card.answer.send(CardAnswer::Cancel);
+                        st.unclaimed_screen.push(gen);
+                        withdrawn.push(card.request);
+                    }
+                    other => st.screen.phase = other,
+                }
+            }
+            if clipboard {
+                if let Some(card) = st.screen.clipboard_card.take() {
+                    let _ = card.answer.send(CardAnswer::Cancel);
+                    withdrawn.push(card.request);
+                }
+            }
+            st.outbox.extend(
+                withdrawn
+                    .into_iter()
+                    .map(|request| HostEvent::AccessWithdrawn { request }),
+            );
+        }
+        self.shared.settle();
+    }
+
     /// Whether this session holds the clipboard grant.
     #[cfg(test)]
     pub(crate) fn clipboard_granted(&self) -> bool {
@@ -1582,6 +1619,49 @@ pub(crate) mod tests {
             out,
             json!({"id": "r", "error": "blocked", "message": wire::COMPUTER_USE_OFF})
         );
+    }
+
+    #[test]
+    fn withdrawing_cards_answers_cancelled_and_frees_the_screen() {
+        let locks = Locks::default();
+        let (fx, mut c) = session(locks.clone());
+        // An open full-control card.
+        c.send(json!({"id": "f", "tool": "request_full_control", "params": {}}));
+        wait_for(&fx.host, |e| requested(e).is_some());
+        fx.host.withdraw_cards(false, true);
+        assert!(!screen_free(&locks), "the clipboard switch leaves it");
+        fx.host.withdraw_cards(true, false);
+        assert_eq!(c.recv().unwrap(), json!({"id": "f", "error": "cancelled"}));
+        wait_for(
+            &fx.host,
+            |e| matches!(e, HostEvent::AccessWithdrawn { request } if request == "f"),
+        );
+        assert!(screen_free(&locks));
+        // An open clipboard card.
+        c.send(json!({"id": "r", "tool": "read_clipboard", "params": {}}));
+        wait_for(&fx.host, |e| clip_requested(e).is_some());
+        fx.host.withdraw_cards(true, true);
+        assert_eq!(c.recv().unwrap(), json!({"id": "r", "error": "cancelled"}));
+        wait_for(
+            &fx.host,
+            |e| matches!(e, HostEvent::AccessWithdrawn { request } if request == "r"),
+        );
+        assert!(!fx.host.clipboard_granted());
+        // A request still probing the helper: its reservation goes, and so
+        // does the claim it makes after.
+        let slow = format!("sleep 0.3; {TWO_DISPLAYS}");
+        let fx = fixture_sharing(&screen_helper(&slow), locks.clone());
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        c.send(json!({"id": "p", "tool": "request_full_control", "params": {}}));
+        crate::computer_use::host::tests::wait_inflight(&fx.host, "p");
+        fx.host.withdraw_cards(true, false);
+        assert_eq!(c.recv().unwrap(), json!({"id": "p", "error": "cancelled"}));
+        assert!(
+            !fx.host.drain().iter().any(|e| requested(e).is_some()),
+            "no card"
+        );
+        assert!(screen_free(&locks));
     }
 
     #[test]

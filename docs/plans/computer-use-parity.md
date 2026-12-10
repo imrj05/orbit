@@ -8,7 +8,7 @@
 
 **Milestone 3 (shipped, manual smoke pending):** the Computer dock (live window preview, follow/pin, step and last action, Stop), readable app actions in the chat and a controlling mark with Stop in the sidebar. Not built: full-screen control and its badge, Escape-twice stop, clipboard, Settings → Active grants, app icon in the dock header. Smoke checklist: `docs/computer-use.md` items 11 to 20.
 
-**Milestone 4 (shipped, manual smoke pending):** `request_full_control`, `release_full_control`, `screenshot`, `left_click`, `type`, `key`, `scroll`, `mouse_move`, `computer_batch`, `switch_display`, `read_clipboard` and `write_clipboard`, with the badge, Stop, Esc Esc, pause and Resume, and one chat per app and per screen. Smoke checklist: `docs/computer-use.md` items 21 to 38. Still not built: `app_bring_to_current_space` and the MCP transport.
+**Milestone 4 (shipped, manual smoke pending):** `request_full_control`, `release_full_control`, `screenshot`, `left_click`, `type`, `key`, `scroll`, `mouse_move`, `computer_batch`, `switch_display`, `read_clipboard` and `write_clipboard`, with the badge, Stop, Esc Esc, pause and Resume, and one chat per app and per screen. Smoke checklist: `docs/computer-use.md` items 21 to 41. Still not built: `app_bring_to_current_space` and the MCP transport.
 
 **Milestone 1 (shipped):** `request_access`, `list_granted_applications`, `app_release`, `app_screenshot` and `app_click` with Orbit-owned, per-chat, per-app grants and an approval card. Manual end-to-end smoke is still pending.
 

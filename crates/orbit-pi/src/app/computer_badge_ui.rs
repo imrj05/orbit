@@ -768,6 +768,26 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn turning_full_control_off_withdraws_its_open_card(cx: &mut gpui::TestAppContext) {
+        use super::super::permissions_ui::ComputerChange;
+        let app = new_app(cx);
+        let (fx, mut c) = host("");
+        let (_dir, host) = take_host(fx);
+        cx.update(|cx| app.update(cx, |app, _| app.computer = Some(host)));
+        c.send(json!({"id": "f", "tool": "request_full_control", "params": {}}));
+        until(cx, &app, "the full-control card", |app, _| app.computer_access.is_some());
+        settings_change(cx, &app, ComputerChange::Autonomous("screen", false));
+        assert_eq!(c.recv().unwrap(), json!({"id": "f", "error": "cancelled"}));
+        until(cx, &app, "the card goes", |app, _| app.computer_access.is_none());
+        // The clipboard card goes with the master switch.
+        c.send(json!({"id": "r", "tool": "read_clipboard", "params": {}}));
+        until(cx, &app, "the clipboard card", |app, _| app.computer_access.is_some());
+        settings_change(cx, &app, ComputerChange::Enabled(false));
+        assert_eq!(c.recv().unwrap(), json!({"id": "r", "error": "cancelled"}));
+        until(cx, &app, "the card goes", |app, _| app.computer_access.is_none());
+    }
+
     fn fake_pi(dir: &std::path::Path) -> PiClient {
         use std::os::unix::fs::PermissionsExt as _;
         let bin = dir.join("fake-pi");
