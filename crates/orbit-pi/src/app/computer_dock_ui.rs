@@ -32,8 +32,9 @@ use crate::ui::button::{Button, ButtonVariant, IconButton};
 use crate::ui::prelude::*;
 use gpui::{canvas, Bounds, Corners, RenderImage};
 
-/// A window tab's label truncates past this width (its tooltip is in full).
-const WINDOW_TAB_MAX_W: f32 = 180.;
+/// A window tab's label truncates past this width (its tooltip is in full):
+/// the Subagents dock's tab width.
+const WINDOW_TAB_MAX_W: f32 = super::right_dock_ui::DOCK_TAB_MAX_W;
 
 /// What the dock's body shows, from the host's slot.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -62,6 +63,9 @@ pub(crate) struct PreviewView {
     status: Status,
     /// The host serial last taken (R1: `preview()` only when it changed).
     seen: Option<u64>,
+    /// The host's serial when this session became the active one: a frame
+    /// at or before it was captured before the park and is not shown.
+    stale: Option<u64>,
     /// A decode is in flight; the slot is read again once it lands.
     decoding: bool,
     /// Bumped whenever the view resets, so a decode that lands for an
@@ -82,6 +86,7 @@ impl PreviewView {
         self.shown = None;
         self.status = Status::Idle;
         self.seen = None;
+        self.stale = None;
         self.decoding = false;
         self.generation += 1;
         self.wanted = false;
@@ -92,6 +97,14 @@ impl PreviewView {
             self.retired.push(old);
         }
     }
+}
+
+/// Whether the main window (rendering the app) is open. The heartbeat runs
+/// with no window at all after ⌘W.
+fn main_window_open(cx: &App) -> bool {
+    cx.windows()
+        .iter()
+        .any(|window| window.downcast::<OrbitApp>().is_some())
 }
 
 /// A preview JPEG as a GPU-ready image (BGRA, as GPUI's atlas samples it).
@@ -160,6 +173,9 @@ impl OrbitApp {
     /// heartbeat asks for its stream if the dock is showing.
     pub(super) fn adopt_computer_dock(&mut self, dock: ComputerDock) {
         self.computer_preview.reset();
+        // The slot may still hold the frame from before the park: wait for a
+        // fresh one instead of showing it.
+        self.computer_preview.stale = self.computer.as_ref().map(|host| host.preview_serial());
         self.computer_dock = dock;
     }
 
@@ -187,22 +203,40 @@ impl OrbitApp {
 
     /// Heartbeat: keep the host's stream in step with the dock, and take a
     /// changed slot (decoding a new frame off the UI thread).
+    ///
+    /// The stream is wanted only while the dock is visible *and* the main
+    /// window is open: the heartbeat runs on the app, so with the window
+    /// closed nothing would paint (or release) the frames it decodes.
     pub(super) fn tick_computer_dock(&mut self, cx: &mut Context<Self>) {
-        let visible = self.computer_dock_visible(cx);
+        let window_open = main_window_open(cx);
+        let wanted = window_open && self.computer_dock_visible(cx);
+        let view = &mut self.computer_preview;
+        if !window_open {
+            // Never painted again, so never in an atlas a window could
+            // release them from: dropping the handles is enough.
+            view.retired.clear();
+        }
         let Some(host) = self.computer.as_ref() else {
             return;
         };
-        let view = &mut self.computer_preview;
-        if visible != view.wanted {
-            host.set_preview_wanted(visible);
-            view.wanted = visible;
+        if wanted != view.wanted {
+            host.set_preview_wanted(wanted);
+            view.wanted = wanted;
+        }
+        // Nothing on screen to show it, or the last frame's predecessor not
+        // released by a paint yet: take the slot later (latest frame wins).
+        if !view.wanted || view.decoding || !view.retired.is_empty() {
+            return;
         }
         let serial = host.preview_serial();
-        if view.decoding || view.seen == Some(serial) {
+        if view.seen == Some(serial) {
             return;
         }
         view.seen = Some(serial);
         match host.preview() {
+            PreviewState::Live(frame) if view.stale.is_some_and(|stale| frame.serial <= stale) => {
+                view.status = Status::Idle;
+            }
             PreviewState::Idle => {
                 view.retire();
                 view.shown = None;
@@ -332,14 +366,10 @@ impl OrbitApp {
     /// The window the dock is showing, by its app's name and title.
     fn computer_dock_subject(&self, windows: &[PreviewWindow]) -> Option<String> {
         let shown = self.computer_preview.shown.as_ref();
-        let app = shown
-            .and_then(|shown| {
-                windows
-                    .iter()
-                    .find(|w| w.bundle == shown.bundle && w.window == shown.window)
-                    .map(|w| w.app.clone())
-            })
-            .or_else(|| self.computer_dock.last_app().map(str::to_owned))?;
+        let app = self
+            .shown_app(windows)
+            .or(self.computer_dock.last_app())?
+            .to_owned();
         Some(
             match shown
                 .map(|shown| shown.title.trim())
@@ -500,10 +530,24 @@ impl OrbitApp {
         })
     }
 
+    /// The app the shown frame belongs to, by the granted window's name.
+    fn shown_app<'a>(&self, windows: &'a [PreviewWindow]) -> Option<&'a str> {
+        let shown = self.computer_preview.shown.as_ref()?;
+        windows
+            .iter()
+            .find(|w| w.bundle == shown.bundle && w.window == shown.window)
+            .map(|w| w.app.as_str())
+    }
+
     /// The frame, scaled to fit with its aspect kept, and the ring where the
     /// last pointed action landed; or one centred line saying why there is
     /// no frame.
-    fn computer_dock_body(&self, theme: Theme, window: &Window) -> AnyElement {
+    fn computer_dock_body(
+        &self,
+        theme: Theme,
+        windows: &[PreviewWindow],
+        window: &Window,
+    ) -> AnyElement {
         let view = &self.computer_preview;
         let frame = match (view.status, &view.image, &view.shown) {
             (Status::Live, Some(image), Some(shown)) => Some((image.clone(), shown.size)),
@@ -529,10 +573,14 @@ impl OrbitApp {
                 )
                 .into_any_element();
         };
+        // The ring marks the last action only on that action's own app.
+        let same_app = self.shown_app(windows).is_some()
+            && self.shown_app(windows) == self.computer_dock.last_app();
         let ring = self
             .computer_dock
             .ring_alpha(Instant::now(), theme.reduce_motion())
-            .zip(self.computer_dock.ring_point());
+            .zip(self.computer_dock.ring_point())
+            .filter(|_| same_app);
         if ring.is_some() {
             // Repaint until the ring is gone (it fades, or ends at 600 ms).
             window.request_animation_frame();
@@ -643,7 +691,7 @@ impl OrbitApp {
             .children(
                 (!windows.is_empty()).then(|| self.computer_window_switcher(theme, &windows, cx)),
             )
-            .child(self.computer_dock_body(theme, window))
+            .child(self.computer_dock_body(theme, &windows, window))
             .children(self.computer_dock_footer(theme))
             .into_any_element();
         crate::sidepane::dock_shell("right-dock-computer", width, theme, body).into_any_element()
@@ -724,16 +772,24 @@ mod tests {
         }
     }
 
-    fn new_app(cx: &mut gpui::TestAppContext) -> Entity<OrbitApp> {
+    /// The app as the root of an open (test) main window, as it runs.
+    fn windowed_app(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<OrbitApp>, gpui::WindowHandle<OrbitApp>) {
+        cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+        let window = cx.add_window(|_, cx| OrbitApp::new(cx));
+        let app = window.root(cx).expect("the window's app");
         cx.update(|cx| {
-            cx.set_global(Theme::for_id(ThemeId::Orbit));
-            let app = cx.new(OrbitApp::new);
             app.update(cx, |app, _| {
                 app.client = None;
                 app.computer = None;
             });
-            app
-        })
+        });
+        (app, window)
+    }
+
+    fn new_app(cx: &mut gpui::TestAppContext) -> Entity<OrbitApp> {
+        windowed_app(cx).0
     }
 
     /// A host on the fake helper, `helper` spliced in before its catch-all,
@@ -917,6 +973,79 @@ mod tests {
         });
         until_logged(&dir, "preview_start", 2);
         assert_eq!(logged(&dir, "preview_stop"), 1);
+    }
+
+    #[gpui::test]
+    fn no_window_no_stream_and_no_frames_kept(cx: &mut gpui::TestAppContext) {
+        let (app, window) = windowed_app(cx);
+        let (dir, mut guard) = granted_host("");
+        cx.update(|cx| {
+            app.update(cx, |app, _| app.computer = guard.host.take());
+        });
+        until(cx, &app, "wanted", |app, _| app.computer_preview.wanted);
+        until_logged(&dir, "preview_start", 1);
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                let frame = image::Frame::new(image::RgbaImage::new(1, 1));
+                app.computer_preview
+                    .retired
+                    .push(Arc::new(RenderImage::new(vec![frame])));
+            });
+        });
+        // ⌘W: the shell (and its heartbeat) outlive the window.
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("the window");
+        cx.run_until_parked();
+        until(cx, &app, "unwanted", |app, cx| {
+            app.computer_dock_open && !app.computer_preview.wanted && !main_window_open(cx)
+        });
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert!(app.computer_preview.retired.is_empty(), "nothing is kept");
+            assert!(!app.computer_preview.decoding, "and nothing decodes");
+        });
+        until_logged(&dir, "preview_stop", 1);
+    }
+
+    #[gpui::test]
+    fn a_resumed_session_waits_for_a_fresh_frame(cx: &mut gpui::TestAppContext) {
+        // One frame, on the first start only: nothing new after the resume.
+        let once = r#"    *'"cmd":"preview_start"'*)
+      w=$(printf '%s\n' "$line" | sed -n 's/.*"window":\([0-9][0-9]*\).*/\1/p')
+      sent="$(dirname "$0")/sent"
+      if [ ! -f "$sent" ]; then : > "$sent"; printf '{"preview":{"window":%s,"jpeg":"ZjAx","size":[960,600],"title":"T"}}\n' "$w"; fi ;;
+"#;
+        let (dir, mut guard) = granted_host(once);
+        let (app, session) = app_on_session(cx, dir.path(), &mut guard);
+        until(cx, &app, "a live frame", |app, _| {
+            app.computer_preview.status == Status::Live
+        });
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.park_active_session();
+                app.switch_to_session(session.clone(), true, cx);
+            });
+        });
+        until(cx, &app, "wanted again", |app, _| {
+            app.computer_preview.wanted
+        });
+        until_logged(&dir, "preview_start", 2);
+        until(cx, &app, "the slot is read again", |app, _| {
+            app.computer_preview.seen.is_some()
+        });
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(
+                app.computer_preview.status,
+                Status::Idle,
+                "the old frame stays hidden"
+            );
+            assert_eq!(
+                app.computer_dock_state_line().as_deref(),
+                Some("Waiting for the agent's first action")
+            );
+        });
     }
 
     #[gpui::test]

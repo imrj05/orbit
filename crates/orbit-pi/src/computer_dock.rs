@@ -93,9 +93,10 @@ impl ComputerDock {
         self.ring.map(|(_, point)| point)
     }
 
-    /// The ring's opacity at `now`: 1 → 0 over [`RING`] through the motion
-    /// layer's easing, then gone. With reduce motion it does not fade: fully
-    /// there for [`RING`], then gone.
+    /// The ring's opacity at `now`: 1 → 0 over [`RING`] on the motion layer's
+    /// linear ramp (a decelerating curve would hide most of the fade), then
+    /// gone. With reduce motion it does not fade: fully there for [`RING`],
+    /// then gone.
     pub(crate) fn ring_alpha(&self, now: Instant, reduce_motion: bool) -> Option<f32> {
         let (at, _) = self.ring?;
         let elapsed = now.saturating_duration_since(at);
@@ -106,7 +107,7 @@ impl ComputerDock {
             return Some(1.0);
         }
         let t = elapsed.as_secs_f32() / RING.as_secs_f32();
-        Some(1.0 - crate::motion::ease::ease_out_quint(t))
+        Some(1.0 - crate::motion::ease::linear(t))
     }
 
     /// The last action in words ("Clicked in TextEdit"), localized.

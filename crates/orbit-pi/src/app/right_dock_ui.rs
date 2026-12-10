@@ -20,7 +20,7 @@ use crate::ui::prelude::*;
 const DOCK_TAB_SIZE: ButtonSize = ButtonSize::Default;
 
 /// A tab's label truncates past this width (the full name is its tooltip).
-const DOCK_TAB_MAX_W: f32 = 180.;
+pub(super) const DOCK_TAB_MAX_W: f32 = 180.;
 
 impl OrbitApp {
     /// Handed to the transcript: a delegation card's "Open in side pane".
