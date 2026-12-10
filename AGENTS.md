@@ -79,6 +79,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/main_window.rs    opens the one main window and answers macOS's Dock reopen request
                         (`Application::on_reopen`); owns the `Shell` global that parks the `OrbitApp`
                         entity so a reopened window resumes the same session and pi process, and
+                        exposes `main_window(cx)` (the one main window, never the badge);
                         spawns the heartbeat on the app (not the window) so a parked session keeps
                         draining while no window is open
   src/commands.rs       command registry (D13): keymap rows, palette metadata, and the shortcut reference
@@ -267,6 +268,12 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         revocation on session close/replace
   src/computer_use/preview.rs  the live-preview slot (D27): the latest decoded-ready frame per session,
                         the wanted switch, window pinning, stop reasons and `Acted` events
+  src/computer_use/locks.rs  one chat per app and one chat in full control: claims with generations, the
+                        holder's chat title for refusals
+  src/computer_use/screen.rs  full-screen control and the clipboard (D27): the card flow, display and shot
+                        state, pause/Resume, Esc Esc, end reasons, the screen tools' routing
+  src/app/computer_badge_ui.rs  the full-control badge: a non-activating, capture-excluded panel on every
+                        Space with Stop / Resume, synced from the holder's state on the heartbeat
   src/computer_dock.rs  the Computer dock's per-session state (steps, last action, fading ring)
   src/app/computer_dock_ui.rs  the Computer dock: window switcher with Follow the agent, Stop, the
                         picture decoded off-thread, the top-bar chip and the heartbeat wiring
@@ -378,7 +385,8 @@ contrib/orbit-computer-use-helper/  the native Swift helper, `Orbit Computer Use
                         Orbit; window picker + consent (main.swift), AX buttons and
                         press (Accessibility.swift), window recording
                         (Recording.swift), the per-session serve loop for app control
-                        (Serve.swift, with Preview.swift the one-window ScreenCaptureKit preview stream, and ServeAX.swift for the Accessibility plumbing: element find,
+                        (Serve.swift, Screen.swift full-screen control: displays, shots, input, the Esc Esc / mouse watch tap;
+                        Clipboard.swift the text clipboard; with Preview.swift the one-window ScreenCaptureKit preview stream, and ServeAX.swift for the Accessibility plumbing: element find,
                         menu walk, the secure-field chain, window match), shared policy (Policy.swift, tested by
                         tests/PolicyTests.swift). Built and signed by
                         scripts/build-computer-use.sh (from build.rs, run-bundled.sh,

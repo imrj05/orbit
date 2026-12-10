@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Full-screen control, clipboard text and one chat per app (macOS).**
+  Two new opt-in switches in **Settings → Permissions → Computer use**, both
+  off by default. **Full-screen control** lets the agent see the whole display
+  (without Orbit's windows) and use your real mouse and keyboard after you
+  approve a card. A badge on every Space shows Stop; moving the mouse pauses
+  the agent until you press Resume; pressing Esc twice ends it. App levels
+  still apply, and system shortcuts are refused. **Clipboard** lets the agent
+  read and replace plain text after one card per chat; on macOS 26 you also
+  allow Paste from Other Apps. An app, or full control, can be held by one
+  chat at a time; the refusal names the other chat, which sends that chat's
+  title to this chat's model provider. Esc Esc needs Input Monitoring. See
+  [computer use](docs/computer-use.md).
+
 - **Watch the agent work in a Computer dock, with Stop (macOS).**
   When you approve an app for a chat, a Computer dock opens on the right and
   shows the agent's window live. It follows the agent between windows, or you
