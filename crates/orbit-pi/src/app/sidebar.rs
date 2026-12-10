@@ -2739,8 +2739,10 @@ fn session_title(id: usize, title: SharedString, theme: Theme, running: bool) ->
 
 // ── sidebar row-actions popup ──────────────────────────────────────────
 
-/// A session row's app-control line.
+/// A session row's app-control line. Only macOS has app control, so the
+/// variants are built there alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) enum ComputerMark {
     /// The session holds grants for these apps (joined with ", ").
     Controlling(String),

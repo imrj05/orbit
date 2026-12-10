@@ -85,7 +85,7 @@ fn open_application(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
     let app = str_param(&request.params, "app")?;
     let grant = live_app(shared, app)?;
     if grant.pid.is_some() {
-        preview::report_open(shared, &grant);
+        // Nothing was opened: no "Opened …" step for the dock.
         return Ok(json!({"app": grant.name, "launched": false}));
     }
     let result = shared.helper_call(

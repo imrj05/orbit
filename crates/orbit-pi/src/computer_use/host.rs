@@ -1809,6 +1809,16 @@ done
         let opened = c.call("o", "open_application", json!({"app": "Notes"}));
         assert_eq!(opened["result"]["app"], "Notes", "{opened}");
         assert_eq!(opened["result"]["launched"], true);
+        let opens = |fx: &Fixture| {
+            fx.host
+                .drain()
+                .iter()
+                .filter(|e| {
+                    matches!(e, HostEvent::Acted(a) if a.action == crate::computer_use::preview::ActedKind::Open)
+                })
+                .count()
+        };
+        assert_eq!(opens(&fx), 1, "a launch is an Opened step");
         assert!(
             opened["result"].get("pid").is_none(),
             "no pid reaches the model"
@@ -1821,6 +1831,7 @@ done
         let again = c.call("o2", "open_application", json!({"app": "Notes"}));
         assert_eq!(again["result"]["launched"], false);
         assert_eq!(fx.logged("open"), 1);
+        assert_eq!(opens(&fx), 0, "nothing was opened, so no Opened step");
         let apps = c.call("l", "list_apps", json!({}));
         assert_eq!(apps["result"]["apps"][0]["bundle"], "com.apple.TextEdit");
     }

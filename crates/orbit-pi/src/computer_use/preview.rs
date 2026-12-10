@@ -10,7 +10,7 @@
 //! state lock, their replies dropped by the reader (no `calls` entry). Frames
 //! go only to this slot, never to the relay socket, pi or the model.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, MutexGuard};
 
 use base64::Engine as _;
@@ -62,11 +62,13 @@ pub(crate) struct PreviewWindow {
 }
 
 /// One successful app tool, for the dock's action line and ring. `point` is
-/// a fraction (0..1) of the window, from the screenshot the tool used.
+/// a fraction (0..1) of `window`, from the screenshot the tool used; the
+/// ring shows only over that same window.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Acted {
     pub app: String,
     pub action: ActedKind,
+    pub window: Option<u64>,
     pub point: Option<[f32; 2]>,
 }
 
@@ -113,6 +115,9 @@ pub(super) struct Preview {
     slot: PreviewState,
     /// The last title seen per window, for `preview_windows`.
     titles: HashMap<WindowKey, String>,
+    /// Windows the helper reported gone: left out of `preview_windows`
+    /// until an action reaches them again.
+    gone: HashSet<WindowKey>,
 }
 
 /// A helper line with no id: a frame or a stop.
@@ -274,6 +279,15 @@ impl State {
             }
             Push::Stopped { window: w, reason } if w == window => {
                 self.preview.streaming = None;
+                if reason == PreviewStop::WindowGone {
+                    let key = (bundle.clone(), window);
+                    // A pin on a window that no longer exists falls back
+                    // to following the agent.
+                    if self.preview.pinned.as_ref() == Some(&key) {
+                        self.preview.pinned = None;
+                    }
+                    self.preview.gone.insert(key);
+                }
                 self.preview.halted = Some((bundle, window));
                 self.preview_slot(PreviewState::Stopped { window, reason });
             }
@@ -288,6 +302,7 @@ impl State {
         if self.preview.halted.as_ref() == Some(&key) {
             self.preview.halted = None;
         }
+        self.preview.gone.remove(&key);
         self.preview.followed = Some(key);
     }
 
@@ -313,6 +328,7 @@ impl State {
         p.followed = p.followed.take().filter(|(b, _)| !hit(b));
         p.halted = p.halted.take().filter(|(b, _)| !hit(b));
         p.titles.retain(|(b, _), _| !hit(b));
+        p.gone.retain(|(b, _)| !hit(b));
         if let Some(window) = shown.or(streamed) {
             self.preview_slot(PreviewState::Stopped {
                 window,
@@ -429,6 +445,7 @@ pub(super) fn report(
     shared.emit(HostEvent::Acted(Acted {
         app: grant.name.clone(),
         action,
+        window,
         point: point(&request.tool, &request.params, target),
     }));
     if spawn {
@@ -441,6 +458,7 @@ pub(super) fn report_open(shared: &Shared, grant: &AppIdentity) {
     shared.emit(HostEvent::Acted(Acted {
         app: grant.name.clone(),
         action: ActedKind::Open,
+        window: None,
         point: None,
     }));
 }
@@ -482,12 +500,14 @@ impl ComputerUseHost {
     }
 
     /// The windows of live grants that have a screenshot, with the last
-    /// title a frame gave each (else `""`), sorted.
+    /// title a frame gave each (else `""`), sorted. A window the helper
+    /// reported gone is left out until an action reaches it again.
     pub(crate) fn preview_windows(&self) -> Vec<PreviewWindow> {
         let st = self.shared.lock();
         let mut windows: Vec<PreviewWindow> = st
             .shots
             .keys()
+            .filter(|key| !st.preview.gone.contains(*key))
             .filter_map(|(bundle, window)| {
                 let grant = st.grants.get(bundle)?;
                 Some(PreviewWindow {
@@ -685,6 +705,78 @@ mod tests {
     }
 
     #[test]
+    fn a_start_that_fails_reports_its_window_gone() {
+        // The helper's answer to a start it could not begin: the stop line
+        // for that window, then the error reply (which the host drops).
+        let fx = fixture_with(&preview_helper(
+            r#"printf '{"preview_stopped":{"window":%s,"reason":"window_gone"}}\n' "$w"; printf '{"id":%s,"error":"window_gone"}\n' "$id""#,
+        ));
+        fx.host.set_preview_wanted(true);
+        let mut c = shot_session(&fx);
+        until("stopped", || {
+            fx.host.preview()
+                == PreviewState::Stopped {
+                    window: 7,
+                    reason: PreviewStop::WindowGone,
+                }
+        });
+        sync(&mut c);
+        assert_eq!(starts(&fx), [7], "a halted window is not restarted");
+        assert!(
+            fx.host.preview_windows().is_empty(),
+            "a gone window leaves the switcher"
+        );
+        assert!(
+            !fx.host
+                .drain()
+                .iter()
+                .any(|e| matches!(e, HostEvent::Failed(_))),
+            "the dropped error reply raises nothing"
+        );
+        // An action that reaches the window again tries it again.
+        let out = c.call(
+            "k",
+            "app_key",
+            json!({"app": "TextEdit", "keys": "a", "window": 7}),
+        );
+        assert!(out.get("result").is_some(), "{out}");
+        until("a second start", || starts(&fx) == [7, 7]);
+    }
+
+    #[test]
+    fn a_frame_after_a_stop_is_dropped() {
+        // A start the stop overtook that captured anyway (what the helper
+        // now prevents): its frame arrives after the stop and changes nothing.
+        let stop = r#"*'"cmd":"preview_stop"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;"#;
+        let late = r#"*'"cmd":"preview_stop"'*) printf '{"id":%s,"result":{}}\n' "$id"; printf '{"preview":{"window":7,"jpeg":"ZjAx","size":[960,600],"title":"late"}}\n' ;;"#;
+        let helper = preview_helper(":");
+        assert!(helper.contains(stop));
+        let fx = fixture_with(&helper.replacen(stop, late, 1));
+        fx.host.set_preview_wanted(true);
+        let mut c = shot_session(&fx);
+        until("a start", || starts(&fx) == [7]);
+        fx.host.set_preview_wanted(false);
+        until("a stop", || fx.logged("preview_stop") == 1);
+        sync(&mut c);
+        assert_eq!(fx.host.preview(), PreviewState::Idle);
+        assert_eq!(fx.host.preview_serial(), 0);
+    }
+
+    #[test]
+    fn a_pin_on_a_gone_window_follows_the_agent_again() {
+        let fx = fixture_with(&preview_helper(
+            r#"printf '{"preview_stopped":{"window":%s,"reason":"window_gone"}}\n' "$w""#,
+        ));
+        fx.host.set_preview_wanted(true);
+        let _c = shot_session(&fx);
+        fx.host.pin_preview(Some((TEXTEDIT.into(), 7)));
+        until("stopped", || {
+            matches!(fx.host.preview(), PreviewState::Stopped { window: 7, .. })
+        });
+        assert_eq!(fx.host.preview_pin(), None);
+    }
+
+    #[test]
     fn stop_ends_grants_and_the_stream() {
         let fx = fixture_with(&preview_helper(&frames(1)));
         fx.host.set_preview_wanted(true);
@@ -732,6 +824,7 @@ mod tests {
             vec![Acted {
                 app: "TextEdit".into(),
                 action: ActedKind::Screenshot,
+                window: Some(7),
                 point: None,
             }]
         );
@@ -746,6 +839,7 @@ mod tests {
             vec![Acted {
                 app: "TextEdit".into(),
                 action: ActedKind::Click,
+                window: Some(7),
                 point: Some([0.5, 0.5]),
             }]
         );
@@ -755,6 +849,7 @@ mod tests {
             vec![Acted {
                 app: "TextEdit".into(),
                 action: ActedKind::Type("Hello".into()),
+                window: Some(7),
                 point: None,
             }]
         );

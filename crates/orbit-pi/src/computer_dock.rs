@@ -102,6 +102,11 @@ impl ComputerDock {
         self.last.as_ref().map(|acted| acted.app.as_str())
     }
 
+    /// The window the last action was in, when the host knew it.
+    pub(crate) fn last_window(&self) -> Option<u64> {
+        self.last.as_ref()?.window
+    }
+
     pub(crate) fn steps(&self) -> u32 {
         self.steps
     }
@@ -177,6 +182,7 @@ mod tests {
         Acted {
             app: "TextEdit".into(),
             action,
+            window: Some(7),
             point,
         }
     }

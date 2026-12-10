@@ -6202,9 +6202,10 @@ fn render_activity_card(
     };
     let detail = match mcp {
         Some((_, tool_name)) => tool_name.to_string(),
-        // An app action reads as one plain sentence from its arguments.
-        None if is_computer_tool(&tool.name) => computer_tool_line(&tool.name, tool.args.as_ref())
-            .unwrap_or_else(|| activity_preview(tool)),
+        // A finished app action reads as one plain sentence from its arguments.
+        None if is_computer_tool(&tool.name) => {
+            computer_tool_detail(tool, pulse).unwrap_or_else(|| activity_preview(tool))
+        }
         // A command drops a `cd <workspace> &&` / `export …` prelude in the
         // header so rows differ by what they ran; the detail keeps it all.
         None if tool_command(tool).is_some() => {
@@ -11812,6 +11813,16 @@ const COMPUTER_TYPED_MAX: usize = 40;
 /// menu path): bounded so one value cannot fill the line on its own.
 const COMPUTER_VALUE_MAX: usize = 60;
 
+/// A computer call's sentence ("Typed “Hello” in TextEdit") once it has
+/// succeeded. The sentences are past tense, so a call still running or one
+/// that failed keeps the generic detail instead of claiming it happened.
+fn computer_tool_detail(tool: &ToolCall, running: bool) -> Option<String> {
+    if running || tool.failed {
+        return None;
+    }
+    computer_tool_line(&tool.name, tool.args.as_ref())
+}
+
 /// A computer tool's one-line detail from its arguments, in the Computer
 /// dock's own words ("Typed “Hello” in TextEdit"). The arguments are the
 /// model's text: shown plain (never markdown), one line, bounded. `None` for
@@ -12973,6 +12984,29 @@ mod tests {
         // Unknown tools still get a readable, never-blank label.
         assert_eq!(activity_action_label("frobnicate"), "Frobnicate");
         assert_eq!(activity_action_label(""), "Tool");
+    }
+
+    #[test]
+    fn a_computer_sentence_only_describes_a_finished_call() {
+        let call = |failed: bool| ToolCall {
+            name: "app_type".into(),
+            summary: String::new(),
+            path: None,
+            added: 0,
+            removed: 0,
+            id: None,
+            args: Some(serde_json::json!({"app": "TextEdit", "text": "Hello"})),
+            output: None,
+            failed,
+            facts: Default::default(),
+            details: None,
+        };
+        assert_eq!(
+            computer_tool_detail(&call(false), false).as_deref(),
+            Some("Typed “Hello” in TextEdit")
+        );
+        assert_eq!(computer_tool_detail(&call(false), true), None, "still running");
+        assert_eq!(computer_tool_detail(&call(true), false), None, "it failed");
     }
 
     #[test]

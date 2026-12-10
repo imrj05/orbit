@@ -26,7 +26,7 @@
 use super::computer_use_ui::granted_names;
 use super::*;
 use crate::computer_dock::ComputerDock;
-use crate::computer_use::host::HostEvent;
+use crate::computer_use::host::{ComputerUseHost, HostEvent};
 use crate::computer_use::preview::{PreviewFrame, PreviewState, PreviewStop, PreviewWindow};
 use crate::theme::tokens::{ButtonSize, DynamicSpacing, TextSize};
 use crate::ui::button::{Button, ButtonVariant, IconButton};
@@ -78,6 +78,13 @@ pub(crate) struct PreviewView {
     retired: Vec<Arc<RenderImage>>,
     /// The window switcher's scroll.
     tabs: ScrollHandle,
+    /// The host's switcher windows and pin, cached so a paint (60 fps while
+    /// the ring fades) takes no lock: re-read when the slot's serial moves
+    /// and on an action, grant, release or pin.
+    windows: Vec<PreviewWindow>,
+    pinned: Option<(String, u64)>,
+    /// The serial `windows` was read at.
+    listed: Option<u64>,
 }
 
 impl PreviewView {
@@ -91,6 +98,17 @@ impl PreviewView {
         self.decoding = false;
         self.generation += 1;
         self.wanted = false;
+        self.windows.clear();
+        self.pinned = None;
+        self.listed = None;
+    }
+
+    /// Re-read the switcher's windows and pin from `host`.
+    fn list_windows(&mut self, host: &ComputerUseHost) {
+        // The serial first: a change after it only causes one more read.
+        self.listed = Some(host.preview_serial());
+        self.windows = host.preview_windows();
+        self.pinned = host.preview_pin();
     }
 
     fn retire(&mut self) {
@@ -100,12 +118,62 @@ impl PreviewView {
     }
 }
 
-/// Whether the main window (rendering the app) is open. The heartbeat runs
-/// with no window at all after ⌘W.
-fn main_window_open(cx: &App) -> bool {
-    cx.windows()
-        .iter()
-        .any(|window| window.downcast::<OrbitApp>().is_some())
+/// Whether the main window (rendering the app) is open — the heartbeat runs
+/// with no window at all after ⌘W — and whether any of it can be seen.
+///
+/// GPUI 0.2.2 exposes no visibility read (only `is_window_active`, which
+/// would stop the stream while the reader watches the dock with another app
+/// in front), so this asks AppKit for the window's occlusion state: a
+/// minimized, hidden (⌘H) or fully covered window is not visible.
+fn main_window_shown(cx: &mut App) -> (bool, bool) {
+    let mut open = false;
+    for handle in cx.windows() {
+        if handle.downcast::<OrbitApp>().is_none() {
+            continue;
+        }
+        open = true;
+        if handle_visible(handle, cx) {
+            return (true, true);
+        }
+    }
+    (open, false)
+}
+
+/// Whether any of `handle`'s window is on screen. A window that cannot be
+/// read right now counts as visible: the stream keeps the state it had.
+#[cfg(not(test))]
+fn handle_visible(handle: gpui::AnyWindowHandle, cx: &mut App) -> bool {
+    handle
+        .update(cx, |_, window, _| window_visible(window))
+        .unwrap_or(true)
+}
+
+/// Test windows are not backed by AppKit (their raw handle panics): an open
+/// test window is on screen.
+#[cfg(test)]
+fn handle_visible(_: gpui::AnyWindowHandle, _: &mut App) -> bool {
+    true
+}
+
+/// AppKit's occlusion state for `window`: true while any part is on screen.
+#[cfg(not(test))]
+fn window_visible(window: &Window) -> bool {
+    use objc2_app_kit::{NSView, NSWindowOcclusionState};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return true;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return true;
+    };
+    // SAFETY: GPUI's AppKit handle points at the window's live content view,
+    // which stays alive while `window` is borrowed; `NSView` is its class.
+    let view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+    view.window().is_none_or(|native| {
+        native
+            .occlusionState()
+            .contains(NSWindowOcclusionState::Visible)
+    })
 }
 
 /// A preview JPEG as a GPU-ready image (BGRA, as GPUI's atlas samples it).
@@ -177,6 +245,9 @@ impl OrbitApp {
         // The slot may still hold the frame from before the park: wait for a
         // fresh one instead of showing it.
         self.computer_preview.stale = self.computer.as_ref().map(|host| host.preview_serial());
+        if let Some(host) = &self.computer {
+            self.computer_preview.list_windows(host);
+        }
         self.computer_dock = dock;
     }
 
@@ -203,7 +274,11 @@ impl OrbitApp {
             HostEvent::Acted(acted) => {
                 self.computer_dock.on_acted(acted.clone(), Instant::now());
             }
-            _ => {}
+            _ => return,
+        }
+        // A new screenshot, grant or release changes the switcher.
+        if let Some(host) = &self.computer {
+            self.computer_preview.list_windows(host);
         }
     }
 
@@ -211,11 +286,12 @@ impl OrbitApp {
     /// changed slot (decoding a new frame off the UI thread).
     ///
     /// The stream is wanted only while the dock is visible *and* the main
-    /// window is open: the heartbeat runs on the app, so with the window
-    /// closed nothing would paint (or release) the frames it decodes.
+    /// window is open and on screen: the heartbeat runs on the app, so with
+    /// the window closed nothing would paint (or release) the frames it
+    /// decodes, and a minimized, hidden or covered window shows none of them.
     pub(super) fn tick_computer_dock(&mut self, cx: &mut Context<Self>) {
-        let window_open = main_window_open(cx);
-        let wanted = window_open && self.computer_dock_visible(cx);
+        let (window_open, window_visible) = main_window_shown(cx);
+        let wanted = window_open && window_visible && self.computer_dock_visible(cx);
         let view = &mut self.computer_preview;
         if !window_open {
             // Never painted again, so never in an atlas a window could
@@ -229,12 +305,15 @@ impl OrbitApp {
             host.set_preview_wanted(wanted);
             view.wanted = wanted;
         }
+        let serial = host.preview_serial();
+        if view.listed != Some(serial) {
+            view.list_windows(host);
+        }
         // Nothing on screen to show it, or the last frame's predecessor not
         // released by a paint yet: take the slot later (latest frame wins).
         if !view.wanted || view.decoding || !view.retired.is_empty() {
             return;
         }
-        let serial = host.preview_serial();
         if view.seen == Some(serial) {
             return;
         }
@@ -365,6 +444,7 @@ impl OrbitApp {
     fn pin_computer_window(&mut self, target: Option<(String, u64)>, cx: &mut Context<Self>) {
         if let Some(host) = &self.computer {
             host.pin_preview(target);
+            self.computer_preview.list_windows(host);
         }
         cx.notify();
     }
@@ -460,7 +540,7 @@ impl OrbitApp {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let size = ButtonSize::Default;
-        let pinned = self.computer.as_ref().and_then(|host| host.preview_pin());
+        let pinned = self.computer_preview.pinned.as_ref();
         let app = cx.entity();
         let follow = app.clone();
         let mut strip = crate::ui::tab::tab_strip(
@@ -494,7 +574,7 @@ impl OrbitApp {
                 )
                 .size(size)
                 .max_w(px(WINDOW_TAB_MAX_W))
-                .active(pinned.as_ref() == Some(&key))
+                .active(pinned == Some(&key))
                 .render(&theme)
                 .debug_selector(move || format!("computer-dock-window-{ix}"))
                 .tip(label)
@@ -548,12 +628,7 @@ impl OrbitApp {
     /// The frame, scaled to fit with its aspect kept, and the ring where the
     /// last pointed action landed; or one centred line saying why there is
     /// no frame.
-    fn computer_dock_body(
-        &self,
-        theme: Theme,
-        windows: &[PreviewWindow],
-        window: &Window,
-    ) -> AnyElement {
+    fn computer_dock_body(&self, theme: Theme, window: &Window) -> AnyElement {
         let view = &self.computer_preview;
         let frame = match (view.status, &view.image, &view.shown) {
             (Status::Live, Some(image), Some(shown)) => Some((image.clone(), shown.size)),
@@ -579,14 +654,16 @@ impl OrbitApp {
                 )
                 .into_any_element();
         };
-        // The ring marks the last action only on that action's own app.
-        let same_app = self.shown_app(windows).is_some()
-            && self.shown_app(windows) == self.computer_dock.last_app();
+        // The ring marks the last action only over the window it acted in.
+        let same_window = view
+            .shown
+            .as_ref()
+            .is_some_and(|shown| Some(shown.window) == self.computer_dock.last_window());
         let ring = self
             .computer_dock
             .ring_alpha(Instant::now(), theme.reduce_motion())
             .zip(self.computer_dock.ring_point())
-            .filter(|_| same_app);
+            .filter(|_| same_window);
         if ring.is_some() {
             // Repaint until the ring is gone (it fades, or ends at 600 ms).
             window.request_animation_frame();
@@ -682,22 +759,18 @@ impl OrbitApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let width = self.sidepane.read(cx).docked_width();
-        let windows = self
-            .computer
-            .as_ref()
-            .map(|host| host.preview_windows())
-            .unwrap_or_default();
+        let windows = &self.computer_preview.windows;
         let body = div()
             .flex_1()
             .min_h_0()
             .w_full()
             .flex()
             .flex_col()
-            .child(self.computer_dock_header(theme, &windows, cx))
+            .child(self.computer_dock_header(theme, windows, cx))
             .children(
-                (!windows.is_empty()).then(|| self.computer_window_switcher(theme, &windows, cx)),
+                (!windows.is_empty()).then(|| self.computer_window_switcher(theme, windows, cx)),
             )
-            .child(self.computer_dock_body(theme, &windows, window))
+            .child(self.computer_dock_body(theme, window))
             .children(self.computer_dock_footer(theme))
             .into_any_element();
         crate::sidepane::dock_shell("right-dock-computer", width, theme, body).into_any_element()
@@ -1004,7 +1077,7 @@ mod tests {
             .expect("the window");
         cx.run_until_parked();
         until(cx, &app, "unwanted", |app, cx| {
-            app.computer_dock_open && !app.computer_preview.wanted && !main_window_open(cx)
+            app.computer_dock_open && !app.computer_preview.wanted && !main_window_shown(cx).0
         });
         cx.update(|cx| {
             let app = app.read(cx);
@@ -1213,13 +1286,11 @@ mod tests {
         assert!(cx.debug_bounds("right-dock-computer").is_some(), "the dock");
         assert!(cx.debug_bounds("right-dock-computer-header").is_some());
         assert!(cx.debug_bounds("computer-dock-stop").is_some(), "Stop");
+        // The only window is gone, so it left the switcher, and a switcher
+        // with no window to pin is not shown.
         assert!(
-            cx.debug_bounds("computer-dock-follow").is_some(),
-            "the switcher"
-        );
-        assert!(
-            cx.debug_bounds("computer-dock-window-0").is_some(),
-            "window 7"
+            cx.debug_bounds("computer-dock-windows").is_none(),
+            "no switcher"
         );
         assert!(
             cx.debug_bounds("computer-dock-state").is_some(),
