@@ -13,7 +13,7 @@ import Carbon.HIToolbox
 // input from the helper's.
 
 @MainActor enum ScreenControl {
-    static let commands: Set<String> = ["displays", "screen_shot", "screen_click", "screen_type", "screen_key", "screen_scroll", "screen_move", "watch_start"]
+    static let commands: Set<String> = ["displays", "screen_shot", "screen_click", "screen_type", "screen_key", "screen_scroll", "screen_move", "watch_start", "watch_resume"]
     static let displayLimit: UInt32 = 16
 
     // `nil` when `request` is not a full-control command.
@@ -28,6 +28,7 @@ import Carbon.HIToolbox
         case "screen_key": return try await key(request)
         case "screen_scroll": return try scroll(request)
         case "screen_move": return try move(request)
+        case "watch_resume": Watch.resume(); return [:]
         default: return ["tap": Watch.start()] // watch_start: no tap is a status, never an error
         }
     }
@@ -63,11 +64,12 @@ import Carbon.HIToolbox
 
     // The ScreenCaptureKit display and the apps a capture of it leaves out: `exclude` (the
     // host's own pid, Orbit), the parent that launched this helper, the helper itself and
-    // anything else of Orbit's by bundle id.
+    // anything else of Orbit's by bundle id. Off-screen windows are listed too, so an Orbit
+    // that is hidden or minimized when capture starts is still among the excluded apps.
     @available(macOS 14, *)
     private static func shareable(_ id: CGDirectDisplayID, exclude: pid_t) async throws -> (SCDisplay, [SCRunningApplication]) {
         let content: SCShareableContent
-        do { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) }
+        do { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) }
         catch { throw CGPreflightScreenCaptureAccess() ? ServeError.internal : ServeError.permissionScreen }
         guard let display = content.displays.first(where: { $0.displayID == id }) else { throw ServeError.windowGone }
         let own: Set<pid_t> = [exclude, Consent.caller, getpid()]
@@ -154,12 +156,27 @@ import Carbon.HIToolbox
         return location
     }
 
-    // The frontmost app, when the frontmost app and the app under `point` allow `action`.
-    @discardableResult
-    private static func require(_ action: ScreenAction, at point: CGPoint) throws -> NSRunningApplication? {
-        let front = NSWorkspace.shared.frontmostApplication
-        guard Policy.screenAllows(front: level(of: front), underPointer: level(of: owner(at: point)), action: action) else { throw ServeError.blocked }
-        return front
+    // Before every posted pair: not halted by Esc Esc or a pause, and the frontmost app and
+    // the app under `point` allow `action`.
+    private static func require(_ action: ScreenAction, at point: CGPoint) throws {
+        try Watch.requireRunning()
+        guard Policy.screenAllows(front: level(of: NSWorkspace.shared.frontmostApplication), underPointer: level(of: owner(at: point)),
+                                  action: action) else { throw ServeError.blocked }
+    }
+
+    // The system-wide focused element and the pid that owns it: where key events land.
+    // Unreadable is refused, never assumed to be the frontmost app.
+    private static func keyFocus() throws -> (element: AXUIElement, pid: pid_t) {
+        let system = AXUIElementCreateSystemWide()
+        _ = AXUIElementSetMessagingTimeout(system, AX.messagingTimeout)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { throw ServeError.blocked }
+        // Checked: the CF type id above is AXUIElement's.
+        let element = value as! AXUIElement
+        var pid: pid_t = -1
+        guard AXUIElementGetPid(element, &pid) == .success, pid > 1 else { throw ServeError.blocked }
+        return (element, pid)
     }
 
     // MARK: Input
@@ -250,31 +267,51 @@ import Carbon.HIToolbox
     private static func key(_ request: ServeRequest) async throws -> [String: Any] {
         let strokes = try Policy.parseKeys(request.keys ?? "")
         let times = try Policy.keyRepeat(request.repeats)
+        guard !strokes.contains(where: Policy.reservedShortcut) else { throw ServeError.blocked }
         guard AXIsProcessTrusted() else { throw ServeError.permissionAX }
         guard CGPreflightPostEventAccess() else { throw ServeError.permissionEvents }
         try await send(try Serve.keyPairs(strokes), times: times, as: .key)
         return [:]
     }
 
-    // Keys go to the frontmost app, and there is no target point: the pointer's current
-    // place stands in for it. Before every pair: M2's pacing (a settle after a key that may
-    // move focus, and before the first, for a click that just did), the policy every 25
-    // pairs, both levels, secure event input, and the front app's focused chain (re-read in
-    // full when focus or the front app changed).
+    // Keys land on the system-wide focused element, which a panel of another process (a
+    // launcher, a password manager, Force Quit) can hold while the frontmost app is
+    // unchanged; there is no target point, so the pointer's current place stands in for
+    // it. Before every pair: M2's pacing (a settle after a key that may move focus, and
+    // before the first, for a click that just did), not halted, the policy every 25 pairs,
+    // the frontmost app, the focus owner and the app under the pointer (`keysRefusal`),
+    // secure event input, the focused element's chain and its owner's focus (re-read in
+    // full when the focused element changed), and the frontmost app's own focused chain
+    // when another process holds key focus.
     private static func send(_ pairs: [Serve.KeyPair], times: Int, as action: ScreenAction) async throws {
         var verified: AXUIElement?
-        var focusPid: pid_t?
+        var frontVerified: AXUIElement?
+        var frontPid: pid_t?
         var settle = true
         var step = 0
         for _ in 0..<times {
             for pair in pairs {
                 try await Task.sleep(for: .milliseconds(settle ? Policy.focusSettleMilliseconds : Serve.paceMilliseconds))
+                try Watch.requireRunning()
                 if step > 0, step % Serve.recheckEvery == 0 { try Serve.requireAutonomous("screen") }
-                guard let front = try require(action, at: pointer()) else { throw ServeError.blocked }
-                guard !IsSecureEventInputEnabled() else { throw ServeError.blocked }
+                let front = NSWorkspace.shared.frontmostApplication
+                let focus = try keyFocus()
+                switch Policy.keysRefusal(front: level(of: front), underPointer: level(of: owner(at: try pointer())),
+                                          focusOwner: level(of: NSRunningApplication(processIdentifier: focus.pid)), action: action) {
+                case .protectedApp: throw ServeError.blocked
+                case .pointerOverProtected: throw ServeFailure(.blocked, detail: "pointer_over_protected")
+                case nil: break
+                }
+                guard let front, !IsSecureEventInputEnabled() else { throw ServeError.blocked }
+                if verified.map({ !CFEqual($0, focus.element) }) ?? true {
+                    try AX.requireNotSecure(target: focus.element, app: AX.application(focus.pid))
+                    verified = focus.element
+                }
                 let pid = front.processIdentifier
-                if focusPid != pid { verified = nil; focusPid = pid }
-                try Serve.secureFocus(AX.application(pid), verified: &verified)
+                if pid != focus.pid {
+                    if frontPid != pid { frontVerified = nil; frontPid = pid }
+                    try Serve.secureFocus(AX.application(pid), verified: &frontVerified)
+                }
                 post(pair.down)
                 post(pair.up)
                 settle = pair.movesFocus
@@ -297,6 +334,10 @@ enum WatchEvent: String, Sendable { case stop, pause }
     private static var tap: WatchTap?
     private static var generation = 0
     private static var lastPause: ContinuousClock.Instant?
+    // Set by a detection and checked before every posted pair, so a running screen_type,
+    // screen_key, click or scroll stops at once: Esc Esc is `cancelled`, a pause `paused`.
+    // A new `watch_start` clears both; `watch_resume` clears a pause.
+    private static var halt: ServeError?
     // A held mouse keeps moving: one pause line a second is enough for the host.
     static let pauseInterval: Duration = .seconds(1)
 
@@ -304,6 +345,7 @@ enum WatchEvent: String, Sendable { case stop, pause }
     // be made; full control still works then, with Stop on the badge and the dock only.
     static func start() -> Bool {
         stop()
+        halt = nil
         guard CGPreflightListenEventAccess(), let tap = WatchTap(generation: generation) else { return false }
         self.tap = tap
         return true
@@ -316,12 +358,34 @@ enum WatchEvent: String, Sendable { case stop, pause }
         tap = nil
     }
 
+    static func resume() {
+        if halt == .paused { halt = nil }
+    }
+
+    static func requireRunning() throws {
+        if let halt { throw halt }
+    }
+
+    // The system turned the tap off (it took too long, or secure input): turn the current one back on.
+    nonisolated static func reenable(generation: Int) {
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard generation == self.generation else { return }
+                tap?.enable()
+            }
+        }
+    }
+
     nonisolated static func detected(_ event: WatchEvent, generation: Int) {
         DispatchQueue.main.async { MainActor.assumeIsolated { report(event, generation: generation) } }
     }
 
     private static func report(_ event: WatchEvent, generation: Int) {
         guard generation == self.generation, tap != nil else { return }
+        switch event {
+        case .stop: halt = .cancelled
+        case .pause: if halt == nil { halt = .paused }
+        }
         if event == .pause {
             let now = ContinuousClock.now
             if let lastPause, now - lastPause < pauseInterval { return }
@@ -331,36 +395,35 @@ enum WatchEvent: String, Sendable { case stop, pause }
     }
 }
 
-// One listen-only tap and the thread that runs it. `port` is set once in `init`, `loop` and
-// `ended` only under `lock`, and the detectors are touched only on the tap thread.
+// One listen-only tap and the thread that runs it. `loop` and `ended` only under `lock`.
 final class WatchTap: @unchecked Sendable {
-    let generation: Int
-    private var port: CFMachPort?
+    let port: CFMachPort
+    private let detector: WatchDetector
     private let lock = NSLock()
     private var loop: CFRunLoop?
     private var ended = false
-    private var escape = EscapeDetector()
-    private var motion = MotionDetector()
 
     init?(generation: Int) {
-        self.generation = generation
+        let detector = WatchDetector(generation: generation)
         let types: [CGEventType] = [.keyDown, .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
                                     .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp]
         let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
-        // The tap holds this object unretained; the thread below retains it until its run loop ends.
+        // The tap holds the detector unretained; this object retains it, and the thread below
+        // retains this object until its run loop ends.
         guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: mask,
                                            callback: { _, type, event, info in
-                                               if let info { Unmanaged<WatchTap>.fromOpaque(info).takeUnretainedValue().handle(type, event) }
+                                               if let info { Unmanaged<WatchDetector>.fromOpaque(info).takeUnretainedValue().handle(type, event) }
                                                return Unmanaged.passUnretained(event)
-                                           }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return nil }
+                                           }, userInfo: Unmanaged.passUnretained(detector).toOpaque()) else { return nil }
         self.port = port
+        self.detector = detector
         let thread = Thread { [self] in run() }
         thread.name = "dev.orbit.computer-use.watch"
         thread.start()
     }
 
     private func run() {
-        guard let port, let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) else { return }
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) else { return }
         let current = CFRunLoopGetCurrent()
         lock.lock()
         let go = !ended
@@ -373,35 +436,42 @@ final class WatchTap: @unchecked Sendable {
         CFRunLoopRun()
     }
 
+    func enable() {
+        lock.lock()
+        defer { lock.unlock() }
+        if !ended { CGEvent.tapEnable(tap: port, enable: true) }
+    }
+
     func invalidate() {
         lock.lock()
         ended = true
         let loop = loop
         lock.unlock()
-        if let port {
-            CGEvent.tapEnable(tap: port, enable: false)
-            CFMachPortInvalidate(port)
-        }
+        CGEvent.tapEnable(tap: port, enable: false)
+        CFMachPortInvalidate(port)
         if let loop { CFRunLoopStop(loop) }
     }
+}
 
-    private var isEnded: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return ended
-    }
+// The tap callback's state. Touched only on the tap thread.
+private final class WatchDetector: @unchecked Sendable {
+    let generation: Int
+    private var escape = EscapeDetector()
+    private var motion = MotionDetector()
 
-    // On the tap thread.
-    private func handle(_ type: CGEventType, _ event: CGEvent) {
+    init(generation: Int) { self.generation = generation }
+
+    func handle(_ type: CGEventType, _ event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let port, !isEnded { CGEvent.tapEnable(tap: port, enable: true) }
+            Watch.reenable(generation: generation)
             return
         }
         let ours = event.getIntegerValueField(.eventSourceUserData) == Policy.eventMarker
         let now = ProcessInfo.processInfo.systemUptime
         if type == .keyDown {
-            // The helper's own keys and the keyboard's auto-repeat neither count toward nor reset Esc Esc.
-            guard !ours, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return }
+            // The helper's own keys neither count toward nor reset Esc Esc. The keyboard's
+            // auto-repeat does count: holding Esc stops control.
+            guard !ours else { return }
             let isEscape = event.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_Escape)
             if escape.keyDown(isEscape: isEscape, at: now) { Watch.detected(.stop, generation: generation) }
             return

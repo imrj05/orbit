@@ -182,6 +182,37 @@ enum Policy {
         return permits(front) && permits(underPointer)
     }
 
+    // Why full-control keys or text are refused, if they are. Keys go to the app owning the
+    // system-wide focused element (a panel of another process can hold key focus while the
+    // frontmost app is unchanged), so that app must allow `action` as well as the frontmost
+    // app. Refused only because of the app under the pointer is reported apart, so the host
+    // can say "move the pointer" rather than "that app is protected".
+    enum KeyRefusal: Equatable { case protectedApp, pointerOverProtected }
+
+    static func keysRefusal(front: Level?, underPointer: Level?, focusOwner: Level?, action: ScreenAction) -> KeyRefusal? {
+        guard screenAllows(front: front, underPointer: front, action: action),
+              screenAllows(front: focusOwner, underPointer: focusOwner, action: action) else { return .protectedApp }
+        return screenAllows(front: front, underPointer: underPointer, action: action) ? nil : .pointerOverProtected
+    }
+
+    // System shortcuts full control never presses, whatever app is in front: Spotlight,
+    // Force Quit, log out, lock screen, screenshots and the app switcher. A combo matches
+    // when it is that key with at least those modifiers (cmd+shift+tab is still cmd+tab).
+    static let reservedShortcuts: [KeyStroke] = [
+        KeyStroke(keyCode: 49, flags: 0x100000), // cmd+space
+        KeyStroke(keyCode: 53, flags: 0x100000 | 0x80000), // cmd+alt+esc
+        KeyStroke(keyCode: 12, flags: 0x100000 | 0x20000), // cmd+shift+q (and cmd+alt+shift+q)
+        KeyStroke(keyCode: 12, flags: 0x100000 | 0x40000), // ctrl+cmd+q
+        KeyStroke(keyCode: 20, flags: 0x100000 | 0x20000), // cmd+shift+3
+        KeyStroke(keyCode: 21, flags: 0x100000 | 0x20000), // cmd+shift+4
+        KeyStroke(keyCode: 23, flags: 0x100000 | 0x20000), // cmd+shift+5
+        KeyStroke(keyCode: 48, flags: 0x100000), // cmd+tab
+    ]
+
+    static func reservedShortcut(_ stroke: KeyStroke) -> Bool {
+        reservedShortcuts.contains { $0.keyCode == stroke.keyCode && stroke.flags & $0.flags == $0.flags }
+    }
+
     // `eventSourceUserData` on every event the helper posts ("ORBI"), so the watch tap
     // can tell its own input from the person's.
     static let eventMarker: Int64 = 0x4F524249

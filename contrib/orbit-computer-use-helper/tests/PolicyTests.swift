@@ -309,6 +309,27 @@ import Foundation
         print("screen_input_respects_levels_under_pointer_and_front ok")
     }
 
+    static func keys_check_the_focus_owner_and_refuse_system_shortcuts() throws {
+        // A panel of another app holding key focus decides as much as the frontmost app.
+        precondition(Policy.keysRefusal(front: .full, underPointer: .full, focusOwner: .full, action: .type) == nil)
+        precondition(Policy.keysRefusal(front: .full, underPointer: .full, focusOwner: nil, action: .type) == .protectedApp)
+        precondition(Policy.keysRefusal(front: .full, underPointer: .full, focusOwner: .click, action: .key) == .protectedApp)
+        precondition(Policy.keysRefusal(front: .click, underPointer: .full, focusOwner: .full, action: .key) == .protectedApp)
+        // Only the pointer is in the way: reported apart.
+        precondition(Policy.keysRefusal(front: .full, underPointer: .view, focusOwner: .full, action: .type) == .pointerOverProtected)
+        precondition(Policy.keysRefusal(front: .full, underPointer: nil, focusOwner: .full, action: .key) == .pointerOverProtected)
+        for spec in ["cmd+space", "cmd+alt+escape", "cmd+shift+q", "cmd+alt+shift+q", "ctrl+cmd+q", "cmd+shift+3",
+                     "cmd+shift+4", "cmd+shift+5", "cmd+ctrl+shift+4", "cmd+tab", "cmd+shift+tab"] {
+            let strokes = try Policy.parseKeys(spec)
+            precondition(strokes.contains(where: Policy.reservedShortcut), "Not reserved: \(spec)")
+        }
+        for spec in ["space", "tab", "escape", "q", "cmd+q", "cmd+s", "shift+3", "cmd+3", "ctrl+tab", "alt+escape"] {
+            let strokes = try Policy.parseKeys(spec)
+            precondition(!strokes.contains(where: Policy.reservedShortcut), "Reserved: \(spec)")
+        }
+        print("keys_check_the_focus_owner_and_refuse_system_shortcuts ok")
+    }
+
     static func escape_twice_within_half_a_second_stops() {
         var d = EscapeDetector()
         precondition(!d.keyDown(isEscape: true, at: 0.0))
@@ -316,6 +337,10 @@ import Foundation
         d = EscapeDetector()
         precondition(!d.keyDown(isEscape: true, at: 0.0))
         precondition(!d.keyDown(isEscape: true, at: 0.6))
+        // Holding Esc: the keyboard's auto-repeat key-downs count, so a held Esc stops too.
+        d = EscapeDetector()
+        precondition(!d.keyDown(isEscape: true, at: 0.0))
+        precondition(d.keyDown(isEscape: true, at: 0.03))
         d = EscapeDetector()
         precondition(!d.keyDown(isEscape: true, at: 0.0))
         precondition(!d.keyDown(isEscape: false, at: 0.1))
@@ -364,6 +389,7 @@ import Foundation
 
     static func main() throws {
         screen_input_respects_levels_under_pointer_and_front()
+        try keys_check_the_focus_owner_and_refuse_system_shortcuts()
         escape_twice_within_half_a_second_stops()
         real_motion_pauses_but_ours_does_not()
         try screen_shot_and_clipboard_limits()

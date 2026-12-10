@@ -18,12 +18,27 @@ enum ServeError: String, Error {
     init(_ error: any Error) {
         switch error {
         case let e as ServeError: self = e
+        case let f as ServeFailure: self = f.code
         case Refusal.blocked: self = .blocked
         case Refusal.changed: self = .windowGone
         case Refusal.cancelled: self = .cancelled
         case is CancellationError: self = .cancelled
         default: self = .internal
         }
+    }
+}
+
+// An error reply with an optional machine-readable `detail` the host may pass on (for now
+// only "pointer_over_protected": full-control typing refused because of the app under the
+// pointer, not the one receiving keys). Every other error is a bare code.
+struct ServeFailure: Error {
+    let code: ServeError
+    let detail: String?
+
+    init(_ code: ServeError, detail: String) { self.code = code; self.detail = detail }
+
+    init(_ error: any Error) {
+        if let f = error as? ServeFailure { self = f } else { code = ServeError(error); detail = nil }
     }
 }
 
@@ -137,7 +152,11 @@ enum ServeOutput {
     }
 
     static func result(_ id: Int, _ result: [String: Any]) { send(["id": id, "result": result]) }
-    static func error(_ id: Int, _ error: ServeError) { send(["id": id, "error": error.rawValue]) }
+    static func error(_ id: Int, _ error: ServeError, detail: String? = nil) {
+        var line: [String: Any] = ["id": id, "error": error.rawValue]
+        if let detail { line["detail"] = detail }
+        send(line)
+    }
 }
 
 // A window as the WindowServer reports it now (global top-left points, as AX and CGEvent use).
@@ -331,18 +350,18 @@ private struct InstalledApp {
         guard running == nil, !pending.isEmpty else { return }
         let request = pending.removeFirst()
         let task = Task { @MainActor in
-            let reply: Result<[String: Any], ServeError>
-            do { reply = .success(try await execute(request)) } catch { reply = .failure(ServeError(error)) }
+            let reply: Result<[String: Any], ServeFailure>
+            do { reply = .success(try await execute(request)) } catch { reply = .failure(ServeFailure(error)) }
             finish(request.id, reply)
         }
         running = (request.id, task)
     }
 
-    private static func finish(_ id: Int, _ reply: Result<[String: Any], ServeError>) {
+    private static func finish(_ id: Int, _ reply: Result<[String: Any], ServeFailure>) {
         if cancelled.remove(id) == nil {
             switch reply {
             case .success(let result): ServeOutput.result(id, result)
-            case .failure(let error): ServeOutput.error(id, error)
+            case .failure(let failure): ServeOutput.error(id, failure.code, detail: failure.detail)
             }
         }
         running = nil
