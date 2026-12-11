@@ -105,7 +105,9 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         main only / one subagent), one row per tool family with Inherit·Allow·Ask·Deny,
                         the resolved value, and its pattern rules + inline add form; plus the macOS
                         Computer use section (master switch, per-operation Needs approval / Blocked,
-                        the helper's own Screen Recording / Accessibility status, Request permissions)
+                        the App control / Full-screen control / Clipboard switches, the helper's own
+                        Screen Recording / Accessibility / Input Monitoring status and the post-event
+                        note, Request permissions), then the Active grants section
   src/app/skills_ui.rs  Settings → Skills master-detail page and its controllers
   src/app/subagents_ui.rs  Settings → Subagents: master-detail list (builtins / user files) + the detail form (tier, mode, model, thinking, description, prompt, model-facing preview), with create/duplicate/rename/disable/delete/undo/reset
   src/app/mcp_ui.rs     Settings → MCP: server list, add/edit modal, probe/apply lifecycle
@@ -265,7 +267,12 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         peer-pid check, `tools.rs` per-tool routing (params, image↔window points) and
                         `app_batch`; `mod.rs` ties them (macOS only)
   src/app/computer_use_ui.rs  the per-app approval card, toast for a parked chat's request, grant
-                        revocation on session close/replace
+                        revocation on session close/replace, and Settings-off ending a capability's grants
+                        in every chat (`end_computer_capabilities`)
+  src/app/computer_grants_ui.rs  Settings → Permissions → Active grants: every chat's grants (on screen,
+                        parked, parked before its file) from in-memory host snapshots, re-read on the
+                        heartbeat while the page shows; rows address their chat by host socket path, with
+                        Revoke (one app / the clipboard), Stop (full control) and Stop all, none asking
   src/computer_use/preview.rs  the live-preview slot (D27): the latest decoded-ready frame per session,
                         the wanted switch, window pinning, stop reasons and `Acted` events
   src/computer_use/locks.rs  one chat per app and one chat in full control: claims with generations, the

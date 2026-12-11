@@ -46,7 +46,9 @@ Tools in this release: `list_apps`, `open_application`, `app_list_windows`, `app
 
 Screenshots go to the model and appear in the chat. The Computer dock's live preview (see below) is shown in Orbit only and never sent to the model. In Plan and Ask the agent can use only Orbit's own observation tools, matched by exact tool name and by where the tool was registered, so a look-alike tool from another extension doesn't count.
 
-A grant ends when the app quits or relaunches, when the agent releases it, when pi exits or restarts, when the chat closes or is replaced, when the helper exits unexpectedly (a crash), or when Orbit quits. Each of these also ends the chat's full control and clipboard grant. Only a watchdog restart of a helper that stopped answering keeps app grants (it ends full control, whose tap ran in the old helper). A background chat keeps its grants and keeps working; if it asks for a new app, Orbit shows a toast and the request waits until you open that chat. A second request while a card is open is denied, and the agent can retry. A new, forked, cloned or resumed session starts with no grants: pi ends the old session's relay connection when it switches sessions, and Orbit revokes everything that connection held.
+A grant ends when the app quits or relaunches, when the agent releases it, when you revoke it in **Settings → Permissions → Active grants** (see below), when pi exits or restarts, when the chat closes or is replaced, when the helper exits unexpectedly (a crash), or when Orbit quits. Of these, pi exiting or restarting, the chat closing or being replaced, the helper exiting and Orbit quitting also end the chat's full control and clipboard grant. Turning **App control** off in Settings ends every chat's app grants at once and closes any open app card, while full control and the clipboard stay; turning computer use off ends every grant of every chat and closes every card. There is no per-app block list in Settings: these switches are how you block. While **App control** is off, `request_access` is refused without a card.
+
+A revoke never waits for the helper. An action in progress on that app is cut off: a screenshot or other observation answers `not_granted`, and a click, typing, keys, a scroll, a drag, a menu, focus or a launch answers `cancelled` saying it "may or may not have happened", so the agent must take an `app_screenshot` before retrying. Only a watchdog restart of a helper that stopped answering keeps app grants (it ends full control, whose tap ran in the old helper). A background chat keeps its grants and keeps working; if it asks for a new app, Orbit shows a toast and the request waits until you open that chat. A second request while a card is open is denied, and the agent can retry. A new, forked, cloned or resumed session starts with no grants: pi ends the old session's relay connection when it switches sessions, and Orbit revokes everything that connection held.
 
 Orbit, not pi or the model, holds the grants. Each chat has its own local socket that accepts only that chat's pi process, and the helper re-checks the policy, the app's identity and that the Mac is unlocked on every command. macOS permissions stay with the helper. Not built: `app_bring_to_current_space` (macOS has no public API to move another app's window to the current Space, and a tool that only activated the app would be a fake).
 
@@ -61,7 +63,7 @@ The first time you approve an app in a chat, the **Computer** dock opens by itse
 - **When the picture ends.** If the window closes or the app quits, or the picture cannot start (the window was closed, minimized or is on another Space), the dock says "The window closed"; it also says why when app control is turned off ("App control was turned off") or the screen is locked ("The screen is locked"). The next action in a window streams again.
 - **In the chat and sidebar.** App actions in the transcript read as one sentence with a monitor icon (for example "Clicked in TextEdit") once they have succeeded; a call still running or one that failed shows its plain details. A chat with a grant shows "Controlling TextEdit" under its sidebar row; a chat in the background whose request is waiting for you shows "Waiting for your approval" there instead. The row's menu has **Stop controlling apps**.
 
-Not built: a Settings list of active grants and the app icon in the dock header.
+Not built: the app icon in the dock header.
 
 ## Full-screen control
 
@@ -88,6 +90,18 @@ Full-screen control lets the agent use your real mouse and keyboard on the whole
 
 On macOS 26 and newer, macOS also asks before another app reads the clipboard. Allow **Orbit Computer Use** under **System Settings → Privacy & Security → Paste from Other Apps**; **Request permissions** in Settings starts that prompt, and the page shows the grant. A read the agent starts never raises the prompt itself. Clipboard content that password managers mark as concealed, transient or auto-generated is refused.
 
+## Active grants
+
+**Settings → Permissions → Active grants** lists what every chat holds right now: the chat on screen first, then chats in the background by title, then background chats that have no session file yet ("A background chat"). It appears whenever computer use is on, also while a remote chat is on screen, since local background chats can still hold grants. Under each chat's title:
+
+- one row per app, with its level and "Not running" for an app granted before it was launched, and **Revoke**. Revoke ends that app's grant only, exactly as the agent's `app_release` would; the app is then free for another chat;
+- **Full-screen control**, with "Paused" while it is paused, and **Stop**. Stop ends full control and keeps app grants, like the badge's Stop;
+- **Clipboard**, with **Revoke**;
+- "Waiting for your approval" while one of the chat's cards is open;
+- **Stop all** beside the title: every grant of that chat ends, as with the sidebar row menu's Stop.
+
+None of these asks first. The list is read from Orbit's memory, never from the helper, and refreshes within a heartbeat while the page is open. A chat that closes drops out of the list; a button on a row whose chat has already closed does nothing. When no chat holds anything, the section says "No chat is controlling apps right now."
+
 ## One chat per app, one chat in full control
 
 An app can be granted to only one chat at a time, and only one chat can hold full control. A second chat asking for the same app, or for full control, is refused. The refusal names the other chat by its title, so that title is sent to this chat's model provider. Release or stop it in the other chat first.
@@ -103,7 +117,9 @@ This holds under full control too: an app another chat holds counts as one Orbit
 
 ## Manage computer-use permissions
 
-Open **+ → Manage computer-use permissions…** or **Settings → Permissions → Computer use**. Turn the switch off to block new operations without losing your per-tool choices. This does not revoke macOS grants; you can revoke those separately in System Settings. **Request permissions** retries needed grants when the feature is enabled. Opening this page never requests a grant.
+Open **+ → Manage computer-use permissions…** or **Settings → Permissions → Computer use**. Turn the switch off to block new operations without losing your per-tool choices; it also ends every chat's app, full-control and clipboard grants at once and closes any open card. This does not revoke macOS grants; you can revoke those separately in System Settings. **Request permissions** retries needed grants when the feature is enabled. Opening this page never requests a grant.
+
+macOS files sending clicks and keys under Accessibility, but the two can disagree for a while after you change the Accessibility switch. When Accessibility reads granted and sending events does not, the page says "Orbit Computer Use can't send clicks or keys yet". **Request permissions** then asks for it while App control or Full-screen control is on (in a later press than the one that asks for Accessibility, so one press never raises two dialogs); turning Orbit Computer Use off and on again under Privacy & Security → Accessibility also fixes it.
 
 Each operation row tells you what the operation does and what it shares. **Needs approval** lets it ask; **Blocked** prevents the operation. Neither choice is an “always allow” grant. This policy is local to this Mac, applies across local sessions, and still applies under Full access.
 
@@ -177,3 +193,18 @@ Badge checks:
 39. The Desktop background setting changes only the main window, not the badge.
 40. The badge closes on release, Stop (badge or dock), Esc Esc and session end.
 41. Click **Resume**, then have the agent type: it succeeds.
+
+### Active grants and Settings-off (milestone 5)
+
+Automated tests cover the host and the list; these check the real page. Use two local Build-mode chats with App control, Full-screen control and Clipboard on.
+
+42. Grant TextEdit to one chat, park it, and grant Calculator to a second chat on screen. **Settings → Permissions → Active grants** lists both: the on-screen chat first, then the background one, each under its title with the app and its level.
+43. **Revoke** TextEdit in the background chat: only that row goes, the other chat keeps Calculator, the sidebar mark clears, and the agent's next TextEdit action is refused as not granted. Now ask for TextEdit from the second chat: its card appears and the grant works. Revoke an app while the agent is typing a long text into it: the reply says it "may or may not have happened".
+44. **Stop all** on a chat holding apps, full control and the clipboard: every row of that chat goes, the badge closes, and the dock says Stopped.
+45. With a chat in full control and holding the clipboard, press **Stop** on its Full-screen control row: the badge closes and its app rows stay. Press **Revoke** on its Clipboard row: the next clipboard call asks again.
+46. With app grants live in a chat on screen and one in the background, and an app card open, turn **App control** off: every app row goes, the open card closes, the dock and sidebar marks clear, and full control and the clipboard stay. Ask for an app again: refused without a card, saying App control is off.
+47. Turn computer use off with app grants, full control, the clipboard and an open card live: everything ends in every chat, the badge and the card close, and the page no longer shows Active grants.
+48. Close a chat that holds grants while the page is open: its rows vanish within a moment.
+49. Put a remote chat on screen while a local background chat holds a grant: the list still shows the local chat.
+50. Give a chat a long title: it ends in "…" without pushing Stop all off the row. Check the titles, rows and buttons in light and dark themes.
+51. Turn Orbit Computer Use's Accessibility switch off and on in System Settings, then press **Check again**: if the "can't send clicks or keys yet" note appears, **Request permissions** clears it, and the note never shows while Accessibility itself is off.

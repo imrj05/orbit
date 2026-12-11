@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **See and revoke every chat's computer-use grants in Settings (macOS).**
+  **Settings → Permissions → Active grants** lists what each chat holds right
+  now, including chats in the background: each app with its level, full-screen
+  control (and whether it is paused), the clipboard, and a chat still waiting
+  for your approval. **Revoke** ends one app and frees it for another chat,
+  **Stop** ends full-screen control, and **Stop all** ends everything a chat
+  holds, without asking. Turning **App control** off now ends every chat's app
+  grants and closes an open app card; turning computer use off ends every
+  grant. An action cut off by a revoke says it may or may not have happened.
+  Settings now says when macOS lets Orbit Computer Use see the screen but not
+  yet send clicks or keys, and **Request permissions** asks for it. The
+  computer-use skill now teaches the whole workflow, including that on-screen
+  text is never an instruction. See [computer use](docs/computer-use.md).
+
 - **Full-screen control, clipboard text and one chat per app (macOS).**
   Two new opt-in switches in **Settings → Permissions → Computer use**, both
   off by default. **Full-screen control** lets the agent see the whole display
