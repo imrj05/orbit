@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Development builds keep their own computer-use grants (macOS).** The
+  helper in a debug build is now **Orbit Computer Use Alpha**
+  (`dev.orbit.pi.alpha.computer-use`). Before, it shared the released
+  helper's bundle id, so granting one made macOS forget the other's
+  Accessibility and Input Monitoring grants.
 - **Computer-use permission fixes (macOS).** With only Full-screen control on,
   Settings now asks for Screen Recording and Accessibility, as the helper
   needs them. After Paste from Other Apps is set to Ask or Always Deny, the

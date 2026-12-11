@@ -105,7 +105,7 @@ import Foundation
         precondition(level("com.apple.dt.Xcode", "Xcode") == .click)
         precondition(level("com.apple.TextEdit", "TextEdit") == .full)
         precondition(level("com.example.notes", "Notes") == .full)
-        for id in ["com.apple.systempreferences", "dev.orbit.pi", "dev.orbit.pi.alpha", "dev.orbit.pi.computer-use",
+        for id in ["com.apple.systempreferences", "dev.orbit.pi", "dev.orbit.pi.alpha", "dev.orbit.pi.computer-use", "dev.orbit.pi.alpha.computer-use",
                    "com.apple.keychainaccess", "com.apple.Passwords", "com.apple.SecurityAgent", ""] {
             precondition(level(id) == nil, "Unexpected level for \(id)")
         }

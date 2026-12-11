@@ -94,8 +94,8 @@ esac
 # signed bundle in: an unchanged helper keeps its signature, so macOS keeps its
 # Screen Recording / Accessibility grants across runs. ORBIT_DEV_SIGN_ID keeps
 # them across helper edits too.
-helper_cache="target/package/computer-use-$helper_arch"
-VERSION="$VERSION" ORBIT_SIGN_NO_TIMESTAMP=1 \
+helper_cache="target/package/computer-use-alpha-$helper_arch"
+VERSION="$VERSION" ORBIT_SIGN_NO_TIMESTAMP=1 ORBIT_HELPER_ALPHA=1 \
     scripts/build-computer-use.sh "$helper_cache" "$helper_arch" "${ORBIT_DEV_SIGN_ID:--}"
 mkdir -p "$APP/Contents/Helpers"
 ditto "$helper_cache/Orbit Computer Use.app" "$APP/Contents/Helpers/Orbit Computer Use.app"

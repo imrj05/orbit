@@ -12,6 +12,10 @@
 # Environment:
 #   VERSION                     bundle version (default: crates/orbit-pi/Cargo.toml)
 #   ORBIT_SIGN_NO_TIMESTAMP=1   skip the secure timestamp (offline development signing)
+#   ORBIT_HELPER_ALPHA=1        development build: its own bundle id and name
+#                               (dev.orbit.pi.alpha.computer-use, "Orbit Computer Use
+#                               Alpha"), so macOS keeps its grants apart from the
+#                               release helper's instead of one overwriting the other
 set -euo pipefail
 
 if (( $# < 2 || $# > 3 )) || [[ -z ${1:-} ]]; then
@@ -42,9 +46,14 @@ stamp="$dest/.Orbit Computer Use.stamp"
 # Everything that ends up in the bundle or its signature. The stamp sits beside
 # the bundle, never inside it, so it is not part of what gets signed.
 timestamp=$([[ ${ORBIT_SIGN_NO_TIMESTAMP:-} == 1 ]] && echo none || echo secure)
+if [[ ${ORBIT_HELPER_ALPHA:-} == 1 ]]; then
+    bundle_id=dev.orbit.pi.alpha.computer-use bundle_name='Orbit Computer Use Alpha'
+else
+    bundle_id=dev.orbit.pi.computer-use bundle_name='Orbit Computer Use'
+fi
 fingerprint=$(
     {
-        printf '%s\n' "arch=$2" "identity=$identity" "version=$version" "timestamp=$timestamp"
+        printf '%s\n' "arch=$2" "identity=$identity" "version=$version" "timestamp=$timestamp" "bundle=$bundle_id"
         cd "$root"
         for file in scripts/build-computer-use.sh "${src#"$root"/}"/Info.plist "${src#"$root"/}"/*.swift \
                     "${ext#"$root"/}"/index.js "${ext#"$root"/}"/relay.js "${ext#"$root"/}"/SKILL.md "${ext#"$root"/}"/package.json; do
@@ -66,6 +75,8 @@ cp "$src/Info.plist" "$app/Contents/Info.plist"
 # The helper ships and updates with Orbit, so it carries Orbit's version.
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$build_number" "$app/Contents/Info.plist"
+plutil -replace CFBundleIdentifier -string "$bundle_id" "$app/Contents/Info.plist"
+plutil -replace CFBundleName -string "$bundle_name" "$app/Contents/Info.plist"
 cp "$ext/index.js" "$ext/relay.js" "$ext/SKILL.md" "$ext/package.json" "$app/Contents/Resources/"
 
 for slice in "${slices[@]}"; do
