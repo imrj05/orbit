@@ -2236,7 +2236,7 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
     // same Nerd Fonts family (or falls back to extension badges).
     let nerd = nerd_font_family(cx);
     let list_el =
-        crate::ui::list::virtual_list(view.scroller.list_state(), move |ix, _window, cx| {
+        crate::ui::list::virtual_list(view.scroller.list_state_for_frame(), move |ix, _window, cx| {
             let live = streaming.get() == Some(ix);
             // The card can appear while a turn is still streaming. Its Copy
             // footer belongs to a settled answer, so a live turn keeps the
