@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Wide transcript tables no longer hijack the wheel (#197).** A plain wheel
+  scrolls the conversation. **Shift+wheel** pans a wide table sideways without
+  moving the conversation; if the table cannot pan in that direction, the
+  gesture is passed on.
+
 ## [0.2.25] - 2026-12-11
 
 - **Computer-use review fixes (macOS).** The helper's `serve` mode now runs
