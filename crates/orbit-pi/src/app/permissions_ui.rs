@@ -140,16 +140,19 @@ impl OrbitApp {
         // it, before the file is written (ending control is safe whatever
         // the write does). A deferred macOS ask for full control goes too.
         match change {
+            ComputerChange::Autonomous("app", false) => {
+                self.end_computer_capabilities(true, false, false);
+            }
             ComputerChange::Autonomous("screen", false) => {
                 self.computer_grants.ask_when_checked = false;
-                self.end_computer_capabilities(true, false);
+                self.end_computer_capabilities(false, true, false);
             }
             ComputerChange::Autonomous("clipboard", false) => {
-                self.end_computer_capabilities(false, true);
+                self.end_computer_capabilities(false, false, true);
             }
             ComputerChange::Enabled(false) => {
                 self.computer_grants.ask_when_checked = false;
-                self.end_computer_capabilities(true, true);
+                self.end_computer_capabilities(true, true, true);
             }
             _ => {}
         }
@@ -1277,6 +1280,7 @@ mod grant_tests {
                 accessibility: true,
                 input_monitoring: None,
                 clipboard: None,
+                post_events: None,
             }),
         );
         assert!(grants.pending && grants.report.is_none());
@@ -1296,6 +1300,7 @@ mod grant_tests {
                 accessibility: true,
                 input_monitoring: Some(false),
                 clipboard: None,
+                post_events: None,
             })
         };
         let mut grants = ComputerGrants {

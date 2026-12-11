@@ -54,9 +54,12 @@ import Foundation
         try Data(#"{"version":2,"enabled":false,"blocked":[],"autonomous":["screen"]}"#.utf8).write(to: file, options: .atomic)
         let screenOff = try Policy.load(directory: directory)
         precondition(!screenOff.needsInputMonitoring, "Off needs nothing")
+        // Posting events: app or full-screen control on, never with the master switch off.
+        precondition(appOnly.needsPostEvents && screen.needsPostEvents, "Control must request post-event access")
+        precondition(!appOff.needsPostEvents && !screenOff.needsPostEvents, "Off needs nothing")
         try Data(#"{"enabled":true,"blocked":[]}"#.utf8).write(to: file, options: .atomic)
         let legacy = try Policy.load(directory: directory)
-        precondition(!legacy.allowsAutonomous("app"))
+        precondition(!legacy.allowsAutonomous("app") && !legacy.needsPostEvents)
         try Data(#"{"version":2,"enabled":false,"blocked":[],"autonomous":["app"]}"#.utf8).write(to: file, options: .atomic)
         let off = try Policy.load(directory: directory)
         precondition(!off.allowsAutonomous("app"))

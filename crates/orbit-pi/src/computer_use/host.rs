@@ -35,7 +35,7 @@ use anyhow::Context as _;
 use serde_json::Value;
 
 use super::preview::{self, Acted, Preview};
-use super::screen::{self, EndReason, FullControlEvent, ScreenState};
+use super::screen::{self, EndReason, FullControlEvent, FullControlState, ScreenState};
 use super::{
     peer, relay, Action, AppIdentity, ErrorCode, Failure, Grants, HelperError, Locks, RelayCancel,
     RelayIn, RelayReply, SessionId,
@@ -73,6 +73,21 @@ pub(crate) enum HostEvent {
     ClipboardRequested {
         request: String,
     },
+}
+
+/// One chat's grants as Settings lists them: read from the host's memory in
+/// one short `state` section ([`ComputerUseHost::snapshot`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+#[allow(dead_code)] // Settings → Active grants paints it (M5 Task 2).
+pub(crate) struct GrantSnapshot {
+    /// The granted apps, in grant order (`pid: None`: not running yet).
+    pub apps: Vec<AppIdentity>,
+    /// Full-screen control, while this chat holds it.
+    pub full_control: Option<FullControlState>,
+    /// Whether the clipboard is granted.
+    pub clipboard: bool,
+    /// Whether a card (apps, full control or the clipboard) is open.
+    pub waiting: bool,
 }
 
 /// How a pending access card ended, sent to the request thread waiting on it.
@@ -247,6 +262,27 @@ impl State {
         let spawn = self.preview_revoked(None);
         debug_assert!(!spawn, "a stream target with no grant");
         revoked
+    }
+
+    /// Revokes every app grant and forgets their screenshots and element
+    /// handles, voiding their in-flight commands; full-screen control and
+    /// the clipboard stay (unlike [`Self::revoke_all`]). True in `.1` when
+    /// the preview needs a helper started, as for [`Self::release`].
+    #[must_use]
+    pub(super) fn revoke_apps(&mut self) -> (Vec<AppIdentity>, bool) {
+        self.void_calls(None);
+        self.shots.clear();
+        self.last_window.clear();
+        self.elements.clear();
+        let revoked = self.grants.revoke_all();
+        self.unclaimed.extend(self.claims.drain());
+        // Per app, not `preview_revoked(None)`: that would stop a
+        // full-control display stream too.
+        let mut spawn = false;
+        for app in &revoked {
+            spawn |= self.preview_revoked(Some(&app.bundle));
+        }
+        (revoked, spawn)
     }
 
     /// The running helper's generation, if one is running.
@@ -436,6 +472,28 @@ impl Shared {
         if !revoked.is_empty() {
             self.emit(HostEvent::Revoked(revoked));
         }
+    }
+
+    /// Ends the grant `app` names (bundle id exactly, or app name) and
+    /// returns it: its in-flight commands are voided (`not_granted`), its
+    /// screenshots forgotten, its claim released by the generation read
+    /// here, `Revoked` emitted and the preview moved on. The one path behind
+    /// the model's `app_release` and Settings' Revoke. Never blocks; never
+    /// call with `state` held.
+    pub(super) fn release_app(self: &Arc<Self>, app: &str) -> Option<AppIdentity> {
+        let mut st = self.lock();
+        let grant = st
+            .grants
+            .list()
+            .into_iter()
+            .find(|g| g.bundle == app || g.name == app)?;
+        let spawn = st.release(&grant.bundle);
+        drop(st);
+        self.revoked(vec![grant.clone()]);
+        if spawn {
+            self.preview_start_helper();
+        }
+        Some(grant)
     }
 
     /// After a `state` section has ended: emits the events it raised and
@@ -897,6 +955,58 @@ impl ComputerUseHost {
         self.shared.revoked(revoked);
     }
 
+    /// Settings turned app control off: every app grant ends now (in-flight
+    /// app commands answer `not_granted`, claims are released, `Revoked` is
+    /// emitted); full-screen control and the clipboard stay. Never blocks.
+    pub(crate) fn revoke_apps(&self) {
+        let (revoked, spawn) = self.shared.lock().revoke_apps();
+        self.shared.revoked(revoked);
+        if spawn {
+            self.shared.preview_start_helper();
+        }
+    }
+
+    /// Settings' Revoke for one app of this chat: the same path as the
+    /// model's `app_release`. True when a grant ended. Never blocks.
+    #[allow(dead_code)] // Settings → Active grants (M5 Task 2).
+    pub(crate) fn revoke_app(&self, bundle: &str) -> bool {
+        self.shared.release_app(bundle).is_some()
+    }
+
+    /// Settings turned app control off: an open `request_access` card is
+    /// withdrawn (its request answers `cancelled`, the UI gets
+    /// `AccessWithdrawn`; a claim an Allow made meanwhile goes back in
+    /// `settle_access`), and a request still resolving its apps is cancelled
+    /// before it can raise one. Full-control and clipboard cards are
+    /// [`Self::withdraw_cards`]'. Never blocks.
+    pub(crate) fn withdraw_app_cards(&self) {
+        {
+            let mut st = self.shared.lock();
+            for cancelled in st.resolving.values_mut() {
+                *cancelled = true;
+            }
+            let pending: Vec<(String, PendingAccess)> = st.access.drain().collect();
+            for (request, pending) in pending {
+                let _ = pending.answer.send(Answer::Cancelled);
+                st.outbox.push(HostEvent::AccessWithdrawn { request });
+            }
+        }
+        self.shared.settle();
+    }
+
+    /// This chat's grants and whether a card is open, for Settings. One
+    /// short `state` section; no helper I/O, never blocks.
+    #[allow(dead_code)] // Settings → Active grants (M5 Task 2).
+    pub(crate) fn snapshot(&self) -> GrantSnapshot {
+        let st = self.shared.lock();
+        GrantSnapshot {
+            apps: st.grants.list(),
+            full_control: st.screen.state(),
+            clipboard: st.screen.clipboard(),
+            waiting: !st.access.is_empty() || st.screen.card_open(),
+        }
+    }
+
     /// Shortens the full-control and clipboard card timeout (tests only).
     #[cfg(test)]
     pub(crate) fn set_card_timeout(&self, timeout: Duration) {
@@ -1234,6 +1344,7 @@ while IFS= read -r line; do
         *'"keys":"slower"'*) sleep 2; echo slower-done >> "$log" ;;
       esac
       printf '{"id":%s,"result":{"sent":%s}}\n' "$id" "$line" ;;
+    *'"cmd":"type"'*'"text":"slow"'*) sleep 1; printf '{"id":%s,"result":{"sent":%s}}\n' "$id" "$line" ;;
     *'"cmd":"type"'*|*'"cmd":"scroll"'*|*'"cmd":"drag"'*|*'"cmd":"menu"'*|*'"cmd":"focus"'*|*'"cmd":"windows"'*)
       printf '{"id":%s,"result":{"sent":%s}}\n' "$id" "$line" ;;
     *) printf '{"id":%s,"error":"internal"}\n' "$id" ;;
@@ -1888,6 +1999,94 @@ done
             &fx.host,
             |e| matches!(e, HostEvent::Revoked(a) if a.len() == 1),
         );
+    }
+
+    #[test]
+    fn revoking_one_app_ends_its_inflight_call_and_frees_its_lock() {
+        let locks = Locks::default();
+        let a = fixture_sharing(FAKE_HELPER, locks.clone());
+        let b = fixture_sharing(FAKE_HELPER, locks.clone());
+        a.host.set_label("A chat");
+        a.host.bind_peer(std::process::id());
+        b.host.bind_peer(std::process::id());
+        let mut ca = Client::connect(&a.host);
+        let mut cb = Client::connect(&b.host);
+        ask(&a, &mut ca, json!({"apps": ["TextEdit", "Calculator"]}), true);
+        // "slow" makes the fake helper take a second over this typing.
+        ca.send(json!({"id": "t", "tool": "app_type", "params": {"app": "TextEdit", "text": "slow", "window": 7}}));
+        wait_inflight(&a.host, "t");
+        let started = Instant::now();
+        assert!(a.host.revoke_app("com.apple.TextEdit"));
+        let reply = ca.recv().expect("the typing's reply");
+        assert!(
+            matches!(reply["error"].as_str(), Some("not_granted" | "cancelled")),
+            "{reply}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "a revoke must not wait for the helper"
+        );
+        let anyone = SessionId::next();
+        assert_eq!(locks.app_holder(anyone, "com.apple.TextEdit"), None, "TextEdit is free");
+        // Only TextEdit went: Calculator stays A's.
+        let left: Vec<String> = a.host.granted().into_iter().map(|g| g.bundle).collect();
+        assert_eq!(left, vec!["com.apple.calculator"]);
+        assert_eq!(
+            locks.app_holder(anyone, "com.apple.calculator"),
+            Some("A chat".into())
+        );
+        // B's request reaches its card and is granted.
+        let reply = ask(&b, &mut cb, json!({"apps": ["TextEdit"]}), true);
+        assert_eq!(reply["result"]["granted"][0]["bundle"], "com.apple.TextEdit");
+    }
+
+    #[test]
+    fn revoke_app_of_an_unknown_bundle_is_false() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        fx.host.drain();
+        assert!(!fx.host.revoke_app("com.example.Nope"));
+        assert_eq!(fx.host.granted().len(), 1);
+        assert!(
+            !fx.host.drain().iter().any(|e| matches!(e, HostEvent::Revoked(_))),
+            "nothing was revoked"
+        );
+        // A second revoke of the same app finds nothing.
+        assert!(fx.host.revoke_app("com.apple.TextEdit"));
+        assert!(!fx.host.revoke_app("com.apple.TextEdit"));
+    }
+
+    #[test]
+    fn app_release_and_revoke_app_share_one_path() {
+        let locks = Locks::default();
+        let fx = fixture_sharing(FAKE_HELPER, locks.clone());
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        let other = SessionId::next();
+        let mut revoked = Vec::new();
+        for from_settings in [false, true] {
+            ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+            fx.host.drain();
+            assert!(locks.claim_app(other, "com.apple.TextEdit").is_err());
+            if from_settings {
+                assert!(fx.host.revoke_app("com.apple.TextEdit"));
+            } else {
+                let out = c.call("r", "app_release", json!({"app": "TextEdit"}));
+                assert_eq!(out["result"]["released"], true);
+            }
+            let seen = wait_for(&fx.host, |e| matches!(e, HostEvent::Revoked(_)));
+            revoked.push(
+                seen.into_iter()
+                    .filter(|e| matches!(e, HostEvent::Revoked(_)))
+                    .collect::<Vec<_>>(),
+            );
+            assert!(fx.host.granted().is_empty());
+            assert!(locks.claim_app(other, "com.apple.TextEdit").is_ok(), "the claim went");
+            locks.release_all(other);
+        }
+        assert_eq!(revoked[0], revoked[1], "the same Revoked event");
     }
 
     #[test]

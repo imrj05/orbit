@@ -44,6 +44,8 @@ enum Policy {
         var needsAccessibility: Bool { allows(.buttons) || allows(.press) || allowsAutonomous("app") || allowsAutonomous("screen") }
         // Full-screen control's listen-only tap (Esc Esc, pause on a real mouse movement).
         var needsInputMonitoring: Bool { allowsAutonomous("screen") }
+        // App and full-screen control post clicks and keys (filed under Accessibility, but it can lag).
+        var needsPostEvents: Bool { allowsAutonomous("app") || allowsAutonomous("screen") }
     }
 
     static let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".orbit-pi")

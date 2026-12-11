@@ -7515,4 +7515,6 @@ impl OrbitApp {
     }
 
     pub(crate) fn stop_computer_on(&mut self, _session: &Path, _cx: &mut Context<Self>) {}
+
+    pub(super) fn end_computer_capabilities(&mut self, _apps: bool, _screen: bool, _clipboard: bool) {}
 }

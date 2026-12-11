@@ -416,7 +416,7 @@ impl Render for ComputerBadge {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::computer_use::host::tests::{fixture_sharing, Client, Fixture};
     use crate::computer_use::screen::tests::{screen_helper_with, TWO_DISPLAYS};
@@ -425,7 +425,7 @@ mod tests {
     use serde_json::json;
     use std::time::{Duration, Instant};
 
-    fn new_app(cx: &mut gpui::TestAppContext) -> Entity<OrbitApp> {
+    pub(crate) fn new_app(cx: &mut gpui::TestAppContext) -> Entity<OrbitApp> {
         cx.update(|cx| {
             cx.set_global(Theme::for_id(ThemeId::Orbit));
             let app = cx.new(OrbitApp::new);
@@ -439,7 +439,7 @@ mod tests {
 
     /// Ticks the computer-use heartbeat (and flushes its deferred window
     /// work) until `step` holds; ≤ 5 s.
-    fn until(
+    pub(crate) fn until(
         cx: &mut gpui::TestAppContext,
         app: &Entity<OrbitApp>,
         what: &str,
@@ -459,20 +459,20 @@ mod tests {
 
     /// A host on the fake helper with full control and the clipboard, its
     /// "pi" connected; `watch` answers `watch_start` (shell, ends in `;`).
-    fn host(watch: &str) -> (Fixture, Client) {
+    pub(crate) fn host(watch: &str) -> (Fixture, Client) {
         let fx = fixture_sharing(&screen_helper_with(TWO_DISPLAYS, watch), Locks::default());
         fx.host.bind_peer(std::process::id());
         let c = Client::connect(&fx.host);
         (fx, c)
     }
 
-    fn take_host(fx: Fixture) -> (tempfile::TempDir, ComputerUseHost) {
+    pub(crate) fn take_host(fx: Fixture) -> (tempfile::TempDir, ComputerUseHost) {
         let Fixture { _dir, host } = fx;
         (_dir, host)
     }
 
     /// Asks for full control through the app's card and allows it.
-    fn grant_full_control(cx: &mut gpui::TestAppContext, app: &Entity<OrbitApp>, c: &mut Client) {
+    pub(crate) fn grant_full_control(cx: &mut gpui::TestAppContext, app: &Entity<OrbitApp>, c: &mut Client) {
         c.send(json!({"id": "f", "tool": "request_full_control", "params": {}}));
         until(cx, app, "the full-control card", |app, _| {
             app.computer_access.as_ref().map(|card| card.kind)
@@ -688,7 +688,7 @@ mod tests {
         assert_eq!(c.recv().unwrap()["result"]["text"], "hello");
     }
 
-    fn settings_change(
+    pub(crate) fn settings_change(
         cx: &mut gpui::TestAppContext,
         app: &Entity<OrbitApp>,
         change: super::super::permissions_ui::ComputerChange,
@@ -788,7 +788,7 @@ mod tests {
         until(cx, &app, "the card goes", |app, _| app.computer_access.is_none());
     }
 
-    fn fake_pi(dir: &std::path::Path) -> PiClient {
+    pub(crate) fn fake_pi(dir: &std::path::Path) -> PiClient {
         use std::os::unix::fs::PermissionsExt as _;
         let bin = dir.join("fake-pi");
         std::fs::write(&bin, "#!/bin/sh\nexec cat >/dev/null\n").expect("write fake pi");

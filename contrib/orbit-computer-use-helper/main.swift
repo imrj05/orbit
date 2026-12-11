@@ -37,6 +37,11 @@ private enum PermissionCommand: String {
                     _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
                 }
             }
+            // Posting clicks and keys: filed under Accessibility, but it can lag behind that switch.
+            if try liveRules().needsPostEvents && !CGPreflightPostEventAccess() {
+                try Consent.requireConsole()
+                if try liveRules().needsPostEvents { _ = CGRequestPostEventAccess() }
+            }
             // Clipboard reads: only while the system would still ask (Default). Ask and Always
             // Deny are the person's own choice in System Settings; never re-prompt over them.
             if try liveRules().allowsAutonomous("clipboard") && !Clipboard.readsAllowed && Clipboard.access == .systemDefault {
@@ -50,7 +55,8 @@ private enum PermissionCommand: String {
             }
         }
         let status = ["screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(),
-                      "input_monitoring": CGPreflightListenEventAccess(), "clipboard": Clipboard.readsAllowed]
+                      "input_monitoring": CGPreflightListenEventAccess(), "clipboard": Clipboard.readsAllowed,
+                      "post_events": CGPreflightPostEventAccess()]
         try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(status))
     }
 }

@@ -274,6 +274,7 @@ fn computer_use_controls_distinguish_policy_installation_and_os_grants(
                         accessibility,
                         input_monitoring: None,
                         clipboard: None,
+                        post_events: None,
                     }),
                     None => Err("unsupported command".into()),
                 });

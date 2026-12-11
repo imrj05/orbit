@@ -49,6 +49,12 @@ pub(crate) struct DevicePermissions {
     /// helper.
     #[serde(default)]
     pub(crate) clipboard: Option<bool>,
+    /// Whether the helper may post events (clicks, keys). macOS files this
+    /// under Accessibility, but it can lag behind that switch. `None` from
+    /// an older helper.
+    #[serde(default)]
+    #[allow(dead_code)] // Read by Settings' post-event note (M5 Task 2).
+    pub(crate) post_events: Option<bool>,
 }
 
 impl DevicePermissions {
@@ -288,6 +294,26 @@ mod tests {
         std::fs::write(&helper, reply(r#"{"screen":true,"accessibility":true,"future":1}"#))
             .unwrap();
         assert!(DevicePermissions::check(&helper).is_err(), "unknown keys still fail");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn post_events_status_parses_and_old_helpers_read_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("Fake Helper");
+        let reply = |json: &str| format!("#!/bin/sh\necho '{json}'\n");
+        std::fs::write(&helper, reply(r#"{"screen":true,"accessibility":true,"input_monitoring":true,"clipboard":true}"#)).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(DevicePermissions::check(&helper).unwrap().post_events, None, "an older helper");
+        for (value, want) in [("false", Some(false)), ("true", Some(true))] {
+            std::fs::write(
+                &helper,
+                reply(&format!(r#"{{"screen":true,"accessibility":true,"post_events":{value}}}"#)),
+            )
+            .unwrap();
+            assert_eq!(DevicePermissions::check(&helper).unwrap().post_events, want);
+        }
     }
 
     #[test]

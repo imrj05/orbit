@@ -177,6 +177,28 @@ impl ScreenState {
         }
     }
 
+    /// Full control as the UI shows it, if it is active.
+    pub(super) fn state(&self) -> Option<FullControlState> {
+        let Some(Phase::Active(active)) = &self.phase else {
+            return None;
+        };
+        Some(FullControlState {
+            paused: active.paused,
+            tap: active.tap,
+            display: active.display,
+        })
+    }
+
+    /// Whether the clipboard is granted.
+    pub(super) fn clipboard(&self) -> bool {
+        self.clipboard
+    }
+
+    /// Whether a full-control or clipboard card is open.
+    pub(super) fn card_open(&self) -> bool {
+        matches!(self.phase, Some(Phase::Asking { .. })) || self.clipboard_card.is_some()
+    }
+
     /// A full-control helper command's guard: still the control of claim
     /// `gen`, and for an action (`act`) not paused.
     pub(super) fn check(&self, gen: u64, act: bool) -> Result<(), Failure> {
@@ -445,7 +467,7 @@ impl ComputerUseHost {
     /// Whether this session holds the clipboard grant.
     #[cfg(test)]
     pub(crate) fn clipboard_granted(&self) -> bool {
-        self.shared.lock().screen.clipboard
+        self.shared.lock().screen.clipboard()
     }
 
     /// Resume on the badge: clears a pause, here and in the helper. Never
@@ -471,15 +493,7 @@ impl ComputerUseHost {
 
     /// Full control as the badge shows it, if this session holds it.
     pub(crate) fn full_control(&self) -> Option<FullControlState> {
-        let st = self.shared.lock();
-        let Some(Phase::Active(active)) = &st.screen.phase else {
-            return None;
-        };
-        Some(FullControlState {
-            paused: active.paused,
-            tap: active.tap,
-            display: active.display,
-        })
+        self.shared.lock().screen.state()
     }
 }
 
@@ -1702,6 +1716,41 @@ pub(crate) mod tests {
         let request = seen.iter().find_map(clip_requested).unwrap();
         fx.host.answer_clipboard(&request, allow);
         c.recv().expect("a reply")
+    }
+
+    #[test]
+    fn snapshot_lists_apps_full_control_and_clipboard() {
+        use crate::computer_use::host::GrantSnapshot;
+        use crate::computer_use::Level;
+        let (fx, mut c) = session(Locks::default());
+        assert_eq!(fx.host.snapshot(), GrantSnapshot::default());
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        full(&fx, &mut c, "f", true);
+        clip(&fx, &mut c, "r", "read_clipboard", json!({}), true);
+        let snap = fx.host.snapshot();
+        let apps: Vec<(&str, Level)> = snap
+            .apps
+            .iter()
+            .map(|a| (a.bundle.as_str(), a.level))
+            .collect();
+        assert_eq!(apps, vec![("com.apple.TextEdit", Level::Full)]);
+        assert!(snap.full_control.is_some());
+        assert_eq!(snap.full_control, fx.host.full_control());
+        assert!(snap.clipboard && !snap.waiting);
+        // A card open: waiting, until it is answered.
+        c.send(json!({"id": "a2", "tool": "request_access", "params": {"apps": ["Calculator"]}}));
+        let seen = wait_for(&fx.host, |e| matches!(e, HostEvent::AccessRequested { .. }));
+        assert!(fx.host.snapshot().waiting);
+        let request = seen
+            .iter()
+            .find_map(|e| match e {
+                HostEvent::AccessRequested { request, .. } => Some(request.clone()),
+                _ => None,
+            })
+            .unwrap();
+        fx.host.answer_access(&request, false);
+        c.recv().expect("the denial");
+        assert!(!fx.host.snapshot().waiting);
     }
 
     #[test]

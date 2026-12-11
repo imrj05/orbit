@@ -279,24 +279,10 @@ pub(super) fn live_app(shared: &Arc<Shared>, app: &str) -> Result<AppIdentity, E
     Ok(grant)
 }
 
+/// `app_release`: the same path as Settings' Revoke ([`Shared::release_app`]).
 fn release(shared: &Arc<Shared>, params: &Value) -> Outcome {
     let app = str_param(params, "app")?;
-    let mut st = shared.lock();
-    let found = st
-        .grants
-        .list()
-        .into_iter()
-        .find(|g| g.bundle == app || g.name == app);
-    let Some(grant) = found else {
-        return Ok(json!({"released": false}));
-    };
-    let spawn = st.release(&grant.bundle);
-    drop(st);
-    shared.revoked(vec![grant]);
-    if spawn {
-        shared.preview_start_helper();
-    }
-    Ok(json!({"released": true}))
+    Ok(json!({"released": shared.release_app(app).is_some()}))
 }
 
 pub(super) fn window_param(params: &Value) -> Result<Option<u64>, ErrorCode> {

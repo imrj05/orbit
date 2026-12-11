@@ -264,12 +264,13 @@ impl OrbitApp {
         marks
     }
 
-    /// Settings turned a capability off (`screen`: full-screen control or
-    /// the master switch; `clipboard`: the clipboard or the master switch):
-    /// every session that holds it loses it now, on screen, parked or
-    /// waiting to park, and an open card asking for it is withdrawn. App
-    /// grants are left to their own triggers.
-    pub(super) fn end_computer_capabilities(&mut self, screen: bool, clipboard: bool) {
+    /// Settings turned a capability off (`apps`: app control or the master
+    /// switch; `screen`: full-screen control or the master switch;
+    /// `clipboard`: the clipboard or the master switch): every session that
+    /// holds it loses it now, on screen, parked or waiting to park, and an
+    /// open card asking for it is withdrawn. Ending app grants leaves full
+    /// control and the clipboard to their own flags.
+    pub(super) fn end_computer_capabilities(&mut self, apps: bool, screen: bool, clipboard: bool) {
         let docks = std::iter::once((self.computer.as_ref(), &mut self.computer_dock)).chain(
             self.lives
                 .values_mut()
@@ -279,6 +280,11 @@ impl OrbitApp {
         for (host, dock) in docks {
             let Some(host) = host else { continue };
             // Its open card goes too (the UI drops it on `AccessWithdrawn`).
+            if apps {
+                host.withdraw_app_cards();
+                host.revoke_apps();
+                dock.set_granted(false);
+            }
             host.withdraw_cards(screen, clipboard);
             if screen {
                 host.stop_full_control();
@@ -806,6 +812,91 @@ fn apply_parked_computer_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::computer_badge_ui::tests::{
+        fake_pi, grant_full_control, host, new_app, settings_change, take_host, until,
+    };
+    use crate::app::permissions_ui::ComputerChange;
+    use crate::computer_use::host::tests::Client;
+    use serde_json::json;
+
+    /// Asks for `name` through the app's card and allows it.
+    fn grant_app(
+        cx: &mut gpui::TestAppContext,
+        app: &Entity<OrbitApp>,
+        c: &mut Client,
+        id: &str,
+        name: &str,
+    ) {
+        c.send(json!({"id": id, "tool": "request_access", "params": {"apps": [name]}}));
+        until(cx, app, "the app card", |app, _| app.computer_access.is_some());
+        cx.update(|cx| app.update(cx, |app, cx| app.answer_computer_access(true, cx)));
+        let reply = c.recv().expect("the access reply");
+        assert_eq!(reply["result"]["granted"][0]["name"], name, "{reply}");
+    }
+
+    #[gpui::test]
+    fn app_capability_off_ends_app_grants_and_cards(cx: &mut gpui::TestAppContext) {
+        let app = new_app(cx);
+        // A parked chat holding TextEdit.
+        let (fx, mut parked_c) = host("");
+        let (parked_dir, parked_host) = take_host(fx);
+        let parked_path = parked_dir.path().join("parked.jsonl");
+        let pi = fake_pi(parked_dir.path());
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.adopt_client(pi);
+                app.current_session_path = Some(parked_path.clone());
+                app.busy = true;
+                app.execution.start();
+                app.computer = Some(parked_host);
+            })
+        });
+        grant_app(cx, &app, &mut parked_c, "p", "TextEdit");
+        cx.update(|cx| app.update(cx, |app, _| app.park_active_session()));
+        // The on-screen chat: Calculator, full control, and a card for Notes.
+        let (fx, mut c) = host("");
+        let (dir, on_screen) = take_host(fx);
+        let pi = fake_pi(dir.path());
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.adopt_client(pi);
+                app.current_session_path = Some(dir.path().join("live.jsonl"));
+                app.computer = Some(on_screen);
+            })
+        });
+        grant_app(cx, &app, &mut c, "a", "Calculator");
+        grant_full_control(cx, &app, &mut c);
+        c.send(json!({"id": "n", "tool": "request_access", "params": {"apps": ["Notes"]}}));
+        until(cx, &app, "the Notes card", |app, _| app.computer_access.is_some());
+        cx.update(|cx| {
+            let app = app.read(cx);
+            let parked = app.lives.get(&parked_path).expect("parked");
+            assert_eq!(parked.computer.as_ref().expect("its host").granted().len(), 1);
+            assert!(app.computer_dock.granted());
+        });
+
+        settings_change(cx, &app, ComputerChange::Autonomous("app", false));
+
+        assert_eq!(c.recv().unwrap(), json!({"id": "n", "error": "cancelled"}));
+        until(cx, &app, "the card goes", |app, _| app.computer_access.is_none());
+        cx.update(|cx| {
+            let app = app.read(cx);
+            let live = app.computer.as_ref().expect("its host");
+            assert!(live.granted().is_empty(), "the on-screen chat's apps went");
+            assert!(live.full_control().is_some(), "full control stays");
+            assert!(!app.computer_dock.granted());
+            assert_eq!(app.computer_dock.full_control(), live.full_control());
+            let parked = app.lives.get(&parked_path).expect("still parked");
+            assert!(parked.computer.as_ref().expect("its host").granted().is_empty());
+            assert!(!parked.computer_dock.granted());
+            assert_eq!(parked.computer_dock.controlling(), None);
+            assert_eq!(app.computer_changes, vec![ComputerChange::Autonomous("app", false)]);
+        });
+        let typed = parked_c.call("t", "app_type", json!({"app": "TextEdit", "text": "x", "window": 7}));
+        assert_eq!(typed["error"], "not_granted", "{typed}");
+        let shot = c.call("s", "screenshot", json!({}));
+        assert!(shot.get("result").is_some(), "full control still acts: {shot}");
+    }
 
     #[test]
     fn computer_cards_of_every_kind_name_themselves_in_the_parked_toast() {
