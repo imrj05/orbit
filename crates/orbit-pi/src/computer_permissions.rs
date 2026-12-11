@@ -53,7 +53,6 @@ pub(crate) struct DevicePermissions {
     /// under Accessibility, but it can lag behind that switch. `None` from
     /// an older helper.
     #[serde(default)]
-    #[allow(dead_code)] // Read by Settings' post-event note (M5 Task 2).
     pub(crate) post_events: Option<bool>,
 }
 

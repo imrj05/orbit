@@ -114,6 +114,10 @@ impl OrbitApp {
             }
         }
         self.pattern_editor = None;
+        // Active grants paints from this cache; fill it now rather than on
+        // the next heartbeat, so the page never opens on a stale list.
+        #[cfg(target_os = "macos")]
+        self.refresh_active_grants();
         cx.notify();
     }
 
@@ -428,6 +432,14 @@ impl OrbitApp {
                 this.clone(),
                 self.extensions.has_computer_use(),
             ));
+            // Every chat's live grants, with Revoke: only while the installed
+            // feature is on (switching it off has already ended them).
+            #[cfg(target_os = "macos")]
+            if self.extensions.has_computer_use()
+                && matches!(&self.computer_permissions, Some(Ok(policy)) if policy.enabled())
+            {
+                sections.push(self.active_grants_section(theme, this.clone()));
+            }
         }
         sections.push(self.permissions_baseline(theme, this.clone(), cx));
         sections.push(if self.access_mode == AccessMode::FullAccess {
@@ -669,6 +681,11 @@ impl OrbitApp {
                 if grants.input_monitoring == Some(false) {
                     notes.push(("computer-input-monitoring-off", tr!("permissions.input_monitoring_off")));
                 }
+            }
+            // macOS files posting clicks and keys under Accessibility, but the
+            // two can disagree after the switch is flipped: say so only then.
+            if grants.accessibility && grants.post_events == Some(false) {
+                notes.push(("computer-post-events-off", tr!("permissions.post_events_off")));
             }
             if policy.needs_clipboard() {
                 statuses.push((
@@ -1248,7 +1265,7 @@ fn primary_button(
 }
 
 /// A one-line consequence a row cannot show by itself.
-fn note_row(text: &str, color: Hsla, theme: Theme) -> AnyElement {
+pub(super) fn note_row(text: &str, color: Hsla, theme: Theme) -> AnyElement {
     div()
         .w_full()
         .px(DynamicSpacing::Base16.px(&theme))

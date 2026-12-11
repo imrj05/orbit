@@ -375,3 +375,52 @@ fn the_full_screen_and_clipboard_switches_ask_for_their_capability(
         );
     });
 }
+
+/// Accessibility can read granted while posting clicks and keys is not yet
+/// allowed: only then does the page say so, under the status rows.
+#[gpui::test]
+fn post_events_missing_shows_its_note(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    struct SectionProbe(Entity<OrbitApp>);
+    impl Render for SectionProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0
+                .read(cx)
+                .computer_use_section(*theme::get(cx), self.0.clone(), true)
+        }
+    }
+    let app = cx.update(|cx| cx.new(OrbitApp::new));
+    for (accessibility, post_events, shown) in [
+        (true, Some(false), true),
+        (true, Some(true), false),
+        (true, None, false), // an older helper doesn't report it
+        (false, Some(false), false), // Accessibility's own row says it
+    ] {
+        let cx = cx.add_empty_window();
+        cx.update(|_, cx| {
+            app.update(cx, |view, _| {
+                view.computer_permissions = Some(Ok(serde_json::from_value(
+                    serde_json::json!({"enabled": true, "blocked": []}),
+                )
+                .unwrap()));
+                view.computer_grants.report = Some(Ok(crate::computer_permissions::DevicePermissions {
+                    screen: true,
+                    accessibility,
+                    input_monitoring: None,
+                    clipboard: None,
+                    post_events,
+                }));
+            });
+        });
+        cx.draw(
+            point(px(0.), px(0.)),
+            gpui::size(px(620.), px(1200.)),
+            |_, cx| cx.new(|_| SectionProbe(app.clone())),
+        );
+        assert_eq!(
+            cx.debug_bounds("computer-post-events-off").is_some(),
+            shown,
+            "accessibility {accessibility}, post_events {post_events:?}"
+        );
+    }
+}

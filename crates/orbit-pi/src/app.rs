@@ -1229,6 +1229,11 @@ pub struct OrbitApp {
     /// The full-control badge window, app-wide (`computer_badge_ui.rs`).
     #[cfg(target_os = "macos")]
     computer_badge: computer_badge_ui::BadgeSlot,
+    /// Every chat's grants as Settings → Permissions → Active grants last
+    /// painted them (`computer_grants_ui.rs`): refreshed on the heartbeat
+    /// while that page shows, so a paint never reads a host.
+    #[cfg(target_os = "macos")]
+    computer_active_grants: Vec<computer_grants_ui::ActiveGrantRow>,
     /// Whether the session rename dialog is open.
     session_name_editing: bool,
     session_rename_focus: ModalFocus,
@@ -2972,6 +2977,8 @@ impl OrbitApp {
             computer_preview: Default::default(),
             #[cfg(target_os = "macos")]
             computer_badge: Default::default(),
+            #[cfg(target_os = "macos")]
+            computer_active_grants: Vec::new(),
             session_name_editing: false,
             session_rename_focus: ModalFocus::default(),
             session_rename_target: None,
@@ -4972,6 +4979,8 @@ mod composer_ops;
 mod computer_badge_ui;
 #[cfg(target_os = "macos")]
 mod computer_dock_ui;
+#[cfg(target_os = "macos")]
+mod computer_grants_ui;
 #[cfg(target_os = "macos")]
 mod computer_use_ui;
 mod confirm_ui;

@@ -78,7 +78,6 @@ pub(crate) enum HostEvent {
 /// One chat's grants as Settings lists them: read from the host's memory in
 /// one short `state` section ([`ComputerUseHost::snapshot`]).
 #[derive(Debug, Clone, Default, PartialEq)]
-#[allow(dead_code)] // Settings → Active grants paints it (M5 Task 2).
 pub(crate) struct GrantSnapshot {
     /// The granted apps, in grant order (`pid: None`: not running yet).
     pub apps: Vec<AppIdentity>,
@@ -989,7 +988,6 @@ impl ComputerUseHost {
 
     /// Settings' Revoke for one app of this chat: the same path as the
     /// model's `app_release`. True when a grant ended. Never blocks.
-    #[allow(dead_code)] // Settings → Active grants (M5 Task 2).
     pub(crate) fn revoke_app(&self, bundle: &str) -> bool {
         self.shared.release_app(bundle).is_some()
     }
@@ -1017,7 +1015,6 @@ impl ComputerUseHost {
 
     /// This chat's grants and whether a card is open, for Settings. One
     /// short `state` section; no helper I/O, never blocks.
-    #[allow(dead_code)] // Settings → Active grants (M5 Task 2).
     pub(crate) fn snapshot(&self) -> GrantSnapshot {
         let st = self.shared.lock();
         GrantSnapshot {

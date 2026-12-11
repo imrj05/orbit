@@ -161,7 +161,7 @@ fn app_locks() -> Locks {
 
 /// A host's label: the session list's title when it has one, else
 /// `fallback`.
-fn computer_label(listed: Option<&str>, fallback: impl FnOnce() -> String) -> String {
+pub(super) fn computer_label(listed: Option<&str>, fallback: impl FnOnce() -> String) -> String {
     listed
         .map(str::trim)
         .filter(|title| !title.is_empty())
@@ -179,7 +179,7 @@ pub(super) fn pair_host(
     Some(host)
 }
 
-fn level_line(level: Level) -> String {
+pub(super) fn level_line(level: Level) -> String {
     match level {
         Level::View => tr!("computer_use.level_view"),
         Level::Click => tr!("computer_use.level_click"),
@@ -368,6 +368,8 @@ impl OrbitApp {
                 Notice::Failed => self.toast_error(tr!("computer_use.helper_failed")),
             }
         }
+        // Settings → Permissions → Active grants, while that page shows.
+        changed |= self.tick_active_grants();
         // The Computer dock: the stream follows its visibility, and a new
         // frame or stop is taken from the slot.
         self.tick_computer_dock(cx);
@@ -810,7 +812,7 @@ fn apply_parked_computer_events(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::app::computer_badge_ui::tests::{
         fake_pi, grant_full_control, host, new_app, settings_change, take_host, until,
@@ -820,7 +822,7 @@ mod tests {
     use serde_json::json;
 
     /// Asks for `name` through the app's card and allows it.
-    fn grant_app(
+    pub(crate) fn grant_app(
         cx: &mut gpui::TestAppContext,
         app: &Entity<OrbitApp>,
         c: &mut Client,
