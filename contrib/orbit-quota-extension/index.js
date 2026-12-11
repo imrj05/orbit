@@ -19,6 +19,7 @@
  */
 import {
   configureQuotaAuth,
+  configureQuotaCache,
   OLLAMA_SESSION_KEY,
   ollamaCloudKey,
   quotaAdapters,
@@ -71,6 +72,9 @@ export default async function activate(pi) {
   let lastSnapshotAt = 0;
   let stopped = false;
 
+  // One cache for every session process: N open sessions must not ask a
+  // provider N times as often (Anthropic answers that with 429).
+  configureQuotaCache(true);
   configureQuotaAuth(async (providerId) => {
     const current = ctx;
     if (!current) return null;

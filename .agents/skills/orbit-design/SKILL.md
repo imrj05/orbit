@@ -63,7 +63,7 @@ Resolve tokens through the current theme and verify scaling at the call site.
 
 | Dimension | Current implementation / intent |
 | --- | --- |
-| Color | Semantic `Theme` roles for canvas, surfaces, text, border, focus, action, selection, status, code and syntax across thirteen dark and light palettes. Accent and action are separate roles. See §Colour roles and theme compatibility. |
+| Color | Semantic `Theme` roles for canvas, surfaces, text, border, focus, action, selection, status, code and syntax across fourteen dark and light palettes. Accent and action are separate roles. See §Colour roles and theme compatibility. |
 | Text | `TextSize`: 11, 12, 14, 16px default reference, plus UI/editor preferences. `HeadlineSize` and `BufferLineHeight` provide additional scales. UI and monospace families serve different roles. |
 | Spacing | `DynamicSpacing`: 0, 1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48 at default settings; density and UI scaling apply. |
 | Radius | `Radius::px`: 4, 6, 9, 12px, and full, fixed (no user preference). Use component role tokens rather than assuming a radius from an enum name. |
@@ -85,6 +85,9 @@ All pixel values here are base values before user preferences, unless noted.
 | Role | Contract |
 | --- | --- |
 | UI typography | Default 14px, large 16px, small 12px, extra-small 11px; use `TextSize` and user-adjustable UI/editor sizes. Use the UI family for interface text and the monospace family for code; preserve platform fallback. |
+| Transcript footer | Time and token metric always in view, on the message's own edge; actions after them. Older turns reveal actions with the row under the pointer (`footer_actions_on_hover` + `motion::follow`), the latest turn keeps them. A new footer action needs a keyboard or palette path before it can be hover-revealed. |
+| Small figures | `ui::card::stat_tile`: label (`section_label`) → value (tabular, Large/500) → optional muted detail. Used by the menu-bar spend tiles and Usage's Summary strip; the caller owns any frame or grid. The Usage KPI board keeps its own richer cells. |
+| Group labels | One role: `ui::style::text::section_label` (`XSmall`, medium, `text_muted`, uppercase applied by the recipe) with `section_count` for its count. Never rebuild it from tokens; a description under it is `Small` muted. Collapsible group rows and menu sub-headers are not labels. |
 | Headings and leading | Use `TextSize::Large` for page titles and `HeadlineSize` for modal headlines. Buffer line-height roles are 1.3 (`Standard`) and 1.618 (`Comfortable`); select per context and respect custom settings. Do not apply global tracking. |
 | Density | `DynamicSpacing` resolves the listed 14-step scale at compact 80%, default 100%, and comfortable 120%, interpolating between anchors before UI font scaling. Use semantic gaps and insets consistently. |
 | Corners | `Small` 4, `Medium` 6, `Large` 9, `XLarge` 12, `Full` 9999px. Fixed: no preference, density or font size scales them. |
@@ -96,7 +99,7 @@ All pixel values here are base values before user preferences, unless noted.
 ### Colour roles and theme compatibility
 
 A palette decides *what* a role resolves to; this section decides *which* role a
-component may use. The roles exist on `Theme`; the thirteen palettes, their families
+component may use. The roles exist on `Theme`; the fourteen palettes, their families
 and their reference values are `DESIGN.md` §Colors.
 
 | Need | Role | Contract |
@@ -110,6 +113,7 @@ and their reference values are `DESIGN.md` §Colors.
 | Ink | `text_primary`, `text_secondary`, `text_muted`, `text_disabled` | Emphasis comes from ink weight and size, never from hue. |
 | Accent | `accent`, `accent_hover`, `accent_pressed`, `accent_fg`, `accent_text` | `accent_text` is the readable role for links, icons, keywords and mentions; `accent` is a fill, and never an automatic primary-button fill. |
 | Primary action | `action`, `action_hover`, `action_pressed`, `action_fg` | A palette may key this to its accent or to a neutral step; the separation is what lets an identity keep its buttons. |
+| Categorical data | `Theme::data_color(slot)` | Twelve vivid, saturated model-identity slots, then repeats; adjacent slots step around a curated wheel, with brighter dark-theme and darker light-theme variants, independent of the UI accent. Content color, not action/status. Usage bars, swatches and model readouts share the slot, labels stay neutral and brand marks faithful. Resolve at paint time. Full-strength colors hold ≥4.5:1 on canvas/raised surfaces and ≥3:1 on row washes in every palette. |
 | Status | `success`, `warning`, `error`, `error_hover`, `error_fg`, `info` | `error` is the danger role. Status reinforces a label that already reads; it is never the only signal. |
 | Focus | `focus_ring` | Defined and contrast-tested, but no component paints it: Orbit draws no focus ring (product decision). Do not reintroduce one without the user asking. |
 | Text selection | `selection`, `selection_fg` | A text wash (transcript, editor, terminal), not a surface. |
@@ -124,11 +128,11 @@ field for an existing meaning splits the palette and is not done.
 never paints a literal colour and never re-derives one with an ad-hoc opacity.
 `scripts/check_states.py` fails the build when a call site names a state colour.
 
-**The Identity Rule.** Every role must hold in all thirteen palettes, dark and
+**The Identity Rule.** Every role must hold in all fourteen palettes, dark and
 light, with each palette's own accent and its own surface ramp. Do not introduce
 a universal dark palette and do not normalise a palette toward the reference one.
 Content that owns its colours is the exception: terminal ANSI, syntax roles,
-file-type brand marks and diff washes.
+categorical data, file-type brand marks and diff washes.
 
 **The Instant-Switch Rule.** A palette change replaces the `Theme` global and
 every surface repaints from it; no widget caches a colour at construction, and a
@@ -147,7 +151,13 @@ palette or an adjusted hue extends these tests; it does not ship past them.
 consecutive ramp step — `surface_elevated` → `surface_hover` →
 `surface_active` — holds 1.045:1 against the one below in every palette, and
 `surface_hover` never equals `surface_selected`. When you deepen a step, re-check
-the muted ink that is read on top of it.
+the muted ink that is read on top of it. In every palette `border_subtle` holds
+1.06:1 off `surface_elevated` (lighter on dark, darker on light) and stays quieter
+than `border`, so internal rules on raised planes never vanish. A card
+(`surface_secondary` on `background`: settings boards, Usage/Git cards, tool
+cards, the composer) holds 1.05:1 off the page *as drawn* — the frosted
+composite in dark palettes — and stays below `surface_elevated`; light palettes
+part cards with their hairline instead.
 
 **The Geometry Rule.** A palette never changes geometry. A role change may not
 move a border, a radius, a size or a line height; only the user's font size
@@ -301,14 +311,30 @@ helper; structural panes (sidebar, top bar) stay wallpaper-only. The composer
 uses the same contrast-controlled floating frost in dark palettes, with the
 wallpaper setting and accessibility fallbacks respected.
 
-The queue, run-status, approval and inline-question cards above the composer
-use `SurfaceExt::floating_card_surface`, including their existing semantic
-edges. They share the floating material and its opaque fallback; their layout,
-keyboard handling and state remain owned by each surface.
+The queue, run-status, approval, inline-question and inline-dialog strips ride
+on **one tray layered onto the composer** (2026-11-30): `composer-tray`, built
+by `OrbitApp::composer_tray` on `SurfaceExt::composer_tray` — its own raised
+surface (`surface_elevated` under the floating material), rounded at the top,
+open at the bottom where it rests on the composer's top border, and inset by
+the composer's corner so its square bottom corners land on the composer's
+straight edge. The strips are bands on it with no surface of their own, divided
+by `hairline_subtle` rules between them (none above the first or below the
+last). The composer keeps its own card. Their layout, keyboard handling and
+state remain owned by each surface. A select dialog that is not inline keeps
+`floating_card_surface`. Extension `setWidget`
+cards, above or below the composer, take the same treatment on their code plane
+(`extension_widget_surface`). Cards and chips *inside* the frosted composer
+(the quote cards and the attachment tray's file chips) never add a blur of their own: they paint their face from the composer's
+floating-scoped theme (`for_composer(..).for_floating()`), so `control_face`
+resolves to an ink wash on the glass instead of an opaque slab. The toolbar
+row (`composer_row`: add, access, workflow, model, thinking and send controls)
+takes the same theme, so its hover and open washes are ink on the glass; the
+pickers those controls open keep the app theme, being layers of their own.
 
 **Inspector glass** (approved 2026-11-20) is the material of the surfaces a
 developer reads a run through: the transcript's cards (open or failed tool
-calls, delegations, questions, summaries) and the right-dock cards (session
+calls, delegations, questions, summaries), the reader's sent-message bubble
+(tinted from `surface_elevated`, no outline), and the right-dock cards (session
 details, Review, Explorer). Inside an expanded activity group, a thought and a
 settled tool call are **flat rows** on the group's rail (approved 2026-11-21):
 no fill, a bare `IconSize::Small` glyph in muted ink (no tinted tile), a Medium
@@ -348,9 +374,11 @@ wallpaper contract decides; with none, dark palettes on a renderer with a
 backdrop pass frost, and light palettes, Reduce Transparency and Increase
 Contrast keep the opaque card. Build it only through the shared helpers:
 `SurfaceExt::inspector_card` for a transcript card (a Markdown code block or
-Mermaid diagram takes it through `code_block_surface`, on the code well's
-`inspector_well(code_bg)` fill, and keeps its opaque hairline card where glass
-is off; fill otherwise from
+Mermaid diagram takes it through `code_block_surface`, on the transcript
+card tint (`frosted_transcript_fill`, the same glass as the cards around it),
+and keeps its opaque `code_bg` hairline card where glass is off; a Markdown table takes it through `table_surface`, on the
+transcript card tint, and keeps its clear hairline card where glass is off,
+its header wash rounded to `inspector_inner_radius`; fill otherwise from
 `frosted_transcript_fill` → `Theme::inspector_fill`), `SurfaceExt::dock_card`
 for a dock frame with its root on `Theme::dock_canvas`, and
 `Theme::inspector_well` for a text well inside a card (a tool call's command
@@ -371,11 +399,21 @@ no glass on inputs or structural chrome. The renderer cost is one
 backdrop pass per visible card (the transcript is virtualized); measure frame
 time on device before widening it further.
 
-Pages and dock cards are glass over a **full-window** wallpaper (approved
-2026-11-18): frame a page or dock with `SurfaceExt::page_card`, paint the page
+Pages and docks are glass over a **full-window** wallpaper (approved
+2026-11-18). They are **flat panes** (2026-11-30): square, flush with the
+window's edges and with each other like the sidebar — no corner radius, no
+inset gutter — separated by one hairline on the side where a pane meets its
+neighbour (`PaneEdge::Top` for a page or the terminal strip, `PaneEdge::Leading`
+for a right dock). Frame a page or dock with `SurfaceExt::page_card`, paint the page
 root with `Theme::page_canvas`, raised surfaces inside it with
 `Theme::page_fill`, and give a sticky band over scrolling rows
-`page_sticky_frost`. Do not nest another blur inside a page beyond the shared
+`page_sticky_frost`. The frame sits on the main column, which has already
+tinted the picture, so under page glass it tops up to its contrast floor
+through `Theme::on_page_glass_fill` (the composer's rule) instead of painting a
+second full tint (2026-11-30). The docked terminal is a flat strip across the
+chat column, framed with `dock_card` and `PaneEdge::Top`, its shell plane clear
+under glass (`dock_glass` docked, `page_glass` expanded) and `code_bg`
+otherwise. Do not nest another blur inside a page beyond the shared
 `card_surface` boards. Settings groups and shared Usage boards use floating
 glass on a bare dark page, with `Theme::for_page` excluding hero-only wallpaper.
 They retain the wallpaper setting and opaque accessibility fallback. Keep the

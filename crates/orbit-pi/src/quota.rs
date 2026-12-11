@@ -212,6 +212,19 @@ impl QuotaManager {
         peak
     }
 
+    /// Fill in providers with no report yet from `reports` — the readings
+    /// the bridge last served, loaded at launch so the cards and the
+    /// menu-bar title are not blank until the first snapshot lands. A live
+    /// report always wins: this never replaces one. Each keeps its own
+    /// `fetched_at`, so an old one is labelled "As of …" and never alerts.
+    pub fn seed(&mut self, reports: Vec<QuotaReport>) {
+        for report in reports {
+            self.reports
+                .entry(report.provider.clone())
+                .or_insert(report);
+        }
+    }
+
     /// Apply a `quota.list` response. A namespace-level failure marks quota
     /// unsupported; a successful response merges each report by provider id,
     /// so a single-provider refresh does not drop the others.
@@ -251,16 +264,26 @@ impl QuotaManager {
         self.merge(data)
     }
 
-    /// Insert every report carried by `data`, keyed by provider id.
+    /// Insert every report carried by `data`, keyed by provider id. A
+    /// capability-missing answer never erases a reading: an installed
+    /// `quota.list` patch older than an extra account answers `unsupported`
+    /// for `<provider>~<slug>` while the bundled bridge meters it, and the
+    /// empty report would drop the account from the popover, the menu-bar
+    /// panel and Settings until the next bridge snapshot.
     fn merge(&mut self, data: &Value) -> bool {
         let reports = parse_quota_reports(data);
         if reports.is_empty() {
             return false;
         }
+        let mut changed = false;
         for report in reports {
+            if blanks_a_reading(self.reports.get(&report.provider), &report) {
+                continue;
+            }
             self.reports.insert(report.provider.clone(), report);
+            changed = true;
         }
-        true
+        changed
     }
 
     /// The pi process went away: forget the capability probe so the next
@@ -294,9 +317,102 @@ pub fn note_should_render(report: &QuotaReport) -> bool {
                 .any(|window| window.resets_at.is_none()))
 }
 
+/// The reports in the bridge's shared cache
+/// (`~/.orbit-pi/quota-cache.json`, written by
+/// `contrib/orbit-quota-extension`): `{ reports: { <id>: { report } } }`.
+/// Anything unreadable is skipped, entry by entry.
+pub fn shared_cache_reports(value: &Value) -> Vec<QuotaReport> {
+    let Some(entries) = value.get("reports").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut reports: Vec<QuotaReport> = entries
+        .values()
+        .filter_map(|entry| entry.get("report"))
+        .filter_map(QuotaReport::from_value)
+        .collect();
+    reports.sort_by(|a, b| a.provider.cmp(&b.provider));
+    reports
+}
+
+/// Read the bridge's shared cache from disk; empty when it is missing or
+/// unreadable. A few kilobytes, read once at launch.
+pub fn load_shared_cache() -> Vec<QuotaReport> {
+    let path = crate::platform::home_dir()
+        .join(".orbit-pi")
+        .join("quota-cache.json");
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .map(|value| shared_cache_reports(&value))
+        .unwrap_or_default()
+}
+
+/// Whether a window will last until it resets at the rate it has been used
+/// so far — the "pace" line under a meter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    /// At this rate the window still has room when it resets.
+    Lasts,
+    /// At this rate the window is used up this many milliseconds from now,
+    /// before it resets.
+    RunsOut { in_ms: i64 },
+}
+
+/// The pace of `window` at `now_ms`, or `None` when it cannot be told
+/// honestly: no stated window length or reset time, no used fraction, the
+/// window already used up (the meter says so), "now" outside the window, or
+/// too little of the window gone (under a twentieth) for the rate to mean
+/// anything. Assumes the use so far continues at the same average rate — a
+/// projection, which the UI words as one.
+pub fn pace(window: &QuotaWindow, now_ms: i64) -> Option<Pace> {
+    let length = window.window_ms.filter(|ms| *ms > 0)?;
+    let resets_at = window.resets_at?;
+    let used = f64::from(window.fraction()?);
+    if used >= 1.0 {
+        return None;
+    }
+    let elapsed = now_ms - (resets_at - length);
+    if elapsed <= 0 || elapsed > length || elapsed * 20 < length {
+        return None;
+    }
+    if used <= 0.0 {
+        return Some(Pace::Lasts);
+    }
+    let to_full = ((1.0 - used) * elapsed as f64 / used) as i64;
+    if now_ms + to_full >= resets_at {
+        Some(Pace::Lasts)
+    } else {
+        Some(Pace::RunsOut { in_ms: to_full })
+    }
+}
+
+/// A reading older than this is labelled with its time on its card: the
+/// bridge refreshes every few minutes, so an older one is being held back —
+/// a provider rate limit (it backs off up to 30 minutes) or no live session.
+pub const STALE_AFTER_MS: i64 = 10 * 60_000;
+
+/// When a report's reading was taken, if that is old enough to say so.
+pub fn stale_since(report: &QuotaReport, now_ms: i64) -> Option<i64> {
+    let fetched = report.fetched_at?;
+    (now_ms - fetched >= STALE_AFTER_MS).then_some(fetched)
+}
+
 /// Whether a report carries anything the UI can render.
 fn has_something(report: &QuotaReport) -> bool {
     report.has_data() || report.error.is_some() || report.note.is_some()
+}
+
+/// Whether `incoming` would replace a metered report with a capability-missing
+/// answer: `unsupported`, nothing to show, no failure. Only a `quota.list`
+/// patch that predates a provider answers that for an account the bridge
+/// meters — an extra account, `<provider>~<slug>` — so the reading is kept and
+/// the card survives. An answer carrying windows, balances, a note or an error
+/// is a real change and still replaces the old report.
+fn blanks_a_reading(existing: Option<&QuotaReport>, incoming: &QuotaReport) -> bool {
+    incoming.kind == QuotaKind::Unsupported
+        && !incoming.has_data()
+        && incoming.error.is_none()
+        && existing.is_some_and(|report| report.has_data())
 }
 
 /// Whether a window is a provider's rolling 5-hour limit, whatever the
@@ -561,6 +677,69 @@ mod tests {
         assert_eq!(providers, ["anthropic", "zai"]);
     }
 
+    /// Extra accounts of one provider (`anthropic~work`) are separate
+    /// credentials with separate limits: each keeps its own card, and the
+    /// active account leads.
+    #[test]
+    fn usage_reports_keep_one_card_per_provider_account() {
+        let mut quota = QuotaManager::new();
+        let data = json!({"providers":[
+            {"provider":"anthropic","kind":"subscription",
+             "windows":[{"id":"five_hour","label":"5-hour","usedPercent":10.0}]},
+            {"provider":"anthropic~work","kind":"subscription",
+             "windows":[{"id":"five_hour","label":"5-hour","usedPercent":70.0}]}
+        ]});
+        assert!(quota.on_entries(&[json!({
+            "type":"custom","customType":BRIDGE_ENTRY_TYPE,"data":data
+        })]));
+        let providers: Vec<_> = quota
+            .usage_reports("anthropic~work")
+            .into_iter()
+            .map(|r| r.provider.as_str())
+            .collect();
+        assert_eq!(providers, ["anthropic~work", "anthropic"]);
+        match quota.headline("anthropic~work") {
+            QuotaHeadline::Window { report, .. } => assert_eq!(report.provider, "anthropic~work"),
+            _ => panic!("the active account meters the pill"),
+        }
+    }
+
+    /// An extra account is metered by the bundled bridge, but an installed
+    /// `quota.list` patch that predates the alias answers `unsupported` for it.
+    /// That empty answer must not erase the reading — the account would drop
+    /// out of the popover, the menu-bar panel and Settings.
+    #[test]
+    fn a_capability_missing_answer_never_erases_a_reading() {
+        let mut quota = QuotaManager::new();
+        let snapshot = json!({"providers":[
+            {"provider":"openai-codex~work","kind":"subscription","plan":"plus",
+             "windows":[{"id":"primary","label":"Weekly","usedPercent":17.0,
+                          "resetsAt":1796920085000i64,"windowMs":604800000i64}]}
+        ]});
+        assert!(quota.on_entries(&[json!({
+            "type":"custom","customType":BRIDGE_ENTRY_TYPE,"data":snapshot
+        })]));
+
+        quota.on_response(
+            true,
+            Some(&json!({"providers":[
+                {"provider":"openai-codex~work","kind":"unsupported","windows":[],
+                 "balances":[],"note":"This provider exposes no account usage API."}
+            ]})),
+            None,
+        );
+
+        let report = quota.report("openai-codex~work").expect("reading kept");
+        assert_eq!(report.kind, QuotaKind::Subscription);
+        assert_eq!(report.windows[0].used_percent, Some(17.0));
+        let providers: Vec<_> = quota
+            .usage_reports("openai-codex")
+            .into_iter()
+            .map(|report| report.provider.as_str())
+            .collect();
+        assert_eq!(providers, ["openai-codex~work"]);
+    }
+
     /// One ollama.com account, two provider ids: the popover must show one
     /// card, named after the id the active model is using.
     fn ollama_pair() -> serde_json::Value {
@@ -813,6 +992,7 @@ mod tests {
             limit: None,
             unit: None,
             resets_at: None,
+            window_ms: None,
         };
         // The ids and labels the bundled adapters emit.
         for (id, label) in [
@@ -881,5 +1061,108 @@ mod tests {
             json!({"type":"custom","customType":BRIDGE_ENTRY_TYPE,"data":{"providers":[]}})
         ]));
         assert!(quota.reports().is_empty());
+    }
+
+    fn paced(percent: f32, window_ms: Option<i64>, resets_in: i64) -> QuotaWindow {
+        QuotaWindow {
+            id: "five_hour".into(),
+            label: "5-hour".into(),
+            used_percent: Some(percent),
+            used: None,
+            limit: None,
+            unit: None,
+            resets_at: Some(NOW + resets_in),
+            window_ms,
+        }
+    }
+
+    const NOW: i64 = 1_000_000_000_000;
+    const HOUR: i64 = 3_600_000;
+
+    #[test]
+    fn pace_projects_the_rate_so_far() {
+        // 5-hour window, 2.5h in, 25% used: half the rate needed — lasts.
+        let window = paced(25., Some(5 * HOUR), 5 * HOUR / 2);
+        assert_eq!(pace(&window, NOW), Some(Pace::Lasts));
+        // 1h in, 50% used: full in another hour, three hours before reset.
+        let window = paced(50., Some(5 * HOUR), 4 * HOUR);
+        assert_eq!(pace(&window, NOW), Some(Pace::RunsOut { in_ms: HOUR }));
+        // Nothing used yet.
+        let window = paced(0., Some(5 * HOUR), 3 * HOUR);
+        assert_eq!(pace(&window, NOW), Some(Pace::Lasts));
+    }
+
+    #[test]
+    fn pace_says_nothing_it_cannot_know() {
+        // No stated length.
+        assert_eq!(pace(&paced(50., None, HOUR), NOW), None);
+        // Already used up: the meter says it.
+        assert_eq!(pace(&paced(100., Some(5 * HOUR), HOUR), NOW), None);
+        // Too early in the window (6 minutes of 5 hours).
+        let early = paced(10., Some(5 * HOUR), 5 * HOUR - HOUR / 10);
+        assert_eq!(pace(&early, NOW), None);
+        // A reset already past: the snapshot is stale.
+        assert_eq!(pace(&paced(50., Some(5 * HOUR), -HOUR), NOW), None);
+    }
+
+    #[test]
+    fn only_an_old_reading_is_labelled() {
+        let mut report = QuotaReport {
+            provider: "anthropic".into(),
+            kind: QuotaKind::Subscription,
+            plan: None,
+            windows: vec![],
+            balances: vec![],
+            note: None,
+            fetched_at: Some(NOW - STALE_AFTER_MS + 1),
+            error: None,
+        };
+        assert_eq!(stale_since(&report, NOW), None);
+        report.fetched_at = Some(NOW - STALE_AFTER_MS);
+        assert_eq!(stale_since(&report, NOW), Some(NOW - STALE_AFTER_MS));
+        report.fetched_at = None;
+        assert_eq!(stale_since(&report, NOW), None);
+    }
+
+    #[test]
+    fn the_shared_cache_seeds_only_missing_providers() {
+        let cache = json!({
+            "version": 1,
+            "reports": {
+                "anthropic": {"at": 1, "report": {
+                    "provider": "anthropic", "kind": "subscription",
+                    "windows": [{"id": "five_hour", "label": "5-hour", "usedPercent": 84}],
+                    "balances": [], "fetchedAt": 1000
+                }},
+                "deepseek": {"at": 1, "report": {
+                    "provider": "deepseek", "kind": "balance", "windows": [],
+                    "balances": [{"label": "Total", "amount": 2.4, "currency": "USD"}]
+                }},
+                "broken": {"at": 1},
+                "junk": 7
+            }
+        });
+        let reports = shared_cache_reports(&cache);
+        assert_eq!(
+            reports.iter().map(|r| r.provider.as_str()).collect::<Vec<_>>(),
+            ["anthropic", "deepseek"],
+            "unreadable entries are skipped, the rest sorted"
+        );
+        assert_eq!(reports[0].fetched_at, Some(1000), "the reading keeps its own age");
+
+        // A live report already in the manager is never replaced.
+        let mut quota = QuotaManager::new();
+        quota.on_entries(&[json!({
+            "type": "custom", "customType": BRIDGE_ENTRY_TYPE,
+            "data": {"providers": [{
+                "provider": "anthropic", "kind": "subscription",
+                "windows": [{"id": "five_hour", "label": "5-hour", "usedPercent": 12}],
+                "balances": []
+            }]}
+        })]);
+        quota.seed(reports);
+        assert_eq!(quota.report("anthropic").unwrap().windows[0].used_percent, Some(12.));
+        assert!(quota.report("deepseek").is_some());
+        assert!(shared_cache_reports(&json!({"reports": []})).is_empty());
     }
 }

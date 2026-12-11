@@ -33,7 +33,14 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
  * handler's own credential reader sees it.
  */
 function loadHandler(opts = {}) {
-  const source = fs.readFileSync(path.join(HERE, "quota-handler.js"), "utf8");
+  // The shared cache file is on in pi; tests keep it off unless they ask, so
+  // none of them reads or writes the real home folder.
+  const source = fs
+    .readFileSync(path.join(HERE, "quota-handler.js"), "utf8")
+    .replace(
+      "let orbitQuotaSharedCache = true;",
+      `let orbitQuotaSharedCache = ${opts.sharedCache === true};`,
+    );
   const session = {
     modelRuntime: {
       getProviders: () => [
@@ -1004,4 +1011,48 @@ test("the local placeholder key is never sent to ollama.com", async () => {
       assert.match(report.note, /API key|session cookie/);
     },
   );
+});
+
+test("an extra-account alias is metered by its provider's adapter and region", async () => {
+  const { report, requested } = await reportWithOrigin(
+    "minimax-cn~work",
+    "https://api.minimaxi.com/anthropic",
+  );
+  assert.equal(report.provider, "minimax-cn~work");
+  assert.equal(report.error, undefined);
+  assert.deepEqual(
+    requested.map((request) => request.url),
+    ["https://api.minimaxi.com/v1/token_plan/remains"],
+  );
+});
+
+test("quota.list reads the bridge's shared reading instead of asking again", async () => {
+  await withAuth({ anthropic: { type: "oauth", access: "t", refresh: "r" } }, async () => {
+    // The bridge extension, in the same pi process, fetched a moment ago.
+    const reading = {
+      provider: "anthropic",
+      kind: "subscription",
+      windows: [{ id: "five_hour", label: "5-hour", usedPercent: 80 }],
+      balances: [],
+      fetchedAt: Date.now() - 5_000,
+    };
+    const file = path.join(process.env.HOME, ".orbit-pi", "quota-cache.json");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ version: 1, reports: { anthropic: { at: Date.now() - 5_000, report: reading } } }),
+    );
+    let requests = 0;
+    const { orbitQuotaReport } = loadHandler({
+      sharedCache: true,
+      fetch: async () => {
+        requests += 1;
+        return jsonFetch({}, { status: 429 })("https://api.anthropic.com/api/oauth/usage");
+      },
+    });
+    const report = await orbitQuotaReport("anthropic");
+    assert.equal(requests, 0, "no second request inside the shared TTL");
+    assert.equal(report.error, undefined);
+    assert.equal(report.windows[0].usedPercent, 80);
+  });
 });

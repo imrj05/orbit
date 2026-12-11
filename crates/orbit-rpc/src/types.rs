@@ -735,6 +735,11 @@ pub struct QuotaWindow {
     pub unit: Option<String>,
     /// Absolute reset time in epoch milliseconds.
     pub resets_at: Option<i64>,
+    /// The window's length in milliseconds, only when the provider states it
+    /// (a field the API names by length, or a reported duration) — never
+    /// inferred from the label. With `resets_at` it places "now" inside the
+    /// window, which is what a pace estimate needs.
+    pub window_ms: Option<i64>,
 }
 
 impl QuotaWindow {
@@ -758,6 +763,10 @@ impl QuotaWindow {
             .filter(|unit| !unit.is_empty())
             .map(str::to_owned);
         let resets_at = value.get("resetsAt").and_then(json_i64_or_null);
+        let window_ms = value
+            .get("windowMs")
+            .and_then(json_i64_or_null)
+            .filter(|ms| *ms > 0);
         Some(Self {
             id,
             label,
@@ -766,6 +775,7 @@ impl QuotaWindow {
             limit,
             unit,
             resets_at,
+            window_ms,
         })
     }
 
@@ -2372,7 +2382,7 @@ mod tests {
         let raw = r#"{"providers":[
             {"provider":"anthropic","kind":"subscription","plan":"Max",
              "windows":[
-               {"id":"five_hour","label":"5-hour","usedPercent":6.0,"resetsAt":1738300000000},
+               {"id":"five_hour","label":"5-hour","usedPercent":6.0,"resetsAt":1738300000000,"windowMs":18000000},
                {"id":"weekly","label":"Weekly","used":42,"limit":100,"unit":"requests"}
              ],
              "balances":[],
@@ -2393,6 +2403,11 @@ mod tests {
         assert!((anthropic.windows[0].fraction().unwrap() - 0.06).abs() < 1e-6);
         assert_eq!(anthropic.windows[1].fraction(), Some(0.42));
         assert_eq!(anthropic.windows[0].resets_at, Some(1_738_300_000_000));
+        assert_eq!(anthropic.windows[0].window_ms, Some(18_000_000));
+        assert_eq!(
+            anthropic.windows[1].window_ms, None,
+            "no stated length, none invented"
+        );
 
         let deepseek = &reports[1];
         assert_eq!(deepseek.kind, QuotaKind::Balance);

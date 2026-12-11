@@ -28,11 +28,12 @@ fn workspace_paths(paths: &[&str]) -> Vec<PathBuf> {
 }
 
 #[test]
-fn collapsed_workspace_pins_the_open_session() {
+fn collapsed_workspace_hides_even_the_open_session() {
     // "alpha" is the working workspace (expanded by default); "beta" is
-    // a foreign workspace, collapsed unless explicitly expanded. It
-    // holds the open session: the group stays collapsed (siblings
-    // hidden) but the open session's row stays pinned under the header.
+    // a foreign workspace, collapsed unless explicitly expanded. It holds
+    // the open session, and a collapse still means only the header: with
+    // one or two sessions per project, keeping the open row made collapsing
+    // look broken (issue #204). The header's glyph says the session is there.
     let sessions = vec![
         store_session("a1", "/work/alpha"),
         store_session("b1", "/work/beta"),
@@ -55,13 +56,10 @@ fn collapsed_workspace_pins_the_open_session() {
         &HashMap::new(),
     );
     let visible = session_row_paths(&rows, &sessions);
-    assert!(
-        visible.contains(&sessions[1].path),
-        "the open session stays visible in a collapsed workspace"
-    );
-    assert!(
-        !visible.contains(&sessions[2].path),
-        "its siblings stay hidden while the group is collapsed"
+    assert_eq!(
+        visible,
+        vec![sessions[0].path.clone()],
+        "a collapsed workspace shows none of its sessions, the open one included"
     );
     let beta_header = rows.iter().find_map(|r| match r {
         SideRow::Workspace {
@@ -77,10 +75,9 @@ fn collapsed_workspace_pins_the_open_session() {
 }
 
 #[test]
-fn collapsed_workspace_keeps_a_running_session_visible() {
-    // A background session mid-run is live work. Collapsing its workspace
-    // keeps that one row under the header — like the open session — while
-    // its idle siblings disappear.
+fn collapsed_workspace_hides_a_running_session() {
+    // A background session mid-run is live work, but the collapsed header
+    // carries it now (`collapsed_group_lane`), so the row goes with the rest.
     let sessions = vec![
         store_session("a1", "/work/alpha"),
         store_session("b1", "/work/beta"),
@@ -103,13 +100,10 @@ fn collapsed_workspace_keeps_a_running_session_visible() {
         &HashMap::new(),
     );
     let visible = session_row_paths(&rows, &sessions);
-    assert!(
-        visible.contains(&sessions[2].path),
-        "a running session stays visible in a collapsed workspace"
-    );
-    assert!(
-        !visible.contains(&sessions[1].path),
-        "its idle siblings stay hidden while the group is collapsed"
+    assert_eq!(
+        visible,
+        vec![sessions[0].path.clone()],
+        "a collapsed workspace hides its running session too"
     );
 }
 
@@ -142,9 +136,9 @@ fn collapsed_workspace_without_the_open_session_stays_closed() {
 }
 
 #[test]
-fn manually_collapsed_working_workspace_pins_the_open_session() {
-    // The user collapsed their own workspace by hand — the open session
-    // still shows under the header; expanding brings back the rest.
+fn manually_collapsed_working_workspace_hides_the_open_session() {
+    // The user collapsed their own workspace by hand: that is the request,
+    // so every row goes, the open one too; expanding brings them back.
     let sessions = vec![
         store_session("a1", "/work/alpha"),
         store_session("a2", "/work/alpha"),
@@ -167,14 +161,9 @@ fn manually_collapsed_working_workspace_pins_the_open_session() {
         &HashSet::new(),
         &HashMap::new(),
     );
-    let visible = session_row_paths(&rows, &sessions);
     assert!(
-        visible.contains(&sessions[0].path),
-        "the open session stays visible even when its workspace was collapsed by hand"
-    );
-    assert!(
-        !visible.contains(&sessions[1].path),
-        "the other sessions stay hidden until the header is expanded"
+        session_row_paths(&rows, &sessions).is_empty(),
+        "a collapse by hand hides the open session as well"
     );
 }
 
@@ -353,9 +342,9 @@ fn expanded_group_keeps_all_pins_and_runs_visible_above_the_cap() {
 }
 
 #[test]
-fn pinned_sessions_stay_visible_in_a_collapsed_workspace() {
-    // Foreign projects are collapsed by default; a pin is a deliberate mark
-    // and must survive that — under its header, alongside the open row.
+fn pinned_sessions_hide_with_a_collapsed_workspace() {
+    // A pin orders a session within its open group; it does not hold the
+    // group open. Collapsed is header-only (issue #204).
     let sessions = vec![
         store_session("b1", "/work/beta"),
         store_session("b2", "/work/beta"),
@@ -376,8 +365,7 @@ fn pinned_sessions_stay_visible_in_a_collapsed_workspace() {
         &HashSet::new(),
         &HashMap::new(),
     );
-    let visible = session_row_paths(&rows, &sessions);
-    assert_eq!(visible, vec![sessions[1].path.clone()]);
+    assert!(session_row_paths(&rows, &sessions).is_empty());
 }
 
 #[test]

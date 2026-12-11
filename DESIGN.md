@@ -4,58 +4,58 @@ description: Native GPUI workbench for the pi coding agent — quiet chrome, den
 colors:
   # Reference palette: Orbit Azure (dark), the blue design. Every role below
   # exists on `Theme`; the values are this palette's, not every palette's.
-  canvas: "#181818"
-  sidebar: "#1F1F1F"
-  surface-secondary: "#242424"
-  raised: "#292929"
-  hover: "#303030"
-  active: "#363636"
-  selection: "#2F3949"
-  surface-selected: "#333333"
-  selection-foreground: "#E5E5E5"
-  ink: "#E5E5E5"
-  ink-secondary: "#A3A3A3"
-  ink-tertiary: "#A1A1A1"
-  ink-disabled: "#606060"
-  hairline: "#343434"
-  hairline-subtle: "#292929"
-  border-strong: "rgba(229,229,229,0.14)"
-  overlay: "rgba(229,229,229,0.05)"
-  overlay-strong: "rgba(229,229,229,0.09)"
-  accent: "#286CF0"
-  accent-hover: "#2D6FEF"
-  accent-pressed: "#1F5DD8"
+  canvas: "#161719"
+  sidebar: "#1B1C1F"
+  surface-secondary: "#1F2023"
+  raised: "#242528"
+  hover: "#2A2B2F"
+  active: "#323438"
+  selection: "#303C4F"
+  surface-selected: "#2E3034"
+  selection-foreground: "#E6E7EA"
+  ink: "#E6E7EA"
+  ink-secondary: "#B4B6BB"
+  ink-tertiary: "#9A9DA5"
+  ink-disabled: "#5D6067"
+  hairline: "#2C2E32"
+  hairline-subtle: "#2B2C30"
+  border-strong: "rgba(230,231,234,0.14)"
+  overlay: "rgba(230,231,234,0.05)"
+  overlay-strong: "rgba(230,231,234,0.09)"
+  accent: "#2F64CF"
+  accent-hover: "#3A6ED8"
+  accent-pressed: "#2858B8"
   accent-foreground: "#FFFFFF"
-  accent-text: "#6EA0FF"
-  action: "#286CF0"
-  action-hover: "#2D6FEF"
-  action-pressed: "#1F5DD8"
+  accent-text: "#7EA6F2"
+  action: "#2F64CF"
+  action-hover: "#3A6ED8"
+  action-pressed: "#2858B8"
   action-foreground: "#FFFFFF"
-  focus-ring: "#6EA0FF"
-  success: "#4CAF86"
-  danger: "#E47478"
-  caution: "#E5AD55"
-  info: "#65A4E8"
-  code-bg: "#151515"
-  code-text: "#E5E5E5"
-  inline-code-bg: "rgba(40,108,240,0.10)"
-  toggle-knob: "#E5E5E5"
+  focus-ring: "#7EA6F2"
+  success: "#5DB08C"
+  danger: "#E0787C"
+  caution: "#D9AE66"
+  info: "#8AA8C9"
+  code-bg: "#131416"
+  code-text: "#E6E7EA"
+  inline-code-bg: "rgba(47,100,207,0.10)"
+  toggle-knob: "#E6E7EA"
   shadow-contact: "rgba(0,0,0,0.32)"
-  syntax-string: "#4CAF86"
-  syntax-number: "#E5AD55"
-  syntax-function: "#E5E5E5"
-  syntax-type: "#E5E5E5"
-  syntax-comment: "#A3A3A3"
-  syntax-literal: "#E2795B"
-  syntax-meta: "#E16D70"
-  syntax-operator: "#8A8A8A"
+  syntax-string: "#5DB08C"
+  syntax-number: "#D9AE66"
+  syntax-function: "#E6E7EA"
+  syntax-type: "#E6E7EA"
+  syntax-comment: "#9A9DA5"
+  syntax-literal: "#7EA6F2"
+  syntax-meta: "#E0787C"
+  syntax-operator: "#8F929A"
   canvas-light: "#F5F5F5"
   sidebar-light: "#FFFFFF"
   surface-secondary-light: "#F8F8F8"
   raised-light: "#F0F0F0"
   hover-light: "#EBEBEB"
   active-light: "#E2E2E2"
-  selection-light: "#E8EEFA"
+  selection-light: "#DBE4F7"
   surface-selected-light: "#E6E6E6"
   selection-foreground-light: "#171717"
   ink-light: "#171717"
@@ -63,7 +63,7 @@ colors:
   ink-tertiary-light: "#646464"
   ink-disabled-light: "#A3A3A3"
   hairline-light: "#E5E5E5"
-  hairline-subtle-light: "#EEEEEE"
+  hairline-subtle-light: "#E8E8E8"
   accent-light: "#286CF0"
   accent-text-light: "#1F5DD8"
   action-light: "#286CF0"
@@ -193,7 +193,7 @@ primary action to the neutral `action` step instead. Everything else is ink on c
 at four weights of emphasis.
 
 The system is monochrome-by-default with semantic color reserved for state, so a
-screenshot in any of the thirteen palettes still reads as Orbit. Depth is delivered by
+screenshot in any of the fourteen palettes still reads as Orbit. Depth is delivered by
 hairlines and tonal steps rather than shadows; floating surfaces use restrained
 shadows, with the existing composer contact-shadow treatment as an exception.
 
@@ -211,7 +211,7 @@ shadows, with the existing composer contact-shadow treatment as an exception.
   Shapes, control heights, caption size and elevation are the same everywhere — a
   palette changes color, not geometry. Every value is read from `theme::get(cx)`,
   never hardcoded.
-- Thirteen palettes, chosen by sight: Appearance shows a Dark and a Light gallery of
+- Fourteen palettes, chosen by sight: Appearance shows a Dark and a Light gallery of
   thumbnails painted from each palette, so a choice is made by looking, not by reading
   a catalog-sized list.
 
@@ -250,15 +250,16 @@ Four things Orbit deliberately does **not** take from Linear:
 
 ## Colors
 
-The Orbit family is a charcoal canvas whose accent is the palette's own — ember in Orbit,
-blue in Orbit Azure, and so on; light mode is warm-neutral off-white, not white. Operational
+The Orbit family is a near-black to charcoal canvas whose accent is the palette's own — ember in Orbit,
+blue in Orbit Azure, and so on; light mode is a near-white canvas with white panels lifting off it
+(Orbit Light: `#F2F2F4` canvas, `#FFFFFF` panels, near-black primary buttons). Operational
 is a near-black neutral canvas with a lime interaction accent. Every palette keeps its own
 signature hue inside the same grammar.
 
 ### Primary
-- **Accent** (`#286CF0` in the reference Orbit Azure palette, both modes): selection
-  accents, links, the active data series, the caret, and the inline-code wash. `accent`
-  is the fill role; `accent_text` (`#6EA0FF` dark / `#1F5DD8` light) is the readable
+- **Accent** (`#2F64CF` dark / `#286CF0` light in the reference Orbit Azure palette): selection
+  accents, links, non-model highlighted data series, the caret, and the inline-code wash. `accent`
+  is the fill role; `accent_text` (`#7EA6F2` dark / `#1F5DD8` light) is the readable
   foreground role for links, icons, keywords, and mentions. `accent_fg` is the foreground
   on the fill. Never decoration, and never an automatic primary-button fill — the
   `action` role exists so the identity hue can stay the selection/text hue. Focus is
@@ -266,30 +267,44 @@ signature hue inside the same grammar.
 - **Action** (`action` / `action_hover` / `action_pressed` / `action_fg`): the primary
   button's fill. Orbit Azure keys it to the accent (blue on blue); Orbit keys it to a
   neutral step (light buttons with dark ink, the ember-era look).
-- **Selection** (#2F3949 dark / #E8EEFA light): the text-selection and find-match wash
+- **Selection** (#303C4F dark / #DBE4F7 light): the text-selection and find-match wash
   (transcript, editor, terminal). It is a restrained blue-tinted wash, not a bright
-  accent fill, and pairs with `selection_fg`. The dark wash is one step below the
-  reference #303A4B so `accent_text` labels and secondary metadata on a selected row
-  still clear 4.5:1.
+  accent fill, and pairs with `selection_fg`. It must also be seen: every dark
+  palette's wash holds 1.55:1 against its canvas and every light one 1.15:1 (issue
+  #204), as far as `selection_fg` at 7:1 and secondary and accent ink at 4.5:1 on
+  the wash allow. A custom accent's wash is raised to at least its palette's own.
 - **Selected row** (`surface_selected`): a neutral, theme-matched surface for
   active navigation and list rows, distinct from the text-selection wash. It
   sits between hover and pressed on each palette's surface ramp.
 
 ### Neutral
-- **Canvas** (#181818 / #F5F5F5): the main content plane and window background.
-- **Surface** (#1F1F1F / #FFFFFF): sidebars, panels, and the composer plane.
-- **Surface Secondary** (#242424 / #F8F8F8): nested containers and quiet wells.
-- **Elevated** (#292929 / #F0F0F0): chips, menus, popovers, modals, grouped rows.
-- **Hover** (#303030 / #EBEBEB): pointer feedback only.
-- **Active** (#363636 / #E2E2E2): pressed/open controls; distinct from
+Orbit Azure's dark neutrals carry a faint cool tint (hue ~220°, about 2% chroma) so the
+ramp reads as graphite beside the blue accent rather than as flat grey.
+
+- **Canvas** (#161719 / #F5F5F5): the main content plane and window background.
+- **Surface** (#1B1C1F / #FFFFFF): sidebars, panels, and the composer plane.
+- **Surface Secondary** (#1F2023 / #F8F8F8): nested containers and quiet wells.
+- **Elevated** (#242528 / #F0F0F0): chips, menus, popovers, modals, grouped rows.
+- **Hover** (#2A2B2F / #EBEBEB): pointer feedback only.
+- **Active** (#323438 / #E2E2E2): pressed/open controls; distinct from
   `surface_selected`.
-- **Hairline** (#343434 / #E5E5E5) and **Hairline Subtle** (#292929 / #EEEEEE):
+- **Hairline** (#2C2E32 / #E5E5E5) and **Hairline Subtle** (#2B2C30 / #E8E8E8):
   1px separators, table rules, section boundaries.
-- **Ink** (#E5E5E5 / #171717), **Ink Secondary** (#A3A3A3 / #525252),
-  **Ink Muted** (#A1A1A1 / #646464), **Ink Disabled** (#606060 / #A3A3A3).
+- **Ink** (#E6E7EA / #171717), **Ink Secondary** (#B4B6BB / #525252),
+  **Ink Muted** (#9A9DA5 / #646464), **Ink Disabled** (#5D6067 / #A3A3A3).
   Muted clears 4.5:1 against every row wash it can land on — hover, active and
   selected — not just against the canvas. That is what sets it, and it is why a
   palette's muted ink sits closer to its secondary ink than its disabled ink.
+
+### Categorical data
+`Theme::data_color(slot)` supplies twelve distinct model-identity colors for
+Usage bars, swatches and model readouts, then repeats. Adjacent slots step around a
+curated categorical wheel, with brighter swatches in dark themes and darker,
+saturated counterparts in light themes for readable ink. These are content colors, not
+action or status roles. Labels stay neutral and provider brand marks
+retain their own colors. Resolve on paint, never cache an `Hsla` in page state.
+Full-strength colors clear 4.5:1 on canvas/raised surfaces and 3:1 on row washes
+in every palette; labels and numeric values also identify each series.
 
 ### Named Rules
 **The One Accent Rule.** The accent appears on ≤10% of any screen. If two things are
@@ -312,7 +327,21 @@ see is not feedback. Every palette holds each consecutive step of the ramp —
 against the step below, and never gives `surface_hover` and `surface_selected` the
 same fill. Deepening a step also moves the muted ink floor, because a pressed row is
 one of the washes metadata is read on.
-`every_interaction_step_is_visible_on_its_surface` is the guard.
+`every_interaction_step_is_visible_on_its_surface` is the guard. The same holds for
+hairlines: in every palette `border_subtle` sits at 1.06:1 or better off
+`surface_elevated` (lighter on dark, darker on light), so a rule inside a card or menu
+still shows, and stays quieter than `border` (`every_subtle_hairline_shows_on_raised_surfaces`).
+
+The card plane has its own floor. Settings boards, Usage and Git cards, transcript
+tool cards and the composer paint `surface_secondary` on the `background` canvas, and in
+a dark palette that fill frosts at `floating_glass_alpha`, so the step is measured on
+the composite as drawn, not on the palette value: at least 1.05:1 off the page in every
+dark palette, with `surface_secondary` kept below `surface_elevated` so a chip or menu
+laid on a card never recesses (`every_dark_card_reads_off_its_page`). Orbit Darker,
+Carbon and Cobalt keep their raised planes close to the canvas, so their cards sit one
+level under `surface_elevated` and land at about 1.06:1; reaching more would mean
+lifting their whole ramp and muted ink. Light palettes paint the card opaque and part
+it from the page with its hairline, and are not held to this floor.
 
 **The Accent-Is-Not-Status Rule.** The accent may never equal `success`, `warning`,
 `error`, or `info`. If the theme's signature hue is also its success or error color,
@@ -327,7 +356,7 @@ The composer paints two inline token roles. They are read as content — sibling
 - **`@file`** takes the accent's complement (`mention_file`), so a reference never reads as
   a command.
 
-Both are derived in `Theme`, so all thirteen palettes stay legible without per-palette tuning.
+Both are derived in `Theme`, so all fourteen palettes stay legible without per-palette tuning.
 
 ## Typography
 
@@ -351,12 +380,16 @@ is Latin + punctuation + box-drawing + powerline), so a picked face never
 depends on the OS. The bundled IBM Plex Sans and Lilex faces stay in the list
 under their own names (their gpui aliases are `.ZedSans` / `.ZedMono`).
 
-**The Palette Catalog.** `ThemeId::ALL` ships thirteen palettes: Orbit's own family plus
-Flexoki, Orbit Onyx, and the two Operational palettes — seven dark (Orbit, Orbit Darker,
-Orbit Cobalt, Orbit Azure, Flexoki, Orbit Onyx, Operational) and six light (Orbit Light,
+**The Palette Catalog.** `ThemeId::ALL` ships fourteen palettes: Orbit's own family plus
+Flexoki, Orbit Onyx, and the two Operational palettes — eight dark (Orbit, Orbit Darker,
+Orbit Carbon, Orbit Cobalt, Orbit Azure, Flexoki, Orbit Onyx, Operational) and six light (Orbit Light,
 Orbit Azure Light, Orbit Paper, Orbit Contrast, Flexoki Light, Operational Light), all in
 one design system. The blue design is **Orbit Azure** (dark) and **Orbit Azure Light**; the
-original ember palette is simply **Orbit** / **Orbit Light**. Settings → Appearance →
+original ember palette is simply **Orbit** / **Orbit Light**; Orbit dark is a near-black
+canvas (`#060606`) with panels raised above it (`#141316`) and white primary buttons. **Orbit Carbon** is the
+neutral one: untinted carbon greys with the sidebar a step below the canvas, bright
+two-level ink, and a cyan accent. **Orbit Light** keeps the ember on a cool near-white
+canvas with white panels, two clearly separate ink levels and a blue `info`. Settings → Appearance →
 **Theme** shows the appearance as three picture cards (Light, Dark, and a split System
 card), then a **Dark themes** and a **Light themes** gallery: four-column grids of
 thumbnails, each a miniature workbench painted from that palette with the chosen accent.
@@ -394,7 +427,7 @@ Light/Dark/System and paints the palette remembered for that appearance.
 | `surface_selected` (rows) | `#1B2115` | `#EEF3DF` |
 | `selection` (text) | `#303A4B` | `#E1E9D1` |
 | `border` | `#25272A` | `#E1E2DC` |
-| `border_subtle` | `#1B1D20` | `#ECEDE7` |
+| `border_subtle` | `#1F2124` | `#ECEDE7` |
 | `text_primary` | `#E6E7E8` | `#171916` |
 | `text_secondary` | `#A2A4A7` | `#50544D` |
 | `text_muted` | `#8A8C90` | `#6A6E66` |
@@ -405,15 +438,17 @@ Light/Dark/System and paints the palette remembered for that appearance.
 | `accent_fg` | `#171A11` | `#FFFFFF` |
 | `accent_text` | `#C5F34A` | `#4D6716` |
 | `focus_ring` | `#C5F34A` | `#5C791C` |
-| `success` | `#36C979` | `#187847` |
-| `warning` | `#F5A623` | `#94600D` |
-| `error` | `#F0444E` | `#C4313D` |
-| `info` | `#65A4E8` | `#2864A8` |
+| `success` | `#3FC07D` | `#187847` |
+| `warning` | `#E8A63A` | `#94600D` |
+| `error` | `#E5555E` | `#C4313D` |
+| `info` | `#7FA3CC` | `#2864A8` |
 
 A few values are deliberately corrected from the first draft for contrast: dark
 `text_muted` is lightened to clear 4.5:1 on elevated panels and selected rows, dark
 `text_secondary` is lifted slightly to clear 4.5:1 on the text-selection wash, and light
-`text_muted` is darkened to clear 4.5:1 on the canvas and selected rows. Operational light's `surface_elevated` is a hair
+`text_muted` is darkened to clear 4.5:1 on the canvas and selected rows. The dark status
+colours are a step less saturated than the draft (error, warning, success) and info is a
+slate blue, so they reinforce a label without out-shouting the lime accent. Operational light's `surface_elevated` is a hair
 off white so the shared light toggle knob stays visible on its off track. The row wash
 is its own `surface_selected` role: the Orbit family sets it equal to `selection`, so existing
 palettes are pixel-identical, while Operational gets the olive-tinted selected row.
@@ -453,8 +488,17 @@ palette. The persisted key `orbit-cobalt` still accepts `orbit-minimal`, `codex`
 the default UI size; setting the UI font size to 13 yields the denser 13px body rhythm
 Linear uses, and every step below follows it.
 - **Body small** (`TextSize::Small`, 400): secondary row text, chips, buttons.
-- **Label** (`TextSize::XSmall`, 500, +0.02em, uppercase): section labels in `text_muted`,
-always paired with a count or meta on the right of the same row.
+- **Label** (`TextSize::XSmall`, 500, uppercase, `text_muted`): the eyebrow that names a
+group — the sidebar list ("PROJECTS 256"), the Settings nav heading and every Settings
+section ("THIS MACHINE"), provider, skill and subagent groups, Git's Stashes and commit
+sections, the queue. Built only by `ui::style::text::section_label`, with its count from
+`section_count` (same size and ink, tabular figures); the recipe applies the uppercase, so
+translations are written in their natural case. A section's one-line description sits
+under its label in `TextSize::Small` muted ink, never louder than the name it explains.
+No tracking: GPUI 0.2.2 has no letter-spacing, and the role does not fake one.
+`group_labels_use_the_shared_recipe` guards the adopted surfaces. A collapsible group
+header with a disclosure and actions (a sidebar project, a diff tree section) is a row,
+not a Label, and a floating menu's sub-header keeps the menu register (`menu_header`).
 - **Number** (500, 20px): one per metric cell, no accent color.
 - **Mono** (`theme.code_px`, 400): tokens, hashes, durations, exact figures.
 
@@ -539,28 +583,29 @@ under one grammar — ordered dither, the same screen the wallpaper's `Dither` e
 
 - **No image configured:** a painted halftone field (`backdrop`) — an 8×8 Bayer screen of
   four dot sizes over a soft density field, densest in a band behind the composer and
-  calmer — never empty — toward the window's edges, so the screen runs edge to edge and
-  its drift is visible to the frame. **The plane is the palette's own `background`, never a
-  wash:** the accent appears only as the dots' ink, at 32/42/52% of its own alpha across
+  calmer toward the window's edges, so the screen runs edge to edge. The field is static
+  by default and drifts while the window is in the foreground with **Full** motion.
+  **The plane is the palette's own `background`, never a wash:** the accent appears
+  only as the dots' ink, at 32/42/52% of its own alpha across
   the ladder, so a full page still reads as the theme's canvas carrying a texture rather
   than an accent-tinted slab. That keeps it a paper texture, never a second content layer,
-  and works in all thirteen palettes without a per-palette asset.
+  and works in all fourteen palettes without a per-palette asset.
 - **The monogram is screened into that field.** Where the app mark sits — in the band of
   open grain under the centered composer column, at `MARK_CY` — the same screen takes over its
   shape: a coverage
   mask sampled from the shipped `app-icon.png` (never redrawn by hand, so the backdrop
   cannot drift from the icon), glyphs holding a density above the page grain at rest while
-  a soft band of light crosses them every twenty seconds, filling each letter with the
-  largest dot in turn. The mark is denser, not a different colour, and a layer too small to
-  hold it drops it rather than stretching a wordmark into mush.
+  a soft band of light crosses them every twenty seconds while animated, filling each
+  letter with the largest dot in turn. The mark is denser, not a different colour, and a
+  layer too small to hold it drops it rather than stretching a wordmark into mush.
 - **A wallpaper configured:** the processed image (`wallpaper`), with an optional artwork
   effect (`None`, `Dither`, `ASCII`, `Halftone`, or `Scanlines`), an effect intensity, an
   effect pixel size, and a **black** overlay — never a palette tint, which washed a bright
   picture out while claiming to dim it. Hero mode paints it only in the main column;
   full-window mode paints it behind the sidebar too, with translucent surfaces above.
-  The reader's own message bubble is frosted glass while wallpaper glass is on (the
-  contrast-floored card tint over a blurred backdrop) and opaque otherwise. The
-  transcript's cards and the dock cards are **inspector glass** (below): they frost
+  The reader's own message bubble is inspector glass like the cards beside it (tinted
+  from `surface_elevated`, `user_bubble_fill`): it frosts wherever they do and is opaque
+  otherwise. The transcript's cards and the dock cards are **inspector glass** (below): they frost
   over a wallpaper, and in dark palettes over the bare workbench too; a tool card's
   terminal plane is a recessed well at its own contrast floor, not a second layer of
   glass. The chat composer uses contrast-adjusted floating glass in dark palettes,
@@ -594,7 +639,8 @@ Both are the page's floor, not an illustration: nothing on the page depends on t
 the chat page has neither.
 
 **Inspector glass.** The surfaces a developer reads a run through — open or failed
-tool calls, delegation, question and summary cards in the transcript, and the session-details,
+tool calls, delegation, question and summary cards and the reader's message bubble in the
+transcript, and the session-details,
 Review and Explorer docks — share one material. It frosts under the floating rule:
 over a wallpaper at `GLASS_BLUR` with the user's card tint; with no wallpaper, in dark
 palettes on a renderer with a backdrop pass, at `FLOATING_GLASS_BLUR` with the tint at
@@ -618,7 +664,12 @@ unsupported renderers keep an opaque board. The page beneath stays opaque
 without full-window glass.
 
 Queue, run-status, approval and inline-question cards above the composer use
-the shared floating-card treatment and keep their existing semantic edges.
+the shared floating-card treatment and keep their existing semantic edges, and so
+do extension widget cards above or below it. A card or chip inside the frosted composer
+(a quote card, an attachment chip) adds no blur of its own: its face is a wash from the composer's
+floating-scoped theme, so the composer's frost shows through it. The composer's
+toolbar controls take that theme too, so their hover and open washes are ink on the
+glass rather than opaque ramp steps.
 
 ## Components
 
@@ -672,6 +723,12 @@ Every component below has **one owner** in `crates/orbit-pi/src/ui/`
   are divided by 1px hairlines — never a grid of separate floating cards.
 - **Content order:** 11px uppercase label → 20px number → 11.5px secondary line
   (comparison or average). Missing data reads "Unavailable", never a fabricated `0`.
+- **Small named figures** (the menu-bar panel's spend tiles, the Usage Summary strip's
+  tiles) are one owner, `ui::card::stat_tile`: the shared `section_label`, the value in
+  tabular digits at `TextSize::Large`/500, then an optional `XSmall` muted detail, each
+  line ending in "…". It carries no frame; the menu-bar panel boxes it, Usage lays it in
+  its two-column grid. The KPI board's cells (sparkline, bucket scope, active metric)
+  stay their own composition.
 
 ### Cards / Containers
 - **Corner Style:** 8px (`panel::RADIUS`).
@@ -679,6 +736,10 @@ Every component below has **one owner** in `crates/orbit-pi/src/ui/`
 - **Border:** 1px `border`.
 - **Internal Padding:** 12–14px; lists use full-bleed rows with 8px inner padding and a
   hover fill instead.
+- The provider usage cards (the top-bar usage dropdown and the menu-bar panel's
+  Providers tab) take one `DynamicSpacing::Base12` inset on every side, and their inner
+  gaps come from the same spacing scale, so padding and gaps scale together with
+  Spacing density.
 
 ### Inputs / Fields
 - **Style:** 1px hairline, fixed 12px radius on the chat composer
@@ -797,7 +858,7 @@ receiving keyboard input." They must remain visually distinct.
   writes `selection_fg`.
 - Hover fills `surface_hover`; pressed fills `surface_active`. Neither may equal the
   selected fill in any palette — `interaction_states_never_collide` holds this over all
-  thirteen.
+  fourteen.
 - A focused selected row adds the ring without changing its fill.
 
 ### The State Contract
@@ -865,7 +926,9 @@ colour, and it is the only press treatment outside the table.
 frame, takes `text_disabled` ink and an `overlay` fill, and is **non-interactive**: no
 pointer activation, no keyboard activation, no hover lift. Never fade a live control
 to pretend it is disabled, and never leave a control that looks disabled still
-clickable.
+clickable. A faceless control (a ghost button, a quiet chip) has no frame to keep,
+so it gains none: only its ink drops to `text_disabled`. A fill appearing on disable
+would split a flush group, such as the composer's model and thinking pair, into boxes.
 
 ### Command System
 
@@ -972,9 +1035,10 @@ The sidebar is quiet infrastructure.
   mark** on its row — a green eye plus "Needs review" until the session is actually
   shown in a foreground window, then a green check for the read result; a failed
   background turn keeps a red cross with a small amber corner dot. The mark is
-  separate from the running, pin, and archive glyphs (it never replaces one), and a
-  marked row stays visible under a collapsed project group the way a running one
-  does. Selecting a row in a background window is not "shown": the mark survives
+  separate from the running, pin, and archive glyphs (it never replaces one). A
+  collapsed project group is its header alone; the header's status lane shows the
+  most urgent state among the rows it hides (blocked, unread failure, running,
+  unread result), so collapsing never silences one. Selecting a row in a background window is not "shown": the mark survives
   until Orbit is frontmost with that session on screen. Shape and label both carry
   the state, so the marks remain distinguishable without colour.
 - Session state may use semantic indicators, but decorative animation is forbidden except
@@ -1305,11 +1369,10 @@ new-task backdrop below.
   spinner and refresh glyph (work is in flight), the streaming pulse (output is
   arriving). Each freezes or stops when the state it reports ends, and each honours
   Reduce Motion.
-- **The one non-state loop:** the new-task backdrop's dither field, whose screen drifts
-  so dots cross their Bayer thresholds a few at a time (~2% of the cells a second), and
-  whose light crosses the monogram on a twenty-second pass. It is the page's texture
-  rather than an event, it is drawn behind everything, it never moves a glyph or a box,
-  and Reduce Motion freezes it on the frame it was showing.
+- **The one non-state loop:** the new-task backdrop's dither field animates in the
+  foreground with **Full** motion. The screen drifts so dots cross their Bayer thresholds
+  a few at a time (~2% of the cells a second), and light crosses the monogram on a
+  twenty-second pass. In **System** and **Reduced**, the field holds a static frame.
 - No other decorative looping animation. No parallax, no overshoot, no bounce; a
   critically damped spring is allowed only where the interaction layer names one.
 - Loading animation must communicate actual work, not elapsed time.
@@ -1430,6 +1493,13 @@ Long transcripts must remain scanable.
 - Provide in-transcript find.
 - Do not repeatedly repaint unaffected content.
 - Keep timestamps and secondary metadata visually subordinate.
+- A message footer reads time, then the `↑in ↓out` metric, then its actions (copy,
+  regenerate, export, rewind or fork), each from the message's own edge. The
+  latest row keeps its actions in view; every earlier row shows only the time and
+  metric at rest, and its actions fade in with the row under the pointer
+  (`motion::follow` on the row's no-fill fade, `footer_actions_on_hover`). Each of
+  those actions also has a keyboard path (⌘⇧C, the palette's rewind, fork and
+  export commands), so none is hover-only.
 
 ### Composer
 
@@ -1790,13 +1860,13 @@ frames       shared component shells          app/helpers.rs
 
 ### Palettes
 
-Thirteen palettes, two modes, one design system. Geometry is shared across all of
+Fourteen palettes, two modes, one design system. Geometry is shared across all of
 them; `themes_for(mode)` is the single ordering both the gallery tiles and the keyboard
 handler resolve through.
 
 | Appearance | Palettes |
 | -- | -- |
-| Dark | Orbit, Orbit Darker, Orbit Cobalt, Orbit Azure, Flexoki, Orbit Onyx, Operational |
+| Dark | Orbit, Orbit Darker, Orbit Carbon, Orbit Cobalt, Orbit Azure, Flexoki, Orbit Onyx, Operational |
 | Light | Orbit Light, Orbit Azure Light, Orbit Paper, Orbit Contrast, Flexoki Light, Operational Light |
 
 `AppearanceMode::System` follows the OS appearance live; an explicit Light or Dark
@@ -1847,7 +1917,7 @@ these tests, which run over every shipped palette:
   `selection_rows_keep_their_metadata_readable`,
   `every_theme_holds_its_surface_grammar`.
 - Interaction states — `interaction_states_never_collide` (hover, pressed and selected are
-  three different colours in all thirteen palettes).
+  three different colours in all fourteen palettes).
 - Motion — `motion_roles_fill_the_spec_bands`,
   `motion_collapses_to_nothing_under_reduce_motion`,
   `the_motion_preference_resolves_in_one_place`.
@@ -1909,7 +1979,7 @@ performance, and visual restraint make long agent sessions feel natural.
 
 ### Do:
 - **Do** read every color, size, and radius from `theme::get(cx)`; add a role to
-  `Palette` when a new semantic need appears so all thirteen palettes stay legible.
+  `Palette` when a new semantic need appears so all fourteen palettes stay legible.
 - **Do** use hairlines and whitespace to separate sections; reserve rounded bordered
   surfaces for objects that are conceptually singular (composer, metric board, popover).
 - **Do** keep control heights on the `ButtonSize` scale (22 / 28 / 32px) so a

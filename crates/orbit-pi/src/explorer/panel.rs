@@ -1699,10 +1699,8 @@ impl Render for ProjectPanel {
         // expand/collapse, the filter observer) — re-flattening here would walk
         // the whole expanded tree on every frame.
         let theme = *theme::get(cx);
-        // The dock is the row's last card, so it keeps the card gutter on
-        // every open side: beside its neighbour, at the window's right edge
-        // and at its bottom edge.
-        let gutter = crate::theme::tokens::panel::gutter(&theme);
+        // A flat dock, flush with the window's right and bottom edges and with
+        // the column beside it, like the sidebar on the other side.
         div()
             .id("project-panel")
             .debug_selector(|| "project-panel".into())
@@ -1711,9 +1709,6 @@ impl Render for ProjectPanel {
             .w(self.width)
             .min_w(px(PANEL_MIN_W))
             .h_full()
-            .pl(gutter)
-            .pr(gutter)
-            .pb(gutter)
             .flex()
             .flex_col()
             .min_h_0()
@@ -1727,17 +1722,15 @@ impl Render for ProjectPanel {
                 .absolute()
                 .top_0()
                 .bottom_0()
-                // Sit on the card's left border (the gutter, minus half the
-                // handle width), not the panel's outer edge, so the edge
+                // On the dock's leading edge, over its hairline, so the edge
                 // users see is the edge they can grab.
-                .left(gutter - px(3.))
+                .left_0()
                 .w(px(6.))
                 .on_drag(ExplorerResize, |_, _, _, cx| cx.new(|_| ExplorerDragGhost)),
             )
-            // The dock reads as a rounded card, like the Git/Usage cards in
-            // the main column. The popups stay outside this clipped shell so
-            // they are not cut off at its corners.
-            // Over a full-window wallpaper the card is glass, like the pages.
+            // A flat dock with a hairline on its leading edge. The popups stay
+            // outside this clipped shell so they are not cut off at its edges.
+            // Over a full-window wallpaper the pane is glass, like the pages.
             .child(
                 div()
                     .flex_1()
@@ -1747,6 +1740,7 @@ impl Render for ProjectPanel {
                     .overflow_hidden()
                     .dock_card(
                         &theme,
+                        crate::ui::style::surface::PaneEdge::Leading,
                         div()
                             .size_full()
                             .flex()

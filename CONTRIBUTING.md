@@ -25,7 +25,7 @@ what we expect from changes, and how to get them merged.
 ### Prerequisites
 
 - [Rust](https://rustup.rs/) (1.94+ preferred)
-- Xcode command line tools (the app renders with Metal on macOS)
+- Xcode command line tools (the app renders with Metal on macOS). With Swift 6 and the macOS 15 SDK or newer (Xcode 16+), debug builds, including `bacon run` and `cargo check -p orbit-pi`, also build the bundled computer-use helper; without them the build prints a warning, skips the helper, and Orbit shows computer use as not installed. An unchanged helper isn't rebuilt, so macOS keeps its Screen Recording / Accessibility grants across rebuilds; set `ORBIT_DEV_SIGN_ID` to an Apple Development identity to keep them across helper changes too. Running the packaged app does not require a compiler or SDK.
 - The [pi coding agent CLI](https://github.com/earendil-works/pi) installed and
   authenticated — Orbit drives pi as a child process, so live tests and the app
   need it. Tests that require `pi` skip cleanly when it is absent.

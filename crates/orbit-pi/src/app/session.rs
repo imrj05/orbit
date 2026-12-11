@@ -1,17 +1,17 @@
 use super::composer_ops::CompletionIntent;
 use super::mcp_ui::QuotaPopupTab;
 use super::*;
-use crate::ui::button::{Button, ButtonVariant};
 use crate::context_meter::context_ring;
 use crate::quota::{canonical_provider, is_five_hour_window, note_should_render, QuotaHeadline};
 use crate::theme::tokens::{
-    panel, popover, ButtonSize, DynamicSpacing, IconSize, Radius, StyledExt, TextSize,
+    panel, popover, ButtonSize, DynamicSpacing, IconSize, Motion, Radius, StyledExt, TextSize,
 };
 use crate::ui::button::IconButton;
+use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::button::{ButtonGroup, SegmentFill};
 use crate::ui::feedback::{progress_bar, ProgressSize, ProgressTrack};
 use crate::ui::popover::PopoverExt;
-use crate::ui::popover::{dropdown_below, DropdownAlign};
+use crate::ui::popover::{dropdown_below_on, DropdownAlign};
 use crate::ui::prelude::*;
 use crate::ui::style::surface::SurfaceExt;
 use gpui::{Div, Stateful};
@@ -64,19 +64,18 @@ const QUOTA_REFRESH_MIN_SPIN: Duration = Duration::from_millis(450);
 const QUOTA_REFRESH_TIMEOUT: Duration = Duration::from_millis(4000);
 
 /// Top-bar provider-quota popover width: room for a provider name, its plan
-/// badge, and a window row.
-const QUOTA_POPOVER_W: f32 = 320.;
+/// badge, and a window row. The same width the menu-bar panel takes, so the one
+/// shared card renders at one density rather than two.
+const QUOTA_POPOVER_W: f32 = crate::menubar::PANEL_W;
 /// Largest total height of the quota popover before its card list scrolls.
 const QUOTA_POPOVER_MAX_H: f32 = 460.;
-
-/// How much a hidden provider card is dimmed inside the popover's "Hidden"
-/// group: present and readable, but visibly out of the active list.
-const HIDDEN_CARD_DIM: f32 = 0.6;
-/// The session-details dock's card width, and the horizontal room its card
-/// gutters take: [`panel::gutter`] beside the chat column and again at the
-/// window's right edge (6px each at the default density), like the Explorer.
-pub(super) const SESSION_DETAILS_W: f32 = 320.;
-pub(super) const SESSION_DETAILS_GUTTER: f32 = 12.;
+/// The popover header's vertical padding, and the hairline under it. The body's
+/// height cap subtracts this row, so it has to be one number the header and the
+/// cap both read.
+const QUOTA_HEADER_PAD_Y: f32 = 10.;
+/// The session-details dock's width: a flat pane flush with the chat column
+/// and the window's right edge, like the Explorer.
+pub(super) const SESSION_DETAILS_W: f32 = 332.;
 /// The details card's header row, matching the Explorer's header height.
 pub(super) const SESSION_DETAILS_HEADER_H: f32 = 40.;
 /// One inspector row in the details panel (a minimum: rows grow with the UI
@@ -811,8 +810,27 @@ impl OrbitApp {
         self.is_compacting = false;
         let transcript = std::mem::replace(&mut self.transcript, Transcript::new());
         let widgets = std::mem::take(&mut self.extension_widgets);
+        // The host and any unanswered app-control card stay with the session:
+        // parking keeps its grants (the card reopens when it is shown again).
+        // A parked session streams no preview; its dock state goes with it.
+        #[cfg(target_os = "macos")]
+        let computer_dock = self.take_computer_dock();
+        #[cfg(target_os = "macos")]
+        let computer = self.computer.take();
+        #[cfg(target_os = "macos")]
+        let computer_access = self.computer_access.take();
+        #[cfg(target_os = "macos")]
+        {
+            self.computer_access_focus_pending = false;
+        }
         let parked = ParkedSession {
             client,
+            #[cfg(target_os = "macos")]
+            computer,
+            #[cfg(target_os = "macos")]
+            computer_access,
+            #[cfg(target_os = "macos")]
+            computer_dock,
             accounts: self.provider_accounts.selection(),
             transcript,
             busy,
@@ -975,12 +993,6 @@ impl OrbitApp {
         // autocomplete menu first, then settings, popovers, then a running
         // agent.
         if self.lightbox.take().is_some() {
-            cx.notify();
-            return;
-        }
-        // The selection toolbar never takes the keyboard, so its Escape
-        // arrives here; it closes before anything underneath.
-        if self.transcript.close_selection_toolbar(window) {
             cx.notify();
             return;
         }
@@ -1745,6 +1757,8 @@ impl OrbitApp {
             // to date (its events drain every tick); anything buffered in
             // the process channel streams in from the next tick on.
             self.adopt_client(parked.client);
+            #[cfg(target_os = "macos")]
+            self.adopt_computer_host(parked.computer, parked.computer_access, parked.computer_dock);
             self.transcript = parked.transcript;
             self.turns = parked.turns;
             self.push_turn_records(cx);
@@ -1931,6 +1945,7 @@ impl OrbitApp {
     pub(super) fn open_session_details(&mut self, cx: &mut Context<Self>) {
         self.session_details_open = true;
         self.subagent_dock_open = false;
+        self.computer_dock_open = false;
         // The quota popover floats over the dock; do not leave it hanging.
         self.quota_popup_open = false;
         // One right dock at a time.
@@ -2114,6 +2129,7 @@ impl OrbitApp {
         self.worktrees_open = false;
         self.session_details_open = false;
         self.subagent_dock_open = false;
+        self.computer_dock_open = false;
         // Files is another main-area feature; leave it for the Git card.
         self.close_files(cx);
         // Review owns the right dock and would otherwise show beside the Git
@@ -2181,6 +2197,7 @@ impl OrbitApp {
         // One right dock at a time.
         self.session_details_open = false;
         self.subagent_dock_open = false;
+        self.computer_dock_open = false;
         self.sidepane.update(cx, |pane, cx| pane.show_review(cx));
     }
 
@@ -2191,6 +2208,7 @@ impl OrbitApp {
         self.worktrees_open = false;
         self.session_details_open = false;
         self.subagent_dock_open = false;
+        self.computer_dock_open = false;
         // Files is another main-area feature; leave it for the Usage card.
         self.close_files(cx);
         self.usage.update(cx, |page, cx| page.open(cx));
@@ -2486,12 +2504,7 @@ impl OrbitApp {
             // A committed rename confirms itself with a check that pops in
             // beside the new title.
             .children(rename_saved.then(|| Self::rename_check(theme, cx)))
-            .children(self.generate_title_button(
-                "sess-generate-title",
-                theme,
-                this.clone(),
-                None,
-            ))
+            .children(self.generate_title_button("sess-generate-title", theme, this.clone(), None))
             .child(
                 IconButton::new("sess-edit-title", "icons/pencil.svg")
                     .tip(tr!("explorer.rename"))
@@ -2803,7 +2816,11 @@ impl OrbitApp {
                     .children(no_session)
                     .children(name_block),
             )
-            .child(environment.border_t_1().border_color(theme.hairline_subtle()))
+            .child(
+                environment
+                    .border_t_1()
+                    .border_color(theme.hairline_subtle()),
+            )
             .child(model_section)
             .child(context_section)
             .children(activity_section)
@@ -2812,20 +2829,15 @@ impl OrbitApp {
             .children(identifiers)
             .child(div().flex_none().h(DynamicSpacing::Base08.px(&theme)));
 
-        // The dock reads as a rounded card beside the chat, like the Explorer:
-        // the card gutter beside the chat, at the window's right edge and at
-        // its bottom, then a flat surface with a hairline — glass over a
-        // full-window wallpaper, like the pages.
-        let gutter = crate::theme::tokens::panel::gutter(&theme);
+        // A flat dock like the Explorer: flush with the window's edges and
+        // the chat, a hairline on its leading edge, glass over a full-window
+        // wallpaper like the pages.
         div()
             .id("session-details-panel")
             .debug_selector(|| "session-details-panel".into())
             .flex_none()
-            .w(px(SESSION_DETAILS_GUTTER + SESSION_DETAILS_W))
+            .w(px(SESSION_DETAILS_W))
             .h_full()
-            .pl(gutter)
-            .pr(gutter)
-            .pb(gutter)
             .flex()
             .flex_col()
             .min_h_0()
@@ -2839,6 +2851,7 @@ impl OrbitApp {
                     .overflow_hidden()
                     .dock_card(
                         &theme,
+                        crate::ui::style::surface::PaneEdge::Leading,
                         div()
                             .size_full()
                             .flex()
@@ -3088,7 +3101,7 @@ impl OrbitApp {
         let header = div()
             .flex_none()
             .px(DynamicSpacing::Base12.px(&theme))
-            .py(px(10.))
+            .py(px(QUOTA_HEADER_PAD_Y))
             .border_b_1()
             .border_color(theme.hairline())
             .flex()
@@ -3120,8 +3133,16 @@ impl OrbitApp {
         // flexible child collapses and the cards get clipped instead (the
         // same reason the model picker's list carries its own `max_h`).
         // Ordinary children keep it independent of measured-layout sizing.
-        let header_h = ButtonSize::Medium.height(&theme) + px(21.);
-        let body_max_h = px(QUOTA_POPOVER_MAX_H) - header_h;
+        let header_h = ButtonSize::Medium.height(&theme) + px(QUOTA_HEADER_PAD_Y * 2. + 1.);
+        let now = chrono::Local::now().timestamp_millis();
+        // The popover's own hairline comes out of the cap too: it is a
+        // border-box, so the pane under the header has `cap - edge` to live in.
+        let body_max_h = px(QUOTA_POPOVER_MAX_H) - header_h - px(1.);
+        // Switching panes replaces the whole body and changes the popover's
+        // height, so the new pane fades in on the layout clock instead of
+        // appearing between two frames. Keyed by the tab: a quota update while
+        // one pane is open keeps the same clock and does not replay it.
+        let body_id = format!("quota-popup-body-{}", tab.as_str());
         let body: AnyElement = match tab {
             QuotaPopupTab::Providers => {
                 let mut cards = div()
@@ -3135,16 +3156,21 @@ impl OrbitApp {
                     .flex_col()
                     .gap(DynamicSpacing::Base08.px(&theme))
                     .children(visible.iter().map(|report| {
-                        quota_provider_card(
+                        // Each provider is its own card, parted from the next by
+                        // the list's gap.
+                        super::menubar_ui::usage_card(
                             self,
                             report,
-                            theme,
+                            self.menubar_prefs.alert_threshold,
+                            now,
                             false,
                             Some(self.quota_visibility_button(
                                 canonical_provider(&report.provider),
                                 false,
                                 cx,
                             )),
+                            true,
+                            theme,
                         )
                     }));
                 if !hidden_reports.is_empty() {
@@ -3153,9 +3179,20 @@ impl OrbitApp {
                 if visible.is_empty() && hidden_reports.is_empty() {
                     cards = cards.child(self.quota_popup_empty(theme, this.clone()));
                 }
-                cards.into_any_element()
+                // The pane arrives on its own node, not inside a wrapper: an
+                // extra box would stop the scroll region shrinking to the space
+                // the cap leaves under the header.
+                crate::motion::arrive(cards, body_id, &theme, Motion::Layout)
             }
-            QuotaPopupTab::Mcp => self.mcp_popup_panel(theme, body_max_h, this.clone(), cx),
+            QuotaPopupTab::Mcp => crate::motion::arrive(
+                div()
+                    .w_full()
+                    .min_h_0()
+                    .child(self.mcp_popup_panel(theme, body_max_h, this.clone(), cx)),
+                body_id,
+                &theme,
+                Motion::Layout,
+            ),
         };
 
         let popup = div()
@@ -3190,9 +3227,12 @@ impl OrbitApp {
             .child(body);
 
         // The chip sits in the top bar, so the popover hangs below it,
-        // end-aligned with the chip's right edge.
+        // end-aligned with the chip's right edge. It enters on `Travel`: this is
+        // a panel of data that moves as a whole, not a menu that follows the
+        // pointer.
         Some(
-            dropdown_below(
+            dropdown_below_on(
+                Motion::Travel,
                 DropdownAlign::End,
                 popover::MENU_OFFSET,
                 popup,
@@ -3254,6 +3294,7 @@ impl OrbitApp {
     fn quota_popup_empty(&self, theme: Theme, this: Entity<OrbitApp>) -> AnyElement {
         div()
             .w_full()
+            .px(DynamicSpacing::Base12.px(&theme))
             .py(DynamicSpacing::Base16.px(&theme))
             .flex()
             .flex_col()
@@ -3273,8 +3314,8 @@ impl OrbitApp {
             )
             .child(
                 Button::keyed("quota-empty-mcp", ButtonVariant::Primary)
-.size(ButtonSize::Compact)
-.render(&theme)
+                    .size(ButtonSize::Compact)
+                    .render(&theme)
                     .debug_selector(|| "quota-empty-mcp".to_string())
                     .on_mouse_up(MouseButton::Left, move |_, _, cx| {
                         this.update(cx, |app, cx| {
@@ -3333,20 +3374,26 @@ impl OrbitApp {
                     ),
             );
         if open {
+            // The card dims its own mark and meters (`usage_card`'s `hidden`): a
+            // whole-card opacity would take the name and the numbers under the
+            // contrast floor, and those are what a hidden provider is still
+            // worth reading for.
             group = group.children(reports.iter().map(|report| {
                 div()
                     .w_full()
-                    .opacity(HIDDEN_CARD_DIM)
-                    .child(quota_provider_card(
+                    .child(super::menubar_ui::usage_card(
                         self,
                         report,
-                        theme,
+                        self.menubar_prefs.alert_threshold,
+                        chrono::Local::now().timestamp_millis(),
                         true,
                         Some(self.quota_visibility_button(
                             canonical_provider(&report.provider),
                             true,
                             cx,
                         )),
+                        false,
+                        theme,
                     ))
             }));
         }
@@ -3742,6 +3789,7 @@ impl OrbitApp {
             // One right dock at a time.
             self.session_details_open = false;
             self.subagent_dock_open = false;
+            self.computer_dock_open = false;
         }
         self.sidepane.update(cx, |pane, cx| pane.toggle(cx));
         cx.notify();
@@ -3846,6 +3894,7 @@ impl OrbitApp {
             self.sidepane.update(cx, |pane, cx| pane.close(cx));
             self.session_details_open = false;
             self.subagent_dock_open = false;
+            self.computer_dock_open = false;
         }
         cx.notify();
     }
@@ -4258,7 +4307,7 @@ impl OrbitApp {
 /// The used fraction at which a quota meter turns `warning`.
 const QUOTA_WARN_FRACTION: f32 = 0.75;
 
-fn quota_tint(fraction: f32, theme: Theme) -> Hsla {
+pub(super) fn quota_tint(fraction: f32, theme: Theme) -> Hsla {
     if fraction >= 0.9 {
         theme.error
     } else if fraction >= QUOTA_WARN_FRACTION {
@@ -4270,7 +4319,7 @@ fn quota_tint(fraction: f32, theme: Theme) -> Hsla {
 
 /// Amount text for the quota surfaces: whole amounts drop the decimals so a
 /// balance reads `110 CNY`, not `110.00 CNY`.
-fn quota_amount(value: f64) -> String {
+pub(super) fn quota_amount(value: f64) -> String {
     if value.fract() == 0.0 {
         format!("{value:.0}")
     } else {
@@ -4283,13 +4332,22 @@ fn quota_amount(value: f64) -> String {
 /// Past a week the countdown stops helping, and a timestamp in the past is
 /// stale, so both fall back to the absolute local time the Settings card
 /// shows. `now_ms` is injected to keep the label a pure function.
-fn quota_reset_hint(resets_at: i64, now_ms: i64) -> String {
+pub(super) fn quota_reset_hint(resets_at: i64, now_ms: i64) -> String {
+    let remaining = resets_at.saturating_sub(now_ms);
+    match quota_duration_hint(remaining) {
+        Some(hint) => tr!("session.resets_in", hint = hint),
+        None => tr!("session.resets_at", time = format_epoch_ms(resets_at)),
+    }
+}
+
+/// A span from now as a short countdown (`in 3h 12m`), or `None` when it is
+/// in the past or a week or more away — where a countdown stops helping.
+fn quota_duration_hint(remaining: i64) -> Option<String> {
     const MINUTE: i64 = 60_000;
     const HOUR: i64 = 60 * MINUTE;
     const DAY: i64 = 24 * HOUR;
-    let remaining = resets_at.saturating_sub(now_ms);
     let hint = if remaining <= 0 {
-        return tr!("session.resets_at", time = format_epoch_ms(resets_at));
+        return None;
     } else if remaining < MINUTE {
         tr!("session.in_lt_1m")
     } else if remaining < HOUR {
@@ -4311,9 +4369,33 @@ fn quota_reset_hint(resets_at: i64, now_ms: i64) -> String {
             tr!("session.in_days_hours", days = days, hours = hours)
         }
     } else {
-        return tr!("session.resets_at", time = format_epoch_ms(resets_at));
+        return None;
     };
-    tr!("session.resets_in", hint = hint)
+    Some(hint)
+}
+
+/// The pace line under a meter: whether the window lasts until it resets at
+/// the rate used so far. `None` when the provider gave too little to tell
+/// (see [`crate::quota::pace`]).
+fn quota_pace_line(
+    window: &orbit_rpc::QuotaWindow,
+    now_ms: i64,
+    theme: Theme,
+) -> Option<AnyElement> {
+    let (text, color) = match crate::quota::pace(window, now_ms)? {
+        crate::quota::Pace::Lasts => (tr!("session.pace_lasts"), theme.text_secondary),
+        crate::quota::Pace::RunsOut { in_ms } => (
+            tr!("session.pace_runs_out", hint = quota_duration_hint(in_ms)?),
+            theme.warning,
+        ),
+    };
+    Some(
+        div()
+            .text_size(TextSize::XSmall.px(&theme))
+            .text_color(color)
+            .child(text)
+            .into_any_element(),
+    )
 }
 
 /// One provider card in the top-bar quota popover: a raised block carrying
@@ -4322,7 +4404,7 @@ fn quota_reset_hint(resets_at: i64, now_ms: i64) -> String {
 /// the normalized report carries (windows, balances, note, error) and names
 /// the provider by id only, never a bespoke label. `action` is the caller's
 /// hide/show toggle, dropped into the header's trailing edge.
-fn quota_provider_card(
+pub(super) fn quota_provider_card(
     app: &OrbitApp,
     report: &QuotaReport,
     theme: Theme,
@@ -4332,24 +4414,41 @@ fn quota_provider_card(
     let name = providers::provider_display_name(&report.provider);
     let amount = quota_amount;
 
+    // The same header as the metered blocks beside it
+    // (`menubar_ui::block_header`): a bare mark, then the name at Default/500,
+    // ellipsized, so an errored or unsupported provider reads as one of the
+    // list rather than as a box among rows.
     let mut header = div()
+        .w_full()
         .flex()
         .items_center()
-        .gap(px(7.))
-        .child(icon_dyn(
-            provider_icon(&report.provider),
-            IconSize::Small.px(&theme),
-            provider_mark_color(&report.provider, &theme, theme.text_muted),
-        ))
+        .gap(DynamicSpacing::Base06.px(&theme))
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(hidden, |mark| mark.opacity(super::menubar_ui::HIDDEN_CARD_DIM))
+                .child(icon_dyn(
+                    provider_icon(&report.provider),
+                    IconSize::Small.px(&theme),
+                    provider_mark_color(&report.provider, &theme, theme.text_muted),
+                )),
+        )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_size(TextSize::Small.px(&theme))
+                .overflow_hidden()
+                .id(ElementId::Name(
+                    format!("quota-name-{}", report.provider).into(),
+                ))
+                .tip(name.clone())
+                .text_size(TextSize::Default.px(&theme))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_primary)
-                .child(name),
+                .child(crate::ui::text::EllipsizedLine::new(name)),
         );
     if let Some(plan) = &report.plan {
         header = header.child(app.provider_badge(
@@ -4379,10 +4478,10 @@ fn quota_provider_card(
         .border_color(theme.hairline())
         .bg(theme.overlay)
         .px(DynamicSpacing::Base12.px(&theme))
-        .py(px(10.))
+        .py(DynamicSpacing::Base06.px(&theme))
         .flex()
         .flex_col()
-        .gap(DynamicSpacing::Base08.px(&theme))
+        .gap(DynamicSpacing::Base04.px(&theme))
         .child(header);
 
     for window in &report.windows {
@@ -4437,16 +4536,17 @@ fn quota_provider_card(
                 None,
             ));
         }
+        let now_ms = chrono::Local::now().timestamp_millis();
         if let Some(resets_at) = window.resets_at {
             row = row.child(
                 div()
                     .text_size(TextSize::XSmall.px(&theme))
                     .text_color(theme.text_secondary)
-                    .child(quota_reset_hint(
-                        resets_at,
-                        chrono::Local::now().timestamp_millis(),
-                    )),
+                    .child(quota_reset_hint(resets_at, now_ms)),
             );
+        }
+        if let Some(pace) = quota_pace_line(window, now_ms, theme) {
+            row = row.child(pace);
         }
         block = block.child(row);
     }
@@ -4483,6 +4583,18 @@ fn quota_provider_card(
         );
     }
 
+    // A held-back reading (the provider rate-limited the bridge, or no
+    // session is running) says when it was taken instead of passing as live.
+    if let Some(fetched) =
+        crate::quota::stale_since(report, chrono::Local::now().timestamp_millis())
+    {
+        block = block.child(
+            div()
+                .text_size(TextSize::XSmall.px(&theme))
+                .text_color(theme.text_muted)
+                .child(tr!("session.quota_as_of", time = format_epoch_ms(fetched))),
+        );
+    }
     if let Some(error) = &report.error {
         block = block.child(
             div()

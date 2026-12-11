@@ -126,7 +126,7 @@ function buildJsonLd(version?: string) {
         },
         sameAs: [
           SITE.github,
-          `https://x.com/${SITE.twitter.replace(/^@/, "")}`,
+          SITE.twitterUrl,
         ],
         email: SITE.email,
         contactPoint: {
@@ -181,7 +181,7 @@ function buildJsonLd(version?: string) {
         })),
         sameAs: [
           SITE.github,
-          `https://x.com/${SITE.twitter.replace(/^@/, "")}`,
+          SITE.twitterUrl,
         ],
       },
     ],

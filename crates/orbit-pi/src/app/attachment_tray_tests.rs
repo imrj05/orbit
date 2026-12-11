@@ -63,7 +63,7 @@ struct TrayProbe {
 impl Render for TrayProbe {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.app.update(cx, |app, cx| {
-            div().w(px(720.)).children(app.attachments_row(cx))
+            div().w(px(720.)).children(app.attachments_row(*crate::theme::get(cx), cx))
         })
     }
 }
@@ -117,7 +117,7 @@ fn the_count_header_and_clear_appear_only_for_a_real_tray(cx: &mut gpui::TestApp
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             assert!(
-                app.attachments_row(cx).is_none(),
+                app.attachments_row(*crate::theme::get(cx), cx).is_none(),
                 "an emptied tray is not rendered at all"
             );
             assert!(!app.send_has_payload(cx), "nothing left to send");

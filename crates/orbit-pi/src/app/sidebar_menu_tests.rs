@@ -313,6 +313,7 @@ fn row_menus_list_each_entry_once_and_disable_moves_at_the_edges() {
         reorderable: true,
         can_move_up: false,
         can_move_down: true,
+        controlling: false,
         cursor: Default::default(),
     };
     let items = session_menu_items(&menu);
@@ -341,6 +342,7 @@ fn task_menu_offers_clone_and_project_menu_offers_rename() {
         reorderable: false,
         can_move_up: false,
         can_move_down: false,
+        controlling: false,
         cursor: Default::default(),
     };
     let items: Vec<_> = session_menu_items(&menu)

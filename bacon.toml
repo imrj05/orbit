@@ -15,7 +15,10 @@ need_git_repo = false
 on_change_strategy = "kill_then_restart"
 watch = [
     "crates/orbit-pi/src",
-    "crates/orbit-rpc/src"
+    "crates/orbit-rpc/src",
+    "contrib/orbit-computer-use-helper",
+    "contrib/orbit-computer-use-extension",
+    "scripts/build-computer-use.sh"
 ]
 
 [jobs.check]
@@ -28,7 +31,10 @@ command = [
 need_git_repo = false
 watch = [
     "crates/orbit-pi/src",
-    "crates/orbit-rpc/src"
+    "crates/orbit-rpc/src",
+    "contrib/orbit-computer-use-helper",
+    "contrib/orbit-computer-use-extension",
+    "scripts/build-computer-use.sh"
 ]
 
 [keybindings]

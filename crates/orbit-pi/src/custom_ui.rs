@@ -389,7 +389,8 @@ impl Render for CustomUi {
             .px(DynamicSpacing::Base12.px(&theme))
             .py(DynamicSpacing::Base12.px(&theme))
             .rounded(panel::RADIUS.px(&theme))
-            .bg(theme.code_bg)
+            // A code well on the dialog's glass, never an opaque slab on it.
+            .bg(theme.inspector_well(theme.code_bg))
             .border_1()
             .border_color(theme.hairline())
             .min_h(px(f32::from(line_height)))

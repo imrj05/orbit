@@ -702,6 +702,29 @@ impl UsageIndex {
     }
 }
 
+/// Color ordinals indexed by the scan's model ids. Assign across the *whole*
+/// catalog, sorted by provider id + raw model id (never display label, usage
+/// rank or interner order). Sorting, filtering and date changes cannot recolor
+/// a model; rescans of the same identities produce the same assignment.
+///
+/// Adding/removing identities can shift later ordinals. The theme's finite
+/// categorical palette repeats beyond its supported slots; no persistence or
+/// hash collisions are involved within one palette's worth of identities.
+pub fn model_color_slots(index: &UsageIndex) -> Vec<usize> {
+    let mut catalog: Vec<_> = index.models.iter().enumerate().collect();
+    catalog.sort_by_key(|(_, model)| {
+        (
+            index.providers[model.provider as usize].id.as_str(),
+            model.id.as_str(),
+        )
+    });
+    let mut slots = vec![0; catalog.len()];
+    for (slot, (model, _)) in catalog.into_iter().enumerate() {
+        slots[model] = slot;
+    }
+    slots
+}
+
 // ── filters ────────────────────────────────────────────────────────────────
 
 /// Which requests the cache filter keeps. A request is "cached" when part of
@@ -1094,7 +1117,13 @@ impl Interner {
 
 /// Provider id → its display label. Provider ids are already the names pi
 /// reports (`anthropic`, `github-copilot`), so the label only title-cases them.
+/// An extra account (`openai-codex~work`) is labeled by its provider and the
+/// account name, so a provider row never prints the raw alias id.
 pub fn provider_label(id: &str) -> String {
+    if let Some((base, slug)) = crate::provider_accounts::split_alias(id) {
+        let label = crate::provider_accounts::alias_label(id).unwrap_or_else(|| slug.to_string());
+        return format!("{} · {label}", provider_label(base));
+    }
     match id {
         "" => "unknown".into(),
         "chatgpt" => "ChatGPT".into(),

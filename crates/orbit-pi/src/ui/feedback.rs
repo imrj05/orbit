@@ -67,7 +67,7 @@ fn spinning_icon(
         .flex_none()
         .size(size.into())
         .text_color(color);
-    if theme.reduce_motion() {
+    if theme.loops_paused() {
         return svg.into_any_element();
     }
     svg.with_animation(id, Animation::new(looping::SPIN).repeat(), |svg, delta| {
@@ -102,7 +102,7 @@ pub(crate) fn refresh_glyph(
         .flex_none()
         .size(size)
         .text_color(theme.accent_text);
-    if theme.reduce_motion() {
+    if theme.loops_paused() {
         return svg.into_any_element();
     }
     svg.with_animation(
@@ -245,8 +245,6 @@ pub(crate) enum ProgressSize {
     Small,
     /// 5px — a meter in a popover row.
     Medium,
-    /// 6px — a meter that is the row's subject (Usage).
-    Large,
 }
 
 impl ProgressSize {
@@ -254,7 +252,6 @@ impl ProgressSize {
         match self {
             Self::Small => px(4.),
             Self::Medium => px(5.),
-            Self::Large => px(6.),
         }
     }
 }

@@ -519,16 +519,22 @@ impl Dialog {
                     ),
             );
 
-        let mut card = div()
+        let card = div()
             .id("dialog-card")
             .debug_selector(|| "dialog-card".to_string())
-            .w_full()
-            .mb(DynamicSpacing::Base08.px(&theme))
-            .floating_card_surface(
+            .w_full();
+        // Inline (a select above the editor) the card is a band on the
+        // composer's tray, which is its surface; otherwise it floats.
+        let card = if self.is_inline() {
+            card
+        } else {
+            card.mb(DynamicSpacing::Base08.px(&theme)).floating_card_surface(
                 &theme,
                 theme.accent.opacity(0.3),
                 theme.surface_elevated,
             )
+        };
+        let mut card = card
             .flex()
             .flex_col()
             .overflow_hidden()

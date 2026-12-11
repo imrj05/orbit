@@ -1,6 +1,5 @@
 use super::format::*;
 use super::*;
-use crate::ui::button::{Button, ButtonVariant};
 use crate::git_panel::widgets::check_box;
 use crate::motion::Hover;
 use crate::quota::note_should_render;
@@ -9,6 +8,8 @@ use crate::theme::tokens::{
     DynamicSpacing, HeadlineSize, IconSize, Radius, TextSize, BORDER_WIDTH,
 };
 use crate::theme::MotionPreference;
+use crate::ui::banner::{Banner, BannerTone};
+use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::button::{ButtonGroup, SegmentFill};
 use crate::ui::chip::{Badge, BadgeFill, ChipButton, ChipStyle};
 use crate::ui::feedback::{progress_bar, ProgressSize, ProgressTrack};
@@ -16,7 +17,7 @@ use crate::ui::field::search_field;
 use crate::ui::field::TextField;
 use crate::ui::popover::{popover_picker, PopoverExt};
 use crate::ui::prelude::*;
-use crate::ui::banner::{Banner, BannerTone};
+use crate::ui::style::text::{section_count, section_label};
 use crate::ui::style::surface::SurfaceExt;
 use gpui::{canvas, Bounds, DispatchPhase, Div, Hitbox, HitboxBehavior, MouseMoveEvent, Stateful};
 
@@ -47,7 +48,9 @@ fn font_options_with_current(available: &[String], current: &str) -> Vec<String>
 #[derive(Clone)]
 pub(super) enum PluginAction {
     Install,
-    Update { source: String },
+    Update {
+        source: String,
+    },
     /// Ask through the confirm prompt, then remove the package.
     Remove {
         source: String,
@@ -55,7 +58,10 @@ pub(super) enum PluginAction {
         name: String,
     },
     /// Install a package that is configured but missing from disk.
-    InstallOne { source: String, project: bool },
+    InstallOne {
+        source: String,
+        project: bool,
+    },
     /// Flip a package's `autoload` state so it stops loading (or loads
     /// again) on pi's next start or `/reload`.
     ToggleEnabled {
@@ -63,7 +69,9 @@ pub(super) enum PluginAction {
         project: bool,
         enabled: bool,
     },
-    SetScope { project: bool },
+    SetScope {
+        project: bool,
+    },
     Refresh,
     /// Restart pi so a package change loads now.
     RestartPi,
@@ -741,13 +749,7 @@ impl OrbitApp {
                         div()
                             .pl(DynamicSpacing::Base20.px(&theme))
                             .pb(DynamicSpacing::Base08.px(&theme))
-                            .child(
-                                div()
-                                    .text_size(TextSize::Default.px(&theme))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_primary)
-                                    .child(tr!("settings.settings")),
-                            ),
+                            .child(section_label(tr!("settings.settings"), &theme)),
                     )
                     // Keep the navigation reachable at short window heights.
                     .child(
@@ -816,21 +818,25 @@ impl OrbitApp {
                                         ))
                                         .child(
                                             div()
+                                                .debug_selector(move || {
+                                                    format!("settings-nav-label-{label_key}")
+                                                })
                                                 .flex_1()
                                                 .min_w_0()
-                                                .truncate()
+                                                .overflow_hidden()
                                                 .text_color(if selected {
                                                     theme.text_primary
                                                 } else {
                                                     theme.text_secondary
                                                 })
-                                                .child(label.to_string()),
-                                        )
-                                        .when(section == SettingsSection::RemoteHosts, |row| {
-                                            row.child(crate::ui::chip::experimental_badge(
-                                                &theme,
-                                            ))
-                                        });
+                                                .child(crate::ui::text::EllipsizedLine::new(
+                                                    label.clone(),
+                                                )),
+                                        );
+                                    // No status badge here: the label needs
+                                    // the row's width (Remote hosts read
+                                    // "Remote ho:" beside one). The page
+                                    // header carries Experimental and its note.
                                     // The open section holds its wash; the
                                     // others fade it in under the pointer.
                                     let row = if selected {
@@ -976,7 +982,7 @@ impl OrbitApp {
                     .max_w(px(CONTENT_MAX_W))
                     .mx_auto()
                     .flex_none()
-                            .child(
+                    .child(
                         div()
                             .w_full()
                             .px(DynamicSpacing::Base24.px(&theme))
@@ -1217,9 +1223,10 @@ impl OrbitApp {
                             .text_color(theme.text_primary)
                             .child(title.to_string()),
                     )
-                    .when(self.settings_section == SettingsSection::RemoteHosts, |line| {
-                        line.child(crate::ui::chip::experimental_badge(&theme))
-                    }),
+                    .when(
+                        self.settings_section == SettingsSection::RemoteHosts,
+                        |line| line.child(crate::ui::chip::experimental_badge(&theme)),
+                    ),
             )
             // One line: the description sits in the pinned header, and a
             // wrapped sentence there is measured as a single line while it
@@ -1246,15 +1253,18 @@ impl OrbitApp {
                     .child(subtitle),
             )
             // What "Experimental" means here, said once on the page itself.
-            .when(self.settings_section == SettingsSection::RemoteHosts, |header| {
-                header.child(
-                    div()
-                        .debug_selector(|| "remote-hosts-experimental-note".to_string())
-                        .text_size(TextSize::Small.px(&theme))
-                        .text_color(theme.text_muted)
-                        .child(tr!("remote_hosts.experimental_note")),
-                )
-            })
+            .when(
+                self.settings_section == SettingsSection::RemoteHosts,
+                |header| {
+                    header.child(
+                        div()
+                            .debug_selector(|| "remote-hosts-experimental-note".to_string())
+                            .text_size(TextSize::Small.px(&theme))
+                            .text_color(theme.text_muted)
+                            .child(tr!("remote_hosts.experimental_note")),
+                    )
+                },
+            )
             // The build facts in one quiet line, in place of a board row each.
             .when(about, |header| {
                 header.child(
@@ -1355,6 +1365,7 @@ impl OrbitApp {
                     rows.push(updates);
                 }
                 rows.push(self.notification_rows(theme, this.clone()));
+                rows.push(self.usage_alert_rows(theme, this.clone(), cx));
                 rows.push(self.export_rows(theme, this.clone()));
                 // The last group is the escape hatch: a clean relaunch kills
                 // every live run, so it sits below the preferences rather than
@@ -1393,7 +1404,7 @@ impl OrbitApp {
             SettingsSection::Runtime => self.runtime_rows(theme, this.clone(), cx),
             SettingsSection::Agent => self.agent_rows(theme, this.clone(), cx),
             SettingsSection::Worktrees => self.worktree_settings_rows(theme, this.clone(), cx),
-            SettingsSection::GitAccounts => self.git_accounts_rows(theme, this.clone()),
+            SettingsSection::GitAccounts => self.git_accounts_rows(theme, this.clone(), cx),
             // Rendered by `skills_ui::render_skills_page`, not the card body.
             SettingsSection::Skills => Vec::new(),
             // Rendered by `subagents_ui::render_subagents_page`.
@@ -1429,23 +1440,25 @@ impl OrbitApp {
                     None,
                     Some(self.connection_status(theme)),
                 ));
-                about.push(self.setting_row(
-                    theme,
-                    &tr!("settings.source"),
-                    Some(&tr!(
-                        "settings.open_source_under_apache_2_0_code_issues_and_rel"
-                    )),
-                    None,
-                    Some(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(DynamicSpacing::Base06.px(&theme))
-                            .child(self.repo_star_button(theme, cx))
-                            .child(self.about_github_button(theme))
-                            .into_any_element(),
+                about.push(
+                    self.setting_row(
+                        theme,
+                        &tr!("settings.source"),
+                        Some(&tr!(
+                            "settings.open_source_under_apache_2_0_code_issues_and_rel"
+                        )),
+                        None,
+                        Some(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(DynamicSpacing::Base06.px(&theme))
+                                .child(self.repo_star_button(theme, cx))
+                                .child(self.about_github_button(theme))
+                                .into_any_element(),
+                        ),
                     ),
-                ));
+                );
                 vec![self.settings_group(theme, about)]
             }
             SettingsSection::ReportBug => self.bug_report_rows(theme, cx),
@@ -1492,17 +1505,20 @@ impl OrbitApp {
         // A filter chip in the toolbar's button language: `surface_elevated` + a
         // hairline when off, the standard `selection` fill when on — never an
         // accent wash, which is reserved for the favorite stars themselves.
-        ChipButton::new("models-favorites-filter", ChipStyle::Outlined { inset: false })
-            .size(ButtonSize::Large)
-            .icon("icons/star.svg")
-            .label(tr!("settings.favorites"))
-            .checked(self.models_favorites_only)
-            .on_mouse_up(&theme, {
-                let this = this.clone();
-                move |_, _, cx| {
-                    this.update(cx, |app, cx| app.toggle_models_favorites_only(cx));
-                }
-            })
+        ChipButton::new(
+            "models-favorites-filter",
+            ChipStyle::Outlined { inset: false },
+        )
+        .size(ButtonSize::Large)
+        .icon("icons/star.svg")
+        .label(tr!("settings.favorites"))
+        .checked(self.models_favorites_only)
+        .on_mouse_up(&theme, {
+            let this = this.clone();
+            move |_, _, cx| {
+                this.update(cx, |app, cx| app.toggle_models_favorites_only(cx));
+            }
+        })
     }
 
     /// Refresh pi's provider/model catalog (`pi update --models`).
@@ -1511,28 +1527,30 @@ impl OrbitApp {
         // reload it. The catalog is pi's own data, so this is the one control
         // that fetches new providers/models rather than filtering what we have.
         Button::keyed("models-update", ButtonVariant::Secondary)
-.size(ButtonSize::Large)
-.faded(&theme, |button| button
-                .when(self.models_refreshing, |button| button.opacity(0.6))
-                .on_mouse_up(MouseButton::Left, {
-                    let this = this.clone();
-                    move |_, _, cx| {
-                        this.update(cx, |app, cx| app.models_refresh(cx));
-                    }
-                })
-                .child(refresh_glyph(
-                    "models-update-spin",
-                    ButtonSize::Large.icon_size().px(&theme),
-                    self.models_refreshing,
-                    theme.text_secondary,
-                    theme,
-                ))
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_secondary)
-                        .child(tr!("settings.models_update")),
-                ))
+            .size(ButtonSize::Large)
+            .faded(&theme, |button| {
+                button
+                    .when(self.models_refreshing, |button| button.opacity(0.6))
+                    .on_mouse_up(MouseButton::Left, {
+                        let this = this.clone();
+                        move |_, _, cx| {
+                            this.update(cx, |app, cx| app.models_refresh(cx));
+                        }
+                    })
+                    .child(refresh_glyph(
+                        "models-update-spin",
+                        ButtonSize::Large.icon_size().px(&theme),
+                        self.models_refreshing,
+                        theme.text_secondary,
+                        theme,
+                    ))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text_secondary)
+                            .child(tr!("settings.models_update")),
+                    )
+            })
     }
 
     /// The shared new-session default, above the model catalog: the model
@@ -1660,27 +1678,15 @@ impl OrbitApp {
     /// A section label on the Providers & models page, with its count.
     fn provider_section_label(&self, label: String, count: usize, theme: Theme) -> AnyElement {
         // The same label register as `settings_section`, with the group's
-        // count trailing in muted ink.
+        // count trailing in its quiet ink.
         div()
             .w_full()
             .px(DynamicSpacing::Base04.px(&theme))
             .flex()
-            .items_baseline()
+            .items_center()
             .gap(DynamicSpacing::Base06.px(&theme))
-            .child(
-                div()
-                    .text_size(TextSize::Default.px(&theme))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text_primary)
-                    .child(label),
-            )
-            .child(
-                div()
-                    .text_size(TextSize::Small.px(&theme))
-                    .font(crate::usage::view::num_font())
-                    .text_color(theme.text_muted)
-                    .child(count.to_string()),
-            )
+            .child(section_label(label, &theme))
+            .child(section_count(count, &theme))
             .into_any_element()
     }
 
@@ -1789,6 +1795,7 @@ impl OrbitApp {
         let source = package.source.clone();
         let project = package.scope == PackageScope::Project;
         let name = package.name.clone();
+        let scope = package.scope.label();
 
         let mut badges = div()
             .flex()
@@ -1845,7 +1852,7 @@ impl OrbitApp {
             let toggle_source = source.clone();
             let toggle_enabled = package.enabled;
             actions = actions.child(switch(
-                format!("plugin-toggle-{source}"),
+                format!("plugin-toggle-{scope}-{source}"),
                 package.enabled,
                 &theme,
                 move |_, cx| {
@@ -1865,7 +1872,7 @@ impl OrbitApp {
             // fix: install it. Update and Remove only make sense on disk.
             if package.installed {
                 actions = actions.child(self.plugin_button(
-                    format!("plugin-update-{source}"),
+                    format!("plugin-update-{scope}-{source}"),
                     &tr!("settings.update"),
                     false,
                     PluginButtonSize::Compact,
@@ -1879,7 +1886,7 @@ impl OrbitApp {
                 ));
             } else {
                 actions = actions.child(self.plugin_button(
-                    format!("plugin-reinstall-{source}"),
+                    format!("plugin-reinstall-{scope}-{source}"),
                     &tr!("settings.install"),
                     false,
                     PluginButtonSize::Compact,
@@ -1894,7 +1901,7 @@ impl OrbitApp {
                 ));
             }
             actions = actions.child(self.plugin_button(
-                format!("plugin-remove-{source}"),
+                format!("plugin-remove-{scope}-{source}"),
                 &tr!("settings.remove"),
                 false,
                 PluginButtonSize::Compact,
@@ -2250,22 +2257,24 @@ impl OrbitApp {
             theme,
         );
         let refresh_button = Button::keyed("providers-refresh", ButtonVariant::Secondary)
-.size(ButtonSize::Large)
-.faded(&theme, |button| button
-                .when(self.providers_refreshing, |button| button.opacity(0.6))
-                .on_mouse_up(MouseButton::Left, {
-                    let this = this.clone();
-                    move |_, _, cx| {
-                        this.update(cx, |app, cx| app.provider_refresh(cx));
-                    }
-                })
-                .child(refresh_icon)
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_secondary)
-                        .child(tr!("settings.refresh")),
-                ));
+            .size(ButtonSize::Large)
+            .faded(&theme, |button| {
+                button
+                    .when(self.providers_refreshing, |button| button.opacity(0.6))
+                    .on_mouse_up(MouseButton::Left, {
+                        let this = this.clone();
+                        move |_, _, cx| {
+                            this.update(cx, |app, cx| app.provider_refresh(cx));
+                        }
+                    })
+                    .child(refresh_icon)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text_secondary)
+                            .child(tr!("settings.refresh")),
+                    )
+            });
 
         let add_button = Button::new("providers-add", ButtonVariant::Primary)
             .size(ButtonSize::Large)
@@ -3948,11 +3957,7 @@ impl OrbitApp {
                 id,
                 label,
             } => self.account_editor_open(provider, name, Some((id, label)), window, cx),
-            ProviderAction::RemoveAccount {
-                id,
-                label,
-                alias,
-            } => {
+            ProviderAction::RemoveAccount { id, label, alias } => {
                 self.request_confirm(
                     super::confirm_ui::PendingConfirm::RemoveAccount { id, label, alias },
                     cx,
@@ -3994,8 +3999,8 @@ impl OrbitApp {
         let body = self.provider_quota_section(&view, theme)?;
 
         let close = Button::keyed("provider-usage-close", ButtonVariant::Secondary)
-.size(ButtonSize::Large)
-.render(&theme)
+            .size(ButtonSize::Large)
+            .render(&theme)
             .on_mouse_up(MouseButton::Left, {
                 let this = this.clone();
                 move |_, _, cx| {
@@ -4130,14 +4135,12 @@ impl OrbitApp {
             );
         }
         if let Some(error) = &editor.error {
-            body = body.child(
-                Banner::note(BannerTone::Error, error.clone(), &theme),
-            );
+            body = body.child(Banner::note(BannerTone::Error, error.clone(), &theme));
         }
 
         let cancel = Button::keyed("provider-key-close", ButtonVariant::Secondary)
-.size(ButtonSize::Large)
-.render(&theme)
+            .size(ButtonSize::Large)
+            .render(&theme)
             .on_mouse_up(MouseButton::Left, {
                 let this = this.clone();
                 move |_, _, cx| {
@@ -4294,19 +4297,22 @@ impl OrbitApp {
             let selected = editor.api == api;
             let this = this.clone();
             api_chips = api_chips.child(
-                ChipButton::new(format!("provider-api-{api}"), ChipStyle::Outlined { inset: false })
-                    .size(ButtonSize::Default)
-                    .label(api)
-                    .mono()
-                    .selected(selected)
-                    .on_mouse_up(&theme, move |_, _, cx| {
-                        this.update(cx, |app, cx| {
-                            if let Some(editor) = app.provider_editor.as_mut() {
-                                editor.api = api.to_string();
-                                cx.notify();
-                            }
-                        });
-                    }),
+                ChipButton::new(
+                    format!("provider-api-{api}"),
+                    ChipStyle::Outlined { inset: false },
+                )
+                .size(ButtonSize::Default)
+                .label(api)
+                .mono()
+                .selected(selected)
+                .on_mouse_up(&theme, move |_, _, cx| {
+                    this.update(cx, |app, cx| {
+                        if let Some(editor) = app.provider_editor.as_mut() {
+                            editor.api = api.to_string();
+                            cx.notify();
+                        }
+                    });
+                }),
             );
         }
 
@@ -4430,29 +4436,29 @@ impl OrbitApp {
         let cancel = {
             let this = this.clone();
             Button::keyed("provider-editor-cancel", ButtonVariant::Secondary)
-.size(ButtonSize::Large)
-.render(&theme)
-            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                this.update(cx, |app, cx| {
-                    app.provider_editor = None;
-                    cx.notify();
-                });
-            })
-            .child(
-                div()
-                    .text_color(theme.text_secondary)
-                    .child(tr!("settings.cancel")),
-            )
+                .size(ButtonSize::Large)
+                .render(&theme)
+                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                    this.update(cx, |app, cx| {
+                        app.provider_editor = None;
+                        cx.notify();
+                    });
+                })
+                .child(
+                    div()
+                        .text_color(theme.text_secondary)
+                        .child(tr!("settings.cancel")),
+                )
         };
         let save = {
             let this = this.clone();
             Button::new("provider-editor-save", ButtonVariant::Primary)
                 .size(ButtonSize::Large)
                 .label(if editing {
-                            tr!("settings.save_changes")
-                        } else {
-                            tr!("settings.add_provider")
-                        })
+                    tr!("settings.save_changes")
+                } else {
+                    tr!("settings.add_provider")
+                })
                 .on_mouse_up(&theme, move |_, window, cx| {
                     this.update(cx, |app, cx| app.provider_save(window, cx));
                 })
@@ -4517,18 +4523,14 @@ impl OrbitApp {
                     .flex()
                     .flex_col()
                     .gap(DynamicSpacing::Base02.px(&theme))
-                    .child(
-                        div()
-                            .text_size(TextSize::Default.px(&theme))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_primary)
-                            .child(label.to_string()),
-                    )
+                    .child(section_label(label, &theme))
+                    // The description belongs to the label: one quiet header
+                    // over the board, never louder than the name it explains.
                     .children(desc.map(|desc| {
                         div()
                             .min_w_0()
-                            .text_size(TextSize::Default.px(&theme))
-                            .text_color(theme.text_secondary)
+                            .text_size(TextSize::Small.px(&theme))
+                            .text_color(theme.text_muted)
                             .whitespace_normal()
                             .child(desc.to_string())
                     })),
@@ -4612,8 +4614,8 @@ impl OrbitApp {
     /// project's GitHub page in the OS browser.
     pub(super) fn about_github_button(&self, theme: Theme) -> AnyElement {
         Button::keyed("about-github", ButtonVariant::Secondary)
-.size(ButtonSize::Medium)
-.render(&theme)
+            .size(ButtonSize::Medium)
+            .render(&theme)
             .child(icon(
                 "icons/arrow-up-right.svg",
                 ButtonSize::Medium.icon_size().px(&theme),
@@ -4830,6 +4832,148 @@ impl OrbitApp {
             Some(&tr!("settings.notifications_description")),
             rows,
         )
+    }
+
+    /// Settings → General → Usage: the menu-bar title (macOS) and quota
+    /// alerts with their threshold. Alerts travel the notification channels
+    /// above, so those switches decide how an alert arrives.
+    pub(super) fn usage_alert_rows(
+        &self,
+        theme: Theme,
+        this: Entity<OrbitApp>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let prefs = &self.menubar_prefs;
+        let mut rows = Vec::new();
+        if cfg!(target_os = "macos") {
+            rows.push(self.setting_row(
+                theme,
+                &tr!("settings.menu_bar_usage"),
+                Some(&tr!("settings.menu_bar_usage_hint")),
+                None,
+                Some(self.settings_toggle(
+                    "menubar-title-toggle",
+                    prefs.show_title,
+                    theme,
+                    this.clone(),
+                    Self::toggle_menu_bar_title,
+                )),
+            ));
+            if prefs.show_title {
+                let choices = self.pinned_provider_choices();
+                let selected = prefs
+                    .pinned_provider
+                    .as_ref()
+                    .and_then(|pinned| choices.iter().position(|id| id == pinned))
+                    .map_or(0, |ix| ix + 1);
+                let mut options = vec![tr!("settings.menu_bar_follows_auto").to_string()];
+                options.extend(
+                    choices
+                        .iter()
+                        .map(|id| crate::providers::provider_display_name(id)),
+                );
+                let label = options[selected].clone();
+                rows.push(self.setting_row(
+                    theme,
+                    &tr!("settings.menu_bar_follows"),
+                    Some(&tr!("settings.menu_bar_follows_hint")),
+                    None,
+                    Some(self.select_control(
+                        "menubar-pinned-provider",
+                        SettingsSelect::PinnedProvider,
+                        label,
+                        options,
+                        selected,
+                        theme,
+                        this.clone(),
+                        cx,
+                    )),
+                ));
+            }
+        }
+        rows.push(self.setting_row(
+            theme,
+            &tr!("settings.usage_alerts"),
+            Some(&tr!("settings.usage_alerts_hint")),
+            None,
+            Some(self.settings_toggle(
+                "usage-alerts-toggle",
+                prefs.alerts,
+                theme,
+                this.clone(),
+                Self::toggle_usage_alerts,
+            )),
+        ));
+        if prefs.alerts {
+            let mut group = ButtonGroup::new(SegmentFill::Selected);
+            for (index, threshold) in crate::quota_alerts::THRESHOLDS.into_iter().enumerate() {
+                let this = this.clone();
+                group = group.segment(
+                    ("usage-alert-threshold", index),
+                    format!("{threshold}%"),
+                    threshold == prefs.alert_threshold,
+                    move |_, _, cx| {
+                        this.update(cx, |app, cx| app.set_usage_alert_threshold(threshold, cx))
+                    },
+                );
+            }
+            rows.push(self.setting_row(
+                theme,
+                &tr!("settings.usage_alert_threshold"),
+                Some(&tr!("settings.usage_alert_threshold_hint")),
+                None,
+                Some(group.render(&theme).into_any_element()),
+            ));
+        }
+        self.settings_section_desc(
+            theme,
+            &tr!("settings.usage_section"),
+            Some(&tr!("settings.usage_section_description")),
+            rows,
+        )
+    }
+
+    /// Providers the menu-bar title can follow: every account with a usage
+    /// reading, plus the pinned one while it has none (so the control still
+    /// names it instead of falling back to Automatic on its own). Render and
+    /// apply both read this, so an index always means the same provider.
+    fn pinned_provider_choices(&self) -> Vec<String> {
+        let mut choices: Vec<String> = self
+            .quota
+            .usage_reports(&self.model_provider)
+            .into_iter()
+            .map(|report| report.provider.clone())
+            .collect();
+        choices.sort();
+        choices.dedup();
+        if let Some(pinned) = &self.menubar_prefs.pinned_provider {
+            if !choices.contains(pinned) {
+                choices.push(pinned.clone());
+            }
+        }
+        choices
+    }
+
+    pub(super) fn toggle_menu_bar_title(&mut self, cx: &mut Context<Self>) {
+        self.menubar_prefs.show_title = !self.menubar_prefs.show_title;
+        self.menubar_prefs.persist();
+        // The heartbeat puts the title up or takes it down on its next beat.
+        cx.notify();
+    }
+
+    pub(super) fn toggle_usage_alerts(&mut self, cx: &mut Context<Self>) {
+        self.menubar_prefs.alerts = !self.menubar_prefs.alerts;
+        self.menubar_prefs.persist();
+        // Check at once: a window already past the threshold alerts now.
+        self.quota_alerts_checked = None;
+        cx.notify();
+    }
+
+    fn set_usage_alert_threshold(&mut self, threshold: u8, cx: &mut Context<Self>) {
+        self.menubar_prefs.alert_threshold = threshold;
+        self.menubar_prefs.persist();
+        self.quota_alerts_checked = None;
+        cx.notify();
     }
 
     /// Flip the desktop channel, ask for permission on the way on, and
@@ -5175,7 +5319,7 @@ impl OrbitApp {
                 );
             }
             div()
-                .bg(theme.code_bg)
+                .bg(theme.page_fill(theme.code_bg))
                 .rounded(panel::RADIUS.px(&theme))
                 .px(DynamicSpacing::Base12.px(&theme))
                 .py(DynamicSpacing::Base08.px(&theme))
@@ -5604,13 +5748,16 @@ impl OrbitApp {
         cx: &Context<Self>,
     ) -> AnyElement {
         let Some(model) = self.default_model_entry() else {
-            return ChipButton::new("default-thinking-select", ChipStyle::Outlined { inset: false })
-                .size(SELECT_CHIP_SIZE)
-                .selector("default-thinking-select")
-                .label(tr!("settings.pi_default"))
-                .caret(false)
-                .disabled(true)
-                .render(&theme);
+            return ChipButton::new(
+                "default-thinking-select",
+                ChipStyle::Outlined { inset: false },
+            )
+            .size(SELECT_CHIP_SIZE)
+            .selector("default-thinking-select")
+            .label(tr!("settings.pi_default"))
+            .caret(false)
+            .disabled(true)
+            .render(&theme);
         };
         let mut options: Vec<String> = vec![tr!("settings.pi_default")];
         options.extend(
@@ -6472,7 +6619,12 @@ impl OrbitApp {
 
     /// The accent dropdown: each option a dot of the accent it would give the
     /// palette on screen.
-    fn accent_select(&self, theme: Theme, this: Entity<OrbitApp>, cx: &Context<Self>) -> AnyElement {
+    fn accent_select(
+        &self,
+        theme: Theme,
+        this: Entity<OrbitApp>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let current = theme::appearance_prefs(cx).accent_color;
         let selected = theme::AccentColor::ALL
             .iter()
@@ -6482,7 +6634,10 @@ impl OrbitApp {
             "accent-color-select",
             SettingsSelect::Accent,
             accent_label(current),
-            theme::AccentColor::ALL.into_iter().map(accent_label).collect(),
+            theme::AccentColor::ALL
+                .into_iter()
+                .map(accent_label)
+                .collect(),
             selected,
             theme,
             this,
@@ -6668,32 +6823,37 @@ impl OrbitApp {
                 let path = paths[next].clone();
                 keyboard_this.update(cx, |app, cx| app.apply_library_background(path, cx));
             })
-            .children(self.wallpaper_library.iter().enumerate().map(|(index, image)| {
-                let this = this.clone();
-                let path = image.path.clone();
-                let face = background_face(theme);
-                let face = if image.thumb_ready {
-                    face.child(
-                        gpui::img(image.thumb.clone())
-                            .size_full()
-                            .object_fit(gpui::ObjectFit::Cover),
-                    )
-                } else {
-                    // Until its thumbnail is made: a plain well, not a blank hole.
-                    face.bg(theme.card_fill(theme.surface_secondary))
-                };
-                background_tile(
-                    format!("library-{index}"),
-                    current == Some(index),
-                    image.name.clone(),
-                    face,
-                    theme,
-                    move |_, cx| {
-                        let path = path.clone();
-                        this.update(cx, |app, cx| app.apply_library_background(path, cx));
-                    },
-                )
-            }))
+            .children(
+                self.wallpaper_library
+                    .iter()
+                    .enumerate()
+                    .map(|(index, image)| {
+                        let this = this.clone();
+                        let path = image.path.clone();
+                        let face = background_face(theme);
+                        let face = if image.thumb_ready {
+                            face.child(
+                                gpui::img(image.thumb.clone())
+                                    .size_full()
+                                    .object_fit(gpui::ObjectFit::Cover),
+                            )
+                        } else {
+                            // Until its thumbnail is made: a plain well, not a blank hole.
+                            face.bg(theme.card_fill(theme.surface_secondary))
+                        };
+                        background_tile(
+                            format!("library-{index}"),
+                            current == Some(index),
+                            image.name.clone(),
+                            face,
+                            theme,
+                            move |_, cx| {
+                                let path = path.clone();
+                                this.update(cx, |app, cx| app.apply_library_background(path, cx));
+                            },
+                        )
+                    }),
+            )
             .into_any_element()
     }
 
@@ -7072,7 +7232,10 @@ impl OrbitApp {
         this: Entity<OrbitApp>,
         settings: &crate::wallpaper::WallpaperSettings,
     ) -> Vec<AnyElement> {
-        if !crate::wallpaper::desktop_frost_available(&theme, crate::theme::os_reduce_transparency()) {
+        if !crate::wallpaper::desktop_frost_available(
+            &theme,
+            crate::theme::os_reduce_transparency(),
+        ) {
             return vec![self.setting_row(
                 theme,
                 &tr!("wallpaper.desktop_unavailable"),
@@ -7297,13 +7460,7 @@ impl OrbitApp {
                 .flex()
                 .flex_col()
                 .gap(DynamicSpacing::Base06.px(&theme))
-                .child(
-                    div()
-                        .text_size(TextSize::XSmall.px(&theme))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
-                        .child(label.to_uppercase()),
-                )
+                .child(section_label(label, &theme))
                 .child(body)
                 .into_any_element()
         };
@@ -7753,6 +7910,7 @@ impl OrbitApp {
                 "%",
             ),
             SettingsSelect::Language
+            | SettingsSelect::PinnedProvider
             | SettingsSelect::SuggestionsModel
             | SettingsSelect::ReportModel
             | SettingsSelect::UiFontFamily
@@ -7896,55 +8054,53 @@ impl OrbitApp {
             .items_end()
             // dropdown anchored below the chip when open
             .children(self.settings_select_popup(kind, size, options, selected, theme, &this, cx))
-            .child(
-                {
-                    let chip = ChipButton::new(id, ChipStyle::Outlined { inset: false })
-                        .size(size)
-                        .label(label)
-                        .open(open)
-                        .selector(id);
-                    let chip = match model_provider {
-                        Some(provider) => chip.leading(icon_dyn(
-                            provider_icon(provider),
-                            context_menu::ICON.px(&theme),
-                            provider_mark_color(provider, &theme, theme.text_muted),
-                        )),
-                        None => match self
-                            .select_marks(kind, cx)
-                            .and_then(|marks| marks.get(selected).copied())
-                        {
-                            Some(mark) => chip.leading(select_mark(mark, &theme)),
-                            None => chip,
-                        },
-                    };
-                    chip.on_mouse_up(&theme, move |_, window, cx| {
-                        chip_this.update(cx, |app, cx| {
-                            // A dismissal from this same click's mouse-down
-                            // must not immediately re-open (see
-                            // `toggle_workspace_menu`).
-                            if app.menu_dismissed_at.swallows() {
-                                return;
-                            }
-                            if app.settings_select == Some(kind) {
-                                app.settings_select = None;
-                            } else {
-                                app.settings_select = Some(kind);
-                                // Open with the cursor on the chosen option,
-                                // scrolled into view in the list below.
-                                app.settings_select_highlight = Some(selected);
-                                app.settings_select_scroll
-                                    .scroll_to_item(selected, ScrollStrategy::Center);
-                                app.settings_select_query.clear();
-                                app.settings_filter
-                                    .update(cx, |filter, cx| filter.clear(cx));
-                                let handle = app.settings_filter.read(cx).focus_handle(cx);
-                                window.focus(&handle);
-                            }
-                            cx.notify();
-                        });
-                    })
-                },
-            )
+            .child({
+                let chip = ChipButton::new(id, ChipStyle::Outlined { inset: false })
+                    .size(size)
+                    .label(label)
+                    .open(open)
+                    .selector(id);
+                let chip = match model_provider {
+                    Some(provider) => chip.leading(icon_dyn(
+                        provider_icon(provider),
+                        context_menu::ICON.px(&theme),
+                        provider_mark_color(provider, &theme, theme.text_muted),
+                    )),
+                    None => match self
+                        .select_marks(kind, cx)
+                        .and_then(|marks| marks.get(selected).copied())
+                    {
+                        Some(mark) => chip.leading(select_mark(mark, &theme)),
+                        None => chip,
+                    },
+                };
+                chip.on_mouse_up(&theme, move |_, window, cx| {
+                    chip_this.update(cx, |app, cx| {
+                        // A dismissal from this same click's mouse-down
+                        // must not immediately re-open (see
+                        // `toggle_workspace_menu`).
+                        if app.menu_dismissed_at.swallows() {
+                            return;
+                        }
+                        if app.settings_select == Some(kind) {
+                            app.settings_select = None;
+                        } else {
+                            app.settings_select = Some(kind);
+                            // Open with the cursor on the chosen option,
+                            // scrolled into view in the list below.
+                            app.settings_select_highlight = Some(selected);
+                            app.settings_select_scroll
+                                .scroll_to_item(selected, ScrollStrategy::Center);
+                            app.settings_select_query.clear();
+                            app.settings_filter
+                                .update(cx, |filter, cx| filter.clear(cx));
+                            let handle = app.settings_filter.read(cx).focus_handle(cx);
+                            window.focus(&handle);
+                        }
+                        cx.notify();
+                    });
+                })
+            })
             .into_any_element()
     }
 
@@ -8003,11 +8159,15 @@ impl OrbitApp {
         // popup lives inside a 0×0 anchor div, so the available height is 0 and
         // the list collapses to nothing. Give it an explicit height computed
         // from the row count instead (one picker entry per row plus the
-        // list's vertical padding, capped at the old 220 px max) — a real
-        // viewport. Rows and height share `row_h`, so they cannot drift.
+        // list's vertical padding, capped at `SELECT_MAX_VISIBLE_ROWS`) — a
+        // real viewport. Rows and height share `row_h`, so they cannot drift.
+        // The cap counts rows rather than pixels so the whole dark palette
+        // catalog shows without scrolling, and a larger UI font keeps the
+        // same number of visible rows instead of fewer.
+        const SELECT_MAX_VISIBLE_ROWS: usize = 8;
         let row_h = picker::entry_height(&theme);
         let list_pad_y = picker::list_padding_y(&theme);
-        let list_h = (row_h * rows.len() as f32 + list_pad_y * 2.).min(px(220.));
+        let list_h = row_h * rows.len().min(SELECT_MAX_VISIBLE_ROWS) as f32 + list_pad_y * 2.;
         let list: AnyElement = if empty {
             div()
                 .w_full()
@@ -8475,6 +8635,16 @@ impl OrbitApp {
                 cx.notify();
                 return true;
             }
+            SettingsSelect::PinnedProvider => {
+                let pinned = ix
+                    .checked_sub(1)
+                    .and_then(|ix| self.pinned_provider_choices().get(ix).cloned());
+                self.menubar_prefs.pinned_provider = pinned;
+                self.menubar_prefs.persist();
+                // The heartbeat retitles the status item on its next beat.
+                cx.notify();
+                return true;
+            }
             _ => {}
         }
         use crate::theme::{Language, FONT_SIZES, SPACING_DENSITIES};
@@ -8507,6 +8677,7 @@ impl OrbitApp {
             | SettingsSelect::SubagentModel
             | SettingsSelect::RetentionMode
             | SettingsSelect::RetentionDays
+            | SettingsSelect::PinnedProvider
             | SettingsSelect::AccessMode
             | SettingsSelect::DarkTheme
             | SettingsSelect::LightTheme
@@ -8567,9 +8738,10 @@ impl OrbitApp {
         self.open_settings(cx);
     }
 
-    fn focus_settings_back(&mut self, window: &mut Window, cx: &App) {
+    pub(super) fn focus_settings_back(&mut self, window: &mut Window, cx: &App) {
         if !self.settings_open {
-            self.settings_return_focus.capture(&self.settings_back_focus, window, cx);
+            self.settings_return_focus
+                .capture(&self.settings_back_focus, window, cx);
         }
         window.focus(&self.settings_back_focus);
     }
@@ -8612,7 +8784,11 @@ impl OrbitApp {
         self.close_settings_with_focus(window, cx);
     }
 
-    pub(super) fn close_settings_with_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_settings_with_focus(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut opener = std::mem::take(&mut self.settings_return_focus);
         if self.close_settings(cx) {
             self.return_focus(opener.take(), window, cx);
@@ -8659,7 +8835,8 @@ impl OrbitApp {
         // were, so the next arrow/Enter still reads the pane on screen.
         self.set_settings_section(section, cx);
         if self.settings_section == section && !self.settings_search.read(cx).text().is_empty() {
-            self.settings_search.update(cx, |search, cx| search.clear(cx));
+            self.settings_search
+                .update(cx, |search, cx| search.clear(cx));
         }
         cx.notify();
     }
@@ -8719,7 +8896,10 @@ impl OrbitApp {
         // previous page happened to be scrolled to.
         self.settings_content_scroll
             .set_offset(point(px(0.), px(0.)));
-        if let Some(index) = SETTINGS_SECTIONS.iter().position(|entry| entry.0 == section) {
+        if let Some(index) = SETTINGS_SECTIONS
+            .iter()
+            .position(|entry| entry.0 == section)
+        {
             self.settings_nav_cursor = index;
             self.settings_nav_scroll.scroll_to_item(index);
         }
@@ -8840,9 +9020,9 @@ impl OrbitApp {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    crate::plugins::set_enabled(&source, scope, enabled, &workspace)
-                })
+                .spawn(
+                    async move { crate::plugins::set_enabled(&source, scope, enabled, &workspace) },
+                )
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.plugin_action = None;
@@ -9787,12 +9967,11 @@ fn select_mark(mark: SelectMark, theme: &Theme) -> Div {
             .items_center()
             .child(div().flex_none().w(size * 0.5).h_full().bg(sidebar))
             .child(
-                div().flex_1().flex().justify_center().child(
-                    div()
-                        .size(size * 0.45)
-                        .rounded_full()
-                        .bg(accent),
-                ),
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .child(div().size(size * 0.45).rounded_full().bg(accent)),
             ),
         SelectMark::Accent(color) => div()
             .flex_none()
@@ -10086,6 +10265,7 @@ mod theme_catalog_tests {
                     vec![
                         theme::ThemeId::Orbit,
                         theme::ThemeId::OrbitDarker,
+                        theme::ThemeId::OrbitCarbon,
                         theme::ThemeId::OrbitCobalt,
                         theme::ThemeId::OrbitAzure,
                         theme::ThemeId::Flexoki,
@@ -10270,8 +10450,7 @@ mod about_banner_tests {
             "the mark has a definite box, not one the decoded asset supplies"
         );
         assert!(
-            (mark.origin.y + mark.size.height / 2. - (text.origin.y + text.size.height / 2.))
-                .abs()
+            (mark.origin.y + mark.size.height / 2. - (text.origin.y + text.size.height / 2.)).abs()
                 < px(1.),
             "the mark is centred on the identity text: {mark:?} beside {text:?}"
         );

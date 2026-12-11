@@ -170,10 +170,12 @@ const QUOTA_ENTRY_BOOTSTRAP_INTERVAL: Duration = Duration::from_secs(3);
 const QUOTA_ENTRY_BOOTSTRAP_POLLS: u8 = 10;
 
 /// Rows in the composer's "+" add menu (icon, label key, trailing hint).
-const ADD_MENU_ITEMS: [(&str, &str, &str); 3] = [
+const ADD_MENU_ITEMS: [(&str, &str, &str); 5] = [
     ("icons/image.svg", "composer.attach_image", ""),
     ("icons/file.svg", "composer.attach_file", ""),
     ("icons/at-sign.svg", "composer.mention_file", "@"),
+    ("icons/lock.svg", "composer.manage_computer_use", ""),
+    ("icons/monitor.svg", "composer.computer_use", ""),
 ];
 
 /// Maximum sessions kept alive in the background. Beyond this, the
@@ -197,6 +199,15 @@ const RENAME_FEEDBACK: Duration = Duration::from_millis(1400);
 /// resumes exactly where the stream left off.
 struct ParkedSession {
     client: PiClient,
+    /// The app-control host paired with `client` (parking keeps its grants).
+    #[cfg(target_os = "macos")]
+    computer: Option<crate::computer_use::host::ComputerUseHost>,
+    /// An app-control card this session raised that is still unanswered.
+    #[cfg(target_os = "macos")]
+    computer_access: Option<computer_use_ui::PendingComputerAccess>,
+    /// The session's Computer dock state (steps, last action, auto-open).
+    #[cfg(target_os = "macos")]
+    computer_dock: crate::computer_dock::ComputerDock,
     accounts: crate::provider_accounts::AccountSelection,
     transcript: Transcript,
     busy: bool,
@@ -332,12 +343,31 @@ pub(crate) enum RightDock {
     Details,
     /// The Subagents dock: one entry per opened delegated child (#190).
     Subagents,
+    /// The Computer dock: the agent's window, live, with Stop.
+    Computer,
 }
 
 pub(crate) use crate::ui::dialog::{ModalFocus, ReturnFocus};
 
 pub struct OrbitApp {
     client: Option<PiClient>,
+    /// The app-control relay host paired with `client`: created with a local
+    /// pi, moved with it into and out of `ParkedSession`, and dropped (which
+    /// revokes every grant) whenever the client is dropped or replaced.
+    #[cfg(target_os = "macos")]
+    computer: Option<crate::computer_use::host::ComputerUseHost>,
+    /// The app-control approval card on screen, if any (`computer_use_ui.rs`).
+    #[cfg(target_os = "macos")]
+    computer_access: Option<computer_use_ui::PendingComputerAccess>,
+    /// Focus handle carrying the `ComputerApproval` key context.
+    #[cfg(target_os = "macos")]
+    computer_access_focus: FocusHandle,
+    /// Focus the card on the next paint (`tick` has no window).
+    #[cfg(target_os = "macos")]
+    computer_access_focus_pending: bool,
+    /// The answers the card sent, for tests that have no live host.
+    #[cfg(all(test, target_os = "macos"))]
+    computer_answers: Vec<(String, bool)>,
     /// Live state of the active pi process, surfaced in Settings → Runtime.
     runtime: RuntimeStatus,
     /// Guards Settings → General → Reload app: once a replacement process has
@@ -700,6 +730,15 @@ pub struct OrbitApp {
     git_accounts_loading: bool,
     git_accounts_generation: u64,
     gh_latest: GhUpdateStatus,
+    /// Settings → Git Accounts → This repository: the identity form,
+    /// seeded from the repository's own config on every snapshot.
+    git_identity_name: Entity<ComposerInput>,
+    git_identity_email: Entity<ComposerInput>,
+    _git_identity_subs: [Subscription; 2],
+    /// A save / reset is running off-thread.
+    git_identity_busy: bool,
+    /// Why the last save / reset was refused, beside the form.
+    git_identity_error: Option<String>,
     /// Open dropdown on the settings surface (language / font sizes).
     settings_select: Option<SettingsSelect>,
     /// Filter text for the open settings dropdown.
@@ -770,6 +809,15 @@ pub struct OrbitApp {
     /// the transcript itself is the notification then. False when no window
     /// is open at all, so a run that settles then still notifies.
     window_active: bool,
+    /// Held while any session has a run in flight, so macOS does not nap the
+    /// app (and the pi processes it spawned) behind other windows.
+    run_activity: crate::run_activity::RunActivity,
+    /// A parked session had a run in flight on the last heartbeat.
+    background_busy: bool,
+    /// When a repaint that only advanced live clocks (the "Working for…"
+    /// timer, the sidebar's running rows) last went out. Behind another app
+    /// those repaints are held to [`events::LIVE_CLOCK_INTERVAL`].
+    live_clock_painted_at: Option<Instant>,
     /// Sessions whose last turn settled while the user was not reading them,
     /// and why. The sidebar marks each until the session is actually shown in
     /// a foreground window (issue #83). Memory-only on purpose: marking what
@@ -959,6 +1007,12 @@ pub struct OrbitApp {
     clone_test_parent: Option<PathBuf>,
     clone_parent: Option<PathBuf>,
     clone_operation: Option<CloneOperation>,
+    /// The signed-in user's GitHub repositories, read through `gh` each time
+    /// the clone dialog opens; empty when `gh` is missing or signed out.
+    clone_repos: Vec<crate::gh::GhRepoEntry>,
+    clone_repos_task: Option<gpui::Task<()>>,
+    /// Re-renders the clone dialog's repository list as the URL is typed.
+    _clone_url_sub: Subscription,
     /// Create dialog: worktree name.
     worktree_name_input: Entity<ComposerInput>,
     /// Create dialog: new-branch name.
@@ -1161,6 +1215,25 @@ pub struct OrbitApp {
     /// the other docks; its entries ride on the session's transcript, so the
     /// dock shows only while the current session has one.
     subagent_dock_open: bool,
+    /// Whether the Computer dock (the agent's window, live) is open in the
+    /// right dock. App-wide like the others; its state rides on the session
+    /// (`computer_dock`), so it shows only while this session has app control.
+    computer_dock_open: bool,
+    /// The on-screen session's Computer dock: steps, last action, ring.
+    #[cfg(target_os = "macos")]
+    computer_dock: crate::computer_dock::ComputerDock,
+    /// The decoded preview frame the dock paints, and the frames waiting for
+    /// a window to drop them (`computer_dock_ui.rs`).
+    #[cfg(target_os = "macos")]
+    computer_preview: computer_dock_ui::PreviewView,
+    /// The full-control badge window, app-wide (`computer_badge_ui.rs`).
+    #[cfg(target_os = "macos")]
+    computer_badge: computer_badge_ui::BadgeSlot,
+    /// Every chat's grants as Settings → Permissions → Active grants last
+    /// painted them (`computer_grants_ui.rs`): refreshed on the heartbeat
+    /// while that page shows, so a paint never reads a host.
+    #[cfg(target_os = "macos")]
+    computer_active_grants: Vec<computer_grants_ui::ActiveGrantRow>,
     /// Whether the session rename dialog is open.
     session_name_editing: bool,
     session_rename_focus: ModalFocus,
@@ -1253,6 +1326,12 @@ pub struct OrbitApp {
     /// `quota.*` RPC namespace and the bundled bridge extension's session
     /// entries. Empty when nothing has been reported yet.
     quota: QuotaManager,
+    /// Settings → General → Usage in the menu bar (title and alerts).
+    menubar_prefs: crate::menubar::Prefs,
+    /// Which quota alerts have been posted, per window per reset.
+    quota_alerts: crate::quota_alerts::AlertState,
+    /// When the alert rule last ran; it runs every few seconds, not per beat.
+    quota_alerts_checked: Option<Instant>,
     /// The bundled pi extensions (quota bridge + access guard), spawned with
     /// `--extension` on every session process.
     extensions: BundledExtensions,
@@ -1283,6 +1362,15 @@ pub struct OrbitApp {
     /// which the guard also reads fresh on every tool call. Settings →
     /// Permissions writes them; the extension is the only enforcer.
     permission_rules: crate::permissions::Rules,
+    /// Last local computer-use policy read (or the failure, never a guessed default).
+    computer_permissions: Option<Result<crate::computer_permissions::ComputerPermissions, String>>,
+    computer_permissions_busy: bool,
+    computer_grants: permissions_ui::ComputerGrants,
+    /// Policy edits Settings asked for, recorded instead of written (tests).
+    #[cfg(test)]
+    computer_changes: Vec<permissions_ui::ComputerChange>,
+    computer_check_focus: FocusHandle,
+    computer_request_focus: FocusHandle,
     /// Which scope Settings → Permissions is editing: every session, main
     /// sessions only, or one subagent. The page's rows read and write this.
     permission_scope: crate::permissions::Scope,
@@ -2174,15 +2262,25 @@ impl OrbitApp {
         } else {
             Vec::new()
         };
+        #[cfg(target_os = "macos")]
+        let computer = computer_use_ui::start_host(&extensions);
+        #[cfg(target_os = "macos")]
+        let computer_socket = computer.as_ref().map(|host| host.socket_path());
+        #[cfg(not(target_os = "macos"))]
+        let computer_socket: Option<&Path> = None;
         let (client, connect_error) = match extensions.spawn(
             &workspace,
             true,
             &initial_mcp_env,
             initial_trusted,
+            computer_socket,
         ) {
             Ok(client) => (Some(client), String::new()),
             Err(err) => (None, tr!("runtime.pi_spawn_failed", error = err)),
         };
+        // The host only ever serves the pi it was made for.
+        #[cfg(target_os = "macos")]
+        let computer = computer_use_ui::pair_host(computer, client.as_ref());
         let mcp_stamp = mcp.fingerprint();
         let runtime = RuntimeStatus {
             started_at: client.as_ref().map(|_| Instant::now()),
@@ -2278,19 +2376,13 @@ impl OrbitApp {
             })
         };
 
-        // Probe the runtime pieces we need (pi, node, git) so the setup page
-        // can show install commands when something is missing.
-        let deps = onboarding::check_dependencies();
-        // How pi was installed, derived from the launcher the probe already
-        // resolved — no extra `pi --version` spawn at startup.
-        let pi_install = {
-            let mut installation = crate::pi_install::detect_from_bin(onboarding::locate("pi"));
-            installation.version = deps
-                .iter()
-                .find(|dep| dep.bin == "pi")
-                .and_then(|dep| dep.version.clone());
-            installation
-        };
+        // Find the runtime pieces we need (pi, node, git) so the setup page
+        // can show install commands when something is missing. Their versions
+        // load off the UI thread right after (`load_dependency_versions`).
+        let deps = onboarding::locate_dependencies();
+        // How pi was installed, derived from the launcher the lookup already
+        // resolved; its version arrives with the others.
+        let pi_install = crate::pi_install::detect_from_bin(onboarding::locate("pi"));
         let host = platform::host();
 
         // Right side pane: Review (git diff).
@@ -2302,6 +2394,7 @@ impl OrbitApp {
             if pane.read(cx).is_open() {
                 this.project_panel.update(cx, |panel, cx| panel.close(cx));
                 this.subagent_dock_open = false;
+                this.computer_dock_open = false;
             }
             // A full-width Review pane hides the terminal's chat column.
             this.sync_terminal_active(cx);
@@ -2362,6 +2455,7 @@ impl OrbitApp {
                 // whichever path opened it.
                 if panel.read(cx).is_open() {
                     app.subagent_dock_open = false;
+                    app.computer_dock_open = false;
                 }
                 app.record_arrangement(cx);
             }),
@@ -2432,6 +2526,23 @@ impl OrbitApp {
             }
             cx.notify();
         });
+        let identity_input = |id: &'static str, placeholder: &'static str, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                ComposerInput::new(cx)
+                    .with_element_id(id)
+                    .with_placeholder_key(placeholder)
+                    .with_key_context("Composer Picker")
+                    .with_max_lines(1)
+                    .with_wrap(false)
+            })
+        };
+        let git_identity_name =
+            identity_input("git-identity-name", "git_accounts.local_name_placeholder", cx);
+        let git_identity_email =
+            identity_input("git-identity-email", "git_accounts.local_email_placeholder", cx);
+        // Typing changes whether Save is live.
+        let git_identity_subs = [&git_identity_name, &git_identity_email]
+            .map(|input| cx.observe(input, |_, _, cx| cx.notify()));
         // Create / rename / move dialog fields. The create dialog's start
         // point defaults to HEAD (empty input).
         let clone_url_input = cx.new(|cx| {
@@ -2441,6 +2552,11 @@ impl OrbitApp {
                 .with_key_context("Composer CloneDialog")
                 .with_max_lines(1)
                 .with_wrap(false)
+        });
+        let clone_url_sub = cx.observe(&clone_url_input, |this, _, cx| {
+            if matches!(this.worktree_dialog, Some(WorktreeDialog::Clone)) {
+                cx.notify();
+            }
         });
         let clone_name_input = cx.new(|cx| {
             ComposerInput::new(cx)
@@ -2506,6 +2622,16 @@ impl OrbitApp {
         });
         let mut app = Self {
             client,
+            #[cfg(target_os = "macos")]
+            computer,
+            #[cfg(target_os = "macos")]
+            computer_access: None,
+            #[cfg(target_os = "macos")]
+            computer_access_focus: cx.focus_handle(),
+            #[cfg(target_os = "macos")]
+            computer_access_focus_pending: false,
+            #[cfg(all(test, target_os = "macos"))]
+            computer_answers: Vec::new(),
             runtime,
             reloading_app: false,
             rpc_patches,
@@ -2644,6 +2770,11 @@ impl OrbitApp {
             git_accounts_loading: false,
             git_accounts_generation: 0,
             gh_latest: GhUpdateStatus::NotChecked,
+            git_identity_name,
+            git_identity_email,
+            _git_identity_subs: git_identity_subs,
+            git_identity_busy: false,
+            git_identity_error: None,
             settings_select: None,
             settings_filter,
             wallpaper_preset_focus: cx.focus_handle().tab_stop(true),
@@ -2675,6 +2806,9 @@ impl OrbitApp {
             notification_auth: notifications::DesktopAuth::Unknown,
             notification_auth_pending: false,
             window_active: true,
+            run_activity: Default::default(),
+            background_busy: false,
+            live_clock_painted_at: None,
             awaiting_review: HashMap::new(),
             activate_window_pending: false,
             _window_watchers: Vec::new(),
@@ -2754,6 +2888,9 @@ impl OrbitApp {
             clone_test_parent: None,
             clone_parent: None,
             clone_operation: None,
+            clone_repos: Vec::new(),
+            clone_repos_task: None,
+            _clone_url_sub: clone_url_sub,
             worktree_name_input: worktree_name_input.clone(),
             worktree_branch_input: worktree_branch_input.clone(),
             worktree_start_input: worktree_start_input.clone(),
@@ -2833,6 +2970,15 @@ impl OrbitApp {
             refreshing: false,
             session_details_open: false,
             subagent_dock_open: false,
+            computer_dock_open: false,
+            #[cfg(target_os = "macos")]
+            computer_dock: Default::default(),
+            #[cfg(target_os = "macos")]
+            computer_preview: Default::default(),
+            #[cfg(target_os = "macos")]
+            computer_badge: Default::default(),
+            #[cfg(target_os = "macos")]
+            computer_active_grants: Vec::new(),
             session_name_editing: false,
             session_rename_focus: ModalFocus::default(),
             session_rename_target: None,
@@ -2868,6 +3014,9 @@ impl OrbitApp {
             provider_auth_error: None,
             auth: AuthManager::new(),
             quota: QuotaManager::new(),
+            menubar_prefs: crate::menubar::Prefs::load(),
+            quota_alerts: crate::quota_alerts::AlertState::load(),
+            quota_alerts_checked: None,
             extensions,
             project_trust,
             project_trust_prompt,
@@ -2882,6 +3031,13 @@ impl OrbitApp {
             account_switching: false,
             access_mode,
             permission_rules: crate::permissions::Rules::load(),
+            computer_permissions: None,
+            computer_permissions_busy: false,
+            computer_grants: Default::default(),
+            #[cfg(test)]
+            computer_changes: Vec::new(),
+            computer_check_focus: cx.focus_handle().tab_stop(true),
+            computer_request_focus: cx.focus_handle().tab_stop(true),
             permission_scope: crate::permissions::Scope::Any,
             pattern_editor: None,
             permission_agents: Vec::new(),
@@ -3135,6 +3291,7 @@ impl OrbitApp {
         app.refresh_sidebar_branches(cx);
         // Check for a newer pi in the background; a newer release installs
         // itself through pi's own updater (see `pi_update_ui`).
+        app.load_dependency_versions(cx);
         app.check_pi_update_on_launch(cx);
         // Each remote host's sessions for the sidebar; a server that wants a
         // password waits for its group's refresh button.
@@ -3161,8 +3318,12 @@ impl OrbitApp {
     /// registration, so the field starts truthful.
     pub(crate) fn watch_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window_active = window.is_window_active();
+        theme::set_window_frontmost(self.window_active);
         let activation = cx.observe_window_activation(window, |app, window, cx| {
             app.window_active = window.is_window_active();
+            // Live-state loops hold still behind another app (and resume on
+            // the repaint below when the window comes back).
+            theme::set_window_frontmost(app.window_active);
             app.sidebar_shortcut_hints =
                 app.window_active && sidebar::show_session_shortcuts(window.modifiers());
             cx.notify();
@@ -3302,6 +3463,11 @@ impl OrbitApp {
             })
             .cloned()
             .collect();
+        // A remote session's RPC path and title belong to its host, even
+        // when that path happens to match a file in the local store.
+        if self.remote.is_some() {
+            return listed;
+        }
         // An explicit rename lives in memory until the next disk scan; keep
         // the open row in step with the header so the sidebar doesn't lag.
         if let Some(name) = self
@@ -3654,6 +3820,7 @@ enum SideRow {
         name: String,
         count: usize,
         collapsed: bool,
+        status_only: bool,
         status: remote_sessions_ui::RemoteListStatus,
     },
     /// A session on a remote host; opening it resumes it there.
@@ -4320,6 +4487,9 @@ struct SessionMenu {
     /// painted disabled instead of quietly doing nothing.
     can_move_up: bool,
     can_move_down: bool,
+    /// Whether the session holds app-control grants, resolved when the menu
+    /// opens: the menu then offers Stop controlling apps.
+    controlling: bool,
     /// The keyboard cursor over [`session_menu_items`]; ignored by `==`.
     cursor: crate::ui::menu::MenuCursor,
 }
@@ -4791,6 +4961,8 @@ enum SettingsSelect {
     LightTheme,
     /// The accent colour (Settings → Appearance).
     Accent,
+    /// The provider the menu-bar title follows (Settings → General → Usage).
+    PinnedProvider,
 }
 
 // ── feature modules ───────────────────────────────────────────────────────
@@ -4798,10 +4970,19 @@ enum SettingsSelect {
 // wiring. Rendering and feature-specific logic live in child modules; they
 // are descendants of `app`, so they reach private fields/methods directly.
 mod annotations;
+mod file_menu;
 mod ask;
 mod auth_prompt;
 mod bug_report_ui;
 mod composer_ops;
+#[cfg(target_os = "macos")]
+mod computer_badge_ui;
+#[cfg(target_os = "macos")]
+mod computer_dock_ui;
+#[cfg(target_os = "macos")]
+mod computer_grants_ui;
+#[cfg(target_os = "macos")]
+mod computer_use_ui;
 mod confirm_ui;
 mod dialogs;
 mod events;
@@ -4809,6 +4990,7 @@ pub(crate) mod format;
 mod git_accounts_ui;
 mod git_activity_ui;
 mod mcp_ui;
+pub(crate) mod menubar_ui;
 mod new_task;
 mod open_in;
 mod permissions_ui;
@@ -4858,6 +5040,8 @@ mod backdrop_layout_tests;
 mod cancel_tests;
 #[cfg(test)]
 mod composer_chrome_tests;
+#[cfg(test)]
+mod computer_use_tests;
 #[cfg(test)]
 mod first_launch_tests;
 #[cfg(test)]

@@ -1,9 +1,10 @@
 use super::format::*;
-use super::session::{SESSION_DETAILS_GUTTER, SESSION_DETAILS_W};
+use super::session::SESSION_DETAILS_W;
 use super::sidebar::*;
 use super::*;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::prelude::*;
+use crate::ui::style::text::{section_count, section_label};
 
 use crate::commands::{self, CommandId};
 use crate::motion::Hover;
@@ -131,13 +132,7 @@ pub(super) fn titlebar_controls_left(sidebar_visible: bool, sidebar_width: f32) 
 /// expanded terminal. `page` names the destination for the entrance's identity
 /// (`motion::arrive`) — two different pages must never share one animation
 /// clock, or the second would inherit the first's finished fade.
-fn feature_card(
-    theme: Theme,
-    body: AnyElement,
-    trailing_gutter: bool,
-    page: &'static str,
-) -> AnyElement {
-    let gutter = panel::gutter(&theme);
+fn feature_card(theme: Theme, body: AnyElement, page: &'static str) -> AnyElement {
     div()
         .flex_1()
         .min_h_0()
@@ -146,9 +141,8 @@ fn feature_card(
         // shrink and pushes the right dock past the window edge.
         .min_w_0()
         .w_full()
-        .pl(gutter)
-        .pb(gutter)
-        .when(trailing_gutter, |el| el.pr(gutter))
+        // Flat and flush, like the sidebar: no gutter and no corner; one
+        // hairline where the page meets the top bar.
         .child(
             // Over a full-window wallpaper the card is glass and the page
             // inside paints `page_canvas` (clear), so the frost shows; only
@@ -160,11 +154,7 @@ fn feature_card(
                 .overflow_hidden()
                 .page_card(
                     &theme,
-                    // The page ends one inner radius above the card's edge so
-                    // a scrolled buffer never paints through the bottom arcs.
-                    // The band takes the page's own canvas, rounded to the
-                    // card, so it reads as the page and not as a footer.
-                    //
+                    crate::ui::style::surface::PaneEdge::Top,
                     // The entrance fades the page *inside* a card that is
                     // already there: the canvas stays opaque, so nothing flashes
                     // the wallpaper through the swap.
@@ -174,9 +164,7 @@ fn feature_card(
                             .min_h_0()
                             .flex()
                             .flex_col()
-                            .rounded(crate::ui::style::surface::inspector_inner_radius(&theme))
                             .bg(theme.page_canvas())
-                            .pb(crate::ui::style::surface::card_corner_clearance(&theme))
                             .child(body),
                         page,
                         &theme,
@@ -241,6 +229,10 @@ impl Render for OrbitApp {
             self.layout_restored = true;
             self.apply_stored_arrangement(window, cx);
         }
+        // Preview frames the Computer dock replaced: their GPU textures go
+        // now, while there is a window to release them from.
+        #[cfg(target_os = "macos")]
+        self.drop_retired_previews(window);
         if self.session_branch_ready {
             self.session_branch_ready = false;
             self.open_rewind_picker(window, cx);
@@ -291,9 +283,8 @@ impl Render for OrbitApp {
         let show_first_message = self.sidebar_show_first_message;
         let show_updated = self.sidebar_show_updated;
         let show_shortcuts = self.sidebar_shortcut_hints;
-        // Parked (background) sessions mid-run — they keep their row under a
-        // collapsed workspace header, like the open session, so a live task
-        // is never hidden by a collapse. Also drives the running loader.
+        // Parked (background) sessions mid-run: they beat an open group's cap,
+        // light a collapsed group's header lane, and drive the running loader.
         let running_paths: Rc<HashSet<PathBuf>> = Rc::new(
             self.lives
                 .iter()
@@ -352,10 +343,8 @@ impl Render for OrbitApp {
                 })
                 .collect(),
         );
-        let side_rows = Rc::new(self.sidebar_rows(&sidebar_sessions, &pinned));
-        // The section label's count: the local sessions the list shows (a
-        // collapsed group still counts its sessions in its own header).
-        let listed_sessions = sidebar_sessions.len();
+        let (side_rows, listed_sessions) = self.sidebar_rows_with_count(&sidebar_sessions, &pinned);
+        let side_rows = Rc::new(side_rows);
         let old = self.sidebar_list.item_count();
         if old != side_rows.len() {
             self.sidebar_list.splice(0..old, side_rows.len());
@@ -379,7 +368,11 @@ impl Render for OrbitApp {
         // project block to sit in.
         let sessions_reorderable = self.sessions_reorderable();
         let sessions_data = Rc::new(sidebar_sessions);
-        let active_path = Rc::new(self.current_session_path.clone());
+        let active_path = Rc::new(
+            self.current_session_path
+                .clone()
+                .filter(|_| self.remote.is_none()),
+        );
         let session_menu = Rc::new(self.session_menu.clone());
         let workspace_menu = Rc::new(self.workspace_menu.clone());
         let sidebar_cursor = self.sidebar_cursor;
@@ -402,6 +395,7 @@ impl Render for OrbitApp {
         let review_marks: Rc<HashMap<PathBuf, crate::app::ReviewMark>> =
             Rc::new(self.awaiting_review.clone());
         let session_statuses = Rc::new(self.sidebar_session_statuses());
+        let computer_marks = Rc::new(self.sidebar_computer_marks());
         // Pinned header for the expanded workspace group currently at the top
         // of the session list: it stays there while that group's own sessions
         // scroll, and the next group's header pushes it away (see
@@ -439,6 +433,7 @@ impl Render for OrbitApp {
                     &branches,
                     &review_marks,
                     &session_statuses,
+                    &computer_marks,
                     session_menu.as_ref().as_ref(),
                     workspace_menu.as_ref().as_ref(),
                     // The overlay is a second paint of a header that already
@@ -555,15 +550,13 @@ impl Render for OrbitApp {
         };
         // ── session details (right dock) ── shares the slot with Review and
         // the Explorer; opening any one of them closes the others.
-        let details_visible = self.session_details_visible(cx);
         let details_width = self.session_details_width(cx);
         // ── Subagents (right dock) ── one entry per delegated child; it takes
         // the slot Review would, and borrows Review's width.
-        let subagents_visible = self.subagent_dock_visible(cx);
         let subagents_width = self.subagent_dock_width(cx);
-        // A dock is always the row's last card and keeps the window's right
-        // gutter itself; a page card beside it must not add a second one.
-        let dock_visible = explorer_visible || pane_visible || details_visible || subagents_visible;
+        // ── Computer (right dock) ── the agent's window, live; the same slot
+        // and Review's width, like the Subagents dock.
+        let computer_width = self.computer_dock_width(cx);
         // The pane's ceiling is the window minus the sidebar and the Explorer;
         // Full width expands to it and collapses the chat column. The Explorer
         // is closed whenever the pane opens, so this is usually the sidebar's
@@ -617,8 +610,14 @@ impl Render for OrbitApp {
         // The top bar spans the whole main area, so the docks do not squeeze
         // it — compact only when the main area itself is tight.
         let compact_chrome =
-            f32::from(main_width + explorer_width + pane_width + details_width + subagents_width)
-                < 720.;
+            f32::from(
+                main_width
+                    + explorer_width
+                    + pane_width
+                    + details_width
+                    + subagents_width
+                    + computer_width,
+            ) < 720.;
         // While a feature card is open, its title moves up into the shared top
         // bar (see `GitPanel::top_bar_leading` / `UsagePage::top_bar_leading`);
         // the card's own chrome (branch selector, filters) stays with the view
@@ -667,6 +666,11 @@ impl Render for OrbitApp {
         // Subagents dock — appears once this session has opened a delegated
         // child, beside Review rather than inside it (#190).
         top_controls = top_controls.children(self.render_subagents_control(theme, cx));
+        // Computer dock — appears while this session has app control.
+        #[cfg(target_os = "macos")]
+        {
+            top_controls = top_controls.children(self.render_computer_control(theme, cx));
+        }
         top_controls = top_controls
             // Review dock — the side-panel toggle and the working tree's
             // change counts folded into one chip
@@ -708,6 +712,9 @@ impl Render for OrbitApp {
                 .capture(&self.approval_focus, window, cx);
             window.focus(&self.approval_focus);
         }
+        // The app-control card owns the keyboard the same way.
+        #[cfg(target_os = "macos")]
+        self.sync_computer_access_focus(window, cx);
         // The rename/move field takes the keyboard when its dialog opens, and
         // hands it back on the first frame after the dialog is gone. Closing
         // runs through many paths (buttons, scrim, Escape, a finished move),
@@ -970,8 +977,8 @@ impl Render for OrbitApp {
                                     .flex()
                                     .flex_col()
                                     // Section label stays visible in every grouping.
-                                    // A quiet eyebrow: small semibold muted
-                                    // label, then a hairline to the edge, so
+                                    // A quiet eyebrow (the Label role), its
+                                    // count, then a hairline to the edge, so
                                     // the section reads as a heading without a
                                     // box. The left inset matches a project
                                     // header's chevron column.
@@ -982,14 +989,8 @@ impl Render for OrbitApp {
                                             .flex()
                                             .items_center()
                                             .gap(DynamicSpacing::Base08.px(&theme))
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_size(TextSize::Small.px(&theme))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(theme.text_muted)
-                                                    .child(match self.sidebar_group_by {
+                                            .child(section_label(
+                                                match self.sidebar_group_by {
                                                         SidebarGroupBy::OneList => {
                                                             tr!("sidebar.all_sessions")
                                                         }
@@ -1002,20 +1003,17 @@ impl Render for OrbitApp {
                                                         SidebarGroupBy::Workspace => {
                                                             tr!("sidebar.projects")
                                                         }
-                                                    }),
-                                            )
+                                                    },
+                                                &theme,
+                                            ))
                                             // How many sessions the list holds,
                                             // in the label's own quiet ink.
                                             .when(listed_sessions > 0, |label| {
                                                 label.child(
-                                                    div()
+                                                    section_count(listed_sessions, &theme)
                                                         .debug_selector(|| {
                                                             "sidebar-session-count".into()
-                                                        })
-                                                        .flex_none()
-                                                        .text_size(TextSize::Small.px(&theme))
-                                                        .text_color(theme.text_muted)
-                                                        .child(listed_sessions.to_string()),
+                                                        }),
                                                 )
                                             })
                                             .child(
@@ -1089,6 +1087,7 @@ impl Render for OrbitApp {
                                                                     &branches,
                                                                     &review_marks,
                                                                     &session_statuses,
+                                                                    &computer_marks,
                                                                     session_menu.as_ref().as_ref(),
                                                                     row_workspace_menu,
                                                                     &SidebarDragPaint {
@@ -1174,7 +1173,7 @@ impl Render for OrbitApp {
                                                     .size(px(6.))
                                                     .rounded_full()
                                                     .bg(dot);
-                                                if retrying && !theme::reduce_motion(cx) {
+                                                if retrying && !theme::loops_paused(cx) {
                                                     dot.with_animation(
                                                         "sidebar-runtime-retrying",
                                                         Animation::new(looping::SPIN).repeat(),
@@ -1257,8 +1256,8 @@ impl Render for OrbitApp {
                 // The shared top bar is always the column's first row. A
                 // feature page (Files / Git / Usage) opens as a card below it;
                 // the chat fills the column itself.
-                // `new_task_backdrop` sets `backdrop_live` when it actually
-                // paints the field; nothing above needs to guess.
+                // `new_task_backdrop` records whether its visible layer
+                // needs animation; nothing above needs to guess.
                 // top bar — the window's left controls float over it in the
                 // titlebar overlay, so its leading clears them when the sidebar
                 // is collapsed. The drag spacer between the title and the right
@@ -1417,6 +1416,7 @@ impl Render for OrbitApp {
                         .w_full()
                         .relative();
                     if !empty {
+                        self.transcript.set_file_opener(self.file_opener(cx));
                         slot = slot
                             .child(self.transcript.render(
                                 review_workspace.as_deref(),
@@ -1557,18 +1557,19 @@ impl Render for OrbitApp {
                                         // In-flight retry / compaction state —
                                         // persistent while active, never a
                                         // transient status line.
-                                        .children(self.run_status_strip(cx))
-                                        // Access-guard approval — inline, above
-                                        // the queue and composer (no scrim modal).
-                                        .children(self.ask_panel(cx))
-                                        .children(self.inline_dialog(cx))
-                                        .children(self.approval_bar(cx))
-                                        // Queued follow-ups wait here (sticky above
-                                        // the composer) until the task finishes.
-                                        .children(self.queue_bar(cx))
                                         // Extension `setWidget` blocks placed
                                         // above the editor.
                                         .children(self.extension_widgets_above(cx))
+                                        // The run status, a question, an inline
+                                        // dialog, the approval bar and the queue
+                                        // ride on one tray layered onto the
+                                        // composer's top edge: its own surface,
+                                        // inset by the composer's corner and
+                                        // open at the bottom where it meets the
+                                        // composer, so it reads as a layer
+                                        // docked to the composer rather than a
+                                        // separate card or the same one.
+                                        .children(self.composer_tray(&theme, cx))
                                         // Composer and its context share one surface.
                                         // Picker popups remain anchored to their chips.
                                         .child(
@@ -1609,10 +1610,11 @@ impl Render for OrbitApp {
                                                             MouseButton::Left,
                                                             cx.listener(Self::on_composer_click),
                                                         )
-                                                        .children(self.annotations_row(cx))
-                                                        .children(self.attachments_row(cx))
+                                                        .children(self.annotations_row(composer_theme.for_floating(), cx))
+                                                        .children(self.attachments_row(composer_theme.for_floating(), cx))
                                                         .child(self.input.clone())
                                                         .child(self.composer_row(
+                                                            composer_theme.for_floating(),
                                                             composer_compact,
                                                             window,
                                                             cx,
@@ -1768,7 +1770,7 @@ impl Render for OrbitApp {
                                 } else {
                                     "page-worktrees"
                                 };
-                                feature_card(theme, body, !dock_visible, page)
+                                feature_card(theme, body, page)
                             } else if terminal_full {
                                 // The expanded shell owns the page the way Git
                                 // and Usage do: the chat is skipped and the
@@ -1776,7 +1778,6 @@ impl Render for OrbitApp {
                                 feature_card(
                                     theme,
                                     self.terminal_panel.clone().into_any_element(),
-                                    !dock_visible,
                                     "page-terminal",
                                 )
                             } else {
@@ -2077,6 +2078,15 @@ impl Render for OrbitApp {
     }
 }
 
+/// The card an extension `setWidget` block sits on. It floats in the stack
+/// beside the composer (above it with the queue and approval cards, or below
+/// it above the status bar), so it takes their floating glass: the code plane
+/// at its contrast floor over a blurred backdrop, with the hairline kept as
+/// its edge, and the opaque `code_bg` card wherever nothing frosts.
+fn extension_widget_surface(el: gpui::Div, theme: &Theme) -> gpui::Div {
+    el.floating_card_surface(theme, theme.hairline(), theme.code_bg)
+}
+
 impl OrbitApp {
     /// The extension widgets placed above the composer, if any.
     pub(super) fn extension_widgets_above(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -2232,16 +2242,12 @@ impl OrbitApp {
                 continue;
             }
             let selector = format!("ext-widget-{}", widget.key);
-            let mut card = div()
+            let mut card = extension_widget_surface(div(), &theme)
                 .id(ElementId::Name(selector.clone().into()))
                 .debug_selector(move || selector.clone())
                 .w_full()
                 .px(DynamicSpacing::Base12.px(&theme))
                 .py(DynamicSpacing::Base08.px(&theme))
-                .rounded(panel::RADIUS.px(&theme))
-                .border_1()
-                .border_color(theme.hairline())
-                .bg(theme.code_bg)
                 .font_family(theme::code_font_family())
                 .text_size(theme.code_px(12.))
                 .line_height(theme.code_px(18.))
@@ -2294,21 +2300,33 @@ impl OrbitApp {
 
     /// Composer controls: access and workflow stay visible at every width.
     /// On a narrow column, they wrap above the model, thinking and send row.
+    ///
+    /// `theme` is the composer's own material scoped as a floating layer
+    /// (`for_composer(..).for_floating()`), handed to every control in the
+    /// row: they sit on the frosted composer, so their hover and pressed
+    /// washes resolve to ink on that glass instead of opaque ramp steps.
+    /// The pickers they open keep the app theme; they are their own layers.
     pub(super) fn composer_row(
         &self,
+        theme: Theme,
         compact: bool,
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let theme = *theme::get(cx);
+        // Wide: one unbroken line that never shrinks (#199). A wrapping,
+        // shrinkable group could drop its last chip below the others when the
+        // layout pass measured CJK labels a fraction wider than the sizing
+        // pass did, and the card, sized from that pass, left it outside.
+        // Narrow: the group has its own row, where wrapping is the point.
         let modes = div()
             .flex()
-            .flex_wrap()
+            .when(compact, |modes| modes.flex_wrap())
+            .when(!compact, |modes| modes.flex_none())
             .items_center()
             .gap_2()
-            .child(self.add_menu_button(cx))
-            .child(self.access_chip(cx))
-            .child(self.workflow_chip(cx));
+            .child(self.add_menu_button(theme, cx))
+            .child(self.access_chip(theme, cx))
+            .child(self.workflow_chip(theme, cx));
         let send = div()
             .min_w_0()
             .flex()
@@ -2327,10 +2345,10 @@ impl OrbitApp {
                     .flex()
                     .items_center()
                     .gap(DynamicSpacing::Base02.px(&theme))
-                    .child(self.model_chip(compact, cx))
-                    .children(self.thinking_chip(cx)),
+                    .child(self.model_chip(theme, compact, cx))
+                    .children(self.thinking_chip(theme, cx)),
             )
-            .child(self.send_controls(window, cx));
+            .child(self.send_controls(theme, window, cx));
         div()
             .id("composer-row")
             .min_w_0()
@@ -2345,8 +2363,7 @@ impl OrbitApp {
     /// The access-mode chip: a lock glyph, the active mode's label, and a
     /// caret that turns over when the picker opens. Ghost style until
     /// hovered/open, matching the model chip.
-    pub(super) fn access_chip(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let theme = *theme::get(cx);
+    pub(super) fn access_chip(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
         // Supervised is the default, so its name is not news: the chip keeps the
         // glyph alone and names the mode on hover instead. A widened mode
         // (Full access, Auto-accept edits) is a deliberate departure from the
@@ -2498,8 +2515,7 @@ impl OrbitApp {
     /// The workflow-mode chip: the active session's scope, opening the
     /// Plan / Build / Ask picker. Ghost style until hovered/open, matching the
     /// access and model chips.
-    pub(super) fn workflow_chip(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let theme = *theme::get(cx);
+    pub(super) fn workflow_chip(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
         div()
             .flex()
             .flex_col()
@@ -2640,8 +2656,7 @@ impl OrbitApp {
     /// The composer's "+" button and its add menu (anchored above the
     /// button, same deferred pattern as the chip pickers). The menu carries
     /// the `AddMenu` key context, so ↑/↓/Enter/Escape drive it while open.
-    pub(super) fn add_menu_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let theme = *theme::get(cx);
+    pub(super) fn add_menu_button(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
         div()
             .flex()
             .flex_col()
@@ -2666,8 +2681,9 @@ impl OrbitApp {
         let theme = theme::get(cx).for_floating();
         let this = cx.weak_entity();
         let mut list = div().w_full().flex().flex_col();
-        for (ix, (icon_path, label, hint)) in ADD_MENU_ITEMS.iter().enumerate() {
-            let highlighted = self.add_menu_highlight.selected(ADD_MENU_ITEMS.len()) == Some(ix);
+        let items = self.add_menu_items();
+        for (ix, (icon_path, label, hint)) in items.iter().enumerate() {
+            let highlighted = self.add_menu_highlight.selected(items.len()) == Some(ix);
             let this = this.clone();
             let entry = div().id(ElementId::NamedInteger("add-menu-row".into(), ix as u64));
             list = list.child(
@@ -2680,7 +2696,7 @@ impl OrbitApp {
                     .on_hover(move |hovered, _, cx| {
                         if *hovered {
                             this.update(cx, |app, cx| {
-                                if app.add_menu_highlight.selected(ADD_MENU_ITEMS.len()) != Some(ix)
+                                if app.add_menu_highlight.selected(items.len()) != Some(ix)
                                 {
                                     app.add_menu_highlight.highlight(ix);
                                     cx.notify();
@@ -2717,6 +2733,7 @@ impl OrbitApp {
         }
 
         let popup = picker_surface(div(), &theme)
+            .when(items.len() > 3, |menu| menu.w(picker::compact_width(&theme)))
             .py(picker::list_padding_y(&theme))
             .flex()
             .flex_col()
@@ -2767,8 +2784,12 @@ impl OrbitApp {
     /// thinking chip follows. Ghost style — configuration is secondary to the
     /// prompt, so chips carry no border or fill until hovered/open. `compact`
     /// clamps the label so narrow windows keep Send reachable.
-    pub(super) fn model_chip(&self, compact: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let theme = *theme::get(cx);
+    pub(super) fn model_chip(
+        &self,
+        theme: Theme,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         // A run in flight dims the chip and swallows clicks until it settles.
         let disabled = self.is_running();
         let open = !disabled && self.picker_is_open(PickerKind::Model);
@@ -2804,7 +2825,7 @@ impl OrbitApp {
             .flex_col()
             .items_start()
             .relative()
-            .children(self.chip_popup(PickerKind::Model, &theme))
+            .children(self.chip_popup(PickerKind::Model, theme::get(cx)))
             .child(chip)
             // Record where the chip row starts, for the picker's height cap.
             // The thinking chip sits on the same row, so one edge serves both.
@@ -2821,11 +2842,10 @@ impl OrbitApp {
     /// arrived, so a chip there would advertise a setting that cannot move. It
     /// appears with the first real ladder, and ⌘T plus the palette's Choose
     /// Thinking Level keep the picker reachable whenever it has options.
-    pub(super) fn thinking_chip(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn thinking_chip(&self, theme: Theme, cx: &Context<Self>) -> Option<AnyElement> {
         if !self.can_choose_thinking() {
             return None;
         }
-        let theme = *theme::get(cx);
         // A run in flight dims the chip and swallows clicks until it settles.
         let disabled = self.is_running();
         let open = !disabled && self.picker_is_open(PickerKind::Thinking);
@@ -2843,7 +2863,7 @@ impl OrbitApp {
                 .flex()
                 .flex_col()
                 .items_start()
-                .children(self.chip_popup(PickerKind::Thinking, &theme))
+                .children(self.chip_popup(PickerKind::Thinking, theme::get(cx)))
                 .child(chip)
                 .into_any_element(),
         )
@@ -2908,12 +2928,10 @@ impl OrbitApp {
             self.backdrop_live = false;
             return None;
         }
-        // The procedural field animates. A wallpaper is a still unless its
-        // Dither effect is on, when it carries this same field (see the
-        // wallpaper branch above and the root layer). `render` clears the
-        // flag before this runs, so a frame that skips every field leaves it
-        // false.
-        self.backdrop_live = true;
+        // Keep the default procedural background still so an idle window
+        // does not keep rasterizing, uploading, and presenting it. Wallpaper
+        // effects above have their own explicit settings.
+        self.backdrop_live = theme.ui.motion == crate::theme::MotionPreference::Full;
         Some(
             div()
                 .id("new-task-backdrop")
@@ -2926,7 +2944,7 @@ impl OrbitApp {
                 .child(crate::backdrop::layer(
                     theme,
                     phase,
-                    !reduce_motion && self.window_active,
+                    self.backdrop_live && !reduce_motion && self.window_active,
                 ))
                 .into_any_element(),
         )
@@ -3046,7 +3064,8 @@ impl OrbitApp {
             - explorer_width
             - pane_width
             - self.session_details_width(cx)
-            - self.subagent_dock_width(cx))
+            - self.subagent_dock_width(cx)
+            - self.computer_dock_width(cx))
         .max(px(0.))
     }
 
@@ -3060,6 +3079,7 @@ impl OrbitApp {
             && !self.sidepane.read(cx).is_open()
             && !self.project_panel.read(cx).is_open()
             && !self.subagent_dock_visible(cx)
+            && !self.computer_dock_visible(cx)
     }
 
     /// Whether the Subagents dock takes the right dock this frame: it is
@@ -3084,6 +3104,41 @@ impl OrbitApp {
         }
     }
 
+    /// Whether the Computer dock takes the right dock this frame: it is open,
+    /// this session has app control to show (a grant, or a stream that
+    /// stopped and says why), Settings is closed, and no other right dock
+    /// holds the slot (opening one closes it anyway).
+    pub(super) fn computer_dock_visible(&self, cx: &App) -> bool {
+        self.computer_dock_open
+            && self.computer_dock_has_content()
+            && !self.settings_open
+            && !self.sidepane.read(cx).is_open()
+            && !self.project_panel.read(cx).is_open()
+            && !self.subagent_dock_visible(cx)
+    }
+
+    /// Whether this session has anything for the Computer dock to show.
+    #[cfg(target_os = "macos")]
+    pub(super) fn computer_dock_has_content(&self) -> bool {
+        self.computer.is_some() && self.computer_dock.has_content()
+    }
+
+    /// App control is macOS-only: elsewhere the dock has nothing to show.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn computer_dock_has_content(&self) -> bool {
+        false
+    }
+
+    /// The width the Computer dock takes from the main area: Review's docked
+    /// width, like the Subagents dock.
+    pub(super) fn computer_dock_width(&self, cx: &App) -> Pixels {
+        if self.computer_dock_visible(cx) {
+            self.sidepane.read(cx).docked_width()
+        } else {
+            px(0.)
+        }
+    }
+
     /// Whether there is a session to describe. The new-task page (no
     /// transcript yet) has no name, context or identifiers worth showing, so
     /// the chip and the panel stay hidden until the first message lands; a
@@ -3096,7 +3151,7 @@ impl OrbitApp {
     /// plus the gutter beside the chat, or nothing while it is hidden.
     pub(super) fn session_details_width(&self, cx: &App) -> Pixels {
         if self.session_details_visible(cx) {
-            px(SESSION_DETAILS_GUTTER + SESSION_DETAILS_W)
+            px(SESSION_DETAILS_W)
         } else {
             px(0.)
         }
@@ -3136,7 +3191,12 @@ impl OrbitApp {
             && self.remote.is_none();
         let details_visible = self.session_details_visible(cx);
         let subagents_visible = self.subagent_dock_visible(cx);
-        let open = explorer_visible || pane_visible || details_visible || subagents_visible;
+        let computer_visible = self.computer_dock_visible(cx);
+        let open = explorer_visible
+            || pane_visible
+            || details_visible
+            || subagents_visible
+            || computer_visible;
 
         let slot = if explorer_visible {
             RightDock::Explorer
@@ -3144,6 +3204,8 @@ impl OrbitApp {
             RightDock::Review
         } else if subagents_visible {
             RightDock::Subagents
+        } else if computer_visible {
+            RightDock::Computer
         } else if details_visible {
             RightDock::Details
         } else {
@@ -3160,8 +3222,8 @@ impl OrbitApp {
         let extent = match slot {
             RightDock::Explorer => self.project_panel.read(cx).width(),
             RightDock::Review => self.sidepane.read(cx).width(),
-            RightDock::Details => px(SESSION_DETAILS_GUTTER + SESSION_DETAILS_W),
-            RightDock::Subagents => self.sidepane.read(cx).docked_width(),
+            RightDock::Details => px(SESSION_DETAILS_W),
+            RightDock::Subagents | RightDock::Computer => self.sidepane.read(cx).docked_width(),
             RightDock::None => px(0.),
         };
 
@@ -3185,6 +3247,10 @@ impl OrbitApp {
                     self.render_subagent_dock(theme, window.viewport_size().height, cx)
                 }
                 RightDock::Details => self.render_session_details_panel(cx),
+                #[cfg(target_os = "macos")]
+                RightDock::Computer => self.render_computer_dock(theme, window, cx),
+                #[cfg(not(target_os = "macos"))]
+                RightDock::Computer => div().into_any_element(),
                 RightDock::None => div().into_any_element(),
             },
         )
@@ -4784,8 +4850,7 @@ impl OrbitApp {
     /// primary slot wears that mode's glyph instead of always showing a paper
     /// plane. Stop is always the *secondary* slot: stopping is a normal action,
     /// not a warning, so it rests neutral and only turns red under the pointer.
-    pub(super) fn send_controls(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let theme = *theme::get(cx);
+    pub(super) fn send_controls(&self, theme: Theme, window: &Window, cx: &Context<Self>) -> AnyElement {
         let running = self.is_running();
         // The same rule `submit_as` uses: text, images, or a collapsed paste
         // all make a sendable message.
@@ -5104,17 +5169,9 @@ impl OrbitApp {
             return Some(
                 div()
                     .w_full()
-                    .mb(DynamicSpacing::Base08.px(&theme))
                     .px(px(10.))
                     .py(px(7.))
-                    // A floating strip over the wallpaper, like the approval
-                    // bar below it: translucent, and frosted wherever the
-                    // renderer can blur.
-                    .floating_card_surface(
-                        &theme,
-                        theme.hairline(),
-                        theme.surface_elevated,
-                    )
+                    // A band on the composer's tray (`composer_tray`).
                     .flex()
                     .items_center()
                     .gap(DynamicSpacing::Base08.px(&theme))
@@ -5156,14 +5213,8 @@ impl OrbitApp {
             return Some(
                 div()
                     .w_full()
-                    .mb(DynamicSpacing::Base08.px(&theme))
                     .px(px(10.))
                     .py(px(7.))
-                    .floating_card_surface(
-                        &theme,
-                        theme.hairline(),
-                        theme.surface_elevated,
-                    )
                     .flex()
                     .items_center()
                     .gap(DynamicSpacing::Base08.px(&theme))
@@ -5210,15 +5261,7 @@ impl OrbitApp {
         let mut card = div()
             .id("ask-panel")
             .w_full()
-            .mb(DynamicSpacing::Base08.px(&theme))
-            // Sits in the composer column beside the approval bar and the run
-            // strip, so it takes the same glass: a pane over the wallpaper,
-            // not an opaque slab dropped on it.
-            .floating_card_surface(
-                &theme,
-                theme.accent.opacity(0.3),
-                theme.surface_elevated,
-            )
+            // A band on the composer's tray (`composer_tray`).
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -5386,7 +5429,10 @@ impl OrbitApp {
                             .rounded(panel::RADIUS.px(&theme))
                             .border_1()
                             .border_color(theme.hairline())
-                            .bg(theme.background)
+                            // A well on the tray's glass: its own contrast
+                            // floor where the tray frosts, `background` where
+                            // it does not.
+                            .bg(theme.inspector_well(theme.background))
                             .overflow_hidden()
                             .flex()
                             .flex_col()
@@ -5587,13 +5633,7 @@ impl OrbitApp {
             .id("approval-bar")
             .w_full()
             .h(px(BAR_H))
-            .mb(px(GAP))
             .px(DynamicSpacing::Base12.px(&theme))
-            .floating_card_surface(
-                &theme,
-                theme.accent.opacity(0.3),
-                theme.surface_elevated,
-            )
             .flex()
             .items_center()
             .gap(px(10.))
@@ -5670,6 +5710,59 @@ impl OrbitApp {
     ///
     /// Each row can be edited in place or promoted ahead of the rest of the
     /// queue (issue #79); one row at a time is open in an inline field.
+    /// The tray layered onto the composer's top edge: the strips that belong
+    /// to the next send (run status, question, inline dialog, approval,
+    /// queue), stacked as bands on one [`SurfaceExt::composer_tray`] surface
+    /// with quiet rules between them. `None` when no strip shows, so
+    /// the composer stands alone.
+    pub(super) fn composer_tray(&self, theme: &Theme, cx: &Context<Self>) -> Option<AnyElement> {
+        let strips: Vec<AnyElement> = [
+            self.run_status_strip(cx),
+            self.ask_panel(cx),
+            self.inline_dialog(cx),
+            self.approval_bar(cx),
+            #[cfg(target_os = "macos")]
+            self.computer_access_card(cx),
+            self.queue_bar(cx),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if strips.is_empty() {
+            return None;
+        }
+        // Quiet rules between bands only: the tray's top edge closes the
+        // first, and the composer's own top border closes the last.
+        let count = strips.len();
+        let mut bands = Vec::with_capacity(count * 2);
+        for (ix, strip) in strips.into_iter().enumerate() {
+            bands.push(strip);
+            if ix + 1 < count {
+                bands.push(
+                    div()
+                        .flex_none()
+                        .h(crate::theme::tokens::BORDER_WIDTH)
+                        .bg(theme.hairline_subtle())
+                        .into_any_element(),
+                );
+            }
+        }
+        Some(
+            div()
+                .id("composer-tray")
+                .debug_selector(|| "composer-tray".to_string())
+                // Inset by the composer's corner, so the tray's square bottom
+                // corners land on the composer's straight top edge.
+                .mx(input::composer_radius(theme))
+                .composer_tray(theme)
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .children(bands)
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn queue_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if self.queue.is_empty() {
             return None;
@@ -5709,15 +5802,9 @@ impl OrbitApp {
                 .id("queue-bar")
                 .debug_selector(|| "queue-bar".to_string())
                 .w_full()
-                .mb(DynamicSpacing::Base08.px(&theme))
-                .floating_card_surface(
-                    &theme,
-                    theme.hairline(),
-                    theme.surface_elevated,
-                )
+                // A band on the composer's tray (`composer_tray`).
                 .flex()
                 .flex_col()
-                // Clip the rows' hairline separators to the rounded corners.
                 .overflow_hidden()
                 // The inline editor's own key context, so Enter saves the
                 // message instead of submitting the composer.
@@ -5739,16 +5826,10 @@ impl OrbitApp {
                             theme.text_muted,
                         ))
                         .child(
-                            div()
+                            section_label(format!("{label} · {count}"), &theme)
                                 .id("queue-label")
                                 .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .tip(detail)
-                                .text_size(TextSize::XSmall.px(&theme))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_muted)
-                                .child(format!("{label} · {count}").to_uppercase()),
+                                .tip(detail),
                         )
                         .child(
                             IconButton::new("clear-queue", "icons/x.svg")
@@ -6120,5 +6201,49 @@ impl OrbitApp {
             }),
         )
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod widget_material_tests {
+    use super::extension_widget_surface;
+    use crate::theme::{self, Theme};
+    use gpui::{div, Styled};
+
+    /// An extension widget card takes the same floating glass as the queue
+    /// and approval cards it is stacked with: the code plane tinted to its
+    /// contrast floor with the blur request in its border channel wherever
+    /// floating layers frost, and the opaque `code_bg` card with its hairline
+    /// everywhere else.
+    #[test]
+    fn extension_widget_cards_frost_like_their_neighbours() {
+        for base in [Theme::dark(), Theme::light()] {
+            for (active, glass) in [(false, false), (true, false), (true, true)] {
+                let theme = base.with_wallpaper(theme::SurfaceTreatment {
+                    active,
+                    glass,
+                    card_alpha: 0.8,
+                    ..theme::SurfaceTreatment::OPAQUE
+                });
+                let mut card = extension_widget_surface(div(), &theme);
+                let style = card.style();
+                assert_eq!(style.background, Some(theme.floating_fill(theme.code_bg).into()));
+                match theme.floating_glass_sigma() {
+                    Some(sigma) => {
+                        assert_eq!(style.border_color, Some(gpui::backdrop_blur_marker(sigma)));
+                        assert!(theme.floating_fill(theme.code_bg).a < 1.0);
+                    }
+                    None => {
+                        assert_eq!(style.border_color, Some(theme.hairline()));
+                        // Over a wallpaper with glass off the card keeps the
+                        // user's translucent card tint (no blur), like its
+                        // neighbours; with no wallpaper it is opaque.
+                        if !active {
+                            assert_eq!(theme.floating_fill(theme.code_bg), theme.code_bg);
+                        }
+                    }
+                }
+            }
+        }
     }
 }

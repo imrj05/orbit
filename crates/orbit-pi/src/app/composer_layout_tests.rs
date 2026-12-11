@@ -89,6 +89,52 @@ fn send_stays_inside_the_composer_with_long_model_names(cx: &mut gpui::TestAppCo
     }
 }
 
+/// #199: with room to spare, the mode controls stay on one line at every
+/// spacing density. At 110% the workflow chip dropped below the access chip
+/// while the model and Send still sat on the first row.
+#[gpui::test]
+fn wide_composer_keeps_the_mode_controls_on_one_line(cx: &mut gpui::TestAppContext) {
+    use crate::theme::{Theme, ThemeId};
+
+    for density in [100, 110, 120] {
+        let width = 1020.;
+        let mut theme = Theme::for_id(ThemeId::Orbit);
+        theme.ui.spacing_density = density;
+        cx.update(|cx| cx.set_global(theme));
+        let cx = cx.add_empty_window();
+        cx.simulate_resize(gpui::size(px(width), px(720.)));
+        let app = cx.update(|_, cx| {
+            cx.new(|cx| {
+                let mut app = OrbitApp::new(cx);
+                for dependency in &mut app.deps {
+                    dependency.installed = true;
+                }
+                app.setup_open = false;
+                app.layout_restored = true;
+                app.sidebar_visible = false;
+                app.current_workspace = Some(std::env::temp_dir());
+                app.model_label = "Hy4 flash (FREE) · WorkBuddy AI".into();
+                app.access_mode = AccessMode::FullAccess;
+                app.workflow_mode = WorkflowMode::Ask;
+                app
+            })
+        });
+        let _ = cx.draw(
+            point(px(0.), px(0.)),
+            gpui::size(px(width), px(720.)),
+            |_, _| app.clone(),
+        );
+        let access = cx.debug_bounds("access-chip").expect("access");
+        let workflow = cx.debug_bounds("workflow-chip").expect("workflow");
+        let model = cx.debug_bounds("model-chip").expect("model");
+        assert!(
+            (access.center().y - workflow.center().y).abs() <= px(1.)
+                && (workflow.center().y - model.center().y).abs() <= px(1.),
+            "density {density}, width {width}: access {access:?}, workflow {workflow:?}, model {model:?}"
+        );
+    }
+}
+
 /// Both mode controls remain clickable after the toolbar wraps.
 #[gpui::test]
 fn narrow_composer_mode_controls_open_their_menus(cx: &mut gpui::TestAppContext) {
@@ -166,7 +212,7 @@ struct ComposerRowProbe {
 impl Render for ComposerRowProbe {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.app.update(cx, |app, cx| {
-            div().w(px(900.)).child(app.composer_row(false, window, cx))
+            div().w(px(900.)).child(app.composer_row(*crate::theme::get(cx), false, window, cx))
         })
     }
 }
@@ -1006,4 +1052,52 @@ fn the_model_picker_never_covers_its_chip(cx: &mut gpui::TestAppContext) {
             "the picker leaves the window in a {height}px window: {surface:?}"
         );
     }
+}
+
+/// The queue rides on a tray layered onto the composer: its own surface,
+/// inset by the composer's corner on both sides, sitting directly on the
+/// composer's top edge with no gap — a layer docked to the card, not a
+/// separate card floating above it and not the same card.
+#[gpui::test]
+fn the_queue_tray_is_layered_onto_the_composer(cx: &mut gpui::TestAppContext) {
+    use crate::theme::{tokens::input, Theme, ThemeId};
+    use orbit_rpc::PendingQueue;
+
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
+    let size = gpui::size(px(1000.), px(720.));
+    cx.simulate_resize(size);
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            for dependency in &mut app.deps {
+                dependency.installed = true;
+            }
+            app.setup_open = false;
+            app.layout_restored = true;
+            app.sidebar_visible = false;
+            app.queue = PendingQueue {
+                steering: vec![],
+                follow_up: vec!["tidy the sidebar next".into()],
+            };
+        });
+    });
+    let _ = cx.draw(point(px(0.), px(0.)), size, |_, _| app.clone());
+
+    let tray = cx.debug_bounds("composer-tray").expect("tray drawn");
+    let queue = cx.debug_bounds("queue-bar").expect("queue drawn");
+    let composer = cx.debug_bounds("composer-box").expect("composer drawn");
+    let radius = cx.update(|_, cx| input::composer_radius(crate::theme::get(cx)));
+    let near = |a: Pixels, b: Pixels| (a - b).abs() <= px(1.5);
+    assert!(
+        queue.top() >= tray.top() && queue.bottom() <= tray.bottom() + px(0.5),
+        "the queue sits on the tray: {queue:?} in {tray:?}"
+    );
+    assert!(
+        near(tray.left(), composer.left() + radius) && near(tray.right(), composer.right() - radius),
+        "the tray is inset by the composer's corner: {tray:?} over {composer:?}"
+    );
+    assert!(
+        near(tray.bottom(), composer.top()),
+        "the tray rests on the composer's top edge: {tray:?} then {composer:?}"
+    );
 }

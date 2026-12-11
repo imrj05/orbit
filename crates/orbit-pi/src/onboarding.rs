@@ -94,11 +94,42 @@ pub struct HostFact {
 
 /// Probe every known dependency, in display order (required first).
 pub fn check_dependencies() -> Vec<Dependency> {
+    let mut deps = locate_dependencies();
+    fill_versions(&mut deps, &dependency_versions());
+    deps
+}
+
+/// Every known dependency found on `PATH`, without running any of them. This
+/// is all the setup gate needs ([`all_required_installed`]) and costs a few
+/// `stat`s, so launch builds its first frame on it; the versions follow off
+/// the UI thread through [`dependency_versions`] — `pi --version` alone boots
+/// a Node runtime, which held the window for ~0.2–1 s on every launch.
+pub fn locate_dependencies() -> Vec<Dependency> {
     vec![
         dependency("pi", "pi", true, "onboarding.pi_detail"),
         dependency("node", "Node.js", true, "onboarding.node_detail"),
         dependency("git", "git", false, "onboarding.git_detail"),
     ]
+}
+
+/// Each dependency's `--version` line, by binary name. Spawns processes:
+/// never call it on the UI thread.
+pub fn dependency_versions() -> Vec<(&'static str, Option<String>)> {
+    ["pi", "node", "git"]
+        .into_iter()
+        .map(|bin| (bin, locate(bin).as_deref().and_then(version_of)))
+        .collect()
+}
+
+/// Write probed versions onto the matching dependencies. Only the version
+/// moves: whether a binary is installed stays what [`locate_dependencies`]
+/// found.
+pub fn fill_versions(deps: &mut [Dependency], versions: &[(&'static str, Option<String>)]) {
+    for dep in deps.iter_mut() {
+        if let Some((_, version)) = versions.iter().find(|(bin, _)| *bin == dep.bin) {
+            dep.version = if dep.installed { version.clone() } else { None };
+        }
+    }
 }
 
 /// The host and the paths Orbit depends on, for the setup page. Takes the
@@ -202,14 +233,12 @@ fn dependency(
     required: bool,
     detail_key: &'static str,
 ) -> Dependency {
-    let found = locate(bin);
-    let version = found.as_deref().and_then(version_of);
     Dependency {
         name,
         bin,
         required,
-        installed: found.is_some(),
-        version,
+        installed: locate(bin).is_some(),
+        version: None,
         install_hint: install_hint(bin),
         detail_key,
     }
@@ -501,6 +530,34 @@ mod tests {
             locate("node").is_some(),
             "expected to find node on this machine"
         );
+    }
+
+    /// Launch locates without spawning anything; the versions that arrive
+    /// later fill in only what was found, and never flip `installed`.
+    #[test]
+    fn located_dependencies_take_versions_without_changing_what_is_installed() {
+        let mut deps = locate_dependencies();
+        assert!(deps.iter().all(|dep| dep.version.is_none()));
+        for dep in deps.iter_mut() {
+            dep.installed = dep.bin != "git";
+        }
+        fill_versions(
+            &mut deps,
+            &[
+                ("pi", Some("1.7.0".into())),
+                ("node", Some("v24.0.0".into())),
+                ("git", Some("git version 2".into())),
+            ],
+        );
+        let version = |bin: &str| {
+            deps.iter()
+                .find(|dep| dep.bin == bin)
+                .and_then(|dep| dep.version.clone())
+        };
+        assert_eq!(version("pi").as_deref(), Some("1.7.0"));
+        assert_eq!(version("node").as_deref(), Some("v24.0.0"));
+        assert_eq!(version("git"), None, "a missing binary reports no version");
+        assert!(!deps.iter().find(|dep| dep.bin == "git").unwrap().installed);
     }
 
     #[test]

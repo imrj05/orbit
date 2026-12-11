@@ -101,6 +101,9 @@ impl WindowsWindowInner {
             WM_DEADCHAR => self.handle_dead_char_msg(wparam),
             WM_IME_STARTCOMPOSITION => self.handle_ime_position(handle),
             WM_IME_COMPOSITION => self.handle_ime_composition(handle, lparam),
+            // Orbit patch (README.orbit.md §7): upstream drops the end of a
+            // composition, so the view never hears that the IME let go.
+            WM_IME_ENDCOMPOSITION => self.handle_ime_end_composition(),
             WM_SETCURSOR => self.handle_set_cursor(handle, lparam),
             WM_SETTINGCHANGE => self.handle_system_settings_changed(handle, wparam, lparam),
             WM_INPUTLANGCHANGE => self.handle_input_language_changed(),
@@ -695,6 +698,16 @@ impl WindowsWindowInner {
         }
     }
 
+    /// Orbit patch (README.orbit.md §7). The IME sends this once its session
+    /// is over — after a commit, a cancel, or a language switch that dropped
+    /// the preedit. The commit and cancel already arrived as
+    /// `WM_IME_COMPOSITION`; what is left is telling the view the session is
+    /// closed. `None` keeps `DefWindowProc` in the loop, as upstream did.
+    fn handle_ime_end_composition(&self) -> Option<isize> {
+        self.with_input_handler(|input_handler| input_handler.unmark_text());
+        None
+    }
+
     /// SEE: https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-nccalcsize
     fn handle_calc_client_size(
         &self,
@@ -1165,6 +1178,11 @@ impl WindowsWindowInner {
     }
 
     fn handle_input_language_changed(&self) -> Option<isize> {
+        // Orbit patch (README.orbit.md §7): a composition belongs to the IME
+        // that opened it, so switching the input language ends it. Without
+        // this the view keeps reporting a marked span and every keystroke is
+        // routed to an IME that is no longer listening.
+        self.with_input_handler(|input_handler| input_handler.unmark_text());
         unsafe {
             PostMessageW(
                 Some(self.platform_window_handle),

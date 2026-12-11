@@ -28,9 +28,29 @@ pub(crate) struct RemoteListStatus {
 }
 
 /// A remote session row: everything it paints and what opening it needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RemoteSessionRow {
     pub(crate) host: RemoteHost,
     pub(crate) session: RemoteSession,
+    pub(crate) account: String,
+    pub(crate) active: bool,
+    pub(crate) status: Option<SessionStatus>,
+}
+
+impl RemoteSessionRow {
+    /// Presentation data for the shared session row; the paths still live on
+    /// the host and must not be passed to local filesystem actions.
+    pub(super) fn display_info(&self) -> SessionInfo {
+        let session = &self.session;
+        SessionInfo {
+            path: PathBuf::from(&session.path),
+            id: session.id.clone(),
+            cwd: PathBuf::from(&session.cwd),
+            title: session.title.clone(),
+            first_message: session.first_message.clone(),
+            modified: session.modified,
+        }
+    }
 }
 
 impl OrbitApp {
@@ -137,27 +157,32 @@ impl OrbitApp {
         cx.notify();
     }
 
+    /// A group can temporarily belong to the live host after it is removed
+    /// from Settings. Its refresh button and errors still use that account.
+    fn remote_sidebar_host(&self, name: &str) -> Option<&RemoteHost> {
+        self.remote_hosts
+            .iter()
+            .find(|host| host.name == name)
+            .or_else(|| {
+                self.remote
+                    .as_ref()
+                    .filter(|host| host.enabled && host.name == name)
+            })
+    }
+
     /// A refresh that could not list `name`'s server: say why on its group.
     pub(super) fn remote_sessions_failed(&mut self, name: &str, message: String) {
-        let Some(host) = self.remote_hosts.iter().find(|host| host.name == name) else {
+        let Some(account) = self.remote_sidebar_host(name).map(RemoteHost::account_key) else {
             return;
         };
-        let status = self
-            .remote_session_status
-            .entry(host.account_key())
-            .or_default();
+        let status = self.remote_session_status.entry(account).or_default();
         status.loading = false;
         status.error = Some(message);
     }
 
     /// The refresh button on a server group.
     pub(super) fn refresh_remote_host_sessions(&mut self, name: &str, cx: &mut Context<Self>) {
-        if let Some(host) = self
-            .remote_hosts
-            .iter()
-            .find(|host| host.name == name)
-            .cloned()
-        {
+        if let Some(host) = self.remote_sidebar_host(name).cloned() {
             self.fetch_remote_sessions(host, 0, true, cx);
         }
     }
@@ -169,88 +194,140 @@ impl OrbitApp {
         cx.notify();
     }
 
-    /// The sidebar rows for the servers: a header per enabled host entry and,
-    /// unless it is collapsed, its newest sessions.
-    pub(super) fn remote_session_rows(&self) -> Vec<SideRow> {
-        let mut rows = Vec::new();
-        for (host, sessions) in
+    /// Enabled host entries and their sessions, newest first. Keep empty
+    /// entries so the sidebar can show their list status and refresh action.
+    pub(super) fn remote_sidebar_groups(&self) -> Vec<(RemoteHost, Vec<RemoteSession>)> {
+        let mut seen = HashMap::<String, HashSet<&str>>::new();
+        let mut groups: Vec<_> =
             remote_sessions::group(&self.remote_hosts, &self.remote_session_lists)
-        {
-            rows.extend(self.remote_host_group_rows(host, &sessions));
+                .into_iter()
+                .map(|(host, sessions)| {
+                    let paths = seen.entry(host.account_key()).or_default();
+                    let sessions = sessions
+                        .into_iter()
+                        .filter(|session| paths.insert(session.path.as_str()))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    (host.clone(), sessions)
+                })
+                .collect();
+
+        if let Some((live, active)) = self.remote_sidebar_active_session() {
+            let account = live.account_key();
+            let target = groups
+                .iter()
+                .enumerate()
+                .filter(|(_, (host, _))| {
+                    host.account_key() == account
+                        && remote_sessions::belongs_to(&active.cwd, &host.dir)
+                })
+                .max_by_key(|(_, (host, _))| host.dir.trim_end_matches('/').len())
+                .map(|(ix, _)| ix)
+                .or_else(|| {
+                    groups.iter().position(|(host, _)| {
+                        host.name == live.name && host.account_key() == account
+                    })
+                });
+            // A running host may have been removed from Settings. Give its
+            // active row a group, but never shadow a saved entry's name or
+            // resurrect its disabled history.
+            let target = target.or_else(|| {
+                if live.enabled && !self.remote_hosts.iter().any(|host| host.name == live.name) {
+                    let ix = groups.len();
+                    groups.push((live.clone(), Vec::new()));
+                    Some(ix)
+                } else {
+                    None
+                }
+            });
+            if let Some(target) = target {
+                for (host, sessions) in &mut groups {
+                    if host.account_key() == account {
+                        sessions.retain(|session| session.path != active.path);
+                    }
+                }
+                groups[target].1.push(active);
+            }
         }
-        rows
+
+        for (_, sessions) in &mut groups {
+            sessions.sort_by(|a, b| {
+                b.modified
+                    .cmp(&a.modified)
+                    .then_with(|| b.path.cmp(&a.path))
+            });
+        }
+        groups
     }
 
-    /// One host entry's rows: its header and, unless collapsed, its newest
-    /// sessions.
-    fn remote_host_group_rows(
+    /// Overlay the open session before its first list refresh and while the
+    /// server's snapshot lags behind the live title or newest user prompt.
+    fn remote_sidebar_active_session(&self) -> Option<(&RemoteHost, RemoteSession)> {
+        let live = self.remote.as_ref()?;
+        let path = self.current_session_path.as_deref()?;
+        let cached = self
+            .remote_session_lists
+            .get(&live.account_key())
+            .into_iter()
+            .flatten()
+            .filter(|session| Path::new(&session.path) == path)
+            .max_by_key(|session| session.modified);
+        let first = self
+            .transcript
+            .first_user_message()
+            .map(|prompt| prompt.replace('\n', " "));
+        let first = first
+            .as_deref()
+            .or(cached.map(|row| row.first_message.as_str()))?;
+        let title = [self.session_name.as_deref(), self.current_title.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(|name| !name.trim().is_empty())
+            .or(cached.map(|row| row.title.as_str()))
+            .unwrap_or(first);
+        let id = cached
+            .map(|row| row.id.as_str())
+            .or(self.session_id.as_deref())
+            .or_else(|| path.file_stem().and_then(|stem| stem.to_str()))
+            .unwrap_or_default();
+        let modified = self
+            .transcript
+            .last_user_message_at()
+            .or(cached.map(|row| row.modified))
+            .unwrap_or(UNIX_EPOCH);
+        Some((
+            live,
+            RemoteSession {
+                path: path.to_str()?.to_owned(),
+                id: id.to_owned(),
+                cwd: cached
+                    .map_or(live.dir.as_str(), |row| row.cwd.as_str())
+                    .to_owned(),
+                title: sessions::cap_chars(title, 80),
+                first_message: sessions::cap_chars(first, 110),
+                modified,
+            },
+        ))
+    }
+
+    /// A normal collapsible host header with its server's latest list status.
+    pub(super) fn remote_host_sidebar_row(
         &self,
         host: &RemoteHost,
-        sessions: &[&RemoteSession],
-    ) -> Vec<SideRow> {
-        let status = self
-            .remote_session_status
-            .get(&host.account_key())
-            .cloned()
-            .unwrap_or_default();
-        let collapsed = self.remote_sessions_collapsed.contains(&host.name);
-        let mut rows = vec![SideRow::RemoteHost {
+        count: usize,
+        status_only: bool,
+    ) -> SideRow {
+        SideRow::RemoteHost {
             name: host.name.clone(),
-            count: sessions.len(),
-            collapsed,
-            status,
-        }];
-        if !collapsed {
-            rows.extend(
-                sessions
-                    .iter()
-                    .take(remote_sessions::GROUP_VISIBLE)
-                    .map(|session| remote_row(host, session)),
-            );
+            count,
+            collapsed: self.remote_sessions_collapsed.contains(&host.name),
+            status_only,
+            status: self
+                .remote_session_status
+                .get(&host.account_key())
+                .cloned()
+                .unwrap_or_default(),
         }
-        rows
-    }
-
-    /// Lay the servers' rows into the workspace-grouped sidebar. An entry
-    /// linked to a local project (`RemoteHost::local_dir`) lists inside that
-    /// project's group, after its local sessions; a collapsed project keeps
-    /// only the open remote session visible, like its local rows. Entries with
-    /// no link, or linked to a project that is not listed, follow as groups
-    /// of their own.
-    pub(super) fn place_remote_session_rows(&self, rows: &mut Vec<SideRow>) {
-        let mut unlinked = Vec::new();
-        for (host, sessions) in
-            remote_sessions::group(&self.remote_hosts, &self.remote_session_lists)
-        {
-            let header = host
-                .local_path()
-                .map(|path| crate::sessions::workspace_label(&path))
-                .and_then(|label| {
-                    rows.iter().position(
-                        |row| matches!(row, SideRow::Workspace { label: l, .. } if *l == label),
-                    )
-                });
-            let Some(header) = header else {
-                unlinked.extend(self.remote_host_group_rows(host, &sessions));
-                continue;
-            };
-            let end = rows[header + 1..]
-                .iter()
-                .position(|row| matches!(row, SideRow::Workspace { .. }))
-                .map_or(rows.len(), |offset| header + 1 + offset);
-            let group: Vec<SideRow> = match &rows[header] {
-                SideRow::Workspace {
-                    collapsed: true, ..
-                } => sessions
-                    .iter()
-                    .filter(|session| self.is_active_remote_session(host, &session.path))
-                    .map(|session| remote_row(host, session))
-                    .collect(),
-                _ => self.remote_host_group_rows(host, &sessions),
-            };
-            rows.splice(end..end, group);
-        }
-        rows.extend(unlinked);
     }
 
     /// Whether `session` on `host` is the one on screen.
@@ -310,20 +387,15 @@ impl OrbitApp {
     }
 }
 
-fn remote_row(host: &RemoteHost, session: &RemoteSession) -> SideRow {
-    SideRow::RemoteSession(Box::new(RemoteSessionRow {
-        host: host.clone(),
-        session: session.clone(),
-    }))
-}
-
 /// A server group's header: the server glyph and the entry's name, then a
 /// spinner while listing, the count, or the reason it could not list; the
 /// refresh button fades in on hover. A press toggles the group.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_remote_host_row(
     name: &str,
     count: usize,
     collapsed: bool,
+    status_only: bool,
     status: &RemoteListStatus,
     this: &Entity<OrbitApp>,
     cursor: bool,
@@ -389,16 +461,22 @@ pub(super) fn render_remote_host_row(
                 .border_color(theme.hairline().opacity(0.))
                 .on_mouse_up(MouseButton::Left, move |_, _, cx| {
                     toggle.update(cx, |app, cx| {
-                        app.toggle_remote_session_group(&toggle_name, cx)
+                        if status_only {
+                            app.refresh_remote_host_sessions(&toggle_name, cx);
+                        } else {
+                            app.toggle_remote_session_group(&toggle_name, cx);
+                        }
                     });
                 })
-                .child(dropdown_chevron(
-                    format!("remote-host-group-caret-{name}"),
-                    !collapsed,
-                    IconSize::XSmall.px(&theme),
-                    theme.text_muted,
-                    &theme,
-                ))
+                .when(!status_only, |row| {
+                    row.child(dropdown_chevron(
+                        format!("remote-host-group-caret-{name}"),
+                        !collapsed,
+                        IconSize::XSmall.px(&theme),
+                        theme.text_muted,
+                        &theme,
+                    ))
+                })
                 .child(icon(
                     "icons/server-stack.svg",
                     IconSize::Small.px(&theme),
@@ -408,11 +486,11 @@ pub(super) fn render_remote_host_row(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .overflow_hidden()
                         .text_size(TextSize::Small.px(&theme))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text_secondary)
-                        .child(name.to_string()),
+                        .child(crate::ui::text::EllipsizedLine::new(name.to_string())),
                 )
                 .child(
                     IconButton::new(
@@ -422,14 +500,19 @@ pub(super) fn render_remote_host_row(
                     .size(ButtonSize::Compact)
                     .tip(tr!("remote_sessions.refresh"))
                     .faded(&theme, |el| {
-                        el.opacity(0.)
-                            .group_hover("remote-host-row", |button| button.opacity(1.))
-                            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                        el.when(!status_only && !cursor, |el| {
+                            el.opacity(0.)
+                                .group_hover("remote-host-row", |button| button.opacity(1.))
+                        })
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            move |_, _, cx| {
                                 cx.stop_propagation();
                                 refresh.update(cx, |app, cx| {
                                     app.refresh_remote_host_sessions(&refresh_name, cx)
                                 });
-                            })
+                            },
+                        )
                     }),
                 )
                 .child(trailing),
@@ -438,71 +521,4 @@ pub(super) fn render_remote_host_row(
             Hover::over(cursor.then_some(theme.hover_wash()), theme.hover_wash()),
         ))
         .into_any_element()
-}
-
-/// A remote session row: its title and age on one line, like a local
-/// session's, selected while it is the one on screen. A press resumes it on
-/// the host.
-pub(super) fn render_remote_session_row(
-    row: &RemoteSessionRow,
-    active: bool,
-    this: &Entity<OrbitApp>,
-    theme: Theme,
-) -> AnyElement {
-    let open = this.clone();
-    let (host, session) = (row.host.clone(), row.session.clone());
-    let id = format!("remote-session-{}-{}", row.host.name, row.session.id);
-    let selector = id.clone();
-    let card = div()
-        .id(ElementId::Name(id.clone().into()))
-        .debug_selector(move || selector.clone())
-        .w_full()
-        .px(DynamicSpacing::Base08.px(&theme))
-        .py(DynamicSpacing::Base04.px(&theme))
-        .min_h(ButtonSize::Medium.height(&theme))
-        .rounded(list_item::RADIUS.px(&theme))
-        .border_1()
-        .border_color(theme.hairline().opacity(0.))
-        .when(active, |card| card.bg(theme.selected_wash()))
-        .flex()
-        .items_center()
-        .gap(DynamicSpacing::Base06.px(&theme))
-        .cursor_pointer()
-        .tip(row.session.first_message.clone())
-        .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-            let (host, session) = (host.clone(), session.clone());
-            open.update(cx, |app, cx| app.open_remote_session(host, session, cx));
-        })
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(TextSize::Small.px(&theme))
-                .text_color(if active {
-                    theme.text_primary
-                } else {
-                    theme.text_secondary
-                })
-                .child(row.session.title.clone()),
-        )
-        .child(
-            div()
-                .flex_none()
-                .text_size(TextSize::XSmall.px(&theme))
-                .text_color(theme.text_muted)
-                .child(crate::sessions::relative_time(row.session.modified)),
-        );
-    super::sidebar::nested_group_row(
-        crate::motion::hover(
-            card,
-            id,
-            &theme,
-            Hover::over(
-                active.then_some(theme.selected_wash()),
-                theme.hover_wash(),
-            ),
-        ),
-        &theme,
-    )
 }

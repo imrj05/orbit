@@ -201,6 +201,9 @@ export function decide(mode, toolName, allowlist = [], options = {}) {
   );
   if (ruled !== null) return ruled;
   if (kind === "delegate") return "allow";
+  // A self-gated tool asks the person itself on every call (see
+  // [`isSelfGated`]); a second Allow once here would only repeat the question.
+  if (options.selfGated === true) return "allow";
   if (grantable(name) && allowlist.includes(name)) return "allow";
   return defaultAction(mode, kind);
 }
@@ -516,4 +519,45 @@ export function summarize(toolName, input) {
     JSON.stringify(value);
   const text = String(detail ?? "").replace(/\s+/g, " ").trim();
   return text.length > 200 ? `${text.slice(0, 200)}…` : text;
+}
+
+// ── self-gated tools ────────────────────────────────────────────────────
+
+/** Orbit's bundled computer-use tool, which runs its own consent per call. */
+export const COMPUTER_USE_TOOL = "computer_use";
+
+/**
+ * Orbit's autonomous app tools, which Orbit itself gates (grant card, level,
+ * policy) over its relay socket. Source of truth: `RELAY_TOOLS` in
+ * contrib/orbit-computer-use-extension/relay.js — duplicated, because each
+ * extension is materialized separately and cannot import another.
+ */
+export const COMPUTER_USE_RELAY_TOOLS = [
+  "request_access", "list_granted_applications", "app_release", "list_apps", "open_application",
+  "app_screenshot", "app_list_windows", "app_zoom", "app_ax_find", "app_click", "app_type", "app_key",
+  "app_scroll", "app_drag", "app_menu", "app_focus", "app_batch",
+  "request_full_control", "release_full_control", "screenshot", "left_click", "type", "key",
+  "scroll", "mouse_move", "computer_batch", "switch_display", "read_clipboard", "write_clipboard",
+];
+
+/**
+ * Whether `toolName` is Orbit's own computer-use tool, which confirms every
+ * call in pi and again in its native helper, so the guard need not ask first.
+ *
+ * Trust follows provenance, never the name: pi lets any extension register a
+ * tool under any name, so the exemption needs exactly one tool of that name,
+ * registered from the very entry point Orbit loaded (`expectedPath`, set by
+ * Orbit as `ORBIT_COMPUTER_USE_EXTENSION`). Anything else — no path, a
+ * relative one, a second registration, another source — is an ordinary
+ * `other` tool and keeps the prompt. Rules still decide first in `decide`.
+ */
+export function isSelfGated(toolName, tools, expectedPath) {
+  if (toolName !== COMPUTER_USE_TOOL && !COMPUTER_USE_RELAY_TOOLS.includes(toolName)) return false;
+  if (typeof expectedPath !== "string" || !path.isAbsolute(expectedPath)) return false;
+  if (!Array.isArray(tools)) return false;
+  const named = tools.filter((tool) => tool?.name === toolName);
+  if (named.length !== 1) return false;
+  const source = named[0]?.sourceInfo?.path;
+  return typeof source === "string" && path.isAbsolute(source)
+    && path.resolve(source) === path.resolve(expectedPath);
 }

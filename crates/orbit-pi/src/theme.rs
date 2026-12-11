@@ -39,6 +39,9 @@ pub enum ThemeId {
     OrbitPaper,
     OrbitContrast,
     OrbitDarker,
+    /// Neutral carbon: a near-black canvas with a darker sidebar, untinted
+    /// grey surfaces, bright two-level ink, and a cyan interaction accent.
+    OrbitCarbon,
     /// Graphite canvas, cool ink, and an electric-blue accent. Formerly
     /// `OrbitMinimal`; renamed so "minimal" names the interface, never a hue.
     OrbitCobalt,
@@ -65,9 +68,10 @@ impl ThemeId {
     /// Every palette the app ships, dark first, in the order the settings
     /// gallery paints them. There is one catalog for the one design system,
     /// so palette invariants cover every shipped color set.
-    pub const ALL: [ThemeId; 13] = [
+    pub const ALL: [ThemeId; 14] = [
         Self::Orbit,
         Self::OrbitDarker,
+        Self::OrbitCarbon,
         Self::OrbitCobalt,
         Self::OrbitAzure,
         Self::Flexoki,
@@ -89,6 +93,7 @@ impl ThemeId {
             Self::OrbitPaper => "orbit-paper",
             Self::OrbitContrast => "orbit-contrast",
             Self::OrbitDarker => "orbit-darker",
+            Self::OrbitCarbon => "orbit-carbon",
             Self::OrbitCobalt => "orbit-cobalt",
             Self::OrbitAzure => "orbit-azure",
             Self::Flexoki => "flexoki",
@@ -117,6 +122,7 @@ impl ThemeId {
             "orbit-paper" => Some(Self::OrbitPaper),
             "orbit-contrast" | "orbit-high-contrast" => Some(Self::OrbitContrast),
             "orbit-darker" => Some(Self::OrbitDarker),
+            "orbit-carbon" | "carbon" => Some(Self::OrbitCarbon),
             // Graphite-and-blue dark. `orbit-minimal` is the pre-rename key,
             // and the rest name the palette's origin; all three still load.
             "orbit-cobalt" | "orbit-minimal" | "codex" | "codex-dark" => Some(Self::OrbitCobalt),
@@ -203,6 +209,7 @@ impl ThemeId {
             Self::OrbitPaper => "Orbit Paper",
             Self::OrbitContrast => "Orbit Contrast",
             Self::OrbitDarker => "Orbit Darker",
+            Self::OrbitCarbon => "Orbit Carbon",
             Self::OrbitCobalt => "Orbit Cobalt",
             Self::OrbitAzure => "Orbit Azure",
             Self::Flexoki => "Flexoki",
@@ -225,6 +232,7 @@ impl ThemeId {
             Self::Orbit
             | Self::OrbitAzure
             | Self::OrbitDarker
+            | Self::OrbitCarbon
             | Self::OrbitCobalt
             | Self::Flexoki
             | Self::OrbitOnyx
@@ -833,77 +841,83 @@ struct Palette {
     syn_operator: u32,
 }
 
-/// Orbit dark: near-black canvas, neutral charcoal surfaces, the ember
-/// interaction accent, and light primary buttons with dark ink. This is the
-/// default dark appearance; Orbit Azure carries the blue design.
+/// Orbit dark: a near-black canvas with panels, the sidebar and the composer
+/// raised a clear step above it, menus and chips a step above those, and
+/// hover → selected → pressed in even neutral steps (a faint cool cast, no
+/// tint you can name). Ink is near-white with a light grey secondary and a
+/// muted level kept for metadata. The ember interaction accent stays, text
+/// selection is an ember-tinted wash, error leans rose so it never reads as
+/// the accent, and primary buttons are white with dark ink. Orbit Azure
+/// carries the blue design.
 const ORBIT: Palette = Palette {
-    background: 0x1A1A1A,
-    surface: 0x181818,
-    surface_secondary: 0x1E1E1E,
-    elevated: 0x232323,
+    background: 0x060606,
+    surface: 0x141316,
+    surface_secondary: 0x19191B,
+    elevated: 0x1E1E21,
     // Hover and pressed are a full step apart from the raised plane and from
     // each other: one level of charcoal is not a state a pointer can see.
-    hover: 0x272727,
-    active: 0x2D2D2D,
-    selection: 0x282828,
-    selected_surface: 0x2A2A2A,
-    selection_fg: 0xE2E2E2,
-    border: 0x2A2A2A,
-    border_subtle: 0x232323,
-    text: 0xE2E2E2,
-    text_secondary: 0xA3A3A3,
-    text_muted: 0x959595,
-    text_disabled: 0x606060,
+    hover: 0x242427,
+    active: 0x2D2D31,
+    selection: 0x3F3029,
+    selected_surface: 0x28282C,
+    selection_fg: 0xF5F5F6,
+    border: 0x2A2A2E,
+    border_subtle: 0x252528,
+    text: 0xF5F5F6,
+    text_secondary: 0xBFBFC2,
+    text_muted: 0x9A9A9F,
+    text_disabled: 0x5A5A5F,
     success: 0x62C987,
-    error: 0xE2726A,
-    error_hover: 0xEC8A82,
+    error: 0xE46C82,
+    error_hover: 0xEC8296,
     error_fg: 0x17181C,
     accent: 0xE2795B,
     accent_hover: 0xEC8B72,
     accent_pressed: 0xD9634A,
     accent_fg: 0x17181C,
-    accent_text: 0xE2795B,
-    focus_ring: 0xE2E2E2,
-    action: 0xE7E9EC,
-    action_hover: 0xF2F3F6,
-    action_pressed: 0xDDE0E4,
-    action_fg: 0x17181C,
+    accent_text: 0xE5836A,
+    focus_ring: 0xF5F5F6,
+    action: 0xF2F2F3,
+    action_hover: 0xFFFFFF,
+    action_pressed: 0xE0E0E3,
+    action_fg: 0x0E0E10,
     warning: 0xE0B36A,
-    info: 0x7FA7D9,
-    assistant_text: 0xE2E2E2,
-    code_bg: 0x151515,
-    code_text: 0xE2E2E2,
+    info: 0x7EA6F5,
+    assistant_text: 0xEDEDEF,
+    code_bg: 0x0E0E10,
+    code_text: 0xEDEDEF,
     syn_string: 0x62C987,
     syn_number: 0xE0B36A,
-    syn_function: 0xE2E2E2,
-    syn_type: 0xE2E2E2,
-    syn_comment: 0xA3A3A3,
+    syn_function: 0xF5F5F6,
+    syn_type: 0xF5F5F6,
+    syn_comment: 0xBFBFC2,
     syn_literal: 0xE2795B,
-    syn_meta: 0xE2726A,
-    syn_operator: 0x8A8A8A,
+    syn_meta: 0xE46C82,
+    syn_operator: 0x8E8E93,
 };
 
 /// Orbit Darker ("Premium Graphite"): a deeper cut of Orbit — near-black
-/// graphite surfaces, lighter hairlines, restrained ember accent.
+/// graphite surfaces with Orbit's warm cast, lighter hairlines, restrained
+/// ember accent, an ember-tinted text selection and a rose error.
 const ORBIT_DARKER: Palette = Palette {
-    background: 0x111111,
-    surface: 0x0D0D0D,
-    surface_secondary: 0x131313,
-    elevated: 0x191919,
-    hover: 0x1E1E1E,
-    active: 0x232323,
-    selection: 0x222A38,
-    selected_surface: 0x202020,
-    selection_fg: 0xF0F0F0,
-    border: 0x252525,
-    border_subtle: 0x1B1B1B,
-    text: 0xE8E8E8,
-    text_secondary: 0xA1A1A1,
-    text_muted: 0x909090,
-    text_disabled: 0x5A5A5A,
+    background: 0x121110,
+    surface: 0x0D0C0C,
+    surface_secondary: 0x191817,
+    elevated: 0x1A1918,
+    hover: 0x201F1D,
+    active: 0x292826,
+    selection: 0x46342B,
+    selected_surface: 0x242321,
+    selection_fg: 0xEFEDEA,
+    border: 0x2A2826,
+    border_subtle: 0x222120,
+    text: 0xE9E7E4,
+    text_secondary: 0xADAAA6,
+    text_muted: 0x93908C,
+    text_disabled: 0x5A5753,
     success: 0x69C58A,
-    error: 0xE16F68,
-    error_hover: 0xEB827A,
+    error: 0xE26A80,
+    error_hover: 0xEB8094,
     error_fg: 0x111214,
     accent: 0xE07A5F,
     accent_hover: 0xEA8A72,
@@ -917,113 +931,178 @@ const ORBIT_DARKER: Palette = Palette {
     action_fg: 0x111214,
     warning: 0xDDB56A,
     info: 0x6EA0D8,
-    assistant_text: 0xE4E4E4,
-    code_bg: 0x0C0C0C,
-    code_text: 0xE4E4E4,
+    assistant_text: 0xE5E3E0,
+    code_bg: 0x0C0B0B,
+    code_text: 0xE5E3E0,
     syn_string: 0x69C58A,
     syn_number: 0xDDB56A,
-    syn_function: 0xE4E4E4,
+    syn_function: 0xE5E3E0,
     syn_type: 0xD7D7D7,
     syn_comment: 0x8D8D8D,
     syn_literal: 0xE07A5F,
-    syn_meta: 0xE16F68,
+    syn_meta: 0xE26A80,
     syn_operator: 0x8A8A8A,
 };
 
-/// Orbit Cobalt (formerly "Orbit Minimal", codex-inspired): a deep graphite
-/// canvas with cool-gray ink and an electric-blue interaction accent.
-const ORBIT_COBALT: Palette = Palette {
-    background: 0x181818,
-    surface: 0x121212,
+/// Orbit Carbon: neutral carbon. A near-black canvas with the sidebar a step
+/// darker, untinted grey surfaces (cards one clear step up, hover → selected →
+/// pressed in even steps), and bright two-level ink: near-white titles and a
+/// light grey secondary, with muted kept for metadata. The interaction accent
+/// is cyan with dark ink on the fill; status is a soft teal-green and amber,
+/// and primary buttons are light with dark ink, as in Orbit.
+const ORBIT_CARBON: Palette = Palette {
+    background: 0x0E0E0E,
+    surface: 0x0A0A0A,
     surface_secondary: 0x171717,
-    elevated: 0x1E1E1E,
-    hover: 0x242424,
-    active: 0x292929,
-    selection: 0x1D2B3F,
-    selected_surface: 0x262626,
-    selection_fg: 0xF1F1F1,
-    border: 0x2A2A2A,
-    border_subtle: 0x202020,
-    text: 0xF1F1F1,
-    text_secondary: 0xA7A7A7,
-    text_muted: 0x919191,
+    elevated: 0x181818,
+    hover: 0x1E1E1E,
+    active: 0x272727,
+    // Text selection is a cyan-tinted wash, distinct from every row step.
+    selection: 0x203B41,
+    selected_surface: 0x222222,
+    selection_fg: 0xF8F8F8,
+    border: 0x242424,
+    border_subtle: 0x1E1E1E,
+    text: 0xF8F8F8,
+    text_secondary: 0xCCCCCC,
+    text_muted: 0x999999,
     text_disabled: 0x5C5C5C,
-    success: 0x40C977,
-    error: 0xFA423E,
-    error_hover: 0xFF625E,
+    success: 0x5ABA90,
+    error: 0xE5686C,
+    error_hover: 0xEC8083,
+    error_fg: 0x0E0E0E,
+    accent: 0x22A2BA,
+    accent_hover: 0x3AB2C8,
+    accent_pressed: 0x1B8DA2,
+    accent_fg: 0x0A0A0A,
+    accent_text: 0x4CC2D6,
+    focus_ring: 0x4CC2D6,
+    action: 0xEDEDED,
+    action_hover: 0xFFFFFF,
+    action_pressed: 0xDDDDDD,
+    action_fg: 0x0E0E0E,
+    warning: 0xE5B455,
+    info: 0x8AA8C9,
+    // A hair below the title ink, for long-form reading.
+    assistant_text: 0xEDEDED,
+    code_bg: 0x111111,
+    code_text: 0xEDEDED,
+    syn_string: 0x5ABA90,
+    syn_number: 0xE5B455,
+    syn_function: 0xF8F8F8,
+    syn_type: 0xCCCCCC,
+    syn_comment: 0x999999,
+    syn_literal: 0x4CC2D6,
+    syn_meta: 0xE5686C,
+    syn_operator: 0x9A9A9A,
+};
+
+/// Orbit Cobalt (formerly "Orbit Minimal", codex-inspired): a deep graphite
+/// canvas with a faint cool cast, cool-gray ink and an electric-blue
+/// interaction accent. Error and success are a step calmer than neon, and
+/// info is slate so it never reads as the accent's links.
+const ORBIT_COBALT: Palette = Palette {
+    background: 0x17181A,
+    surface: 0x121315,
+    surface_secondary: 0x1D1E21,
+    elevated: 0x1E1F22,
+    hover: 0x242528,
+    active: 0x2E3034,
+    selection: 0x293D59,
+    selected_surface: 0x292A2E,
+    selection_fg: 0xEEEFF2,
+    border: 0x2E3034,
+    border_subtle: 0x26272B,
+    text: 0xEEEFF2,
+    text_secondary: 0xB0B2B8,
+    text_muted: 0x989BA2,
+    text_disabled: 0x5B5E64,
+    success: 0x4CC07E,
+    error: 0xEE5A55,
+    error_hover: 0xF5716C,
     error_fg: 0x111111,
     accent: 0x339CFF,
     accent_hover: 0x4FA8FF,
     accent_pressed: 0x2B8AE6,
     accent_fg: 0x111111,
-    accent_text: 0x5EAEFF,
+    accent_text: 0x6BB0F5,
     focus_ring: 0x6EA0FF,
     action: 0xF1F1F1,
     action_hover: 0xFFFFFF,
     action_pressed: 0xE4E4E4,
     action_fg: 0x111111,
     warning: 0xD9B45D,
-    info: 0x65A4E8,
-    assistant_text: 0xE8E8E8,
-    code_bg: 0x101010,
-    code_text: 0xE7E7E7,
+    info: 0x8AA8C9,
+    assistant_text: 0xE6E7EA,
+    code_bg: 0x0F1012,
+    code_text: 0xE6E7EA,
     // Syntax keeps the editor's cool-blue keywords with semantic green/amber.
-    syn_string: 0x40C977,
+    syn_string: 0x4CC07E,
     syn_number: 0xD9B45D,
-    syn_function: 0xFFFFFF,
+    syn_function: 0xF6F7F9,
     syn_type: 0xD7D7D7,
     syn_comment: 0x888888,
-    syn_literal: 0x5EAEFF,
-    syn_meta: 0xF06A6A,
+    syn_literal: 0x6BB0F5,
+    syn_meta: 0xEE6A66,
     syn_operator: 0x8A8A8A,
 };
 
-/// Orbit Azure: charcoal canvas with a restrained blue interaction accent —
+/// Orbit Azure: graphite canvas with a restrained blue interaction accent —
 /// the blue counterpart to Orbit. Primary buttons ride the accent.
+///
+/// The neutrals carry a faint cool tint (hue ~220°, ~2% chroma) so the ramp
+/// reads as graphite beside the blue rather than as flat grey. Each ink level
+/// is a visible step from the next, `border_subtle` stays readable on raised
+/// cards, and the accent is a calmer, deeper blue whose hover is a real step
+/// while white labels keep 4.5:1 across rest, hover and pressed.
 const ORBIT_AZURE: Palette = Palette {
-    background: 0x181818,
-    surface: 0x1F1F1F,
-    surface_secondary: 0x242424,
-    elevated: 0x292929,
-    hover: 0x303030,
-    active: 0x363636,
+    background: 0x161719,
+    surface: 0x1B1C1F,
+    surface_secondary: 0x1F2023,
+    elevated: 0x242528,
+    hover: 0x2A2B2F,
+    active: 0x323438,
     // Text selection remains a subtle blue wash, separate from row surfaces.
-    selection: 0x2F3949,
-    selected_surface: 0x333333,
-    selection_fg: 0xE5E5E5,
-    border: 0x343434,
-    border_subtle: 0x292929,
-    text: 0xE5E5E5,
-    text_secondary: 0xA3A3A3,
-    text_muted: 0xA1A1A1,
-    text_disabled: 0x606060,
-    success: 0x4CAF86,
-    error: 0xE47478,
-    error_hover: 0xE98A8D,
+    selection: 0x303C4F,
+    selected_surface: 0x2E3034,
+    selection_fg: 0xE6E7EA,
+    border: 0x2C2E32,
+    // One step above `elevated`, so a rule inside a card or menu still shows.
+    border_subtle: 0x2B2C30,
+    text: 0xE6E7EA,
+    text_secondary: 0xB4B6BB,
+    // A visible step below secondary that still clears 4.5:1 on `active`.
+    text_muted: 0x9A9DA5,
+    text_disabled: 0x5D6067,
+    success: 0x5DB08C,
+    error: 0xE0787C,
+    error_hover: 0xE98C8F,
     error_fg: 0x171717,
-    accent: 0x286CF0,
-    accent_hover: 0x2D6FEF,
-    accent_pressed: 0x1F5DD8,
+    accent: 0x2F64CF,
+    accent_hover: 0x3A6ED8,
+    accent_pressed: 0x2858B8,
     accent_fg: 0xFFFFFF,
-    accent_text: 0x6EA0FF,
-    focus_ring: 0x6EA0FF,
-    action: 0x286CF0,
-    action_hover: 0x2D6FEF,
-    action_pressed: 0x1F5DD8,
+    accent_text: 0x7EA6F2,
+    focus_ring: 0x7EA6F2,
+    action: 0x2F64CF,
+    action_hover: 0x3A6ED8,
+    action_pressed: 0x2858B8,
     action_fg: 0xFFFFFF,
-    warning: 0xE5AD55,
-    info: 0x65A4E8,
-    assistant_text: 0xE5E5E5,
-    code_bg: 0x151515,
-    code_text: 0xE5E5E5,
-    syn_string: 0x4CAF86,
-    syn_number: 0xE5AD55,
-    syn_function: 0xE5E5E5,
-    syn_type: 0xE5E5E5,
-    syn_comment: 0xA3A3A3,
-    syn_literal: 0xE2795B,
-    syn_meta: 0xE16D70,
-    syn_operator: 0x8A8A8A,
+    warning: 0xD9AE66,
+    // Slate rather than the accent's blue, so info never reads as a link.
+    info: 0x8AA8C9,
+    assistant_text: 0xE6E7EA,
+    code_bg: 0x131416,
+    code_text: 0xE6E7EA,
+    syn_string: 0x5DB08C,
+    syn_number: 0xD9AE66,
+    syn_function: 0xE6E7EA,
+    syn_type: 0xE6E7EA,
+    syn_comment: 0x9A9DA5,
+    // The palette's own blue, not the ember literal Orbit uses.
+    syn_literal: 0x7EA6F2,
+    syn_meta: 0xE0787C,
+    syn_operator: 0x8F929A,
 };
 
 /// Orbit Azure Light: the same blue on a cool near-white canvas. Primary
@@ -1035,11 +1114,11 @@ const ORBIT_AZURE_LIGHT: Palette = Palette {
     elevated: 0xF0F0F0,
     hover: 0xEBEBEB,
     active: 0xE2E2E2,
-    selection: 0xE8EEFA,
+    selection: 0xDBE4F7,
     selected_surface: 0xE6E6E6,
     selection_fg: 0x171717,
     border: 0xE5E5E5,
-    border_subtle: 0xEEEEEE,
+    border_subtle: 0xE8E8E8,
     text: 0x171717,
     text_secondary: 0x525252,
     text_muted: 0x646464,
@@ -1073,51 +1152,55 @@ const ORBIT_AZURE_LIGHT: Palette = Palette {
     syn_operator: 0x5F5F5F,
 };
 
-/// Orbit Light: the ember accent on a warm off-white canvas, with dark
-/// primary buttons. Orbit Azure Light carries the blue design.
+/// Orbit Light: the ember accent on a cool, near-white canvas. Panels and the
+/// composer are white and lift off the canvas; wells, chips and menus step
+/// down from it in even, visible grey steps. Ink is near-black with a clearly
+/// separate secondary and muted level, primary buttons are near-black with
+/// white ink, and info is a clear blue that never competes with the ember.
+/// Orbit Azure Light carries the blue design.
 const ORBIT_LIGHT: Palette = Palette {
-    background: 0xF6F5F6,
-    surface: 0xF3F3F3,
-    surface_secondary: 0xEFEFEF,
-    elevated: 0xECECEC,
-    hover: 0xE7E7E7,
-    active: 0xE1E1E1,
-    selection: 0xE5E5E5,
-    selected_surface: 0xE5E5E5,
-    selection_fg: 0x242424,
-    border: 0xE2E2E2,
-    border_subtle: 0xECECEC,
-    text: 0x242424,
-    text_secondary: 0x666666,
-    text_muted: 0x646464,
-    text_disabled: 0xA3A3A3,
-    success: 0x277845,
-    error: 0xB94038,
-    error_hover: 0xB83239,
+    background: 0xF2F2F4,
+    surface: 0xFFFFFF,
+    surface_secondary: 0xF7F6F9,
+    elevated: 0xEDEDF0,
+    hover: 0xE6E6E9,
+    active: 0xDFDFE2,
+    selection: 0xF4DBD2,
+    selected_surface: 0xE3E3E6,
+    selection_fg: 0x111113,
+    border: 0xDCDCE0,
+    border_subtle: 0xE4E4E7,
+    text: 0x111113,
+    text_secondary: 0x424246,
+    text_muted: 0x636267,
+    text_disabled: 0xA6A6AB,
+    success: 0x2A7F5E,
+    error: 0xB93A35,
+    error_hover: 0xA3302C,
     error_fg: 0xFFFFFF,
     accent: 0xB55035,
     accent_hover: 0xA8482B,
     accent_pressed: 0x8F3A22,
     accent_fg: 0xFFFFFF,
     accent_text: 0xA4462C,
-    focus_ring: 0x242424,
-    action: 0x202227,
-    action_hover: 0x34363C,
-    action_pressed: 0x171A1E,
-    action_fg: 0xF8F8F9,
-    warning: 0x915E1C,
-    info: 0x2C6E9B,
-    assistant_text: 0x242424,
-    code_bg: 0xE6E6E6,
-    code_text: 0x242424,
-    syn_string: 0x297E48,
+    focus_ring: 0x111113,
+    action: 0x111113,
+    action_hover: 0x2B2B2F,
+    action_pressed: 0x000000,
+    action_fg: 0xFFFFFF,
+    warning: 0x86650F,
+    info: 0x2F5BD6,
+    assistant_text: 0x111113,
+    code_bg: 0xF4F4F6,
+    code_text: 0x111113,
+    syn_string: 0x2A7F5E,
     syn_number: 0x99631E,
-    syn_function: 0x242424,
-    syn_type: 0x242424,
-    syn_comment: 0x666666,
+    syn_function: 0x111113,
+    syn_type: 0x111113,
+    syn_comment: 0x636267,
     syn_literal: 0xB55035,
     syn_meta: 0xC3433B,
-    syn_operator: 0x6F6F6F,
+    syn_operator: 0x6A6A6F,
 };
 
 /// Orbit Paper: a cooler, neutral paper canvas in the Orbit grammar — a light
@@ -1129,11 +1212,11 @@ const ORBIT_PAPER: Palette = Palette {
     elevated: 0xE9E9EC,
     hover: 0xE3E3E7,
     active: 0xDBDBE0,
-    selection: 0xE3E9F7,
+    selection: 0xC5D5FA,
     selected_surface: 0xDFDFE3,
     selection_fg: 0x232327,
     border: 0xE0E0E4,
-    border_subtle: 0xE8E8EB,
+    border_subtle: 0xE2E2E5,
     text: 0x232327,
     text_secondary: 0x5A5A62,
     text_muted: 0x606068,
@@ -1176,7 +1259,7 @@ const ORBIT_CONTRAST: Palette = Palette {
     elevated: 0xEDEDED,
     hover: 0xE6E6E6,
     active: 0xDBDBDB,
-    selection: 0xE4EBFA,
+    selection: 0xBBCCF2,
     selected_surface: 0xE0E0E0,
     selection_fg: 0x0F0F0F,
     border: 0xC9C9C9,
@@ -1222,11 +1305,11 @@ const FLEXOKI_LIGHT: Palette = Palette {
     elevated: 0xE6E4D9,
     hover: 0xDAD8CE,
     active: 0xCECDC3,
-    selection: 0xE7E4D6,
+    selection: 0xD2CCB2,
     selected_surface: 0xD4D2C8,
     selection_fg: 0x282726,
     border: 0xDAD8CE,
-    border_subtle: 0xE6E4D9,
+    border_subtle: 0xDEDCD1,
     text: 0x282726,
     text_secondary: 0x575653,
     text_muted: 0x595752,
@@ -1263,22 +1346,25 @@ const FLEXOKI_LIGHT: Palette = Palette {
     syn_operator: 0xAF3029,
 };
 
-/// Flexoki — ported from OpenChamber's `flexoki-dark`.
+/// Flexoki — ported from OpenChamber's `flexoki-dark`. The secondary and muted
+/// inks are Flexoki's own base-300 / base-400 (the port had them inverted, so
+/// "secondary" read dimmer than "muted"), and the pressed step is ui-2 rather
+/// than a jump that left labels below AA.
 const FLEXOKI: Palette = Palette {
     background: 0x171515,
     surface: 0x1C1B1A,
     surface_secondary: 0x201E1D,
     elevated: 0x252221,
-    hover: 0x2D2B2B,
-    active: 0x3E3B3B,
-    selection: 0x26242C,
+    hover: 0x2B2928,
+    active: 0x343331,
+    selection: 0x3B3844,
     selected_surface: 0x302E2E,
     selection_fg: 0xCECDC3,
     border: 0x2D2C2A,
-    border_subtle: 0x252221,
+    border_subtle: 0x2B2827,
     text: 0xCECDC3,
-    text_secondary: 0x9A9893,
-    text_muted: 0xA6A6A2,
+    text_secondary: 0xB7B5AC,
+    text_muted: 0x9F9D96,
     text_disabled: 0x5A5855,
     success: 0xA0AF54,
     error: 0xD96A60,
@@ -1288,9 +1374,10 @@ const FLEXOKI: Palette = Palette {
     accent_hover: 0xDE8044,
     accent_pressed: 0xC76322,
     accent_fg: 0x171515,
-    // One step lighter than `accent`: Flexoki's row and hover washes are grey,
-    // and the ported burnt orange only clears 4.5:1 on them at this step.
-    accent_text: 0xDE8044,
+    // Flexoki's orange-300, one step lighter than `accent`: the row and
+    // pressed washes are grey, and the burnt orange only clears 4.5:1 on all
+    // of them at this step.
+    accent_text: 0xEC8B49,
     focus_ring: 0xDA702C,
     action: 0xDA702C,
     action_hover: 0xDE8044,
@@ -1327,14 +1414,14 @@ const OPERATIONAL: Palette = Palette {
     selected_surface: 0x202225,
     selection_fg: 0xE6E7E8,
     border: 0x25272A,
-    border_subtle: 0x1B1D20,
+    border_subtle: 0x1F2124,
     text: 0xE6E7E8,
     text_secondary: 0xA2A4A7,
     text_muted: 0x8A8C90,
     text_disabled: 0x5C5F63,
-    success: 0x36C979,
-    error: 0xF0444E,
-    error_hover: 0xFF6B73,
+    success: 0x3FC07D,
+    error: 0xE5555E,
+    error_hover: 0xEE6E76,
     error_fg: 0x171A11,
     accent: 0xC5F34A,
     accent_hover: 0xD4FA6A,
@@ -1346,12 +1433,12 @@ const OPERATIONAL: Palette = Palette {
     action_hover: 0xD4FA6A,
     action_pressed: 0xACD936,
     action_fg: 0x171A11,
-    warning: 0xF5A623,
-    info: 0x65A4E8,
+    warning: 0xE8A63A,
+    info: 0x7FA3CC,
     assistant_text: 0xE6E7E8,
     code_bg: 0x0C0E0F,
     code_text: 0xE6E7E8,
-    syn_string: 0x36C979,
+    syn_string: 0x3FC07D,
     syn_number: 0xF5B95C,
     syn_function: 0xE6E7E8,
     syn_type: 0xC6C9CD,
@@ -1372,7 +1459,7 @@ const OPERATIONAL_LIGHT: Palette = Palette {
     elevated: 0xF7F7F2,
     hover: 0xEEEEEA,
     active: 0xE4E5DF,
-    selection: 0xE1E9D1,
+    selection: 0xD2DEBA,
     selected_surface: 0xE9E9E4,
     selection_fg: 0x24291C,
     border: 0xE1E2DC,
@@ -1411,7 +1498,9 @@ const OPERATIONAL_LIGHT: Palette = Palette {
 };
 
 /// Orbit Onyx: a near-black palette with a lavender accent. Readable ink and
-/// interaction steps are tuned to satisfy Orbit's contrast contracts.
+/// interaction steps are tuned to satisfy Orbit's contrast contracts. Text
+/// selection is a lavender wash of its own (it once equalled `hover`, so a
+/// selection on a hovered row vanished), and info is slate, not the accent.
 const ORBIT_ONYX: Palette = Palette {
     background: 0x010102,
     surface: 0x111216,
@@ -1419,19 +1508,19 @@ const ORBIT_ONYX: Palette = Palette {
     elevated: 0x1B1C20,
     hover: 0x202126,
     active: 0x282A2E,
-    selection: 0x202126,
+    selection: 0x2B2E49,
     selected_surface: 0x24262A,
     selection_fg: 0xF7F8F8,
     border: 0x23252A,
-    border_subtle: 0x202126,
+    border_subtle: 0x212227,
     text: 0xF7F8F8,
     text_secondary: 0xD0D6E0,
     // The reference subtle ink is too dim on active rows.
     text_muted: 0x969BA4,
     text_disabled: 0x62666D,
     success: 0x27A644,
-    error: 0xF87171,
-    error_hover: 0xFF8B8B,
+    error: 0xEE7878,
+    error_hover: 0xF58D8D,
     error_fg: 0x0F0F1A,
     accent: 0x828FFF,
     accent_hover: 0x9AA3FF,
@@ -1444,18 +1533,18 @@ const ORBIT_ONYX: Palette = Palette {
     action_hover: 0x5662C6,
     action_pressed: 0x4C58B8,
     action_fg: 0xFFFFFF,
-    warning: 0xFBBF24,
-    info: 0x828FFF,
+    warning: 0xEDBD45,
+    info: 0x8C9BB8,
     assistant_text: 0xF7F8F8,
     code_bg: 0x17181C,
     code_text: 0xF7F8F8,
     syn_string: 0x27A644,
-    syn_number: 0xFBBF24,
+    syn_number: 0xEDBD45,
     syn_function: 0x828FFF,
     syn_type: 0x9AA3FF,
     syn_comment: 0x8A8F98,
     syn_literal: 0x828FFF,
-    syn_meta: 0xF87171,
+    syn_meta: 0xEE7878,
     syn_operator: 0xD0D6E0,
 };
 
@@ -1466,6 +1555,7 @@ fn palette(id: ThemeId) -> Palette {
         ThemeId::OrbitPaper => ORBIT_PAPER,
         ThemeId::OrbitContrast => ORBIT_CONTRAST,
         ThemeId::OrbitDarker => ORBIT_DARKER,
+        ThemeId::OrbitCarbon => ORBIT_CARBON,
         ThemeId::OrbitCobalt => ORBIT_COBALT,
         ThemeId::OrbitAzure => ORBIT_AZURE,
         ThemeId::Flexoki => FLEXOKI,
@@ -1583,18 +1673,6 @@ impl Theme {
             .unwrap_or_else(|| self.inspector_fill(self.surface_secondary))
     }
 
-    /// `base` as the card tint only while wallpaper glass actually frosts
-    /// behind it, and exactly `base` otherwise — for a surface whose text must
-    /// never sit over a sharp picture (the composer, the reader's bubble, a
-    /// code plane inside a frosted card).
-    pub fn glass_fill(self, base: Hsla) -> Hsla {
-        if self.glass_sigma().is_some() {
-            self.card_fill(base)
-        } else {
-            base
-        }
-    }
-
     // ── Inspector glass ────────────────────────────────────────────────
     // The material of the surfaces a developer reads a run through: the
     // transcript's cards (tool calls, thoughts, delegations, history) and the
@@ -1650,14 +1728,6 @@ impl Theme {
     /// raised thing on glass takes, so the frost carries the shape.
     pub fn on_page_glass_fill(self, base: Hsla) -> Option<Hsla> {
         self.page_glass_layer(base, self.wallpaper.card_alpha, 0.0, self.overlay.a)
-    }
-
-    /// [`Self::on_page_glass_fill`] for a card whose face is a code well (a
-    /// markdown code block): the same frost and lift, topped up to the well's
-    /// contrast floor ([`Self::inspector_well`]) only where the column falls
-    /// short of it.
-    pub fn on_page_glass_code_card(self, base: Hsla) -> Option<Hsla> {
-        self.page_glass_layer(base, self.well_alpha(base), 0.0, self.overlay.a)
     }
 
     /// A code well inside a page-glass card (a tool call's arguments and
@@ -2000,6 +2070,11 @@ impl Theme {
             .suppresses_motion(OS_REDUCE_MOTION.load(std::sync::atomic::Ordering::Relaxed))
     }
 
+    /// See [`loops_paused`]: Reduce Motion, or a window that is not frontmost.
+    pub fn loops_paused(self) -> bool {
+        self.reduce_motion() || !WINDOW_FRONTMOST.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn ui_px(&self, value: f32) -> Pixels {
         px(value * (self.ui.ui_font_size / DEFAULT_UI_FONT_SIZE))
     }
@@ -2014,6 +2089,30 @@ impl Theme {
     /// (`terminal_font_size / 13`, the default).
     pub fn term_px(&self, value: f32) -> Pixels {
         px(value * (self.ui.terminal_font_size / 13.))
+    }
+
+    /// Number of distinct categorical data colors before the palette repeats.
+    pub const DATA_COLOR_COUNT: usize = 12;
+
+    /// Curated categorical data ink, not action or status. Adjacent slots move
+    /// roughly a wheel-step apart, so neighboring models separate cleanly;
+    /// dark themes use bright swatches and light themes use darker, saturated
+    /// counterparts readable as numeric ink on pale surfaces. Labels stay
+    /// neutral and colors are resolved only at paint time.
+    pub fn data_color(self, slot: usize) -> Hsla {
+        const DARK: [u32; Theme::DATA_COLOR_COUNT] = [
+            0xef6f6c, 0xeba65d, 0xe8d15e, 0xc2e36b, 0x72d99a, 0x5ed8c5,
+            0x62c9ed, 0x6f9bf1, 0x8d8bf2, 0xb47df3, 0xd983e8, 0xef7fb4,
+        ];
+        const LIGHT: [u32; Theme::DATA_COLOR_COUNT] = [
+            0xa12622, 0xa34d11, 0x6f6200, 0x316f24, 0x1f6f32, 0x0c7153,
+            0x0b6e8f, 0x2553b8, 0x5638c8, 0x7a4bbe, 0x9f39a1, 0xad2f68,
+        ];
+        let colors = match self.mode {
+            ThemeMode::Dark => DARK,
+            ThemeMode::Light => LIGHT,
+        };
+        hex(colors[slot % Self::DATA_COLOR_COUNT])
     }
 
     /// Paint color for one syntax token, shared by transcript code blocks
@@ -2218,8 +2317,10 @@ fn rebuild_theme_for(cx: &mut App, ui: UiPrefs, system: gpui::WindowAppearance) 
     // opaque otherwise. Deferred, because a rebuild can run inside a window's
     // own update, where that window cannot be updated again.
     let appearance = window_background(theme);
+    // Only the main window: the usage panel and the full-control badge stay
+    // clear around their own cards.
     cx.defer(move |cx| {
-        for window in cx.windows() {
+        if let Some(window) = crate::main_window::main_window(cx) {
             window
                 .update(cx, |_, window, _| window.set_background_appearance(appearance))
                 .ok();
@@ -2284,6 +2385,26 @@ pub fn refresh_os_display_prefs() {
 
 pub fn os_reduce_transparency() -> bool {
     OS_REDUCE_TRANSPARENCY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the main window is frontmost. A looping affordance repaints the
+/// whole window every display frame for as long as it is on screen, so a
+/// visible-but-unfocused Orbit with a run going would redraw at the display
+/// rate behind the app the user is working in. Set from the window's
+/// activation observer; true until that observer first runs.
+static WINDOW_FRONTMOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Record whether the main window is frontmost (see [`WINDOW_FRONTMOST`]).
+pub fn set_window_frontmost(frontmost: bool) {
+    WINDOW_FRONTMOST.store(frontmost, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether live-state loops (spinner, shimmer, pulse, indeterminate progress)
+/// hold still: under Reduce Motion, and while the window is not frontmost.
+/// Either way the static indicator stays — the state still reads, only the
+/// perpetual motion (and its per-frame redraw) drops.
+pub fn loops_paused(cx: &App) -> bool {
+    get(cx).loops_paused()
 }
 
 /// Set the cached OS preference directly. Tests only: the real value comes
@@ -2512,6 +2633,7 @@ mod tests {
             vec![
                 "Orbit",
                 "Orbit Darker",
+                "Orbit Carbon",
                 "Orbit Cobalt",
                 "Orbit Azure",
                 "Flexoki",
@@ -2565,6 +2687,51 @@ mod tests {
         let (l1, l2) = (lum(ink), lum(surface));
         let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
         (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn categorical_data_colors_are_distinct_and_visible_in_every_theme() {
+        for id in ThemeId::ALL {
+            let theme = Theme::for_id(id);
+            for slot in 0..Theme::DATA_COLOR_COUNT {
+                let color = theme.data_color(slot);
+                assert_eq!(color.a, 1.0);
+                assert!(
+                    color.s >= 0.45,
+                    "{id:?}: data slot {slot} must stay vivid"
+                );
+                assert_eq!(color, theme.data_color(slot + Theme::DATA_COLOR_COUNT));
+                for earlier in 0..slot {
+                    assert_ne!(color, theme.data_color(earlier), "{id:?}: slots collide");
+                }
+                // Adjacent slots sit a wheel-step apart; measure the gap.
+                let hue = |color: Hsla| (color.h * 360.0).rem_euclid(360.0);
+                if slot > 0 {
+                    let gap = (hue(color) - hue(theme.data_color(slot - 1))).abs();
+                    let gap = gap.min(360.0 - gap);
+                    assert!(
+                        gap >= 10.0,
+                        "{id:?}: data slot {slot} is too close in hue to the previous slot ({gap:.0})"
+                    );
+                }
+                for surface in [theme.background, theme.surface_elevated] {
+                    assert!(
+                        theme_contrast(color, surface) >= 4.5,
+                        "{id:?}: data slot {slot} must be readable"
+                    );
+                }
+                for surface in [
+                    theme.surface_hover,
+                    theme.surface_active,
+                    theme.surface_selected,
+                ] {
+                    assert!(
+                        theme_contrast(color, surface) >= 3.0,
+                        "{id:?}: data slot {slot} must remain visible on rows"
+                    );
+                }
+            }
+        }
     }
 
     /// The sidebar's project ink is derived, not authored: primary ink leaned
@@ -2693,27 +2860,27 @@ mod tests {
         let dark = Theme::dark();
         let light = Theme::light();
         let expected_dark = [
-            ("background", dark.background, 0x181818),
-            ("surface", dark.surface, 0x1F1F1F),
-            ("surface_secondary", dark.surface_secondary, 0x242424),
-            ("surface_elevated", dark.surface_elevated, 0x292929),
-            ("surface_hover", dark.surface_hover, 0x303030),
-            ("surface_active", dark.surface_active, 0x363636),
-            ("border", dark.border, 0x343434),
-            ("border_subtle", dark.border_subtle, 0x292929),
-            ("text_primary", dark.text_primary, 0xE5E5E5),
-            ("text_secondary", dark.text_secondary, 0xA3A3A3),
-            ("text_muted", dark.text_muted, 0xA1A1A1),
-            ("text_disabled", dark.text_disabled, 0x606060),
-            ("accent", dark.accent, 0x286CF0),
-            ("accent_hover", dark.accent_hover, 0x2D6FEF),
-            ("accent_pressed", dark.accent_pressed, 0x1F5DD8),
-            ("selection", dark.selection, 0x2F3949),
-            ("focus_ring", dark.focus_ring, 0x6EA0FF),
-            ("success", dark.success, 0x4CAF86),
-            ("warning", dark.warning, 0xE5AD55),
-            ("error", dark.error, 0xE47478),
-            ("info", dark.info, 0x65A4E8),
+            ("background", dark.background, 0x161719),
+            ("surface", dark.surface, 0x1B1C1F),
+            ("surface_secondary", dark.surface_secondary, 0x1F2023),
+            ("surface_elevated", dark.surface_elevated, 0x242528),
+            ("surface_hover", dark.surface_hover, 0x2A2B2F),
+            ("surface_active", dark.surface_active, 0x323438),
+            ("border", dark.border, 0x2C2E32),
+            ("border_subtle", dark.border_subtle, 0x2B2C30),
+            ("text_primary", dark.text_primary, 0xE6E7EA),
+            ("text_secondary", dark.text_secondary, 0xB4B6BB),
+            ("text_muted", dark.text_muted, 0x9A9DA5),
+            ("text_disabled", dark.text_disabled, 0x5D6067),
+            ("accent", dark.accent, 0x2F64CF),
+            ("accent_hover", dark.accent_hover, 0x3A6ED8),
+            ("accent_pressed", dark.accent_pressed, 0x2858B8),
+            ("selection", dark.selection, 0x303C4F),
+            ("focus_ring", dark.focus_ring, 0x7EA6F2),
+            ("success", dark.success, 0x5DB08C),
+            ("warning", dark.warning, 0xD9AE66),
+            ("error", dark.error, 0xE0787C),
+            ("info", dark.info, 0x8AA8C9),
         ];
         for (label, actual, expected) in expected_dark {
             assert_eq!(actual, hex(expected), "dark {label}");
@@ -2726,7 +2893,7 @@ mod tests {
             ("surface_hover", light.surface_hover, 0xEBEBEB),
             ("surface_active", light.surface_active, 0xE2E2E2),
             ("border", light.border, 0xE5E5E5),
-            ("border_subtle", light.border_subtle, 0xEEEEEE),
+            ("border_subtle", light.border_subtle, 0xE8E8E8),
             ("text_primary", light.text_primary, 0x171717),
             ("text_secondary", light.text_secondary, 0x525252),
             ("text_muted", light.text_muted, 0x646464),
@@ -2734,7 +2901,7 @@ mod tests {
             ("accent", light.accent, 0x286CF0),
             ("accent_hover", light.accent_hover, 0x1F5DD8),
             ("accent_pressed", light.accent_pressed, 0x194BB5),
-            ("selection", light.selection, 0xE8EEFA),
+            ("selection", light.selection, 0xDBE4F7),
             ("focus_ring", light.focus_ring, 0x286CF0),
             ("success", light.success, 0x247A56),
             ("warning", light.warning, 0x94600D),
@@ -2860,6 +3027,27 @@ mod tests {
         }
     }
 
+    /// Issue #204: the text-selection wash read as no highlight at all — every
+    /// palette sat between 1.07:1 and 1.73:1 on its canvas. A dark palette's
+    /// wash now holds 1.55:1 and a light one's 1.15:1; light palettes stop
+    /// lower because their accent ink is already near 4.5:1, and the floors
+    /// in `selection_rows_keep_their_metadata_readable` win.
+    #[test]
+    fn the_text_selection_wash_is_visible_on_the_canvas() {
+        for id in ThemeId::ALL {
+            let p = palette(id);
+            let floor = match Theme::for_id(id).mode {
+                ThemeMode::Dark => 1.55,
+                ThemeMode::Light => 1.15,
+            };
+            let seen = contrast(p.selection, p.background);
+            assert!(
+                seen >= floor,
+                "{id:?}: selection wash {seen:.2}:1 on the canvas, want {floor}:1"
+            );
+        }
+    }
+
     /// A selected row paints its metadata with `text_secondary`, never
     /// `text_muted`: the selection wash sits between the canvas and a card,
     /// where muted ink drops below AA. The same holds for the accent text on
@@ -2927,6 +3115,43 @@ mod tests {
         }
     }
 
+    /// A card has to read as a card on the page it sits on.
+    ///
+    /// Settings boards, Usage and Git cards, transcript tool cards and the
+    /// composer all paint `surface_secondary` on the `background` canvas. In a
+    /// dark palette that fill frosts: it is drawn at
+    /// [`Theme::floating_glass_alpha`] over the page, so the step the eye gets
+    /// is the composite's, not the palette value's. Orbit Darker, Carbon and
+    /// Cobalt once shipped cards 1.008–1.026:1 off the page, which read as no
+    /// card at all. The card also stays below `surface_elevated`, so a chip or
+    /// menu laid on it never recesses. Light palettes paint the card opaque
+    /// and separate it with its hairline; they are not held to this floor.
+    #[test]
+    fn every_dark_card_reads_off_its_page() {
+        const FLOOR: f32 = 1.05;
+        use crate::wallpaper::contrast_ratio;
+        let rgb = |c: Hsla| {
+            let c = gpui::Rgba::from(c);
+            [c.r, c.g, c.b]
+        };
+        for id in ThemeId::ALL {
+            if id.appearance() != ThemeMode::Dark {
+                continue;
+            }
+            let theme = Theme::for_id(id);
+            let alpha = theme.floating_glass_alpha(theme.surface_secondary);
+            let (card, page) = (rgb(theme.surface_secondary), rgb(theme.background));
+            let drawn: [f32; 3] = std::array::from_fn(|i| page[i] + (card[i] - page[i]) * alpha);
+            let step = contrast_ratio(drawn, page);
+            assert!(step >= FLOOR, "{id:?}: a card is only {step:.3}:1 off the page");
+            let p = palette(id);
+            assert!(
+                rel_lum(p.surface_secondary) < rel_lum(p.elevated),
+                "{id:?}: a card must stay below the raised plane laid on it"
+            );
+        }
+    }
+
     /// A state change the eye cannot see is not feedback.
     ///
     /// Every palette's interaction steps must clear a floor against the surface
@@ -2957,6 +3182,35 @@ mod tests {
                 p.hover, p.selected_surface,
                 "{id:?}: hover and selected row share a fill"
             );
+        }
+    }
+
+    /// A rule inside a card, menu or popover is drawn in `border_subtle` on
+    /// `surface_elevated`. When the two collapse (Orbit, Flexoki, Orbit Light
+    /// and Flexoki Light once shipped them identical) every internal divider on
+    /// a raised plane vanishes. The quiet rule must still show there — a step
+    /// lighter on dark, a step darker on light — and stay quieter than the
+    /// region seam (`border`) so the two hairlines keep their ranking.
+    #[test]
+    fn every_subtle_hairline_shows_on_raised_surfaces() {
+        const FLOOR: f64 = 1.06;
+        for id in ThemeId::ALL {
+            let p = palette(id);
+            let (subtle, raised, seam) = (
+                rel_lum(p.border_subtle),
+                rel_lum(p.elevated),
+                rel_lum(p.border),
+            );
+            let step = contrast(p.border_subtle, p.elevated);
+            let (stands_off, quieter) = match id.appearance() {
+                ThemeMode::Dark => (subtle > raised, subtle < seam),
+                ThemeMode::Light => (subtle < raised, subtle > seam),
+            };
+            assert!(
+                stands_off && step >= FLOOR,
+                "{id:?}: border_subtle on a raised surface is only {step:.3}:1"
+            );
+            assert!(quieter, "{id:?}: border_subtle must stay quieter than border");
         }
     }
 
@@ -3149,7 +3403,7 @@ mod tests {
         );
         assert_eq!(
             Theme::for_id(ThemeId::OrbitAzure).accent,
-            hex(0x286CF0),
+            hex(0x2F64CF),
             "Orbit Azure keeps the blue accent"
         );
     }
@@ -3646,7 +3900,7 @@ mod tests {
             assert!(coverage >= 0.9 - 1e-4, "keeps the card's floor: {coverage}");
             assert!(fill.a < floored.card_fill(floored.surface_secondary).a);
 
-            // A code well, inside a card or as the card, tops the coverage up
+            // A code well inside a card tops the coverage up
             // to its own floor and no further, never the full stacked well.
             for theme in [even, floored] {
                 let code = theme.code_bg;
@@ -3657,10 +3911,6 @@ mod tests {
                 let covered = 1.0 - (1.0 - panel) * (1.0 - card.a) * (1.0 - well.a);
                 assert!(covered >= floor - 1e-4, "well keeps its floor: {covered}");
                 assert!(well.a < theme.inspector_well_with(code, false).a);
-                let block = theme.on_page_glass_code_card(code).unwrap();
-                let covered = 1.0 - (1.0 - panel) * (1.0 - block.a);
-                assert!(covered >= floor - 1e-4, "code card keeps its floor: {covered}");
-                assert!(block.a >= theme.overlay.a - 1e-4, "and the card lift");
             }
 
             for off in [
@@ -3673,7 +3923,6 @@ mod tests {
             ] {
                 assert_eq!(off.on_page_glass_fill(off.surface_secondary), None);
                 assert_eq!(off.on_page_glass_well(off.code_bg), None);
-                assert_eq!(off.on_page_glass_code_card(off.code_bg), None);
             }
         }
     }

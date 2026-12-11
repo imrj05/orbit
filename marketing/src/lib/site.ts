@@ -30,8 +30,10 @@ export const SITE = {
   url: SITE_URL,
   github: "https://github.com/imrj05/orbit",
   email: "info@orbitpi.app",
-  // Change this if the X/Twitter handle differs from the GitHub handle.
-  twitter: "@imrj05",
+  twitter: "@i_am_rj05",
+  twitterUrl: "https://purl.ink/x",
+  author: "Rajeshwar Kashyap",
+  portfolio: "https://purl.ink/me",
   keywords: [
     "Orbit",
     "Orbit Pi",

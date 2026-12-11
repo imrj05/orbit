@@ -1346,7 +1346,7 @@ fn update_progress_bar(theme: Theme, fraction: Option<f32>) -> AnyElement {
     // Indeterminate progress: the segment sweeps the track. Reduce Motion
     // parks it inside the track — the bar still says "work in flight", it
     // just does not loop.
-    let segment = if theme.reduce_motion() {
+    let segment = if theme.loops_paused() {
         segment.left(gpui::relative(0.36)).into_any_element()
     } else {
         segment

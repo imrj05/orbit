@@ -25,6 +25,7 @@ use crate::ui::button::{ButtonGroup, SegmentFill};
 use crate::ui::field::search_field;
 use crate::ui::field::{FormRow, TextField};
 use crate::ui::prelude::*;
+use crate::ui::style::text::{section_count, section_label};
 use crate::ui::style::surface::SurfaceExt;
 
 /// One Skills-page-style dispatch point for every Subagents control.
@@ -273,25 +274,14 @@ impl OrbitApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .text_size(TextSize::XSmall.px(&theme))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_muted)
-                            .child(
-                                match source {
-                                    Source::Builtin => tr!("subagents_ui.built_in"),
-                                    Source::User => tr!("subagents_ui.your_agents"),
-                                }
-                                .to_uppercase(),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(TextSize::XSmall.px(&theme))
-                            .text_color(theme.text_muted)
-                            .child(group.len().to_string()),
-                    ),
+                    .child(section_label(
+                        match source {
+                            Source::Builtin => tr!("subagents_ui.built_in"),
+                            Source::User => tr!("subagents_ui.your_agents"),
+                        },
+                        &theme,
+                    ))
+                    .child(section_count(group.len(), &theme)),
             );
             for agent in group {
                 list = list.child(self.subagent_row(agent, theme, this.clone()));
@@ -1458,7 +1448,7 @@ impl OrbitApp {
                     .rounded(Radius::Medium.px(theme))
                     .border_1()
                     .border_color(theme.hairline())
-                    .bg(theme.code_bg)
+                    .bg(theme.page_fill(theme.code_bg))
                     .p(DynamicSpacing::Base08.px(theme))
                     .font_family(theme::code_font_family())
                     .text_size(theme.code_px(11.))

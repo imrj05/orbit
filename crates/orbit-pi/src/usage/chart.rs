@@ -6,21 +6,20 @@
 //! the readout card — the page's own interaction, in the page's own type
 //! (§18/§56).
 //!
-//! Restraint is the point (§17): one accent, no rainbow.
-//! The chart is a measurement, not a poster. Comparing one model, provider or
-//! workspace against the rest keeps that rule: the total steps back to quiet
-//! ink and the highlighted slice takes the accent, so two layers never need a
-//! second hue.
+//! Restraint is the point (§17): one highlighted slice, not a stacked rainbow.
+//! Totals and previous periods use quiet ink. A model slice takes its shared
+//! categorical data color; provider and workspace slices keep the app accent.
+//! Model identity colors are data, not extra chrome accents.
 
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, relative, size,
-    Animation, AnimationExt, AnyElement, App, Bounds, ContentMask, ElementId, FontWeight, Hsla,
-    IntoElement, MouseButton, PathBuilder, SharedString, Window,
+    Animation, AnimationExt, AnyElement, App, Bounds, ContentMask, Corners, ElementId, FontWeight,
+    Hsla, IntoElement, MouseButton, PathBuilder, SharedString, Window,
 };
 
-use super::aggregate::{ChartMetric, LatencyMetric, TimeSeries};
+use super::aggregate::{ChartMetric, ChartStyle, LatencyMetric, TimeSeries};
 use super::format;
 use crate::theme::tokens::{chart, DynamicSpacing, StyledExt, TextSize};
 use crate::theme::Theme;
@@ -93,6 +92,7 @@ fn axis_label(value: f64, metric: ChartMetric) -> String {
 pub struct ChartHighlight<'a> {
     pub series: &'a TimeSeries,
     pub label: String,
+    pub color: Hsla,
 }
 
 /// A bucket's plotted values, with a missing or negative measure drawn at 0.
@@ -116,13 +116,14 @@ fn plotted(series: &TimeSeries, metric: ChartMetric, latency_metric: LatencyMetr
 /// `on_hover` reports the bucket under the pointer (or nothing when the
 /// pointer leaves the plot), so the page keeps the readout in its own state
 /// and the marker and card always agree. With a `highlight`, the total is
-/// drawn in quiet ink and the slice in the accent on top of it.
+/// drawn in quiet ink and the slice in its identity color on top of it.
 #[allow(clippy::too_many_arguments)]
 pub fn timeline(
     id: &'static str,
     series: &TimeSeries,
     highlight: Option<ChartHighlight<'_>>,
     previous: Option<&TimeSeries>,
+    style: ChartStyle,
     metric: ChartMetric,
     latency_metric: LatencyMetric,
     hover: Option<usize>,
@@ -162,11 +163,15 @@ pub fn timeline(
             .chain(band.iter().flatten().map(|(_, upper)| *upper))
             .fold(0.0, f64::max),
     );
-    let show_band = band.windows(2).any(|pair| pair.iter().all(Option::is_some));
+    // Bars carry no envelope: a band laid over columns reads as noise.
+    let show_band = style == ChartStyle::Area
+        && band.windows(2).any(|pair| pair.iter().all(Option::is_some));
     let hover = hover.filter(|ix| *ix < values.len());
     let selected = selected.filter(|ix| *ix < values.len());
     let count = values.len();
-    let accent = theme.accent;
+    let accent = highlight
+        .as_ref()
+        .map_or(theme.text_secondary, |slice| slice.color);
 
     // X labels: one every `tick_margin` buckets, so names never collide.
     let tick_margin = if count <= MAX_X_LABELS {
@@ -267,6 +272,10 @@ pub fn timeline(
             earlier,
             band,
             max,
+            style,
+            // A bar lights up under the pointer (or while it is the selected
+            // scope) instead of carrying a marker dot.
+            hover.or(selected),
             accent,
             theme.text_muted,
             theme.hairline(),
@@ -276,10 +285,14 @@ pub fn timeline(
         .child(x_axis_labels(series, count, tick_margin, theme))
         // A selected bucket keeps a visible band so the active time scope is
         // obvious even after the pointer leaves (§73).
-        .children(selected.map(|ix| selection_band(ix, count, theme)))
+        .children(selected.map(|ix| selection_band(ix, count, accent)))
         // The page owns the pointer: one invisible cell per bucket, plus a
         // guide line and a marker drawn over the plot.
-        .children(hover.map(|ix| marker(ix, count, marked[ix], max, theme)))
+        .children(
+            hover
+                .filter(|_| style == ChartStyle::Area)
+                .map(|ix| marker(ix, count, marked[ix], max, accent, theme)),
+        )
         .child(
             div()
                 .id(SharedString::new_static("usage-chart-overlay"))
@@ -314,8 +327,8 @@ pub fn timeline(
 
 /// The plot's geometry, painted directly: a dashed grid, the baseline, the
 /// filled area under the series, then the series line on top. With an
-/// `overlay` the total is painted in `ink` and the overlay in the accent over
-/// it, on the same curve recipe.
+/// `overlay` the total is painted in `ink` and the overlay in its series color
+/// over it, on the same curve recipe.
 ///
 /// Points sit at their bucket's center, so the marker and the selection band —
 /// both positioned from the same fractions — land on the line (§73).
@@ -326,6 +339,8 @@ fn plot_canvas(
     earlier: Option<Vec<f64>>,
     band: Vec<Option<(f64, f64)>>,
     max: f64,
+    style: ChartStyle,
+    emphasis: Option<usize>,
     accent: Hsla,
     ink: Hsla,
     grid: Hsla,
@@ -406,8 +421,8 @@ fn plot_canvas(
                 .as_deref()
                 .filter(|overlay| overlay.len() == n)
                 .map(shapes);
-            // The total takes the accent alone, or steps back to quiet ink
-            // when a slice is drawn over it.
+            // Without a slice, `accent` is neutral series ink. With a slice,
+            // the total steps back and `accent` carries the slice's color.
             let base = if overlay_shapes.is_some() {
                 ink
             } else {
@@ -420,6 +435,39 @@ fn plot_canvas(
                 ),
             };
             window.with_content_mask(Some(mask), |window| {
+                if style == ChartStyle::Bars {
+                    // Bars: the neutral total, the colored slice from the
+                    // same baseline inside it, and
+                    // the bucket under the pointer at full strength. The
+                    // previous window stays a dashed line over the bars.
+                    let slot = width / n as f32;
+                    let bars = bar_geometry(slot);
+                    let has_overlay = overlay.as_ref().is_some_and(|o| o.len() == n);
+                    for (i, value) in values.iter().enumerate() {
+                        let lit = emphasis == Some(i);
+                        let color = match (has_overlay, lit) {
+                            (true, true) => ink.opacity(0.55),
+                            (true, false) => ink.opacity(0.32),
+                            (false, true) => accent,
+                            (false, false) => accent.opacity(0.62),
+                        };
+                        paint_bar(window, at, x_at(i), bars, y_at(*value), plot_h, color);
+                    }
+                    if let Some(overlay) = overlay.as_deref().filter(|o| o.len() == n) {
+                        for (i, value) in overlay.iter().enumerate() {
+                            let color = if emphasis == Some(i) {
+                                accent
+                            } else {
+                                accent.opacity(0.78)
+                            };
+                            paint_bar(window, at, x_at(i), bars, y_at(*value), plot_h, color);
+                        }
+                    }
+                    if let Some(Ok(path)) = earlier_line.map(|path| path.build()) {
+                        window.paint_path(path, ink);
+                    }
+                    return;
+                }
                 if let Some(Ok(path)) = earlier_line.map(|path| path.build()) {
                     window.paint_path(path, ink);
                 }
@@ -522,6 +570,221 @@ fn plot_canvas(
     }
 }
 
+// ── spotlight bars ─────────────────────────────────────────────────────────
+
+/// Height of the spotlight's plot, axis strip included.
+const SPOT_H: f32 = 196.;
+/// Room above the tallest bar for its two-line value label.
+const SPOT_LABEL_ROOM: f32 = 36.;
+/// Width the value label is laid out in, centred on its bar.
+const SPOT_LABEL_W: f32 = 112.;
+
+/// What the spotlight's bar strip reads: one model's tokens per bucket.
+pub struct SpotlightBars<'a> {
+    pub id: &'static str,
+    pub values: &'a [u64],
+    /// Each bucket's short label, for the axis ends and the lit bar.
+    pub labels: Vec<String>,
+    pub peak: Option<usize>,
+    pub hover: Option<usize>,
+    pub color: Hsla,
+    pub theme: Theme,
+    pub reduced_motion: bool,
+}
+
+/// The spotlight's bars: no y axis and no grid, just a faint track behind each
+/// bucket, the bars in the model's color, and one lit bar — under the pointer,
+/// else the peak — at full strength with its figure above it. The axis names only
+/// the first and last bucket. Restraint carries the read (§17).
+pub fn spotlight_bars(
+    spec: SpotlightBars<'_>,
+    on_hover: impl Fn(Option<usize>, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let SpotlightBars {
+        id,
+        values,
+        labels,
+        peak,
+        hover,
+        color,
+        theme,
+        reduced_motion,
+    } = spec;
+    let count = values.len();
+    let hover = hover.filter(|ix| *ix < count);
+    let lit = hover.or(peak.filter(|ix| *ix < count));
+    let max = values.iter().copied().max().unwrap_or(0) as f64;
+    let plotted: Vec<f64> = values.iter().map(|v| *v as f64).collect();
+
+    let grow = Rc::new(Cell::new(1.0_f32));
+    let paint_grow = grow.clone();
+    let track = theme.text_muted.opacity(0.07);
+    let ink = color.opacity(0.78);
+    let accent = color;
+    let bars = canvas(
+        |_, _, _| (),
+        move |bounds: Bounds<gpui::Pixels>, _, window, _| {
+            let width = f32::from(bounds.size.width);
+            let height = f32::from(bounds.size.height);
+            if width <= 0. || height <= 0. || plotted.is_empty() {
+                return;
+            }
+            let n = plotted.len();
+            let at = |x: f32, y: f32| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
+            let slot = width / n as f32;
+            let geometry = bar_geometry(slot);
+            let progress = paint_grow.get();
+            for (i, value) in plotted.iter().enumerate() {
+                let center = (i as f32 + 0.5) * slot;
+                // The track names the bucket even when it is empty.
+                window.paint_quad(
+                    fill(
+                        Bounds::new(
+                            at(center - geometry.width / 2.0, 0.),
+                            size(px(geometry.width), px(height)),
+                        ),
+                        track,
+                    )
+                    .corner_radii(px(geometry.radius)),
+                );
+                let fraction = if max > 0.0 { (value / max) as f32 } else { 0.0 };
+                let top = height * (1.0 - fraction * progress);
+                let color = if lit == Some(i) { accent } else { ink };
+                paint_bar(window, at, center, geometry, top, height, color);
+            }
+        },
+    )
+    .absolute()
+    .inset_0();
+    let bars = if reduced_motion {
+        bars.into_any_element()
+    } else {
+        bars.with_animation(
+            SharedString::from(format!("{id}-grow")),
+            Animation::new(chart::REVEAL).with_easing(chart::ease()),
+            move |bars, progress| {
+                grow.set(progress);
+                bars
+            },
+        )
+        .into_any_element()
+    };
+
+    // The lit bar's figure, sitting on its top edge. Near either end of the
+    // strip it anchors to the bar instead of centring, so it never clips.
+    let label = lit.and_then(|ix| {
+        let value = *values.get(ix)?;
+        let fraction = (ix as f32 + 0.5) / count.max(1) as f32;
+        let height = if max > 0.0 { value as f64 / max } else { 0.0 } as f32;
+        let text = div()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .whitespace_nowrap()
+            .children((hover == Some(ix)).then(|| {
+                div()
+                    .text_size(TextSize::XSmall.px(&theme))
+                    .text_color(theme.text_muted)
+                    .child(labels.get(ix).cloned().unwrap_or_default())
+            }))
+            .child(
+                div()
+                    .font(crate::ui::style::text::num_font())
+                    .text_size(TextSize::Small.px(&theme))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(color)
+                    .child(format::compact(value)),
+            )
+            .child(div().h(px(4.)));
+        let placed = div().absolute().bottom(relative(height));
+        let placed = if fraction < 0.15 {
+            placed.left(relative(fraction)).ml(px(-6.)).items_start()
+        } else if fraction > 0.85 {
+            placed.right(relative(1.0 - fraction)).mr(px(-6.)).items_end()
+        } else {
+            placed
+                .left(relative(fraction))
+                .w(px(SPOT_LABEL_W))
+                .ml(px(-(SPOT_LABEL_W / 2.)))
+                .items_center()
+        };
+        Some(placed.flex().flex_col().child(text).into_any_element())
+    });
+
+    let on_hover: HoverFn = Rc::new(on_hover);
+    let cells: Vec<AnyElement> = (0..count)
+        .map(|ix| {
+            let on_hover = on_hover.clone();
+            div()
+                .id(ElementId::NamedInteger(
+                    SharedString::from(format!("{id}-cell")),
+                    ix as u64,
+                ))
+                .flex_1()
+                .h_full()
+                .on_hover(move |entered, window, cx| {
+                    if *entered {
+                        on_hover(Some(ix), window, cx);
+                    }
+                })
+                .into_any_element()
+        })
+        .collect();
+    let clear = on_hover.clone();
+
+    let axis_label = |text: Option<&String>| {
+        div()
+            .whitespace_nowrap()
+            .child(text.cloned().unwrap_or_default())
+    };
+    let axis = div()
+        .flex_none()
+        .h(px(AXIS_GAP))
+        .pt(px(4.))
+        .flex()
+        .justify_between()
+        .text_size(TextSize::XSmall.px(&theme))
+        .text_color(theme.text_muted)
+        .child(axis_label(labels.first()))
+        .when(count > 1, |axis| axis.child(axis_label(labels.last())));
+
+    div()
+        .id(id)
+        .w_full()
+        .h(px(SPOT_H))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .pt(px(SPOT_LABEL_ROOM))
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .child(bars)
+                        .children(label)
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("{id}-overlay")))
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .on_hover(move |entered, window, cx| {
+                                    if !*entered {
+                                        clear(None, window, cx);
+                                    }
+                                })
+                                .children(cells),
+                        ),
+                ),
+        )
+        .child(axis)
+        .into_any_element()
+}
+
 /// Contiguous measured runs; a single bucket cannot form an envelope.
 fn band_runs(band: &[Option<(f64, f64)>]) -> Vec<std::ops::Range<usize>> {
     let mut runs = Vec::new();
@@ -541,6 +804,61 @@ fn band_runs(band: &[Option<(f64, f64)>]) -> Vec<std::ops::Range<usize>> {
         start = end;
     }
     runs
+}
+
+/// A bar's width and the corner radius on its top edge, for one bucket's
+/// `slot` of the plot. The gap scales with the slot, so a week reads as seven
+/// solid columns and three months as a fine comb, never as touching bars.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct BarGeometry {
+    pub width: f32,
+    pub radius: f32,
+}
+
+pub(super) fn bar_geometry(slot: f32) -> BarGeometry {
+    let slot = slot.max(0.0);
+    let gap = (slot * 0.28).clamp(1.0, 14.0);
+    let width = (slot - gap).clamp(1.0, BAR_MAX_W);
+    BarGeometry {
+        width,
+        radius: (width / 2.0).min(3.0),
+    }
+}
+
+/// Widest a bar gets, so a two-day range does not paint two slabs.
+const BAR_MAX_W: f32 = 56.;
+
+/// One bar centred on `center`, from the baseline up to `top`. A zero bar is
+/// not painted: an empty bucket reads as a gap, not as a hairline of data.
+fn paint_bar(
+    window: &mut Window,
+    at: impl Fn(f32, f32) -> gpui::Point<gpui::Pixels>,
+    center: f32,
+    bars: BarGeometry,
+    top: f32,
+    baseline: f32,
+    color: Hsla,
+) {
+    let height = baseline - top;
+    if height < 0.5 {
+        return;
+    }
+    let radius = px(bars.radius.min(height));
+    window.paint_quad(
+        fill(
+            Bounds::new(
+                at(center - bars.width / 2.0, top),
+                size(px(bars.width), px(height)),
+            ),
+            color,
+        )
+        .corner_radii(Corners {
+            top_left: radius,
+            top_right: radius,
+            bottom_right: px(0.),
+            bottom_left: px(0.),
+        }),
+    );
 }
 
 /// Cubic control points for a monotone segment between consecutive buckets.
@@ -597,7 +915,7 @@ fn x_axis_labels(
 /// percentage margin would resolve against the *width* and park the dot on the
 /// baseline. Its ring is the page background, so the marker reads as a point on
 /// the line rather than a blob over it.
-fn marker(ix: usize, count: usize, value: f64, max: f64, theme: Theme) -> AnyElement {
+fn marker(ix: usize, count: usize, value: f64, max: f64, color: Hsla, theme: Theme) -> AnyElement {
     let fraction = (ix as f32 + 0.5) / count.max(1) as f32;
     let value_fraction = (value / max.max(f64::EPSILON)).clamp(0.0, 1.0) as f32;
     div()
@@ -606,7 +924,7 @@ fn marker(ix: usize, count: usize, value: f64, max: f64, theme: Theme) -> AnyEle
         .bottom(px(AXIS_GAP))
         .left(relative(fraction))
         .w(px(1.))
-        .bg(theme.accent.opacity(0.35))
+        .bg(color.opacity(0.35))
         .child(
             div()
                 .absolute()
@@ -617,13 +935,13 @@ fn marker(ix: usize, count: usize, value: f64, max: f64, theme: Theme) -> AnyEle
                 .rounded_full()
                 .border_2()
                 .border_color(theme.background)
-                .bg(theme.accent),
+                .bg(color),
         )
         .into_any_element()
 }
 
-/// The selected bucket's band: a restrained accent wash behind the point.
-fn selection_band(ix: usize, count: usize, theme: Theme) -> AnyElement {
+/// The selected bucket's band: a restrained series-color wash behind the point.
+fn selection_band(ix: usize, count: usize, color: Hsla) -> AnyElement {
     let fraction = (ix as f32 + 0.5) / count.max(1) as f32;
     div()
         .absolute()
@@ -632,7 +950,7 @@ fn selection_band(ix: usize, count: usize, theme: Theme) -> AnyElement {
         .left(relative(fraction))
         .w(relative(1.0 / count.max(1) as f32))
         .ml(relative(-0.5 / count.max(1) as f32))
-        .bg(theme.accent.opacity(0.10))
+        .bg(color.opacity(0.10))
         .into_any_element()
 }
 
@@ -879,6 +1197,20 @@ mod tests {
             assert_eq!(a, (3., y0));
             assert_eq!(b, (6., y1));
         }
+    }
+
+    #[test]
+    fn bars_keep_a_gap_and_a_bounded_width() {
+        // A week across a wide plot: wide columns, capped, with air between.
+        let wide = bar_geometry(140.);
+        assert_eq!(wide.width, BAR_MAX_W);
+        assert!(wide.radius <= 3.);
+        // A dense range: the gap shrinks but never closes below a pixel.
+        let dense = bar_geometry(6.);
+        assert!(dense.width < 6. && dense.width >= 1.);
+        // Degenerate slots still paint a visible 1px bar.
+        assert_eq!(bar_geometry(0.).width, 1.);
+        assert_eq!(bar_geometry(-4.).width, 1.);
     }
 
     #[test]

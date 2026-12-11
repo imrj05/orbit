@@ -79,6 +79,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/main_window.rs    opens the one main window and answers macOS's Dock reopen request
                         (`Application::on_reopen`); owns the `Shell` global that parks the `OrbitApp`
                         entity so a reopened window resumes the same session and pi process, and
+                        exposes `main_window(cx)` (the one main window, never the badge);
                         spawns the heartbeat on the app (not the window) so a parked session keeps
                         draining while no window is open
   src/commands.rs       command registry (D13): keymap rows, palette metadata, and the shortcut reference
@@ -102,7 +103,11 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/app/settings.rs   Settings surface: General/Runtime/Agent/Skills/Subagents/Permissions/Plugins/Models/Appearance/Providers/About (+ provider CRUD, plugin install, model list)
   src/app/permissions_ui.rs  Settings → Permissions: baseline select, scope chips (every session /
                         main only / one subagent), one row per tool family with Inherit·Allow·Ask·Deny,
-                        the resolved value, and its pattern rules + inline add form
+                        the resolved value, and its pattern rules + inline add form; plus the macOS
+                        Computer use section (master switch, per-operation Needs approval / Blocked,
+                        the App control / Full-screen control / Clipboard switches, the helper's own
+                        Screen Recording / Accessibility / Input Monitoring status and the post-event
+                        note, Request permissions), then the Active grants section
   src/app/skills_ui.rs  Settings → Skills master-detail page and its controllers
   src/app/subagents_ui.rs  Settings → Subagents: master-detail list (builtins / user files) + the detail form (tier, mode, model, thinking, description, prompt, model-facing preview), with create/duplicate/rename/disable/delete/undo/reset
   src/app/mcp_ui.rs     Settings → MCP: server list, add/edit modal, probe/apply lifecycle
@@ -137,12 +142,22 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         the layer painted from the app root, and the request/cancel/run
                         entry points every destructive surface asks through
   src/app/toast_ui.rs   in-app toast stack: push/dismiss helpers + the bottom-right layer
-  src/app/right_dock_ui.rs  the Subagents dock (D25): one entry per delegated subagent opened from
+  src/app/menubar_ui.rs the macOS menu-bar usage panel (D26): a GPUI `PopUp` window under the
+                        status item with Overview (spend tiles, 7-day bars, limits, spend by
+                        provider) and Providers (badged quota cards) tabs, opened/closed from tray clicks
+  src/menubar.rs        the panel's pure half: status-item title, placement under the item, data age,
+                        the spend folds (by day, by provider), provider status, and the menu-bar prefs
+                        (`~/.orbit-pi/menubar.json`, incl. the pinned title provider)
+  src/quota_alerts.rs   usage alerts: which windows newly passed the threshold or ran out, once per
+                        reset, remembered in `~/.orbit-pi/quota-alerts.json`
+  src/app/right_dock_ui.rs  the Subagents dock (D25): one tab per delegated subagent opened from
                         a card, the selected child's view in the shared `dock_shell` frame, the
                         top-bar chip and the controller; its own right dock, never a tab on Review
   src/app/git_activity_ui.rs  the sidebar Git button's GitHub half: the background `gh` check
                         (every 5 min + window activation), marking Issues / Pull requests seen
                         on arrival, the Settings → Privacy switch and the button's tooltip
+  src/git_identity.rs   a repository's own commit identity: read / validate / save / clear
+                        `user.name` + `user.email` with `git config --local` (Settings → Git Accounts)
   src/git_activity.rs   what the Git button flags: changed files + new issues / PRs, "new" =
                         opened after the last view, `~/.orbit-pi/git-activity.json` (switch +
                         per-`owner/name` view times, first sight baselined)
@@ -169,6 +184,10 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/model_selector.rs model / thinking picker popover
   src/notifications.rs  background notifications + channel prefs in ~/.orbit-pi/notifications.json: desktop banners (UNUserNotificationCenter; its delegate routes a clicked banner back to the session; osascript fallback when unbundled), system alert sound, and in-app toasts (the frontmost-window stand-in for the banner)
   src/toast.rs          the toast stack model: kinds, TTLs, fade, dedupe, cap (painted by app/toast_ui.rs)
+  src/gpu_crash.rs      panic hook: a lost GPU ("GPU has crashed" from the pinned renderer)
+                        logs one line and exits cleanly instead of a double panic (#213)
+  src/run_activity.rs   the macOS App Nap activity held while any session has a run in flight
+                        (ended when the last settles; a no-op off macOS)
   src/pi_update.rs      pi self-update check + delegated install: latest-version fetch (pi.dev), version ordering, `pi update self`, failure extraction
   src/command_palette.rs  ⌘P / ⌘K command palette (sections, fuzzy match, modal scrim layer)
   src/workspace_picker.rs new-task folder selector (recent folders + native browse)
@@ -207,7 +226,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/ui/               the component layer (INTENT.md D22): every UI element has one owner
                         here. `ui/prelude.rs` is the everyday import (`use crate::ui::prelude::*`);
                         named components come from their module. `ui/style/` control states,
-                        press, material (`card_surface`) and text (`num_font`, `text_width`);
+                        press, material (`card_surface`) and text (`num_font`, `text_width`, the group label `section_label`/`section_count`);
                         `ui/button.rs` `Button`/`IconButton`/`ButtonGroup`/`LinkButton`;
                         `ui/confirm.rs` `ConfirmPrompt` (the one blocking question before a
                         destructive action); `ui/chip.rs` `ChipButton`/`Badge`/`Pill`;
@@ -217,7 +236,9 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         `ui/popover.rs` `dropdown_below/above`, `column_menu`, dismissal;
                         `ui/dialog.rs` `ModalHeader`/footer/`modal_button`/`ModalFocus`;
                         `ui/row.rs` picker/nav/setting rows + `RowState`/`list_row`;
-                        `ui/table.rs`, `ui/tree.rs`, `ui/tab.rs`, `ui/list.rs` (`virtual_list`),
+                        `ui/text.rs` `EllipsizedLine` (a one-line run that ends in "…" at its painted
+                        width; GPUI's `truncate()` does not cut a flex child),
+                        `ui/card.rs` `card`/`section`/`stat_tile`, `ui/table.rs`, `ui/tree.rs`, `ui/tab.rs`, `ui/list.rs` (`virtual_list`),
                         `ui/diff.rs`, `ui/status_bar.rs`, `ui/rail.rs`, `ui/toast.rs`,
                         `ui/avatar.rs`, `ui/lightbox.rs`, `ui/kbd.rs`, `ui/switch.rs`,
                         `ui/resize.rs`, `ui/chrome.rs`, `ui/glyph.rs`, `ui/icon.rs`, `ui/tooltip.rs`.
@@ -237,6 +258,32 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/permissions.rs    per-command / per-agent permission rules: tool families, scope, glob matching,
                         `~/.orbit-pi/access-rules.json` (the guard reads it fresh per call), lenient + atomic;
                         see docs/permissions.md
+  src/computer_permissions.rs  computer-use policy (D27): `~/.orbit-pi/computer-use-permissions.json`
+                        (off by default, per-operation blocks; strict, never overwritten when invalid)
+                        and the helper's `permission-status` / `request-permissions` replies
+  src/computer_use/     autonomous app control (D27): `grants.rs` the per-session grant table, levels and `Action`,
+                        `wire.rs` helper/relay JSONL types, `host.rs` helper process + per-session
+                        socket server, `relay.rs` request routing to the approval card, `peer.rs`
+                        peer-pid check, `tools.rs` per-tool routing (params, image↔window points) and
+                        `app_batch`; `mod.rs` ties them (macOS only)
+  src/app/computer_use_ui.rs  the per-app approval card, toast for a parked chat's request, grant
+                        revocation on session close/replace, and Settings-off ending a capability's grants
+                        in every chat (`end_computer_capabilities`)
+  src/app/computer_grants_ui.rs  Settings → Permissions → Active grants: every chat's grants (on screen,
+                        parked, parked before its file) from in-memory host snapshots, re-read on the
+                        heartbeat while the page shows; rows address their chat by host socket path, with
+                        Revoke (one app / the clipboard), Stop (full control) and Stop all, none asking
+  src/computer_use/preview.rs  the live-preview slot (D27): the latest decoded-ready frame per session,
+                        the wanted switch, window pinning, stop reasons and `Acted` events
+  src/computer_use/locks.rs  one chat per app and one chat in full control: claims with generations, the
+                        holder's chat title for refusals
+  src/computer_use/screen.rs  full-screen control and the clipboard (D27): the card flow, display and shot
+                        state, pause/Resume, Esc Esc, end reasons, the screen tools' routing
+  src/app/computer_badge_ui.rs  the full-control badge: a non-activating, capture-excluded panel on every
+                        Space with Stop / Resume, synced from the holder's state on the heartbeat
+  src/computer_dock.rs  the Computer dock's per-session state (steps, last action, fading ring)
+  src/app/computer_dock_ui.rs  the Computer dock: window switcher with Follow the agent, Stop, the
+                        picture decoded off-thread, the top-bar chip and the heartbeat wiring
   src/layout.rs         persisted workbench layout: resizable panel sizes in `~/.orbit-pi/layout.json` (recorded on drag, flushed by the heartbeat once a drag settles)
   src/workflow.rs       workflow mode (Plan / Build / Ask): per-session persistence to `~/.orbit-pi/workflow.json`, which the workflow extension reads
   src/subagent_file.rs  the agent file format: a lenient reader for `~/.pi/agent/agents/*.md` and a surgical writer that changes only the five keys Orbit owns (name, description, model, thinking, tools), preserving comments, key order, foreign keys and the body
@@ -330,6 +377,28 @@ contrib/orbit-subagents-extension/  Orbit's bundled pi extension (loaded with
                         inherited guardrail extensions; log.js tees each child's
                         event lines into `~/.orbit-pi/subagent-logs/` for its live
                         Subagents entry (D24). All `node --test` covered
+contrib/orbit-computer-use-extension/  the macOS `computer_use` pi tool (D27):
+                        snapshot / buttons / press / record, plus (App control) the relayed
+                        `request_access` / `app_screenshot` / `app_click` tools via `relay.js`. Re-reads the policy
+                        file before asking, before launching the helper and before
+                        returning; never runs remote or in a subagent. SKILL.md is
+                        the `orbit-computer-use` skill. Shipped *inside* the helper
+                        bundle (Contents/Resources), not under `~/.orbit-pi/`, and
+                        loaded with `--extension` + `--skill`; `node --test` covered
+contrib/orbit-computer-use-helper/  the native Swift helper, `Orbit Computer Use.app`,
+                        nested at `Contents/Helpers/` (and in OUT_DIR for `bacon run`).
+                        Relaunches itself as its own responsible process
+                        (Responsibility.swift) so macOS grants belong to it, not
+                        Orbit; window picker + consent (main.swift), AX buttons and
+                        press (Accessibility.swift), window recording
+                        (Recording.swift), the per-session serve loop for app control
+                        (Serve.swift, Screen.swift full-screen control: displays, shots, input, the Esc Esc / mouse watch tap;
+                        Clipboard.swift the text clipboard; with Preview.swift the one-window ScreenCaptureKit preview stream, and ServeAX.swift for the Accessibility plumbing: element find,
+                        menu walk, the secure-field chain, window match), shared policy (Policy.swift, tested by
+                        tests/PolicyTests.swift). Built and signed by
+                        scripts/build-computer-use.sh (from build.rs, run-bundled.sh,
+                        make-dmg.sh), which reuses an unchanged signed bundle so
+                        grants survive rebuilds. Guide: docs/computer-use.md
 assets/icons/           logo-icon.png app-icon source + icon.icns / icon.ico / icon.png
                         + alpha-logo.png / alpha-logo.icns (macOS debug builds)
 PRODUCT.md  INTENT.md  README.md  AGENTS.md  PRIVACY.md
@@ -363,13 +432,13 @@ Look-up order:
 |---|---|---|---|
 | `gpui` 0.2.2 | every element, window, input, list, popover | https://docs.rs/gpui/0.2.2 · Zed `crates/gpui` | Pinned pre-1.0: read the 0.2.2 source, never `main`. See *GPUI 0.2.2 API notes*. `list()` needs a definite height; rows are plain flex trees, no component library. |
 | `rust-i18n` 4.2 | `t!` lookups, YAML locales | https://docs.rs/rust-i18n/4.2.0 | `locales/en.yml` is the source of truth; other locales are generated. Placeholder binding names must match the key exactly. Never hard-code user-facing English. |
-| `rfd` 0.15 | file pickers (attach, screenshots, export) | https://docs.rs/rfd/0.15.0 | Use `AsyncFileDialog`, or gpui's `prompt_for_paths` for folders. **Never** the blocking `FileDialog`: it runs a nested main-thread modal loop that re-enters the app and panics with `already borrowed`. |
+| `rfd` 0.18 | file pickers (attach, screenshots, export) | https://docs.rs/rfd/0.18.0 | Use `AsyncFileDialog`, or gpui's `prompt_for_paths` for folders. **Never** the blocking `FileDialog`: it runs a nested main-thread modal loop that re-enters the app and panics with `already borrowed`. |
 | `include_dir` 0.7 | `assets/` as a `gpui::AssetSource` | https://docs.rs/include_dir/0.7.0 | Packaged builds must not read assets from cwd. |
 | `ignore` 0.4 | gitignore-aware workspace walk | https://docs.rs/ignore/0.4.0 | Walk off the UI thread and post a snapshot; do not hand-roll `read_dir`. |
-| `notify-debouncer-mini` 0.7 | session-store and workspace watchers | https://docs.rs/notify-debouncer-mini/0.7.0 | Debounce, scan off-thread, only drain a list on the heartbeat. |
+| `notify-debouncer-mini` 0.8 | session-store and workspace watchers | https://docs.rs/notify-debouncer-mini/0.8.0 | Debounce, scan off-thread, only drain a list on the heartbeat. A `Rescan` batch means events were lost: refresh everything (`watch::batch_wants_refresh`). |
 | `serde` / `serde_json` 1 | JSONL envelopes, on-disk stores | https://serde.rs | Permissive protocol parsing: unknown shapes pass through as raw JSON; no `deny_unknown_fields` on RPC types. |
 | `anyhow` 1 | context on fallible plumbing | https://docs.rs/anyhow/1 | `Context` at boundaries; no `unwrap`/`expect` in a render path or on RPC data. |
-| `ed25519-dalek` 2 | release-signature verification | https://docs.rs/ed25519-dalek/2 | Verify before writing bytes to disk. No skip or fallback path. |
+| `ed25519-dalek` 3 | release-signature verification | https://docs.rs/ed25519-dalek/3 | Verify before writing bytes to disk. No skip or fallback path. |
 | `chrono` 0.4 | local timestamps | https://docs.rs/chrono/0.4 | `default-features = false` + `clock`; formatting only. |
 | `base64` 0.22 | image payloads over RPC | https://docs.rs/base64/0.22 | Prompt attachments only, never state files. |
 | `image` 0.25 | wallpaper decode, resize, blur, effect | https://docs.rs/image/0.25 | Decode once into the wallpaper cache (`wallpaper::prepare`), bounded by `MAX_EDGE`/`EFFECT_MAX_EDGE`; never re-decode per frame. |
@@ -689,7 +758,7 @@ D
 - Events → stdout JSON lines: `agent_start/end/settled`, `turn_start/end`, `message_start/update/end` (`assistantMessageEvent`: `text_delta`, `thinking_delta`, `toolcall_start/delta/end`), `tool_execution_*`, `bash_execution_update`, `queue_update`, `compaction_*`, `auto_retry_*`, `extension_ui_request`, `extension_error`, typed `auth.*` (`Event::Auth`), plus `Unknown` for forward-compat.
 - **Provider authentication:** `auth.*` is a first-class RPC namespace. The client reducer is `orbit-pi/src/auth.rs`; the wire types are in `orbit-rpc/src/types.rs`; the server contract (which pi must implement by reusing its provider OAuth + `auth.json`) is `crates/orbit-rpc/docs/auth-rpc.md`. Tokens never cross RPC or GPUI state. **Stock pi 0.85.1 has no server side** — without it Orbit falls back to `pi /login` in Terminal. To get browser OAuth on an installed pi now, run `node contrib/pi-auth-rpc/apply.mjs` (idempotent; `--revert` restores the backup) and restart the agent. `auth_fake_pi.rs` covers the round trip against a scripted server.
 - **Provider accounts:** more than one credential per provider, all usable at once. Each extra account is an alias provider (`<provider>~<slug>`) registered by the bundled `contrib/orbit-accounts-extension/` from `~/.orbit-pi/accounts.json`; pi keys credentials by provider id, so each alias signs in through the ordinary `auth.*` flow and is stored in pi's own `auth.json`. Nothing is selected per session; the old per-session routing (`ORBIT_AUTH_PROFILE_ROUTES`, `contrib/pi-auth-profiles/`) always carries an empty selection now. See `crates/orbit-pi/docs/provider-accounts.md` (D21).
-- **Provider quota:** `quota.list` is the account-usage sibling of `auth.*`. The client reducer is `orbit-pi/src/quota.rs`; the wire types (`QuotaReport`/`QuotaWindow`/`QuotaBalance`/`QuotaKind`) are in `orbit-rpc/src/types.rs`; the server contract is `crates/orbit-rpc/docs/quota-rpc.md`. pi resolves the credential, verifies the provider origin, rejects redirects, and returns only normalized percentages/counts/resets/amounts — no token, key, or account id. Coverage follows `@narumitw/pi-usage`'s verified reference: Anthropic, ChatGPT Codex, GitHub Copilot, Kimi, MiniMax, Z.AI, OpenCode Go, OpenRouter, Vercel AI Gateway, DeepSeek, Moonshot, xAI, Fireworks, Baseten. Google/Gemini is registered explicitly as `unsupported` (no account-quota API — AI Studio-only). **Ollama Cloud** has a real adapter for both billing generations: the current monthly-credit model via `GET https://ollama.com/api/usage` plus `GET https://ollama.com/api/balance` (included and purchased balances, the latter additive so a balance outage never blanks the meters) with a user-supplied cloud API key, and the legacy 5-hour/weekly model via the authenticated `ollama.com/settings` page parsed behind an isolated `OllamaCloudParser`; that page needs a session cookie, which Orbit no longer collects in the app (a hand-written `ollama_cloud_session` entry in `auth.json` is still read). Credentials are explicit (`auth.json`, 0600; type `api_key`), entered in Settings → Providers → Ollama; the local `models.json` placeholder is never sent to ollama.com and browser cookies are never auto-extracted. Every other provider reports `unsupported`. Reports are per-provider cached 60 s (these endpoints rate-limit). **The default path needs no patch:** `bundled_extensions.rs` materializes the bundled `contrib/orbit-quota-extension/` under `~/.orbit-pi/quota-extension/` and every session process is spawned with `pi --extension <index.js>`; the extension fetches through pi's `ctx.modelRegistry`, appends one `orbit:quota` custom entry **only when the snapshot changes** (never in LLM context), and the app polls `get_entries` with a per-session `since` cursor (60 s, plus `agent_settled`, throttled by `QUOTA_ENTRY_POLL_INTERVAL`). Entry ids are per-session: the cursor resets on a `sessionId` change, a dead cursor is dropped and re-read, and bridge data never flips `QuotaSupport` (so a patched pi is still probed). `node contrib/pi-quota-rpc/apply.mjs` remains available for the `quota.list` server side; `quota_fake_pi.rs` covers the round trip and `--extension` forwarding, and `contrib/orbit-quota-extension/*.test.mjs` (run `node --test`) covers the bridge end to end offline, and `contrib/pi-quota-rpc/quota-handler.test.mjs` covers the patch adapters.
+- **Provider quota:** `quota.list` is the account-usage sibling of `auth.*`. The client reducer is `orbit-pi/src/quota.rs`; the wire types (`QuotaReport`/`QuotaWindow`/`QuotaBalance`/`QuotaKind`) are in `orbit-rpc/src/types.rs`; the server contract is `crates/orbit-rpc/docs/quota-rpc.md`. pi resolves the credential, verifies the provider origin, rejects redirects, and returns only normalized percentages/counts/resets/amounts — no token, key, or account id. Coverage follows `@narumitw/pi-usage`'s verified reference: Anthropic, ChatGPT Codex, GitHub Copilot, Kimi, MiniMax, Z.AI, OpenCode Go, OpenRouter, Vercel AI Gateway, DeepSeek, Moonshot, xAI, Fireworks, Baseten. Google/Gemini is registered explicitly as `unsupported` (no account-quota API — AI Studio-only). **Ollama Cloud** has a real adapter for both billing generations: the current monthly-credit model via `GET https://ollama.com/api/usage` plus `GET https://ollama.com/api/balance` (included and purchased balances, the latter additive so a balance outage never blanks the meters) with a user-supplied cloud API key, and the legacy 5-hour/weekly model via the authenticated `ollama.com/settings` page parsed behind an isolated `OllamaCloudParser`; that page needs a session cookie, which Orbit no longer collects in the app (a hand-written `ollama_cloud_session` entry in `auth.json` is still read). Credentials are explicit (`auth.json`, 0600; type `api_key`), entered in Settings → Providers → Ollama; the local `models.json` placeholder is never sent to ollama.com and browser cookies are never auto-extracted. Every other provider reports `unsupported`. Reports are per-provider cached 60 s and shared across session processes through `~/.orbit-pi/quota-cache.json`; a 429 backs the provider off 5 → 30 min while the last good reading is served (these endpoints rate-limit). **The default path needs no patch:** `bundled_extensions.rs` materializes the bundled `contrib/orbit-quota-extension/` under `~/.orbit-pi/quota-extension/` and every session process is spawned with `pi --extension <index.js>`; the extension fetches through pi's `ctx.modelRegistry`, appends one `orbit:quota` custom entry **only when the snapshot changes** (never in LLM context), and the app polls `get_entries` with a per-session `since` cursor (60 s, plus `agent_settled`, throttled by `QUOTA_ENTRY_POLL_INTERVAL`). Entry ids are per-session: the cursor resets on a `sessionId` change, a dead cursor is dropped and re-read, and bridge data never flips `QuotaSupport` (so a patched pi is still probed). `node contrib/pi-quota-rpc/apply.mjs` remains available for the `quota.list` server side; `quota_fake_pi.rs` covers the round trip and `--extension` forwarding, and `contrib/orbit-quota-extension/*.test.mjs` (run `node --test`) covers the bridge end to end offline, and `contrib/pi-quota-rpc/quota-handler.test.mjs` covers the patch adapters.
 - **User interaction:** `extension_ui_request` (`select`/`confirm`/`input`/`editor`; also fire-and-forget `notify`/`setStatus`/`setWidget`/`setTitle`) on stdout; answer with `extension_ui_response` on stdin. `dialog.rs` + `app/dialogs.rs` render the dialog methods as a blocking modal card and reply (`cancelled` on Escape/scrim). `notify` renders as an in-app toast whose kind follows `notifyType` (`warning`/`error`, else info), `setStatus` surfaces on the status bar, and `set_editor_text` seeds the composer; `setWidget`/`setTitle` are terminal chrome and ignored. `ask_user_question`'s multi-select arrives as an `input` of comma-separated option numbers (pi's RPC fallback), so it is selectable too.
 - Envelopes parse **loosely**; unknown shapes flow through as raw JSON so protocol additions don't crash the client.
 - **Access guard (resolved without the protocol):** pi has no built-in per-tool permission surface in RPC mode and no sandbox (`pi docs/security.md`); its only tool gate is an extension's `tool_call` hook. Orbit ships one (`contrib/orbit-guard-extension/`) that prompts for mutating calls through `ctx.ui.select` — Allow once / Always allow this tool / Deny — which *does* surface over RPC as an `extension_ui_request` and renders as Orbit's inline approval bar. `--approve`/`--no-approve` remain **project trust** (load project-local settings/extensions/skills), a separate concern not yet wired to the access chip. There is no "Auto" approval mode: the installed pi exposes no `modelRegistry.streamSimple` for extensions, so shipping one would be fake.

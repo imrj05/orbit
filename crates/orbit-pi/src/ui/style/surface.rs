@@ -50,6 +50,37 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
             .bg(theme.floating_fill(base))
     }
 
+    /// The tray layered onto the composer's top edge: its own raised surface
+    /// (`surface_elevated` under the floating material, so it reads as a
+    /// layer distinct from the composer's fill), rounded at the top, and open
+    /// at the bottom, where it sits on the composer's top border instead of
+    /// drawing one of its own. The caller insets it by the composer's corner
+    /// so its square bottom corners land on the composer's straight edge.
+    fn composer_tray(self, theme: &Theme) -> Self {
+        let radius = crate::theme::tokens::panel::RADIUS.px(theme);
+        let edge = theme.hairline();
+        let el = self.relative().rounded_t(radius);
+        let el = match theme.floating_glass_sigma() {
+            // The border channel carries the blur request, so the visible
+            // edge is an overlay: top and sides only.
+            Some(sigma) => el
+                .border_1()
+                .border_color(gpui::backdrop_blur_marker(sigma))
+                .child(
+                    gpui::div()
+                        .absolute()
+                        .inset_0()
+                        .rounded_t(radius)
+                        .border_t_1()
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(edge),
+                ),
+            None => el.border_t_1().border_l_1().border_r_1().border_color(edge),
+        };
+        el.bg(theme.floating_fill(theme.surface_elevated))
+    }
+
     /// A settings or Usage board: the page-scoped wallpaper treatment, or
     /// contrast-controlled floating glass over a bare dark workbench.
     fn board_surface(self, theme: &Theme, base: Hsla) -> Self {
@@ -66,29 +97,36 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
     }
 
     /// The frame of a full page (Git, Usage, Files, Worktrees, the expanded
-    /// terminal) or a dock card (Review, Explorer, session details): the panel
-    /// corner and hairline, and `body` inside it.
+    /// terminal) or a docked pane (Review, Explorer, session details, the
+    /// terminal strip): a flat, square pane flush with its neighbours — no
+    /// corner, no gutter — with one hairline on the `edge` where it meets
+    /// them, and `body` inside it.
     ///
     /// Over a full-window wallpaper the frame is glass — the contrast-floored
-    /// card tint over a frosted backdrop — and the page inside paints
-    /// [`Theme::page_canvas`] so the glass shows. The hairline ring is added
-    /// after `body`, so nothing the page paints at its edge can cover it.
-    /// Everywhere else this is the plain bordered card it always was.
-    fn page_card(self, theme: &Theme, body: impl IntoElement) -> Self {
+    /// tint over a frosted backdrop — and the page inside paints
+    /// [`Theme::page_canvas`] so the glass shows. The hairline is added after
+    /// `body`, so nothing the page paints at its edge can cover it. Everywhere
+    /// else this is a plain opaque pane on the caller's fill.
+    fn page_card(self, theme: &Theme, edge: PaneEdge, body: impl IntoElement) -> Self {
         let page = theme.for_page();
-        let radius = crate::theme::tokens::panel::RADIUS.px(theme);
-        let el = self.relative().rounded(radius).border_1();
-        let tint = page.card_fill(theme.surface_secondary);
-        // The hairline is always an overlay painted after the body. gpui
-        // clips children to a rectangle, so a body that paints its own fill
-        // or text into a corner would otherwise cover the card's own border
-        // arc there and leave the corner looking cut square.
+        // The 1px border stays (transparent): its channel carries the blur
+        // request, and it keeps a frosted and an opaque pane the same size.
+        let el = self.relative().border_1();
+        // Every page and dock card sits on the main column, which has already
+        // tinted the picture (`panel_fill`). Under page glass the card adds
+        // only what that column has not — up to its contrast-floored coverage
+        // (`Theme::on_page_glass_fill`, the composer's rule) — instead of a
+        // second full tint, which stacked into a near-opaque slab beside the
+        // sidebar's single layer of the same glass.
+        let tint = page
+            .on_page_glass_fill(theme.surface_secondary)
+            .unwrap_or_else(|| page.card_fill(theme.surface_secondary));
         let el = match page.glass_sigma() {
             Some(sigma) => el.border_color(gpui::backdrop_blur_marker(sigma)).bg(tint),
             None if page.wallpaper.active => el.border_color(gpui::transparent_black()).bg(tint),
             None => el.border_color(gpui::transparent_black()),
         };
-        el.child(body).child(frosted_edge(theme.hairline(), radius))
+        el.child(body).child(pane_edge(edge, theme.hairline()))
     }
 
     /// Frost a band laid over scrolling page content (a sticky header): the
@@ -116,20 +154,6 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
                 .bg(theme.panel_fill(base))
                 .border_color(gpui::backdrop_blur_marker(sigma)),
             None => self.bg(base),
-        }
-    }
-
-    /// A rounded card with no edge (the reader's message bubble): the panel
-    /// corner and [`Theme::glass_fill`] of `base`, frosted only while
-    /// wallpaper glass is on. Unlike [`Self::card_surface`] it draws no
-    /// hairline; unlike [`Self::frosted_pane`] it is card-shaped.
-    fn edgeless_card(self, theme: &Theme, base: Hsla) -> Self {
-        let el = self
-            .rounded(crate::theme::tokens::panel::RADIUS.px(theme))
-            .bg(theme.glass_fill(base));
-        match theme.glass_sigma() {
-            Some(sigma) => el.border_color(gpui::backdrop_blur_marker(sigma)),
-            None => el,
         }
     }
 
@@ -165,23 +189,22 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
         }
     }
 
-    /// The frame of a right-dock card (session details, Review, Explorer).
-    /// Over a full-window wallpaper it is the page glass; with no wallpaper
-    /// it is inspector glass ([`Theme::dock_glass`]); otherwise the plain
-    /// bordered card. The dock's root paints [`Theme::dock_canvas`] so the
-    /// glass shows through it.
-    fn dock_card(self, theme: &Theme, body: impl IntoElement) -> Self {
-        let radius = crate::theme::tokens::panel::RADIUS.px(theme);
+    /// The frame of a docked pane (session details, Review, Explorer, the
+    /// terminal strip): flat and flush like [`Self::page_card`], with its
+    /// hairline on `edge`. Over a full-window wallpaper it is the page glass;
+    /// with no wallpaper it is inspector glass ([`Theme::dock_glass`]);
+    /// otherwise a plain opaque pane. The dock's root paints
+    /// [`Theme::dock_canvas`] so the glass shows through it.
+    fn dock_card(self, theme: &Theme, edge: PaneEdge, body: impl IntoElement) -> Self {
         match theme.floating_glass_sigma() {
             Some(sigma) if theme.dock_glass() && !theme.page_glass() => self
                 .relative()
-                .rounded(radius)
                 .border_1()
                 .border_color(gpui::backdrop_blur_marker(sigma))
                 .bg(theme.inspector_fill(theme.surface))
                 .child(body)
-                .child(frosted_edge(theme.hairline(), radius)),
-            _ => self.page_card(theme, body),
+                .child(pane_edge(edge, theme.hairline())),
+            _ => self.page_card(theme, edge, body),
         }
     }
 
@@ -197,22 +220,30 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
 
 impl<E: Styled + ParentElement> SurfaceExt for E {}
 
+/// The side of a flat pane that meets its neighbour, where its one hairline
+/// goes: a page or the terminal strip meets the bar or the chat above it
+/// (`Top`); a right dock meets the column beside it (`Leading`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaneEdge {
+    Top,
+    Leading,
+}
+
+/// A flat pane's hairline on `edge`, laid over the pane after its body.
+fn pane_edge(edge: PaneEdge, color: Hsla) -> gpui::Div {
+    let line = gpui::div().absolute().top_0().left_0().bg(color);
+    match edge {
+        PaneEdge::Top => line.w_full().h(crate::theme::tokens::BORDER_WIDTH),
+        PaneEdge::Leading => line.h_full().w(crate::theme::tokens::BORDER_WIDTH),
+    }
+}
+
 /// The corner of a child that reaches an inspector card's edge (its header
 /// wash, an error strip, the detail plane): the card's radius less its 1px
 /// border, so the inner curve runs concentric with the outer one instead of
 /// cutting a tighter corner inside it.
 pub(crate) fn inspector_inner_radius(theme: &Theme) -> Pixels {
     crate::theme::tokens::panel::RADIUS.px(theme) - crate::theme::tokens::BORDER_WIDTH
-}
-
-/// The clear band a workbench card keeps under content that scrolls to its
-/// bottom edge (a code buffer, a diff, a page). gpui clips children to a
-/// rectangle, not to the card's rounded corner, so rows reaching the bottom
-/// would paint square through both bottom arcs and over the hairline. Ending
-/// the content one inner radius above the edge leaves the corner curve
-/// nothing to cut.
-pub(crate) fn card_corner_clearance(theme: &Theme) -> Pixels {
-    inspector_inner_radius(theme)
 }
 
 #[cfg(test)]
@@ -382,26 +413,6 @@ mod tests {
         let start = usage.find("fn skeleton(").expect("usage skeleton");
         let skeleton = &usage[start..start + 6000];
         assert!(!skeleton.contains(".bg(theme.surface_secondary)"));
-    }
-
-    /// The bubble shape: glass tint and frost only while glass is on, the
-    /// opaque base everywhere else, and never a hairline of its own.
-    #[test]
-    fn edgeless_card_is_glass_only_with_active_glass() {
-        for base in [Theme::dark(), Theme::light()] {
-            for (active, glass) in [(false, false), (false, true), (true, false), (true, true)] {
-                let theme = base.with_wallpaper(treatment(active, true, glass));
-                let mut card = div().edgeless_card(&theme, theme.surface_elevated);
-                let style = card.style();
-                assert_eq!(style.background, Some(theme.glass_fill(theme.surface_elevated).into()));
-                assert!(style.border_widths.left.is_none(), "no hairline");
-                if active && glass {
-                    assert!(theme.glass_fill(theme.surface_elevated).a < 1.0);
-                } else {
-                    assert_eq!(theme.glass_fill(theme.surface_elevated), theme.surface_elevated);
-                }
-            }
-        }
     }
 
     /// Material decided at a call site instead of by the theme: hand-mixed

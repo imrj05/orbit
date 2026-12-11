@@ -322,7 +322,7 @@ impl OrbitApp {
                 }
                 self.toast_success(tr!(
                     "providers_remote.key_saved",
-                    provider = crate::providers::provider_display_name(provider),
+                    provider = crate::providers::provider_name(provider),
                     host = host.name.clone()
                 ));
                 self.fetch_remote_models(host, 0, cx);
@@ -657,7 +657,7 @@ impl OrbitApp {
                         div()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_primary)
-                            .child(crate::providers::provider_display_name(provider)),
+                            .child(crate::providers::provider_name(provider)),
                     )
                     .child(
                         div()

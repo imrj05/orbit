@@ -52,6 +52,7 @@ import {
   finalizeChild,
   newChildState,
   parseRecord,
+  resolvePiLauncher,
   runContent,
   runDetails,
   totalUsage,
@@ -122,7 +123,8 @@ const SELF_PATH = (() => {
 
 /**
  * Activate the extension. `overrides` exists for tests: `spawn`, `home`,
- * `env`, `now`, `tempDir`, `piBinary`.
+ * `env`, `now`, `tempDir`, `piBinary` (a command on PATH) or `piLauncher`
+ * (`{ command, args }`, see `resolvePiLauncher`).
  */
 export default function activate(pi, overrides = {}) {
   const deps = {
@@ -131,7 +133,13 @@ export default function activate(pi, overrides = {}) {
     home: overrides.home ?? process.env.HOME ?? process.env.USERPROFILE,
     env: overrides.env ?? process.env,
     tempDir: overrides.tempDir ?? os.tmpdir(),
-    piBinary: overrides.piBinary ?? "pi",
+    piLauncher: overrides.piLauncher ?? resolvePiLauncher({
+      platform: process.platform,
+      execPath: process.execPath,
+      script: process.argv[1],
+      isFile: (file) => fs.statSync(file).isFile(),
+      override: overrides.piBinary,
+    }),
   };
 
   if (typeof pi?.registerTool !== "function") {
@@ -811,7 +819,8 @@ export async function runChild(state, {
 
   let child;
   try {
-    child = deps.spawn(deps.piBinary, argv, {
+    const launcher = deps.piLauncher ?? { command: deps.piBinary ?? "pi", args: [] };
+    child = deps.spawn(launcher.command, [...launcher.args, ...argv], {
       cwd: state.cwd,
       env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -885,7 +894,12 @@ export async function runChild(state, {
       settled = true;
       resolve(code);
     };
-    child.once?.("error", () => finish(1));
+    // A child that never starts (no such file, a `.cmd` Node refuses) emits
+    // `error` and no output; its message is the only clue to why (#205).
+    child.once?.("error", (error) => {
+      if (!state.error) state.error = truncate(`could not start pi: ${error?.message ?? error}`, 500);
+      finish(1);
+    });
     child.once?.("close", (code) => finish(typeof code === "number" ? code : 1));
     // An abort must not wait for a process that ignores SIGTERM.
     abortPromise.then(() => setTimeout(() => finish(1), 3500).unref?.());

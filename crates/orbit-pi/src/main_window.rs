@@ -46,10 +46,21 @@ impl Global for Shell {}
 /// the user asked for.
 pub fn install_reopen_handler(application: &mut Application) {
     application.on_reopen(|cx| {
-        if cx.windows().is_empty() {
+        // Only the main window counts: the usage panel or the full-control
+        // badge being open must not stand in for it.
+        if main_window(cx).is_none() {
             open(cx);
         }
     });
+}
+
+/// The main window, if one is open: the window whose root is the shell.
+/// Orbit's other windows (the menu-bar usage panel, the full-control badge)
+/// have roots of their own and are never it.
+pub(crate) fn main_window(cx: &App) -> Option<gpui::WindowHandle<OrbitApp>> {
+    cx.windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<OrbitApp>())
 }
 
 /// The one [`OrbitApp`], parked in the [`Shell`] global across window closes.
@@ -70,13 +81,31 @@ fn shell(cx: &mut App) -> Entity<OrbitApp> {
     // Detect installed editors/terminals for the header "open in" control
     // (off-thread; icons load once).
     app.update(cx, |app, cx| app.detect_open_in_apps(cx));
+    app.update(cx, |app, _| app.seed_quota_from_shared_cache());
     cx.default_global::<Shell>()
         .0
         .borrow_mut()
         .replace(app.clone());
     spawn_heartbeat(cx, &app);
+    spawn_tray_listener(cx);
     spawn_backdrop_clock(cx, &app);
     app
+}
+
+/// Act on a tray click as soon as it lands, instead of on the next heartbeat
+/// (up to 250 ms later while Orbit idles in the background). The heartbeat
+/// still drains the same queue, so a click is never lost if this ends.
+fn spawn_tray_listener(cx: &mut App) {
+    use futures::StreamExt as _;
+    let mut clicks = tray::subscribe();
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        while clicks.next().await.is_some() {
+            if cx.update(handle_tray_events).is_err() {
+                return;
+            }
+        }
+    })
+    .detach();
 }
 
 /// Open the main window, rendering the parked shell when there is one.
@@ -266,14 +295,23 @@ fn handle_tray_events(cx: &mut App) {
                 }
             }
             TrayEvent::Quit => request_quit(cx),
+            TrayEvent::TogglePanel(anchor) => {
+                let parked = cx
+                    .try_global::<Shell>()
+                    .and_then(|shell| shell.0.borrow().clone());
+                if let Some(app) = parked {
+                    crate::app::menubar_ui::toggle_menu_bar_panel(app, anchor, cx);
+                }
+            }
         }
     }
 }
 
 /// Bring the main window back: show the hidden one (Windows), or open a new
 /// one onto the parked shell when it was closed (macOS).
-fn reveal(cx: &mut App) -> Option<gpui::AnyWindowHandle> {
-    if let Some(window) = cx.windows().into_iter().next() {
+pub(crate) fn reveal(cx: &mut App) -> Option<gpui::AnyWindowHandle> {
+    crate::app::menubar_ui::close_menu_bar_panel(cx);
+    if let Some(window) = main_window(cx) {
         window
             .update(cx, |_, window, _| {
                 tray::show_window(window);
@@ -281,10 +319,10 @@ fn reveal(cx: &mut App) -> Option<gpui::AnyWindowHandle> {
             })
             .ok();
         cx.activate(true);
-        return Some(window);
+        return Some(window.into());
     }
     open(cx);
-    cx.windows().into_iter().next()
+    main_window(cx).map(Into::into)
 }
 
 /// Drain pi events into the UI for the life of the app.
@@ -294,29 +332,74 @@ fn reveal(cx: &mut App) -> Option<gpui::AnyWindowHandle> {
 /// its stream, notify a finished run, and reap idle processes. `notify()`
 /// with no window open is a no-op, so the repaint half costs nothing.
 fn spawn_heartbeat(cx: &mut App, app: &Entity<OrbitApp>) {
-    // Idle at ~90 ms; while a run streams, poll at ~60 Hz so streamed tokens
-    // land smoothly instead of in visible 90 ms batches.
     let heartbeat = app.clone();
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let mut delay = Duration::from_millis(90);
+        let mut delay = IDLE_BEAT;
         loop {
             Timer::after(delay).await;
             // The shell lives in a global until the app quits, so a failure
             // here means the app is going away and there is nothing to tick.
-            let Ok(active) = heartbeat.update(cx, |app: &mut OrbitApp, cx| app.tick(cx)) else {
+            let Ok(beat) = heartbeat.update(cx, |app: &mut OrbitApp, cx| {
+                let on_screen = app.tick(cx);
+                // The headline quota beside the menu-bar icon and in its dial;
+                // an unchanged reading costs nothing (the backend compares
+                // before touching AppKit).
+                tray::set_status(app.menu_bar_status().as_deref(), app.menu_bar_fraction());
+                app.check_quota_alerts();
+                Beat {
+                    on_screen,
+                    any: on_screen || app.background_run_live(),
+                    frontmost: app.window_frontmost(),
+                }
+            }) else {
                 return;
             };
             // Outside the shell's update: showing a window may open one,
             // which renders (and so updates) the shell itself.
             cx.update(handle_tray_events).ok();
-            delay = if active {
-                Duration::from_millis(16)
-            } else {
-                Duration::from_millis(90)
-            };
+            delay = heartbeat_delay(beat);
         }
     })
     .detach();
+}
+
+/// The heartbeat's resting cadence: how often pi's stdout is drained.
+const IDLE_BEAT: Duration = Duration::from_millis(90);
+/// The streaming cadence (~60 Hz), so streamed tokens land smoothly instead
+/// of in visible 90 ms batches.
+const STREAMING_BEAT: Duration = Duration::from_millis(16);
+/// Nothing running and the window behind another app: nobody is waiting on
+/// a stream, so the beat only has to notice the rare idle event (a toast
+/// lapsing, an extension notice). Waking 11 times a second for that was most
+/// of an idle Orbit's energy use.
+const BACKGROUND_IDLE_BEAT: Duration = Duration::from_millis(250);
+
+/// What one heartbeat saw, for choosing the next beat's delay.
+#[derive(Clone, Copy)]
+struct Beat {
+    /// The session on screen has a run in flight.
+    on_screen: bool,
+    /// Any session — on screen or parked — has a run in flight.
+    any: bool,
+    /// The main window is frontmost.
+    frontmost: bool,
+}
+
+/// The next beat's delay. Only a run the user can watch in a frontmost window
+/// earns the streaming cadence; behind another app the stream still drains
+/// every [`IDLE_BEAT`] — nothing is lost, the channel is unbounded — but the
+/// window stops repainting at the display rate while someone works elsewhere.
+/// With no run anywhere and the window in the background the beat rests at
+/// [`BACKGROUND_IDLE_BEAT`]; a run, or the window coming forward, restores
+/// the faster beat on the next wake.
+fn heartbeat_delay(beat: Beat) -> Duration {
+    if beat.on_screen && beat.frontmost {
+        STREAMING_BEAT
+    } else if beat.any || beat.frontmost {
+        IDLE_BEAT
+    } else {
+        BACKGROUND_IDLE_BEAT
+    }
 }
 
 /// The new-task dither field's own clock.
@@ -340,7 +423,8 @@ fn spawn_backdrop_clock(cx: &mut App, app: &Entity<OrbitApp>) {
             // screen asks for nothing.
             let delay = crate::backdrop::frame_interval();
             Timer::after(delay).await;
-            let Ok(moving) = field.update(cx, |app: &mut OrbitApp, cx| app.tick_backdrop(cx)) else {
+            let Ok(moving) = field.update(cx, |app: &mut OrbitApp, cx| app.tick_backdrop(cx))
+            else {
                 return;
             };
             if !moving {
@@ -356,6 +440,26 @@ fn spawn_backdrop_clock(cx: &mut App, app: &Entity<OrbitApp>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_frontmost_live_run_gets_the_streaming_beat() {
+        let beat = |on_screen, any, frontmost| {
+            heartbeat_delay(Beat {
+                on_screen,
+                any,
+                frontmost,
+            })
+        };
+        assert_eq!(beat(true, true, true), STREAMING_BEAT);
+        // Behind another app a live run still drains at the resting beat.
+        assert_eq!(beat(true, true, false), IDLE_BEAT);
+        // A parked run keeps the resting beat, so its settle notifies promptly.
+        assert_eq!(beat(false, true, false), IDLE_BEAT);
+        assert_eq!(beat(false, true, true), IDLE_BEAT);
+        assert_eq!(beat(false, false, true), IDLE_BEAT);
+        // Idle and in the background: the slow beat.
+        assert_eq!(beat(false, false, false), BACKGROUND_IDLE_BEAT);
+    }
     use crate::theme::{Theme, ThemeId};
     use gpui::TestAppContext;
 
@@ -385,6 +489,36 @@ mod tests {
                     .map(Entity::entity_id),
                 Some(first),
                 "the shell stays parked for the next window"
+            );
+        });
+    }
+
+    /// Another window of Orbit's (the usage panel, the full-control badge)
+    /// is never taken for the main window: a Dock reopen and `reveal` must
+    /// still open the main one.
+    #[gpui::test]
+    fn another_window_is_not_the_main_window(cx: &mut TestAppContext) {
+        struct Other;
+        impl gpui::Render for Other {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                gpui::div()
+            }
+        }
+        cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+        cx.add_window(|_, _| Other);
+        cx.update(|cx| {
+            assert_eq!(cx.windows().len(), 1);
+            assert!(main_window(cx).is_none(), "the badge is not the main window");
+        });
+        let main = cx.add_window(|_, cx| OrbitApp::new(cx));
+        cx.update(|cx| {
+            assert_eq!(
+                main_window(cx).map(|w| w.window_id()),
+                Some(main.window_id()),
             );
         });
     }

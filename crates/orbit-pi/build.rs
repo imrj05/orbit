@@ -21,7 +21,98 @@ fn main() {
     let key = public_key();
     println!("cargo:rustc-env=ORBIT_UPDATE_PUBLIC_KEY={key}");
 
+    build_dev_computer_use();
     embed_windows_resources();
+}
+
+/// A bare `bacon run` has no outer .app. Build the same signed component in
+/// Cargo's private output directory; release packaging signs its own copy.
+fn build_dev_computer_use() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos")
+        || std::env::var("PROFILE").as_deref() != Ok("debug")
+    {
+        return;
+    }
+    let builder = "../../scripts/build-computer-use.sh";
+    println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
+    println!("cargo:rerun-if-env-changed=ORBIT_DEV_SIGN_ID");
+    for input in [
+        builder,
+        "../../contrib/orbit-computer-use-helper",
+        "../../contrib/orbit-computer-use-extension",
+    ] {
+        println!("cargo:rerun-if-changed={input}");
+    }
+    let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => "arm64",
+        Ok("x86_64") => "x86_64",
+        other => panic!("unsupported macOS target architecture: {other:?}"),
+    };
+    let helpers =
+        PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR")).join("Helpers");
+    // Without the toolchain, build Orbit without the helper rather than failing
+    // `cargo check` for every contributor: Orbit then reports computer use as
+    // not installed. Remove any earlier copy so a stale helper is never loaded.
+    // With the toolchain, a helper that fails to compile still fails the build.
+    if let Err(missing) = swift_toolchain() {
+        println!(
+            "cargo:warning=computer use is not built: {missing}. Install Xcode 16+ (Swift 6, macOS 15 SDK) to include it."
+        );
+        let _ = std::fs::remove_dir_all(helpers.join("Orbit Computer Use.app"));
+        return;
+    }
+    // An ad-hoc signature changes whenever the helper does, and macOS then
+    // forgets its grants; the builder keeps an unchanged bundle as is. A real
+    // identity (ORBIT_DEV_SIGN_ID, e.g. "Apple Development: …") keeps the grants
+    // across helper edits. No timestamp: that needs the network.
+    let identity = std::env::var("ORBIT_DEV_SIGN_ID")
+        .ok()
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| "-".into());
+    let status = std::process::Command::new(builder)
+        .arg(&helpers)
+        .arg(arch)
+        .arg(&identity)
+        .env("VERSION", std::env::var("CARGO_PKG_VERSION").expect("Cargo sets CARGO_PKG_VERSION"))
+        .env("ORBIT_SIGN_NO_TIMESTAMP", "1")
+        // Debug builds are Orbit Pi Alpha: the helper gets its own bundle id so
+        // its macOS grants never overwrite the release helper's (or theirs it).
+        .env("ORBIT_HELPER_ALPHA", "1")
+        .status()
+        .expect("could not run the computer-use bundle builder");
+    assert!(
+        status.success(),
+        "could not build the macOS computer-use component"
+    );
+}
+
+/// Whether `xcrun` finds Swift 6+ and a macOS 15+ SDK; otherwise what is missing.
+fn swift_toolchain() -> Result<(), String> {
+    let run = |args: &[&str]| {
+        std::process::Command::new("xcrun")
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    // The leading number of the text after `marker`, e.g. 6 in "Swift version 6.1".
+    let major = |text: &str, marker: &str| -> Option<u32> {
+        let rest = &text[text.find(marker)? + marker.len()..];
+        rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+    };
+    let swift = run(&["--sdk", "macosx", "swiftc", "--version"])
+        .ok_or("no Swift compiler (xcrun swiftc)")?;
+    if major(&swift, "Swift version ").is_none_or(|v| v < 6) {
+        return Err("Swift 6 or newer is required".into());
+    }
+    let sdk = run(&["--sdk", "macosx", "--show-sdk-version"]).ok_or("no macOS SDK")?;
+    if major(&sdk, "").is_none_or(|v| v < 15) {
+        return Err("the macOS 15 SDK or newer is required".into());
+    }
+    Ok(())
 }
 
 /// Make an added or edited asset rebuild the binary.

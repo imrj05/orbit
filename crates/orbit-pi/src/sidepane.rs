@@ -2813,7 +2813,7 @@ impl Render for SidePane {
 }
 
 /// The docked right pane's frame: its width, the resize handle on its left
-/// edge, and the rounded card the content sits in. Review and the Subagents
+/// edge, and the flat pane the content sits in. Review and the Subagents
 /// dock share it (and its width), so trading one for the other never moves
 /// an edge.
 pub(crate) fn dock_shell(
@@ -2822,9 +2822,7 @@ pub(crate) fn dock_shell(
     theme: Theme,
     body: AnyElement,
 ) -> gpui::Stateful<gpui::Div> {
-    // The dock is the row's last card: the card gutter beside its neighbour,
-    // at the window's right edge and at its bottom edge.
-    let gutter = crate::theme::tokens::panel::gutter(&theme);
+    // A flat dock, flush with the window's edges and the column beside it.
     div()
         .id(id)
         .debug_selector(move || id.to_string())
@@ -2832,9 +2830,6 @@ pub(crate) fn dock_shell(
         .flex_none()
         .w(width)
         .h_full()
-        .pl(gutter)
-        .pr(gutter)
-        .pb(gutter)
         .flex()
         .flex_col()
         .min_h_0()
@@ -2848,17 +2843,15 @@ pub(crate) fn dock_shell(
             .absolute()
             .top_0()
             .bottom_0()
-            // Sit on the card's left border (the gutter, minus half the
-            // handle width), not the panel's outer edge, so the edge
+            // On the dock's leading edge, over its hairline, so the edge
             // users see is the edge they can grab.
-            .left(gutter - px(3.))
+            .left_0()
             .w(px(6.))
             .on_drag(SidePaneResize, |_, _, _, cx| cx.new(|_| DragGhost)),
         )
-        // The dock reads as a rounded card, like the Git/Usage cards in
-        // the main column. The menus stay outside this clipped shell so
-        // they are not cut off at its corners. Over a full-window
-        // wallpaper the card is glass, like the pages.
+        // A flat dock with a hairline on its leading edge. The menus stay
+        // outside this clipped shell so they are not cut off at its edges.
+        // Over a full-window wallpaper the pane is glass, like the pages.
         .child(
             div()
                 .flex_1()
@@ -2868,7 +2861,7 @@ pub(crate) fn dock_shell(
                 .overflow_hidden()
                 .flex()
                 .flex_col()
-                .dock_card(&theme, body),
+                .dock_card(&theme, crate::ui::style::surface::PaneEdge::Leading, body),
         )
 }
 

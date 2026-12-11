@@ -45,7 +45,7 @@ fn rows_for(
 }
 
 #[test]
-fn a_marked_session_stays_visible_under_a_collapsed_group() {
+fn a_marked_session_hides_under_a_collapsed_group() {
     let sessions = vec![
         store_session("a1", "/work/alpha", 30),
         store_session("a2", "/work/alpha", 20),
@@ -54,13 +54,10 @@ fn a_marked_session_stays_visible_under_a_collapsed_group() {
     let collapsed: HashSet<String> = ["alpha".to_string()].into_iter().collect();
     let marked: HashSet<PathBuf> = [sessions[1].path.clone()].into_iter().collect();
 
-    // Without the mark a collapsed group hides every row the user did not
-    // open, pin, or start — the finished session disappears before it can be
-    // read.
+    // A collapsed group is its header alone (issue #204); the unread result
+    // is announced on that header (`collapsed_group_lane`), not by a row.
     assert!(rows_for(&sessions, &collapsed, &HashSet::new()).is_empty());
-
-    // With it, the row stays reachable under the header.
-    assert_eq!(rows_for(&sessions, &collapsed, &marked), vec![1]);
+    assert!(rows_for(&sessions, &collapsed, &marked).is_empty());
 }
 
 #[test]

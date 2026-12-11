@@ -158,11 +158,15 @@ impl OrbitApp {
 
     /// The quote cards above the composer input, oldest first. `None` when
     /// nothing is quoted.
-    pub(super) fn annotations_row(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    ///
+    /// `theme` is the composer's own material scoped as a floating layer
+    /// (`for_composer(..).for_floating()`): the cards sit inside the frosted
+    /// composer, so their faces must be washes on that glass, not a second
+    /// blur and not opaque slabs cut into it.
+    pub(super) fn annotations_row(&self, theme: Theme, cx: &Context<Self>) -> Option<AnyElement> {
         if self.annotations.is_empty() {
             return None;
         }
-        let theme = *theme::get(cx);
         let cards = self
             .annotations
             .iter()
@@ -287,7 +291,7 @@ impl OrbitApp {
             .rounded(Radius::Large.px(&theme))
             .border_1()
             .border_color(theme.hairline())
-            .raised(theme.control_face(theme.surface_elevated), &theme)
+            .raised(quote_card_face(theme), &theme)
             .child(quote_line)
             .child(
                 div()
@@ -298,5 +302,107 @@ impl OrbitApp {
                     .child(comment),
             )
             .into_any_element()
+    }
+}
+
+/// A quote card's face. It sits inside the frosted composer, so on glass it is
+/// the composer's ink wash (`control_face` on a floating-scoped theme) and the
+/// composer's frost shows through it; where nothing frosts it is the opaque
+/// `surface_elevated` step it always was. It never asks for a blur of its own:
+/// glass is not stacked on glass.
+fn quote_card_face(theme: Theme) -> Hsla {
+    theme.control_face(theme.surface_elevated)
+}
+
+#[cfg(test)]
+mod material_tests {
+    use super::quote_card_face;
+    use crate::theme::{self, Theme};
+
+    /// On the frosted composer the quote card is a translucent wash, the same
+    /// material as the composer around it; where nothing frosts it keeps the
+    /// opaque raised step.
+    #[test]
+    fn quote_card_is_a_wash_on_the_frosted_composer() {
+        for base in [Theme::dark(), Theme::light()] {
+            for (active, glass) in [(false, false), (true, false), (true, true)] {
+                let theme = base
+                    .with_wallpaper(theme::SurfaceTreatment {
+                        active,
+                        glass,
+                        card_alpha: 0.8,
+                        ..theme::SurfaceTreatment::OPAQUE
+                    })
+                    .for_floating();
+                let face = quote_card_face(theme);
+                if active || theme.floating_glass_sigma().is_some() {
+                    assert_eq!(face, theme.overlay, "a wash on the glass");
+                    assert!(face.a < 1.0, "the composer's frost shows through");
+                } else {
+                    assert_eq!(face, theme.surface_elevated, "opaque where nothing frosts");
+                }
+            }
+        }
+    }
+
+    /// The composer hands its own floating-scoped material to the cards and
+    /// chips inside it; a global theme here would paint them as opaque slabs
+    /// on the glass.
+    #[test]
+    fn the_composer_passes_its_floating_theme_to_the_cards_inside_it() {
+        let view = include_str!("view.rs");
+        assert!(view.contains(".children(self.annotations_row(composer_theme.for_floating(), cx))"));
+        assert!(view.contains(".children(self.attachments_row(composer_theme.for_floating(), cx))"));
+        // A row that reads the global theme loses the composer's scoping.
+        let ops = include_str!("composer_ops.rs");
+        let start = ops.find("fn attachments_row(").expect("attachments_row");
+        let body = &ops[start..start + 600];
+        assert!(!body.contains("theme::get(cx)"), "the tray takes the composer's theme");
+        // The toolbar row, and every control in it, takes the composer's
+        // theme too; only the pickers they open read the app theme.
+        let row = view.find("self.composer_row(").expect("composer_row call");
+        assert!(view[row..row + 160].contains("composer_theme.for_floating()"));
+        for builder in [
+            "fn composer_row(",
+            "fn add_menu_button(",
+            "fn access_chip(",
+            "fn workflow_chip(",
+            "fn model_chip(",
+            "fn thinking_chip(",
+            "fn send_controls(",
+        ] {
+            let start = view.find(builder).unwrap_or_else(|| panic!("{builder}"));
+            let rest = &view[start + builder.len()..];
+            let end = rest.find("\n    pub(super) fn ").or_else(|| rest.find("\n    fn ")).unwrap_or(rest.len());
+            assert!(
+                !rest[..end].contains("let theme = *theme::get(cx)"),
+                "{builder} takes the composer's theme instead of the app's"
+            );
+        }
+    }
+
+    /// A toolbar chip's hover on the frosted composer is an ink wash, the
+    /// glass's own state, and the palette's opaque hover step where nothing
+    /// frosts.
+    #[test]
+    fn toolbar_hover_is_a_wash_on_the_frosted_composer() {
+        for base in [Theme::dark(), Theme::light()] {
+            for (active, glass) in [(false, false), (true, false), (true, true)] {
+                let theme = base
+                    .with_wallpaper(theme::SurfaceTreatment {
+                        active,
+                        glass,
+                        card_alpha: 0.8,
+                        ..theme::SurfaceTreatment::OPAQUE
+                    })
+                    .for_floating();
+                if active || theme.floating_glass_sigma().is_some() {
+                    assert_eq!(theme.hover_wash(), theme.overlay_strong);
+                    assert!(theme.hover_wash().a < 1.0, "the frost shows through the hover");
+                } else {
+                    assert_eq!(theme.hover_wash(), theme.surface_hover);
+                }
+            }
+        }
     }
 }

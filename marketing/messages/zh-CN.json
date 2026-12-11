@@ -124,6 +124,7 @@
       "shortcuts": "快捷键",
       "changelog": "更新日志",
       "github": "GitHub",
+      "x": "X (Twitter)",
       "pi": "pi 编码智能体",
       "reportIssue": "报告问题",
       "email": "邮件",
@@ -134,7 +135,9 @@
     },
     "latest": "最新",
     "release": "版本 {tag}",
-    "copyright": "© {year} Orbit"
+    "copyright": "© {year} Orbit",
+    "madeBy": "由 <link>{name}</link> 用<heart>♥</heart>制作",
+    "love": "爱"
   },
   "download": {
     "download": "下载",

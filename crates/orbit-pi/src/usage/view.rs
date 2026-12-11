@@ -11,7 +11,7 @@
 //! hairline. Chrome is spent only where it earns its weight.
 //!
 //! **OWN-WORLD.** Orbit's instrument panel, inherited whole: canvas ground,
-//! one raised card per section, one accent on the active series,
+//! one raised card per section, categorical model ink on data marks,
 //! hairlines inside the cards, tabular mono figures.
 //!
 //! **STORY.** One continuous read, top to bottom: the operator reads the four
@@ -35,8 +35,9 @@
 use crate::ui::popover::anchored_menu;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::button::{ButtonGroup, SegmentFill};
-use crate::ui::button::{IconButton, IconButtonVariant};
-use crate::ui::card::{card, section};
+use crate::ui::button::{IconButton, IconButtonVariant, LinkButton};
+use crate::ui::chip::{Badge, BadgeFill};
+use crate::ui::card::{card, section, stat_tile};
 use crate::ui::feedback::{progress_bar, ProgressSize, ProgressTrack};
 use crate::ui::field::search_field;
 use crate::ui::popover::{popover_list, PopoverExt};
@@ -48,8 +49,8 @@ use gpui::{
 };
 
 use super::aggregate::{
-    Breakdown, BucketRow, ChartMetric, GroupRow, LatencyMetric, LatencyStats, SessionRow, ToolRow,
-    UsageSnapshot,
+    row_change, Breakdown, BucketRow, ChartMetric, ChartStyle, GroupRow, Highlight, LatencyMetric,
+    LatencyStats, ModelSpotlight, RowChange, SessionRow, ToolRow, UsageSnapshot,
 };
 use super::chart;
 use super::filters::{self, FilterOption};
@@ -85,6 +86,10 @@ use crate::ui::tooltip::Tooltip;
 /// Inner column width for a data surface (§58): wide enough for a full table,
 /// narrow enough that the eye does not have to travel a metre.
 pub(super) const CONTENT_MAX_W: f32 = 1180.;
+/// The spotlight's figure column, beside its bars.
+const SPOTLIGHT_FIGURES_W: f32 = 248.;
+/// How many other models the spotlight offers one click away.
+const SPOTLIGHT_OTHERS: usize = 4;
 /// The page column's horizontal padding (both sides), which the tables sit inside.
 pub(super) const PAGE_PAD: f32 = 40.;
 /// Inner padding of a section card (each side), at the default density —
@@ -93,8 +98,10 @@ pub(super) const PAGE_PAD: f32 = 40.;
 pub(super) const SECTION_PAD: f32 = 12.;
 const FOUR_KPI_MIN: f32 = 880.;
 
-/// Ranked bars the Breakdown chart shows; the table below carries the rest.
+/// Ranked tiles the Breakdown grid shows; the table below carries the rest.
 const CHART_ROWS: usize = 8;
+/// Narrowest a ranked tile gets before its figure would crowd its unit.
+const RANK_TILE_MIN: f32 = 150.;
 
 impl Render for UsagePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -111,10 +118,36 @@ impl Render for UsagePage {
             1
         };
 
+        // DEBUG-PERF (temporary): stamp the frame's phases.
+        let t_render = std::time::Instant::now();
+        let first = std::rc::Rc::new(std::cell::Cell::new(None::<std::time::Instant>));
+        let first_w = first.clone();
+        let probe_a = gpui::canvas(
+            move |_, _, _| first_w.set(Some(std::time::Instant::now())),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0();
+        let first_r = first.clone();
+        let probe_z = gpui::canvas(
+            |_, _, _| (),
+            move |_, _, _, _| {
+                if let Some(pre) = first_r.get() {
+                    eprintln!(
+                        "PERF frame build+layout {:?} prepaint+paint {:?}",
+                        pre - t_render,
+                        pre.elapsed()
+                    );
+                }
+            },
+        )
+        .absolute()
+        .size_0();
         div()
             .size_full()
             .flex()
             .flex_col()
+            .child(probe_a)
             .bg(theme.page_canvas())
             .text_color(theme.text_primary)
             .font_family(theme::ui_font_family())
@@ -144,10 +177,17 @@ impl Render for UsagePage {
                                     .pt(DynamicSpacing::Base20.px(&theme))
                                     .flex()
                                     .flex_col()
-                                    .child(self.body(theme, kpi_cols, window, cx)),
+                                    .child({
+                                // DEBUG-PERF (temporary)
+                                let t0 = std::time::Instant::now();
+                                let el = self.body(theme, kpi_cols, window, cx);
+                                eprintln!("PERF usage body build {:?}", t0.elapsed());
+                                el
+                            }),
                             ),
                     ),
             )
+            .child(probe_z)
     }
 }
 
@@ -770,6 +810,8 @@ impl UsagePage {
             return self.empty_store_state(theme, index.unreadable_files);
         }
 
+        let skip_list = std::env::var("ORBIT_USAGE_SKIP").unwrap_or_default();
+        let skip = |name: &str| skip_list.split(',').any(|n| n == name);
         // One continuous read: the board, the trend, the audit, then the long
         // view — the section selectors inside each card do the narrowing the
         // old page tabs used to. The year calendar closes the page: it reads a
@@ -779,11 +821,13 @@ impl UsagePage {
             .flex()
             .flex_col()
             .gap(DynamicSpacing::Base20.px(&theme))
-            .child(self.summary_card(snapshot, theme, kpi_cols, cx))
-            .child(self.activity_section(snapshot, theme, cx))
-            .child(self.breakdown_section(snapshot, theme, cx))
-            .child(self.details_section(snapshot, theme, window, cx))
-            .child(self.daily_section(snapshot, theme, cx))
+            // DEBUG-PERF (temporary): drop sections named in ORBIT_USAGE_SKIP.
+            .when(!skip("summary"), |d| d.child(self.summary_card(snapshot, theme, kpi_cols, cx)))
+            .when(!skip("activity"), |d| d.child(self.activity_section(snapshot, theme, cx)))
+            .when(!skip("spotlight"), |d| d.children(self.spotlight_section(theme, kpi_cols < 4, cx)))
+            .when(!skip("breakdown"), |d| d.child(self.breakdown_section(snapshot, theme, if kpi_cols >= 4 { 4 } else { 2 }, cx)))
+            .when(!skip("details"), |d| d.child(self.details_section(snapshot, theme, window, cx)))
+            .when(!skip("daily"), |d| d.child(self.daily_section(snapshot, theme, cx)))
             .into_any_element()
     }
 
@@ -913,6 +957,214 @@ impl UsagePage {
             self.trend_body(snapshot, theme, cx),
             theme,
         )
+    }
+
+    /// One model read on its own: the range's top model unless the user
+    /// picked another, its figures on the left and its tokens per bucket on
+    /// the right, with the next models one click away. Absent when the range
+    /// has no model.
+    fn spotlight_section(
+        &self,
+        theme: Theme,
+        stacked: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let spot = self.spotlight()?.clone();
+        let snapshot = self.snapshot()?.clone();
+        let labels: Vec<String> = snapshot
+            .series
+            .points
+            .iter()
+            .map(|point| point.label.clone())
+            .collect();
+        let entity = cx.entity();
+        let bars = chart::spotlight_bars(
+            chart::SpotlightBars {
+                id: "usage-spotlight-bars",
+                values: &spot.tokens,
+                labels,
+                peak: spot.peak,
+                hover: self.spotlight_hover(),
+                color: self.model_color(spot.model, theme),
+                theme,
+                reduced_motion: theme::reduce_motion(cx),
+            },
+            move |bucket, _, cx| {
+                entity.update(cx, |page, cx| page.set_spotlight_hover(bucket, cx));
+            },
+        );
+
+        let body = div()
+            .w_full()
+            .flex()
+            .gap(DynamicSpacing::Base24.px(&theme))
+            .map(|row| {
+                if stacked {
+                    row.flex_col()
+                } else {
+                    row.flex_row().items_end()
+                }
+            })
+            .child(self.spotlight_figures(&spot, theme, stacked))
+            .child(div().flex_1().min_w_0().w_full().child(bars));
+
+        let others: Vec<GroupRow> = snapshot
+            .models
+            .rows
+            .iter()
+            .filter(|row| row.id != spot.model)
+            .take(SPOTLIGHT_OTHERS)
+            .cloned()
+            .collect();
+        let also = (!others.is_empty()).then(|| {
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(DynamicSpacing::Base12.px(&theme))
+                .gap_y(DynamicSpacing::Base04.px(&theme))
+                .text_size(TextSize::Small.px(&theme))
+                .child(
+                    div()
+                        .text_color(theme.text_muted)
+                        .child(tr!("usage.spotlight_also")),
+                )
+                .children(others.into_iter().map(|row| {
+                    let entity = cx.entity();
+                    let id = row.id;
+                    LinkButton::new(
+                        ElementId::NamedInteger("usage-spotlight-other".into(), u64::from(id)),
+                        row.label,
+                    )
+                    .on_click(&theme, move |_, _, cx| {
+                        entity.update(cx, |page, cx| page.set_spotlight_model(id, cx));
+                    })
+                }))
+                .into_any_element()
+        });
+
+        let content = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(DynamicSpacing::Base16.px(&theme))
+            .child(body)
+            .children(also);
+        Some(section(
+            "usage-spotlight",
+            &tr!("usage.spotlight_title"),
+            None,
+            Some(tr!(
+                "usage.spotlight_share",
+                share = format::share(spot.share)
+            )),
+            None,
+            content.into_any_element(),
+            theme,
+        ))
+    }
+
+    /// The spotlight's left column: who the model is, the one figure the card
+    /// is named for, and two quieter ones under it.
+    fn spotlight_figures(&self, spot: &ModelSpotlight, theme: Theme, stacked: bool) -> AnyElement {
+        let (path, color) = self.breakdown_glyph("models", spot.model, theme);
+        let model_color = self.model_color(spot.model, theme);
+        let first_used = spot
+            .first_used_ms
+            .and_then(super::model::local_datetime)
+            .map(|dt| dt.format("%b %-d, %Y").to_string());
+        let sub = match (spot.provider.clone(), first_used) {
+            (Some(provider), Some(date)) => Some(tr!(
+                "usage.spotlight_provider_since",
+                provider = provider,
+                date = date
+            )),
+            (None, Some(date)) => Some(tr!("usage.spotlight_since", date = date)),
+            (Some(provider), None) => Some(provider),
+            (None, None) => None,
+        };
+        let totals = &spot.totals;
+        let mut minor = vec![(format::count(spot.sessions), tr!("usage.spotlight_sessions"))];
+        // A model with no price table has an unknown cost, not a free one.
+        if totals.priced_requests > 0 {
+            minor.push((format::cost(totals.cost_usd), tr!("usage.stat_cost")));
+        } else {
+            minor.push((format::count(totals.requests), tr!("usage.metric_requests")));
+        }
+        let figure = |value: String, caption: String, size: f32| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(DynamicSpacing::Base02.px(&theme))
+                .child(
+                    div()
+                        .font(num_font())
+                        .text_size(theme.ui_px(size))
+                        .line_height(theme.ui_px(size) * 1.1)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(model_color)
+                        .child(value),
+                )
+                .child(ellipsis_line(
+                    caption,
+                    TextSize::Small.px(&theme),
+                    theme.text_muted,
+                ))
+        };
+        div()
+            .flex_none()
+            .when(!stacked, |column| column.w(px(SPOTLIGHT_FIGURES_W)))
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(DynamicSpacing::Base20.px(&theme))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(DynamicSpacing::Base08.px(&theme))
+                    .child(icon_tile(
+                        icon_dyn(path, context_menu::ICON.px(&theme), color),
+                        TileLook::Raised,
+                        &theme,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(TextSize::Default.px(&theme))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text_primary)
+                                    .child(spot.label.clone()),
+                            )
+                            .children(sub.map(|sub| {
+                                ellipsis_line(sub, TextSize::XSmall.px(&theme), theme.text_muted)
+                            })),
+                    ),
+            )
+            .child(figure(
+                format::compact(totals.tokens.total),
+                tr!("usage.spotlight_tokens"),
+                44.,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap(DynamicSpacing::Base24.px(&theme))
+                    .children(
+                        minor
+                            .into_iter()
+                            .map(|(value, caption)| figure(value, caption, 22.)),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn clear_filters_button(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1795,7 +2047,23 @@ impl UsagePage {
                     .items_center()
                     .gap(DynamicSpacing::Base08.px(&theme))
                     .children(self.compare_control(snapshot, theme, cx))
-                    .children(self.highlight_control(snapshot, theme, cx)),
+                    .children(self.highlight_control(snapshot, theme, cx))
+                    .child(segmented(
+                        "usage-chart-style",
+                        &ChartStyle::ALL,
+                        self.chart_style(),
+                        |style| style.label(),
+                        |style| style.as_str(),
+                        |_| true,
+                        true,
+                        theme,
+                        {
+                            let entity = cx.entity();
+                            move |style, _, cx| {
+                                entity.update(cx, |page, cx| page.set_chart_style(style, cx));
+                            }
+                        },
+                    )),
             );
 
         let hover = self.hover_bucket();
@@ -1857,9 +2125,11 @@ impl UsagePage {
                         Some(chart::ChartHighlight {
                             series,
                             label: highlight.label(index)?,
+                            color: self.highlight_color(highlight, theme),
                         })
                     }),
                 self.previous_series(),
+                self.chart_style(),
                 metric,
                 latency_metric,
                 hover,
@@ -1883,6 +2153,19 @@ impl UsagePage {
         }
 
         content.into_any_element()
+    }
+
+    /// Resolve only at paint time so a palette switch updates every model mark.
+    fn model_color(&self, model: u16, theme: Theme) -> Hsla {
+        self.model_color_slot(model)
+            .map_or(theme.text_secondary, |slot| theme.data_color(slot))
+    }
+
+    fn highlight_color(&self, highlight: Highlight, theme: Theme) -> Hsla {
+        match highlight {
+            Highlight::Model(model) => self.model_color(model, theme),
+            Highlight::Provider(_) | Highlight::Workspace(_) => theme.accent,
+        }
     }
 
     /// The trend's "highlight one against the total" chip and its picker.
@@ -1957,13 +2240,13 @@ impl UsagePage {
     }
 
     /// The chart's key, drawn only when the line is being read against
-    /// something: a highlighted slice (accent, with its share of the range)
+    /// something: a highlighted slice (identity color, with its range share)
     /// over the total (quiet ink), and/or the previous window (dashed).
     fn chart_legend(&self, snapshot: &UsageSnapshot, theme: Theme) -> Option<AnyElement> {
         let highlighted = self.trend_highlight().and_then(|highlight| {
             let label = highlight.label(self.index()?)?;
             let series = self.trend_highlight_series()?;
-            Some((label, series))
+            Some((label, series, self.highlight_color(highlight, theme)))
         });
         let comparing = self.previous_series().is_some();
         if highlighted.is_none() && !comparing {
@@ -2002,7 +2285,7 @@ impl UsagePage {
         };
         let mut items: Vec<AnyElement> = Vec::new();
         match highlighted {
-            Some((label, series)) => {
+            Some((label, series, color)) => {
                 let mut slice = super::aggregate::Totals::default();
                 for point in &series.points {
                     slice.add(&point.totals);
@@ -2022,7 +2305,7 @@ impl UsagePage {
                     ),
                     None => label,
                 };
-                items.push(item(swatch(theme.accent, false), text, theme.text_primary));
+                items.push(item(swatch(color, false), text, theme.text_primary));
                 items.push(item(
                     swatch(theme.text_muted, false),
                     tr!("usage.total"),
@@ -2030,7 +2313,7 @@ impl UsagePage {
                 ));
             }
             None => items.push(item(
-                swatch(theme.accent, false),
+                swatch(theme.text_secondary, false),
                 tr!("usage.this_period"),
                 theme.text_primary,
             )),
@@ -2339,6 +2622,7 @@ impl UsagePage {
         &self,
         snapshot: &UsageSnapshot,
         theme: Theme,
+        cols: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tab = self.breakdown_tab();
@@ -2371,6 +2655,7 @@ impl UsagePage {
                         &chart_rows,
                         result.totals.tokens.total,
                         "models",
+                        cols,
                         theme,
                         cx,
                     ),
@@ -2388,6 +2673,7 @@ impl UsagePage {
                         &chart_rows,
                         result.totals.tokens.total,
                         "workspaces",
+                        cols,
                         theme,
                         cx,
                     ),
@@ -2405,6 +2691,7 @@ impl UsagePage {
                         &chart_rows,
                         result.totals.tokens.total,
                         "providers",
+                        cols,
                         theme,
                         cx,
                     ),
@@ -2418,7 +2705,7 @@ impl UsagePage {
                 let result = self.tools_result(snapshot, cx);
                 (
                     tools_meta(snapshot),
-                    self.tools_chart(&chart_rows, result.calls, theme, theme::reduce_motion(cx)),
+                    self.tools_chart(&chart_rows, result.calls, cols, theme, cx),
                     self.tools_table(&result, theme, cx),
                     self.tools_totals(&result, theme),
                     self.breakdown_footer(result.page, result.page_size, result.total, theme, cx),
@@ -2622,6 +2909,7 @@ impl UsagePage {
                         column,
                         row,
                         self.breakdown_glyph(kind, row.id, theme),
+                        (kind == "models").then(|| self.model_color(row.id, theme)),
                         theme,
                     ),
                     "requests" => text_cell(
@@ -2794,56 +3082,77 @@ impl UsagePage {
         }
     }
 
-    /// The ranked legend above a token dimension's table: the top rows as the
-    /// shared legend (glyph, name, figure and share, a track), so the shape reads
-    /// before the figures. Rows are clickable to scope the page exactly like the
-    /// table's rows, and a row already in scope reads as selected.
+    /// The ranked tiles above a token dimension's table: the top rows as a
+    /// grid of tiles (rank, name, figure, scope and how the row moved against
+    /// the window before), so the ranking reads before the figures. Tiles are
+    /// clickable to scope the page exactly like the table's rows, and a tile
+    /// already in scope reads as selected.
+    #[allow(clippy::too_many_arguments)]
     fn breakdown_chart(
         &self,
         rows: &[GroupRow],
         total: u64,
         kind: &'static str,
+        cols: usize,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if rows.is_empty() {
+            return empty_line(&tr!("usage.no_usage_in_range"), theme);
+        }
         let reduced_motion = theme::reduce_motion(cx);
         let scope = self.filter();
-        let mut chart = div()
-            .w_full()
-            .pb(DynamicSpacing::Base12.px(&theme))
-            .flex()
-            .flex_col()
-            .gap(DynamicSpacing::Base02.px(&theme));
-        if rows.is_empty() {
-            chart = chart.child(empty_line(&tr!("usage.no_usage_in_range"), theme));
-        }
-        for row in rows {
-            let fraction = if total > 0 {
-                row.totals.tokens.total as f64 / total as f64
-            } else {
-                row.share
-            };
-            let target = row.id;
-            let selected = match kind {
-                "workspaces" => scope.workspaces.contains(&target),
-                "providers" => scope.providers.contains(&target),
-                _ => scope.models.contains(&target),
-            };
-            let entity = cx.entity();
-            chart = chart.child(
-                legend_row(
+        let previous = self.previous_shares().map(|shares| match kind {
+            "workspaces" => &shares.workspaces,
+            "providers" => &shares.providers,
+            _ => &shares.models,
+        });
+        let leader = rows.iter().map(|row| row.totals.tokens.total).max().unwrap_or(0);
+        let tiles = rows
+            .iter()
+            .enumerate()
+            .map(|(ix, row)| {
+                let fraction = if total > 0 {
+                    row.totals.tokens.total as f64 / total as f64
+                } else {
+                    row.share
+                };
+                let target = row.id;
+                let selected = match kind {
+                    "workspaces" => scope.workspaces.contains(&target),
+                    "providers" => scope.providers.contains(&target),
+                    _ => scope.models.contains(&target),
+                };
+                let change = previous.and_then(|previous| {
+                    row_change(
+                        row.totals.tokens.total,
+                        previous.get(&target).copied().unwrap_or(0),
+                    )
+                });
+                let entity = cx.entity();
+                rank_tile(
                     SharedString::from(format!("usage-breakdown-chart-{kind}-{target}")),
-                    LegendRow {
+                    RankTile {
+                        rank: ix + 1,
                         glyph: self.breakdown_glyph(kind, target, theme),
                         label: row.label.clone(),
                         sub: row.sub.clone(),
                         value: format::compact(row.totals.tokens.total),
-                        fraction,
+                        unit: tr!("usage.rank_unit_tokens"),
+                        share: fraction,
+                        change,
+                        bar: legend_fill(row.totals.tokens.total, leader),
+                        color: if kind == "models" {
+                            self.model_color(target, theme)
+                        } else {
+                            theme.accent
+                        },
                         selected,
                     },
                     theme,
                     reduced_motion,
                 )
+                .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     entity.update(cx, |page, cx| {
                         let mut filter = page.filter().clone();
@@ -2854,64 +3163,70 @@ impl UsagePage {
                         }
                         page.set_filter(filter, cx);
                     });
-                }),
-            );
-        }
-        chart.into_any_element()
+                })
+                .into_any_element()
+            })
+            .collect();
+        rank_grid(tiles, cols, theme)
     }
 
-    /// The ranked legend above the Tools table: the busiest tools, each with its
-    /// own glyph, its family, and its share of the calls.
+    /// The ranked tiles above the Tools table: the busiest tools, each with
+    /// its own glyph, its family, and its share of the calls.
     fn tools_chart(
         &self,
         rows: &[ToolRow],
         total: u64,
+        cols: usize,
         theme: Theme,
-        reduced_motion: bool,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut chart = div()
-            .w_full()
-            .pb(DynamicSpacing::Base12.px(&theme))
-            .flex()
-            .flex_col()
-            .gap(DynamicSpacing::Base02.px(&theme));
         if rows.is_empty() {
-            chart = chart.child(empty_line(&tr!("usage.no_tool_calls_in_range"), theme));
+            return empty_line(&tr!("usage.no_tool_calls_in_range"), theme);
         }
-        for row in rows {
-            let fraction = if total > 0 {
-                row.calls as f64 / total as f64
-            } else {
-                0.0
-            };
-            let tooltip = tr!(
-                "usage.tool_chart_tooltip",
-                name = row.label,
-                calls = format::count(row.calls),
-                errors = format::count(row.errors),
-                avg = row
-                    .avg_duration_ms()
-                    .map(format::duration_ms)
-                    .unwrap_or_else(|| "—".into())
-            );
-            chart = chart.child(
-                legend_row(
+        let reduced_motion = theme::reduce_motion(cx);
+        let leader = rows.iter().map(|row| row.calls).max().unwrap_or(0);
+        let tiles = rows
+            .iter()
+            .enumerate()
+            .map(|(ix, row)| {
+                let fraction = if total > 0 {
+                    row.calls as f64 / total as f64
+                } else {
+                    0.0
+                };
+                let tooltip = tr!(
+                    "usage.tool_chart_tooltip",
+                    name = row.label,
+                    calls = format::count(row.calls),
+                    errors = format::count(row.errors),
+                    avg = row
+                        .avg_duration_ms()
+                        .map(format::duration_ms)
+                        .unwrap_or_else(|| "—".into())
+                );
+                rank_tile(
                     SharedString::from(format!("usage-tools-chart-{}", row.tool)),
-                    LegendRow {
+                    RankTile {
+                        rank: ix + 1,
                         glyph: self.breakdown_glyph("tools", row.tool, theme),
                         label: row.label.clone(),
                         sub: Some(row.class.label()),
                         value: format::count(row.calls),
-                        fraction,
+                        unit: tr!("usage.rank_unit_calls"),
+                        share: fraction,
+                        change: None,
+                        bar: legend_fill(row.calls, leader),
+                        color: theme.accent,
                         selected: false,
                     },
                     theme,
                     reduced_motion,
                 )
-                .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tooltip.clone())).into()),
-            );
-        }
-        chart.into_any_element()
+                .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tooltip.clone())).into())
+                .into_any_element()
+            })
+            .collect();
+        rank_grid(tiles, cols, theme)
     }
 
     /// The tools data table: every tool with its family, calls, failures, and
@@ -3475,14 +3790,15 @@ impl UsagePage {
     fn tool_columns(&self) -> Vec<Column> {
         let hidden = self.breakdown_hidden_columns();
         let is_hidden = |id: &'static str| hidden.contains(&id);
-        let measures: [(&'static str, &'static str, f32); 4] = [
-            ("calls", "Calls", 76.),
-            ("errors", "Errors", 80.),
-            ("avg", "Avg", 76.),
-            ("max", "Max", 76.),
+        // The same localized labels as the Columns picker.
+        let measures: [(&'static str, String, f32); 4] = [
+            ("calls", tr!("usage.col_calls"), 76.),
+            ("errors", tr!("usage.metric_errors"), 80.),
+            ("avg", tr!("usage.col_avg"), 76.),
+            ("max", tr!("usage.col_max"), 76.),
         ];
         let mut fixed = 0.;
-        for (id, _, default) in measures {
+        for (id, _, default) in &measures {
             if !is_hidden(id) {
                 fixed += default;
             }
@@ -4464,100 +4780,221 @@ fn retry_note(theme: Theme) -> AnyElement {
 
 pub(crate) use crate::ui::style::text::num_font;
 
-/// One row of a breakdown legend, shared by every breakdown tab: the row's
-/// glyph, its name and scope, the figure and its share, and a track whose fill
-/// is the share — bklit's legend with progress bars.
-struct LegendRow {
+/// One ranked tile of a breakdown, shared by every breakdown tab: its rank,
+/// glyph and name, the figure the tab is ranked by, its scope line, how it
+/// moved against the window before, and a thin share track.
+struct RankTile {
+    rank: usize,
     glyph: (SharedString, Hsla),
     label: String,
     sub: Option<String>,
     value: String,
+    /// The figure's unit, set after it in the quiet register ("tokens").
+    unit: String,
     /// Share of the breakdown's total, 0..=1.
-    fraction: f64,
+    share: f64,
+    /// Against the window before; `None` where there is no comparison.
+    change: Option<RowChange>,
+    /// The track's fill, 0..=1: the row's value against the leader's.
+    bar: f64,
+    /// Model identity ink; other dimensions retain the app accent.
+    color: Hsla,
     /// The row's key is in the page's scope.
     selected: bool,
 }
 
-/// A legend row is one click target. Hover washes it at once and a row in scope
-/// keeps its wash; neither transitions, so reading the list never waits.
-fn legend_row(
+/// The track's fill for a row: its value against the leader's (the largest in
+/// the list). Bars stay proportional to one another, and a dimension whose
+/// leader holds 12% no longer draws eight near-empty tracks.
+pub(super) fn legend_fill(value: u64, leader: u64) -> f64 {
+    if leader == 0 {
+        0.0
+    } else {
+        (value as f64 / leader as f64).clamp(0.0, 1.0)
+    }
+}
+
+/// A ranked tile: the rank in the quiet numeric register, the name with its
+/// glyph, then the figure large, the scope line, the change (or New) and the
+/// share track along the foot. Hover washes it at once and a tile in scope
+/// keeps its wash; neither transitions, so reading never waits.
+fn rank_tile(
     id: SharedString,
-    row: LegendRow,
+    tile: RankTile,
     theme: Theme,
     reduced_motion: bool,
 ) -> Stateful<gpui::Div> {
-    let (path, color) = row.glyph;
-    let bar = legend_bar(&id, row.fraction, theme.accent, theme, reduced_motion);
-    let head = div()
-        .w_full()
+    let (path, color) = tile.glyph;
+    let track = legend_bar(&id, tile.bar, tile.color, theme, reduced_motion);
+    let change: Option<AnyElement> = tile.change.map(|change| match change {
+        // A first appearance is a status word, so it takes the quiet tag.
+        RowChange::New => Badge::new(
+            tr!("usage.rank_new"),
+            theme.text_secondary,
+            BadgeFill::Solid(theme.overlay),
+        )
+        .render(&theme)
+        .into_any_element(),
+        // More or less use is not good or bad: the sign carries it, the ink
+        // stays neutral.
+        RowChange::Pct(pct) => div()
+            .font(num_font())
+            .text_size(TextSize::XSmall.px(&theme))
+            .text_color(if pct.abs() < 0.05 {
+                theme.text_muted
+            } else {
+                theme.text_secondary
+            })
+            .child(tr!("usage.rank_vs_previous", change = format::delta(Some(pct))))
+            .into_any_element(),
+    });
+    div()
+        .id(id)
+        .flex_1()
+        .min_w(px(RANK_TILE_MIN))
+        .min_w_0()
+        .px(DynamicSpacing::Base12.px(&theme))
+        .py(DynamicSpacing::Base12.px(&theme))
         .flex()
-        .items_center()
+        .flex_col()
         .gap(DynamicSpacing::Base08.px(&theme))
-        .child(icon_tile(
-            icon_dyn(path, context_menu::ICON.px(&theme), color),
-            TileLook::Raised,
-            &theme,
-        ))
+        .when(tile.selected, |wash| wash.bg(theme.selected_wash()))
+        .hover_state(&theme)
         .child(
             div()
-                .flex_1()
-                .min_w_0()
+                .w_full()
                 .flex()
-                .flex_col()
+                .items_center()
+                .gap(DynamicSpacing::Base08.px(&theme))
                 .child(
                     div()
+                        .flex_none()
+                        .font(num_font())
+                        .text_size(TextSize::XSmall.px(&theme))
+                        .text_color(theme.text_muted)
+                        .child(format!("{:02}", tile.rank)),
+                )
+                .child(icon_tile(
+                    icon_dyn(path, context_menu::ICON.px(&theme), color),
+                    TileLook::Raised,
+                    &theme,
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
                         .truncate()
                         .text_size(TextSize::Small.px(&theme))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text_primary)
-                        .child(row.label),
-                )
-                .children(row.sub.map(|sub| {
-                    div()
-                        .truncate()
-                        .text_size(TextSize::XSmall.px(&theme))
-                        .text_color(theme.text_muted)
-                        .child(sub)
-                })),
+                        .child(tile.label),
+                ),
         )
         .child(
             div()
-                .flex_none()
+                .w_full()
                 .flex()
                 .items_baseline()
                 .gap(DynamicSpacing::Base06.px(&theme))
-                .font(num_font())
                 .child(
                     div()
-                        .text_size(TextSize::Small.px(&theme))
+                        .font(num_font())
+                        .text_size(theme.ui_px(22.))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text_primary)
-                        .child(row.value),
+                        .child(tile.value),
                 )
                 .child(
                     div()
                         .text_size(TextSize::XSmall.px(&theme))
                         .text_color(theme.text_muted)
-                        .child(format::share(row.fraction)),
+                        .child(tile.unit),
+                )
+                .child(
+                    div()
+                        .ml_auto()
+                        .font(num_font())
+                        .text_size(TextSize::XSmall.px(&theme))
+                        .text_color(theme.text_muted)
+                        .child(format::share(tile.share)),
                 ),
-        );
-    div()
-        .id(id)
-        .w_full()
-        .px(DynamicSpacing::Base08.px(&theme))
-        .py(DynamicSpacing::Base06.px(&theme))
-        .rounded(Radius::Medium.px(&theme))
-        .flex()
-        .flex_col()
-        .gap(DynamicSpacing::Base06.px(&theme))
-        .cursor_pointer()
-        .when(row.selected, |wash| wash.bg(theme.selected_wash()))
-        .hover_state(&theme)
-        .child(head)
-        .child(bar)
+        )
+        .child(
+            div()
+                .w_full()
+                .min_h(theme.ui_px(18.))
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(TextSize::XSmall.px(&theme))
+                        .text_color(theme.text_muted)
+                        .child(tile.sub.unwrap_or_default()),
+                )
+                .children(change.map(|change| div().flex_none().child(change))),
+        )
+        .child(track)
 }
 
-/// A legend row's share track. The fill grows from nothing on mount (the page's
-/// one reveal, 450ms) and holds still on every later repaint.
+/// Tiles in explicit rows of `cols`, cut by the board's own hairlines and
+/// framed by one, like the Summary board (§88). A short last row is padded so
+/// its tiles keep the grid's column widths.
+fn rank_grid(tiles: Vec<AnyElement>, cols: usize, theme: Theme) -> AnyElement {
+    let cols = cols.max(1);
+    let mut grid = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .rounded(Radius::Large.px(&theme))
+        .border_1()
+        .border_color(theme.hairline())
+        .overflow_hidden();
+    let mut tiles = tiles.into_iter().peekable();
+    let mut row_ix = 0;
+    while tiles.peek().is_some() {
+        let chunk: Vec<AnyElement> = tiles.by_ref().take(cols).collect();
+        let filled = chunk.len();
+        let mut row = div().w_full().flex();
+        for (col_ix, tile) in chunk.into_iter().enumerate() {
+            row = row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .when(row_ix > 0, |cell| {
+                        cell.border_t_1().border_color(theme.hairline())
+                    })
+                    .when(col_ix + 1 < cols, |cell| {
+                        cell.border_r_1().border_color(theme.hairline())
+                    })
+                    .child(tile),
+            );
+        }
+        for col_ix in filled..cols {
+            row = row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(row_ix > 0, |cell| {
+                        cell.border_t_1().border_color(theme.hairline())
+                    })
+                    .when(col_ix + 1 < cols, |cell| {
+                        cell.border_r_1().border_color(theme.hairline())
+                    }),
+            );
+        }
+        grid = grid.child(row);
+        row_ix += 1;
+    }
+    grid.into_any_element()
+}
+
+/// A tile's share track, thin along its foot. The fill grows from nothing on
+/// mount (the page's one reveal) and holds still on every later repaint.
 fn legend_bar(
     id: &SharedString,
     fraction: f64,
@@ -4569,7 +5006,7 @@ fn legend_bar(
         &theme,
         fraction as f32,
         fill,
-        ProgressSize::Large,
+        ProgressSize::Small,
         ProgressTrack::Solid,
         (!reduced_motion).then(|| ElementId::Name(format!("{id}-reveal").into())),
     )
@@ -4581,12 +5018,28 @@ fn breakdown_name_cell(
     column: &Column,
     row: &GroupRow,
     glyph: (SharedString, Hsla),
+    model_color: Option<Hsla>,
     theme: Theme,
 ) -> AnyElement {
     let (path, color) = glyph;
+    // A separate data swatch: the provider's brand mark stays faithful and
+    // model labels retain the table's neutral ink.
+    let mark = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(DynamicSpacing::Base06.px(&theme))
+        .children(model_color.map(|color| {
+            div()
+                .flex_none()
+                .size(DynamicSpacing::Base08.px(&theme))
+                .rounded(Radius::Small.px(&theme))
+                .bg(color)
+        }))
+        .child(icon_dyn(path, IconSize::Medium.px(&theme), color));
     two_line_cell(
         column,
-        Some(icon_dyn(path, IconSize::Medium.px(&theme), color).into_any_element()),
+        Some(mark.into_any_element()),
         row.label.clone(),
         row.sub.clone(),
         theme,
@@ -4685,7 +5138,7 @@ fn strip_panel(
     for pair in tiles.chunks(2) {
         let mut row = div().w_full().flex().gap(DynamicSpacing::Base12.px(&theme));
         for (label, value) in pair {
-            row = row.child(stat_tile(label.clone(), value.clone(), theme));
+            row = row.child(stat_tile(label, value.clone(), None, &theme));
         }
         if pair.len() == 1 {
             row = row.child(div().flex_1());
@@ -4750,31 +5203,6 @@ fn strip_hero(value: String, caption: String, theme: Theme) -> AnyElement {
             TextSize::Small.px(&theme),
             theme.text_muted,
         ))
-        .into_any_element()
-}
-
-/// A label over its figure, in the KPI board's order: muted name, then the
-/// number in tabular digits, so a panel reads as named values, not prose.
-fn stat_tile(label: String, value: String, theme: Theme) -> AnyElement {
-    div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(DynamicSpacing::Base02.px(&theme))
-        .child(ellipsis_line(
-            label,
-            TextSize::Small.px(&theme),
-            theme.text_muted,
-        ))
-        .child(
-            div()
-                .font(num_font())
-                .text_size(TextSize::Default.px(&theme))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_primary)
-                .child(value),
-        )
         .into_any_element()
 }
 

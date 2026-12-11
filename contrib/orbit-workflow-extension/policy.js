@@ -17,6 +17,7 @@
  * pi session id → wire id) and is read fresh on every hook, so a change in the
  * app re-arms a live session without a restart.
  */
+import path from "node:path";
 
 /** Fallback when nothing is stored, readable, or known. */
 export const DEFAULT_MODE = "build";
@@ -46,9 +47,68 @@ const EXEC_TOOLS = new Set(["bash", "powershell", "shell", "exec", "terminal"]);
 /** Delegation is safe only because the child inherits this workflow policy. */
 const DELEGATE_TOOLS = new Set(["subagent"]);
 
-/** Whether a tool may stay active in Plan/Ask. Everything else is untrusted. */
-function availableInReadOnlyMode(name) {
-  return READ_ONLY_TOOLS.has(name) || EXEC_TOOLS.has(name) || DELEGATE_TOOLS.has(name);
+/**
+ * Orbit's app tools (source of truth: RELAY_TOOLS in
+ * contrib/orbit-computer-use-extension/relay.js; duplicated, because each
+ * extension is materialized separately). Observing is allowed in Plan/Ask
+ * (Orbit grants at most View there); acting, opening an app and batches are
+ * not. These names count only when proven to be Orbit's own registration
+ * (`provenAppTools`); otherwise they are ordinary unknown tools.
+ */
+export const APP_OBSERVE_TOOLS = [
+  "request_access", "list_granted_applications", "app_release", "app_screenshot",
+  "list_apps", "app_list_windows", "app_zoom", "app_ax_find",
+];
+export const APP_ACT_TOOLS = [
+  "app_click", "app_type", "app_key", "app_scroll", "app_drag", "app_menu", "app_focus",
+  "app_batch", "open_application",
+];
+/**
+ * Orbit's full-screen control and clipboard tools, under the same provenance
+ * rule. Observing (`screenshot`, `read_clipboard`) and giving control back
+ * stay in Plan/Ask — each still needs its own grant from the person; asking
+ * for full control, every action under it and writing the clipboard do not.
+ * Names such as `screenshot` or `type` are generic, so they count only when
+ * proven to be Orbit's; anyone else's tool of that name is unknown.
+ */
+export const SCREEN_OBSERVE_TOOLS = ["screenshot", "read_clipboard", "release_full_control"];
+export const SCREEN_ACT_TOOLS = [
+  "request_full_control", "left_click", "type", "key", "scroll", "mouse_move",
+  "computer_batch", "switch_display", "write_clipboard",
+];
+const APP_TOOLS = new Set([...APP_OBSERVE_TOOLS, ...APP_ACT_TOOLS, ...SCREEN_OBSERVE_TOOLS, ...SCREEN_ACT_TOOLS]);
+const OBSERVE_TOOLS = [...APP_OBSERVE_TOOLS, ...SCREEN_OBSERVE_TOOLS];
+const ACT_TOOLS = [...APP_ACT_TOOLS, ...SCREEN_ACT_TOOLS];
+
+/**
+ * The app tool names this process may treat as Orbit's: exactly one tool of
+ * that name, registered from the absolute entry point Orbit names in
+ * `ORBIT_COMPUTER_USE_EXTENSION` (`expectedPath`). The guard's `isSelfGated`
+ * applies the same rule. Anything else — no path, a relative one, a second
+ * registration, another source — proves nothing.
+ */
+export function provenAppTools(tools, expectedPath) {
+  const proven = new Set();
+  if (typeof expectedPath !== "string" || !path.isAbsolute(expectedPath) || !Array.isArray(tools)) return proven;
+  const expected = path.resolve(expectedPath);
+  for (const name of APP_TOOLS) {
+    const named = tools.filter((tool) => tool?.name === name);
+    if (named.length !== 1) continue;
+    const source = named[0]?.sourceInfo?.path;
+    if (typeof source === "string" && path.isAbsolute(source) && path.resolve(source) === expected) proven.add(name);
+  }
+  return proven;
+}
+
+/**
+ * Whether a tool may stay active in Plan/Ask. Everything else is untrusted.
+ * `name` is lowercased for the built-ins; app tools match `rawName` exactly,
+ * as provenance does, so a foreign `App_Screenshot` never borrows the proof
+ * of Orbit's `app_screenshot`.
+ */
+function availableInReadOnlyMode(name, appTools, rawName) {
+  if (READ_ONLY_TOOLS.has(name) || EXEC_TOOLS.has(name) || DELEGATE_TOOLS.has(name)) return true;
+  return OBSERVE_TOOLS.includes(rawName) && appTools.has(rawName);
 }
 
 /** Coerce an arbitrary value to a known mode, falling back to the default. */
@@ -65,7 +125,7 @@ function label(mode) {
  * The tools a mode leaves active. Build preserves pi's set; Plan/Ask subtract
  * the write tools and default-deny every tool outside the known read-only set.
  */
-export function allowedTools(mode, baseTools = []) {
+export function allowedTools(mode, baseTools = [], appTools = new Set()) {
   const resolved = normalizeMode(mode);
   const disabled = new Set(DISABLED_TOOLS[resolved] ?? []);
   const seen = new Set();
@@ -77,7 +137,7 @@ export function allowedTools(mode, baseTools = []) {
     // MCP and extension annotations cannot prove that a call is read-only.
     // Default-deny everything except known observers, gated shells, and the
     // subagent whose child is clamped by this same workflow mode.
-    if (resolved !== "build" && !availableInReadOnlyMode(normalized)) continue;
+    if (resolved !== "build" && !availableInReadOnlyMode(normalized, appTools, name)) continue;
     seen.add(name);
     out.push(name);
   }
@@ -104,7 +164,7 @@ export function allowedTools(mode, baseTools = []) {
  * removed, so switching to a mode that allows them restores exactly what it
  * took away (and never re-adds a tool another extension removed).
  */
-export function applyToolScoping(mode, current = [], removedByUs = [], restorable = []) {
+export function applyToolScoping(mode, current = [], removedByUs = [], restorable = [], appTools = new Set()) {
   const disabled = new Set(DISABLED_TOOLS[normalizeMode(mode)] ?? []);
   const removed = new Set(removedByUs);
   const restore = [];
@@ -118,7 +178,7 @@ export function applyToolScoping(mode, current = [], removedByUs = [], restorabl
     restore.push(name);
   }
   const base = [...new Set([...current, ...restore])];
-  const tools = allowedTools(mode, base);
+  const tools = allowedTools(mode, base, appTools);
   for (const name of base) {
     if (!tools.includes(name)) removed.add(name);
   }
@@ -486,14 +546,16 @@ export function isSafeCommand(command) {
  * `build` never blocks; plan/ask block write tools, unsafe bash, and every
  * MCP/custom/orchestration tool except the workflow-clamped subagent.
  */
-export function blockReason(mode, toolName, input) {
+export function blockReason(mode, toolName, input, appTools = new Set()) {
   const resolved = normalizeMode(mode);
   if (resolved === "build") return undefined;
 
-  const name = String(toolName ?? "").toLowerCase();
+  const raw = String(toolName ?? "");
+  const name = raw.toLowerCase();
   if ((DISABLED_TOOLS[resolved] ?? []).includes(name)) {
     return `${label(resolved)} mode: ${name} is disabled. Switch to Build to make changes.`;
   }
+  if (ACT_TOOLS.includes(raw) && appTools.has(raw)) return "Switch to Build to act on apps.";
   if (EXEC_TOOLS.has(name)) {
     const command = input?.command ?? input?.cmd ?? "";
     if (!isSafeCommand(command)) {
@@ -501,7 +563,7 @@ export function blockReason(mode, toolName, input) {
     }
     return undefined;
   }
-  if (availableInReadOnlyMode(name)) return undefined;
+  if (availableInReadOnlyMode(name, appTools, raw)) return undefined;
   return `${label(resolved)} mode: ${name || "tool"} is blocked. Only read-only built-ins, safe shell commands, and guarded subagents are available; switch to Build for MCP, custom, or other orchestration tools.`;
 }
 

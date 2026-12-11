@@ -139,6 +139,8 @@ pub(crate) struct BundledExtensions {
     /// written (sessions then keep their first-message title).
     title: Option<PathBuf>,
     suggestions: Option<PathBuf>,
+    /// (pi entry point, native helper) from the same bundled macOS component.
+    computer_use: Option<(PathBuf, PathBuf)>,
     /// The workflow extension's `index.js`; `None` when it could not be
     /// written (sessions then run unscoped and the mode chip is honest).
     workflow: Option<PathBuf>,
@@ -151,6 +153,16 @@ pub(crate) struct BundledExtensions {
 }
 
 impl BundledExtensions {
+    /// A bundle whose computer-use helper counts as installed (tests only:
+    /// nothing runs it, since tests never start a host).
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn with_computer_use_helper() -> Self {
+        Self {
+            computer_use: Some((PathBuf::from("index.js"), PathBuf::from("helper"))),
+            ..Default::default()
+        }
+    }
+
     /// Materialize the bundled extensions under `~/.orbit-pi/`. Best-effort:
     /// a filesystem failure degrades to no extension, never a blocked launch.
     pub(crate) fn install() -> Self {
@@ -159,10 +171,32 @@ impl BundledExtensions {
             guard: install_guard(),
             title: install_title_extension(),
             suggestions: install_suggestions_extension(),
+            computer_use: bundled_computer_use(),
             workflow: install_workflow_extension(),
             subagents: install_subagents_extension(),
             accounts: install_accounts_extension(),
         }
+    }
+
+    pub(crate) fn has_computer_use(&self) -> bool {
+        self.computer_use.is_some()
+    }
+
+    /// The computer-use entry point as the guard compares it with pi's
+    /// `sourceInfo.path`; `None` when it isn't loaded or isn't valid UTF-8,
+    /// in which case the guard keeps asking.
+    fn computer_use_entry(&self) -> Option<String> {
+        let (entry, _) = self.computer_use.as_ref()?;
+        entry
+            .is_absolute()
+            .then(|| entry.to_str().map(str::to_owned))
+            .flatten()
+    }
+
+    pub(crate) fn computer_use_helper(&self) -> Option<&Path> {
+        self.computer_use
+            .as_ref()
+            .map(|(_, helper)| helper.as_path())
     }
 
     /// The quota bridge's `index.js`; `None` when it could not be written.
@@ -216,13 +250,24 @@ impl BundledExtensions {
         apply_default: bool,
         env: &[(String, String)],
         approve_project: bool,
+        computer_socket: Option<&Path>,
     ) -> anyhow::Result<PiClient> {
         let routes = crate::provider_accounts::ProviderAccounts::load().routes()?;
-        self.spawn_with_accounts(workspace, apply_default, env, &routes, approve_project)
+        self.spawn_with_accounts(
+            workspace,
+            apply_default,
+            env,
+            &routes,
+            approve_project,
+            computer_socket,
+        )
     }
 
     /// Spawn using an explicit per-session credential route snapshot. An
     /// empty object also overrides any routes inherited by the Orbit process.
+    ///
+    /// `computer_socket` is the session's app-control relay socket
+    /// (`ComputerUseHost`); with `None` the extension registers no app tools.
     pub(crate) fn spawn_with_accounts(
         &self,
         workspace: &Path,
@@ -230,6 +275,7 @@ impl BundledExtensions {
         env: &[(String, String)],
         routes: &str,
         approve_project: bool,
+        computer_socket: Option<&Path>,
     ) -> anyhow::Result<PiClient> {
         // A `pi update` can restore the pristine RPC bundle while Orbit is
         // running; re-check before every spawn so a session switch or Runtime
@@ -240,19 +286,27 @@ impl BundledExtensions {
             crate::rpc_patches::ensure_auth_profile_routing(routes, false)
                 .map_err(anyhow::Error::msg)?;
         }
-        let args = if apply_default {
+        let mut args = if apply_default {
             SessionDefault::load().cli_args()
         } else {
             Vec::new()
         };
+        if let Some((entry, _)) = &self.computer_use {
+            args.push("--skill".into());
+            args.push(
+                entry
+                    .with_file_name("SKILL.md")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
         let extensions = self.extension_paths();
         let bundled = self.guardrails_json();
         // The extension sees names only, never values: cross-workspace
         // children must remove exactly the secrets their parent received,
         // including hand-written store keys without an MCP_ prefix.
-        let mcp_secret_names = serde_json::to_string(
-            &env.iter().map(|(name, _)| name).collect::<Vec<_>>(),
-        )?;
+        let mcp_secret_names =
+            serde_json::to_string(&env.iter().map(|(name, _)| name).collect::<Vec<_>>())?;
         let mut env_refs: Vec<(&str, &str)> = env
             .iter()
             .filter(|(key, _)| key != "ORBIT_AUTH_PROFILE_ROUTES")
@@ -268,6 +322,21 @@ impl BundledExtensions {
         // tool reads this list and passes each path on as `--extension`.
         if let Some(bundled) = bundled.as_deref() {
             env_refs.push(("ORBIT_BUNDLED_EXTENSIONS", bundled));
+        }
+        // The guard skips its own prompt for `computer_use` only when the tool
+        // was registered from exactly this entry point: the tool asks itself.
+        let computer_use_entry = self.computer_use_entry();
+        if let Some(entry) = computer_use_entry.as_deref() {
+            env_refs.push(("ORBIT_COMPUTER_USE_EXTENSION", entry));
+        }
+        // The relay socket only means something beside the extension that
+        // reads it, and only as an absolute, UTF-8 path.
+        let computer_socket = computer_socket
+            .filter(|_| self.computer_use.is_some())
+            .filter(|path| path.is_absolute())
+            .and_then(Path::to_str);
+        if let Some(socket) = computer_socket {
+            env_refs.push(("ORBIT_COMPUTER_USE_SOCKET", socket));
         }
         PiClient::spawn_with_extensions_and_env_and_args(
             workspace,
@@ -346,6 +415,7 @@ impl BundledExtensions {
         ]
         .into_iter()
         .flatten()
+        .chain(self.computer_use.iter().map(|(entry, _)| entry))
         .cloned()
         .collect()
     }
@@ -364,6 +434,34 @@ fn install_extension(home: &Path, slug: &str, files: &[(&str, &str)]) -> Option<
         }
     }
     entry
+}
+
+fn bundled_computer_use() -> Option<(PathBuf, PathBuf)> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let dev_helpers = cfg!(debug_assertions).then(|| Path::new(env!("OUT_DIR")).join("Helpers"));
+    computer_use_for_exe(&std::env::current_exe().ok()?, dev_helpers.as_deref())
+}
+
+fn computer_use_for_exe(exe: &Path, dev_helpers: Option<&Path>) -> Option<(PathBuf, PathBuf)> {
+    let dir = exe.parent()?;
+    // Even a debug .app must use its own nested code. An incomplete app
+    // must not fall through to a different build or a standalone install.
+    let helpers = if dir.ends_with("Contents/MacOS") {
+        dir.parent()?.join("Helpers")
+    } else {
+        dev_helpers?.to_owned()
+    };
+    let contents = helpers.join("Orbit Computer Use.app/Contents");
+    let resources = contents.join("Resources");
+    let entry = resources.join("index.js");
+    let helper = contents.join("MacOS/orbit-computer-use");
+    (helper.is_file()
+        && entry.is_file()
+        && resources.join("SKILL.md").is_file()
+        && resources.join("package.json").is_file())
+    .then_some((entry, helper))
 }
 
 fn install_quota_bridge() -> Option<PathBuf> {
@@ -581,6 +679,62 @@ mod tests {
         let agents = builtins["agents"].as_array().expect("agents array");
         assert_eq!(agents.len(), 3);
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn computer_use_follows_the_running_bundle_and_never_falls_back_if_incomplete() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Moved and renamed.app/Contents");
+        let exe = app.join("MacOS/orbit-pi");
+        let dev = dir.path().join("dev/Helpers");
+        for helpers in [&dev, &app.join("Helpers")] {
+            let contents = helpers.join("Orbit Computer Use.app/Contents");
+            for file in [
+                "Resources/index.js",
+                "Resources/package.json",
+                "Resources/SKILL.md",
+                "MacOS/orbit-computer-use",
+            ] {
+                let path = contents.join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, "").unwrap();
+            }
+        }
+        let (entry, helper) = computer_use_for_exe(&exe, Some(&dev)).unwrap();
+        assert!(entry.starts_with(&app) && helper.starts_with(&app));
+        fs::remove_file(entry.with_file_name("SKILL.md")).unwrap();
+        assert!(computer_use_for_exe(&exe, Some(&dev)).is_none());
+        let bare = dir.path().join("debug/orbit-pi");
+        assert!(computer_use_for_exe(&bare, Some(&dev))
+            .unwrap()
+            .1
+            .starts_with(dev));
+        assert!(computer_use_for_exe(&bare, None).is_none());
+    }
+
+    #[test]
+    fn computer_use_is_loaded_locally_but_not_forwarded() {
+        let entry = PathBuf::from("orbit-computer-use/index.js");
+        let extensions = BundledExtensions {
+            computer_use: Some((entry.clone(), PathBuf::from("helper"))),
+            ..Default::default()
+        };
+        assert_eq!(extensions.extension_paths(), vec![entry]);
+        assert!(extensions.guardrails_json().is_none());
+        // A relative entry can't be matched against pi's provenance: no exemption.
+        assert!(extensions.computer_use_entry().is_none());
+        let absolute = std::env::temp_dir().join("Orbit Computer Use.app/Contents/Resources/index.js");
+        let extensions = BundledExtensions {
+            computer_use: Some((absolute.clone(), PathBuf::from("helper"))),
+            ..Default::default()
+        };
+        assert_eq!(
+            extensions.computer_use_entry().as_deref(),
+            absolute.to_str()
+        );
+        assert!(REMOTE_EXTENSIONS
+            .iter()
+            .all(|e| !e.dir.contains("computer")));
     }
 
     #[test]

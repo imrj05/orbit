@@ -165,9 +165,19 @@ amounts cross the boundary — never a token, key, or account id.
 **Rationale:** the same reasoning as D7 — credential storage and refresh already live in pi, so
 a Rust re-implementation would fork the source of truth and risk leaking secrets into GPUI
 state. The extension path needs no pi patch and degrades to `unsupported` per provider (Gemini,
-for example, has no account-quota API). **Residual:** coverage is per-provider and rate-limited;
-a report is cached 60 s, and a provider without a verified adapter reports `unsupported` rather
-than an invented number.
+for example, has no account-quota API). **Residual:** coverage is per-provider and rate-limited.
+Every session process runs its own copy of the bridge, so reports are cached 60 s in
+`~/.orbit-pi/quota-cache.json` (0600, normalized reports only) and shared by all of them — any
+number of open sessions asks a provider at most once a minute. The `quota.list` patch Orbit
+applies to pi reads and writes the same file: it runs in the same pi process as the bridge but
+as a separate module, and while it kept only its own memory, Orbit's `quota.list` refresh asked
+Anthropic again seconds after the bridge had, drew the 429, and its error replaced the bridge's
+good reading in the app. A provider that answers 429
+(Anthropic's usage API does) is not asked again for 5 minutes, doubling to 30, across processes;
+meanwhile its last good reading is served with its own `fetchedAt`, and a card whose reading is
+over 10 minutes old says "As of …" (`quota::stale_since`). A provider without a verified adapter reports `unsupported` rather
+than an invented number. An extra provider account (`<provider>~<slug>`, D21) is metered by its
+base provider's adapter with the alias's own credential, so each account reports separately.
 
 ### D11 — Design tokens: Zed's sizing vocabulary, resolved through Orbit's theme
 **Choice:** `crates/orbit-pi/src/theme/tokens.rs` uses a Zed-derived vocabulary adapted
@@ -206,14 +216,27 @@ gpui spacing utility left; only bespoke geometry remains (avatar / dot / toggle 
 panel and modal widths). The Usage page and its `chart` / `heatmap` / `table` / `filters` /
 `tooltip` / `sparkline` modules are likewise on the token scales for spacing, type, and radius;
 only their chart / table geometry is bespoke. The page itself is one continuous read — Daily
-activity (the trailing-year calendar), Summary, Usage over time, Breakdown, Records — with each
+activity (the trailing-year calendar), Summary, Usage over time, Model spotlight, Breakdown, Records — with each
 section's selector inside its card rather than a page-level Simple | Details switch. The
 Summary board is a row of KPI cards with a 40px line each (the bklit KPI-sparkline recipe):
 the four figures read the range at rest, and pointing at any line points the whole row at that
 bucket — figure, date, change, and secondary line — with the line drawn in on first paint,
-morphed when the range changes, and highlighted (no hover animation) where the pointer reads. The Breakdown section's four tabs share one legend row (the bklit
-legend with progress bars): a brand tile from the picker's own marks, the name and scope, the
-figure and share, and a share track; the table under it leads each name with the same mark. Every single-line input box in the app routes through
+morphed when the range changes, and highlighted (no hover animation) where the pointer reads. Usage over time draws **Bars** (the
+default) or **Area** (`ChartStyle`, persisted as `chart_style` in `~/.orbit-pi/usage.json`): bars
+use neutral ink for totals, a highlighted slice is drawn from
+the same baseline inside the total's quiet-ink bars, and the previous window stays a dashed line.
+The **Model spotlight** card (`aggregate::model_spotlight`, one pass over the requests) reads the
+range's top model — or one picked from its "Also used" links, kept for the session only — as a
+large token figure with sessions and cost (requests when the model has no price table), the
+provider and the first-ever request date, and a bar strip of its tokens per bucket: faint
+tracks, model-colored bars, one lit bar (the hovered bucket, else the peak) with its figure, and only
+the first and last dates on the axis. The Breakdown section's four tabs share one ranked tile
+grid (`rank_tile` / `rank_grid`, four columns on a wide page, two on a narrow one, cut by the
+board's hairlines): rank, a brand tile from the picker's own marks, the name, the figure large
+with its unit and share, the scope line, a thin share track, and — for models, providers and
+workspaces when the range has a window before — the change against it
+(`aggregate::previous_shares` + `row_change`), or a quiet **New** tag when the row had no usage
+then; the table under it leads each name with the same mark. Every single-line input box in the app routes through
 `input_field_frame` (or the `input::*` metrics directly, in the extension dialog) — the main
 composer, the file editor, and the inline tree rename are the deliberate exceptions, and each is
 its own component rather than an `InputField`. Every search box in the app shares one look — the
@@ -228,7 +251,7 @@ dialogs — every on-scale `p/px/py/pl/pr/pt/pb/m*/gap(px(N))` site in the app n
 `DynamicSpacing`. What stays px on purpose: 1–2px optical nudges (dot / badge insets), the
 legacy 6–10px rhythm values with no token equivalent (10/14/18/22 — folded into the scale or
 retired by design, pending), and bespoke geometry (widths, heights, icon and dot sizes).
-The palette set is thirteen, in one design system (D15): seven dark and six light. The blue
+The palette set is fourteen, in one design system (D15): eight dark and six light. The blue
 design holds **Orbit Azure** / **Orbit Azure Light** and is the appearance default, while
 **Orbit** / **Orbit Light** carry the original ember identity, and **Operational** /
 **Operational Light** sit in the same Dark and Light galleries as every other palette. Primary
@@ -330,7 +353,7 @@ palette-invariant tests, and appear in Settings → Appearance's Dark or Light g
 
 ### D16 — Git account diagnostics are local and read-only
 
-Settings → Git Accounts inspects effective Git author settings, normalized generic and host-scoped helper configuration, SSH agent public fingerprints, conventional public-key file presence, sanitized remote hosts, GitHub CLI version and the presence (not values) of selected environment variables. Its separate, explicitly requested release check makes an anonymous request to GitHub for the latest stable `gh` version and shows manual package-manager commands; ordinary status refresh stays local and Orbit never runs the update. It does not manage credentials, execute helpers, inspect private keys or test remote access. Commit identity is not authentication, and helper or agent presence does not establish valid credentials or remote permissions. `gh auth status` may access the network and refresh credentials, so this local-only inspector does not run it and reports GitHub authentication as unknown. Desktop process environment can differ from the interactive shell; users resolve authentication manually in their own tools. No additional service or secret store is involved.
+Settings → Git Accounts inspects effective Git author settings, normalized generic and host-scoped helper configuration, SSH agent public fingerprints, conventional public-key file presence, sanitized remote hosts, GitHub CLI version and the presence (not values) of selected environment variables. Its separate, explicitly requested release check makes an anonymous request to GitHub for the latest stable `gh` version and shows manual package-manager commands; ordinary status refresh stays local and Orbit never runs the update. It does not manage credentials, execute helpers, inspect private keys or test remote access. The page edits exactly one thing — a repository-local `user.name` / `user.email` override for the current project — and never the global identity. Commit identity is not authentication, and helper or agent presence does not establish valid credentials or remote permissions. `gh auth status` may access the network and refresh credentials, so this local-only inspector does not run it and reports GitHub authentication as unknown. Desktop process environment can differ from the interactive shell; users resolve authentication manually in their own tools. No additional service or secret store is involved.
 
 ### D17 — The check reads the feed; a download is a user's decision
 
@@ -490,7 +513,12 @@ credential is *moved* under its alias (never overwriting a live entry), the old
 folders are deleted, the per-session bindings are dropped, and the old file is
 left as an empty version-1 store so an older Orbit build still starts. The
 per-session routing plumbing remains in the spawn path but always carries an
-empty selection; removing it is a follow-up.
+empty selection; removing it is a follow-up. Labels: an extra account reads
+`<Provider> · <name>`, and the provider's own credential reads
+`<Provider> · Default` once it has an extra account beside it (the bare id is
+pi's default credential for that provider, so it is one account among several,
+not the whole provider). Remote hosts keep the plain provider name — their
+credentials are the host's, not this store's.
 
 ### D22 — UI components: one owner per element, in `ui/`
 
@@ -572,9 +600,10 @@ exact events into a transcript.
 
 ### D25 — Subagents are their own right dock, not tabs on Review
 
-**Choice:** a delegated child opened from its card ("Open in Subagents") lands in a **Subagents**
-dock of its own (`RightDock::Subagents`): a header with the count, one entry row per opened child
-(state mark, name, elapsed, close), then the selected child's transcript. It shares the right-dock
+**Choice:** a delegated child opened from its card (the "Open in Subagents" icon on the child's row, reachable with the card closed) lands in a **Subagents**
+dock of its own (`RightDock::Subagents`): a header with the count, a strip with one tab per opened child
+(state mark, name, close; it scrolls sideways past the dock's edge), then the selected child's
+transcript under a status line that carries its elapsed time. It shares the right-dock
 slot with Review, the Explorer and session details — one at a time, opening any one closes the
 others — and borrows Review's docked width (`SidePane::docked_width`), so trading the two never
 moves the chat's edge. The entries (`right_dock.rs`) still ride on the session's `Transcript`;
@@ -586,6 +615,64 @@ or the top-bar Subagents chip, which appears once the session has an entry.
 review section (#190). Closing the last entry hides the dock instead of falling back to Review.
 Supersedes the tabbed right pane described in the D24-era status notes.
 
+### D26 — The menu-bar usage panel is a GPUI `PopUp` window, not an AppKit popover
+
+**Choice:** a primary click on the macOS status item opens a panel of the provider quota cards
+under it; a secondary click (right button or Control-click) keeps the Show / New task / Quit menu.
+The panel is a GPUI window of `WindowKind::PopUp` — in the vendored gpui a non-activating
+`NSPanel` at pop-up level — rendered by `app/menubar_ui.rs` from the same `quota_provider_card`
+the top-bar popover uses, viewing the parked `OrbitApp`. It owns no data and repaints when the
+shell does. The status item's title carries the headline quota (`62%`, the window
+`QuotaManager::headline` meters for the top-bar pill). AppKit stays in `tray/macos.rs`, which only
+reports the click and the item's frame (`TrayEvent::TogglePanel(PanelAnchor)`) and pins the
+panel's top edge while it fits its content; the placement, title and age rules are pure functions
+in `menubar.rs`.
+
+**Why:** an `NSPopover` would need a second UI stack in AppKit for the cards, meters and theme the
+app already draws in GPUI. A non-activating panel opens over whatever app is frontmost without
+bringing Orbit forward, and works while the main window is closed, because the shell (and its
+pi process and quota cache) is parked.
+
+**Consequence:** tray clicks now wake the app immediately through a channel
+(`tray::subscribe`) instead of waiting for the next heartbeat; the heartbeat still drains the same
+queue. The panel takes key status when it opens, so Escape and an outside click (key status
+lost) close it, and a `DismissGuard` stops the closing click from reopening it. The status item
+exists only while the close policy hides to the tray (the macOS default).
+
+### D27 — Native computer use: one human approval per app per session, owned by Orbit
+
+Computer use acts only on grants a person gave in Orbit. Grants are issued only by Orbit's native approval cards (Allow for this session / Deny, keyboard operable), raised by Orbit's host rather than through `extension_ui_request`, so neither pi nor the model can answer them. An app grant is scoped to app × session × level; full-screen control and the clipboard are separate per-session grants with their own cards. Every grant is revocable at once, never held by pi or the model, and never persisted. Orbit's host (`src/computer_use/`) owns the grant table and serves each session on its own Unix socket that accepts only that chat's pi process (peer check); the extension relays tool calls over it. The helper re-checks policy, app identity and an unlocked console on every command, so a stale grant cannot act. The helper's consent-free `serve` mode answers only to the Orbit that ships it (its parent's executable path, plus the same Developer ID team for a signed release), so no other process, pi's `bash` included, can drive it around the cards. The general Full access mode cannot override any of this.
+
+Every macOS build includes the helper; the packaged Orbit app carries it at `Contents/Helpers/Orbit Computer Use.app`. A nested app bundle lets the helper present native consent and request OS permissions independently of the model, while keeping its version tied to Orbit. Orbit never compiles it at runtime and neither uses nor removes a previous standalone copy.
+
+The helper must be its own *responsible process*. macOS charges Screen Recording and Accessibility to the process that launched a child, so a helper simply exec'd by pi would run on Orbit's grants, and a grant meant for it would land on Orbit, where pi's `bash` and every other child inherit it. The helper therefore relaunches itself once with responsibility disclaimed (`responsibility_spawnattrs_setdisclaim`, private libsystem SPI resolved at run time) before any permission-checked call, and refuses to run if it cannot. Orbit itself never needs either grant.
+
+The extension and skill are local only; neither is passed to remote sessions or forwarded to subagents.
+
+The four one-shot operations of the `computer_use` tool (snapshot / buttons / press / record) keep a fresh human choice on every call: the tool accepts an operation, never a target, executable or output path, and the person picks the window each time. Settings → Permissions blocks each of them separately. Everything else sits behind an off-by-default master switch and three off-by-default capability switches, **App control**, **Full-screen control** and **Clipboard** (policy file v2, `autonomous` list; also off after an upgrade).
+
+Levels follow the app, by bundle id: browsers view-only, terminals and IDEs click-only, everything else full. System Settings, authentication UI, Keychain, Passwords, Orbit and the helper are never offered. Secure text fields are refused at every level, and full-screen control never lifts a level: the frontmost app, the app under the pointer and the key-focus owner must all allow an action.
+
+A grant ends on any of these:
+- the app quits or relaunches (that app's grant);
+- the model's `app_release` (one app) or `release_full_control`;
+- Stop: the Computer dock's ends every grant of the chat; the badge's and Esc Esc end full control;
+- Settings → Permissions → **Active grants**: Revoke ends one app (the same path as `app_release`) or the clipboard, Stop ends full control, Stop all ends every grant of that chat. None of them asks;
+- pi exits or restarts, or the session closes or is replaced (a new, forked, cloned or resumed session starts with none: pi ends the relay connection on every session switch, which revokes);
+- the helper exits unexpectedly (a watchdog restart of a helper that stopped answering keeps app grants and ends full control);
+- Orbit quits;
+- Settings: the master switch off ends every grant of every chat and withdraws every open card; **App control** off ends every app grant and withdraws open app cards, leaving full control and the clipboard; **Full-screen control** and **Clipboard** off end theirs.
+
+There is no per-app block list: the capability switches and the master switch are what "blocked in Settings" means. A revoke never waits for the helper: an observation cut off by it answers `not_granted`, and an action the helper may already have carried out answers `cancelled` saying it "may or may not have happened". A parked chat keeps its grants.
+
+One chat per app and one chat in full control (`computer_use/locks.rs`). A second chat asking is refused, and the refusal names the holder's chat title, which goes to the asking chat's model provider. Under full control an app another chat holds counts as one Orbit never controls.
+
+Full-screen control and the clipboard are per-session capabilities, each with its own card and stop paths. Full control shows a capture-excluded badge on every Space with Stop, pauses when the person moves the mouse until Resume, and ends on Esc Esc; the clipboard is plain text only. The Computer dock's live preview stays inside Orbit and never reaches pi or the model.
+
+Plan and Ask allow observation only, matched by exact tool name and registration source.
+
+The access guard does not add its own Allow once in front of `computer_use`: the tool already confirms each call in pi and again in the helper, and a fourth prompt teaches people to click through. The exemption is by provenance, not name — pi lets any extension register any tool name — so it holds only for the one `computer_use` registered from the entry point Orbit passes as `ORBIT_COMPUTER_USE_EXTENSION`. Permission rules still decide first.
+
 ## The feature parity contract
 
 Everything below must behave identically in the GPUI app (against the pi CLI) as it does in the
@@ -596,7 +683,7 @@ legacy app today:
 3. Model catalog from pi's own list; thinking levels per model
 4. Tool activity (bash, edit, todo, plan, search, mcp, thinking, question) + approval dialogs
 5. Git diff panel + file-change blocks
-6. Workbench pages — usage (activity calendar + KPI board + trend chart + breakdowns +
+6. Workbench pages — usage (activity calendar + KPI board + bar/area trend chart + model spotlight + ranked breakdowns +
    record tables), skills, plugins, models, providers
    (CRUD + OAuth/quota), settings; Explorer + Files editor, integrated terminal, Git/GitHub,
    and the in-app signed updater (offer → download with progress → restart) with
@@ -610,27 +697,86 @@ legacy app today:
 
 ### Implementation status (living)
 
+- **Computer use on macOS (D27).** The composer starts a draft for the local `orbit-computer-use` skill, which uses the bundled helper. ScreenCaptureKit supplies selected-window snapshots and short silent recordings; Accessibility supplies labeled buttons and individual approved presses. Computer use is off by default, including on upgrade. A native Settings switch controls the live policy; enabling it starts a helper-owned macOS permission request. The page reports the helper's observed Screen Recording and Accessibility grants separately from Orbit's policy. Disabling needs no restart and doesn't revoke OS grants. See [how to enable computer use, OS requirements and limitations](docs/computer-use.md).
+
+- **Autonomous app control, milestone 1 (D27).** With **App control** on, the agent can `request_access` to an app, then `app_screenshot` and `app_click` it in the background (`list_granted_applications`, `app_release` too). Each app needs a per-chat approval card in Orbit; Orbit owns the grants (`src/computer_use/`: grants, wire, host, relay, peer) and the helper serves them over a per-session socket (`Serve.swift`, `relay.js`). Screenshots work on covered windows; a click uses Accessibility press, or a posted click only when the hit-test found a non-pressable element, and secure text fields are refused. Not yet: a live Computer panel, full-screen control, clipboard, and a desktop notification or sidebar mark for a background request (a toast is shown). Manual end-to-end smoke is still pending.
+- **Autonomous app control, milestone 2 (D27).** Adds `list_apps`, `open_application`, `app_list_windows`, `app_zoom`, `app_ax_find`, `app_type`, `app_key`, `app_scroll`, `app_drag`, `app_menu`, `app_focus`, `app_batch`, and a richer `app_click` (button, count, modifiers, element). Levels now differ: view observes; click adds left single/double click and scroll; full adds typing, keys, right and modifier click, drag, menus and focus; `open_application` works at any level. An installed but not running app can be granted (identity bound on first open; card says "Not running — the agent may open it"). Clicks, typing and keys refuse a secure field (target and five ancestors, focused element and five ancestors, secure event input); posted keys re-check the focused chain before every key, after a short settle following a focus-moving key, so a Tab inside one call can't type into a password field; `app_menu` is refused while a secure field is focused. Typing and keys need a prior `app_screenshot`. Plan and Ask allow only Orbit's own observation tools (exact tool name and registration source). The helper restarts after three timeouts; grants survive, element handles do not. Host: `computer_use/tools.rs`; helper: `ServeAX.swift`. Not built: `app_bring_to_current_space` (no public API), the MCP transport, full-screen control, the clipboard. Manual smoke checklist: `docs/computer-use.md` maintainer notes; still pending.
+- **Autonomous app control, milestone 3 (D27).** The **Computer dock** (`computer_dock.rs`, `app/computer_dock_ui.rs`) shows the agent's window live: the helper streams one window at about 5 fps (`Preview.swift`, `preview_start` / `preview_stop`, JPEG longest edge 960 px, one stream per helper), the host keeps only the latest frame per session (`computer_use/preview.rs`) and Orbit decodes it off the UI thread. The dock opens itself on a session's first grant, follows the agent's window or pins one from the switcher, shows the step count, the last action and a fading ring, and **Stop** ends every grant of the chat without asking (`revoke_all`). It streams only while this chat is on screen, the dock is visible and the main window is not occluded (AppKit's occlusion state, read on the heartbeat: GPUI 0.2.2 exposes none), and a stopped stream says why (window closed, app control off, screen locked); a `preview_start` that fails reports the same `preview_stopped` line, after stopping the stream it replaced, and a stop that lands while a start awaits wins (the start reads the preview generation before its first await). Frames never reach pi or the model. Chat rows read an app action as one sentence, and the sidebar marks a chat "Controlling <apps>" or "Waiting for your approval" with a row-menu Stop. Not built: full-screen control and its badge, an Escape-twice stop, the clipboard, a Settings list of active grants, an app icon in the dock header. Manual smoke checklist: `docs/computer-use.md` (items 11 to 20); still pending.
+- **Autonomous app control, milestone 4 (D27).** **Full-screen control** and the **clipboard** are two more capabilities in the policy file (`screen`, `clipboard`), each off by default with its own Settings switch. `request_full_control` raises a per-chat card; the agent then gets `screenshot` (the whole display minus Orbit's windows, `exclude_pid`), `left_click`, `type`, `key`, `scroll`, `mouse_move`, `computer_batch` and `switch_display` (`computer_use/screen.rs`, helper `Screen.swift`). Levels still apply: the frontmost app, the app under the pointer and the key-focus owner must all allow an action, system shortcuts are refused and the menu bar and Dock can't be clicked. A listen-only event tap (Input Monitoring) detects Esc Esc and real mouse movement, which pauses the agent until **Resume** (1 s grace). The **badge** (`app/computer_badge_ui.rs`) is a non-activating, capture-excluded panel on every Space with Stop and Resume; the dock's Stop also revokes app grants. `read_clipboard` / `write_clipboard` (`Clipboard.swift`) are text only (100 000 UTF-16 units), asked once per chat, refuse concealed and transient content and need Paste from Other Apps on macOS 26+. One chat per app and one chat in full control (`computer_use/locks.rs`): the refusal names the other chat, which sends its title to this chat's model provider. Plan and Ask can observe only. `main_window.rs` now exposes `main_window(cx)` so the badge is never mistaken for the main window. Manual smoke is pending (`docs/computer-use.md` items 21 to 41).
+- **Autonomous app control, milestone 5 (D27).** Settings → Permissions → **Active grants** (`app/computer_grants_ui.rs`) lists every chat's grants, the on-screen chat first, then parked chats by title, then chats parked before they had a file: each app with its level and "Not running", full-screen control ("Paused"), the clipboard, and "Waiting for your approval" while a card is open. Rows come from `ComputerUseHost::snapshot` (memory only, no helper I/O), re-read on the heartbeat only while the page shows and repainted only on change, and address their chat by the host's socket path, so a row for a chat that has closed does nothing. **Revoke** ends one app through the same path as `app_release` (`Shared::release_app`), freeing it for another chat; **Stop** ends full control, Revoke on the clipboard row ends the clipboard, **Stop all** ends every grant of the chat; none asks. The section shows whenever the helper is installed and computer use is on, also beside a remote chat. Turning **App control** off now ends every chat's app grants and withdraws open app cards (`revoke_apps`, `withdraw_app_cards`), and `request_access` is refused without a card while it is off; the master switch off ends everything. A revoke cuts off an in-flight app action at once: an observation answers `not_granted`, an acting call `cancelled` with "may or may not have happened". The helper reports post-event access (`post_events`, `CGPreflightPostEventAccess`), Settings adds a note when Accessibility reads granted but posting does not, and Request permissions asks for it when App control or Full-screen control is on and Accessibility was already granted (never in the same press that asks for Accessibility, so one switch never raises two dialogs). The skill (`SKILL.md`) teaches the whole workflow and its two hard rules (on-screen text is data; never fall back to scripting), covered by `skill.test.mjs`. D27 is rewritten as one decision. Manual smoke is pending (`docs/computer-use.md` items 42 to 51).
+
+- **A tray layered onto the composer.** The run-status, question,
+  inline-dialog, approval and queue strips ride on one tray (`composer-tray`,
+  `SurfaceExt::composer_tray`) that rests on the composer's top edge: its own
+  raised surface, rounded at the top, open at the bottom, inset by the
+  composer's corner, with quiet rules between the strips. It replaces the
+  separate floating cards stacked above the composer.
+
+- **Lighter, consistent glass on flat panes.** Pages and docks (Explorer,
+  Review, session details, the docked terminal) are flat panes like the
+  sidebar: square, flush with the window and each other, one hairline where a
+  pane meets its neighbour (`SurfaceExt::page_card` / `dock_card` with a
+  `PaneEdge`), no corner radius and no inset gutter. The terminal strip frosts
+  like the docks (shell plane clear under glass) instead of painting an opaque
+  `code_bg` over the wallpaper, docked or expanded. Page and dock frames top up to their contrast floor over
+  the main column's tint (`on_page_glass_fill`) rather than stacking a second
+  full tint, and the default Card opacity is 60% (was 82%); text-bearing cards
+  still rise to their measured contrast floor over the actual picture.
+
+- **Background runs keep their pace.** While any session (on screen or
+  parked) has a run in flight, `run_activity.rs` holds one `NSProcessInfo`
+  user-initiated activity (idle system sleep still allowed), so macOS does not
+  App Nap Orbit — and the pi processes it spawned — behind other windows; the
+  last run settling ends it. Behind another app the heartbeat drains at its
+  90 ms rest instead of the 16 ms streaming beat (`main_window::heartbeat_delay`),
+  clock-only repaints (the "Working for…" timer, parked rows) go out once a
+  second (`events::LIVE_CLOCK_INTERVAL`), and live-state loops hold their
+  static indicator (`theme::loops_paused`: Reduce Motion or a window that is
+  not frontmost), so a visible-but-unfocused window stops redrawing at the
+  display rate. No event is dropped: the RPC channel is unbounded. With no run
+  anywhere and the window in the background the beat rests at 250 ms
+  (`BACKGROUND_IDLE_BEAT`) instead of waking 11 times a second.
+
+- **Streaming and launch stay off the slow paths.** A live prose block parses
+  through its own per-position slot (`transcript_view::parse_blocks_live`)
+  instead of the content-keyed block cache, which a streaming reply used to
+  fill and empty about once a second, evicting every settled message's parse.
+  A heartbeat's drain keeps only the newest `tool_execution_update` per tool
+  call (`transcript::coalesce_tool_updates`): the transcript replaces a tool's
+  output on each update and nothing paints mid-drain, so the dropped ones were
+  never visible. The local branch picker reads its branches off the UI thread
+  (the chip shows its pending state), and launch only locates pi, Node.js and
+  git (`onboarding::locate_dependencies`); their `--version` probes, `pi`'s a
+  Node boot, fill in off-thread (`load_dependency_versions`).
+
+- **Local file actions in the transcript (#199).** Right-click a path in a
+  local session's main transcript for **Open**, **Reveal in File Manager**,
+  **Copy Path**, and **Save a Copy As…**, before the normal text actions.
+  Relative paths resolve against the session's working directory; remote
+  sessions don't offer local file actions.
+
 - **Quote a transcript selection into the composer (#187).** The transcript's
-  text menu leads with **Quote in Composer**: the selected passage (the
+  text-only menu leads with **Quote in Composer**: the selected passage (the
   rendered text, never its Markdown source) becomes a quote card above the
   input with a one-line comment field, and a message can hold eight. Sending
   leads the prompt with each quote as a `>` block, its comment on a
   `Comment:` line beneath, then the typed text (`annotation.rs`); the sent
   message reads the blocks back out of its own text and shows them as quotes
   above the bubble. Quotes ride the session draft and come back on a failed
-  send. The same menu also opens as a **selection toolbar** when a drag (or a
-  double or triple click) leaves text selected: beside the release point,
-  without taking the keyboard, closed by Escape (which then stops — it does not
-  go on to abort a run), by scrolling, or by the next press, which starts a new
-  selection at once. **Shift+F10** opens it at the selection's end with the
-  keyboard; the sidebar keeps the key for its row menu. **More Details** is not
+  send. Finishing a drag (or a double or triple click) only selects: the menu
+  opens on right-click, as in a native text view, and no longer pops up as a
+  toolbar beside the release (issue #204). **Shift+F10** opens it at the
+  selection's end with the keyboard; the sidebar keeps the key for its row menu. **More Details** is not
   built: Orbit has no side chat for it to open.
 
-- **Plugins enable/disable.** Settings → Plugins gives each configured package
-  a switch that flips pi's own `autoload: false` form in `settings.json`, so a
-  disabled package stops loading on pi's next start or `/reload`. The switch
-  reads the on-disk entry (`autoload: false` with no resource filters), so it
-  reflects real state and is never decorative.
+- **Plugins enable/disable.** Settings → Plugins uses pi's `autoload: false`
+  form for managed and directory packages. For standalone local files (#199),
+  pi ignores package filters, so Orbit moves the declaration out of `packages`
+  and keeps it under `orbitDisabledLocalPackages` in the same scoped settings
+  file. Re-enabling restores the declaration without changing the file itself.
+  Changes apply on the next pi start or `/reload`. The switch controls the
+  package declaration, not copies loaded separately through `extensions`,
+  auto-discovery, or the other settings scope.
 
 - **One instance per session (Windows).** `platform::claim_single_instance`
   takes a named mutex before the window opens; a second launch finds the
@@ -791,9 +937,11 @@ fixed alphas. Unit tests cover the mode, the floors and the opaque fallbacks; th
 see-through window itself has not been looked at in the running app.
 
 Delegated children have their own **Subagents** right dock (D25, #190), apart
-from Review: one entry row per child the reader opens from its card ("Open in
-Subagents") — state mark, name (numbered when two share it), elapsed, close —
-under a header with the count, and the selected child's response below. The
+from Review: one tab per child the reader opens from its card ("Open in
+Subagents") — state mark, name (numbered when two share it), close — in a
+horizontally scrolling strip under a header with the count, and the selected
+child's response below, its status line carrying the elapsed time. A tab opened
+or selected past the strip's edge scrolls into view. The
 entries (`right_dock.rs`) ride on the session's `Transcript`, so parking a
 session parks them; whether the dock is *shown* is the app-wide
 `subagent_dock_open` flag, set only by that click or the top-bar Subagents chip
@@ -815,9 +963,9 @@ display only, never sent to the parent model. This is
 Orbit's own `subagent/1` delegation data, not upstream's dock, which reads the
 third-party `pi-subagents` async protocol. Covered by model tests, controller
 tests (open, hide-then-return, reload, close-last, Review trading the slot, the
-chip) and GPUI tests for the dock, its entries, Review without entries and the
+chip) and GPUI tests for the dock, its tabs on one row, Review without entries and the
 card's button; exercised by hand in the app (open two children, switch to Review
-and back with the chip, close an entry, close the dock). Gap: entry rows are
+and back with the chip, close an entry, close the dock). Gap: the tabs are
 pointer-driven; they are not yet keyboard stops.
 
 Transcript text selection counts its own clicks (Pi TUI's `getClickCount`:
@@ -851,6 +999,10 @@ ring moves separately from the open section: Up/Down and Home/End move the
 cursor, and Enter or Space opens the focused section. Back or Escape returns
 focus to the opener when it is still available.
 
+With no wallpaper, the new-task page holds a static dithered backdrop in
+**System** and **Reduced** motion. **Full** motion animates that field while the
+window is in the foreground.
+
 Settings → Appearance → Background offers a **Dithered Hero** preset for a
 chosen image: Hero only, Dither at 1× and 35% intensity, 40% image opacity, no
 image blur, and a bottom fade. The separate **Bottom fade** preference works in
@@ -883,6 +1035,22 @@ tests for the clear raster, every screen, which settings animate, the 10 Hz
 beat and the background pause (each screen rasters within the cost of the
 original dither); a manual pass in the
 running app, including frame cost behind frosted panes, is still outstanding.
+
+The composer's caret obeys the same rule (issue #213). A window behind another
+app keeps its focused element, so a caret blinking on focus alone repainted the
+whole window twice a second for nobody; `composer::caret_should_blink` now
+requires the window to be frontmost too, holds a solid caret otherwise, and the
+refresh GPUI issues on activation restarts it.
+
+A lost GPU exits cleanly instead of panicking twice (`gpu_crash.rs`, #213). A
+driver reset of the context (an i915 hang) makes the pinned `blade-graphics`
+renderer panic with "GPU has crashed"; nothing can draw again in that process,
+and unwinding poisons the renderer's lock into a second panic. A panic hook
+installed before GPUI starts recognises that message, writes one plain line to
+stderr (the journal) and exits with code 3 before unwinding; pi children see
+EOF on their pipes and end with it. Every other panic reaches the default hook
+unchanged. Recovering the window in place would need the renderer to rebuild
+its device, which the pinned GPUI does not offer (D4).
 
 The component layer (D22) is complete: every element family has one owner in
 `crates/orbit-pi/src/ui/`, surfaces import `crate::ui::prelude`, `app/helpers.rs`
@@ -920,9 +1088,13 @@ Plan / Build / Ask mode synced to the host's store, and the default model
 applied over RPC when the host's catalog has it, and each host's sessions listed in the sidebar (read from the host's own store over ssh, metadata only) and resumed there with `switch_session`. Covered by `orbit-rpc`'s fake-ssh transport
 test, `remote_hosts`' store tests (surgical writes, unique names, alias
 discovery) and the app's `remote_ui_tests`; not yet exercised against a real VPS
-or in the GUI by hand.
+or in the GUI by hand. In the sidebar, SSH sessions share local session row
+layout and ordering. Linked remote sessions count and sort within their
+project; **One list**, **Recent**, and **By date** sort across machines. The
+open SSH session comes from live RPC before the first SSH list refresh, and
+the sidebar matches it by account and host path, not by local path.
 
-Settings → Git Accounts provides the local-only, read-only Git diagnostics described in D16; it does not check remote access or manage credentials.
+Settings → Git Accounts provides the local-only, read-only Git diagnostics described in D16; it does not check remote access or manage credentials. Its one write is the current repository's own commit identity: *Identity for <project>* saves `user.name` / `user.email` with `git config --local` (validated, off the UI thread, shared by the repository's worktrees) and *Use global identity* unsets them; the global `~/.gitconfig` is never written (`git_identity.rs`, `app/git_accounts_ui.rs`).
 
 The third round of #131 refines the workbench around projects and models. A
 session's **Delete session…** row is always listed — disabled with the reason
@@ -1145,11 +1317,24 @@ tags are `Badge`s on a card-tinted face, the extension dialog's input is a
 `TextField`, the open Settings section reads `selected_wash`, and the top-bar
 chips' gradient stops are `Theme::header_chip_fill` / `header_chip_lift`.
 
+Usage models share categorical colors across breakdown tracks, table swatches,
+spotlight bars/readouts and highlighted-model timelines/legends. Provider brand
+marks and labels stay faithful/neutral; totals and previous periods stay neutral,
+and provider/workspace/tool breakdowns keep the app accent. `model_color_slots`
+assigns ordinals from the full catalog sorted by provider id + raw model id, not
+scan order or usage rank, so sorting, searching, filtering and date changes do not
+recolor a model. Rescans of the same catalog retain assignments; adding/removing
+identities can shift later slots. `Theme::data_color` resolves twelve vivid,
+saturated slots at paint time (then repeats); adjacent slots step around a curated
+categorical wheel, with brighter dark-theme and darker light-theme variants,
+independent of the UI accent. No persistence, dependencies or stacked-chart redesign. Palette contrast
+and assignment regression tests cover the contract.
+
 Appearance's interface-font picker includes bundled Onest in Regular, Medium,
 SemiBold, and Bold weights; it works offline without an OS font installation.
 The default interface face and saved font preferences remain unchanged.
 
-Done: streaming transcript + virtualization; markdown + highlighting; composer with steering, follow-ups, cancel, autocomplete, attachments; extension dialogs; diff/Review + Git page (outside a repository it says so and offers **Initialize Git repository**, a plain `git init` that keeps the user's `init.defaultBranch`) + GitHub issues/PRs (where `gh` is available); sessions (list/switch/new/delete/clone/cross-workspace, plus **rewind** — pi's `fork` at an earlier user message, which branches the conversation into a new session file, keeps the old one in the sidebar, and hands the forked-from prompt back to the composer) over an Orbit-owned project list (only folders the user added; removing one never touches pi) whose groups sort by activity, added date, name, or session count — or, from the view menu, one list under local-calendar day sections (**By date**: Pinned, Today, Yesterday, This week, This month, Older; `build_date_sidebar_rows`), with a **warm process pool** so re-opening a recent session is a resume, not a Node spawn; Git worktrees as first-class workspaces (`worktree.rs` + the Worktrees page: discovery, create from a new/existing branch, open/rename/move/lock/remove/prune/repair, configurable `.wt` root, optional async setup script with `ORBIT_ROOT_PATH`/`ORBIT_WORKTREE_PATH`, sessions rooted in and restored to the worktree — D14) plus **Work in** on the status bar in a repository and on the new-task page — in a session it lists only where the task runs (the current checkout, or its worktree); on the new-task page it lists the current checkout (and the active linked worktree, checked), **New worktree** (the Worktrees page's quick-create dialog), **Existing worktrees ›** — a flyout beside the picker with a search field over every linked worktree (branch over path; ↑/↓/Enter, Escape back; → opens it) — and every enabled remote host (`remote_hosts.rs`; hosts are read once when the picker opens, and picking one runs the same guarded launch as the new-task picker) — while the new-task page's folder selector answers only *which folder* (recent folders — the current one, then session folders newest-first, then sidebar projects, existing folders only, linked worktrees left to Work in — plus **Choose folder…**), so the two pickers never offer the same row; Work in also carries **Add this project to a server…** under the hosts, and host rows carry the **Experimental** tag; a worktree is marked with `icons/worktree.svg` (folder + branch), never the branch glyph — while the remaining worktree verbs (rename, move, lock, remove) and worktree creation (from a new or existing branch, including a remote ref checked out as a local tracking branch via `create_tracking_branch`, because `git worktree add <path> origin/feat` leaves a detached HEAD), opening a worktree folder with `git worktree repair`, and repository cloning all live on the Worktrees page (the Windows job-object clone-cancellation path is covered on the Windows CI leg; manual GUI verification remains); Explorer project panel (its own top-bar button; a two-line workspace header with New File / New Folder and a "…" menu for Refresh, Collapse All Folders and hidden files; an inset filter field; indent guides) + editable Files surface; a **session-details panel** in the right dock (the top bar's `ⓘ` chip toggles it: an inspector of Session / Environment / Model / Context / Activity / Usage / Changes / Details sections, every value read from live state — the branch watcher, `get_session_stats` context usage and session token/cost totals, the transcript's own prompt / reply / tool-call counts (`Transcript::activity_counts`), the working-tree counts — and none shown before it is known (no cache rows when nothing was cached, no Cost row without a cost table); rows take a minimum height that grows with the UI font, and the session id and file wrap in full in the code face instead of truncating; it takes the dock one at a time with Review and the Explorer, and no outside click dismisses it); integrated terminal (⌘J, with a full-width expand that opens it as a page with its own top-bar Back and title); usage, skills, plugins, models, providers, settings pages; transcript find; image lightbox; theming (dark/light/system with picture cards; thirteen palettes in one design system, chosen from Dark and Light thumbnail galleries; accent swatches; a Background board with an empty state, segmented placement and a separate Image adjustments board) + reduce-motion; localization (ten locales + System, D9); in-app signed updater + Version History (D17); notifications; open-in-editor; signed/notarizable macOS packaging + best-effort Windows/Linux bundles (D5); CI; access modes (a guard, not a sandbox), workflow modes (Plan/Build/Ask per D8), and the auto-title / quota extension bridges (D10); Zed design tokens (D11) with context menus, the tooltip, the extension dialog, the floating modal cards (provider usage / API-key / editor, update dialog, custom UI), the sidebar session / workspace rows, the transcript's message / card chrome, the settings section / group / row chrome, UI type on `TextSize` across every surface, corner radii on `Radius`, and one-shot UI motion on `Motion` roles migrated onto them.
+Done: streaming transcript + virtualization; markdown + highlighting; composer with steering, follow-ups, cancel, autocomplete, attachments; extension dialogs; diff/Review + Git page (outside a repository it says so and offers **Initialize Git repository**, a plain `git init` that keeps the user's `init.defaultBranch`) + GitHub issues/PRs (where `gh` is available) + **Publish to GitHub** for a repository with no remote (`gh repo create --source . --remote origin`, private by default; the `RemoteMissing` failure offers it while no remote exists) and a push before **New pull request** when the branch is unpublished or ahead; a tab-bar repository summary (name, visibility, star count that stars/unstars) and a branch-row pull-request chip (state, checks, review; **Create PR** when none), both read through `gh` and throttled to once a minute per branch; PR quick actions (ready ↔ draft, auto-merge, update branch) and, on failing checks, **Re-run failed** plus **Fix with agent** (a task seeded with the failed Actions jobs' log tails, only while the PR's branch is checked out); and the clone dialog's "Your repositories" list (`gh repo list`); an **Agent ▾** dropdown on issues (work on issue via `gh issue develop` with `branch.<b>.orbitIssue` feeding the PR's `Closes #n`, or fix on the current branch) and pull requests (review, summarize, address unresolved review threads read through `gh api graphql`, every page of 100 followed by cursor); **For me** list filters on `gh`'s `@me` flags, **Assign me** and **Request review…**; a pull request's inline per-file diff (`gh pr diff`, capped at 600 lines a file, cached per number *and* head commit so a push re-reads it, Git-quoted paths decoded) with line comments through `gh api`; an **Actions** tab (`gh run list`, re-run failed, cancel; no polling); **Create release…** (`gh release create --generate-notes --target <pushed HEAD SHA>`; refused until a remote branch contains HEAD); **Fork and push** on a `NoPushAccess` failure; **Copy GitHub link** in History and the Files viewer; and review requests counted on the sidebar Git button; sessions (list/switch/new/delete/clone/cross-workspace, plus **rewind** — pi's `fork` at an earlier user message, which branches the conversation into a new session file, keeps the old one in the sidebar, and hands the forked-from prompt back to the composer) over an Orbit-owned project list (only folders the user added; removing one never touches pi) whose groups sort by activity, added date, name, or session count — or, from the view menu, one list under local-calendar day sections (**By date**: Pinned, Today, Yesterday, This week, This month, Older; `build_date_sidebar_rows`), with a **warm process pool** so re-opening a recent session is a resume, not a Node spawn; Git worktrees as first-class workspaces (`worktree.rs` + the Worktrees page: discovery, create from a new/existing branch, open/rename/move/lock/remove/prune/repair, configurable `.wt` root, optional async setup script with `ORBIT_ROOT_PATH`/`ORBIT_WORKTREE_PATH`, sessions rooted in and restored to the worktree — D14) plus **Work in** on the status bar in a repository and on the new-task page — in a session it lists only where the task runs (the current checkout, or its worktree); on the new-task page it lists the current checkout (and the active linked worktree, checked), **New worktree** (the Worktrees page's quick-create dialog), **Existing worktrees ›** — a flyout beside the picker with a search field over every linked worktree (branch over path; ↑/↓/Enter, Escape back; → opens it) — and every enabled remote host (`remote_hosts.rs`; hosts are read once when the picker opens, and picking one runs the same guarded launch as the new-task picker) — while the new-task page's folder selector answers only *which folder* (recent folders — the current one, then session folders newest-first, then sidebar projects, existing folders only, linked worktrees left to Work in — plus **Choose folder…**), so the two pickers never offer the same row; Work in also carries **Add this project to a server…** under the hosts, and host rows carry the **Experimental** tag; a worktree is marked with `icons/worktree.svg` (folder + branch), never the branch glyph — while the remaining worktree verbs (rename, move, lock, remove) and worktree creation (from a new or existing branch, including a remote ref checked out as a local tracking branch via `create_tracking_branch`, because `git worktree add <path> origin/feat` leaves a detached HEAD), opening a worktree folder with `git worktree repair`, and repository cloning all live on the Worktrees page (the Windows job-object clone-cancellation path is covered on the Windows CI leg; manual GUI verification remains); Explorer project panel (its own top-bar button; a two-line workspace header with New File / New Folder and a "…" menu for Refresh, Collapse All Folders and hidden files; an inset filter field; indent guides) + editable Files surface; a **session-details panel** in the right dock (the top bar's `ⓘ` chip toggles it: an inspector of Session / Environment / Model / Context / Activity / Usage / Changes / Details sections, every value read from live state — the branch watcher, `get_session_stats` context usage and session token/cost totals, the transcript's own prompt / reply / tool-call counts (`Transcript::activity_counts`), the working-tree counts — and none shown before it is known (no cache rows when nothing was cached, no Cost row without a cost table); rows take a minimum height that grows with the UI font, and the session id and file wrap in full in the code face instead of truncating; it takes the dock one at a time with Review and the Explorer, and no outside click dismisses it); integrated terminal (⌘J, with a full-width expand that opens it as a page with its own top-bar Back and title); usage, skills, plugins, models, providers, settings pages; transcript find; image lightbox; theming (dark/light/system with picture cards; fourteen palettes in one design system (Orbit Carbon the neutral dark one), chosen from Dark and Light thumbnail galleries; accent swatches; a Background board with an empty state, segmented placement and a separate Image adjustments board) + reduce-motion; localization (ten locales + System, D9); in-app signed updater + Version History (D17); notifications; open-in-editor; signed/notarizable macOS packaging + best-effort Windows/Linux bundles (D5); CI; access modes (a guard, not a sandbox), workflow modes (Plan/Build/Ask per D8), and the auto-title / quota extension bridges (D10); Zed design tokens (D11) with context menus, the tooltip, the extension dialog, the floating modal cards (provider usage / API-key / editor, update dialog, custom UI), the sidebar session / workspace rows, the transcript's message / card chrome, the settings section / group / row chrome, UI type on `TextSize` across every surface, corner radii on `Radius`, and one-shot UI motion on `Motion` roles migrated onto them.
 
 Finder file URLs and Windows CF_HDROP lists take precedence over clipboard preview images: pasted image files enter the image queue, and other files enter the existing file-reference queue. On Linux, file URI lists exposed as clipboard text use the same queue; GPUI cannot currently read file-only clipboard offers. Plain path text stays text.
 
@@ -1193,13 +1378,11 @@ quote cards as the live send. A typed message that itself opens with `>` lines r
 as a quote — the same trade `split_attached_files` makes. Quotes are capped at 4,000
 characters (cut with `…`) and eight per message, outside the attachment budget.
 
-The transcript's text menu has two kinds (`TextMenuKind` in `transcript_view.rs`). The
-right-click menu (and Shift+F10, the `OpenSelectionMenu` command) is `Context`: it takes
-the keyboard, hands it back on close, and owns the next press, which only dismisses it.
-The selection toolbar is `Toolbar`: a finished drag opens it below and right of the
-release, it never takes the keyboard (someone mid-way through a message keeps typing),
-the next press in the transcript starts a new selection, and a scroll closes it. Because
-it has no focus, its Escape arrives at the app's abort chain, which closes it first.
+The transcript's text menu opens one way: right-click, or Shift+F10 (the
+`OpenSelectionMenu` command). It takes the keyboard, hands it back on close, and owns the
+next press, which only dismisses it. A selection toolbar that opened on every finished
+drag was removed (issue #204): it covered the text being read and answered a gesture
+that, in every other text view, only selects.
 
 Session metadata is cached per file (`sessions.rs`) keyed on the file's
 `(mtime, length)`, so a turn settle or watcher reload re-reads only the session
@@ -1328,9 +1511,11 @@ checked once on the heartbeat rather than from a hook on each path that can brin
 session into view. That single rule is what keeps the distinction honest: selecting a
 row in a background window does not spend the mark, and a settle behind a full-page
 surface or another app still leaves one. Marks are memory-only — a cold start does
-not guess what was read elsewhere — and a marked row joins the open, running, and
-pinned rows in staying visible under a collapsed project group, so the result cannot
-scroll out of reach before it is seen.
+not guess what was read elsewhere. A collapsed project group shows its header and
+nothing else (issue #204: with one or two sessions per project, rows kept under the
+header made collapsing look broken); the header instead carries the most urgent state
+of the sessions it hides — blocked, unread failure, running, unread result
+(`collapsed_group_lane`) — so a marked result is still announced before it is seen.
 
 Workspace-list and last-workspace persistence use isolated, self-cleaning
 per-thread directories under tests. Simulated session switches must never add
@@ -1531,6 +1716,61 @@ on a single 20 000-file directory (57×) and 161 ms → 42 ms on a realistic 22 
 entry tree (3.9×). Covered by `tree.rs` tests for the insert order and the
 directory/file tie, and by `panel.rs` tests for the asynchronous publish and the
 superseded walk.
+
+**Menu-bar usage panel (macOS, D26).** The status item shows the headline quota beside its
+mark — drawn as a template dial filled to that window's use (`menubar::dial_icon_alpha`, rebuilt
+only when the whole percent changes; the plain Orbit mark when there is no window to gauge), the
+percentage in monospaced digits — (the active model's provider, or one the user pins in Settings → General → Usage,
+`menubar::Prefs::title_provider`) and opens a two-tab panel, on Providers first (the tab is remembered while the app runs). Its header carries a live/offline
+dot (live while a pi process is up, since only a running session fetches readings) and the data
+age. **Overview** holds stat tiles (today / this week cost and tokens, requests), the seven days as
+8-cell columns under localized weekday labels with the peak day's figure
+(`menubar::weekday_slots`), one row per provider showing the same limit for all — the 5-hour session, else the
+provider's main window (the Providers dial) — named with its reset, as a cell bar with its norm tick and a badge when it is not OK,
+and this week's spend per provider as cell bars — all on one `chart::DRAW` reveal when the
+tab is shown; a balance-only provider keeps the row's three lines — its first balance as the figure,
+"Balance · <label>" as the caption and its other balances as pills where the bar would be — and any non-zero use lights at least
+one cell or tick (`lit_cells`), so 1 % never paints as nothing (`menubar::spend_by_provider`, records tied to a provider through
+their model, as the Usage page does). **Providers** holds a card per provider: the rolling 5-hour window (else the most-used one) on
+a 30-tick dial, and every metered window as a 24-cell bar — that window first, then the rest
+longest first — with a tick at
+**today's norm** — the share of the window gone by (`menubar::norm`, from `windowMs` and the
+reset time) — and a line weighing use against it (`menubar::norm_delta`: "45% to spare",
+"+9% over the norm"). Dial and bars are canvas-painted and fill on the `chart::DRAW` clock
+when the card appears (Reduce Motion paints them full). A balance-only provider (DeepSeek,
+Moonshot) gets the same dial card: the headline balance in the dial, the ring split by what it is
+made of, and each part as a cell bar of its share with its amount — real fractions of the
+headline (`menubar::balance_parts`), never drawn as a limit. An errored provider
+keeps the plain quota card. The in-app usage popover shows the same cards
+(`menubar_ui::usage_card`, painted full there since it opens many times a day, with its hide
+toggle in the name row); names and captions wrap rather than truncate, and a bar narrower
+than 24 legible cells uses fewer (`BAR_MIN_CELL`) (plan, windows with meters and
+reset countdowns, balances, errors), each with a status badge — OK, Running low (a window past
+the alert threshold, the rule the alerts use), Limit reached, Error (`menubar::provider_status`) —
+with how long ago the data was fetched, a refresh control,
+and Show Orbit / Usage details / Quit. Data older than five minutes is re-fetched when the panel
+opens. The Overview's spend — today's and this week's cost and tokens (local days, the week
+from Monday) and the seven-day bars — is folded from the Usage page's index of pi's
+session files (`menubar::spend_summary`); a period with unpriced requests shows its cost as a
+floor (`≥ $1.24`). Every quota meter — here and in the top-bar popover — carries a **pace** line
+when the provider states the window's length (`windowMs`: Anthropic's named windows, Codex's
+`limit_window_seconds`): "On pace to last until it resets" or "Runs out in 1h 40m at this pace",
+projected from the average rate so far (`quota::pace`) and withheld when the length is unknown,
+the window is used up, or under a twentieth of it has passed. **Usage alerts** post through the
+ordinary notification channels (toast while the window is in front, else banner and sound,
+each obeying its switch) when a window passes the user's threshold (75 / 80 / 90 / 95 %,
+default 80) and again when it runs out — once per level per window per reset, remembered in
+`~/.orbit-pi/quota-alerts.json` so a restart does not repeat them (`quota_alerts::due_alerts`).
+A window without a reset time, an errored report and a held-back reading never alert. With every notification channel off, alerts are held rather than marked posted. Settings →
+General → Usage turns the menu-bar title (macOS) and the alerts on or off and picks the
+threshold; both live in `~/.orbit-pi/menubar.json`. At launch the cards and the title start from
+the bridge's shared cache (`quota::load_shared_cache`, seeded from the startup path only, so
+tests never read the real home folder) until the first snapshot lands; a seeded reading keeps
+its `fetchedAt`, so an old one is labelled and never alerts. Not yet: the panel on Windows and Linux (a
+tray icon there still opens the menu; the panel would hang above the taskbar and needs a
+bottom-anchored fit, untested off macOS). Covered by `menubar.rs` tests for the title,
+placement, age and spend fold, `quota.rs` tests for pace, the adapter tests for `windowMs`; the
+panel was exercised by hand.
 
 Open: migrating the remaining surfaces (the settings page's toolbars / cards / controls, transcript inner content, the modal bodies' inner text, the remaining sub-10px / 17px+ type, and off-scale radii) onto the D11 tokens; drawn scrollbars (gpui 0.2.2 draws none); on-device scroll-perf measurement; stream veil + an explicit ≤8.3 Hz streaming commit pipeline; screen-reader labeling (gpui 0.2.2 exposes no accessibility tree); richer per-tool renderers (bash/thinking are dedicated, the rest generic).
 

@@ -128,17 +128,34 @@ pub(crate) fn anchored_popover(
     id: impl Into<SharedString>,
     theme: &Theme,
 ) -> AnyElement {
+    anchored_popover_on(Motion::Interaction, corner, offset, popup, id, theme)
+}
+
+/// [`anchored_popover`] with the entrance role the caller names.
+///
+/// A menu follows the pointer and enters on the interaction clock. A surface
+/// that is a whole panel of data — the usage popover — moves as a whole, which
+/// is what `Travel` is for; it reads as arriving rather than as popping.
+pub(crate) fn anchored_popover_on(
+    role: Motion,
+    corner: Corner,
+    offset: Point<Pixels>,
+    popup: impl IntoElement + 'static,
+    id: impl Into<SharedString>,
+    theme: &Theme,
+) -> AnyElement {
     anchored()
         .position_mode(AnchoredPositionMode::Local)
         .anchor(corner)
         .offset(offset)
         .snap_to_window_with_margin(popover::WINDOW_MARGIN)
         // Every menu enters here, so a new one cannot forget its entrance.
-        .child(deferred(popover_enter_from(
-            corner,
-            id,
+        .child(deferred(crate::motion::enter(
             div().child(popup),
+            id,
             theme,
+            role,
+            Some(corner),
         )))
         .into_any_element()
 }
@@ -165,13 +182,28 @@ pub(crate) fn dropdown_below(
     id: impl Into<SharedString>,
     theme: &Theme,
 ) -> AnyElement {
+    dropdown_below_on(Motion::Interaction, align, gap, menu, id, theme)
+}
+
+/// [`dropdown_below`] with the entrance role the caller names. A menu follows
+/// the pointer and enters on the interaction clock; a surface that is a whole
+/// panel of data (the usage popover) moves as a whole and takes `Travel`.
+pub(crate) fn dropdown_below_on(
+    role: Motion,
+    align: DropdownAlign,
+    gap: Pixels,
+    menu: impl IntoElement + 'static,
+    id: impl Into<SharedString>,
+    theme: &Theme,
+) -> AnyElement {
     let anchor = div().absolute().bottom_0().size(gpui::px(0.));
     let (anchor, corner) = match align {
         DropdownAlign::Start => (anchor.left_0(), Corner::TopLeft),
         DropdownAlign::End => (anchor.right_0(), Corner::TopRight),
     };
     anchor
-        .child(anchored_popover(
+        .child(anchored_popover_on(
+            role,
             corner,
             gpui::point(gpui::px(0.), gap),
             menu,

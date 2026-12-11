@@ -81,6 +81,37 @@ fn new_task_backdrop_spans_the_composer_region(cx: &mut gpui::TestAppContext) {
     );
 }
 
+#[gpui::test]
+fn procedural_backdrop_only_animates_with_full_motion(cx: &mut gpui::TestAppContext) {
+    use crate::theme::MotionPreference;
+
+    cx.update(|cx| {
+        cx.set_global(Theme::for_id(ThemeId::Orbit));
+        let app = cx.new(OrbitApp::new);
+        app.update(cx, |app, cx| {
+            app.window_active = true;
+            for (motion, expected_to_move) in [
+                (MotionPreference::System, false),
+                (MotionPreference::Full, true),
+                (MotionPreference::Reduced, false),
+            ] {
+                let mut theme = Theme::for_id(ThemeId::Orbit);
+                theme.ui.motion = motion;
+                cx.set_global(theme);
+                let backdrop = app.new_task_backdrop(
+                    theme,
+                    app.backdrop_phase,
+                    true,
+                    motion == MotionPreference::Reduced,
+                );
+                assert!(backdrop.is_some(), "{motion:?} still draws the backdrop");
+                assert_eq!(app.tick_backdrop(cx), expected_to_move, "{motion:?}");
+                assert_eq!(app.backdrop_clock.is_some(), expected_to_move, "{motion:?}");
+            }
+        });
+    });
+}
+
 /// The field's clock runs only while the new-task page is on screen, and never
 /// under Reduce Motion. Those are the two ways an animated backdrop goes wrong:
 /// repainting a page nobody is looking at, and ignoring the platform's motion

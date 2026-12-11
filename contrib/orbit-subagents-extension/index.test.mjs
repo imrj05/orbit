@@ -369,6 +369,38 @@ test("one request shape exactly", () => {
   assert.match(parseRequest({ chain: [{ agent: "scout" }] }).error, /Step 1 is missing a task/);
 });
 
+// Issue #205: a child that never starts emits `error`, not `close`. Its
+// message is the only clue, so the card must carry it instead of a bare
+// "child exited 1".
+test("a child that cannot be started reports why", async () => {
+  const spawn = fakeSpawn((child) => {
+    const error = Object.assign(new Error("spawn pi ENOENT"), { code: "ENOENT" });
+    child.emit("error", error);
+  });
+  const pi = fakePi();
+  const result = await callTool(pi, spawn, { agent: "scout", task: "find auth" });
+
+  const [child] = result.details.children;
+  assert.equal(child.status, "failed");
+  assert.match(child.error, /could not start pi: spawn pi ENOENT/);
+  assert.match(result.content[0].text, /could not start pi: spawn pi ENOENT/);
+});
+
+test("the child is launched with the resolved runtime and script first", async () => {
+  const spawn = fakeSpawn(successfulChild);
+  await executeTool({
+    params: { agent: "scout", task: "find auth" },
+    ctx: ctx(),
+    pi: fakePi(),
+    deps: deps(spawn, { piLauncher: { command: "node.exe", args: ["C:\\pi\\cli.js"] } }),
+    counts: new Map(),
+  });
+
+  const [call] = spawn.calls;
+  assert.equal(call.bin, "node.exe");
+  assert.deepEqual(call.argv.slice(0, 5), ["C:\\pi\\cli.js", "--mode", "json", "-p", "--no-session"]);
+});
+
 test("a single delegation returns the report, details and usage", async () => {
   const spawn = fakeSpawn(successfulChild);
   const pi = fakePi();

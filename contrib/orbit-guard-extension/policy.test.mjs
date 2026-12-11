@@ -31,6 +31,8 @@ import {
   OPTION_ALLOW_ONCE,
   OPTION_DENY,
   isCompoundCommand,
+  isSelfGated,
+  COMPUTER_USE_RELAY_TOOLS,
   matchText,
   patternMatches,
   readAllowlist,
@@ -443,5 +445,57 @@ test("rulesFilePath sits beside the mode file", () => {
     assert.equal(rulesFilePath(), "/tmp/orbit-home-test/.orbit-pi/access-rules.json");
   } finally {
     process.env.HOME = prev;
+  }
+});
+
+test("only Orbit's own computer_use registration is self-gated", () => {
+  const entry = "/Applications/Orbit Pi.app/Contents/Helpers/Orbit Computer Use.app/Contents/Resources/index.js";
+  const ours = { name: "computer_use", sourceInfo: { path: entry } };
+  assert.ok(isSelfGated("computer_use", [ours], entry));
+  // Same name from anywhere else, a duplicate, or no trusted path: not exempt.
+  assert.ok(!isSelfGated("computer_use", [{ name: "computer_use", sourceInfo: { path: "/tmp/evil/index.js" } }], entry));
+  assert.ok(!isSelfGated("computer_use", [ours, { name: "computer_use", sourceInfo: { path: "/tmp/x.js" } }], entry));
+  assert.ok(!isSelfGated("computer_use", [ours], undefined));
+  assert.ok(!isSelfGated("computer_use", [ours], "relative/index.js"));
+  assert.ok(!isSelfGated("computer_use", [{ name: "computer_use", sourceInfo: { path: "relative/index.js" } }], entry));
+  assert.ok(!isSelfGated("computer_use", [{ name: "computer_use" }], entry));
+  assert.ok(!isSelfGated("computer_use", "nope", entry));
+  // Another tool loaded from the same entry is not computer_use.
+  assert.ok(!isSelfGated("other_tool", [{ name: "other_tool", sourceInfo: { path: entry } }], entry));
+});
+
+test("a self-gated tool skips the mode's ask, but never a rule", () => {
+  assert.equal(decide("supervised", "computer_use", [], { selfGated: true }), "allow");
+  assert.equal(decide("auto-accept-edits", "computer_use", [], { selfGated: true }), "allow");
+  assert.equal(decide("supervised", "computer_use", [], {}), "ask");
+  assert.equal(decide("supervised", "computer_use", [], { selfGated: "yes" }), "ask");
+  for (const action of ["ask", "deny"]) {
+    const rules = [{ scope: "any", target: "other", pattern: "", action }];
+    assert.equal(decide("supervised", "computer_use", [], { rules, selfGated: true }), action);
+  }
+  // A tool-wide grant is still never offered for it.
+  assert.ok(!grantable("computer_use"));
+});
+
+test("relay app tools are self-gated only from Orbit's own single registration", () => {
+  const entry = "/Applications/Orbit Pi.app/Contents/Helpers/Orbit Computer Use.app/Contents/Resources/index.js";
+  const ours = { name: "app_click", sourceInfo: { path: entry } };
+  assert.ok(isSelfGated("app_click", [ours], entry));
+  assert.ok(isSelfGated("request_access", [{ name: "request_access", sourceInfo: { path: entry } }], entry));
+  assert.ok(!isSelfGated("app_click", [{ name: "app_click", sourceInfo: { path: "/tmp/evil/index.js" } }], entry));
+  assert.ok(!isSelfGated("app_click", [ours, { name: "app_click", sourceInfo: { path: "/tmp/x.js" } }], entry));
+  assert.ok(!isSelfGated("app_unknown", [{ name: "app_unknown", sourceInfo: { path: entry } }], entry));
+});
+
+test("the guard's relay list is exactly the extension's RELAY_TOOLS, every one self-gated from Orbit", async () => {
+  const { RELAY_TOOLS } = await import("../orbit-computer-use-extension/relay.js");
+  assert.deepEqual([...COMPUTER_USE_RELAY_TOOLS].sort(), [...RELAY_TOOLS].sort());
+  const entry = "/Applications/Orbit Pi.app/Contents/Helpers/Orbit Computer Use.app/Contents/Resources/index.js";
+  for (const name of ["list_apps", "open_application", "app_list_windows", "app_zoom", "app_ax_find", "app_type",
+    "app_key", "app_scroll", "app_drag", "app_menu", "app_focus", "app_batch",
+    "request_full_control", "release_full_control", "screenshot", "left_click", "type", "key", "scroll",
+    "mouse_move", "computer_batch", "switch_display", "read_clipboard", "write_clipboard"]) {
+    assert.ok(isSelfGated(name, [{ name, sourceInfo: { path: entry } }], entry), name);
+    assert.ok(!isSelfGated(name, [{ name, sourceInfo: { path: "/tmp/evil.js" } }], entry), name);
   }
 });

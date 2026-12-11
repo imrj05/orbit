@@ -20,14 +20,188 @@
 //! that mode runs before the rule table: nothing asks and nothing is refused
 //! there, so showing editable rules would imply an effect they do not have.
 //! Their stored rules survive untouched for when the mode is confined again.
+//! The local computer-use helper has its own policy, independent of this board.
 
 use super::*;
-use crate::ui::chip::{ChipButton, ChipStyle};
+use crate::computer_permissions::{ComputerPermissions, DevicePermissions};
 use crate::permissions::{Action, Rule, Rules, Scope, Target};
 use crate::theme::tokens::{ButtonSize, DynamicSpacing, Radius, TextSize};
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::button::{ButtonGroup, SegmentFill};
+use crate::ui::chip::{ChipButton, ChipStyle};
 use crate::ui::field::TextField;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ComputerChange {
+    Reload,
+    Enabled(bool),
+    Blocked(&'static str, bool),
+    /// An autonomous capability (`computer_permissions::CAPS`) on or off.
+    Autonomous(&'static str, bool),
+}
+
+/// What a Settings change turns off. Each flag ends that capability's grants
+/// and open cards in every chat (`OrbitApp::end_computer_capabilities`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct CapabilitiesOff {
+    /// App control: app grants and `request_access` cards.
+    pub apps: bool,
+    /// Full-screen control and its card.
+    pub screen: bool,
+    /// The clipboard grant and its card.
+    pub clipboard: bool,
+    /// The master switch (all three): withdrawn cards say computer use is off.
+    pub master: bool,
+}
+
+impl CapabilitiesOff {
+    /// The capabilities `change` turns off, if it turns any off.
+    pub(super) fn of(change: ComputerChange) -> Option<Self> {
+        let off = Self::default();
+        Some(match change {
+            ComputerChange::Autonomous("app", false) => Self { apps: true, ..off },
+            ComputerChange::Autonomous("screen", false) => Self { screen: true, ..off },
+            ComputerChange::Autonomous("clipboard", false) => Self { clipboard: true, ..off },
+            ComputerChange::Enabled(false) => Self {
+                apps: true,
+                screen: true,
+                clipboard: true,
+                master: true,
+            },
+            _ => return None,
+        })
+    }
+}
+
+/// macOS can leave a request open while the user disables Orbit's policy.
+/// A late helper reply must never replace the status of a newer choice.
+#[derive(Default)]
+pub(super) struct ComputerGrants {
+    generation: u64,
+    pub(super) pending: bool,
+    pub(super) report: Option<Result<DevicePermissions, String>>,
+    /// The person turned full-screen control on while no usable status was
+    /// in hand (a check in flight, or none yet): ask macOS once that check
+    /// lands, on the same path as Request permissions.
+    pub(super) ask_when_checked: bool,
+}
+
+impl ComputerGrants {
+    fn invalidate(&mut self) {
+        self.generation += 1;
+        self.pending = false;
+        self.report = None;
+        self.ask_when_checked = false;
+    }
+
+    /// Whether a request can go out now; when not, it is remembered.
+    fn ask_now_or_later(&mut self) -> bool {
+        let now = !self.pending && matches!(self.report, Some(Ok(_)));
+        self.ask_when_checked = !now;
+        now
+    }
+
+    /// After a check lands: whether the remembered request goes out now. A
+    /// failed check drops it (an incompatible helper is never asked).
+    fn take_deferred_ask(&mut self) -> bool {
+        let ask = std::mem::take(&mut self.ask_when_checked);
+        ask && !self.pending && matches!(self.report, Some(Ok(_)))
+    }
+
+    fn finish(&mut self, generation: u64, report: Result<DevicePermissions, String>) {
+        if generation == self.generation {
+            self.report = Some(report);
+            self.pending = false;
+        }
+    }
+}
+
+/// What the macOS status rows say, from the policy and the helper's last
+/// report: the rows (`None` = no report yet, "Checking…"), the notes under
+/// them, and whether anything Request permissions could ask for is missing.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct GrantStatus {
+    pub(super) rows: Vec<(&'static str, String, Option<bool>)>,
+    pub(super) notes: Vec<(&'static str, String)>,
+    pub(super) partial: bool,
+}
+
+impl GrantStatus {
+    pub(super) fn of(
+        policy: &ComputerPermissions,
+        report: Option<&Result<DevicePermissions, String>>,
+    ) -> Self {
+        let mut status = Self::default();
+        let screen = (tr!("permissions.computer_screen"), policy.needs_screen());
+        let ax = (tr!("permissions.computer_ax"), policy.needs_accessibility());
+        let input = tr!("permissions.computer_input_monitoring");
+        let clipboard = tr!("permissions.computer_clipboard");
+        let grants = match report {
+            // A failed check says so in its own note; no rows are guessed.
+            Some(Err(_)) => return status,
+            None => {
+                status.rows.push(("screen", screen.0, None));
+                status.rows.push(("accessibility", ax.0, None));
+                if policy.needs_input_monitoring() {
+                    status.rows.push(("input-monitoring", input, None));
+                }
+                if policy.needs_clipboard() {
+                    status.rows.push(("clipboard", clipboard, None));
+                }
+                return status;
+            }
+            Some(Ok(grants)) => grants,
+        };
+        // (key, label, granted, needed, Request permissions can ask)
+        let mut statuses = vec![
+            ("screen", screen.0, Some(grants.screen), screen.1, true),
+            ("accessibility", ax.0, Some(grants.accessibility), ax.1, true),
+        ];
+        // An older helper reports neither: its rows are left out, not guessed.
+        if policy.needs_input_monitoring() {
+            statuses.push(("input-monitoring", input, grants.input_monitoring, true, true));
+            // Full control still works without it: Stop on the badge and the dock.
+            if grants.input_monitoring == Some(false) {
+                status
+                    .notes
+                    .push(("computer-input-monitoring-off", tr!("permissions.input_monitoring_off")));
+            }
+        }
+        // macOS files posting clicks and keys under Accessibility, but the
+        // two can disagree after the switch is flipped: say so only then,
+        // and only while something posts them. Request permissions asks.
+        if policy.needs_post_events() && grants.accessibility && grants.post_events == Some(false) {
+            status
+                .notes
+                .push(("computer-post-events-off", tr!("permissions.post_events_off")));
+            status.partial = true;
+        }
+        if policy.needs_clipboard() {
+            // The helper only asks while paste privacy is the system default;
+            // after Ask or Always Deny only System Settings can change it, so
+            // Request permissions isn't offered for it (an older helper,
+            // which doesn't say, still is).
+            let asks = grants.clipboard_asks != Some(false);
+            statuses.push(("clipboard", clipboard, grants.clipboard, true, asks));
+            if grants.clipboard == Some(false) {
+                let note = if asks {
+                    tr!("permissions.clipboard_off")
+                } else {
+                    tr!("permissions.clipboard_off_settings")
+                };
+                status.notes.push(("computer-clipboard-off", note));
+            }
+        }
+        for (key, label, granted, needed, asks) in statuses {
+            let Some(granted) = granted else {
+                continue;
+            };
+            status.rows.push((key, label, Some(granted)));
+            status.partial |= needed && asks && !granted;
+        }
+        status
+    }
+}
 
 /// The inline "add a pattern" form for one family. Only one is open at a time.
 pub(super) struct PatternEditor {
@@ -42,6 +216,7 @@ impl OrbitApp {
     /// Re-read the rules and the agents a scope can name. Called when the page
     /// opens, so a hand-edited file or a new agent shows up without a restart.
     pub(super) fn refresh_permissions(&mut self, cx: &mut Context<Self>) {
+        self.update_computer_permissions(ComputerChange::Reload, cx);
         self.permission_rules = Rules::load();
         self.permission_agents = crate::subagent_file::discover()
             .0
@@ -59,6 +234,171 @@ impl OrbitApp {
             }
         }
         self.pattern_editor = None;
+        // Active grants paints from this cache; fill it now rather than on
+        // the next heartbeat, so the page never opens on a stale list.
+        #[cfg(target_os = "macos")]
+        self.refresh_active_grants();
+        cx.notify();
+    }
+
+    pub(super) fn can_manage_computer_use(&self) -> bool {
+        cfg!(target_os = "macos") && self.remote_host_name().is_none()
+    }
+
+    pub(super) fn refresh_computer_policy_for_menu(&mut self, cx: &mut Context<Self>) {
+        if self.computer_permissions.is_none() && self.extensions.has_computer_use() {
+            self.update_computer_permissions(ComputerChange::Reload, cx);
+        }
+    }
+
+    /// Serialize policy I/O, but never hold the write gate during a system prompt.
+    pub(super) fn update_computer_permissions(
+        &mut self,
+        change: ComputerChange,
+        cx: &mut Context<Self>,
+    ) {
+        if self.computer_permissions_busy || !self.can_manage_computer_use() {
+            return;
+        }
+        // Turning a capability off ends it now in every session that holds
+        // it, before the file is written (ending control is safe whatever
+        // the write does). A deferred macOS ask for full control goes too.
+        let off = CapabilitiesOff::of(change);
+        if let Some(off) = off {
+            if off.screen {
+                self.computer_grants.ask_when_checked = false;
+            }
+            self.end_computer_capabilities(off);
+        }
+        // Tests never write the user's real policy: an edit is recorded and
+        // goes no further (the file half is `computer_permissions`' tests).
+        #[cfg(test)]
+        if change != ComputerChange::Reload {
+            self.computer_changes.push(change);
+            return;
+        }
+        let helper = self.extensions.computer_use_helper().map(Path::to_owned);
+        if matches!(change, ComputerChange::Enabled(true)) && helper.is_none() {
+            return;
+        }
+        if matches!(change, ComputerChange::Enabled(_)) {
+            self.computer_grants.invalidate();
+        }
+        self.computer_permissions_busy = true;
+        cx.spawn(async move |this, cx| {
+            let (policy, probe) = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut probe = None;
+                    let policy = ComputerPermissions::load().and_then(|mut policy| {
+                        match change {
+                            ComputerChange::Reload => (),
+                            ComputerChange::Blocked(op, blocked) => {
+                                policy.set_blocked(op, blocked)?
+                            }
+                            ComputerChange::Autonomous(cap, on) => {
+                                policy.set_autonomous(cap, on)?
+                            }
+                            ComputerChange::Enabled(false) => policy.set_enabled(false)?,
+                            ComputerChange::Enabled(true) => {
+                                // Older helpers only support the four operations. Never opt in
+                                // until a real, nonprompting status report proves compatibility.
+                                probe = helper.as_deref().map(DevicePermissions::check);
+                                if matches!(probe, Some(Ok(_))) {
+                                    policy.set_enabled(true)?;
+                                }
+                            }
+                        }
+                        Ok(policy)
+                    });
+                    (policy, probe)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.finish_computer_change(change, policy, probe, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// A policy edit's background half came back: take the policy (or its
+    /// error) and the probe, then re-read or ask for the macOS grants it
+    /// needs. An off change that was written ends its capabilities once
+    /// more: a card answered, or a request that passed its capability check,
+    /// between the first pass and the write could have granted again.
+    pub(super) fn finish_computer_change(
+        &mut self,
+        change: ComputerChange,
+        policy: Result<ComputerPermissions, String>,
+        probe: Option<Result<DevicePermissions, String>>,
+        cx: &mut Context<Self>,
+    ) {
+        let enabled = policy.as_ref().is_ok_and(ComputerPermissions::enabled);
+        let request =
+            matches!(change, ComputerChange::Enabled(true)) && matches!(probe, Some(Ok(_))) && enabled;
+        if probe.is_some() {
+            self.computer_grants.report = probe;
+        } else if matches!(change, ComputerChange::Reload) && !enabled {
+            self.computer_grants.invalidate();
+        }
+        let saved = policy.is_ok();
+        self.computer_permissions = Some(policy);
+        self.computer_permissions_busy = false;
+        if saved {
+            if let Some(off) = CapabilitiesOff::of(change) {
+                self.end_computer_capabilities(off);
+            }
+        }
+        if request || (enabled && matches!(change, ComputerChange::Reload)) {
+            self.inspect_computer_grants(request, cx);
+        } else if enabled && saved {
+            if let ComputerChange::Autonomous(cap, on) = change {
+                // Full-screen control's turn-on asks macOS for Input
+                // Monitoring (only what is still missing is asked for) —
+                // now, or once a status check lands; any other capability
+                // re-reads the status so its rows appear.
+                let ask = on && cap == "screen" && self.computer_grants.ask_now_or_later();
+                self.inspect_computer_grants(ask, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn inspect_computer_grants(&mut self, request: bool, cx: &mut Context<Self>) {
+        let Some(helper) = self.extensions.computer_use_helper().map(Path::to_owned) else {
+            return;
+        };
+        if self.computer_grants.pending
+            || self.computer_permissions_busy
+            || !self.can_manage_computer_use()
+            || !matches!(&self.computer_permissions, Some(Ok(policy)) if policy.enabled())
+            || (request && !matches!(self.computer_grants.report, Some(Ok(_))))
+        {
+            return;
+        }
+        self.computer_grants.pending = true;
+        let generation = self.computer_grants.generation;
+        cx.spawn(async move |this, cx| {
+            let report = cx
+                .background_executor()
+                .spawn(async move {
+                    if request {
+                        DevicePermissions::request(&helper)
+                    } else {
+                        DevicePermissions::check(&helper)
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.computer_grants.finish(generation, report);
+                if app.computer_grants.take_deferred_ask() {
+                    app.inspect_computer_grants(true, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -214,16 +554,306 @@ impl OrbitApp {
         this: Entity<OrbitApp>,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        vec![
-            self.permissions_baseline(theme, this.clone(), cx),
-            // Full access is answered before any rule, so there is nothing to
-            // configure here: the board would only imply an effect it lacks.
-            if self.access_mode == AccessMode::FullAccess {
-                self.full_access_statement(theme)
-            } else {
-                self.permissions_tools(theme, this)
+        let mut sections = Vec::new();
+        if self.can_manage_computer_use() {
+            sections.push(self.computer_use_section(
+                theme,
+                this.clone(),
+                self.extensions.has_computer_use(),
+            ));
+        }
+        // Every chat's live grants, with Revoke: only while the installed
+        // feature is on (switching it off has already ended them). Shown even
+        // beside a remote chat, since local parked chats can hold grants.
+        #[cfg(target_os = "macos")]
+        if self.active_grants_shown() {
+            sections.push(self.active_grants_section(theme, this.clone()));
+        }
+        sections.push(self.permissions_baseline(theme, this.clone(), cx));
+        sections.push(if self.access_mode == AccessMode::FullAccess {
+            self.full_access_statement(theme)
+        } else {
+            self.permissions_tools(theme, this)
+        });
+        sections
+    }
+
+    pub(super) fn computer_use_section(
+        &self,
+        theme: Theme,
+        this: Entity<OrbitApp>,
+        installed: bool,
+    ) -> AnyElement {
+        let mut rows = Vec::new();
+        if !installed {
+            rows.push(note_row(
+                &tr!("permissions.computer_install"),
+                theme.text_muted,
+                theme,
+            ));
+        }
+        match &self.computer_permissions {
+            None => rows.push(note_row(&tr!("explorer.loading"), theme.text_muted, theme)),
+            Some(Err(error)) => rows.push(note_row(
+                &tr!("permissions.computer_unavailable", error = error.as_str()),
+                theme.error,
+                theme,
+            )),
+            Some(Ok(policy)) => {
+                let enabled = policy.enabled();
+                if enabled || installed {
+                    let view = this.clone();
+                    let control = crate::ui::switch::switch(
+                        "computer-use-master",
+                        enabled,
+                        &theme,
+                        move |_, cx| {
+                            view.update(cx, |app, cx| {
+                                app.update_computer_permissions(
+                                    ComputerChange::Enabled(!enabled),
+                                    cx,
+                                )
+                            });
+                        },
+                    );
+                    // No busy meta beside the switch: text that comes and
+                    // goes there reflows the row (edits no-op while busy).
+                    rows.push(self.setting_row(
+                        theme,
+                        &tr!("permissions.computer_enable"),
+                        None,
+                        None,
+                        Some(control),
+                    ));
+                }
+                if installed {
+                    if let Some(Err(error)) = &self.computer_grants.report {
+                        rows.push(note_row(
+                            &tr!("permissions.computer_probe_failed", error = error.as_str()),
+                            theme.error,
+                            theme,
+                        ));
+                    }
+                }
+                if installed && enabled {
+                    rows.push(self.computer_app_control_row(
+                        theme,
+                        this.clone(),
+                        policy.autonomous_enabled("app"),
+                    ));
+                    for (cap, id, title, description) in [
+                        (
+                            "screen",
+                            "computer-use-full-screen",
+                            tr!("permissions.full_screen"),
+                            tr!("permissions.full_screen_description"),
+                        ),
+                        (
+                            "clipboard",
+                            "computer-use-clipboard",
+                            tr!("permissions.clipboard"),
+                            tr!("permissions.clipboard_description"),
+                        ),
+                    ] {
+                        rows.push(self.computer_capability_row(
+                            theme,
+                            this.clone(),
+                            (cap, id),
+                            &title,
+                            &description,
+                            policy.autonomous_enabled(cap),
+                        ));
+                    }
+                    rows.extend(self.computer_grant_rows(theme, this.clone(), policy));
+                    for (op, disclosure) in [
+                        ("snapshot", tr!("permissions.computer_snapshot")),
+                        ("buttons", tr!("permissions.computer_buttons")),
+                        ("press", tr!("permissions.computer_press")),
+                        ("record", tr!("permissions.computer_record")),
+                    ] {
+                        rows.push(self.computer_operation_row(
+                            theme,
+                            this.clone(),
+                            op,
+                            &disclosure,
+                            policy.is_blocked(op),
+                        ));
+                    }
+                }
+            }
+        }
+        self.settings_section_desc(
+            theme,
+            &tr!("permissions.computer"),
+            Some(&tr!("permissions.computer_description")),
+            rows,
+        )
+    }
+
+    fn computer_operation_row(
+        &self,
+        theme: Theme,
+        this: Entity<OrbitApp>,
+        op: &'static str,
+        disclosure: &str,
+        blocked: bool,
+    ) -> AnyElement {
+        let state = if blocked {
+            tr!("permissions.computer_blocked")
+        } else {
+            tr!("permissions.computer_ask")
+        };
+        let switch = crate::ui::switch::switch(
+            format!("computer-permission-{op}"),
+            !blocked,
+            &theme,
+            move |_, cx| {
+                this.update(cx, |app, cx| {
+                    app.update_computer_permissions(ComputerChange::Blocked(op, !blocked), cx);
+                });
             },
-        ]
+        );
+        let control = div()
+            .flex()
+            .items_center()
+            .gap(DynamicSpacing::Base08.px(&theme))
+            .text_size(TextSize::Small.px(&theme))
+            .text_color(theme.text_secondary)
+            .child(state)
+            .child(switch);
+        self.setting_row(
+            theme,
+            op,
+            Some(disclosure),
+            None,
+            Some(control.into_any_element()),
+        )
+    }
+
+    /// App control: whether the model may ask to see and click apps itself,
+    /// each app approved once per chat on its own card.
+    fn computer_app_control_row(
+        &self,
+        theme: Theme,
+        this: Entity<OrbitApp>,
+        on: bool,
+    ) -> AnyElement {
+        let control = crate::ui::switch::switch("computer-use-app-control", on, &theme, move |_, cx| {
+            this.update(cx, |app, cx| {
+                app.update_computer_permissions(ComputerChange::Autonomous("app", !on), cx);
+            });
+        });
+        self.setting_row(
+            theme,
+            &tr!("permissions.computer_app_control"),
+            Some(&tr!("permissions.computer_app_control_description")),
+            None,
+            Some(control),
+        )
+    }
+
+    /// Full-screen control or the clipboard: whether the model may ask for
+    /// it, approved once per chat on its own card.
+    fn computer_capability_row(
+        &self,
+        theme: Theme,
+        this: Entity<OrbitApp>,
+        (cap, id): (&'static str, &'static str),
+        title: &str,
+        description: &str,
+        on: bool,
+    ) -> AnyElement {
+        let control = crate::ui::switch::switch(id, on, &theme, move |_, cx| {
+            this.update(cx, |app, cx| {
+                app.update_computer_permissions(ComputerChange::Autonomous(cap, !on), cx);
+            });
+        });
+        self.setting_row(
+            theme,
+            title,
+            Some(description),
+            None,
+            Some(control),
+        )
+    }
+
+    fn computer_grant_rows(&self, theme: Theme, this: Entity<OrbitApp>, policy: &ComputerPermissions) -> Vec<AnyElement> {
+        let status = GrantStatus::of(policy, self.computer_grants.report.as_ref());
+        let mut rows = Vec::new();
+        for (key, label, granted) in status.rows {
+            // No report yet: the same rows, saying Checking…, so the page
+            // doesn't grow when the first answer lands.
+            let text = match granted {
+                None => tr!("common.checking"),
+                Some(true) => tr!("permissions.computer_granted"),
+                Some(false) => tr!("permissions.computer_not_granted"),
+            };
+            let selector = format!("computer-status-{key}");
+            rows.push(
+                div()
+                    .debug_selector(move || selector.clone())
+                    .child(self.setting_row(theme, &label, None, Some(&text), None))
+                    .into_any_element(),
+            );
+        }
+        for (selector, note) in status.notes {
+            rows.push(
+                div()
+                    .debug_selector(move || selector.to_owned())
+                    .child(note_row(&note, theme.text_secondary, theme))
+                    .into_any_element(),
+            );
+        }
+        if status.partial {
+            rows.push(note_row(
+                &tr!("permissions.computer_privacy_hint"),
+                theme.text_secondary,
+                theme,
+            ));
+        }
+        // Both buttons are always there (a check in flight disables them,
+        // keeping their labels), so nothing below moves while it runs.
+        let busy = self.computer_grants.pending || self.computer_permissions_busy;
+        let mut actions = row_frame(theme).flex_row().flex_wrap();
+        for (request, id, label, focus) in [
+            (
+                true,
+                "computer-use-request",
+                tr!("permissions.computer_request"),
+                &self.computer_request_focus,
+            ),
+            (
+                false,
+                "computer-use-check",
+                tr!("permissions.computer_check"),
+                &self.computer_check_focus,
+            ),
+        ] {
+            let view = this.clone();
+            // Request permissions has nothing to ask while nothing is missing.
+            let disabled = busy || (request && !status.partial);
+            let mut button = Button::new(id, ButtonVariant::Secondary)
+                .label(label)
+                .disabled(disabled);
+            if !disabled {
+                button = button.focus(focus);
+            }
+            actions = actions.child(
+                div()
+                    .debug_selector(move || {
+                        format!("{id}-{}", if disabled { "disabled" } else { "enabled" })
+                    })
+                    .child(
+                        button
+                            .on_click(&theme, move |_, _, cx| {
+                                view.update(cx, |app, cx| app.inspect_computer_grants(request, cx));
+                            })
+                            .debug_selector(move || id.to_owned()),
+                    ),
+            );
+        }
+        rows.push(actions.into_any_element());
+        rows
     }
 
     /// What Full access means, in place of the rule board.
@@ -725,7 +1355,7 @@ fn primary_button(
 }
 
 /// A one-line consequence a row cannot show by itself.
-fn note_row(text: &str, color: Hsla, theme: Theme) -> AnyElement {
+pub(super) fn note_row(text: &str, color: Hsla, theme: Theme) -> AnyElement {
     div()
         .w_full()
         .px(DynamicSpacing::Base16.px(&theme))
@@ -734,4 +1364,146 @@ fn note_row(text: &str, color: Hsla, theme: Theme) -> AnyElement {
         .text_color(color)
         .child(text.to_string())
         .into_any_element()
+}
+
+#[cfg(test)]
+mod grant_tests {
+    use super::*;
+
+    #[test]
+    fn disabling_during_a_system_prompt_discards_its_late_reply() {
+        let mut grants = ComputerGrants {
+            pending: true,
+            ..Default::default()
+        };
+        let prompt = grants.generation;
+        grants.invalidate();
+        assert!(!grants.pending);
+        grants.pending = true; // a later check must stay in flight
+        grants.finish(
+            prompt,
+            Ok(DevicePermissions {
+                screen: true,
+                accessibility: true,
+                input_monitoring: None,
+                clipboard: None,
+                post_events: None,
+                clipboard_asks: None,
+            }),
+        );
+        assert!(grants.pending && grants.report.is_none());
+        grants.finish(grants.generation, Err("helper unavailable".into()));
+        assert!(!grants.pending && matches!(grants.report, Some(Err(_))));
+    }
+
+    fn policy(blocked: &[&str], autonomous: &[&str]) -> ComputerPermissions {
+        serde_json::from_value(serde_json::json!({
+            "version": 2, "enabled": true, "blocked": blocked, "autonomous": autonomous
+        }))
+        .unwrap()
+    }
+
+    fn report(screen: bool, clipboard: Option<bool>, clipboard_asks: Option<bool>) -> DevicePermissions {
+        DevicePermissions {
+            screen,
+            accessibility: screen,
+            input_monitoring: Some(true),
+            clipboard,
+            post_events: Some(true),
+            clipboard_asks,
+        }
+    }
+
+    /// Request permissions is only offered for the clipboard while the
+    /// helper can still raise the paste alert; after Ask or Always Deny the
+    /// note sends the person to System Settings instead.
+    #[test]
+    fn the_clipboard_is_only_partial_while_the_helper_can_ask() {
+        let all = ["snapshot", "record", "buttons", "press"];
+        let clipboard_only = policy(&all, &["clipboard"]);
+        for (asks, partial, note) in [
+            (None, true, tr!("permissions.clipboard_off")), // an older helper
+            (Some(true), true, tr!("permissions.clipboard_off")),
+            (Some(false), false, tr!("permissions.clipboard_off_settings")),
+        ] {
+            let status = GrantStatus::of(&clipboard_only, Some(&Ok(report(true, Some(false), asks))));
+            assert_eq!(status.partial, partial, "{asks:?}");
+            assert_eq!(status.notes, vec![("computer-clipboard-off", note)], "{asks:?}");
+            assert!(status.rows.contains(&("clipboard", tr!("permissions.computer_clipboard"), Some(false))));
+        }
+        let granted = GrantStatus::of(&clipboard_only, Some(&Ok(report(true, Some(true), Some(false)))));
+        assert!(!granted.partial && granted.notes.is_empty());
+    }
+
+    /// With only full-screen control on, the helper needs Screen Recording
+    /// and Accessibility, so their absence is something to request.
+    #[test]
+    fn full_screen_control_alone_needs_screen_and_accessibility() {
+        let all = ["snapshot", "record", "buttons", "press"];
+        let status = GrantStatus::of(&policy(&all, &["screen"]), Some(&Ok(report(false, None, None))));
+        assert!(status.partial);
+    }
+
+    /// No report yet: the same rows the report will fill, each "Checking…".
+    #[test]
+    fn no_report_yet_shows_every_row_as_checking() {
+        let status = GrantStatus::of(&policy(&[], &["screen", "clipboard"]), None);
+        let keys: Vec<_> = status.rows.iter().map(|(key, _, granted)| (*key, *granted)).collect();
+        assert_eq!(
+            keys,
+            [("screen", None), ("accessibility", None), ("input-monitoring", None), ("clipboard", None)]
+        );
+        assert!(!status.partial && status.notes.is_empty());
+        let status = GrantStatus::of(&policy(&[], &[]), None);
+        assert_eq!(status.rows.len(), 2);
+        assert!(GrantStatus::of(&policy(&[], &[]), Some(&Err("old helper".into()))).rows.is_empty());
+    }
+
+    /// The Full-screen switch turned on while a check was in flight (or with
+    /// no status yet) asks once that check lands. The end-to-end path runs
+    /// the helper and writes the real policy, which tests never do (the
+    /// switch is recorded instead), so the state machine is covered here.
+    #[test]
+    fn turning_full_screen_on_mid_check_asks_when_the_check_lands() {
+        let ok = || {
+            Ok(DevicePermissions {
+                screen: true,
+                accessibility: true,
+                input_monitoring: Some(false),
+                clipboard: None,
+                post_events: None,
+                clipboard_asks: None,
+            })
+        };
+        let mut grants = ComputerGrants {
+            pending: true,
+            ..Default::default()
+        };
+        assert!(!grants.ask_now_or_later(), "busy: remembered");
+        grants.finish(grants.generation, ok());
+        assert!(grants.take_deferred_ask(), "asked once the check lands");
+        assert!(!grants.take_deferred_ask(), "and only once");
+
+        // With a usable status in hand it goes out at once.
+        assert!(grants.ask_now_or_later());
+        assert!(!grants.take_deferred_ask());
+
+        // A failed check (an incompatible helper) is never asked.
+        let mut grants = ComputerGrants::default();
+        assert!(!grants.ask_now_or_later(), "no status yet: remembered");
+        grants.pending = true;
+        grants.finish(grants.generation, Err("unsupported command".into()));
+        assert!(!grants.take_deferred_ask());
+
+        // Turning computer use off forgets it.
+        let mut grants = ComputerGrants {
+            pending: true,
+            ..Default::default()
+        };
+        grants.ask_now_or_later();
+        grants.invalidate();
+        grants.pending = true;
+        grants.finish(grants.generation, ok());
+        assert!(!grants.take_deferred_ask());
+    }
 }

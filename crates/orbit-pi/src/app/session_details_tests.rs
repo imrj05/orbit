@@ -88,7 +88,7 @@ fn the_panel_takes_its_width_from_the_main_area(cx: &mut gpui::TestAppContext) {
     let before = cx.update(|window, cx| app.read(cx).main_area_width(window, cx));
     cx.update(|_, cx| app.update(cx, |app, cx| app.open_session_details(cx)));
     let during = cx.update(|window, cx| app.read(cx).main_area_width(window, cx));
-    let dock = px(super::session::SESSION_DETAILS_GUTTER + super::session::SESSION_DETAILS_W);
+    let dock = px(super::session::SESSION_DETAILS_W);
     assert_eq!(
         during,
         (before - dock).max(px(0.)),
@@ -189,7 +189,7 @@ fn the_panel_draws_on_the_right_edge(cx: &mut gpui::TestAppContext) {
         .debug_bounds("session-details-panel")
         .expect("the details panel is on screen");
 
-    let dock = px(super::session::SESSION_DETAILS_GUTTER + super::session::SESSION_DETAILS_W);
+    let dock = px(super::session::SESSION_DETAILS_W);
     assert_eq!(bounds.size.width, dock, "card plus gutter: {bounds:?}");
     assert!(
         (bounds.origin.x + bounds.size.width - viewport.width).abs() < px(1.),
@@ -459,6 +459,44 @@ fn session_rename_generation_refreshes_only_the_unchanged_draft(cx: &mut gpui::T
             assert!(app.title_generation.is_none());
         });
     });
+}
+
+/// #199: the card hugs its content. A short name left a band of empty card
+/// below the footer, because the card grew past what it holds.
+#[gpui::test]
+fn project_rename_dialog_ends_at_its_footer(cx: &mut gpui::TestAppContext) {
+    for density in [100, 110] {
+        let (app, cx) = new_app(cx);
+        cx.update(|window, cx| {
+            let mut theme = *theme::get(cx);
+            theme.ui.spacing_density = density;
+            theme.ui.motion = theme::MotionPreference::Reduced;
+            cx.set_global(theme);
+            app.update(cx, |app, cx| {
+                app.workspace_menu = Some(WorkspaceMenu {
+                    cwd: PathBuf::from("/work/pi"),
+                    label: "pi".into(),
+                    at: None,
+                    picker: false,
+                    can_move_up: false,
+                    can_move_down: false,
+                    cursor: Default::default(),
+                });
+                app.on_workspace_rename(window, cx);
+            });
+        });
+        let _ = cx.draw(
+            gpui::point(px(0.), px(0.)),
+            gpui::size(px(916.), px(632.)),
+            |_, _| app.clone(),
+        );
+        let card = cx.debug_bounds("project-rename-card").unwrap();
+        let footer = cx.debug_bounds("project-rename-actions").unwrap();
+        assert!(
+            (card.bottom() - footer.bottom()).abs() <= px(2.),
+            "density {density}: footer {footer:?} ends short of card {card:?}"
+        );
+    }
 }
 
 #[gpui::test]

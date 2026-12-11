@@ -58,6 +58,11 @@ mod commit_message;
 mod commit_model;
 mod composer;
 mod composer_send;
+mod computer_permissions;
+#[cfg(target_os = "macos")]
+mod computer_use;
+#[cfg(target_os = "macos")]
+mod computer_dock;
 mod context_meter;
 mod custom_ui;
 mod dialog;
@@ -70,8 +75,10 @@ mod gh_templates;
 mod git;
 mod git_accounts;
 mod git_activity;
+mod git_identity;
 mod git_ops;
 mod git_panel;
+mod gpu_crash;
 mod hidden_models;
 mod highlight;
 mod http;
@@ -79,6 +86,7 @@ mod i18n;
 mod issue_message;
 mod layout;
 mod main_window;
+mod menubar;
 mod mcp;
 mod mentions;
 mod mermaid;
@@ -98,6 +106,7 @@ mod session_order;
 // binary must not carry a frame hook or a recorder.
 #[cfg(debug_assertions)]
 mod perf;
+mod path_ref;
 mod permissions;
 mod plugins;
 mod project_trust;
@@ -105,6 +114,7 @@ mod provider_accounts;
 mod providers;
 mod quota;
 mod quota_hidden;
+mod quota_alerts;
 mod recent_models;
 mod remote_hosts;
 mod remote_sessions;
@@ -114,6 +124,7 @@ mod rewind;
 mod rewind_picker;
 mod right_dock;
 mod rpc_patches;
+mod run_activity;
 mod server_clone;
 mod session_defaults;
 mod session_retention;
@@ -349,6 +360,18 @@ actions!(
 actions!(
     approval_keys,
     [ApprovalNext, ApprovalPrev, ApprovalConfirm, ApprovalClose]
+);
+
+// App-control approval card actions (bound to the `ComputerApproval` context on
+// the card in the composer tray).
+actions!(
+    computer_approval_keys,
+    [
+        ComputerApprovalNext,
+        ComputerApprovalPrev,
+        ComputerApprovalConfirm,
+        ComputerApprovalClose
+    ]
 );
 
 // Extension-dialog actions (bound to the `DialogSelect` context on the option
@@ -610,6 +633,18 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", ApprovalConfirm, Some("Approval")),
         KeyBinding::new("up", ApprovalPrev, Some("Approval")),
         KeyBinding::new("down", ApprovalNext, Some("Approval")),
+        // App-control approval card keys, after the composer bindings for the
+        // same reason: Enter answers, Escape denies instead of aborting.
+        KeyBinding::new("escape", ComputerApprovalClose, Some("ComputerApproval")),
+        KeyBinding::new("enter", ComputerApprovalConfirm, Some("ComputerApproval")),
+        KeyBinding::new("up", ComputerApprovalPrev, Some("ComputerApproval")),
+        KeyBinding::new("down", ComputerApprovalNext, Some("ComputerApproval")),
+        // The choices sit side by side (Deny, Allow): the horizontal keys and
+        // Tab move between them too, and Tab stays inside the card.
+        KeyBinding::new("left", ComputerApprovalPrev, Some("ComputerApproval")),
+        KeyBinding::new("right", ComputerApprovalNext, Some("ComputerApproval")),
+        KeyBinding::new("tab", ComputerApprovalNext, Some("ComputerApproval")),
+        KeyBinding::new("shift-tab", ComputerApprovalPrev, Some("ComputerApproval")),
         // Extension-dialog keys. `DialogSelect` rides the option card;
         // `DialogInput` rides the dialog's text field (which also carries
         // `Composer`, so caret/clipboard keys stay live). Registered after
@@ -834,6 +869,9 @@ fn main() {
     if !platform::claim_single_instance() {
         return;
     }
+    // A driver reset of the GPU context panics inside the pinned renderer;
+    // exit with one clear line instead of a double panic (#213).
+    gpu_crash::install_hook();
 
     let mut application = Application::new().with_assets(assets::Assets);
     // Remote author avatars need an HTTP client; without one GPUI renders

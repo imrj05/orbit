@@ -49,6 +49,9 @@
   --color-winbar: var(--winbar);
   --color-side: var(--side);
   --color-gold: var(--gold);
+  /* The "made with love" mark. Its own token, not `--destructive`: the same
+     hue must not read as an error on a non-destructive surface. */
+  --color-heart: var(--heart);
 
   /* Surface elevation */
   --color-surface-1: var(--surface-1);
@@ -146,6 +149,7 @@
   --winbar: #121215;
   --side: #0a0a0c;
   --gold: #f5b544;
+  --heart: #ff4d4d;
   --overlay: #ffffff;
   --winbar-line: #00000066;
 
@@ -243,6 +247,7 @@ html:not(.dark) {
   --winbar: #f4f4f5;
   --side: #f1f1f3;
   --gold: #b7791f;
+  --heart: #c8323f;
   --overlay: #000000;
   --winbar-line: #00000014;
 

@@ -15,6 +15,93 @@ use super::page::{
 };
 use super::table::{FailureRow, FailureSort};
 
+#[test]
+fn model_colors_follow_provider_and_raw_id_not_scan_order_or_display_label() {
+    let identities = [
+        ("z-provider", "shared"),
+        ("a-provider", "ns/shared"),
+        ("a-provider", "shared"),
+        ("a-provider", "other/shared"),
+    ];
+    let mut first = Fixture::default();
+    let mut rescan = Fixture::default();
+    for (provider, model) in identities {
+        first.model(provider, model);
+    }
+    for (provider, model) in identities.into_iter().rev() {
+        rescan.model(provider, model);
+    }
+    // Every display label is "shared", but all four identities need a slot.
+    let slots = model_color_slots(&first.index);
+    let rescanned = model_color_slots(&rescan.index);
+    assert_eq!(slots, [3, 0, 2, 1]);
+    for (ix, model) in first.index.models.iter().enumerate() {
+        let provider = &first.index.providers[model.provider as usize].id;
+        let other = rescan
+            .index
+            .models
+            .iter()
+            .position(|candidate| {
+                candidate.id == model.id
+                    && rescan.index.providers[candidate.provider as usize].id == *provider
+            })
+            .unwrap();
+        assert_eq!(slots[ix], rescanned[other]);
+    }
+}
+
+#[test]
+fn model_colors_keep_full_catalog_slots_through_ranking_search_and_date_filters() {
+    use super::page::ranked_breakdown_top;
+
+    let now = anchor();
+    let day = 86_400_000;
+    let mut fixture = Fixture::default();
+    let session = fixture.session("/tmp/orbit", "colors", now - 40 * day, vec![]);
+    fixture.request(session, ("p", "zeta"), now - 10 * day, 900, 0, 0, 0);
+    fixture.request(session, ("p", "alpha"), now - day, 100, 0, 0, 0);
+    fixture.request(session, ("p", "zeta"), now - day, 1, 0, 0, 0);
+    // A model absent from both ranges still reserves its catalog slot.
+    fixture.request(session, ("p", "middle"), now - 40 * day, 10, 0, 0, 0);
+    let index = fixture.build();
+    let slots = model_color_slots(&index);
+    for (preset, leader) in [(RangePreset::Last7, "alpha"), (RangePreset::Last30, "zeta")] {
+        let mut filter = UsageFilter::new(DateRange::for_preset(preset, now));
+        let snapshot = UsageSnapshot::compute(&index, &filter);
+        assert_eq!(snapshot.models.rows[0].label, leader);
+        let mut sorted = snapshot.models.rows.clone();
+        sorted.sort_by(|a, b| a.label.cmp(&b.label));
+        assert_eq!(
+            sorted
+                .iter()
+                .map(|r| slots[r.id as usize])
+                .collect::<Vec<_>>(),
+            [0, 2]
+        );
+        let searched = ranked_breakdown_top(&snapshot.models, "zeta", 8);
+        assert_eq!(searched.len(), 1);
+        assert_eq!(slots[searched[0].id as usize], 2);
+        filter.models = vec![searched[0].id];
+        let filtered = UsageSnapshot::compute(&index, &filter);
+        assert_eq!(filtered.models.rows.len(), 1);
+        assert_eq!(slots[filtered.models.rows[0].id as usize], 2);
+    }
+}
+
+#[test]
+fn model_colors_assign_every_supported_slot_without_hash_collisions() {
+    let mut fixture = Fixture::default();
+    let count = crate::theme::Theme::DATA_COLOR_COUNT;
+    for model in 0..count {
+        fixture.model("provider", &format!("model-{model:02}"));
+    }
+    assert_eq!(
+        model_color_slots(&fixture.index),
+        (0..count).collect::<Vec<_>>()
+    );
+    assert!(model_color_slots(&UsageIndex::default()).is_empty());
+}
+
 /// A tiny builder for synthetic indexes.
 #[derive(Default)]
 struct Fixture {
@@ -1704,4 +1791,207 @@ fn the_pager_lists_every_page_when_few_and_a_window_with_gaps_when_many() {
     // At an edge there is no gap on that side.
     assert_eq!(page_window(1, 20), vec![Some(1), Some(2), None, Some(20)]);
     assert_eq!(page_window(20, 20), vec![Some(1), None, Some(19), Some(20)]);
+}
+
+/// The Breakdown chart ranks by tokens whatever the table is sorted by: a
+/// name-sorted table must not turn the chart into an alphabetical list that
+/// leads with idle rows. The search still narrows it.
+#[test]
+fn the_breakdown_chart_keeps_the_token_ranking_and_honours_the_search() {
+    use super::aggregate::{Breakdown, Totals};
+    use super::page::ranked_breakdown_top;
+
+    let tokens = |total: u64| Totals {
+        tokens: TokenCounts {
+            total,
+            ..TokenCounts::default()
+        },
+        ..Totals::default()
+    };
+    let mut big = breakdown_row(0, tokens(900), 0.9);
+    big.label = "zeta".into();
+    let mut mid = breakdown_row(1, tokens(90), 0.09);
+    mid.label = "mu".into();
+    let mut idle = breakdown_row(2, tokens(0), 0.0);
+    idle.label = "alpha".into();
+    // `Breakdown::rows` arrives in the aggregate's token order.
+    let breakdown = Breakdown {
+        rows: vec![big, mid, idle],
+        ..Breakdown::default()
+    };
+
+    let labels = |rows: Vec<super::aggregate::GroupRow>| {
+        rows.into_iter().map(|row| row.label).collect::<Vec<_>>()
+    };
+    assert_eq!(labels(ranked_breakdown_top(&breakdown, "", 8)), ["zeta", "mu", "alpha"]);
+    assert_eq!(labels(ranked_breakdown_top(&breakdown, "", 2)), ["zeta", "mu"]);
+    assert_eq!(labels(ranked_breakdown_top(&breakdown, "a", 8)), ["zeta", "alpha"]);
+}
+
+/// A legend track fills against the leader: the top row is full, the rest
+/// keep their proportion to it, and an empty list draws nothing.
+#[test]
+fn legend_tracks_fill_against_the_leader() {
+    use super::view::legend_fill;
+
+    assert_eq!(legend_fill(600, 600), 1.0);
+    assert_eq!(legend_fill(150, 600), 0.25);
+    assert_eq!(legend_fill(0, 600), 0.0);
+    assert_eq!(legend_fill(0, 0), 0.0);
+}
+
+#[test]
+fn the_spotlight_reads_the_top_model_on_the_snapshot_buckets() {
+    use super::aggregate::model_spotlight;
+
+    let now = anchor();
+    let day = 86_400_000;
+    let mut fixture = Fixture::default();
+    let first = fixture.session("/tmp/orbit", "first", now - 20 * day, vec![]);
+    let second = fixture.session("/tmp/orbit", "second", now - 4 * day, vec![]);
+    // Claude's first request is outside the range: "first used" still finds it.
+    fixture.request(first, ("anthropic", "claude"), now - 20 * day, 5, 5, 0, 0);
+    fixture.request(first, ("anthropic", "claude"), now - 3 * day, 100, 20, 0, 0);
+    fixture.request(second, ("anthropic", "claude"), now - day, 300, 40, 0, 0);
+    fixture.request(second, ("openai", "gpt"), now - day, 40, 10, 0, 0);
+    let index = fixture.build();
+    let snapshot = scope(&index, DateRange::for_preset(RangePreset::Last7, now));
+
+    let spot = model_spotlight(&index, &snapshot.filter, &snapshot, None).expect("a model");
+    assert!(spot.label.contains("claude"), "the top model leads");
+    assert_eq!(spot.sessions, 2, "distinct sessions in range");
+    assert_eq!(spot.first_used_ms, Some(now - 20 * day));
+    assert_eq!(spot.tokens.len(), snapshot.series.points.len());
+    assert_eq!(spot.tokens.iter().sum::<u64>(), 120 + 340);
+    assert_eq!(spot.totals.tokens.total, 120 + 340);
+    let peak = spot.peak.expect("a peak");
+    assert_eq!(spot.tokens[peak], 340);
+}
+
+#[test]
+fn the_spotlight_follows_a_picked_model_and_falls_back_when_it_is_gone() {
+    use super::aggregate::model_spotlight;
+
+    let now = anchor();
+    let day = 86_400_000;
+    let mut fixture = Fixture::default();
+    let session = fixture.session("/tmp/orbit", "pick", now - 5 * day, vec![]);
+    fixture.request(session, ("anthropic", "claude"), now - 2 * day, 500, 50, 0, 0);
+    fixture.request(session, ("openai", "gpt"), now - day, 40, 10, 0, 0);
+    let index = fixture.build();
+    let snapshot = scope(&index, DateRange::for_preset(RangePreset::Last7, now));
+    let gpt = snapshot
+        .models
+        .rows
+        .iter()
+        .find(|row| row.label.contains("gpt"))
+        .expect("gpt row")
+        .id;
+
+    let picked = model_spotlight(&index, &snapshot.filter, &snapshot, Some(gpt)).expect("gpt");
+    assert_eq!(picked.model, gpt);
+    assert_eq!(picked.tokens.iter().sum::<u64>(), 50);
+
+    // An id with no row in the range reads the top model instead.
+    let stale = model_spotlight(&index, &snapshot.filter, &snapshot, Some(u16::MAX)).expect("top");
+    assert!(stale.label.contains("claude"));
+}
+
+#[test]
+fn a_range_with_no_model_has_no_spotlight() {
+    use super::aggregate::model_spotlight;
+
+    let now = anchor();
+    let day = 86_400_000;
+    let mut fixture = Fixture::default();
+    let session = fixture.session("/tmp/orbit", "old", now - 90 * day, vec![]);
+    fixture.request(session, ("anthropic", "claude"), now - 90 * day, 10, 1, 0, 0);
+    let index = fixture.build();
+    let snapshot = scope(&index, DateRange::for_preset(RangePreset::Last7, now));
+    assert!(model_spotlight(&index, &snapshot.filter, &snapshot, None).is_none());
+}
+
+#[test]
+fn the_peak_is_the_first_largest_bucket_and_an_empty_series_has_none() {
+    use super::aggregate::peak_bucket;
+
+    assert_eq!(peak_bucket(&[]), None);
+    assert_eq!(peak_bucket(&[0, 0, 0]), None);
+    assert_eq!(peak_bucket(&[3, 9, 9, 1]), Some(1));
+    assert_eq!(peak_bucket(&[0, 0, 4]), Some(2));
+}
+
+#[test]
+fn chart_styles_round_trip_through_their_stored_names() {
+    use super::aggregate::ChartStyle;
+
+    for style in ChartStyle::ALL {
+        assert_eq!(ChartStyle::parse(style.as_str()), Some(style));
+    }
+    assert_eq!(ChartStyle::parse(" bars "), Some(ChartStyle::Bars));
+    assert_eq!(ChartStyle::parse("pie"), None);
+}
+
+#[test]
+fn a_ranked_row_says_how_it_moved_or_that_it_is_new() {
+    use super::aggregate::{row_change, RowChange};
+
+    assert_eq!(row_change(0, 50), None, "nothing in range, nothing to say");
+    assert_eq!(row_change(10, 0), Some(RowChange::New));
+    assert_eq!(row_change(150, 100), Some(RowChange::Pct(50.0)));
+    assert_eq!(row_change(50, 100), Some(RowChange::Pct(-50.0)));
+}
+
+#[test]
+fn previous_shares_count_the_window_before_under_the_same_filter() {
+    use super::aggregate::previous_shares;
+
+    let now = anchor();
+    let day = 86_400_000;
+    let mut fixture = Fixture::default();
+    let session = fixture.session("/tmp/orbit", "prev", now - 12 * day, vec![]);
+    // Ten days ago sits in the 7-day window before "Last 7 days".
+    fixture.request(session, ("anthropic", "claude"), now - 10 * day, 80, 20, 0, 0);
+    fixture.request(session, ("anthropic", "claude"), now - day, 300, 0, 0, 0);
+    fixture.request(session, ("openai", "gpt"), now - day, 40, 0, 0, 0);
+    let index = fixture.build();
+    let snapshot = scope(&index, DateRange::for_preset(RangePreset::Last7, now));
+    let claude = snapshot
+        .models
+        .rows
+        .iter()
+        .find(|row| row.label.contains("claude"))
+        .expect("claude")
+        .id;
+    let gpt = snapshot
+        .models
+        .rows
+        .iter()
+        .find(|row| row.label.contains("gpt"))
+        .expect("gpt")
+        .id;
+
+    let shares = previous_shares(&index, &snapshot.filter).expect("a window before");
+    assert_eq!(shares.models.get(&claude), Some(&100));
+    assert_eq!(shares.models.get(&gpt), None, "gpt is new in this range");
+    assert_eq!(shares.workspaces.values().sum::<u64>(), 100);
+
+    // "All time" has no window before.
+    let all = scope(&index, DateRange::for_preset(RangePreset::All, now));
+    assert!(previous_shares(&index, &all.filter).is_none());
+}
+
+/// An extra provider account is an alias id (`openai-codex~work`). The Usage
+/// page's provider row and its Provider filter must name the provider and the
+/// account, never print the raw `~` id.
+#[test]
+fn provider_labels_name_an_extra_account_by_its_provider_and_account() {
+    assert_eq!(provider_label("openai-codex"), "Openai codex");
+    // A slug no store knows: the label falls back to the slug, which is what a
+    // store that has not published yet produces.
+    assert_eq!(
+        provider_label("openai-codex~label-test"),
+        "Openai codex · label-test"
+    );
+    assert!(!provider_label("openai-codex~label-test").contains('~'));
 }

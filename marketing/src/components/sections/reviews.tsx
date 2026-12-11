@@ -9,11 +9,12 @@ import { Band, Shell } from "@/components/ui";
 
 import { getT } from "@/i18n/t";
 import type { Locale } from "@/i18n/config";
+import { SITE } from "@/lib/site";
 
 const SUBREDDIT = "https://www.reddit.com/r/PiCodingAgent";
 const THREAD_LAUNCH = `${SUBREDDIT}/comments/1wjvoka/built_a_native_desktop_client_for_pi_agent/`;
 const THREAD_RELEASE = `${SUBREDDIT}/comments/1woela9/orbit_pi_v0015_is_out/`;
-const X_HANDLE = "imrj05";
+const X_HANDLE = SITE.twitter.replace(/^@/, "");
 
 type Platform = "reddit" | "x";
 
@@ -247,7 +248,7 @@ export async function Reviews({ locale }: { locale: Locale }) {
             r/PiCodingAgent
           </a>
           <a
-            href={`https://x.com/${X_HANDLE}`}
+            href={SITE.twitterUrl}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1.5 no-underline transition-colors hover:text-ink-2"

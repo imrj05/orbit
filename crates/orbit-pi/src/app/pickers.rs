@@ -797,20 +797,58 @@ impl OrbitApp {
             Some(cwd) => cwd,
             None => return,
         };
-        if !crate::git::is_repo(&cwd) {
-            self.toast_warning(tr!("git.not_a_repository"));
-            cx.notify();
-            return;
-        }
-        let current = crate::git::current_branch(&cwd).unwrap_or_else(|| "HEAD".into());
-        let branches = crate::git::list_branch_entries(&cwd).unwrap_or_else(|err| {
-            self.toast_error(tr!("pickers.branch_list_failed", error = err));
-            vec![crate::git::BranchEntry {
-                name: current.clone(),
-                commit_date: None,
-            }]
-        });
-        let workspace_label = sessions::workspace_label(&cwd);
+        // Three Git calls, the last reading every branch's commit date: in a
+        // large repository that is long enough to hitch a frame, so they run
+        // off the UI thread and the chip shows its pending state meanwhile
+        // (which also makes a second click wait for this one).
+        self.branch_operation_pending = true;
+        cx.notify();
+        let load_cwd = cwd.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move { load_local_branches(&load_cwd) })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.branch_operation_pending = false;
+                cx.notify();
+                // The workspace may have changed while the list was read.
+                let still_here = app
+                    .current_workspace
+                    .clone()
+                    .or_else(|| std::env::current_dir().ok())
+                    .is_some_and(|now| now == cwd);
+                if !still_here || app.remote.is_some() {
+                    return;
+                }
+                match loaded {
+                    None => app.toast_warning(tr!("git.not_a_repository")),
+                    Some(LocalBranches {
+                        current,
+                        branches,
+                        error,
+                    }) => {
+                        if let Some(err) = error {
+                            app.toast_error(tr!("pickers.branch_list_failed", error = err));
+                        }
+                        app.show_branch_picker(&cwd, current, branches, window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Open the local branch picker on a list [`load_local_branches`] read.
+    fn show_branch_picker(
+        &mut self,
+        cwd: &Path,
+        current: String,
+        branches: Vec<crate::git::BranchEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace_label = sessions::workspace_label(cwd);
 
         let this = cx.weak_entity();
         let on_checkout = Box::new(move |branch: String, _window: &mut Window, cx: &mut App| {
@@ -997,5 +1035,81 @@ impl OrbitApp {
                 selector.set_catalog(models, levels, model, model_id, provider, level, cx)
             });
         }
+    }
+}
+
+/// What the local branch picker opens on, read off the UI thread.
+struct LocalBranches {
+    current: String,
+    branches: Vec<crate::git::BranchEntry>,
+    /// Listing failed: the picker still opens on the current branch alone,
+    /// and this says why in a toast.
+    error: Option<String>,
+}
+
+/// The local branch picker's Git reads. `None` when `cwd` is not a repository.
+fn load_local_branches(cwd: &Path) -> Option<LocalBranches> {
+    if !crate::git::is_repo(cwd) {
+        return None;
+    }
+    let current = crate::git::current_branch(cwd).unwrap_or_else(|| "HEAD".into());
+    let (branches, error) = match crate::git::list_branch_entries(cwd) {
+        Ok(branches) => (branches, None),
+        Err(err) => (
+            vec![crate::git::BranchEntry {
+                name: current.clone(),
+                commit_date: None,
+            }],
+            Some(err),
+        ),
+    };
+    Some(LocalBranches {
+        current,
+        branches,
+        error,
+    })
+}
+
+#[cfg(test)]
+mod branch_loader_tests {
+    use super::*;
+
+    fn scratch_dir(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "orbit-branch-loader-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&root).expect("scratch dir");
+        root
+    }
+
+    fn git(cwd: &Path, args: &[&str]) {
+        let status = crate::git::command(cwd).args(args).status().expect("git runs");
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    /// The off-thread read says "not a repository" for a plain folder, and
+    /// lists the current branch for a repository.
+    #[test]
+    fn the_branch_loader_reads_a_repository_and_refuses_a_plain_folder() {
+        let plain = scratch_dir("plain");
+        assert!(load_local_branches(&plain).is_none());
+
+        let repo = scratch_dir("repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.email", "t@example.com"]);
+        git(&repo, &["config", "user.name", "T"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        let loaded = load_local_branches(&repo).expect("a repository");
+        assert_eq!(loaded.current, "main");
+        assert!(loaded.error.is_none());
+        assert!(loaded.branches.iter().any(|entry| entry.name == "main"));
+
+        let _ = std::fs::remove_dir_all(plain);
+        let _ = std::fs::remove_dir_all(repo);
     }
 }

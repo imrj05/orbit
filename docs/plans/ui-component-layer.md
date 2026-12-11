@@ -146,7 +146,7 @@ Verified against the code, not the docs:
 
 | Layer | Where | Proof |
 |---|---|---|
-| Semantic colour roles + 13 palettes, contrast-tested | `theme.rs` | `cargo test -p orbit-pi --bin orbit-pi theme` |
+| Semantic colour roles + 14 palettes, contrast-tested | `theme.rs` | `cargo test -p orbit-pi --bin orbit-pi theme` |
 | Geometry tokens: `Radius`, `DynamicSpacing`, `TextSize`, `IconSize`, `ButtonSize`, `ElevationIndex`, `Motion` | `theme/tokens.rs` | 16 token tests |
 | Component metric modules: `button`, `list_item`, `panel`, `list`, `picker`, `popover`, `context_menu`, `toast`, `modal`, `tooltip`, `input`, `scrollbar` | `theme/tokens.rs` | resolved through `Theme`, never px literals |
 | Interaction-state vocabulary (`InteractionState` + `ControlExt` 24 treatments + `StatefulControlExt` press/disabled) | `theme/tokens.rs`, `app/helpers.rs` | **245 call sites**; raw `.hover(\|` outside `app/helpers.rs` = **0** |
@@ -380,7 +380,7 @@ cache, or a shader path for the wallpaper.
 
 **"Mod functionality" — does not exist, and is not planned under decision A.**
 
-- The 13 palettes are compiled in (`ThemeId`) — there is no user palette file.
+- The 14 palettes are compiled in (`ThemeId`) — there is no user palette file.
 - The 5 artwork effects are compiled in (`wallpaper_fx::Effect`) — not pluggable.
 - `plugins.rs` is the **pi plugin** surface (agent-side packages), unrelated to
   the UI layer.
@@ -505,7 +505,7 @@ top of them, which is why they have a contract (§3.4).
 | Surface treatment (alpha, page, glass flag) | every panel | `wallpaper::surfaces` + contrast pass | `wallpaper.rs` — unchanged |
 | Frost (backdrop blur) | cards, panes, menus, dialogs, composer | `theme.glass_sigma()` + `StyledExt::frosted_card` | `ui/style/surface.rs` (Phase 1) |
 | New-task backdrop (dither field + monogram + light) | new-task page | `backdrop.rs` (painted, own loop) | unchanged |
-| Palette / accent derivation | Settings → Appearance | `theme.rs` 13 palettes + `appearance::with_accent` | unchanged |
+| Palette / accent derivation | Settings → Appearance | `theme.rs` 14 palettes + `appearance::with_accent` | unchanged |
 
 ---
 

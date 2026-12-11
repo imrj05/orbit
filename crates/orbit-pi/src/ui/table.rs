@@ -24,7 +24,7 @@ use gpui::{
 use crate::theme::tokens::{panel, DynamicSpacing, IconSize, Radius, TextSize};
 use crate::theme::Theme;
 use crate::ui::icon::icon;
-use crate::ui::style::control::ControlExt;
+use crate::ui::style::control::{ControlExt, TipExt};
 use crate::ui::style::text::num_font;
 
 /// A body row's height. Every table height is a whole number of these plus the
@@ -46,6 +46,9 @@ pub(crate) const FILL_SLACK: f32 = 24.;
 
 /// Width the resize divider's hit area gets.
 const HANDLE_W: f32 = 5.;
+/// The sort caret's inset from a header cell's right edge, inside its
+/// [`CELL_PADDING`] so the caret never takes room from the label.
+const CARET_INSET: f32 = 4.;
 /// A column never gets narrower than this, however far it is dragged.
 pub(crate) const MIN_COL_W: f32 = 48.;
 
@@ -327,7 +330,14 @@ fn header_cell(
     let resize_end = handlers.resize_end.clone();
     // Sorted columns keep the same ink as the rest of the header; the caret
     // is what marks the active key.
+    // The full label on hover: a narrow or translated column can clip it,
+    // and the header is the only place the measure is named.
     let mut content = div()
+        .id(ElementId::Name(SharedString::from(format!(
+            "{table}-col-head-{}",
+            column.id
+        ))))
+        .tip(column.label.clone())
         .h_full()
         .when(column.fill, |cell| cell.flex_1().min_w(px(column.width)))
         .when(!column.fill, |cell| cell.w(px(column.width)).flex_none())
@@ -356,7 +366,18 @@ fn header_cell(
         );
 
     if column.sortable {
-        content = content.child(sort_caret(column.sort, theme));
+        // Out of the flow, inside the right padding: the label keeps the full
+        // content width and a numeric label stays flush with its figures.
+        content = content.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(px(CARET_INSET))
+                .flex()
+                .items_center()
+                .child(sort_caret(column.sort, theme)),
+        );
     }
 
     if column.resizable {

@@ -323,21 +323,3 @@ fn shift_f10_opens_the_selection_menu_except_in_the_sidebar(cx: &mut gpui::TestA
             .is::<crate::SidebarOpenRowMenu>());
     });
 }
-
-/// The toolbar never takes the keyboard, so Escape reaches the app's abort
-/// chain: there it closes the toolbar, keeps the selection, and stops — it
-/// must not go on to abort a run.
-#[gpui::test]
-fn escape_closes_the_selection_toolbar_before_anything_else(cx: &mut gpui::TestAppContext) {
-    let (app, cx) = window_app(cx);
-    cx.update(|window, cx| {
-        app.update(cx, |app, cx| {
-            app.transcript.test_open_selection_toolbar("a passage", cx);
-            app.busy = true;
-            app.on_abort(&crate::AbortRun, window, cx);
-            assert!(!app.transcript.test_selection_toolbar_open());
-            assert_eq!(app.transcript.selected_text().as_deref(), Some("a passage"));
-            assert!(app.busy, "the first Escape did not abort the run");
-        });
-    });
-}

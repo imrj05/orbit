@@ -18,8 +18,9 @@ use serde_json::Value;
 use crate::composer::ComposerInput;
 
 use super::aggregate::{
-    highlight_series, previous_series, Breakdown, BucketRow, ChartMetric, GroupRow, Highlight,
-    LatencyMetric, SessionRow, TimeSeries, ToolRow, Totals, UsageSnapshot,
+    highlight_series, model_spotlight, previous_series, previous_shares, Breakdown, BucketRow, ChartMetric,
+    ChartStyle, GroupRow, Highlight, LatencyMetric, ModelSpotlight, PreviousShares, SessionRow, TimeSeries,
+    ToolRow, Totals, UsageSnapshot,
 };
 use super::collect::{now_ms, UsageScanner};
 use super::model::*;
@@ -649,8 +650,13 @@ impl BreakdownSort {
     pub fn width(self) -> f32 {
         match self {
             Self::Name => 160.,
-            Self::Requests | Self::AvgResponse => 92.,
-            Self::Tokens | Self::ErrorRate => 88.,
+            // Each fits its English header beside the sort caret (which sits
+            // in the cell's padding); a longer translation truncates and the
+            // header's tooltip carries the full label.
+            Self::AvgResponse => 112.,
+            Self::ErrorRate => 96.,
+            Self::Requests => 92.,
+            Self::Tokens => 88.,
             Self::Input | Self::Output | Self::Cache | Self::Cost => 80.,
             Self::Share => 72.,
         }
@@ -787,6 +793,8 @@ pub type Close = Rc<dyn Fn(&mut Window, &mut App)>;
 pub struct UsagePage {
     scanner: UsageScanner,
     index: Option<Rc<UsageIndex>>,
+    /// Full-catalog ordinals, rebuilt only when a scan arrives; never colors.
+    model_color_slots: Vec<usize>,
     snapshot: Option<Rc<UsageSnapshot>>,
     /// The snapshot no longer matches the filter or the index.
     dirty: bool,
@@ -817,6 +825,8 @@ pub struct UsagePage {
     hidden_columns: Vec<SessionSort>,
     /// Which latency register the response-time chart plots (§20).
     latency_metric: LatencyMetric,
+    /// Bars or area for the timeline (persisted).
+    chart_style: ChartStyle,
     /// Which column the breakdown data table orders on, and its direction.
     breakdown_sort: BreakdownSort,
     breakdown_sort_desc: bool,
@@ -871,6 +881,14 @@ pub struct UsagePage {
     /// Whether the trend also draws the previous window, and that line.
     compare_previous: bool,
     previous_series: Option<Rc<TimeSeries>>,
+    /// The model the spotlight reads, when the user picked one; `None` reads
+    /// the range's top model. Transient, like the trend highlight.
+    spotlight_model: Option<u16>,
+    /// The spotlight for the current snapshot, and the bar under the pointer.
+    spotlight: Option<Rc<ModelSpotlight>>,
+    spotlight_hover: Option<usize>,
+    /// Each breakdown row's tokens in the window before the range.
+    previous_shares: Option<Rc<PreviousShares>>,
     loading: bool,
     refreshing: bool,
     /// The refresh the user asked for, if one is showing feedback: set by the
@@ -984,6 +1002,7 @@ impl UsagePage {
         Self {
             scanner: UsageScanner::start(),
             index: None,
+            model_color_slots: Vec::new(),
             snapshot: None,
             dirty: true,
             filter: UsageFilter::new(range),
@@ -1005,6 +1024,7 @@ impl UsagePage {
             hidden_columns: prefs.hidden_columns.clone(),
             latency_metric: LatencyMetric::parse(&prefs.latency_metric)
                 .unwrap_or(LatencyMetric::Average),
+            chart_style: ChartStyle::parse(&prefs.chart_style).unwrap_or(ChartStyle::Bars),
             breakdown_sort: BreakdownSort::parse(&prefs.breakdown_sort)
                 .unwrap_or(BreakdownSort::Tokens),
             breakdown_sort_desc: prefs.breakdown_sort_desc,
@@ -1035,6 +1055,10 @@ impl UsagePage {
             trend_highlight_series: None,
             compare_previous: false,
             previous_series: None,
+            spotlight_model: None,
+            spotlight: None,
+            spotlight_hover: None,
+            previous_shares: None,
             loading: true,
             refreshing: false,
             user_refresh: None,
@@ -1118,6 +1142,7 @@ impl UsagePage {
             };
             let index = Rc::new(index);
             self.prune_filter(&index);
+            self.model_color_slots = model_color_slots(&index);
             self.index = Some(index);
             self.dirty = true;
             changed = true;
@@ -1223,6 +1248,10 @@ impl UsagePage {
                 &snapshot.series,
             ))
         });
+        self.spotlight = model_spotlight(&index, &self.filter, &snapshot, self.spotlight_model)
+            .map(Rc::new);
+        self.spotlight_hover = None;
+        self.previous_shares = previous_shares(&index, &self.filter).map(Rc::new);
         self.snapshot = Some(Rc::new(snapshot));
         self.refresh_previous_series();
     }
@@ -1255,6 +1284,64 @@ impl UsagePage {
         }
         self.compare_previous = on;
         self.refresh_previous_series();
+        cx.notify();
+    }
+
+    /// Bars or area for the timeline.
+    pub fn chart_style(&self) -> ChartStyle {
+        self.chart_style
+    }
+
+    pub fn set_chart_style(&mut self, style: ChartStyle, cx: &mut Context<Self>) {
+        if self.chart_style == style {
+            return;
+        }
+        self.chart_style = style;
+        self.persist();
+        cx.notify();
+    }
+
+    pub(super) fn model_color_slot(&self, model: u16) -> Option<usize> {
+        self.model_color_slots.get(model as usize).copied()
+    }
+
+    /// The model spotlight for the current snapshot, if the range has a model.
+    pub fn spotlight(&self) -> Option<&ModelSpotlight> {
+        self.spotlight.as_deref()
+    }
+
+    /// Each breakdown row's tokens in the window before the range, when the
+    /// range has one.
+    pub fn previous_shares(&self) -> Option<&PreviousShares> {
+        self.previous_shares.as_deref()
+    }
+
+    /// The spotlight bar under the pointer.
+    pub fn spotlight_hover(&self) -> Option<usize> {
+        self.spotlight_hover
+    }
+
+    pub fn set_spotlight_hover(&mut self, bucket: Option<usize>, cx: &mut Context<Self>) {
+        if self.spotlight_hover != bucket {
+            self.spotlight_hover = bucket;
+            cx.notify();
+        }
+    }
+
+    /// Read another model in the spotlight. Only the spotlight is recomputed;
+    /// the snapshot is untouched.
+    pub fn set_spotlight_model(&mut self, model: u16, cx: &mut Context<Self>) {
+        if self.spotlight.as_ref().is_some_and(|spot| spot.model == model) {
+            return;
+        }
+        self.spotlight_model = Some(model);
+        self.spotlight_hover = None;
+        self.spotlight = match (self.index.as_ref(), self.snapshot.as_ref()) {
+            (Some(index), Some(snapshot)) => {
+                model_spotlight(index, &self.filter, snapshot, Some(model)).map(Rc::new)
+            }
+            _ => None,
+        };
         cx.notify();
     }
 
@@ -2236,24 +2323,17 @@ impl UsagePage {
     fn filtered_breakdown_rows(&self, breakdown: &Breakdown, cx: &App) -> Vec<GroupRow> {
         let needle = self.breakdown_search.read(cx).text().trim().to_lowercase();
         let mut rows = self.sorted_breakdown_rows(breakdown);
-        if !needle.is_empty() {
-            rows.retain(|row| {
-                row.label.to_lowercase().contains(&needle)
-                    || row
-                        .sub
-                        .as_deref()
-                        .is_some_and(|sub| sub.to_lowercase().contains(&needle))
-            });
-        }
+        rows.retain(|row| breakdown_row_matches(row, &needle));
         rows
     }
 
-    /// The ranked top rows of one token dimension for its chart: the filtered
-    /// set, still in rank order, trimmed to `limit`.
+    /// The ranked top rows of one token dimension for its chart: the search
+    /// narrows them, but they stay in the aggregate's token ranking whatever
+    /// the table below is sorted by, so the chart always shows the biggest
+    /// consumers first.
     pub fn breakdown_top(&self, breakdown: &Breakdown, limit: usize, cx: &App) -> Vec<GroupRow> {
-        let mut rows = self.filtered_breakdown_rows(breakdown, cx);
-        rows.truncate(limit);
-        rows
+        let needle = self.breakdown_search.read(cx).text().trim().to_lowercase();
+        ranked_breakdown_top(breakdown, &needle, limit)
     }
 
     /// The filtered, paged rows of one token dimension, with totals over the
@@ -2480,6 +2560,7 @@ impl UsagePage {
             session_sort_desc: self.session_sort_desc,
             page_size: self.page_size,
             latency_metric: self.latency_metric.as_str().to_string(),
+            chart_style: self.chart_style.as_str().to_string(),
             hidden_columns: self.hidden_columns.clone(),
             breakdown_tab: self.breakdown_tab.as_str().to_string(),
             breakdown_sort: self.breakdown_sort.as_str().to_string(),
@@ -2501,6 +2582,7 @@ struct Prefs {
     session_sort_desc: bool,
     page_size: usize,
     latency_metric: String,
+    chart_style: String,
     hidden_columns: Vec<SessionSort>,
     breakdown_tab: String,
     breakdown_sort: String,
@@ -2519,6 +2601,7 @@ impl Default for Prefs {
             session_sort_desc: false,
             page_size: DEFAULT_PAGE_SIZE,
             latency_metric: String::new(),
+            chart_style: String::new(),
             hidden_columns: DEFAULT_HIDDEN_SESSION_COLUMNS.to_vec(),
             breakdown_tab: String::new(),
             breakdown_sort: String::new(),
@@ -2594,6 +2677,7 @@ impl Prefs {
             page_size,
             latency_metric: text("latency_metric")
                 .unwrap_or_else(|| LatencyMetric::Average.as_str().to_string()),
+            chart_style: text("chart_style").unwrap_or_default(),
             hidden_columns,
             breakdown_tab: text("breakdown_tab").unwrap_or_default(),
             breakdown_sort: text("breakdown_sort").unwrap_or_default(),
@@ -2619,6 +2703,7 @@ impl Prefs {
             "session_sort_desc": self.session_sort_desc,
             "page_size": self.page_size,
             "latency_metric": self.latency_metric,
+            "chart_style": self.chart_style,
             "session_columns_version": SESSION_COLUMNS_VERSION,
             "hidden_columns": self
                 .hidden_columns
@@ -2632,4 +2717,27 @@ impl Prefs {
         });
         let _ = std::fs::write(path, payload.to_string());
     }
+}
+
+/// Whether a breakdown row matches the breakdown search (already lowercased
+/// and trimmed; empty matches every row): its label or its secondary line.
+fn breakdown_row_matches(row: &GroupRow, needle: &str) -> bool {
+    needle.is_empty()
+        || row.label.to_lowercase().contains(needle)
+        || row
+            .sub
+            .as_deref()
+            .is_some_and(|sub| sub.to_lowercase().contains(needle))
+}
+
+/// The chart's rows: the first `limit` matches in the aggregate's own token
+/// ranking (`Breakdown::rows` is sorted by total), never the table's sort.
+pub(super) fn ranked_breakdown_top(breakdown: &Breakdown, needle: &str, limit: usize) -> Vec<GroupRow> {
+    breakdown
+        .rows
+        .iter()
+        .filter(|row| breakdown_row_matches(row, needle))
+        .take(limit)
+        .cloned()
+        .collect()
 }

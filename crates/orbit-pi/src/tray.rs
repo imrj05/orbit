@@ -24,6 +24,8 @@
 
 use std::sync::Mutex;
 
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
+
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -105,11 +107,27 @@ pub const fn supported() -> bool {
 }
 
 /// A click on the icon or one of its menu items.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TrayEvent {
     Show,
     NewTask,
     Quit,
+    /// A primary click on the icon itself: open the usage panel under it, or
+    /// close it if it is open (macOS). `None` when AppKit gave no frame to
+    /// anchor to.
+    TogglePanel(Option<PanelAnchor>),
+}
+
+/// Where the status item sits, in points relative to the top-left of the
+/// display it is on — the frame the usage panel hangs from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PanelAnchor {
+    /// The display's id, as `u32::from(gpui::DisplayId)` reports it.
+    pub display: u32,
+    pub x: f32,
+    pub width: f32,
+    /// The item's bottom edge: the bottom of the menu bar.
+    pub bottom: f32,
 }
 
 /// The icon's menu and tooltip, already translated.
@@ -123,11 +141,54 @@ pub struct TrayLabels {
 
 static EVENTS: Mutex<Vec<TrayEvent>> = Mutex::new(Vec::new());
 
+/// Wakes the app's tray listener the moment a click lands, so the panel opens
+/// on the click rather than on the next heartbeat (up to 250 ms later while
+/// Orbit idles in the background).
+static WAKER: Mutex<Option<UnboundedSender<()>>> = Mutex::new(None);
+
 /// Called by the platform backends from their click handlers.
 fn push(event: TrayEvent) {
     if let Ok(mut events) = EVENTS.lock() {
         events.push(event);
     }
+    if let Ok(waker) = WAKER.lock() {
+        if let Some(waker) = waker.as_ref() {
+            // A closed receiver only means the app is quitting; the queue
+            // above still holds the event for the heartbeat.
+            let _ = waker.unbounded_send(());
+        }
+    }
+}
+
+/// A stream that yields once per click; the caller drains [`drain`] on each.
+/// A second call replaces the first listener.
+pub fn subscribe() -> UnboundedReceiver<()> {
+    let (sender, receiver) = futures::channel::mpsc::unbounded();
+    if let Ok(mut waker) = WAKER.lock() {
+        *waker = Some(sender);
+    }
+    receiver
+}
+
+/// The status item's title beside its icon (the headline quota, `62%`), or
+/// icon only for `None`, and the headline window's used fraction for the
+/// icon's dial (`None` keeps the plain Orbit mark). macOS only: a Windows or
+/// Linux tray icon has no title, and its tooltip already names the app.
+pub fn set_status(text: Option<&str>, fraction: Option<f32>) {
+    #[cfg(target_os = "macos")]
+    macos::set_status(text, fraction);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (text, fraction);
+}
+
+/// Pin a panel window's top edge while it takes `height` (macOS keeps a
+/// window's bottom edge when its content size changes, which would slide a
+/// panel hanging from the menu bar up and down as it fits its content).
+pub fn fit_panel_height(window: &gpui::Window, height: f32) {
+    #[cfg(target_os = "macos")]
+    macos::fit_panel_height(window, height);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, height);
 }
 
 /// Take the clicks that arrived since the last heartbeat.

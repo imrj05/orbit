@@ -27,6 +27,37 @@ impl OrbitApp {
     /// `PI_BIN` points at a custom build — a user-managed binary is never
     /// touched. pi's own offline switch (`PI_OFFLINE`) skips the check the
     /// same way it skips pi's.
+    /// Fill in the dependencies' versions off the UI thread. Launch only
+    /// locates them ([`onboarding::locate_dependencies`]); the `--version`
+    /// spawns run here, so the first frame never waits on a Node boot.
+    pub(super) fn load_dependency_versions(&mut self, cx: &mut Context<Self>) {
+        // Tests build many apps and drive them step by step; a probe that
+        // spawns real processes and lands at an arbitrary point would make
+        // them racy. The probe's own logic is covered in `onboarding`.
+        if cfg!(test) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let versions = cx
+                .background_executor()
+                .spawn(async { onboarding::dependency_versions() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                onboarding::fill_versions(&mut app.deps, &versions);
+                // A reinstall since launch reports through its own probe;
+                // only fill a version nothing else has set.
+                if app.pi_install.version.is_none() && app.pi_install.installed() {
+                    app.pi_install.version = versions
+                        .iter()
+                        .find(|(bin, _)| *bin == "pi")
+                        .and_then(|(_, version)| version.clone());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn check_pi_update_on_launch(&mut self, cx: &mut Context<Self>) {
         if std::env::var_os(orbit_rpc::PI_BIN_ENV).is_some_and(|bin| !bin.is_empty()) {
             return;
@@ -38,10 +69,16 @@ impl OrbitApp {
         if !self.pi_install.installed() {
             return;
         }
-        let before = self.pi_install.version.clone().unwrap_or_default();
 
         cx.spawn(async move |this, cx| {
             Timer::after(PI_CHECK_DELAY).await;
+            // Read after the delay: the launch version probe runs off-thread
+            // (`load_dependency_versions`) and has landed by now.
+            let Ok(before) =
+                this.update(cx, |app, _| app.pi_install.version.clone().unwrap_or_default())
+            else {
+                return;
+            };
             let (latest, installation) = cx
                 .background_executor()
                 .spawn(async { (pi_update::latest_version(), pi_install::detect()) })

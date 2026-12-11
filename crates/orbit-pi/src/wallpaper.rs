@@ -176,7 +176,11 @@ impl Default for WallpaperSettings {
             bottom_fade: false,
             blur: 0.0,
             dim: 0.15,
-            card_opacity: 0.82,
+            // Light enough that the picture reads through the glass panes
+            // (sidebar, chat column, docks, terminal); text-bearing cards still
+            // rise to their contrast floor over the actual image
+            // (`surfaces`), so this never costs legibility.
+            card_opacity: 0.6,
             derive_accent: true,
             glass: true,
         }

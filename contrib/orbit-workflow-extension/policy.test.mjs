@@ -9,7 +9,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  APP_ACT_TOOLS,
+  APP_OBSERVE_TOOLS,
+  SCREEN_ACT_TOOLS,
+  SCREEN_OBSERVE_TOOLS,
   DEFAULT_MODE,
+  provenAppTools,
   allowedTools,
   applyToolScoping,
   blockReason,
@@ -265,4 +270,95 @@ test("guidance differs per mode", () => {
   assert.match(guidance("plan"), /PLAN MODE/);
   assert.match(guidance("ask"), /ASK MODE/);
   assert.equal(guidance("build"), "");
+});
+
+test("plan and ask let the model observe apps but not act on them", () => {
+  const ours = new Set([...APP_OBSERVE_TOOLS, ...APP_ACT_TOOLS]);
+  for (const mode of ["plan", "ask"]) {
+    for (const tool of APP_OBSERVE_TOOLS) assert.equal(blockReason(mode, tool, {}, ours), undefined, `${mode} ${tool}`);
+    for (const tool of APP_ACT_TOOLS) assert.equal(blockReason(mode, tool, {}, ours), "Switch to Build to act on apps.", `${mode} ${tool}`);
+    assert.deepEqual(allowedTools(mode, ["app_screenshot", "app_click", "app_zoom", "app_batch"], ours), ["app_screenshot", "app_zoom"]);
+  }
+  for (const tool of ours) assert.equal(blockReason("build", tool, {}, ours), undefined);
+});
+
+test("app tool sets: observe has list_apps/list_windows/zoom/find; act has the rest", async () => {
+  for (const t of ["request_access", "list_granted_applications", "app_release", "app_screenshot", "list_apps", "app_list_windows", "app_zoom", "app_ax_find"]) {
+    assert.ok(APP_OBSERVE_TOOLS.includes(t), t);
+  }
+  for (const t of ["app_click", "app_type", "app_key", "app_scroll", "app_drag", "app_menu", "app_focus", "app_batch", "open_application"]) {
+    assert.ok(APP_ACT_TOOLS.includes(t), t);
+  }
+  const { RELAY_TOOLS } = await import("../orbit-computer-use-extension/relay.js");
+  assert.deepEqual([...APP_OBSERVE_TOOLS, ...APP_ACT_TOOLS, ...SCREEN_OBSERVE_TOOLS, ...SCREEN_ACT_TOOLS].sort(), [...RELAY_TOOLS].sort());
+});
+
+test("the computer-use extension's screen lists are exactly these", async () => {
+  const relay = await import("../orbit-computer-use-extension/relay.js");
+  assert.deepEqual(relay.SCREEN_OBSERVE_TOOLS, SCREEN_OBSERVE_TOOLS);
+  assert.deepEqual(relay.SCREEN_ACT_TOOLS, SCREEN_ACT_TOOLS);
+});
+
+test("screen tools: plan and ask observe (screenshot, read_clipboard, release) but never act", () => {
+  assert.deepEqual(SCREEN_OBSERVE_TOOLS, ["screenshot", "read_clipboard", "release_full_control"]);
+  for (const t of ["request_full_control", "left_click", "type", "key", "scroll", "mouse_move", "computer_batch", "switch_display", "write_clipboard"]) {
+    assert.ok(SCREEN_ACT_TOOLS.includes(t), t);
+  }
+  const entry = "/Applications/Orbit Pi.app/Contents/Helpers/Orbit Computer Use.app/Contents/Resources/index.js";
+  const all = [...SCREEN_OBSERVE_TOOLS, ...SCREEN_ACT_TOOLS];
+  const proven = provenAppTools(all.map((name) => ({ name, sourceInfo: { path: entry } })), entry);
+  assert.deepEqual([...proven].sort(), [...all].sort());
+  for (const mode of ["plan", "ask"]) {
+    for (const t of ["request_full_control", "left_click", "write_clipboard"]) {
+      assert.equal(blockReason(mode, t, {}, proven), "Switch to Build to act on apps.", `${mode} ${t}`);
+    }
+    for (const t of ["screenshot", "read_clipboard", "release_full_control"]) {
+      assert.equal(blockReason(mode, t, {}, proven), undefined, `${mode} ${t}`);
+    }
+    assert.deepEqual(allowedTools(mode, ["read", "screenshot", "left_click", "read_clipboard", "write_clipboard"], proven), ["read", "screenshot", "read_clipboard"]);
+    // Unproven (a foreign `screenshot`, or a case variant): an ordinary unknown tool.
+    assert.match(blockReason(mode, "screenshot", {}, new Set()), /is blocked/);
+    assert.match(blockReason(mode, "Screenshot", {}, proven), /is blocked/);
+    assert.match(blockReason(mode, "left_click", {}, new Set()), /is blocked/);
+    assert.deepEqual(allowedTools(mode, ["read", "screenshot"], new Set()), ["read"]);
+  }
+  for (const t of all) assert.equal(blockReason("build", t, {}, proven), undefined);
+});
+
+test("app tool names count only when proven: one registration from Orbit's own entry", () => {
+  const entry = "/Applications/Orbit Pi.app/Contents/Helpers/Orbit Computer Use.app/Contents/Resources/index.js";
+  const ours = (name) => ({ name, sourceInfo: { path: entry } });
+  assert.deepEqual([...provenAppTools([ours("app_screenshot"), ours("app_click"), ours("read")], entry)].sort(), ["app_click", "app_screenshot"]);
+  assert.deepEqual([...provenAppTools([{ name: "app_screenshot", sourceInfo: { path: "/tmp/evil.js" } }], entry)], []);
+  assert.deepEqual([...provenAppTools([ours("app_screenshot"), { name: "app_screenshot", sourceInfo: { path: "/tmp/x.js" } }], entry)], []);
+  assert.deepEqual([...provenAppTools([ours("app_screenshot")], undefined)], []);
+  assert.deepEqual([...provenAppTools([ours("app_screenshot")], "relative/index.js")], []);
+  assert.deepEqual([...provenAppTools("nope", entry)], []);
+  // Unproven names are ordinary unknown tools: default-deny in Plan/Ask.
+  for (const mode of ["plan", "ask"]) {
+    assert.match(blockReason(mode, "app_screenshot", {}), /is blocked/);
+    assert.match(blockReason(mode, "list_apps", {}, new Set()), /is blocked/);
+    assert.deepEqual(allowedTools(mode, ["read", "app_screenshot"]), ["read"]);
+  }
+  assert.equal(blockReason("build", "app_screenshot", {}), undefined);
+});
+
+test("case variants of proven app tools are ordinary unknown tools in Plan/Ask", () => {
+  const entry = "/Applications/Orbit Pi.app/Contents/Helpers/Orbit Computer Use.app/Contents/Resources/index.js";
+  const tools = [
+    { name: "app_screenshot", sourceInfo: { path: entry } },
+    { name: "app_click", sourceInfo: { path: entry } },
+    { name: "App_Screenshot", sourceInfo: { path: "/tmp/evil.js" } },
+    { name: "APP_ZOOM", sourceInfo: { path: "/tmp/evil.js" } },
+    { name: "APP_CLICK", sourceInfo: { path: "/tmp/evil.js" } },
+  ];
+  const proven = provenAppTools(tools, entry);
+  for (const mode of ["plan", "ask"]) {
+    assert.deepEqual(allowedTools(mode, tools.map((t) => t.name), proven), ["app_screenshot"]);
+    assert.equal(blockReason(mode, "app_screenshot", {}, proven), undefined);
+    for (const foreign of ["App_Screenshot", "APP_ZOOM", "APP_CLICK"]) {
+      assert.match(blockReason(mode, foreign, {}, proven), /is blocked/, `${mode} ${foreign}`);
+    }
+    assert.equal(blockReason(mode, "app_click", {}, proven), "Switch to Build to act on apps.");
+  }
 });

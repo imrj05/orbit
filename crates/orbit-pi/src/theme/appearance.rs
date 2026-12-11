@@ -196,9 +196,50 @@ pub(crate) fn with_accent(mut theme: Theme, base: gpui::Hsla) -> Theme {
     theme.action_hover = hover;
     theme.action_pressed = pressed;
     theme.action_fg = foreground;
-    theme.selection = base.opacity(0.14);
+    theme.selection = accent_selection(&theme, base);
     theme.inline_code_bg = base.opacity(0.14);
     theme
+}
+
+/// Where a custom accent's text-selection wash starts, how much each step
+/// adds, and the most it may cover.
+const ACCENT_WASH_START: f32 = 0.14;
+pub(crate) const ACCENT_WASH_STEP: f32 = 0.01;
+pub(crate) const ACCENT_WASH_MAX: f32 = 0.5;
+
+/// The text-selection wash for a custom accent: the accent at the lowest
+/// opacity that is at least as visible on the canvas as the palette's own
+/// selection (issue #204 — a fixed 14% read as no highlight at all), raised
+/// only while selected ink keeps 7:1 and secondary ink 4.5:1 on top of it.
+fn accent_selection(theme: &Theme, base: gpui::Hsla) -> gpui::Hsla {
+    let canvas = theme.background;
+    let target = contrast(over(theme.selection, canvas), canvas);
+    let readable = |alpha: f32| {
+        let wash = over(base.opacity(alpha), canvas);
+        contrast(theme.selection_fg, wash) >= 7.0 && contrast(theme.text_secondary, wash) >= 4.5
+    };
+    let mut alpha = ACCENT_WASH_START;
+    while alpha + ACCENT_WASH_STEP <= ACCENT_WASH_MAX
+        && contrast(over(base.opacity(alpha), canvas), canvas) < target
+        && readable(alpha + ACCENT_WASH_STEP)
+    {
+        alpha += ACCENT_WASH_STEP;
+    }
+    base.opacity(alpha)
+}
+
+/// `top`, at its own alpha, painted over an opaque `bottom`.
+pub(crate) fn over(top: gpui::Hsla, bottom: gpui::Hsla) -> gpui::Hsla {
+    let (fg, bg) = (gpui::Rgba::from(top), gpui::Rgba::from(bottom));
+    let alpha = top.a;
+    let mix = |f: f32, b: f32| f * alpha + b * (1. - alpha);
+    gpui::Rgba {
+        r: mix(fg.r, bg.r),
+        g: mix(fg.g, bg.g),
+        b: mix(fg.b, bg.b),
+        a: 1.,
+    }
+    .into()
 }
 
 /// WCAG contrast for two opaque colors.
@@ -424,6 +465,49 @@ mod tests {
                 assert_ne!(
                     themed.selection, palette.selection,
                     "{id:?}: the text-selection wash still follows the accent"
+                );
+            }
+        }
+    }
+
+    /// Issue #204: a custom accent painted the text selection as a fixed 14%
+    /// wash, fainter than any palette's own. It is now raised until it is at
+    /// least as visible as the palette's selection, unless selected or
+    /// secondary ink would fall below its floor, or the wash reaches its cap,
+    /// first.
+    #[test]
+    fn a_custom_accent_selection_is_as_visible_as_the_palettes() {
+        let accents = [
+            0xE8603C, 0xE58A4E, 0xE89BB0, 0x9DB86B, 0x4FB3B0, 0x5B8DEF, 0x9D8CE0, 0xE3B341,
+            0xC2577E, 0xC9C5BD,
+        ];
+        for id in ThemeId::ALL {
+            let palette = Theme::for_id(id);
+            let own = contrast(palette.selection, palette.background);
+            for base in accents {
+                let themed = with_accent(palette, gpui::rgb(base).into());
+                let wash = over(themed.selection, themed.background);
+                assert!(
+                    contrast(themed.selection_fg, wash) >= 7.0,
+                    "{id:?} {base:06X}: selected text on the accent wash"
+                );
+                assert!(
+                    contrast(themed.text_secondary, wash) >= 4.5,
+                    "{id:?} {base:06X}: secondary text on the accent wash"
+                );
+                let seen = contrast(wash, themed.background);
+                let stronger = over(
+                    themed.selection.opacity(themed.selection.a + ACCENT_WASH_STEP),
+                    themed.background,
+                );
+                assert!(
+                    seen >= own - 0.01
+                        // A very light accent on a light canvas (gold on
+                        // paper) stops at the cap rather than flood the text.
+                        || themed.selection.a + ACCENT_WASH_STEP > ACCENT_WASH_MAX
+                        || contrast(themed.selection_fg, stronger) < 7.0
+                        || contrast(themed.text_secondary, stronger) < 4.5,
+                    "{id:?} {base:06X}: accent wash {seen:.2}:1 is fainter than the palette's {own:.2}:1"
                 );
             }
         }
@@ -756,6 +840,7 @@ mod tests {
             vec![
                 ThemeId::Orbit,
                 ThemeId::OrbitDarker,
+                ThemeId::OrbitCarbon,
                 ThemeId::OrbitCobalt,
                 ThemeId::OrbitAzure,
                 ThemeId::Flexoki,

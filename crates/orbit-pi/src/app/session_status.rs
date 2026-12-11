@@ -235,7 +235,11 @@ impl super::OrbitApp {
         for (path, parked) in &self.lives {
             statuses.insert(path.clone(), parked.execution.status());
         }
-        if let Some(path) = &self.current_session_path {
+        if let Some(path) = self
+            .current_session_path
+            .as_ref()
+            .filter(|_| self.remote.is_none())
+        {
             statuses.insert(path.clone(), self.execution.status());
         }
         statuses

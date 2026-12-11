@@ -825,12 +825,34 @@ fn write_json_secure(path: &Path, root: &Value) -> Result<(), String> {
 /// Human label for a provider id (`amazon-bedrock` → `Amazon Bedrock`), with
 /// the handful of brands that don't title-case cleanly spelled out.
 pub(crate) fn provider_display_name(id: &str) -> String {
+    provider_display_name_tagged(id, crate::provider_accounts::has_extra_accounts)
+}
+
+/// [`provider_display_name`] with the "this provider has extra accounts" test
+/// passed in, so a label can be checked without the published store.
+fn provider_display_name_tagged(id: &str, has_extra_accounts: impl Fn(&str) -> bool) -> String {
     // An extra account of a provider (`openai-codex~work`): the provider's own
     // name and the account's.
     if let Some((base, slug)) = crate::provider_accounts::split_alias(id) {
         let label = crate::provider_accounts::alias_label(id).unwrap_or_else(|| slug.to_string());
-        return format!("{} · {label}", provider_display_name(base));
+        // The plain provider name: the base id has its own account tag below,
+        // and one account carries one tag.
+        return format!("{} · {label}", provider_name(base));
     }
+    let name = provider_name(id);
+    // A bare id beside extra accounts is pi's own credential for that
+    // provider — the Default account, not the whole provider. Saying so is
+    // what tells `ChatGPT (Codex) · Default` from `ChatGPT (Codex) · Work`.
+    if has_extra_accounts(id) {
+        return format!("{name} · {}", tr!("providers.default_account"));
+    }
+    name
+}
+
+/// A provider's plain name, without an account tag. Used where the id names a
+/// provider that is not described by the local accounts store (a remote host's
+/// providers), so no Default tag is claimed for a credential it cannot see.
+pub(crate) fn provider_name(id: &str) -> String {
     if let Some(provider) = builtin(id) {
         return provider.name.to_string();
     }
@@ -1084,6 +1106,27 @@ mod tests {
             provider_display_name("qwen-token-plan-individual"),
             "Qwen Token Plan (Individual)"
         );
+    }
+
+    /// A provider's own credential sits in pi's `auth.json` under the bare id,
+    /// so beside an extra account (`openai-codex~work`) its label has to say
+    /// which of the two it is. Only then: a provider with no accounts keeps its
+    /// plain name, and an account alias never picks up the tag twice.
+    #[test]
+    fn an_account_beside_extra_accounts_is_tagged_default() {
+        let tagged =
+            |id: &str| provider_display_name_tagged(id, |provider| provider == "openai-codex");
+        assert_eq!(tagged("openai-codex"), "ChatGPT (Codex) · Default");
+        // An alias never carries the tag itself. A slug no store knows keeps
+        // this independent of whatever account names the machine holds.
+        assert_eq!(
+            tagged("openai-codex~tag-test"),
+            "ChatGPT (Codex) · tag-test"
+        );
+        assert_eq!(tagged("anthropic"), "Anthropic");
+        // No extra accounts: nothing to tell apart, so nothing is added.
+        let plain = |id: &str| provider_display_name_tagged(id, |_| false);
+        assert_eq!(plain("openai-codex"), "ChatGPT (Codex)");
     }
 
     #[test]

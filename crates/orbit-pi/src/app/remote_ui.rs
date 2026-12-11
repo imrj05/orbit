@@ -36,6 +36,12 @@ impl OrbitApp {
         let decision = self.project_trust_for(workspace);
         self.prompt_for_unknown_trust(workspace, decision);
         let approve_project = decision.is_trusted();
+        // Every caller replaces the active client with this spawn's result
+        // (or clears it on failure), so the host paired with the outgoing
+        // client goes now: dropping it revokes every grant. A remote session
+        // never gets a host.
+        #[cfg(target_os = "macos")]
+        self.drop_computer_host();
         match &self.remote {
             Some(host) => {
                 let secret = self.remote_secret(host);
@@ -56,13 +62,25 @@ impl OrbitApp {
                 } else {
                     Vec::new()
                 };
-                self.extensions.spawn_with_accounts(
+                #[cfg(target_os = "macos")]
+                let computer = super::computer_use_ui::start_host(&self.extensions);
+                #[cfg(target_os = "macos")]
+                let computer_socket = computer.as_ref().map(|host| host.socket_path());
+                #[cfg(not(target_os = "macos"))]
+                let computer_socket: Option<&Path> = None;
+                let client = self.extensions.spawn_with_accounts(
                     workspace,
                     apply_default,
                     &mcp_env,
                     &routes,
                     approve_project,
-                )
+                    computer_socket,
+                )?;
+                #[cfg(target_os = "macos")]
+                {
+                    self.computer = super::computer_use_ui::pair_host(computer, Some(&client));
+                }
+                Ok(client)
             }
         }
     }

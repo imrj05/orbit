@@ -26,6 +26,7 @@ import {
   formatUsage,
   newChildState,
   parseRecord,
+  resolvePiLauncher,
   runContent,
   runDetails,
   totalUsage,
@@ -531,4 +532,53 @@ test("a step with no output keeps the payload shape it always had", () => {
   applyEvent(state, { type: "tool_execution_start", toolCallId: "t1", toolName: "read", args: {} });
   applyEvent(state, { type: "tool_execution_end", toolCallId: "t1", toolName: "read", result: {} });
   assert.equal("output" in childDetails(state).steps[0], false);
+});
+
+// Issue #205: on Windows npm installs pi as a `pi.cmd` shim, which Node's
+// `spawn` cannot run without a shell, so every child died before writing a
+// line. Inside the parent pi, `process.execPath` + `process.argv[1]` are the
+// runtime and the very script that pi is, so the child starts the same pi.
+test("on Windows the child runs pi's own script with the parent's runtime", () => {
+  const script = "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\bundle\\cli.js";
+  assert.deepEqual(
+    resolvePiLauncher({
+      platform: "win32",
+      execPath: "C:\\Program Files\\nodejs\\node.exe",
+      script,
+      isFile: (file) => file === script,
+    }),
+    { command: "C:\\Program Files\\nodejs\\node.exe", args: [script] },
+  );
+});
+
+test("on Windows without a script on disk the child falls back to pi on PATH", () => {
+  // A single-file build has no script beside it; `pi.exe` on PATH still works.
+  for (const script of [undefined, "", "B:\\~BUN\\root\\cli.js", "C:\\pi\\pi.exe"]) {
+    assert.deepEqual(
+      resolvePiLauncher({ platform: "win32", execPath: "C:\\pi\\pi.exe", script, isFile: () => false }),
+      { command: "pi", args: [] },
+      `script ${script}`,
+    );
+  }
+  assert.deepEqual(
+    resolvePiLauncher({ platform: "win32", execPath: "C:\\pi\\pi.exe", script: "C:\\pi\\pi.exe", isFile: () => true }),
+    { command: "pi", args: [] },
+    "only a JavaScript entry point is run through the runtime",
+  );
+});
+
+test("off Windows the child keeps launching pi from PATH", () => {
+  for (const platform of ["darwin", "linux"]) {
+    assert.deepEqual(
+      resolvePiLauncher({ platform, execPath: "/usr/bin/node", script: "/opt/pi/cli.js", isFile: () => true }),
+      { command: "pi", args: [] },
+    );
+  }
+});
+
+test("an explicit pi binary always wins", () => {
+  assert.deepEqual(
+    resolvePiLauncher({ platform: "win32", execPath: "node.exe", script: "cli.js", isFile: () => true, override: "C:\\tools\\pi.exe" }),
+    { command: "C:\\tools\\pi.exe", args: [] },
+  );
 });

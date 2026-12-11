@@ -109,6 +109,19 @@ rectangle. `WrappedLine::paint_background_with_chips` and
 every existing call passes no chip and paints exactly as upstream. Paint-only:
 glyph positions never move. Replay these two files when re-vendoring.
 
+## 7. `src/platform/windows/events.rs` — the end of an IME composition
+
+Upstream handles `WM_IME_COMPOSITION` but never `WM_IME_ENDCOMPOSITION`, and its
+`WM_INPUTLANGCHANGE` handler only reloads the keyboard layout. A view that keeps
+an IME session open across an empty preedit (Orbit's composer does, for Sogou,
+issue #100) therefore never learns the session ended when the user switched
+input language mid-composition. It went on reporting a marked span, so
+`handle_keydown_msg` sent every key to `TranslateMessage`: Backspace, Ctrl+C
+and Ctrl+V came back as control characters and were dropped until a committed
+character reached `replace_text_in_range` (issue #206). Both messages now call
+`unmark_text` on the input handler; `WM_IME_ENDCOMPOSITION` still returns
+`None` so `DefWindowProc` runs as before. Replay this file when re-vendoring.
+
 ## Re-verifying a re-vendor
 
 - `cargo clippy --lib -p gpui --no-deps -- -D warnings` is clean, so the

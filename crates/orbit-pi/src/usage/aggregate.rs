@@ -293,6 +293,36 @@ impl ChartMetric {
     }
 }
 
+/// How the timeline draws its buckets: a filled area under a smooth line, or
+/// one bar per bucket. Same data, same readout; only the mark changes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChartStyle {
+    Bars,
+    Area,
+}
+
+impl ChartStyle {
+    pub const ALL: [Self; 2] = [Self::Bars, Self::Area];
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Bars => tr!("usage.chart_style_bars"),
+            Self::Area => tr!("usage.chart_style_area"),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bars => "bars",
+            Self::Area => "area",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|style| style.as_str() == raw.trim())
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct SeriesPoint {
     pub start_ms: i64,
@@ -314,8 +344,8 @@ pub struct TimeSeries {
 // ── highlight ──────────────────────────────────────────────────────────────
 
 /// One model, provider or workspace the trend singles out against the total.
-/// The chart draws the total in quiet ink and this slice in the accent, so a
-/// comparison never needs a second hue.
+/// The chart draws the total in quiet ink and this slice in its model color
+/// (or the app accent for provider/workspace highlights).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Highlight {
     Model(u16),
@@ -456,6 +486,158 @@ pub fn previous_series(
             })
             .collect(),
     })
+}
+
+// ── model spotlight ────────────────────────────────────────────────────────
+
+/// One model read on its own: its figures in the range and its tokens per
+/// bucket, on exactly the snapshot's buckets. Every number is counted from
+/// the records; nothing here is estimated.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ModelSpotlight {
+    pub model: u16,
+    pub label: String,
+    /// The provider line from the breakdown row.
+    pub provider: Option<String>,
+    /// The model's totals in the range.
+    pub totals: Totals,
+    /// Share of the range's tokens (requests when no tokens exist).
+    pub share: f64,
+    /// Distinct sessions that used the model in the range.
+    pub sessions: u64,
+    /// The model's first request anywhere in the store, ignoring the filter:
+    /// "first used", not "first in range".
+    pub first_used_ms: Option<i64>,
+    /// Tokens per bucket, positionally aligned with the snapshot's series.
+    pub tokens: Vec<u64>,
+    /// The bucket with the most tokens; `None` when every bucket is empty.
+    pub peak: Option<usize>,
+}
+
+/// The spotlight for `wanted` when it still has a breakdown row in the
+/// snapshot, otherwise for the range's top model. `None` when the range has
+/// no model at all. One pass over the requests.
+pub fn model_spotlight(
+    index: &UsageIndex,
+    filter: &UsageFilter,
+    snapshot: &UsageSnapshot,
+    wanted: Option<u16>,
+) -> Option<ModelSpotlight> {
+    let rows = &snapshot.models.rows;
+    let row = wanted
+        .and_then(|id| rows.iter().find(|row| row.id == id))
+        .or_else(|| rows.first())?;
+    let base = &snapshot.series;
+    let granularity = base.granularity;
+    let position: HashMap<i64, usize> = base
+        .points
+        .iter()
+        .enumerate()
+        .map(|(ix, point)| (point.start_ms, ix))
+        .collect();
+    let mut tokens = vec![0u64; base.points.len()];
+    let mut sessions = std::collections::HashSet::new();
+    let mut first_used_ms: Option<i64> = None;
+    for record in &index.requests {
+        if record.model != row.id {
+            continue;
+        }
+        first_used_ms = Some(first_used_ms.map_or(record.ts_ms, |ms| ms.min(record.ts_ms)));
+        if !filter.matches_request(index, record) {
+            continue;
+        }
+        sessions.insert(record.session);
+        if let Some(&ix) = position.get(&bucket_start(record.ts_ms, granularity)) {
+            tokens[ix] += record.tokens.total;
+        }
+    }
+    Some(ModelSpotlight {
+        model: row.id,
+        label: row.label.clone(),
+        provider: row.sub.clone(),
+        totals: row.totals,
+        share: row.share,
+        sessions: sessions.len() as u64,
+        first_used_ms,
+        peak: peak_bucket(&tokens),
+        tokens,
+    })
+}
+
+/// The index of the largest value; the first one wins a tie, and an all-zero
+/// series has no peak.
+pub fn peak_bucket(values: &[u64]) -> Option<usize> {
+    values
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| **value > 0)
+        .fold(None, |best: Option<(usize, u64)>, (ix, value)| match best {
+            Some((_, top)) if top >= *value => best,
+            _ => Some((ix, *value)),
+        })
+        .map(|(ix, _)| ix)
+}
+
+// ── previous-period shares ─────────────────────────────────────────────────
+
+/// Tokens per breakdown row in the window just before the range, so a ranked
+/// row can say how it moved. Keyed by the same ids as the breakdown rows.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct PreviousShares {
+    pub models: HashMap<u16, u64>,
+    pub providers: HashMap<u16, u64>,
+    pub workspaces: HashMap<u16, u64>,
+}
+
+/// The previous window's tokens per model, provider and workspace, under the
+/// same filter. `None` when there is no window before ("All time") or one
+/// bucket is selected — the comparison is of ranges, like [`previous_series`].
+pub fn previous_shares(index: &UsageIndex, filter: &UsageFilter) -> Option<PreviousShares> {
+    if filter.focus.is_some() {
+        return None;
+    }
+    let mut scope = filter.clone();
+    scope.range = filter.range.previous()?;
+    let mut shares = PreviousShares::default();
+    for record in &index.requests {
+        if !scope.matches_request(index, record) {
+            continue;
+        }
+        let tokens = record.tokens.total;
+        *shares.models.entry(record.model).or_default() += tokens;
+        *shares
+            .providers
+            .entry(index.model(record.model).provider)
+            .or_default() += tokens;
+        *shares
+            .workspaces
+            .entry(index.session(record.session).workspace)
+            .or_default() += tokens;
+    }
+    Some(shares)
+}
+
+/// How a ranked row moved against the window before.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum RowChange {
+    /// No usage at all in the window before: first seen in this range.
+    New,
+    /// Percent change, signed (`+36.0` is 36% more).
+    Pct(f64),
+}
+
+/// The change from `previous` to `current`; `None` when the row has nothing
+/// in the range to compare.
+pub fn row_change(current: u64, previous: u64) -> Option<RowChange> {
+    if current == 0 {
+        return None;
+    }
+    if previous == 0 {
+        return Some(RowChange::New);
+    }
+    Some(RowChange::Pct(
+        (current as f64 - previous as f64) / previous as f64 * 100.0,
+    ))
 }
 
 // ── breakdowns ─────────────────────────────────────────────────────────────

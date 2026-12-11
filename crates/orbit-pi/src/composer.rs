@@ -40,6 +40,13 @@ const BLINK_RESUME_DELAY: Duration = Duration::from_millis(300);
 /// Caret on/off half-period (a ~1s cycle).
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
+/// Whether the caret blinks: only in a focused input of the frontmost window.
+/// Every blink repaints the whole window, so a window in the background holds
+/// a solid caret rather than presenting frames nobody sees (issue #213).
+fn caret_should_blink(focused: bool, window_active: bool) -> bool {
+    focused && window_active
+}
+
 /// Undo history bounds: at most this many snapshots, and this many bytes of
 /// buffer across them. A whole-file editor produces large snapshots, so the
 /// byte budget matters more than the count.
@@ -524,6 +531,12 @@ impl ComposerInput {
         self
     }
 
+    /// Where the selection starts (the caret, with nothing selected), as a
+    /// byte offset into [`Self::text`].
+    pub fn selection_start(&self) -> usize {
+        self.selected_range.start
+    }
+
     pub fn text(&self) -> String {
         self.content.clone()
     }
@@ -651,6 +664,11 @@ impl ComposerInput {
     /// Drive the caret blink from focus: start it when the input gains
     /// focus, stop it when focus leaves, and hold the caret solid for a beat
     /// after any edit or caret move before it resumes. Called once per render.
+    ///
+    /// A window behind another app keeps its focused element, so focus alone
+    /// would blink — and repaint the whole window — twice a second for nobody
+    /// (issue #213). The caret holds solid there instead; GPUI refreshes the
+    /// window when it comes forward, and that render restarts the blink.
     fn sync_caret_blink(&mut self, window: &Window, cx: &mut Context<Self>) {
         let edited =
             self.content != self.blink_content || self.selected_range != self.blink_selection;
@@ -659,7 +677,7 @@ impl ComposerInput {
             self.blink_selection = self.selected_range.clone();
         }
 
-        if !self.focus_handle.is_focused(window) {
+        if !caret_should_blink(self.focus_handle.is_focused(window), window.is_window_active()) {
             if self.blink_active {
                 self.blink_active = false;
                 self.blink_epoch += 1; // invalidate the pending timer
@@ -2898,6 +2916,16 @@ mod tests {
     };
     use gpui::{point, px, AppContext as _, MouseButton, SharedString, TextRun};
 
+    /// Regression for #213: a focused composer in a background window must
+    /// not blink, because every blink repaints the whole window.
+    #[test]
+    fn the_caret_blinks_only_in_a_focused_input_of_the_frontmost_window() {
+        assert!(super::caret_should_blink(true, true));
+        assert!(!super::caret_should_blink(true, false));
+        assert!(!super::caret_should_blink(false, true));
+        assert!(!super::caret_should_blink(false, false));
+    }
+
     /// `/command` and `@file` tokens carry a whisper of their own hue behind
     /// them, so each reads as one object rather than loose colored words —
     /// and the base text between them stays untinted.
@@ -4242,6 +4270,40 @@ mod geometry_tests {
             assert!(!input.read(cx).is_composing());
             input.update(cx, |input, cx| input.backspace(&Backspace, window, cx));
             assert_eq!(input.read(cx).text(), "draft你");
+        });
+    }
+
+    /// Issue #206 regression: switching input language mid-composition leaves
+    /// the session open with an empty preedit, and the IME then ends it
+    /// (`WM_IME_ENDCOMPOSITION` / `WM_INPUTLANGCHANGE`), which gpui now
+    /// delivers as `unmark_text`. That must close the Windows key gate and give
+    /// Backspace back to the composer — otherwise Backspace, copy and paste
+    /// stay dead until a committed character happens to end the session.
+    #[gpui::test]
+    fn ime_unmark_after_an_empty_preedit_returns_the_keys(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let input = ime_input(cx);
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                input.set_text("draft", cx);
+                input.replace_and_mark_text_in_range(None, "ni", Some(2..2), window, cx);
+                // The language switch drops the preedit…
+                input.replace_and_mark_text_in_range(None, "", None, window, cx);
+            });
+            assert!(input.read(cx).is_composing());
+            assert_eq!(input.read(cx).platform_marked_range(true), Some(5..5));
+
+            // …and then ends the session.
+            input.update(cx, |input, cx| input.unmark_text(window, cx));
+            assert!(!input.read(cx).is_composing());
+            assert_eq!(
+                input.read(cx).platform_marked_range(true),
+                None,
+                "Windows dispatches keys to the composer again"
+            );
+
+            input.update(cx, |input, cx| input.backspace(&Backspace, window, cx));
+            assert_eq!(input.read(cx).text(), "draf", "Backspace edits again");
         });
     }
 

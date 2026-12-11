@@ -50,6 +50,35 @@ export function assemblePrompt({ body, scope = SCOPE_BLOCK, guidance = GUIDANCE_
 }
 
 /**
+ * How to start a child pi: `{ command, args }`, where `args` go before the
+ * child's own argv.
+ *
+ * Off Windows `pi` on PATH is a real executable (or a `#!` launcher), so the
+ * child keeps starting it there. On Windows npm installs pi as a `pi.cmd`
+ * shim, and Node's `spawn` cannot run a `.cmd` without a shell — it fails
+ * before pi writes a line (issue #205). A shell would put the task text
+ * through `cmd.exe` quoting, so instead the child runs the same pi as its
+ * parent: this extension lives in the parent pi process, where `execPath` is
+ * the JavaScript runtime and `script` (`process.argv[1]`) is pi's own entry
+ * point. Without a script file on disk (a single-file build) it falls back to
+ * `pi` on PATH, which a `pi.exe` satisfies. `override` (tests) always wins.
+ */
+export function resolvePiLauncher({ platform, execPath, script, isFile, override } = {}) {
+  if (typeof override === "string" && override !== "") return { command: override, args: [] };
+  const fallback = { command: "pi", args: [] };
+  if (platform !== "win32") return fallback;
+  if (typeof execPath !== "string" || execPath === "") return fallback;
+  if (typeof script !== "string" || !/\.(?:c|m)?js$/i.test(script)) return fallback;
+  let present = false;
+  try {
+    present = isFile?.(script) === true;
+  } catch {
+    present = false;
+  }
+  return present ? { command: execPath, args: [script] } : fallback;
+}
+
+/**
  * Build the child's argv. One pure function so the tier, the ceiling and the
  * model can be asserted together in tests.
  */

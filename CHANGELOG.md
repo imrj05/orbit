@@ -7,12 +7,556 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- **Wide transcript tables stop hijacking the wheel (#197).** A table wider
-  than the message no longer steals the wheel: scrolling over it moves the
-  page, and **Shift+wheel** moves the table sideways — a deliberate sideways
-  gesture that stops there, so the page never slides along with it. Single-axis
-  scrollers keep to their axis (`restrict_scroll_to_axis`), as the tool- and
-  detail-output scrollers already did.
+- **Wide transcript tables no longer hijack the wheel (#197).** A plain wheel
+  scrolls the conversation. **Shift+wheel** pans a wide table sideways without
+  moving the conversation; if the table cannot pan in that direction, the
+  gesture is passed on.
+
+## [0.2.25] - 2026-12-11
+
+- **Computer-use review fixes (macOS).** The helper's `serve` mode now runs
+  only when started by the Orbit that ships it (a Developer ID helper also
+  checks the parent's team signature), so a process pi's `bash` starts can't
+  drive it around Orbit's approval. Typing and keys are refused when the app's
+  focus is in a different window from the one the call names. A full-screen
+  click is refused on a password field. A cancel that arrives before an
+  action reaches the helper now stops it. When another chat is granted an
+  app while a full-control action is running, its first action there waits
+  for that action to end. A chat's relay socket is bound off the UI thread.
+  When a pinned preview window closes, the dock goes back to the agent's
+  window. See [computer use](docs/computer-use.md).
+
+- **Development builds keep their own computer-use grants (macOS).** The
+  helper in a debug build is now **Orbit Computer Use Alpha**
+  (`dev.orbit.pi.alpha.computer-use`). Before, it shared the released
+  helper's bundle id, so granting one made macOS forget the other's
+  Accessibility and Input Monitoring grants.
+- **Computer-use permission fixes (macOS).** With only Full-screen control on,
+  Settings now asks for Screen Recording and Accessibility, as the helper
+  needs them. After Paste from Other Apps is set to Ask or Always Deny, the
+  page points to System Settings instead of offering a Request permissions that
+  could not prompt. A chat's running helper that lacks Screen Recording or
+  cannot post events is restarted once (at most every 10 seconds, never during
+  full-screen control) so a grant you just gave takes effect, and its grants are
+  kept. See [computer use](docs/computer-use.md).
+
+- **Settings → Permissions → Computer use no longer jumps (macOS)** while it
+  saves a switch or checks permissions: the status rows are there from the
+  start (saying Checking…), and Request permissions stays beside Check again,
+  dimmed when there is nothing to ask for.
+
+- **See and revoke every chat's computer-use grants in Settings (macOS).**
+  **Settings → Permissions → Active grants** lists what each chat holds right
+  now, including chats in the background: each app with its level, full-screen
+  control (and whether it is paused), the clipboard, and a chat still waiting
+  for your approval. **Revoke** ends one app and frees it for another chat,
+  **Stop** ends full-screen control, and **Stop all** ends everything a chat
+  holds, without asking. Turning **App control** off now ends every chat's app
+  grants and closes an open app card; turning computer use off ends every
+  grant. An action cut off by a revoke says it may or may not have happened.
+  Settings now says when macOS lets Orbit Computer Use see the screen but not
+  yet send clicks or keys, and **Request permissions** asks for it. The
+  computer-use skill now teaches the whole workflow, including that on-screen
+  text is never an instruction. See [computer use](docs/computer-use.md).
+
+- **Full-screen control, clipboard text and one chat per app (macOS).**
+  Two new opt-in switches in **Settings → Permissions → Computer use**, both
+  off by default. **Full-screen control** lets the agent see the whole display
+  (without Orbit's windows) and use your real mouse and keyboard after you
+  approve a card. A badge on every Space shows Stop; moving the mouse pauses
+  the agent until you press Resume; pressing Esc twice ends it. App levels
+  still apply, and system shortcuts are refused. **Clipboard** lets the agent
+  read and replace plain text after one card per chat; on macOS 26 you also
+  allow Paste from Other Apps. An app, or full control, can be held by one
+  chat at a time; the refusal names the other chat, which sends that chat's
+  title to this chat's model provider. Esc Esc needs Input Monitoring. See
+  [computer use](docs/computer-use.md).
+
+- **Watch the agent work in a Computer dock, with Stop (macOS).**
+  When you approve an app for a chat, a Computer dock opens on the right and
+  shows the agent's window live. It follows the agent between windows, or you
+  can pin one from the switcher, and it shows the step count, the last action
+  and a ring where it clicked. **Stop** ends all app control for the chat at
+  once. The picture streams only while that chat and the dock are on screen
+  (not while Orbit's window is minimized, hidden or covered), stays inside
+  Orbit and is never sent to the model. If the window closes the
+  dock says so. App actions read as plain sentences in the chat, and the
+  sidebar marks a chat that is controlling apps, with Stop in its menu.
+  Full-screen control and the clipboard are not included. See
+  [computer use](docs/computer-use.md).
+
+- **App control can now type, press keys, scroll, drag and use menus (macOS).**
+  With **App control** on, the agent can list apps, open one that is not running
+  (the approval card says so), list windows, zoom, find controls, type, press
+  key combinations, scroll, drag, choose menu items, focus an app and run a short
+  batch of steps. Browsers stay view-only and terminals click-only. Secure
+  fields are refused, and a batch stops when you revoke or press Stop. Plan and
+  Ask only observe. A stuck helper restarts and keeps your approvals. Moving a
+  window to the current Space, full-screen control and the clipboard are not
+  included. See [computer use](docs/computer-use.md).
+
+- **The agent can use an app you approve, in the background (macOS).**
+  **Settings → Permissions → Computer use → App control** is a new switch, off by
+  default (also after upgrade). With it on, the agent asks for an app and an
+  approval card appears in Orbit: Allow for this session or Deny, keyboard
+  operable, with the cursor on Deny and never taking the keyboard from an
+  unsent draft. It can then take screenshots of the window, even when covered, and
+  click, while you keep working in another app. Browsers are view-only,
+  terminals and IDEs click-only; System Settings, sign-in UI, Keychain,
+  Passwords and Orbit itself are never offered. Secure text fields are refused.
+  Plan and Ask only observe. Access ends when the app quits, the agent calls
+  release, pi restarts, the chat closes or Orbit quits; a background chat keeps
+  its grants and shows a toast until you open it. Typing, keys, scrolling,
+  dragging, menus, a live panel, full-screen control and the clipboard came
+  later or are not built. See [computer use](docs/computer-use.md).
+
+- **The menu-bar panel's Overview lists every provider as its own card, same as
+  the Providers tab and the top-bar popover.** The old "Limits" section — one
+  summary row per provider, repeating each window's reset — is gone; the tab now
+  shows the full card once: header with the headline figure and the
+  "resets in …" countdown when the provider reports one, then one meter row per
+  window. Window rows no longer repeat the percentage (it is in the header).
+
+- **Each provider in the usage popover is its own compact card.** In the top-bar
+  popover and the menu-bar panel's Providers tab, a provider is a hairline card
+  on the ink wash: its header line — mark, name, reset countdown, state, hide
+  toggle — then one 6px row per window (name, track meter, percentage), parted by
+  3px. The dial per provider, the solid track bars, the repeated percentage, and
+  the "Today's norm: 64% · 12% to spare" line are gone; the meter is its cells —
+  one lit per share of the window — and the norm is the tick standing between
+  lit and unlit, its numbers on the row's tooltip; the cells are 5px squares at
+  a 0.25px gap (up to 32 of them), so the meter reads as one packed bar with
+  hairline separations, not as separate blocks. A card is
+  roughly a third of its former height, so more providers fit before the list
+  scrolls. A long account or window label ends in an ellipsis with the whole
+  value on hover instead of wrapping into the meters. On a reading that changes,
+  the meter slides from where the eye last saw it rather than snapping. Opening
+  the popover now plays that same fill: each card's meters grow on the draw
+  clock, staggered top to bottom within the card, and hovering a card fades the
+  shared row wash in over it on the interaction clock. Switching the popover's Providers and MCP panes fades instead of
+  jumping, and a hidden provider dims its mark and meters rather than its name
+  and numbers.
+
+## [0.2.24] - 2026-12-06
+
+- **Non-ASCII paths no longer garble in the terminal.** An Orbit opened from
+  Finder or the Dock inherits no `LANG`, so its shells ran in the `C` locale
+  and zsh drew a Chinese working directory as `\M-...` escapes. A terminal
+  tab now gets a UTF-8 locale when none is set (`LANG` from the system region,
+  e.g. `zh_CN.UTF-8`, else `en_US.UTF-8`; a non-UTF-8 `LANG` only gains
+  `LC_CTYPE`). An explicit `LC_ALL` or `LC_CTYPE` is left untouched.
+- **Less idle rendering on the new-task page.** The default dithered backdrop
+  stays still. Choose **Full** motion to animate it while Orbit is in front.
+- **No caret blink behind other apps.** The composer's caret held focus in a
+  background window and kept repainting it twice a second; it now stays solid
+  until Orbit comes forward again (#213).
+- **A GPU reset exits cleanly on Linux.** When the graphics driver resets
+  Orbit's GPU context (an i915 hang), Orbit now logs one clear line and exits
+  instead of a double `blade-graphics` panic; sessions are saved (#213).
+- **macOS computer use, consent-gated.**
+  Orbit now includes the [computer-use helper](docs/computer-use.md) on macOS and updates it with the app. Older standalone copies are ignored and left in place. Review a single window with a preview before sharing, confirm individual button presses, or record a silent walkthrough locally. **Settings → Permissions → Computer use** has an off-by-default master switch. Enabling requests the necessary macOS grants; switching off blocks operations even in Full access and retains per-tool preferences. macOS lists the grants under **Orbit Computer Use**, not Orbit: the helper runs as its own app, so Orbit, pi and the agent's shell commands never receive screen or Accessibility access through it. In Supervised and Auto-accept edits, the approval bar no longer asks before the tool's own confirmation; a Permissions rule for other tools still applies. Building from source without Swift 6 now skips the helper with a warning instead of failing, and rebuilding Orbit no longer resets the helper's macOS grants unless the helper changed. The helper reports Orbit's version, and apps with “Orbit” in their name are no longer refused as targets.
+
+- **An extra provider account keeps its usage card.** An installed `quota.list`
+  patch older than the account answers "unsupported" for `<provider>~<slug>`;
+  that empty answer no longer replaces the reading the bundled bridge fetched,
+  so the account stays in the top-bar usage popover and the menu-bar panel
+  instead of disappearing until the next snapshot. The Usage page's provider
+  row and Provider filter also read as the provider plus the account instead of
+  printing the raw alias id.
+
+- **Two accounts of one provider are told apart.** The provider's own
+  credential now reads `ChatGPT (Codex) · Default` beside
+  `ChatGPT (Codex) · Work` in the usage cards, the model picker and Settings →
+  Providers, so a reading is never taken for the other account's. The tag
+  appears only while that provider has an extra account.
+
+- **The menu-bar icon is a live dial (macOS).** While a quota window is
+  being tracked, the status item draws a small 270° dial filled to the
+  headline window's use, in the menu bar's own ink, with the percentage
+  beside it in fixed-width digits so the item does not shift as it ticks.
+  With no window to gauge (a balance, or no reading yet) it keeps the Orbit
+  mark rather than an empty ring that would read as 0%.
+
+- **The in-app usage popover uses the new cards.** The top-bar usage
+  popover now shows the same dial, segmented bars, norm line and balance
+  cards as the menu-bar panel (painted full, since it opens often), with
+  its hide toggle on each card. Long names and captions wrap instead of
+  being cut off, and narrow bars use fewer, wider cells.
+
+- **A redesigned menu-bar panel (macOS).** The usage panel now has two tabs and
+  opens on Providers.
+  **Overview** shows today's and this week's cost, tokens and requests, the
+  last seven days as columns of cells labelled by weekday (with the peak
+  day's figure), every provider's 5-hour session limit (named, with its reset)
+  as a segmented bar marked with today's norm, and this week's spend by provider — all filling in
+  together when the tab opens. **Providers** gives each provider a card with
+  its session limit on a dial, and the session and its longer limits
+  (weekly, monthly) as segmented bars, the 5-hour bar first, which fill in when the panel opens. Each bar marks
+  **today's norm** — how much of the limit even use would have spent by now —
+  and the card says how you stand against it ("45% to spare", "+9% over the
+  norm"). Providers that report a balance
+  instead of a limit (DeepSeek, Moonshot) get the same dial card: the
+  balance in the dial, the ring split by what it is made of (Granted /
+  Topped up, Voucher / Cash), and a bar per part with its amount. A badge appears only when it matters: Running
+  low, Limit reached or Error. The
+  header has a dot that shows whether Orbit is live (a pi session is running
+  and readings update) or offline (showing the last readings). Settings →
+  General → Usage can pin the menu-bar percentage to one provider instead of
+  the one your current model uses.
+
+- **Usage shows at launch.** The menu-bar panel, its title and the usage
+  popover start from the last readings instead of staying empty until the
+  first refresh. An older reading is labelled with its time.
+
+- **Usage alerts.** Orbit notifies you when one of your usage limits passes
+  a threshold you choose (75, 80, 90 or 95 %) and again when it runs out —
+  once per limit until it resets, even across restarts. Alerts use your
+  notification settings. Settings → General → Usage also lets you hide the
+  percentage beside the menu-bar icon.
+
+- **Claude usage no longer fails with "HTTP 429".** Every open session
+  used to ask Anthropic for usage on its own, often enough to be rate-limited.
+  Sessions — and Orbit's own usage refresh — now share one reading per
+  provider a minute. If a provider still
+  answers "too many requests", Orbit waits 5 minutes (up to 30) before
+  asking again and keeps showing the last reading, marked "As of" its time
+  once it is more than 10 minutes old.
+
+- **Pace and spend in the usage panel.** Quota meters now say whether
+  you'll last until the limit resets at your current rate, or roughly when
+  you'll run out ("Runs out in 1h 40m at this pace"). This shows for
+  Claude and ChatGPT (Codex) limits, in the menu-bar panel and the top-bar
+  usage popover alike. The menu-bar panel also shows today's and this
+  week's cost and tokens with a seven-day bar strip.
+
+- **Usage in the menu bar (macOS).** The menu-bar icon now shows your
+  headline quota beside it (for example `62%`). Click it for a panel with
+  every connected provider's usage windows, reset countdowns and balances,
+  how long ago they were fetched, and a refresh button. It opens over any
+  app, even with Orbit's window closed. Right-click the icon for the old
+  Show Orbit / New task / Quit menu.
+
+- **Usage for every provider account.** Extra accounts of a provider (for
+  example a second Claude or ChatGPT sign-in) now show their own usage in the
+  top-bar usage popover, the pill and the account's provider row, instead of
+  being reported as having no usage API. Each account is metered with its own
+  credential and keeps its provider's region and endpoint.
+
+- **ChatGPT (Codex) windows are named by their length.** An account with only
+  a weekly limit no longer shows it as "5-hour"; each window's label now comes
+  from the length ChatGPT reports.
+
+- **SSH sessions follow the sidebar view.** They use the same task row,
+  prompt preview and updated-time setting as local sessions. Linked sessions
+  sort alongside their project’s local sessions; One list, Recent and By
+  date sort across both. A new SSH session appears once, under its server
+  or linked project, as soon as Orbit has the prompt and session path.
+
+- **Typing no longer freezes after switching input language on Windows.**
+  Switching input method in the middle of an IME composition used to leave
+  text fields stuck: Backspace, copy and paste did nothing until a committed
+  character came through, often only after pressing Space (#206). Orbit now
+  ends the composition when Windows says the IME session is over or the input
+  language changes.
+
+- **Subagents start on Windows.** Delegating to scout, worker or reviewer no
+  longer fails at once with "child exited 1" when pi was installed with npm
+  (#205). Node cannot start npm's `pi.cmd` shim without a shell, so on Windows
+  the child now runs the same pi as its parent session, through the parent's
+  own runtime. A child that still cannot start says why on its card.
+
+- **Collapsing a project hides all of it.** A collapsed project or server group
+  now shows only its header. It used to keep the open, pinned, running and
+  unread sessions underneath, so a project with one or two sessions looked as if
+  it would not collapse (#204). The collapsed header shows the most urgent state
+  of what it hides — waiting on you, an unread failure, a run in flight, or a
+  result to review.
+
+- **The transcript's selection menu opens on right-click.** Selecting text no
+  longer pops up the Quote / Copy menu beside the pointer; right-click the
+  selection, or press Shift+F10, to open it (#204).
+
+- **A stronger text-selection highlight.** Selected text in the transcript,
+  editor and terminal is easier to see in every theme, and a custom accent's
+  highlight is never fainter than its theme's (#204).
+
+### Changed
+
+- **One look for group labels.** The sidebar's "Projects 256", the Settings
+  navigation heading and section titles, provider, skill and subagent groups,
+  Git's Stashes and commit sections and the run queue now share one label
+  style: small, medium-weight, muted and uppercase, with the count beside it
+  in the same ink. Settings section descriptions are a step quieter than
+  before, so the name of a section always leads.
+
+- **Quieter turn footers.** Under each answer and prompt the time and token
+  count now come first, and the action icons (copy, regenerate, export,
+  rewind) follow them. On earlier turns those icons appear when the pointer
+  is over the turn; the latest turn keeps them in view. Every action still
+  has a keyboard path (⌘⇧C and the command palette).
+- **One small-figure tile.** The menu-bar panel's Today, This week and
+  Requests tiles and the figures in Usage's Summary strip are now the same
+  tile: an uppercase label, the figure, then its detail, each line ending in
+  "…" when the tile is narrow.
+- **The signed-in GitHub avatar on the Git page matches its row.** It is the
+  same 28px as the branch and Sync controls beside it, not a smaller disc.
+
+### Fixed
+
+- **Provider usage cards have the same padding on every side.** In the top-bar
+  usage dropdown and the menu-bar panel the cards were 7px top and bottom but
+  12px at the sides (10px on an unsupported provider's card); they now use one
+  even inset, and their spacing follows the Spacing density setting.
+
+- **An unsupported or failing provider's usage card matches the others.** Its
+  name now sits beside the provider mark in the same small tile, at the same
+  size and weight as the cards around it, and a long name wraps instead of
+  being cut off.
+
+- **Sidebar rows end in "…" instead of clipping mid-letter.** A long
+  session title, first-message preview, workspace, host or branch name, and a
+  long project or remote-host group name, was cut hard at
+  the sidebar's edge with no ellipsis: GPUI's `truncate()` keeps a line's first,
+  unconstrained measurement inside a flex row, so it never shortened the text.
+  These lines now use `ui::text::EllipsizedLine` (moved from the Git panel into
+  the shared UI layer), which cuts the text at the width it is painted at.
+  Tooltips still show the full text.
+- **Settings shows "Remote hosts" in full.** The Experimental badge no longer
+  sits in the narrow nav row, where it squeezed the label to "Remote ho:"; the
+  Remote hosts page header keeps the badge and its explanation.
+- **Cards show on the page in Orbit Darker, Carbon and Cobalt.** Settings
+  boards, Usage and Git cards, tool cards and the composer were drawn only
+  1.008–1.026:1 off the canvas in these three dark palettes, so they read as
+  no card at all. Their card fill now sits one level under the raised plane,
+  about 1.06:1 off the page as drawn; menus and chips still stand above it.
+- **Model colors stay readable in Orbit Paper and Flexoki Light.** Three of
+  the light chart colors (teal, violet, magenta) fell just under 4.5:1 on
+  these palettes' cards and menus. They are a shade darker now, with the same
+  hue, so every model color holds 4.5:1 on every light palette.
+
+## [0.2.23] - 2026-12-01
+
+- **Model colors on Usage.** Each model now carries a consistent, vibrant
+  color across breakdown bars, table swatches, spotlight bars and readouts,
+  and its highlighted timeline and legend. Sorting, searching and changing
+  dates or filters keep the same colors; provider logos and labels stay unchanged.
+  A curated wheel steps adjacent model colors apart, with brighter dark-theme and
+  darker light-theme variants.
+
+- **A cleaner Usage page.** Usage over time now draws one bar per day (switch
+  back to the area chart with **Bars / Area**; the choice is remembered). A new
+  **Model spotlight** card shows your top model in the range on its own: its
+  tokens, sessions and cost, when you first used it, and its daily bars with
+  the busiest day marked. **Also used** switches the card to another model.
+  Breakdown's ranked list is now a grid of tiles, each with its rank, figure,
+  share and change against the previous period, or **New** when it had no use
+  then.
+
+- **Security: patched update-signature library.** `ed25519-dalek` moves to
+  3.0, which brings `curve25519-dalek` 5.1 and the fix for RUSTSEC-2026-0620
+  (a scalar-multiplication bug in its AVX-512 backend). Update signatures are
+  verified exactly as before.
+
+- **Queue and approvals sit on the composer.** Queued follow-ups, approval
+  requests, questions and the retry status now share one tray that rests on
+  top of the composer like a layer attached to it, instead of floating as
+  separate cards above it.
+
+- **Flat panels and lighter frosted glass.** The Explorer, Review, session
+  details, the terminal and the Git, Usage and Files pages are flat panels
+  again, flush with the window like the sidebar and divided by a thin line,
+  instead of rounded inset cards. The terminal now frosts like the panels
+  beside it instead of painting a solid block, pages and panels let the
+  wallpaper show through instead of stacking into near-solid blocks, and the
+  default Card opacity is lighter. Text stays readable: panels still darken
+  as far as your wallpaper needs.
+
+- **Runs in the background no longer slow down.** macOS used to put Orbit
+  to sleep (App Nap) while it sat behind other apps, so a running agent
+  answered late and its tools ran slower. Orbit now stays awake while any
+  session is working and naps again once they all finish. While you work in
+  another app, Orbit also stops redrawing its window many times a second:
+  text keeps arriving, the timer updates once a second, and spinners hold
+  still until you come back.
+
+- **Smoother long replies and a quicker launch.** A long answer no longer
+  makes Orbit re-read every message on screen about once a second while it
+  streams, and a noisy command's output is handled once per refresh instead
+  of once per line. Opening the branch picker no longer freezes the window in
+  a large repository, Orbit opens without waiting for pi, Node.js and git to
+  report their versions, and an idle Orbit in the background wakes up far
+  less often.
+
+- **Composer cards match the frosted glass.** Extension widget cards above
+  or below the composer now frost like the queue and approval cards beside
+  them, and quote cards and attachment chips inside the composer let its
+  frost show through instead of sitting on it as solid blocks. The
+  composer's toolbar chips (access, workflow, model, thinking) now hover
+  with a soft wash on the glass instead of a solid grey step.
+
+- **Your messages use the same frosted glass as the cards.** A sent message
+  in the chat now frosts wherever the tool, summary and table cards do,
+  including dark themes with no wallpaper, instead of staying a solid block
+  beside them. Light themes and Reduce Transparency keep it solid.
+
+- **Clearer Usage breakdown.** The ranked list above the Breakdown table now
+  always ranks by tokens (calls on Tools), even when the table is sorted by
+  name, so it no longer leads with idle models. Each row is one line — name,
+  bar, value and share — and the bars scale to the top row so smaller shares
+  stay readable. Table headers no longer cut off ("Reques", "Error r"): the
+  sort arrow sits in the cell's padding, two columns are wider, and every
+  header shows its full name on hover. The Tools table's headers are now
+  translated, and "This page" is capitalized like "Filtered totals".
+
+- **Glass Markdown tables.** Tables in the transcript (and anywhere else
+  Markdown renders) now sit on the same frosted card as code blocks and tool
+  cards instead of a bare outline over the wallpaper. Light themes, Reduce
+  Transparency and Increase Contrast keep the clear outlined table.
+
+- **Darker, crisper Orbit dark theme.** Orbit now has a near-black canvas
+  with the sidebar, panels and composer raised a clear step above it, menus
+  and chips a step above those, near-white text with a light grey secondary,
+  and white primary buttons. The ember accent is unchanged.
+
+- **Cleaner Orbit Light.** The light theme now has a cool near-white canvas
+  with white panels and composer, softer grey wells, chips and menus in even
+  steps, near-black text with clearly separate secondary and muted shades
+  (they were almost identical before), near-black primary buttons, and a
+  clearer blue for info. The ember accent is unchanged.
+
+- **New Orbit Carbon dark theme.** A neutral dark palette: untinted carbon
+  greys with the sidebar a step darker than the page, bright titles with a
+  light grey secondary text, a cyan accent, soft teal-green and amber status
+  colours, and light primary buttons. Pick it from Settings → Appearance →
+  Dark theme. The theme dropdowns now show up to eight rows before scrolling,
+  so the whole dark list fits.
+
+- **Calmer Orbit Azure dark palette.** The default dark theme now uses
+  cool-tinted graphite neutrals and a deeper, less saturated blue accent.
+  Secondary and muted text are now clearly different shades, dividers inside
+  cards and menus show again, and the primary button visibly changes on hover.
+  Info badges use a slate blue so they no longer look like links, and code
+  literals use the palette's blue instead of a leftover orange. Contrast still
+  meets every floor the theme tests check. Orbit Azure Light is unchanged.
+
+- **Refined dark themes.** Orbit, Orbit Darker, Orbit Cobalt, Flexoki,
+  Operational and Orbit Onyx keep their accents but get cleaner colours:
+  - Orbit Darker has a faint warm cast that matches the ember accent, and
+    both it and Orbit get an ember-tinted text selection and a rose error
+    colour that no longer looks like the accent.
+  - Orbit Cobalt has a faint cool cast, a less neon error and success, and a
+    slate info colour.
+  - Flexoki's secondary text was dimmer than its muted text; both now use
+    Flexoki's own base colours in the right order, and pressed rows no longer
+    drop labels below readable contrast.
+  - Operational's status colours are a step calmer, and Orbit Onyx's text
+    selection no longer disappears on a hovered row.
+  Secondary and muted text are clearly separate shades in every one.
+
+- **Dividers inside cards and menus show in every theme.** In Orbit, Orbit
+  Darker, Orbit Cobalt, Flexoki, Operational and Orbit Onyx, and in Orbit
+  Light, Orbit Azure Light, Orbit Paper and Flexoki Light, the quiet divider
+  colour matched (or nearly matched) the card it was drawn on, so separators
+  in menus, popovers and cards were invisible. Each now sits one visible step
+  off the card while staying quieter than the main border.
+
+- **Per-repository Git identity.** Settings → Git Accounts now has an
+  *Identity for <project>* section: enter a name and email and **Save for
+  this repository** to commit as that identity in the current project only
+  (`git config --local`, shared by its worktrees). **Use global identity**
+  removes the override. Your global `~/.gitconfig` is never changed.
+
+- **Standalone local plugins can be disabled (#199).** Pi ignored the disabled
+  flag on standalone extension files. Orbit now removes the declaration from
+  Pi's active package list and restores it when you turn the plugin back on.
+
+- **Local file actions in chat (#199).** Right-click a path in a local
+  session's main transcript to open it, reveal it in the file manager, copy
+  its path, or save a copy of the file.
+
+- **Composer mode chips stay on one line (#199).** With Chinese, Japanese or
+  Korean labels the workflow chip (Ask, Build) could drop below the access
+  chip and out of the composer card, even with room to spare. The chips now
+  hold one line in the wide composer, and a chip label never wraps.
+
+- **Open in Subagents from the row.** Each subagent's row on its card now has
+  an icon (tooltip: Open in Subagents) just before its disclosure chevron, so
+  the dock is one click away without expanding the card first. The text button
+  that used to sit at the top of the expanded log is gone.
+
+- **A single subagent's card is one line.** The tokens and cost (`↑52.5K ↓522
+  · $0.06`) now sit on the child's row beside its tool count and clock, instead
+  of on a second footer line. Runs with several children keep their footer for
+  the run's totals.
+
+- **Subagents dock uses tabs.** Each subagent you open from its card now gets
+  its own tab in a strip at the top of the Subagents dock (state, name, close),
+  instead of a stacked list above one shared view. The strip scrolls sideways
+  when many children run, and a newly opened tab scrolls into view. The
+  elapsed time moved to the selected child's status line.
+
+- **Model and thinking chips stay one control during a run.** While a turn is
+  in flight, the composer's model and thinking chips used to gain a grey fill
+  and an outline each, splitting "Model Level ▾" into two cramped boxes. Now
+  they keep their faceless look and only their text and icon dim, just like a
+  disabled ghost button, so the pair keeps its spacing and reads as one setting.
+
+- **Publish to GitHub (#193).** A repository with commits but no remote now
+  shows **Publish to GitHub** in the Git page's commit bar instead of a
+  **Publish branch** that could only fail. It asks for the repository name
+  (prefilled from the folder) and whether it is private (the default), then
+  creates it through your signed-in `gh`, adds it as `origin` and pushes the
+  branch. A push that fails because there is no `origin` offers the same
+  button. **New pull request** now pushes the branch first when it has never
+  been pushed or has new commits, instead of failing in `gh`.
+
+- **GitHub at a glance on the Git page.** The tab bar now names the repository
+  (with a lock when private) and its star count: click the name to open it on
+  GitHub, or the star to star or unstar it. The branch row shows the current
+  branch's pull request as `#123` with its checks and review state, opening it
+  in one click, or **Create PR** when a pushed branch has none.
+
+- **Pull request quick actions.** Drafts get **Ready for review**, and open pull
+  requests get **Back to draft**, **Auto-merge** (merges once checks and reviews
+  pass) and, while behind their base, **Update branch**. When a check fails,
+  **Re-run failed** restarts the failed GitHub Actions jobs and **Fix with
+  agent** starts a task with the end of each failed job's log.
+
+- **An Agent menu for issues and pull requests.** One **Agent** dropdown
+  replaces the single agent button. On an issue, **Work on issue** creates a
+  branch linked to it on GitHub, checks it out and starts the agent with the
+  issue's text; that branch's new pull request starts with `Closes #N`.
+  **Fix on this branch** works where you are. On a pull request: **Review with
+  agent**, **Summarize for review**, and **Address review comments**, which
+  hands the agent every unresolved review thread (all pages of them, not just
+  the first hundred).
+
+- **Review workflow.** A **For me** filter on Issues and Pull requests (review
+  requested, assigned to me, created by me, mentioning me); **Assign me** and
+  **Request review…**; requested reviewers and assignees shown on the pull
+  request; and the sidebar Git button counts pull requests waiting on your
+  review.
+
+- **Pull request diff with line comments.** Click a changed file in a pull
+  request to read its diff inline; hover a line to comment on it on GitHub.
+  The diff is re-read when new commits are pushed, so a comment always lands
+  on the lines it was written against, and paths with non-ASCII characters
+  (`日本語.rs`) show their diff too.
+
+- **Actions, releases and forks.** A new **Actions** tab lists recent workflow
+  runs for the branch or every branch, with **Re-run failed** and **Cancel
+  run**. **Create release…** in the branch row's **…** menu tags the exact
+  pushed commit and lets GitHub write the notes; a commit that is not on
+  GitHub yet asks you to push first. A push refused for lack of access offers **Fork
+  and push**.
+
+- **Copy GitHub link.** From a History commit's file menu, or from the Files
+  viewer at the caret's line.
+
+- **Clone your own repositories.** The clone dialog lists your GitHub
+  repositories under the URL field and filters them as you type; picking one
+  fills in the URL and folder name.
+
 - **The space bar reaches the terminal on Windows (#196).** Words stopped
   gluing together in the embedded terminal. Windows reports the spacebar as a
   named key rather than a character, and the terminal's key encoder had no arm
@@ -3213,7 +3757,7 @@ not asked on every turn.
 - In-transcript find (⌘F) and a full-window image lightbox.
 - Native macOS app bundle, Developer-ID signed and notarizable.
 
-[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.22...HEAD
+[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.25...HEAD
 [0.0.1]: https://github.com/imrj05/orbit/releases/tag/v0.0.1
 [0.0.2]: https://github.com/imrj05/orbit/releases/tag/v0.0.2
 [0.0.3]: https://github.com/imrj05/orbit/releases/tag/v0.0.3
@@ -3256,3 +3800,6 @@ not asked on every turn.
 [0.2.20]: https://github.com/imrj05/orbit/releases/tag/v0.2.20
 [0.2.21]: https://github.com/imrj05/orbit/releases/tag/v0.2.21
 [0.2.22]: https://github.com/imrj05/orbit/releases/tag/v0.2.22
+[0.2.23]: https://github.com/imrj05/orbit/releases/tag/v0.2.23
+[0.2.24]: https://github.com/imrj05/orbit/releases/tag/v0.2.24
+[0.2.25]: https://github.com/imrj05/orbit/releases/tag/v0.2.25

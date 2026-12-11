@@ -19,6 +19,7 @@ import test, { beforeEach } from "node:test";
 import {
   OllamaCloudParser,
   configureQuotaAuth,
+  configureQuotaCache,
   ollamaCloudKey,
   ollamaBalances,
   quotaAdapters,
@@ -914,5 +915,263 @@ test("the local placeholder key is never sent to ollama.com", async () => {
     const report = await quotaReport("ollama");
     assert.equal(report.kind, "unsupported");
     assert.match(report.note, /API key|session cookie/);
+  });
+});
+
+// ── extra provider accounts (`<provider>~<slug>` aliases) ──────────────
+
+test("an account alias is metered by its provider's adapter with its own credential", async () => {
+  await withAuth(
+    {
+      anthropic: { type: "oauth", access: "default-token", refresh: "r1" },
+      "anthropic~work": { type: "oauth", access: "work-token", refresh: "r2" },
+    },
+    async () => {
+      const sent = [];
+      const respond = jsonFetch({ five_hour: { utilization: 40 } });
+      globalThis.fetch = async (url, init) => {
+        sent.push((init && init.headers && init.headers.Authorization) || "");
+        return respond(url);
+      };
+      const [base, work] = await quotaReports(["anthropic", "anthropic~work"]);
+      assert.equal(base.provider, "anthropic");
+      assert.equal(work.provider, "anthropic~work");
+      assert.equal(work.kind, "subscription");
+      assert.ok(work.windows.length > 0, "the alias reports its own windows");
+      assert.deepEqual(sent, ["Bearer default-token", "Bearer work-token"]);
+    },
+  );
+});
+
+test("a regional account alias keeps its region's endpoint", async () => {
+  const { report, requested } = await reportWithOrigin(
+    "minimax-cn~work",
+    "https://api.minimaxi.com/anthropic",
+  );
+  assert.equal(report.provider, "minimax-cn~work");
+  assert.equal(report.error, undefined);
+  assert.deepEqual(
+    requested.map((request) => request.url),
+    ["https://api.minimaxi.com/v1/token_plan/remains"],
+  );
+});
+
+test("an Ollama account alias borrows only its own account's sibling key", async () => {
+  await withAuth(
+    {
+      ollama: { type: "api_key", key: "default-key" },
+      "ollama-cloud~work": { type: "api_key", key: "work-key" },
+    },
+    async () => {
+      const sent = [];
+      globalThis.fetch = liveOllamaFetch(sent);
+      const report = await quotaReport("ollama~work");
+      assert.equal(report.kind, "subscription");
+      assert.deepEqual([...new Set(sent)], ["Bearer work-key"]);
+    },
+  );
+});
+
+test("an Ollama account alias never meters the default account", async () => {
+  await withAuth(
+    {
+      ollama: { type: "api_key", key: "default-key" },
+      ollama_cloud_session: "default-cookie",
+    },
+    async () => {
+      const sent = [];
+      globalThis.fetch = liveOllamaFetch(sent);
+      const report = await quotaReport("ollama~work");
+      assert.equal(report.kind, "unsupported");
+      assert.deepEqual(sent, [], "no request carried the default account's credential");
+    },
+  );
+});
+
+test("an alias of an unmetered or unknown provider stays unsupported", async () => {
+  for (const id of ["acme~work", "~work", "anthropic~"]) {
+    const report = await quotaReport(id);
+    assert.equal(report.provider, id);
+    assert.equal(report.kind, "unsupported");
+  }
+});
+
+test("Codex labels each window by its length, not its slot", async () => {
+  await withAuth(
+    { "openai-codex": { type: "oauth", access: "t", refresh: "r", accountId: "a" } },
+    async () => {
+      // An account with no active 5-hour limit reports its weekly limit as
+      // the primary window and no secondary.
+      globalThis.fetch = jsonFetch({
+        plan_type: "plus",
+        rate_limit: {
+          primary_window: { used_percent: 9, limit_window_seconds: 604800, reset_after_seconds: 60 },
+          secondary_window: null,
+        },
+      });
+      const report = await quotaReport("openai-codex");
+      assert.deepEqual(
+        report.windows.map((w) => [w.id, w.label, w.usedPercent]),
+        [["primary", "Weekly", 9]],
+      );
+    },
+  );
+  await withAuth(
+    { "openai-codex": { type: "oauth", access: "t", refresh: "r" } },
+    async () => {
+      globalThis.fetch = jsonFetch({
+        rate_limit: {
+          primary_window: { used_percent: 9, limit_window_seconds: 18000 },
+          secondary_window: { used_percent: 47 },
+        },
+      });
+      const report = await quotaReport("openai-codex");
+      assert.deepEqual(report.windows.map((w) => w.label), ["5-hour", "Weekly"]);
+    },
+  );
+});
+
+test("a window carries its length only when the provider states it", async () => {
+  await withAuth(
+    { "openai-codex": { type: "oauth", access: "t", refresh: "r" } },
+    async () => {
+      globalThis.fetch = jsonFetch({
+        rate_limit: {
+          primary_window: { used_percent: 9, limit_window_seconds: 18000 },
+          // No length reported: no length invented.
+          secondary_window: { used_percent: 47 },
+        },
+      });
+      const report = await quotaReport("openai-codex");
+      assert.deepEqual(report.windows.map((w) => w.windowMs), [18_000_000, undefined]);
+    },
+  );
+  await withAuth(
+    { anthropic: { type: "oauth", access: "t", refresh: "r" } },
+    async () => {
+      globalThis.fetch = jsonFetch({
+        five_hour: { utilization: 40 },
+        seven_day: { utilization: 10 },
+      });
+      const report = await quotaReport("anthropic");
+      assert.deepEqual(
+        report.windows.map((w) => [w.id, w.windowMs]),
+        [
+          ["five_hour", 5 * 3_600_000],
+          ["seven_day", 7 * 24 * 3_600_000],
+        ],
+      );
+    },
+  );
+});
+
+// ── rate limits and the shared cache (Anthropic 429) ───────────────────
+
+/** Run `fn(setNow)` with `Date.now` under the test's control. */
+async function withClock(start, fn) {
+  const real = Date.now;
+  let now = start;
+  Date.now = () => now;
+  try {
+    return await fn((ms) => {
+      now = ms;
+    });
+  } finally {
+    Date.now = real;
+  }
+}
+
+/** A fetch stub that answers from `responses` in turn and counts calls. */
+function scriptedFetch(responses) {
+  const calls = { count: 0 };
+  const fetch = async (url) => {
+    const { body, status = 200 } = responses[Math.min(calls.count, responses.length - 1)];
+    calls.count += 1;
+    return jsonFetch(body, { status })(url);
+  };
+  return { fetch, calls };
+}
+
+const CLAUDE = { anthropic: { type: "oauth", access: "t", refresh: "r" } };
+const USAGE = { five_hour: { utilization: 40 }, seven_day: { utilization: 10 } };
+
+test("session processes share one request per provider through the cache file", async () => {
+  await withAuth(CLAUDE, async () => {
+    const { fetch, calls } = scriptedFetch([{ body: USAGE }]);
+    globalThis.fetch = fetch;
+    configureQuotaCache(true);
+    const first = await quotaReport("anthropic");
+    assert.equal(calls.count, 1);
+    // A second process: nothing in memory, the same file on disk.
+    resetQuotaRuntime();
+    configureQuotaCache(true);
+    const second = await quotaReport("anthropic");
+    assert.equal(calls.count, 1, "the second process reads the first one's report");
+    assert.deepEqual(second.windows, first.windows);
+    const file = path.join(process.env.HOME, ".orbit-pi", "quota-cache.json");
+    const mode = fs.statSync(file).mode & 0o777;
+    assert.equal(mode, 0o600, "the cache is the user's alone");
+  });
+});
+
+test("a 429 keeps the last reading and backs off before asking again", async () => {
+  await withAuth(CLAUDE, async () => {
+    const { fetch, calls } = scriptedFetch([
+      { body: USAGE },
+      { body: { error: "rate_limited" }, status: 429 },
+    ]);
+    globalThis.fetch = fetch;
+    configureQuotaCache(true);
+    const t0 = 1_000_000_000_000;
+    const MIN = 60_000;
+    await withClock(t0, async (setNow) => {
+      const good = await quotaReport("anthropic");
+      assert.equal(good.error, undefined);
+
+      // Past the TTL the provider answers 429: the last reading is served,
+      // with its own fetch time.
+      setNow(t0 + 2 * MIN);
+      const limited = await quotaReport("anthropic");
+      assert.equal(calls.count, 2);
+      assert.equal(limited.error, undefined, "no error over a good reading");
+      assert.equal(limited.fetchedAt, t0, "it says how old it is");
+      assert.deepEqual(limited.windows, good.windows);
+
+      // Inside the 5-minute backoff nothing is asked — in this process or
+      // another one reading the shared file.
+      setNow(t0 + 6 * MIN);
+      await quotaReport("anthropic");
+      resetQuotaRuntime();
+      configureQuotaCache(true);
+      await quotaReport("anthropic");
+      assert.equal(calls.count, 2, "the backoff holds across processes");
+
+      // After it, one request; another 429 doubles the wait to 10 minutes.
+      setNow(t0 + 8 * MIN);
+      await quotaReport("anthropic");
+      assert.equal(calls.count, 3);
+      setNow(t0 + 17 * MIN);
+      await quotaReport("anthropic");
+      assert.equal(calls.count, 3, "the second backoff is 10 minutes");
+      setNow(t0 + 19 * MIN);
+      await quotaReport("anthropic");
+      assert.equal(calls.count, 4);
+    });
+  });
+});
+
+test("a 429 with no earlier reading is reported, then backed off", async () => {
+  await withAuth(CLAUDE, async () => {
+    const { fetch, calls } = scriptedFetch([{ body: {}, status: 429 }]);
+    globalThis.fetch = fetch;
+    const t0 = 1_000_000_000_000;
+    await withClock(t0, async (setNow) => {
+      const report = await quotaReport("anthropic");
+      assert.match(report.error, /HTTP 429/);
+      setNow(t0 + 2 * 60_000);
+      const again = await quotaReport("anthropic");
+      assert.equal(calls.count, 1, "no second request inside the backoff");
+      assert.match(again.error, /HTTP 429/);
+    });
   });
 });

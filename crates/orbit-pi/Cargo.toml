@@ -1,6 +1,6 @@
 [package]
 name = "orbit-pi"
-version = "0.2.22"
+version = "0.2.25"
 description = "Native GPUI workbench for the pi coding agent"
 edition.workspace = true
 license.workspace = true
@@ -37,7 +37,7 @@ gpui = { version = "0.2.2", default-features = false, features = [
 # `tr!`/`tr_cow!` macros. Locales live in `crates/orbit-pi/locales/`.
 rust-i18n = "4.2"
 # Native open/folder dialogs (NSOpenPanel on macOS) for folder selection
-rfd = "0.15"
+rfd = "0.18"
 # Offline Markdown-to-PDF rendering; the optional network feature stays off.
 markdown2pdf = { version = "1.6.2", default-features = false }
 # Private empty image root for rendering untrusted transcript Markdown.
@@ -57,13 +57,13 @@ ignore = "0.4"
 # Watch pi's on-disk session store so sessions written by the CLI or another
 # Orbit window refresh the sidebar live (debounced FSEvents on macOS, the
 # notify backend elsewhere). Scans run off-thread; the UI only drains a list.
-notify-debouncer-mini = { version = "0.7", features = ["macos_fsevent"] }
+notify-debouncer-mini = { version = "0.8", features = ["macos_fsevent"] }
 anyhow = { workspace = true }
 # Signed in-app updates: verify the EdDSA signature every release feed and
 # artifact carries, against the key embedded by `build.rs`. The same key
 # verifies the appcast signature on every platform, so the three update
 # paths cannot drift apart.
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 # Local-time formatting for response-footer timestamps
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # base64 payloads for prompt image attachments
@@ -123,11 +123,29 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSControl",
     "NSMenu",
     "NSMenuItem",
+    # The full-control badge is GPUI's pop-up `NSPanel`: it must become key
+    # only if needed (never, for its buttons) so a click on Stop leaves the
+    # keyboard with the app the agent works in.
+    "NSPanel",
     "NSResponder",
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",
     "NSView",
+    # The usage panel under the status item (`tray::macos`): which click it
+    # was (`NSEvent`), the item's frame and display (`NSWindow`, `NSScreen`),
+    # the title beside the icon (`NSCell`'s image position), and pinning the
+    # panel's top edge while it fits its content.
+    "NSCell",
+    "NSEvent",
+    # Monospaced digits for the percentage beside the menu-bar dial, so the
+    # item does not shuffle as the reading ticks.
+    "NSFont",
+    "NSFontDescriptor",
+    "NSScreen",
+    # Also the full-control badge (`app/computer_badge_ui.rs`): status level,
+    # every Space, and `sharingType = .none` so captures never show it.
+    "NSWindow",
     # Clipboard screenshots (`platform::clipboard_image_png`). macOS puts a
     # TIFF on the pasteboard, which GPUI skips once it has also found text.
     "NSPasteboard",
@@ -150,9 +168,15 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSError",
     "NSFileManager",
     "NSLocale",
+    "NSProcessInfo",
     "NSString",
     "NSURL",
+    # `NSScreenNumber` in a screen's device description is an `NSNumber`.
+    "NSValue",
 ] }
+# The usage panel reads its own NSWindow through GPUI's window handle to pin
+# its top edge (`tray::fit_panel_height`); the same 0.6 gpui links.
+raw-window-handle = "0.6"
 # App-attributed notification banners: `UNUserNotificationCenter` is the only
 # supported API — `osascript` banners belong to Script Editor, and the
 # deprecated `NSUserNotification` is not exposed by objc2-app-kit. Same
@@ -185,7 +209,7 @@ libc = "0.2"
 # adds no package — it only names the version gpui itself uses.
 [target.'cfg(windows)'.dependencies]
 # Start Git suspended in a job object so cancellation also stops transports.
-process-wrap = { version = "10.0.1", default-features = false, features = ["std", "job-object"] }
+process-wrap = { version = "11.0.0", default-features = false, features = ["std", "job-object"] }
 raw-window-handle = "0.6"
 # Enumerate installed editors/terminals and extract their icons for the
 # header's "open in" menu. Already in the graph through gpui, so this adds no
