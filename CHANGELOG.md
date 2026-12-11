@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.25] - 2026-12-11
+
 - **Computer-use review fixes (macOS).** The helper's `serve` mode now runs
   only when started by the Orbit that ships it (a Developer ID helper also
   checks the parent's team signature), so a process pi's `bash` starts can't
@@ -3750,7 +3752,7 @@ not asked on every turn.
 - In-transcript find (⌘F) and a full-window image lightbox.
 - Native macOS app bundle, Developer-ID signed and notarizable.
 
-[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.24...HEAD
+[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.25...HEAD
 [0.0.1]: https://github.com/imrj05/orbit/releases/tag/v0.0.1
 [0.0.2]: https://github.com/imrj05/orbit/releases/tag/v0.0.2
 [0.0.3]: https://github.com/imrj05/orbit/releases/tag/v0.0.3
@@ -3795,3 +3797,4 @@ not asked on every turn.
 [0.2.22]: https://github.com/imrj05/orbit/releases/tag/v0.2.22
 [0.2.23]: https://github.com/imrj05/orbit/releases/tag/v0.2.23
 [0.2.24]: https://github.com/imrj05/orbit/releases/tag/v0.2.24
+[0.2.25]: https://github.com/imrj05/orbit/releases/tag/v0.2.25
