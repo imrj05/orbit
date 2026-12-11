@@ -50,6 +50,13 @@ pub struct MessageScrollerState {
     /// out, where no input can land in between. Structural edits apply it
     /// first, so its row indices are never shifted under it.
     pending_remeasure: Rc<RefCell<Option<Range<usize>>>>,
+    /// The scrollable extent the last layout measured, held from the moment a
+    /// remeasure is applied until the next frame starts. The rows it
+    /// invalidates read as 0 px until the list lays them out, which is after
+    /// the same render decides the jump-to-latest control and the rail; with
+    /// the streaming answer as most of the transcript, a reader scrolled up
+    /// lost both on every heartbeat (PR #221 review).
+    extent_before_remeasure: Rc<Cell<Option<Pixels>>>,
 }
 
 impl MessageScrollerState {
@@ -74,6 +81,7 @@ impl MessageScrollerState {
             visible_start,
             unread: Rc::new(Cell::new(false)),
             pending_remeasure: Rc::new(RefCell::new(None)),
+            extent_before_remeasure: Rc::new(Cell::new(None)),
         }
     }
 
@@ -117,6 +125,9 @@ impl MessageScrollerState {
     /// pending remeasure first, so the rows it invalidates are measured in the
     /// same frame — call it from `render`, never from an input handler.
     pub fn list_state_for_frame(&self) -> ListState {
+        // The previous frame laid out whatever it applied, so its held extent
+        // is no longer needed.
+        self.extent_before_remeasure.set(None);
         self.apply_pending_remeasure();
         self.list.clone()
     }
@@ -125,15 +136,25 @@ impl MessageScrollerState {
         self.list.item_count()
     }
 
+    /// How far the transcript can scroll, as far as the chrome is concerned:
+    /// the list's own figure, or the last layout's while remeasured rows wait
+    /// for layout (see `extent_before_remeasure`).
+    fn scroll_extent(&self) -> Pixels {
+        let live = self.list.max_offset_for_scrollbar().height;
+        self.extent_before_remeasure
+            .get()
+            .map_or(live, |held| held.max(live))
+    }
+
     /// True when the reader has left the live edge and there is room to scroll.
     pub fn is_scrolled_up(&self) -> bool {
-        self.list.max_offset_for_scrollbar().height > px(0.) && !self.is_following_tail()
+        self.scroll_extent() > px(0.) && !self.is_following_tail()
     }
 
     /// True when the transcript holds more content than the viewport shows
     /// (drives the navigation-rail visibility).
     pub fn is_scrollable(&self) -> bool {
-        self.list.max_offset_for_scrollbar().height > px(0.)
+        self.scroll_extent() > px(0.)
     }
 
     pub fn is_following_tail(&self) -> bool {
@@ -146,6 +167,7 @@ impl MessageScrollerState {
         // A reset remeasures every row anyway, and the old indices may not
         // exist in the new list.
         self.pending_remeasure.borrow_mut().take();
+        self.extent_before_remeasure.set(None);
         self.list.reset(item_count);
         self.scroll_to_end();
     }
@@ -195,6 +217,8 @@ impl MessageScrollerState {
         // the intra-row offset when the anchor lies in the invalidated range;
         // streaming a tall answer must not move the reader on every delta.
         let anchor = (!self.is_following_tail()).then(|| self.list.logical_scroll_top());
+        // Hold the measured extent before the splice zeroes these rows.
+        self.extent_before_remeasure.set(Some(self.scroll_extent()));
         let count = range.end - range.start;
         self.list.splice(range, count);
         if let Some(anchor) = anchor {
@@ -1004,6 +1028,72 @@ mod tests {
                 "step {step}: one 20px notch moves the answer down by 20px"
             );
         }
+    }
+
+    /// PR #221 review: applying a remeasure leaves the streaming row at 0 px
+    /// until layout, and the jump-to-latest control is decided in the same
+    /// render. When that row is most of the transcript, a reader scrolled up
+    /// lost the control (and the fade) on every heartbeat.
+    #[gpui::test]
+    fn the_jump_control_stays_while_a_remeasure_is_applied(cx: &mut gpui::TestAppContext) {
+        let state = MessageScrollerState::new(3);
+        let heights: RowHeights =
+            Rc::new(std::cell::RefCell::new(std::collections::HashMap::new()));
+        // Two short rows and the streaming answer, which is nearly all of it.
+        heights.borrow_mut().insert(2, 1200.);
+        let cx = cx.add_empty_window();
+        let probe = cx.update(|_, cx| {
+            cx.new(|_| TranscriptProbe {
+                state: state.clone(),
+                heights: heights.clone(),
+            })
+        });
+        draw_probe(cx, &probe);
+        wheel(cx, 300.);
+        draw_probe(cx, &probe);
+        assert!(state.is_scrolled_up(), "the reader left the live edge");
+
+        heights.borrow_mut().insert(2, 1240.);
+        state.remeasure_items(2..3);
+        // What the transcript's render does: build the list for this frame,
+        // then decide the jump control.
+        let _ = state.list_state_for_frame();
+        assert!(
+            state.is_scrolled_up(),
+            "a row waiting for layout must not hide the jump control"
+        );
+        assert!(state.is_scrollable());
+
+        draw_probe(cx, &probe);
+        assert!(state.is_scrolled_up());
+    }
+
+    /// The remembered extent is the last layout's, so a transcript that really
+    /// shrank stops reporting room to scroll once it is laid out again.
+    #[gpui::test]
+    fn the_remembered_extent_follows_the_next_layout(cx: &mut gpui::TestAppContext) {
+        let state = MessageScrollerState::new(3);
+        let heights: RowHeights =
+            Rc::new(std::cell::RefCell::new(std::collections::HashMap::new()));
+        heights.borrow_mut().insert(2, 1200.);
+        let cx = cx.add_empty_window();
+        let probe = cx.update(|_, cx| {
+            cx.new(|_| TranscriptProbe {
+                state: state.clone(),
+                heights: heights.clone(),
+            })
+        });
+        draw_probe(cx, &probe);
+        assert!(state.is_scrollable());
+
+        heights.borrow_mut().insert(2, 40.);
+        state.remeasure_items(2..3);
+        draw_probe(cx, &probe);
+        draw_probe(cx, &probe);
+        assert!(
+            !state.is_scrollable(),
+            "three 40px rows fit a 400px viewport"
+        );
     }
 
     #[test]
