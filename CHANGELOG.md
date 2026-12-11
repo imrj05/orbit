@@ -34,6 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both when `ORBIT_UPDATE_MLDSA_PRIVATE_KEY` is set and writes an
   Ed25519-only feed otherwise. Sign with ML-DSA **before** shipping a build
   that trusts the key. See [quantum readiness](crates/orbit-pi/docs/quantum-readiness.md).
+- **Wide transcript tables no longer hijack the wheel (#197).** A plain wheel
+  scrolls the conversation. **Shift+wheel** pans a wide table sideways without
+  moving the conversation; if the table cannot pan in that direction, the
+  gesture is passed on.
 
 ## [0.2.25] - 2026-12-11
 

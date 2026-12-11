@@ -1058,6 +1058,12 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Route Shift+wheel to the horizontal axis when this element can pan.
+    fn shift_wheel_to_horizontal(mut self) -> Self {
+        self.interactivity().shift_wheel_to_horizontal = true;
+        self
+    }
+
     /// Set the overflow y to scroll.
     fn overflow_y_scroll(mut self) -> Self {
         self.interactivity().base_style.overflow.y = Some(Overflow::Scroll);
@@ -1491,6 +1497,8 @@ pub struct Interactivity {
     pub(crate) tracked_scroll_handle: Option<ScrollHandle>,
     pub(crate) scroll_anchor: Option<ScrollAnchor>,
     pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
+    pub(crate) scroll_max_width: Pixels,
+    pub(crate) shift_wheel_to_horizontal: bool,
     pub(crate) group: Option<SharedString>,
     /// The base style of the element, before any modifications are applied
     /// by focus, active, etc.
@@ -1712,7 +1720,7 @@ impl Interactivity {
     }
 
     fn clamp_scroll_position(
-        &self,
+        &mut self,
         bounds: Bounds<Pixels>,
         style: &Style,
         window: &mut Window,
@@ -1747,6 +1755,7 @@ impl Interactivity {
             let scroll_max = (padded_content_size - bounds.size)
                 .map(round_to_two_decimals)
                 .max(&Default::default());
+            self.scroll_max_width = scroll_max.width;
             // Clamp scroll offset in case scroll max is smaller now (e.g., if children
             // were removed or the bounds became larger).
             let mut scroll_offset = scroll_offset.borrow_mut();
@@ -2411,15 +2420,35 @@ impl Interactivity {
             let overflow = style.overflow;
             let allow_concurrent_scroll = style.allow_concurrent_scroll;
             let restrict_scroll_to_axis = style.restrict_scroll_to_axis;
+            let scroll_max_width = self.scroll_max_width;
+            let shift_wheel_to_horizontal = self.shift_wheel_to_horizontal;
             let line_height = window.line_height();
             let hitbox = hitbox.clone();
             let current_view = window.current_view();
             window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                     let mut scroll_offset = scroll_offset.borrow_mut();
-                    let old_scroll_offset = *scroll_offset;
                     let delta = event.delta.pixel_delta(line_height);
 
+                    if shift_wheel_to_horizontal
+                        && event.modifiers.shift
+                        && overflow.x == Overflow::Scroll
+                    {
+                        // Windows already maps Shift+wheel to X. On either
+                        // event shape, give the gesture to this axis only and
+                        // let it bubble if there is nowhere to scroll.
+                        let delta_x = if delta.x.is_zero() { delta.y } else { delta.x };
+                        let x = scroll_offset.x.clamp(-scroll_max_width, Pixels::ZERO);
+                        let next_x = (x + delta_x).clamp(-scroll_max_width, Pixels::ZERO);
+                        if next_x != x {
+                            scroll_offset.x = next_x;
+                            cx.notify(current_view);
+                            cx.stop_propagation();
+                        }
+                        return;
+                    }
+
+                    let old_scroll_offset = *scroll_offset;
                     let mut delta_x = Pixels::ZERO;
                     if overflow.x == Overflow::Scroll {
                         if !delta.x.is_zero() {

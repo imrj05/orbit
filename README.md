@@ -59,6 +59,7 @@ slots; catalog additions/removals can reassign them):
 - **Workflow modes** — scope a session to **Plan**, **Build**, or **Ask**: Plan and Ask are read-only (write tools disabled, bash gated), so you can explore and plan before switching to Build
 - GPU-rendered transcript — virtualized so cost is independent of message count, with stick-to-latest streaming and coalesced commits
 - GFM markdown and syntax-highlighted code; highlighting is paint-only so streaming code blocks never reflow. Markdown images (issue and PR bodies, agent replies) load inline over HTTPS at their own size, scaled to the column; an image that cannot load shows its alt text and an **Open** action for the browser
+- **Wide transcript tables** pan sideways with Shift+wheel; a plain wheel scrolls the conversation
 - **Mermaid flowcharts drawn natively** — a `flowchart`/`graph` fence paints as a real diagram
   (GPUI paths and text, no webview), `subgraph` groups included, with the copyable source one
   click away; every other Mermaid diagram type keeps the honest source block instead of a fake
