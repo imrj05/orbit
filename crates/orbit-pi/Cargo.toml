@@ -67,7 +67,7 @@ ed25519-dalek = "3"
 # Local-time formatting for response-footer timestamps
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # base64 payloads for prompt image attachments
-base64 = "0.22"
+base64 = "0.23"
 devicons = "0.6"
 # Decode, resize, blur, and apply artwork effects to the wallpaper off the UI
 # thread — the same `image` gpui already decodes through, so no new versions.
@@ -215,7 +215,7 @@ raw-window-handle = "0.6"
 # header's "open in" menu. Already in the graph through gpui, so this adds no
 # package — it names the version and the Win32 surface (shell, GDI, windows &
 # messaging) the icon extraction needs.
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
@@ -246,7 +246,7 @@ ksni = { version = "0.3.7", default-features = false, features = ["async-io", "b
 embed-resource = "3"
 
 [dev-dependencies]
-lopdf = { version = "0.44", default-features = false }
+lopdf = { version = "0.48", default-features = false }
 rustybuzz = "0.20"
 gpui = { version = "0.2.2", default-features = false, features = [
     "font-kit",
