@@ -3,7 +3,7 @@
 //!
 //! **Lifecycle.** A [`ComputerUseHost`] is created beside every *local* pi
 //! (`spawn_pi`, and `OrbitApp::new` for the first one) when the helper is
-//! bundled and the policy file loads; the pi then gets its socket as
+//! bundled; its socket is bound off the UI thread, and the pi gets it as
 //! `ORBIT_COMPUTER_USE_SOCKET` and the host admits that pi's pid only. The
 //! host moves wherever the client moves (into and out of `ParkedSession`), and
 //! is dropped whenever the client is dropped, replaced or exits — the drop
@@ -31,7 +31,6 @@
 use super::permissions_ui::CapabilitiesOff;
 use super::sidebar::ComputerMark;
 use super::*;
-use crate::computer_permissions::ComputerPermissions;
 use crate::computer_use::host::{ComputerUseHost, HostEvent};
 use crate::computer_use::screen::FullControlEvent;
 use crate::computer_use::{AppIdentity, Level, Locks};
@@ -132,18 +131,17 @@ impl PendingComputerAccess {
 }
 
 /// A host for a local pi about to be spawned, or `None` when app control
-/// cannot be offered (no bundled helper, an unreadable policy, a bind
-/// failure): that pi is spawned without the socket and registers no app tools.
+/// cannot be offered (no bundled helper, no home directory): that pi is
+/// spawned without the socket and registers no app tools. Called on the UI
+/// thread, so it does no file or socket I/O: the socket is bound off-thread
+/// (`ComputerUseHost::start`), and the policy file is read per request by the
+/// host, where an unreadable one counts as off.
 pub(super) fn start_host(extensions: &BundledExtensions) -> Option<ComputerUseHost> {
     // Tests build many apps; none of them may bind sockets under the real home.
     if cfg!(test) {
         return None;
     }
     let helper = extensions.computer_use_helper()?;
-    if let Err(err) = ComputerPermissions::load() {
-        eprintln!("[orbit] app control off for this session: {err}");
-        return None;
-    }
     match ComputerUseHost::start(helper.to_path_buf(), app_locks()) {
         Ok(host) => Some(host),
         Err(err) => {

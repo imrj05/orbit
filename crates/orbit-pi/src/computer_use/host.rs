@@ -37,8 +37,8 @@ use serde_json::Value;
 use super::preview::{self, Acted, Preview};
 use super::screen::{self, EndReason, FullControlEvent, FullControlState, ScreenState};
 use super::{
-    peer, relay, Action, AppIdentity, ErrorCode, Failure, Grants, HelperError, Locks, RelayCancel,
-    RelayIn, RelayReply, SessionId,
+    peer, relay, wire, Action, AppIdentity, ErrorCode, Failure, Grants, HelperError, Locks,
+    RelayCancel, RelayIn, RelayReply, SessionId,
 };
 
 /// A relay line longer than this ends the connection. Requests are small,
@@ -226,6 +226,11 @@ pub(super) struct State {
     /// `request_access` ids still resolving, registered before their thread
     /// starts so a cancel can never overtake them; `true` once cancelled.
     pub resolving: HashMap<String, bool>,
+    /// Every other relay request still running (`app_batch` and
+    /// `computer_batch` are in `batches`), registered before its thread
+    /// starts so a cancel read before its helper command is queued is never
+    /// lost; `true` once cancelled or its relay closed.
+    pub requests: HashMap<String, bool>,
     helper: Option<Helper>,
     next_helper_gen: u64,
     next_helper_id: u64,
@@ -592,6 +597,20 @@ impl Shared {
         mut cmd: Value,
     ) -> Result<Value, Failure> {
         self.ensure_helper()?;
+        // An app this chat claimed while another chat's full-control action
+        // was in flight (its `held` list read before the claim): act only
+        // once that action is done. Outside `state` (R1).
+        let acting_on = match &guard {
+            Some(Guard::Act(app, action)) if *action != Action::Observe => Some(&app.bundle),
+            Some(Guard::Granted(app)) => Some(&app.bundle),
+            _ => None,
+        };
+        if let Some(bundle) = acting_on {
+            let timeout = Duration::from_millis(self.helper_timeout_ms.load(Ordering::Relaxed));
+            self.locks
+                .wait_for_screen_actions(self.session, bundle, timeout)
+                .map_err(|chat| Failure::with(ErrorCode::InUse, wire::screen_in_use(&chat)))?;
+        }
         let (tx, rx) = mpsc::channel();
         let on = match &guard {
             Some(Guard::Act(app, action)) => CallOn::App {
@@ -625,7 +644,12 @@ impl Shared {
                 None => {}
             }
             // A batch cancelled between its steps queues nothing more.
-            if relay_id.is_some_and(|rid| st.batches.get(rid) == Some(&true)) {
+            // So does a request cancelled before its command was queued:
+            // checked in the same section that registers `inflight`, so a
+            // cancel is either seen here or finds the command there.
+            if relay_id.is_some_and(|rid| {
+                st.batches.get(rid) == Some(&true) || st.requests.get(rid) == Some(&true)
+            }) {
                 return Err(ErrorCode::Cancelled.into());
             }
             // The helper may have exited since `ensure_helper`.
@@ -713,6 +737,9 @@ impl Shared {
             *cancelled = true;
         }
         if let Some(cancelled) = st.batches.get_mut(relay_id) {
+            *cancelled = true;
+        }
+        if let Some(cancelled) = st.requests.get_mut(relay_id) {
             *cancelled = true;
         }
         if let Some(&target) = st.inflight.get(relay_id) {
@@ -834,6 +861,9 @@ impl Shared {
         st.relay = None;
         st.resolving.clear();
         st.batches.clear();
+        for cancelled in st.requests.values_mut() {
+            *cancelled = true;
+        }
         let mut withdrawn: Vec<String> = st.access.keys().cloned().collect();
         for (_, pending) in st.access.drain() {
             let _ = pending.answer.send(Answer::Cancelled);
@@ -869,31 +899,67 @@ pub(crate) struct ComputerUseHost {
 }
 
 impl ComputerUseHost {
-    /// Binds the relay socket under `~/.orbit-pi/run/`. `locks` is the
+    /// A host whose relay socket under `~/.orbit-pi/run/` is bound off the
+    /// calling thread (see [`Self::start_deferred`]). `locks` is the
     /// app-wide map shared by every session's host.
     pub(crate) fn start(helper: PathBuf, locks: Locks) -> anyhow::Result<Self> {
         let home = crate::platform::home_dir_opt()
             .filter(|home| home.is_absolute())
             .context("no absolute home directory")?;
-        Self::start_in(&home.join(".orbit-pi").join("run"), helper, locks)
+        Self::start_deferred(&home.join(".orbit-pi").join("run"), helper, locks)
     }
 
-    /// Binds `cu-<16 hex>.sock` (0600) in `run_dir` (made 0700) and starts
-    /// accepting. The helper is spawned lazily, on the first command.
+    /// Binds `cu-<16 hex>.sock` (0600) in `run_dir` (made 0700) before
+    /// returning, and starts accepting. The helper is spawned lazily, on the
+    /// first command. Tests use it to talk to the socket at once.
+    #[cfg(test)]
     pub(crate) fn start_in(run_dir: &Path, helper: PathBuf, locks: Locks) -> anyhow::Result<Self> {
-        std::fs::create_dir_all(run_dir)
-            .with_context(|| format!("create {}", run_dir.display()))?;
-        let meta = std::fs::symlink_metadata(run_dir)?;
-        anyhow::ensure!(meta.is_dir(), "{} is not a directory", run_dir.display());
-        std::fs::set_permissions(run_dir, std::fs::Permissions::from_mode(0o700))?;
-        remove_stale_sockets(run_dir);
-        let socket = run_dir.join(format!("cu-{}.sock", random_hex()?));
-        let listener =
-            UnixListener::bind(&socket).with_context(|| format!("bind {}", socket.display()))?;
-        if let Err(e) = std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)) {
-            let _ = std::fs::remove_file(&socket);
+        let socket = run_dir.join(format!("cu-{}.sock", random_hex()));
+        let listener = bind_socket(run_dir, &socket)?;
+        let host = Self::new(socket, helper, locks);
+        let accept = host.shared.clone();
+        if let Err(e) = std::thread::Builder::new()
+            .name("computer-use-accept".into())
+            .spawn(move || accept_loop(accept, listener))
+        {
+            // Dropping `host` removes the socket.
+            drop(host);
             return Err(e.into());
         }
+        Ok(host)
+    }
+
+    /// For the UI thread, which spawns the pi right after: only the socket
+    /// path is chosen here (no file or socket I/O). A thread of its own makes
+    /// `run_dir`, sweeps stale sockets, binds and then accepts. The pi's
+    /// extension connects lazily and again on its next call, so a bind that
+    /// lands a moment after pi starts is never seen; one that fails leaves
+    /// the path unbound and the session's app tools report computer use
+    /// stopped.
+    pub(crate) fn start_deferred(
+        run_dir: &Path,
+        helper: PathBuf,
+        locks: Locks,
+    ) -> anyhow::Result<Self> {
+        let socket = run_dir.join(format!("cu-{}.sock", random_hex()));
+        let host = Self::new(socket.clone(), helper, locks);
+        let accept = host.shared.clone();
+        let run_dir = run_dir.to_owned();
+        std::thread::Builder::new()
+            .name("computer-use-accept".into())
+            .spawn(move || match bind_socket(&run_dir, &socket) {
+                // Dropped while binding: the drop found no socket to remove.
+                Ok(_) if accept.shutting_down() => {
+                    let _ = std::fs::remove_file(&socket);
+                }
+                Ok(listener) => accept_loop(accept, listener),
+                Err(err) => eprintln!("[orbit] app control off for this session: {err:#}"),
+            })
+            .context("computer-use accept thread")?;
+        Ok(host)
+    }
+
+    fn new(socket: PathBuf, helper: PathBuf, locks: Locks) -> Self {
         let (events_tx, events) = mpsc::channel();
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
@@ -908,19 +974,11 @@ impl ComputerUseHost {
             locks,
             session: SessionId::next(),
         });
-        let accept = shared.clone();
-        if let Err(e) = std::thread::Builder::new()
-            .name("computer-use-accept".into())
-            .spawn(move || accept_loop(accept, listener))
-        {
-            let _ = std::fs::remove_file(&socket);
-            return Err(e.into());
-        }
-        Ok(Self {
+        Self {
             socket,
             shared,
             events,
-        })
+        }
     }
 
     pub(crate) fn socket_path(&self) -> &Path {
@@ -1255,15 +1313,22 @@ fn relay_reader(
                 // always finds it (see `relay::request_access`).
                 let access = request.tool == "request_access";
                 let batch = matches!(request.tool.as_str(), "app_batch" | "computer_batch");
+                let single = !access && !batch;
                 if access {
                     shared.lock().resolving.insert(id.clone(), false);
                 } else if batch {
                     shared.lock().batches.insert(id.clone(), false);
+                } else {
+                    shared.lock().requests.insert(id.clone(), false);
                 }
                 let spawned = std::thread::Builder::new()
                     .name("computer-use-request".into())
                     .spawn(move || {
+                        let rid = request.id.clone();
                         let reply = relay::handle(&task_shared, conn, request);
+                        if single {
+                            task_shared.lock().requests.remove(&rid);
+                        }
                         write_line(&task_writer, &reply);
                     });
                 if spawned.is_err() {
@@ -1271,6 +1336,8 @@ fn relay_reader(
                         shared.lock().resolving.remove(&id);
                     } else if batch {
                         shared.lock().batches.remove(&id);
+                    } else {
+                        shared.lock().requests.remove(&id);
                     }
                     let reply = RelayReply {
                         id,
@@ -1305,7 +1372,18 @@ fn helper_reader(shared: Arc<Shared>, gen: u64, mut child: Child, stdout: ChildS
             // A preview frame or stop: decoded here, off the lock; it never
             // touches `calls` or the watchdog count.
             if let Some(push) = preview::Push::parse(&reply) {
-                shared.lock().preview_push(gen, push);
+                let stopped = matches!(push, preview::Push::Stopped { .. });
+                let spawn = {
+                    let mut st = shared.lock();
+                    st.preview_push(gen, push);
+                    // A stop may have cleared a dead pin: the followed
+                    // window (if live) takes over without waiting for the
+                    // agent's next action.
+                    stopped && st.preview_reconcile()
+                };
+                if spawn {
+                    shared.preview_start_helper();
+                }
             }
             continue;
         };
@@ -1369,12 +1447,28 @@ fn write_locked(sink: &mut impl Write, value: &impl serde::Serialize) -> bool {
     sink.write_all(&bytes).and_then(|()| sink.flush()).is_ok()
 }
 
-fn random_hex() -> anyhow::Result<String> {
+/// Makes `run_dir` (0700), sweeps stale sockets and binds `socket` (0600).
+fn bind_socket(run_dir: &Path, socket: &Path) -> anyhow::Result<UnixListener> {
+    std::fs::create_dir_all(run_dir).with_context(|| format!("create {}", run_dir.display()))?;
+    let meta = std::fs::symlink_metadata(run_dir)?;
+    anyhow::ensure!(meta.is_dir(), "{} is not a directory", run_dir.display());
+    std::fs::set_permissions(run_dir, std::fs::Permissions::from_mode(0o700))?;
+    remove_stale_sockets(run_dir);
+    let listener =
+        UnixListener::bind(socket).with_context(|| format!("bind {}", socket.display()))?;
+    if let Err(e) = std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600)) {
+        let _ = std::fs::remove_file(socket);
+        return Err(e.into());
+    }
+    Ok(listener)
+}
+
+fn random_hex() -> String {
     let mut bytes = [0u8; 8];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .context("read /dev/urandom")?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    // SAFETY: `bytes` is a live, writable buffer of exactly the length
+    // passed; arc4random_buf only writes within it and cannot fail.
+    unsafe { libc::arc4random_buf(bytes.as_mut_ptr().cast(), bytes.len()) };
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]
@@ -1776,6 +1870,60 @@ done
             fx.host.granted().is_empty(),
             "a withdrawn card grants nothing"
         );
+    }
+
+    #[test]
+    fn a_deferred_host_binds_off_thread_and_a_drop_never_leaves_its_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let helper = dir.path().join("helper");
+        let host = ComputerUseHost::start_deferred(&run, helper.clone(), Locks::default()).unwrap();
+        let socket = host.socket_path().to_owned();
+        assert!(socket.starts_with(&run));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while UnixStream::connect(&socket).is_err() {
+            assert!(Instant::now() < deadline, "the socket was never bound");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        drop(host);
+        assert!(!socket.exists(), "a drop removes the bound socket");
+        // Dropped at once, likely before its bind: nothing is left behind.
+        for _ in 0..20 {
+            let host =
+                ComputerUseHost::start_deferred(&run, helper.clone(), Locks::default()).unwrap();
+            let socket = host.socket_path().to_owned();
+            drop(host);
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < deadline && socket.exists() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!socket.exists(), "{} was left behind", socket.display());
+        }
+    }
+
+    #[test]
+    fn a_cancel_read_before_the_command_is_queued_is_kept() {
+        let fx = fixture();
+        let shared = &fx.host.shared;
+        // As the relay reader registers a request before its thread starts;
+        // the cancel lands before the thread reaches the helper.
+        shared.lock().requests.insert("r".into(), false);
+        shared.cancel("r");
+        let outcome = shared.helper_call_full(Some("r"), None, json!({"cmd": "cancel_probe"}));
+        assert_eq!(outcome.unwrap_err().code, ErrorCode::Cancelled);
+        assert!(shared.lock().inflight.is_empty());
+        assert!(
+            !fx.log().iter().any(|line| line.contains("cancel_probe")),
+            "a cancelled request queues nothing: {:?}",
+            fx.log()
+        );
+        // An unrelated request is unaffected.
+        shared.lock().requests.insert("s".into(), false);
+        assert!(shared
+            .helper_call_full(Some("s"), None, json!({"cmd": "list_apps"}))
+            .is_ok());
     }
 
     #[test]

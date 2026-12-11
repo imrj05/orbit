@@ -753,6 +753,30 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_window_closing_falls_back_to_the_followed_one() {
+        // Window 7 reports itself gone once the marker exists.
+        let fx = fixture_with(&preview_helper(
+            r#"if [ "$w" = 7 ] && [ -e "$(dirname "$0")/gone7" ]; then printf '{"preview_stopped":{"window":%s,"reason":"window_gone"}}\n' "$w"; fi"#,
+        ));
+        fx.host.set_preview_wanted(true);
+        let mut c = shot_session(&fx);
+        until("start 7", || starts(&fx) == [7]);
+        let out = c.call(
+            "k",
+            "app_key",
+            json!({"app": "TextEdit", "keys": "a", "window": 9}),
+        );
+        assert!(out.get("result").is_some(), "{out}");
+        until("following 9", || starts(&fx) == [7, 9]);
+        std::fs::write(fx._dir.path().join("gone7"), "").unwrap();
+        fx.host.pin_preview(Some((TEXTEDIT.into(), 7)));
+        // The pin's window closes at once; with no further action the
+        // stream goes back to the agent's last window.
+        until("back to 9", || starts(&fx) == [7, 9, 7, 9]);
+        assert_eq!(fx.host.preview_pin(), None, "the dead pin is cleared");
+    }
+
+    #[test]
     fn stream_stops_when_the_helper_reports_the_window_gone() {
         let fx = fixture_with(&preview_helper(
             r#"printf '{"preview_stopped":{"window":%s,"reason":"window_gone"}}\n' "$w""#,

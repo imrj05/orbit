@@ -245,6 +245,7 @@ import Carbon.HIToolbox
             return pair
         }
         try Task.checkCancellation()
+        try requireNotSecure(at: point)
         try require(.move, at: point, others)
         post(moveEvent)
         for (d, u) in pairs {
@@ -253,6 +254,20 @@ import Carbon.HIToolbox
             post(u)
         }
         return [:]
+    }
+
+    // Full-screen clicks keep app_click's rule: never into a password field. The element
+    // under the point with its ancestors, and the focused chain of the app that owns it,
+    // go through the same secure check; an element that cannot be read is refused.
+    private static func requireNotSecure(at point: CGPoint) throws {
+        guard AXIsProcessTrusted() else { throw ServeError.permissionAX }
+        let system = AXUIElementCreateSystemWide()
+        _ = AXUIElementSetMessagingTimeout(system, AX.messagingTimeout)
+        var hit: AXUIElement?
+        var pid: pid_t = -1
+        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success, let hit,
+              AXUIElementGetPid(hit, &pid) == .success, pid > 1 else { throw ServeError.unsupportedByApp }
+        try AX.requireNotSecure(target: hit, app: AX.application(pid), unreadableFocusIsNone: true)
     }
 
     // `screen_scroll`: a pixel wheel event at the point. Positive `dy` scrolls down, `dx` right.

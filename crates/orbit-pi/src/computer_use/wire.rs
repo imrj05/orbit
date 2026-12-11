@@ -53,6 +53,7 @@ pub(crate) fn detail_message(detail: &str) -> Option<&'static str> {
         "clipboard_needs_allow" => Some(CLIPBOARD_NEEDS_ALLOW),
         "orbit_in_front" => Some(ORBIT_IN_FRONT),
         "held_by_other_chat" => Some(HELD_BY_OTHER_CHAT),
+        "focus_in_other_window" => Some(FOCUS_IN_OTHER_WINDOW),
         _ => None,
     }
 }
@@ -65,6 +66,9 @@ pub(crate) const CLIPBOARD_NEEDS_ALLOW: &str = "macOS asks before another app re
 pub(crate) const ORBIT_IN_FRONT: &str = "Orbit is the frontmost app, so keys and text would go to Orbit. Click into the target app's window first (left_click), or ask the person to switch to that app.";
 /// `blocked` with detail `held_by_other_chat`: one chat per app.
 pub(crate) const HELD_BY_OTHER_CHAT: &str = "An app in the way (in front, under the pointer or holding keyboard focus) is being controlled by another chat. Ask the person to stop it there first, or work in another app.";
+/// `unsupported_by_app` with detail `focus_in_other_window`: the app's
+/// keyboard focus is in another of its windows, where text and keys would land.
+pub(crate) const FOCUS_IN_OTHER_WINDOW: &str = "Keyboard focus is in another of this app's windows, so text and keys would go there. Click into the window you mean (app_click on a field in it), then try again.";
 /// A capability needed while Settings has computer use off altogether.
 pub(crate) const COMPUTER_USE_OFF: &str =
     "Computer use is off. The person can enable it in Settings → Permissions.";
@@ -304,6 +308,10 @@ mod tests {
         assert!(CLIPBOARD_NEEDS_ALLOW.contains("Paste from Other Apps"));
         let f = failure(Some("pointer_over_protected"));
         assert_eq!(f.message.as_deref(), Some(POINTER_OVER_PROTECTED));
+        assert_eq!(
+            failure(Some("focus_in_other_window")).message.as_deref(),
+            Some(FOCUS_IN_OTHER_WINDOW)
+        );
         assert_eq!(failure(Some("brand_new")).message, None);
         assert_eq!(failure(None).message, None);
         assert!(screen_in_use("Fix the README").contains("“Fix the README”"));

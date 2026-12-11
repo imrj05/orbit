@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Computer-use review fixes (macOS).** The helper's `serve` mode now runs
+  only when started by the Orbit that ships it (a Developer ID helper also
+  checks the parent's team signature), so a process pi's `bash` starts can't
+  drive it around Orbit's approval. Typing and keys are refused when the app's
+  focus is in a different window from the one the call names. A full-screen
+  click is refused on a password field. A cancel that arrives before an
+  action reaches the helper now stops it. When another chat is granted an
+  app while a full-control action is running, its first action there waits
+  for that action to end. A chat's relay socket is bound off the UI thread.
+  When a pinned preview window closes, the dock goes back to the agent's
+  window. See [computer use](docs/computer-use.md).
+
 - **Development builds keep their own computer-use grants (macOS).** The
   helper in a debug build is now **Orbit Computer Use Alpha**
   (`dev.orbit.pi.alpha.computer-use`). Before, it shared the released

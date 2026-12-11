@@ -209,6 +209,8 @@ private enum PermissionCommand: String {
         // Autonomous mode: Orbit drives it over stdio and owns approval. No consent
         // dialog, no deadline; it lives as long as stdin and the parent do.
         if args.count == 2, args[1] == "serve" {
+            // Only the Orbit that ships this helper may drive it (see `Host`).
+            do { try Host.requireOrbit() } catch { fail("Not started by Orbit.") }
             let lifeline = lifeline()
             withExtendedLifetime(lifeline) { Serve.run() }
         }

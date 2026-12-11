@@ -909,13 +909,18 @@ fn act(
     // in front, under the pointer or holding key focus. Read from the lock
     // map outside `state` (R1). Orbit's own pid rides along: Orbit in front
     // (the card just brought it there) is not a reason to refuse a click.
-    cmd["held"] = json!(shared.locks.held_by_others(shared.session));
+    // The action stays registered until the helper answers, so another
+    // chat claiming an app meanwhile waits for it before acting there
+    // (`Locks::wait_for_screen_actions`): `held` never goes stale mid-call.
+    let action = shared.locks.begin_screen_action(shared.session);
+    cmd["held"] = json!(action.held);
     cmd["exclude_pid"] = json!(std::process::id());
     let result = shared.helper_call_full(
         Some(&request.id),
         Some(Guard::Screen { gen, act: true }),
         cmd,
     );
+    drop(action);
     {
         let mut st = shared.lock();
         match &result {

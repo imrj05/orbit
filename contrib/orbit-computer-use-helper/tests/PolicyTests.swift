@@ -447,7 +447,22 @@ import Foundation
         print("screen_shot_and_clipboard_limits ok")
     }
 
+    static func host_location_follows_the_two_layouts() {
+        let helper = "Orbit Computer Use.app/Contents/MacOS/orbit-computer-use"
+        precondition(Policy.hostLocation(helperExecutable: "/Applications/Orbit Pi.app/Contents/Helpers/\(helper)")
+            == .app(bundle: "/Applications/Orbit Pi.app"))
+        precondition(Policy.hostLocation(helperExecutable: "/w/orbit/target/debug/build/orbit-pi-0a1b/out/Helpers/\(helper)")
+            == .executable("/w/orbit/target/debug/orbit-pi"))
+        // Dots are resolved before the layout is read.
+        precondition(Policy.hostLocation(helperExecutable: "/A.app/Contents/Helpers/x/../\(helper)") == .app(bundle: "/A.app"))
+        for refused in ["/tmp/\(helper)", "/tmp/Helpers/\(helper)", "/tmp/Fake/Contents/Helpers/\(helper)",
+                        "/w/target/debug/build/other-0a1b/out/Helpers/\(helper)", "/usr/bin/orbit-computer-use", ""] {
+            precondition(Policy.hostLocation(helperExecutable: refused) == nil, "Unexpected host for \(refused)")
+        }
+    }
+
     static func main() throws {
+        host_location_follows_the_two_layouts()
         screen_input_respects_levels_under_pointer_and_front()
         try keys_check_the_focus_owner_and_refuse_system_shortcuts()
         orbit_in_front_and_held_apps()

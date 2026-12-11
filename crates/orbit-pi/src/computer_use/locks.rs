@@ -5,7 +5,8 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// One host's identity in the lock table, allocated per host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -38,6 +39,10 @@ pub(crate) struct LockTable {
     labels: HashMap<SessionId, String>,
     /// The last generation handed out.
     gen: u64,
+    /// Full-control actions in flight, by token: their owner and the last
+    /// generation handed out when their `held` list was read.
+    screen_actions: HashMap<u64, (SessionId, u64)>,
+    next_action: u64,
 }
 
 impl LockTable {
@@ -66,11 +71,91 @@ impl LockTable {
 /// generation and a release removes a claim only when owner and generation
 /// both match, so a late release never drops a newer grant's claim.
 #[derive(Clone, Default)]
-pub(crate) struct Locks(Arc<Mutex<LockTable>>);
+pub(crate) struct Locks(Arc<Inner>);
+
+#[derive(Default)]
+struct Inner {
+    table: Mutex<LockTable>,
+    /// Signalled whenever a full-control action ends.
+    quiet: Condvar,
+}
+
+/// A full-control action in flight, from the moment its `held` list was
+/// read until it is dropped (after the helper answered). An app claimed by
+/// another chat after that read is not on the list, so that chat's first
+/// acting app call waits for this to end ([`Locks::wait_for_screen_actions`]):
+/// the claim then takes effect as if it came after the action.
+pub(crate) struct ScreenAction {
+    locks: Locks,
+    token: u64,
+    /// The bundle ids other sessions held when the action started, sorted.
+    pub held: Vec<String>,
+}
+
+impl Drop for ScreenAction {
+    fn drop(&mut self) {
+        self.locks.table().screen_actions.remove(&self.token);
+        self.locks.0.quiet.notify_all();
+    }
+}
 
 impl Locks {
     fn table(&self) -> MutexGuard<'_, LockTable> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.0.table.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Starts a full-control action for `owner`: reads the apps other
+    /// sessions hold and records the action in the same step.
+    pub(crate) fn begin_screen_action(&self, owner: SessionId) -> ScreenAction {
+        let mut table = self.table();
+        let held = held_by_others(&table, owner);
+        table.next_action += 1;
+        let token = table.next_action;
+        let start = table.gen;
+        table.screen_actions.insert(token, (owner, start));
+        drop(table);
+        ScreenAction {
+            locks: self.clone(),
+            token,
+            held,
+        }
+    }
+
+    /// Waits while another session's full-control action that read its
+    /// `held` list before `owner` claimed `bundle` is still running, up to
+    /// `timeout`. Ok at once when `owner` does not hold `bundle` (the grant
+    /// check refuses that call anyway). Err: that action's chat label.
+    pub(crate) fn wait_for_screen_actions(
+        &self,
+        owner: SessionId,
+        bundle: &str,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        let deadline = Instant::now() + timeout;
+        let mut table = self.table();
+        loop {
+            let Some(claim) = table.apps.get(bundle).copied().filter(|c| c.owner == owner) else {
+                return Ok(());
+            };
+            let Some(blocker) = table
+                .screen_actions
+                .values()
+                .find(|(other, start)| *other != owner && *start < claim.gen)
+                .map(|(other, _)| *other)
+            else {
+                return Ok(());
+            };
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(table.label(blocker));
+            }
+            table = self
+                .0
+                .quiet
+                .wait_timeout(table, deadline - now)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     /// Claims `bundle` for `owner` (again, if it already holds it) and
@@ -98,16 +183,9 @@ impl Locks {
 
     /// The bundle ids other sessions hold, sorted: full-screen control
     /// treats them as never (one chat per app).
+    #[cfg(test)]
     pub(crate) fn held_by_others(&self, owner: SessionId) -> Vec<String> {
-        let table = self.table();
-        let mut held: Vec<String> = table
-            .apps
-            .iter()
-            .filter(|(_, claim)| claim.owner != owner)
-            .map(|(bundle, _)| bundle.clone())
-            .collect();
-        held.sort();
-        held
+        held_by_others(&self.table(), owner)
     }
 
     /// Releases each `(bundle, generation)` that is still `owner`'s claim of
@@ -163,6 +241,17 @@ impl Locks {
             table.labels.insert(owner, label.to_owned());
         }
     }
+}
+
+fn held_by_others(table: &LockTable, owner: SessionId) -> Vec<String> {
+    let mut held: Vec<String> = table
+        .apps
+        .iter()
+        .filter(|(_, claim)| claim.owner != owner)
+        .map(|(bundle, _)| bundle.clone())
+        .collect();
+    held.sort();
+    held
 }
 
 #[cfg(test)]
@@ -254,5 +343,52 @@ mod tests {
         locks.claim_app(a, "x").unwrap();
         locks.set_label(a, "New");
         assert_eq!(locks.claim_app(b, "x"), Err("New".into()));
+    }
+
+    #[test]
+    fn a_claim_after_a_screen_action_read_its_list_waits_for_that_action() {
+        let locks = Locks::default();
+        let (a, b) = (SessionId::next(), SessionId::next());
+        locks.set_label(a, "Screen chat");
+        let short = Duration::from_millis(30);
+        // Claimed before the action: on its list, so nothing to wait for.
+        locks.claim_app(b, "com.apple.Notes").unwrap();
+        let action = locks.begin_screen_action(a);
+        assert_eq!(action.held, vec!["com.apple.Notes"]);
+        assert_eq!(
+            locks.wait_for_screen_actions(b, "com.apple.Notes", short),
+            Ok(())
+        );
+        // Claimed after: the action's list is stale, so b waits for it.
+        locks.claim_app(b, "com.apple.TextEdit").unwrap();
+        assert_eq!(
+            locks.wait_for_screen_actions(b, "com.apple.TextEdit", short),
+            Err("Screen chat".into())
+        );
+        // The owner's own actions never hold it up, nor does an app it does not hold.
+        assert_eq!(
+            locks.wait_for_screen_actions(a, "com.apple.TextEdit", short),
+            Ok(())
+        );
+        let waiter = {
+            let locks = locks.clone();
+            std::thread::spawn(move || {
+                locks.wait_for_screen_actions(b, "com.apple.TextEdit", Duration::from_secs(10))
+            })
+        };
+        std::thread::sleep(short);
+        drop(action);
+        assert_eq!(
+            waiter.join().unwrap(),
+            Ok(()),
+            "the action ending wakes the claim"
+        );
+        // A later action reads the claim, so it waits for nothing.
+        let later = locks.begin_screen_action(a);
+        assert!(later.held.contains(&"com.apple.TextEdit".to_owned()));
+        assert_eq!(
+            locks.wait_for_screen_actions(b, "com.apple.TextEdit", short),
+            Ok(())
+        );
     }
 }

@@ -478,6 +478,36 @@ enum Policy {
         guard let path, menuDepth.contains(path.count), path.allSatisfy({ plain($0, bytes: menuItemBytes) }) else { throw Refusal.unavailable }
         return path
     }
+
+    // Where the one process allowed to drive `serve` lives, read from this helper's own
+    // executable path. Anything else on the machine (pi's `bash` above all) could start the
+    // helper, so `serve` answers only to the Orbit that ships it:
+    //  - packaged: `<Host>.app/Contents/Helpers/<Helper>.app/Contents/MacOS/<exe>` answers to
+    //    the main executable of `<Host>.app` (its name comes from the host's Info.plist);
+    //  - development (`OUT_DIR/Helpers`, Cargo's `<target>/<profile>/build/orbit-pi-<hash>/out`):
+    //    answers to `<target>/<profile>/orbit-pi`.
+    // Any other layout has no host and is refused.
+    enum HostLocation: Equatable {
+        case app(bundle: String)
+        case executable(String)
+    }
+
+    static func hostLocation(helperExecutable path: String) -> HostLocation? {
+        let parts = (path as NSString).standardizingPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        // …/<Helper>.app/Contents/MacOS/<exe>
+        guard parts.count >= 7, parts[parts.count - 2] == "MacOS", parts[parts.count - 3] == "Contents",
+              parts[parts.count - 4].hasSuffix(".app"), parts[parts.count - 5] == "Helpers" else { return nil }
+        let above = Array(parts[..<(parts.count - 5)])
+        func absolute(_ components: [String]) -> String { "/" + components.joined(separator: "/") }
+        if above.count >= 2, above[above.count - 1] == "Contents", above[above.count - 2].hasSuffix(".app") {
+            return .app(bundle: absolute(Array(above.dropLast())))
+        }
+        if above.count >= 5, above[above.count - 1] == "out", above[above.count - 2].hasPrefix("orbit-pi-"),
+           above[above.count - 3] == "build" {
+            return .executable(absolute(Array(above.dropLast(3)) + ["orbit-pi"]))
+        }
+        return nil
+    }
 }
 
 // One full-screen control event, for `Policy.screenAllows`.

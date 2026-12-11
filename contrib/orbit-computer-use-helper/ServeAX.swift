@@ -83,6 +83,15 @@ enum AX {
         return matches[0]
     }
 
+    // Whether `element` sits in `window`: its AXWindow is that window, or the window is on
+    // its parent chain (a sheet's or drawer's field included). Unreadable is "no".
+    static func belongs(_ element: AXUIElement, to window: AXUIElement) -> Bool {
+        if let own = single(element, kAXWindowAttribute), CFEqual(own, window) { return true }
+        return Policy.lineage(element, levels: windowDepth, parent: parent).contains { CFEqual($0, window) }
+    }
+
+    static let windowDepth = 64
+
     static func list(_ element: AXUIElement, _ key: String, limit: Int) -> [AXUIElement] {
         var array: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, key as CFString, &array) == .success,
