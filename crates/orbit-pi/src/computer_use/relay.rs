@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::host::{Answer, Guard, HostEvent, PendingAccess, Shared, Shot, State};
+use super::host::{app_ended_midway, Answer, Capability, Guard, HostEvent, PendingAccess, Shared, Shot, State};
 use super::{
     preview, screen, tools, Action, AppIdentity, ErrorCode, Failure, Level, RelayReply,
-    RelayRequest,
+    RelayRequest, wire,
 };
 
 /// How long an access card waits for the user before it is withdrawn.
@@ -21,19 +21,20 @@ pub(super) const ACCESS_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// of 2000 characters (~10 s) and `open` (up to 10 s) fit well inside.
 pub(super) const HELPER_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) type Outcome = Result<Value, ErrorCode>;
+/// A tool's result, or its error code with any model-facing text.
+pub(super) type Outcome = Result<Value, Failure>;
 
 /// Routes one relay request on its own thread; may block on the helper or
 /// the user. `conn` is the relay connection it arrived on.
 pub(super) fn handle(shared: &Arc<Shared>, conn: u64, request: RelayRequest) -> RelayReply {
     let id = request.id.clone();
     let outcome: Result<Value, Failure> = match request.tool.as_str() {
-        "request_access" => request_access(shared, conn, &request).map_err(Failure::from),
+        "request_access" => request_access(shared, conn, &request),
         "list_granted_applications" => Ok(json!({"apps": shared.lock().grants.list()})),
-        "app_release" => release(shared, &request.params).map_err(Failure::from),
-        "app_batch" => tools::batch(shared, conn, &request).map_err(Failure::from),
+        "app_release" => release(shared, &request.params),
+        "app_batch" => tools::batch(shared, conn, &request),
         tool if screen::is_tool(tool) => screen::route(shared, conn, &request),
-        tool => tools::route(shared, tool, &request).map_err(Failure::from),
+        tool => tools::route(shared, tool, &request),
     };
     match outcome {
         Ok(result) => RelayReply {
@@ -73,7 +74,7 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
         .map(|v| v.as_str().map(str::to_owned).ok_or(ErrorCode::Internal))
         .collect::<Result<_, _>>()?;
     if names.is_empty() {
-        return Err(ErrorCode::Internal);
+        return Err(ErrorCode::Internal.into());
     }
     let view_only = request.params.get("maxLevel").and_then(Value::as_str) == Some("view");
 
@@ -87,7 +88,7 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
     let mut unavailable: Vec<Unavailable> = Vec::new();
     for name in names {
         if cancelled() {
-            return Err(ErrorCode::Cancelled);
+            return Err(ErrorCode::Cancelled.into());
         }
         let resolved = shared.helper_call(
             Some(&request.id),
@@ -95,7 +96,7 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
             json!({"cmd": "resolve", "app": name}),
         );
         if cancelled() {
-            return Err(ErrorCode::Cancelled);
+            return Err(ErrorCode::Cancelled.into());
         }
         match resolved {
             Ok(value) => {
@@ -120,30 +121,40 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
                     chat: None,
                 });
             }
-            Err(code) => return Err(code),
+            Err(code) => return Err(code.into()),
         }
     }
     if apps.is_empty() {
         // Every app blocked: computer use is off, the screen is locked, or
         // the policy refuses them all. Say so as the error it is.
         if unavailable.iter().all(|u| u.code == ErrorCode::Blocked) {
-            return Err(ErrorCode::Blocked);
+            return Err(ErrorCode::Blocked.into());
         }
         return Ok(
             json!({"granted": [], "denied": [], "unavailable": Unavailable::json(&unavailable)}),
         );
     }
 
+    // Settings may have turned app control off while the helper resolved
+    // (its switch withdraws open cards, not one about to open). Off the
+    // lock: it reads the policy file.
+    match shared.capability("app") {
+        Capability::On => {}
+        Capability::Off => return Err(Failure::with(ErrorCode::Blocked, wire::APP_CONTROL_OFF)),
+        Capability::MasterOff => {
+            return Err(Failure::with(ErrorCode::Blocked, wire::COMPUTER_USE_OFF))
+        }
+    }
     let (tx, rx) = mpsc::channel();
     {
         let mut st = shared.lock();
         // The relay that asked may have gone, or cancelled, while the helper
         // resolved: checked under the same lock that raises the card.
         if !st.relay_is(conn) || st.resolve_cancelled(&request.id) {
-            return Err(ErrorCode::Cancelled);
+            return Err(ErrorCode::Cancelled.into());
         }
         if st.access.contains_key(&request.id) {
-            return Err(ErrorCode::Internal);
+            return Err(ErrorCode::Internal.into());
         }
         st.access.insert(
             request.id.clone(),
@@ -195,7 +206,7 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
                 json!({"granted": [], "denied": denied, "unavailable": Unavailable::json(&unavailable)}),
             )
         }
-        Answer::Cancelled => Err(ErrorCode::Cancelled),
+        Answer::Cancelled => Err(ErrorCode::Cancelled.into()),
     }
 }
 
@@ -400,7 +411,7 @@ pub(super) fn act_then(
                     .map(|((_, w), _)| *w)
                     .ok_or(ErrorCode::WindowGone)?;
                 if window.is_some_and(|w| w != found) {
-                    return Err(ErrorCode::WindowGone);
+                    return Err(ErrorCode::WindowGone.into());
                 }
                 Some(found)
             }
@@ -415,16 +426,21 @@ pub(super) fn act_then(
     };
     let mut cmd = build(&grant, &target)?;
     if !cmd.is_object() {
-        return Err(ErrorCode::Internal);
+        return Err(ErrorCode::Internal.into());
     }
     cmd["pid"] = json!(grant.pid);
     cmd["bundle"] = Value::from(grant.bundle.clone());
-    let result = shared.helper_call(Some(&request.id), Some(Guard::Act(&grant, action)), cmd)?;
+    let result =
+        shared.helper_call_full(Some(&request.id), Some(Guard::Act(&grant, action)), cmd)?;
     let mut st = shared.lock();
-    // Revoked while the helper acted: the model must not be told it worked.
+    // Revoked while the helper acted: the model must not be told it worked,
+    // nor (for an action) that it did not.
     st.grants
         .check(&grant.bundle, grant.pid, action)
-        .map_err(|_| ErrorCode::NotGranted)?;
+        .map_err(|_| match action {
+            Action::Observe => Failure::from(ErrorCode::NotGranted),
+            _ => app_ended_midway(),
+        })?;
     let out = finish(&mut st, &grant, &target, result)?;
     // Still under the re-check's lock: the dock's report and the stream's
     // target follow only what really happened.

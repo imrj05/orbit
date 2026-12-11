@@ -159,7 +159,10 @@ pub(super) enum Guard<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum CallOn {
     Nothing,
-    App(String),
+    /// An app command; `acts`: it changes something (a click, typing, keys,
+    /// a scroll, a drag, a menu, focus, a launch), so a revoke cut it off
+    /// midway and it may have happened.
+    App { bundle: String, acts: bool },
     Screen,
     /// A clipboard command; `true` for a write.
     Clipboard(bool),
@@ -314,14 +317,19 @@ impl State {
         }
     }
 
-    /// Answers `not_granted` to every in-flight app command on `bundle` (all
-    /// of them for `None`) and queues a helper cancel for each.
+    /// Voids every in-flight app command on `bundle` (all of them for
+    /// `None`) and queues a helper cancel for each: an observing one answers
+    /// `not_granted`, an acting one `cancelled` with [`wire::APP_ENDED_MIDWAY`]
+    /// (it may have happened).
     fn void_calls(&mut self, bundle: Option<&str>) {
-        self.void_where(ErrorCode::NotGranted.into(), |on| match (on, bundle) {
-            (CallOn::App(_), None) => true,
-            (CallOn::App(b), Some(want)) => b == want,
+        let on_app = |on: &CallOn, acting: bool| match on {
+            CallOn::App { bundle: b, acts } => {
+                *acts == acting && bundle.is_none_or(|want| want == b)
+            }
             _ => false,
-        });
+        };
+        self.void_where(ErrorCode::NotGranted.into(), |on| on_app(on, false));
+        self.void_where(app_ended_midway(), |on| on_app(on, true));
     }
 
     /// Answers `error` to every in-flight command whose target matches and
@@ -547,7 +555,15 @@ impl Shared {
         self.ensure_helper()?;
         let (tx, rx) = mpsc::channel();
         let on = match &guard {
-            Some(Guard::Act(app, _) | Guard::Granted(app)) => CallOn::App(app.bundle.clone()),
+            Some(Guard::Act(app, action)) => CallOn::App {
+                bundle: app.bundle.clone(),
+                acts: *action != Action::Observe,
+            },
+            // Opening launches the app.
+            Some(Guard::Granted(app)) => CallOn::App {
+                bundle: app.bundle.clone(),
+                acts: true,
+            },
             Some(Guard::Screen { .. }) => CallOn::Screen,
             Some(Guard::Clipboard { write }) => CallOn::Clipboard(*write),
             None => CallOn::Nothing,
@@ -793,6 +809,11 @@ impl Shared {
     }
 }
 
+/// An acting app command cut off by a revoke: it may have happened.
+pub(super) fn app_ended_midway() -> Failure {
+    Failure::with(ErrorCode::Cancelled, super::wire::APP_ENDED_MIDWAY)
+}
+
 /// Serves the relay socket and owns the session's grants.
 pub(crate) struct ComputerUseHost {
     socket: PathBuf,
@@ -836,7 +857,7 @@ impl ComputerUseHost {
             helper_timeout_ms: AtomicU64::new(relay::HELPER_TIMEOUT.as_millis() as u64),
             card_timeout_ms: AtomicU64::new(relay::ACCESS_TIMEOUT.as_millis() as u64),
             #[cfg(test)]
-            test_capabilities: Mutex::new((true, vec!["clipboard"])),
+            test_capabilities: Mutex::new((true, vec!["app", "clipboard"])),
             locks,
             session: SessionId::next(),
         });
@@ -2018,9 +2039,10 @@ done
         let started = Instant::now();
         assert!(a.host.revoke_app("com.apple.TextEdit"));
         let reply = ca.recv().expect("the typing's reply");
-        assert!(
-            matches!(reply["error"].as_str(), Some("not_granted" | "cancelled")),
-            "{reply}"
+        assert_eq!(
+            reply,
+            json!({"id": "t", "error": "cancelled", "message": crate::computer_use::wire::APP_ENDED_MIDWAY}),
+            "typing cut off midway may have happened"
         );
         assert!(
             started.elapsed() < Duration::from_millis(500),
@@ -2035,9 +2057,58 @@ done
             locks.app_holder(anyone, "com.apple.calculator"),
             Some("A chat".into())
         );
+        // A's next action on TextEdit is simply not granted.
+        let later = ca.call("t2", "app_type", json!({"app": "TextEdit", "text": "x", "window": 7}));
+        assert_eq!(later, json!({"id": "t2", "error": "not_granted"}));
         // B's request reaches its card and is granted.
         let reply = ask(&b, &mut cb, json!({"apps": ["TextEdit"]}), true);
         assert_eq!(reply["result"]["granted"][0]["bundle"], "com.apple.TextEdit");
+    }
+
+    #[test]
+    fn an_observation_cut_off_by_a_revoke_stays_not_granted() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        // Window 5 makes the fake helper take a second over this capture.
+        c.send(json!({"id": "s", "tool": "app_screenshot", "params": {"app": "TextEdit", "window": 5}}));
+        wait_inflight(&fx.host, "s");
+        assert!(fx.host.revoke_app("com.apple.TextEdit"));
+        assert_eq!(c.recv().unwrap(), json!({"id": "s", "error": "not_granted"}));
+    }
+
+    #[test]
+    fn app_control_off_raises_no_card() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        let off = |id: &str, text: &str| json!({"id": id, "error": "blocked", "message": text});
+        // Off before the request.
+        fx.host.set_capabilities(vec!["clipboard"]);
+        let reply = c.call("a", "request_access", json!({"apps": ["TextEdit"]}));
+        assert_eq!(reply, off("a", crate::computer_use::wire::APP_CONTROL_OFF));
+        // Off while the helper resolves the app ("Slow" takes a second).
+        fx.host.set_capabilities(vec!["app"]);
+        c.send(json!({"id": "b", "tool": "request_access", "params": {"apps": ["Slow"]}}));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while fx.logged("resolve") < 2 {
+            assert!(Instant::now() < deadline, "the resolve never reached the helper");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        fx.host.set_capabilities(vec![]);
+        let reply = c.recv().expect("the reply");
+        assert_eq!(reply, off("b", crate::computer_use::wire::APP_CONTROL_OFF));
+        // The master switch off says so.
+        fx.host.set_capabilities(vec!["app"]);
+        fx.host.set_computer_use_enabled(false);
+        let reply = c.call("c", "request_access", json!({"apps": ["TextEdit"]}));
+        assert_eq!(reply, off("c", crate::computer_use::wire::COMPUTER_USE_OFF));
+        assert!(
+            !fx.host.drain().iter().any(requested),
+            "no card was ever raised"
+        );
+        assert!(fx.host.granted().is_empty());
     }
 
     #[test]
@@ -2146,7 +2217,7 @@ done
     }
 
     #[test]
-    fn revoke_during_a_slow_click_answers_not_granted() {
+    fn revoke_during_a_slow_click_says_it_may_have_happened() {
         let fx = fixture();
         fx.host.bind_peer(std::process::id());
         let mut c = Client::connect(&fx.host);
@@ -2161,7 +2232,7 @@ done
         fx.host.revoke_all();
         assert_eq!(
             c.recv().unwrap(),
-            json!({"id": "c", "error": "not_granted"})
+            json!({"id": "c", "error": "cancelled", "message": crate::computer_use::wire::APP_ENDED_MIDWAY})
         );
         assert!(
             started.elapsed() < Duration::from_millis(500),
@@ -2318,7 +2389,8 @@ done
         assert_eq!(steps[0]["tool"], "app_key");
         assert_eq!(steps[0]["ok"], true);
         assert_eq!(steps[1]["ok"], false);
-        assert_eq!(steps[1]["error"], "not_granted");
+        assert_eq!(steps[1]["error"], "cancelled", "a key cut off may have happened");
+        assert_eq!(steps[1]["message"], crate::computer_use::wire::APP_ENDED_MIDWAY);
         assert_eq!(reply["result"]["stopped_at"], 1);
         std::thread::sleep(Duration::from_millis(1200));
         assert_eq!(fx.logged("key"), 2, "a stopped batch never replays");

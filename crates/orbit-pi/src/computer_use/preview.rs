@@ -858,9 +858,10 @@ mod tests {
         );
         wait_inflight(&fx.host, "k");
         fx.host.revoke_all();
+        // A key press cut off midway may have happened.
         assert_eq!(
             c.recv().unwrap(),
-            json!({"id": "k", "error": "not_granted"})
+            json!({"id": "k", "error": "cancelled", "message": crate::computer_use::wire::APP_ENDED_MIDWAY})
         );
         assert_eq!(
             fx.host.preview(),

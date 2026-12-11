@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::host::{Guard, Shared, Shot};
+use super::host::{app_ended_midway, Guard, Shared, Shot};
 use super::relay::{
     self, act, act_then, from_points, live_app, numbers, str_param, to_points, window_param,
     Outcome,
@@ -57,7 +57,7 @@ pub(super) fn route(shared: &Arc<Shared>, tool: &str, request: &RelayRequest) ->
         "app_drag" => drag(shared, request),
         "app_menu" => menu(shared, request),
         "app_focus" => focus(shared, request),
-        _ => Err(ErrorCode::Internal),
+        _ => Err(ErrorCode::Internal.into()),
     }
 }
 
@@ -75,7 +75,7 @@ fn finite(value: Option<&Value>) -> Result<f64, ErrorCode> {
 
 /// Running and installed apps; needs no grant.
 fn list_apps(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
-    shared.helper_call(Some(&request.id), None, json!({"cmd": "list_apps"}))
+    shared.helper_call_full(Some(&request.id), None, json!({"cmd": "list_apps"}))
 }
 
 /// Launches a granted app that was not running (without activating it) and
@@ -88,7 +88,7 @@ fn open_application(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
         // Nothing was opened: no "Opened …" step for the dock.
         return Ok(json!({"app": grant.name, "launched": false}));
     }
-    let result = shared.helper_call(
+    let result = shared.helper_call_full(
         Some(&request.id),
         Some(Guard::Granted(&grant)),
         json!({"cmd": "open", "bundle": grant.bundle}),
@@ -106,8 +106,9 @@ fn open_application(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
         }
         // Bound meanwhile (a second open) to this same process.
         Some(Some(bound)) if bound == pid => {}
-        // Released, or bound to another process, while the helper launched.
-        _ => return Err(ErrorCode::NotGranted),
+        // Released, or bound to another process, while the helper launched:
+        // the launch may well have happened.
+        _ => return Err(app_ended_midway()),
     }
     drop(st);
     // A pinned or followed window of this app can stream now it has a pid.
@@ -135,11 +136,11 @@ fn screenshot(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
             let frame = numbers::<4>(result.get("frame"));
             let size = numbers::<2>(result.get("size")).filter(|s| s[0] > 0.0 && s[1] > 0.0);
             let (Some(shot_window), Some(frame), Some(size)) = (shot_window, frame, size) else {
-                return Err(ErrorCode::Internal);
+                return Err(ErrorCode::Internal.into());
             };
             // A window with no area is gone (minimized mid-capture, closing).
             if frame[2] <= 0.0 || frame[3] <= 0.0 {
-                return Err(ErrorCode::WindowGone);
+                return Err(ErrorCode::WindowGone.into());
             }
             st.shots
                 .insert((grant.bundle.clone(), shot_window), Shot { frame, size });
@@ -200,7 +201,7 @@ fn zoom(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
 fn ax_find(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
     let query = str_param(&request.params, "query")?;
     if query.is_empty() || query.len() > MAX_QUERY_BYTES {
-        return Err(ErrorCode::Internal);
+        return Err(ErrorCode::Internal.into());
     }
     act_then(
         shared,
@@ -274,7 +275,7 @@ fn click(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
         (x, y) => Some((finite(x)?, finite(y)?)),
     };
     if point.is_some() == present(params, "element").is_some() {
-        return Err(ErrorCode::Internal);
+        return Err(ErrorCode::Internal.into());
     }
     let action = if button == "left" && modifiers.is_empty() {
         Action::Click
@@ -311,7 +312,7 @@ fn click(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
 fn type_text(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
     let text = str_param(&request.params, "text")?;
     if text.is_empty() || text.encode_utf16().count() > MAX_TYPE_UNITS {
-        return Err(ErrorCode::Internal);
+        return Err(ErrorCode::Internal.into());
     }
     act(shared, request, Action::Interact, |_, target| {
         let mut cmd = json!({"cmd": "type", "window": target.window()?, "text": text});
@@ -333,7 +334,7 @@ fn key(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
             .ok_or(ErrorCode::Internal)?,
     };
     if keys.trim().is_empty() {
-        return Err(ErrorCode::Internal);
+        return Err(ErrorCode::Internal.into());
     }
     act(shared, request, Action::Interact, |_, target| {
         Ok(json!({"cmd": "key", "window": target.window()?, "keys": keys, "repeat": repeat}))
@@ -381,7 +382,7 @@ fn menu(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
         .ok_or(ErrorCode::Internal)?;
     let fits = |item: &String| !item.is_empty() && item.len() <= MAX_MENU_ITEM_BYTES;
     if path.is_empty() || path.len() > MAX_MENU_DEPTH || !path.iter().all(fits) {
-        return Err(ErrorCode::Internal);
+        return Err(ErrorCode::Internal.into());
     }
     act(shared, request, Action::Interact, |_, _| {
         Ok(json!({"cmd": "menu", "path": path}))
@@ -424,22 +425,22 @@ pub(super) fn batch(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> 
         .and_then(Value::as_array)
         .ok_or(ErrorCode::Internal)?;
     if raw.is_empty() || raw.len() > MAX_BATCH_STEPS {
-        return Err(ErrorCode::Internal);
+        return Err(ErrorCode::Internal.into());
     }
     let last = raw.len() - 1;
     let mut steps = Vec::with_capacity(raw.len());
     for (i, step) in raw.iter().enumerate() {
         let tool = str_param(step, "tool")?;
         if !STEP_TOOLS.contains(&tool) {
-            return Err(ErrorCode::Internal);
+            return Err(ErrorCode::Internal.into());
         }
         if matches!(tool, "app_screenshot" | "app_zoom") && i != last {
-            return Err(ErrorCode::Internal);
+            return Err(ErrorCode::Internal.into());
         }
         let mut params = match present(step, "params") {
             None => json!({}),
             Some(p) if p.is_object() => p.clone(),
-            Some(_) => return Err(ErrorCode::Internal),
+            Some(_) => return Err(ErrorCode::Internal.into()),
         };
         params["app"] = Value::from(app);
         steps.push((tool.to_owned(), params));
@@ -470,7 +471,12 @@ pub(super) fn batch(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> 
             }
             (_, error) => {
                 let error = error.unwrap_or(ErrorCode::Internal);
-                done.push(json!({"tool": tool, "ok": false, "error": error}));
+                let mut step = json!({"tool": tool, "ok": false, "error": error});
+                // The step's own text (e.g. an action a revoke cut off).
+                if let Some(message) = reply.message {
+                    step["message"] = Value::from(message);
+                }
+                done.push(step);
                 stopped_at = Some(i);
                 break;
             }

@@ -68,6 +68,12 @@ pub(crate) const HELD_BY_OTHER_CHAT: &str = "An app in the way (in front, under 
 /// A capability needed while Settings has computer use off altogether.
 pub(crate) const COMPUTER_USE_OFF: &str =
     "Computer use is off. The person can enable it in Settings → Permissions.";
+/// An app action (click, typing, keys, scroll, drag, menu, focus, open)
+/// whose grant ended while the helper worked.
+pub(crate) const APP_ENDED_MIDWAY: &str = "App access ended while this action was in progress; it may or may not have happened. Take an app_screenshot to check.";
+/// `request_access` while Settings has app control off.
+pub(crate) const APP_CONTROL_OFF: &str =
+    "App control is off. The person can enable it in Settings → Permissions.";
 /// A clipboard write whose grant ended while the helper worked.
 pub(crate) const CLIPBOARD_WRITE_ENDED_MIDWAY: &str = "Clipboard access ended while this write was in progress; it may or may not have happened. Read the clipboard to check.";
 /// A full-control tool called while this chat does not hold full control.

@@ -26,6 +26,9 @@ private enum PermissionCommand: String {
             // At most one request per missing permission; never poll for a grant.
             // A prompt can outlive a Settings edit, so don't reuse the first read.
             let rules = try liveRules()
+            // Post-event access is filed under Accessibility: when this run asks for that,
+            // one switch must not raise two dialogs, so it is asked for on a later run.
+            let trustedAtStart = AXIsProcessTrusted()
             if rules.needsScreen && !CGPreflightScreenCaptureAccess() {
                 try Consent.requireConsole()
                 if try liveRules().needsScreen { _ = CGRequestScreenCaptureAccess() }
@@ -38,7 +41,7 @@ private enum PermissionCommand: String {
                 }
             }
             // Posting clicks and keys: filed under Accessibility, but it can lag behind that switch.
-            if try liveRules().needsPostEvents && !CGPreflightPostEventAccess() {
+            if trustedAtStart, try liveRules().needsPostEvents, !CGPreflightPostEventAccess() {
                 try Consent.requireConsole()
                 if try liveRules().needsPostEvents { _ = CGRequestPostEventAccess() }
             }

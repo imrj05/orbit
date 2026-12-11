@@ -837,7 +837,7 @@ mod tests {
     #[gpui::test]
     fn app_capability_off_ends_app_grants_and_cards(cx: &mut gpui::TestAppContext) {
         let app = new_app(cx);
-        // A parked chat holding TextEdit.
+        // A parked chat holding TextEdit, with a card for Notes still open.
         let (fx, mut parked_c) = host("");
         let (parked_dir, parked_host) = take_host(fx);
         let parked_path = parked_dir.path().join("parked.jsonl");
@@ -852,6 +852,23 @@ mod tests {
             })
         });
         grant_app(cx, &app, &mut parked_c, "p", "TextEdit");
+        parked_c.send(json!({"id": "pn", "tool": "request_access", "params": {"apps": ["Notes"]}}));
+        until(cx, &app, "the parked chat's card", |app, _| app.computer_access.is_some());
+        cx.update(|cx| app.update(cx, |app, _| app.park_active_session()));
+        // A chat with no session file yet (it parks pending) holding Calculator.
+        let (fx, mut pending_c) = host("");
+        let (pending_dir, pending_host) = take_host(fx);
+        let pi = fake_pi(pending_dir.path());
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.adopt_client(pi);
+                app.current_session_path = None;
+                app.busy = true;
+                app.execution.start();
+                app.computer = Some(pending_host);
+            })
+        });
+        grant_app(cx, &app, &mut pending_c, "q", "Calculator");
         cx.update(|cx| app.update(cx, |app, _| app.park_active_session()));
         // The on-screen chat: Calculator, full control, and a card for Notes.
         let (fx, mut c) = host("");
@@ -872,13 +889,21 @@ mod tests {
             let app = app.read(cx);
             let parked = app.lives.get(&parked_path).expect("parked");
             assert_eq!(parked.computer.as_ref().expect("its host").granted().len(), 1);
+            assert!(parked.computer_access.is_some(), "its card waits on it");
+            assert_eq!(app.pending_parks.len(), 1);
+            let pending = &app.pending_parks[0];
+            assert_eq!(pending.computer.as_ref().expect("its host").granted().len(), 1);
             assert!(app.computer_dock.granted());
         });
 
         settings_change(cx, &app, ComputerChange::Autonomous("app", false));
 
         assert_eq!(c.recv().unwrap(), json!({"id": "n", "error": "cancelled"}));
-        until(cx, &app, "the card goes", |app, _| app.computer_access.is_none());
+        assert_eq!(parked_c.recv().unwrap(), json!({"id": "pn", "error": "cancelled"}));
+        until(cx, &app, "the cards go", |app, _| {
+            app.computer_access.is_none()
+                && app.lives.get(&parked_path).is_some_and(|p| p.computer_access.is_none())
+        });
         cx.update(|cx| {
             let app = app.read(cx);
             let live = app.computer.as_ref().expect("its host");
@@ -890,10 +915,15 @@ mod tests {
             assert!(parked.computer.as_ref().expect("its host").granted().is_empty());
             assert!(!parked.computer_dock.granted());
             assert_eq!(parked.computer_dock.controlling(), None);
+            let pending = &app.pending_parks[0];
+            assert!(pending.computer.as_ref().expect("its host").granted().is_empty());
+            assert!(!pending.computer_dock.granted());
             assert_eq!(app.computer_changes, vec![ComputerChange::Autonomous("app", false)]);
         });
         let typed = parked_c.call("t", "app_type", json!({"app": "TextEdit", "text": "x", "window": 7}));
         assert_eq!(typed["error"], "not_granted", "{typed}");
+        let clicked = pending_c.call("k", "app_click", json!({"app": "Calculator", "x": 1, "y": 1, "window": 7}));
+        assert_eq!(clicked["error"], "not_granted", "{clicked}");
         let shot = c.call("s", "screenshot", json!({}));
         assert!(shot.get("result").is_some(), "full control still acts: {shot}");
     }
