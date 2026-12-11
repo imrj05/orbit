@@ -122,6 +122,16 @@ character reached `replace_text_in_range` (issue #206). Both messages now call
 `unmark_text` on the input handler; `WM_IME_ENDCOMPOSITION` still returns
 `None` so `DefWindowProc` runs as before. Replay this file when re-vendoring.
 
+## 8. `src/elements/{div,list}.rs` — Shift+wheel with nested scrollables
+
+Transcript tables and tool output opt in with `shift_wheel_to_horizontal()`.
+On those scrollers, Shift+wheel prefers the native X delta (Windows already
+translates the gesture), falls back to Y, and pans only on X. It stops bubbling
+only when the clamped X offset changes. The virtual list registers its wheel
+listener before painting its rows so nested scrollers can handle it first.
+Replay both files when re-vendoring; `cargo test -p orbit-pi --bin orbit-pi
+shift_wheel` exercises dispatch.
+
 ## Re-verifying a re-vendor
 
 - `cargo clippy --lib -p gpui --no-deps -- -D warnings` is clean, so the

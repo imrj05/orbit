@@ -1712,6 +1712,12 @@ bindings (Editor clipboard/undo/save, Files close, Git tabs), so Windows and
 Linux get the same shortcuts, and the dead ⌘. abort chord was fixed (gpui's key
 name is `.`, not `period`).
 
+A transcript table opts out of GPUI's vertical-to-horizontal wheel fallback
+(`restrict_scroll_to_axis`), as tool-output scrollers already do. A plain
+wheel scrolls the conversation; **Shift+wheel** pans the table horizontally
+and is consumed only if the table can move in that direction. The virtualized
+transcript lets its rows handle the wheel before scrolling itself.
+
 Inside the integrated terminal a key name is a wire format, not a hint: the
 program behind the PTY only ever sees bytes. Windows reports the spacebar as
 the named key `space` with no `key_char`, and the terminal's encoder routes
