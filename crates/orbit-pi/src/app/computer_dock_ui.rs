@@ -184,7 +184,7 @@ fn decode_frame(jpeg: &[u8]) -> Option<Arc<RenderImage>> {
     let mut rgba = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
         .ok()?
         .to_rgba8();
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
