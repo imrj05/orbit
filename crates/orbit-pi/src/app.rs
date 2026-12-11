@@ -199,6 +199,15 @@ const RENAME_FEEDBACK: Duration = Duration::from_millis(1400);
 /// resumes exactly where the stream left off.
 struct ParkedSession {
     client: PiClient,
+    /// The app-control host paired with `client` (parking keeps its grants).
+    #[cfg(target_os = "macos")]
+    computer: Option<crate::computer_use::host::ComputerUseHost>,
+    /// An app-control card this session raised that is still unanswered.
+    #[cfg(target_os = "macos")]
+    computer_access: Option<computer_use_ui::PendingComputerAccess>,
+    /// The session's Computer dock state (steps, last action, auto-open).
+    #[cfg(target_os = "macos")]
+    computer_dock: crate::computer_dock::ComputerDock,
     accounts: crate::provider_accounts::AccountSelection,
     transcript: Transcript,
     busy: bool,
@@ -334,12 +343,31 @@ pub(crate) enum RightDock {
     Details,
     /// The Subagents dock: one entry per opened delegated child (#190).
     Subagents,
+    /// The Computer dock: the agent's window, live, with Stop.
+    Computer,
 }
 
 pub(crate) use crate::ui::dialog::{ModalFocus, ReturnFocus};
 
 pub struct OrbitApp {
     client: Option<PiClient>,
+    /// The app-control relay host paired with `client`: created with a local
+    /// pi, moved with it into and out of `ParkedSession`, and dropped (which
+    /// revokes every grant) whenever the client is dropped or replaced.
+    #[cfg(target_os = "macos")]
+    computer: Option<crate::computer_use::host::ComputerUseHost>,
+    /// The app-control approval card on screen, if any (`computer_use_ui.rs`).
+    #[cfg(target_os = "macos")]
+    computer_access: Option<computer_use_ui::PendingComputerAccess>,
+    /// Focus handle carrying the `ComputerApproval` key context.
+    #[cfg(target_os = "macos")]
+    computer_access_focus: FocusHandle,
+    /// Focus the card on the next paint (`tick` has no window).
+    #[cfg(target_os = "macos")]
+    computer_access_focus_pending: bool,
+    /// The answers the card sent, for tests that have no live host.
+    #[cfg(all(test, target_os = "macos"))]
+    computer_answers: Vec<(String, bool)>,
     /// Live state of the active pi process, surfaced in Settings → Runtime.
     runtime: RuntimeStatus,
     /// Guards Settings → General → Reload app: once a replacement process has
@@ -1187,6 +1215,25 @@ pub struct OrbitApp {
     /// the other docks; its entries ride on the session's transcript, so the
     /// dock shows only while the current session has one.
     subagent_dock_open: bool,
+    /// Whether the Computer dock (the agent's window, live) is open in the
+    /// right dock. App-wide like the others; its state rides on the session
+    /// (`computer_dock`), so it shows only while this session has app control.
+    computer_dock_open: bool,
+    /// The on-screen session's Computer dock: steps, last action, ring.
+    #[cfg(target_os = "macos")]
+    computer_dock: crate::computer_dock::ComputerDock,
+    /// The decoded preview frame the dock paints, and the frames waiting for
+    /// a window to drop them (`computer_dock_ui.rs`).
+    #[cfg(target_os = "macos")]
+    computer_preview: computer_dock_ui::PreviewView,
+    /// The full-control badge window, app-wide (`computer_badge_ui.rs`).
+    #[cfg(target_os = "macos")]
+    computer_badge: computer_badge_ui::BadgeSlot,
+    /// Every chat's grants as Settings → Permissions → Active grants last
+    /// painted them (`computer_grants_ui.rs`): refreshed on the heartbeat
+    /// while that page shows, so a paint never reads a host.
+    #[cfg(target_os = "macos")]
+    computer_active_grants: Vec<computer_grants_ui::ActiveGrantRow>,
     /// Whether the session rename dialog is open.
     session_name_editing: bool,
     session_rename_focus: ModalFocus,
@@ -1319,6 +1366,9 @@ pub struct OrbitApp {
     computer_permissions: Option<Result<crate::computer_permissions::ComputerPermissions, String>>,
     computer_permissions_busy: bool,
     computer_grants: permissions_ui::ComputerGrants,
+    /// Policy edits Settings asked for, recorded instead of written (tests).
+    #[cfg(test)]
+    computer_changes: Vec<permissions_ui::ComputerChange>,
     computer_check_focus: FocusHandle,
     computer_request_focus: FocusHandle,
     /// Which scope Settings → Permissions is editing: every session, main
@@ -2212,15 +2262,25 @@ impl OrbitApp {
         } else {
             Vec::new()
         };
+        #[cfg(target_os = "macos")]
+        let computer = computer_use_ui::start_host(&extensions);
+        #[cfg(target_os = "macos")]
+        let computer_socket = computer.as_ref().map(|host| host.socket_path());
+        #[cfg(not(target_os = "macos"))]
+        let computer_socket: Option<&Path> = None;
         let (client, connect_error) = match extensions.spawn(
             &workspace,
             true,
             &initial_mcp_env,
             initial_trusted,
+            computer_socket,
         ) {
             Ok(client) => (Some(client), String::new()),
             Err(err) => (None, tr!("runtime.pi_spawn_failed", error = err)),
         };
+        // The host only ever serves the pi it was made for.
+        #[cfg(target_os = "macos")]
+        let computer = computer_use_ui::pair_host(computer, client.as_ref());
         let mcp_stamp = mcp.fingerprint();
         let runtime = RuntimeStatus {
             started_at: client.as_ref().map(|_| Instant::now()),
@@ -2334,6 +2394,7 @@ impl OrbitApp {
             if pane.read(cx).is_open() {
                 this.project_panel.update(cx, |panel, cx| panel.close(cx));
                 this.subagent_dock_open = false;
+                this.computer_dock_open = false;
             }
             // A full-width Review pane hides the terminal's chat column.
             this.sync_terminal_active(cx);
@@ -2394,6 +2455,7 @@ impl OrbitApp {
                 // whichever path opened it.
                 if panel.read(cx).is_open() {
                     app.subagent_dock_open = false;
+                    app.computer_dock_open = false;
                 }
                 app.record_arrangement(cx);
             }),
@@ -2560,6 +2622,16 @@ impl OrbitApp {
         });
         let mut app = Self {
             client,
+            #[cfg(target_os = "macos")]
+            computer,
+            #[cfg(target_os = "macos")]
+            computer_access: None,
+            #[cfg(target_os = "macos")]
+            computer_access_focus: cx.focus_handle(),
+            #[cfg(target_os = "macos")]
+            computer_access_focus_pending: false,
+            #[cfg(all(test, target_os = "macos"))]
+            computer_answers: Vec::new(),
             runtime,
             reloading_app: false,
             rpc_patches,
@@ -2898,6 +2970,15 @@ impl OrbitApp {
             refreshing: false,
             session_details_open: false,
             subagent_dock_open: false,
+            computer_dock_open: false,
+            #[cfg(target_os = "macos")]
+            computer_dock: Default::default(),
+            #[cfg(target_os = "macos")]
+            computer_preview: Default::default(),
+            #[cfg(target_os = "macos")]
+            computer_badge: Default::default(),
+            #[cfg(target_os = "macos")]
+            computer_active_grants: Vec::new(),
             session_name_editing: false,
             session_rename_focus: ModalFocus::default(),
             session_rename_target: None,
@@ -2953,6 +3034,8 @@ impl OrbitApp {
             computer_permissions: None,
             computer_permissions_busy: false,
             computer_grants: Default::default(),
+            #[cfg(test)]
+            computer_changes: Vec::new(),
             computer_check_focus: cx.focus_handle().tab_stop(true),
             computer_request_focus: cx.focus_handle().tab_stop(true),
             permission_scope: crate::permissions::Scope::Any,
@@ -4404,6 +4487,9 @@ struct SessionMenu {
     /// painted disabled instead of quietly doing nothing.
     can_move_up: bool,
     can_move_down: bool,
+    /// Whether the session holds app-control grants, resolved when the menu
+    /// opens: the menu then offers Stop controlling apps.
+    controlling: bool,
     /// The keyboard cursor over [`session_menu_items`]; ignored by `==`.
     cursor: crate::ui::menu::MenuCursor,
 }
@@ -4889,6 +4975,14 @@ mod ask;
 mod auth_prompt;
 mod bug_report_ui;
 mod composer_ops;
+#[cfg(target_os = "macos")]
+mod computer_badge_ui;
+#[cfg(target_os = "macos")]
+mod computer_dock_ui;
+#[cfg(target_os = "macos")]
+mod computer_grants_ui;
+#[cfg(target_os = "macos")]
+mod computer_use_ui;
 mod confirm_ui;
 mod dialogs;
 mod events;
@@ -4946,6 +5040,8 @@ mod backdrop_layout_tests;
 mod cancel_tests;
 #[cfg(test)]
 mod composer_chrome_tests;
+#[cfg(test)]
+mod computer_use_tests;
 #[cfg(test)]
 mod first_launch_tests;
 #[cfg(test)]

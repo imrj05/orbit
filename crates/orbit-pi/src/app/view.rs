@@ -229,6 +229,10 @@ impl Render for OrbitApp {
             self.layout_restored = true;
             self.apply_stored_arrangement(window, cx);
         }
+        // Preview frames the Computer dock replaced: their GPU textures go
+        // now, while there is a window to release them from.
+        #[cfg(target_os = "macos")]
+        self.drop_retired_previews(window);
         if self.session_branch_ready {
             self.session_branch_ready = false;
             self.open_rewind_picker(window, cx);
@@ -391,6 +395,7 @@ impl Render for OrbitApp {
         let review_marks: Rc<HashMap<PathBuf, crate::app::ReviewMark>> =
             Rc::new(self.awaiting_review.clone());
         let session_statuses = Rc::new(self.sidebar_session_statuses());
+        let computer_marks = Rc::new(self.sidebar_computer_marks());
         // Pinned header for the expanded workspace group currently at the top
         // of the session list: it stays there while that group's own sessions
         // scroll, and the next group's header pushes it away (see
@@ -428,6 +433,7 @@ impl Render for OrbitApp {
                     &branches,
                     &review_marks,
                     &session_statuses,
+                    &computer_marks,
                     session_menu.as_ref().as_ref(),
                     workspace_menu.as_ref().as_ref(),
                     // The overlay is a second paint of a header that already
@@ -548,6 +554,9 @@ impl Render for OrbitApp {
         // ── Subagents (right dock) ── one entry per delegated child; it takes
         // the slot Review would, and borrows Review's width.
         let subagents_width = self.subagent_dock_width(cx);
+        // ── Computer (right dock) ── the agent's window, live; the same slot
+        // and Review's width, like the Subagents dock.
+        let computer_width = self.computer_dock_width(cx);
         // The pane's ceiling is the window minus the sidebar and the Explorer;
         // Full width expands to it and collapses the chat column. The Explorer
         // is closed whenever the pane opens, so this is usually the sidebar's
@@ -601,8 +610,14 @@ impl Render for OrbitApp {
         // The top bar spans the whole main area, so the docks do not squeeze
         // it — compact only when the main area itself is tight.
         let compact_chrome =
-            f32::from(main_width + explorer_width + pane_width + details_width + subagents_width)
-                < 720.;
+            f32::from(
+                main_width
+                    + explorer_width
+                    + pane_width
+                    + details_width
+                    + subagents_width
+                    + computer_width,
+            ) < 720.;
         // While a feature card is open, its title moves up into the shared top
         // bar (see `GitPanel::top_bar_leading` / `UsagePage::top_bar_leading`);
         // the card's own chrome (branch selector, filters) stays with the view
@@ -651,6 +666,11 @@ impl Render for OrbitApp {
         // Subagents dock — appears once this session has opened a delegated
         // child, beside Review rather than inside it (#190).
         top_controls = top_controls.children(self.render_subagents_control(theme, cx));
+        // Computer dock — appears while this session has app control.
+        #[cfg(target_os = "macos")]
+        {
+            top_controls = top_controls.children(self.render_computer_control(theme, cx));
+        }
         top_controls = top_controls
             // Review dock — the side-panel toggle and the working tree's
             // change counts folded into one chip
@@ -692,6 +712,9 @@ impl Render for OrbitApp {
                 .capture(&self.approval_focus, window, cx);
             window.focus(&self.approval_focus);
         }
+        // The app-control card owns the keyboard the same way.
+        #[cfg(target_os = "macos")]
+        self.sync_computer_access_focus(window, cx);
         // The rename/move field takes the keyboard when its dialog opens, and
         // hands it back on the first frame after the dialog is gone. Closing
         // runs through many paths (buttons, scrim, Escape, a finished move),
@@ -1064,6 +1087,7 @@ impl Render for OrbitApp {
                                                                     &branches,
                                                                     &review_marks,
                                                                     &session_statuses,
+                                                                    &computer_marks,
                                                                     session_menu.as_ref().as_ref(),
                                                                     row_workspace_menu,
                                                                     &SidebarDragPaint {
@@ -3040,7 +3064,8 @@ impl OrbitApp {
             - explorer_width
             - pane_width
             - self.session_details_width(cx)
-            - self.subagent_dock_width(cx))
+            - self.subagent_dock_width(cx)
+            - self.computer_dock_width(cx))
         .max(px(0.))
     }
 
@@ -3054,6 +3079,7 @@ impl OrbitApp {
             && !self.sidepane.read(cx).is_open()
             && !self.project_panel.read(cx).is_open()
             && !self.subagent_dock_visible(cx)
+            && !self.computer_dock_visible(cx)
     }
 
     /// Whether the Subagents dock takes the right dock this frame: it is
@@ -3072,6 +3098,41 @@ impl OrbitApp {
     /// width, so trading one dock for the other never moves the chat's edge.
     pub(super) fn subagent_dock_width(&self, cx: &App) -> Pixels {
         if self.subagent_dock_visible(cx) {
+            self.sidepane.read(cx).docked_width()
+        } else {
+            px(0.)
+        }
+    }
+
+    /// Whether the Computer dock takes the right dock this frame: it is open,
+    /// this session has app control to show (a grant, or a stream that
+    /// stopped and says why), Settings is closed, and no other right dock
+    /// holds the slot (opening one closes it anyway).
+    pub(super) fn computer_dock_visible(&self, cx: &App) -> bool {
+        self.computer_dock_open
+            && self.computer_dock_has_content()
+            && !self.settings_open
+            && !self.sidepane.read(cx).is_open()
+            && !self.project_panel.read(cx).is_open()
+            && !self.subagent_dock_visible(cx)
+    }
+
+    /// Whether this session has anything for the Computer dock to show.
+    #[cfg(target_os = "macos")]
+    pub(super) fn computer_dock_has_content(&self) -> bool {
+        self.computer.is_some() && self.computer_dock.has_content()
+    }
+
+    /// App control is macOS-only: elsewhere the dock has nothing to show.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn computer_dock_has_content(&self) -> bool {
+        false
+    }
+
+    /// The width the Computer dock takes from the main area: Review's docked
+    /// width, like the Subagents dock.
+    pub(super) fn computer_dock_width(&self, cx: &App) -> Pixels {
+        if self.computer_dock_visible(cx) {
             self.sidepane.read(cx).docked_width()
         } else {
             px(0.)
@@ -3130,7 +3191,12 @@ impl OrbitApp {
             && self.remote.is_none();
         let details_visible = self.session_details_visible(cx);
         let subagents_visible = self.subagent_dock_visible(cx);
-        let open = explorer_visible || pane_visible || details_visible || subagents_visible;
+        let computer_visible = self.computer_dock_visible(cx);
+        let open = explorer_visible
+            || pane_visible
+            || details_visible
+            || subagents_visible
+            || computer_visible;
 
         let slot = if explorer_visible {
             RightDock::Explorer
@@ -3138,6 +3204,8 @@ impl OrbitApp {
             RightDock::Review
         } else if subagents_visible {
             RightDock::Subagents
+        } else if computer_visible {
+            RightDock::Computer
         } else if details_visible {
             RightDock::Details
         } else {
@@ -3155,7 +3223,7 @@ impl OrbitApp {
             RightDock::Explorer => self.project_panel.read(cx).width(),
             RightDock::Review => self.sidepane.read(cx).width(),
             RightDock::Details => px(SESSION_DETAILS_W),
-            RightDock::Subagents => self.sidepane.read(cx).docked_width(),
+            RightDock::Subagents | RightDock::Computer => self.sidepane.read(cx).docked_width(),
             RightDock::None => px(0.),
         };
 
@@ -3179,6 +3247,10 @@ impl OrbitApp {
                     self.render_subagent_dock(theme, window.viewport_size().height, cx)
                 }
                 RightDock::Details => self.render_session_details_panel(cx),
+                #[cfg(target_os = "macos")]
+                RightDock::Computer => self.render_computer_dock(theme, window, cx),
+                #[cfg(not(target_os = "macos"))]
+                RightDock::Computer => div().into_any_element(),
                 RightDock::None => div().into_any_element(),
             },
         )
@@ -5649,6 +5721,8 @@ impl OrbitApp {
             self.ask_panel(cx),
             self.inline_dialog(cx),
             self.approval_bar(cx),
+            #[cfg(target_os = "macos")]
+            self.computer_access_card(cx),
             self.queue_bar(cx),
         ]
         .into_iter()

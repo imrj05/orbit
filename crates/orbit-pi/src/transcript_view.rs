@@ -6202,6 +6202,10 @@ fn render_activity_card(
     };
     let detail = match mcp {
         Some((_, tool_name)) => tool_name.to_string(),
+        // A finished app action reads as one plain sentence from its arguments.
+        None if is_computer_tool(&tool.name) => {
+            computer_tool_detail(tool, pulse).unwrap_or_else(|| activity_preview(tool))
+        }
         // A command drops a `cd <workspace> &&` / `export …` prelude in the
         // header so rows differ by what they ran; the detail keeps it all.
         None if tool_command(tool).is_some() => {
@@ -11754,6 +11758,9 @@ fn toggle_index(set: &Rc<RefCell<HashSet<usize>>>, ix: usize) {
 /// execute (bash), delegate (task/skill/mcp/web), and a wrench fallback so
 /// an unknown tool still renders a real mark.
 pub(crate) fn activity_icon(name: &str) -> &'static str {
+    if is_computer_tool(name) {
+        return "icons/monitor.svg";
+    }
     match name {
         "edit" => "icons/tools/edit.svg",
         "write" => "icons/tools/write.svg",
@@ -11773,6 +11780,134 @@ pub(crate) fn activity_icon(name: &str) -> &'static str {
         name if name.starts_with("mcp") || name.contains("mcp_resource") => "icons/tools/mcp.svg",
         _ => "icons/tools/tool.svg",
     }
+}
+
+/// The computer-use tools Orbit's relay serves (`relay.js` `RELAY_TOOLS`):
+/// the app tools, full-screen control and the clipboard. An `app_*` name
+/// outside this list is someone else's tool. The full-control names are
+/// generic (`screenshot`, `type`), so another extension's tool of that name
+/// also reads as Computer here: a label only, it grants nothing.
+fn is_computer_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "request_access"
+            | "list_granted_applications"
+            | "app_release"
+            | "list_apps"
+            | "open_application"
+            | "app_screenshot"
+            | "app_list_windows"
+            | "app_zoom"
+            | "app_ax_find"
+            | "app_click"
+            | "app_type"
+            | "app_key"
+            | "app_scroll"
+            | "app_drag"
+            | "app_menu"
+            | "app_focus"
+            | "app_batch"
+            | "request_full_control"
+            | "release_full_control"
+            | "screenshot"
+            | "left_click"
+            | "type"
+            | "key"
+            | "scroll"
+            | "mouse_move"
+            | "computer_batch"
+            | "switch_display"
+            | "read_clipboard"
+            | "write_clipboard"
+    )
+}
+
+/// Typed text in a computer row: at most this many characters, then "…".
+const COMPUTER_TYPED_MAX: usize = 40;
+/// Any other model-provided value in a computer row (an app name, keys, a
+/// menu path): bounded so one value cannot fill the line on its own.
+const COMPUTER_VALUE_MAX: usize = 60;
+
+/// A computer call's sentence ("Typed “Hello” in TextEdit") once it has
+/// succeeded. The sentences are past tense, so a call still running or one
+/// that failed keeps the generic detail instead of claiming it happened.
+fn computer_tool_detail(tool: &ToolCall, running: bool) -> Option<String> {
+    if running || tool.failed {
+        return None;
+    }
+    computer_tool_line(&tool.name, tool.args.as_ref())
+}
+
+/// A computer tool's one-line detail from its arguments, in the Computer
+/// dock's own words ("Typed “Hello” in TextEdit"). The arguments are the
+/// model's text: shown plain (never markdown), one line, bounded. `None` for
+/// any other tool and for a shape it does not know (the generic detail).
+fn computer_tool_line(name: &str, args: Option<&Value>) -> Option<String> {
+    if !is_computer_tool(name) {
+        return None;
+    }
+    let args = args?;
+    let plain = |key: &str, max: usize| {
+        args.get(key)
+            .and_then(Value::as_str)
+            .map(|value| snippet(value, max))
+            .filter(|value| !value.is_empty())
+    };
+    let list = |key: &str, separator: &str| {
+        let items = args
+            .get(key)?
+            .as_array()?
+            .iter()
+            .map(|item| item.as_str().map(|item| snippet(item, COMPUTER_VALUE_MAX)))
+            .collect::<Option<Vec<_>>>()?;
+        (!items.is_empty()).then(|| snippet(&items.join(separator), 2 * COMPUTER_VALUE_MAX))
+    };
+    match name {
+        "request_access" => return list("apps", ", "),
+        // No arguments: the label says it all.
+        "list_apps" | "list_granted_applications" => return Some(String::new()),
+        _ => {}
+    }
+    let app = plain("app", COMPUTER_VALUE_MAX)?;
+    let app = app.as_str();
+    Some(match name {
+        "app_screenshot" => tr!("computer_dock.did_screenshot", app = app),
+        "app_zoom" => tr!("computer_dock.did_zoom", app = app),
+        "app_ax_find" => tr!("computer_dock.did_find", app = app),
+        "app_click" => {
+            let right = args.get("button").and_then(Value::as_str) == Some("right");
+            let double = args.get("count").and_then(Value::as_u64) == Some(2);
+            if right {
+                tr!("computer_dock.did_right_click", app = app)
+            } else if double {
+                tr!("computer_dock.did_double_click", app = app)
+            } else {
+                tr!("computer_dock.did_click", app = app)
+            }
+        }
+        "app_type" => tr!(
+            "computer_dock.did_type",
+            text = plain("text", COMPUTER_TYPED_MAX)?,
+            app = app
+        ),
+        "app_key" => tr!(
+            "computer_dock.did_key",
+            keys = plain("keys", COMPUTER_VALUE_MAX)?,
+            app = app
+        ),
+        "app_scroll" => tr!("computer_dock.did_scroll", app = app),
+        "app_drag" => tr!("computer_dock.did_drag", app = app),
+        "app_menu" => tr!(
+            "computer_dock.did_menu",
+            path = list("path", " › ")?,
+            app = app
+        ),
+        "app_focus" => tr!("computer_dock.did_focus", app = app),
+        "open_application" => tr!("computer_dock.did_open", app = app),
+        // Tools with no action to describe name their app.
+        "app_list_windows" | "app_release" => app.to_string(),
+        _ => return None,
+    })
 }
 
 /// A tool glyph in its category badge: a 22px rounded square washed at a low
@@ -11838,6 +11973,9 @@ pub(crate) fn mcp_tool_parts(name: &str) -> Option<(&str, &str)> {
 /// verb ("Run", "Read", "Find files"); anything else falls back to the
 /// capitalized tool name so an unknown tool never renders blank.
 fn activity_action_label(name: &str) -> String {
+    if is_computer_tool(name) {
+        return tr!("transcript.computer_tool");
+    }
     let known = match name {
         "bash" | "shell" | "terminal" | "exec" | "run" => Some("Run"),
         "read" | "view" => Some("Read"),
@@ -12861,6 +12999,140 @@ mod tests {
         // Unknown tools still get a readable, never-blank label.
         assert_eq!(activity_action_label("frobnicate"), "Frobnicate");
         assert_eq!(activity_action_label(""), "Tool");
+    }
+
+    #[test]
+    fn a_computer_sentence_only_describes_a_finished_call() {
+        let call = |failed: bool| ToolCall {
+            name: "app_type".into(),
+            summary: String::new(),
+            path: None,
+            added: 0,
+            removed: 0,
+            id: None,
+            args: Some(serde_json::json!({"app": "TextEdit", "text": "Hello"})),
+            output: None,
+            failed,
+            facts: Default::default(),
+            details: None,
+        };
+        assert_eq!(
+            computer_tool_detail(&call(false), false).as_deref(),
+            Some("Typed “Hello” in TextEdit")
+        );
+        assert_eq!(computer_tool_detail(&call(false), true), None, "still running");
+        assert_eq!(computer_tool_detail(&call(true), false), None, "it failed");
+    }
+
+    #[test]
+    fn computer_tools_get_their_own_label_and_icon() {
+        let typed = serde_json::json!({"app": "TextEdit", "text": "Hello"});
+        assert_eq!(activity_action_label("app_type"), "Computer");
+        assert_eq!(activity_icon("app_type"), "icons/monitor.svg");
+        assert_eq!(
+            computer_tool_line("app_type", Some(&typed)).as_deref(),
+            Some("Typed “Hello” in TextEdit")
+        );
+        for name in [
+            "request_access",
+            "list_granted_applications",
+            "app_release",
+            "list_apps",
+            "open_application",
+            "app_screenshot",
+            "app_zoom",
+            "app_batch",
+            "request_full_control",
+            "release_full_control",
+            "screenshot",
+            "left_click",
+            "type",
+            "key",
+            "scroll",
+            "mouse_move",
+            "computer_batch",
+            "switch_display",
+            "read_clipboard",
+            "write_clipboard",
+        ] {
+            assert_eq!(activity_action_label(name), "Computer", "{name}");
+            assert_eq!(activity_icon(name), "icons/monitor.svg", "{name}");
+        }
+        // Full-control tools carry no app: the generic detail, never a
+        // sentence claiming an app.
+        assert_eq!(
+            computer_tool_line("left_click", Some(&serde_json::json!({"x": 1, "y": 2}))),
+            None
+        );
+        assert_eq!(computer_tool_line("read_clipboard", Some(&serde_json::json!({}))), None);
+        // Typed text is cut at 40 characters and stays one line.
+        let long = serde_json::json!({"app": "TextEdit", "text": format!("a\n{}", "b".repeat(60))});
+        assert_eq!(
+            computer_tool_line("app_type", Some(&long)),
+            Some(format!("Typed “a {}…” in TextEdit", "b".repeat(38)))
+        );
+        let line = |name: &str, args: serde_json::Value| computer_tool_line(name, Some(&args));
+        assert_eq!(
+            line(
+                "app_key",
+                serde_json::json!({"app": "Notes", "keys": "cmd+s"})
+            )
+            .as_deref(),
+            Some("Pressed cmd+s in Notes")
+        );
+        assert_eq!(
+            line(
+                "app_menu",
+                serde_json::json!({"app": "Notes", "path": ["File", "New"]})
+            )
+            .as_deref(),
+            Some("Chose File › New in Notes")
+        );
+        assert_eq!(
+            line(
+                "app_click",
+                serde_json::json!({"app": "Notes", "button": "right"})
+            )
+            .as_deref(),
+            Some("Right-clicked in Notes")
+        );
+        assert_eq!(
+            line("app_click", serde_json::json!({"app": "Notes", "count": 2})).as_deref(),
+            Some("Double-clicked in Notes")
+        );
+        assert_eq!(
+            line("open_application", serde_json::json!({"app": "Notes"})).as_deref(),
+            Some("Opened Notes")
+        );
+        assert_eq!(
+            line(
+                "request_access",
+                serde_json::json!({"apps": ["Notes", "TextEdit"]})
+            )
+            .as_deref(),
+            Some("Notes, TextEdit")
+        );
+        // Model-provided text is plain and bounded, never markdown.
+        assert_eq!(
+            line("app_focus", serde_json::json!({"app": "**bold**"})).as_deref(),
+            Some("Brought **bold** to front")
+        );
+        let wide = "x".repeat(200);
+        assert!(
+            line("app_focus", serde_json::json!({"app": wide}))
+                .is_some_and(|l| l.chars().count() < 120 && l.contains('…'))
+        );
+        assert_eq!(
+            line("list_apps", serde_json::json!({})).as_deref(),
+            Some("")
+        );
+        // A shape it does not know keeps the generic detail.
+        assert_eq!(line("app_type", serde_json::json!({"text": 3})), None);
+        assert_eq!(line("app_batch", serde_json::json!({"steps": []})), None);
+        // An unknown `app_*` is not a computer tool at all.
+        assert_eq!(activity_action_label("app_foo"), "App_foo");
+        assert_eq!(activity_icon("app_foo"), "icons/tools/tool.svg");
+        assert_eq!(line("app_foo", typed.clone()), None);
     }
 
     #[test]

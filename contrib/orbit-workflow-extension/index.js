@@ -38,6 +38,7 @@ import {
   blockReason,
   guidance,
   policyTools,
+  provenAppTools,
   wasScopedReadOnly,
 } from "./policy.js";
 
@@ -108,6 +109,17 @@ function registeredPolicyTools(pi) {
   return names.filter((name) => owned.has(name));
 }
 
+/** The app tool names proven to be Orbit's own (`provenAppTools`). */
+function appTools(pi) {
+  let tools = [];
+  try {
+    tools = typeof pi.getAllTools === "function" ? pi.getAllTools() : [];
+  } catch {
+    tools = [];
+  }
+  return provenAppTools(tools, process.env.ORBIT_COMPUTER_USE_EXTENSION);
+}
+
 export default function activate(pi) {
   let appliedMode = null;
   /**
@@ -142,6 +154,7 @@ export default function activate(pi) {
       current,
       removedByUs,
       wasScopedReadOnly(entries) ? registeredPolicyTools(pi) : [],
+      appTools(pi),
     );
     removedByUs = next.removed;
     try {
@@ -175,7 +188,7 @@ export default function activate(pi) {
   // the tool set still lists them.
   pi.on("tool_call", (event, ctx) => {
     const mode = resolveMode(ctx, branchEntries(ctx));
-    const reason = blockReason(mode, event?.toolName, event?.input);
+    const reason = blockReason(mode, event?.toolName, event?.input, appTools(pi));
     if (reason) return { block: true, reason };
     return undefined;
   });

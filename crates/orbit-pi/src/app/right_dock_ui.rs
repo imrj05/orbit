@@ -20,7 +20,7 @@ use crate::ui::prelude::*;
 const DOCK_TAB_SIZE: ButtonSize = ButtonSize::Default;
 
 /// A tab's label truncates past this width (the full name is its tooltip).
-const DOCK_TAB_MAX_W: f32 = 180.;
+pub(super) const DOCK_TAB_MAX_W: f32 = 180.;
 
 impl OrbitApp {
     /// Handed to the transcript: a delegation card's "Open in side pane".
@@ -57,6 +57,7 @@ impl OrbitApp {
             self.project_panel.update(cx, |panel, cx| panel.close(cx));
         }
         self.session_details_open = false;
+        self.computer_dock_open = false;
         // The quota popover floats over the dock; do not leave it hanging.
         self.quota_popup_open = false;
         // Set last: closing Review above clears it through the pane observer.

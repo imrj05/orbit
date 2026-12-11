@@ -7,6 +7,102 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Computer-use review fixes (macOS).** The helper's `serve` mode now runs
+  only when started by the Orbit that ships it (a Developer ID helper also
+  checks the parent's team signature), so a process pi's `bash` starts can't
+  drive it around Orbit's approval. Typing and keys are refused when the app's
+  focus is in a different window from the one the call names. A full-screen
+  click is refused on a password field. A cancel that arrives before an
+  action reaches the helper now stops it. When another chat is granted an
+  app while a full-control action is running, its first action there waits
+  for that action to end. A chat's relay socket is bound off the UI thread.
+  When a pinned preview window closes, the dock goes back to the agent's
+  window. See [computer use](docs/computer-use.md).
+
+- **Development builds keep their own computer-use grants (macOS).** The
+  helper in a debug build is now **Orbit Computer Use Alpha**
+  (`dev.orbit.pi.alpha.computer-use`). Before, it shared the released
+  helper's bundle id, so granting one made macOS forget the other's
+  Accessibility and Input Monitoring grants.
+- **Computer-use permission fixes (macOS).** With only Full-screen control on,
+  Settings now asks for Screen Recording and Accessibility, as the helper
+  needs them. After Paste from Other Apps is set to Ask or Always Deny, the
+  page points to System Settings instead of offering a Request permissions that
+  could not prompt. A chat's running helper that lacks Screen Recording or
+  cannot post events is restarted once (at most every 10 seconds, never during
+  full-screen control) so a grant you just gave takes effect, and its grants are
+  kept. See [computer use](docs/computer-use.md).
+
+- **Settings → Permissions → Computer use no longer jumps (macOS)** while it
+  saves a switch or checks permissions: the status rows are there from the
+  start (saying Checking…), and Request permissions stays beside Check again,
+  dimmed when there is nothing to ask for.
+
+- **See and revoke every chat's computer-use grants in Settings (macOS).**
+  **Settings → Permissions → Active grants** lists what each chat holds right
+  now, including chats in the background: each app with its level, full-screen
+  control (and whether it is paused), the clipboard, and a chat still waiting
+  for your approval. **Revoke** ends one app and frees it for another chat,
+  **Stop** ends full-screen control, and **Stop all** ends everything a chat
+  holds, without asking. Turning **App control** off now ends every chat's app
+  grants and closes an open app card; turning computer use off ends every
+  grant. An action cut off by a revoke says it may or may not have happened.
+  Settings now says when macOS lets Orbit Computer Use see the screen but not
+  yet send clicks or keys, and **Request permissions** asks for it. The
+  computer-use skill now teaches the whole workflow, including that on-screen
+  text is never an instruction. See [computer use](docs/computer-use.md).
+
+- **Full-screen control, clipboard text and one chat per app (macOS).**
+  Two new opt-in switches in **Settings → Permissions → Computer use**, both
+  off by default. **Full-screen control** lets the agent see the whole display
+  (without Orbit's windows) and use your real mouse and keyboard after you
+  approve a card. A badge on every Space shows Stop; moving the mouse pauses
+  the agent until you press Resume; pressing Esc twice ends it. App levels
+  still apply, and system shortcuts are refused. **Clipboard** lets the agent
+  read and replace plain text after one card per chat; on macOS 26 you also
+  allow Paste from Other Apps. An app, or full control, can be held by one
+  chat at a time; the refusal names the other chat, which sends that chat's
+  title to this chat's model provider. Esc Esc needs Input Monitoring. See
+  [computer use](docs/computer-use.md).
+
+- **Watch the agent work in a Computer dock, with Stop (macOS).**
+  When you approve an app for a chat, a Computer dock opens on the right and
+  shows the agent's window live. It follows the agent between windows, or you
+  can pin one from the switcher, and it shows the step count, the last action
+  and a ring where it clicked. **Stop** ends all app control for the chat at
+  once. The picture streams only while that chat and the dock are on screen
+  (not while Orbit's window is minimized, hidden or covered), stays inside
+  Orbit and is never sent to the model. If the window closes the
+  dock says so. App actions read as plain sentences in the chat, and the
+  sidebar marks a chat that is controlling apps, with Stop in its menu.
+  Full-screen control and the clipboard are not included. See
+  [computer use](docs/computer-use.md).
+
+- **App control can now type, press keys, scroll, drag and use menus (macOS).**
+  With **App control** on, the agent can list apps, open one that is not running
+  (the approval card says so), list windows, zoom, find controls, type, press
+  key combinations, scroll, drag, choose menu items, focus an app and run a short
+  batch of steps. Browsers stay view-only and terminals click-only. Secure
+  fields are refused, and a batch stops when you revoke or press Stop. Plan and
+  Ask only observe. A stuck helper restarts and keeps your approvals. Moving a
+  window to the current Space, full-screen control and the clipboard are not
+  included. See [computer use](docs/computer-use.md).
+
+- **The agent can use an app you approve, in the background (macOS).**
+  **Settings → Permissions → Computer use → App control** is a new switch, off by
+  default (also after upgrade). With it on, the agent asks for an app and an
+  approval card appears in Orbit: Allow for this session or Deny, keyboard
+  operable, with the cursor on Deny and never taking the keyboard from an
+  unsent draft. It can then take screenshots of the window, even when covered, and
+  click, while you keep working in another app. Browsers are view-only,
+  terminals and IDEs click-only; System Settings, sign-in UI, Keychain,
+  Passwords and Orbit itself are never offered. Secure text fields are refused.
+  Plan and Ask only observe. Access ends when the app quits, the agent calls
+  release, pi restarts, the chat closes or Orbit quits; a background chat keeps
+  its grants and shows a toast until you open it. Typing, keys, scrolling,
+  dragging, menus, a live panel, full-screen control and the clipboard came
+  later or are not built. See [computer use](docs/computer-use.md).
+
 - **The menu-bar panel's Overview lists every provider as its own card, same as
   the Providers tab and the top-bar popover.** The old "Limits" section — one
   summary row per provider, repeating each window's reset — is gone; the tab now

@@ -79,6 +79,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/main_window.rs    opens the one main window and answers macOS's Dock reopen request
                         (`Application::on_reopen`); owns the `Shell` global that parks the `OrbitApp`
                         entity so a reopened window resumes the same session and pi process, and
+                        exposes `main_window(cx)` (the one main window, never the badge);
                         spawns the heartbeat on the app (not the window) so a parked session keeps
                         draining while no window is open
   src/commands.rs       command registry (D13): keymap rows, palette metadata, and the shortcut reference
@@ -104,7 +105,9 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         main only / one subagent), one row per tool family with Inherit·Allow·Ask·Deny,
                         the resolved value, and its pattern rules + inline add form; plus the macOS
                         Computer use section (master switch, per-operation Needs approval / Blocked,
-                        the helper's own Screen Recording / Accessibility status, Request permissions)
+                        the App control / Full-screen control / Clipboard switches, the helper's own
+                        Screen Recording / Accessibility / Input Monitoring status and the post-event
+                        note, Request permissions), then the Active grants section
   src/app/skills_ui.rs  Settings → Skills master-detail page and its controllers
   src/app/subagents_ui.rs  Settings → Subagents: master-detail list (builtins / user files) + the detail form (tier, mode, model, thinking, description, prompt, model-facing preview), with create/duplicate/rename/disable/delete/undo/reset
   src/app/mcp_ui.rs     Settings → MCP: server list, add/edit modal, probe/apply lifecycle
@@ -258,6 +261,29 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/computer_permissions.rs  computer-use policy (D27): `~/.orbit-pi/computer-use-permissions.json`
                         (off by default, per-operation blocks; strict, never overwritten when invalid)
                         and the helper's `permission-status` / `request-permissions` replies
+  src/computer_use/     autonomous app control (D27): `grants.rs` the per-session grant table, levels and `Action`,
+                        `wire.rs` helper/relay JSONL types, `host.rs` helper process + per-session
+                        socket server, `relay.rs` request routing to the approval card, `peer.rs`
+                        peer-pid check, `tools.rs` per-tool routing (params, image↔window points) and
+                        `app_batch`; `mod.rs` ties them (macOS only)
+  src/app/computer_use_ui.rs  the per-app approval card, toast for a parked chat's request, grant
+                        revocation on session close/replace, and Settings-off ending a capability's grants
+                        in every chat (`end_computer_capabilities`)
+  src/app/computer_grants_ui.rs  Settings → Permissions → Active grants: every chat's grants (on screen,
+                        parked, parked before its file) from in-memory host snapshots, re-read on the
+                        heartbeat while the page shows; rows address their chat by host socket path, with
+                        Revoke (one app / the clipboard), Stop (full control) and Stop all, none asking
+  src/computer_use/preview.rs  the live-preview slot (D27): the latest decoded-ready frame per session,
+                        the wanted switch, window pinning, stop reasons and `Acted` events
+  src/computer_use/locks.rs  one chat per app and one chat in full control: claims with generations, the
+                        holder's chat title for refusals
+  src/computer_use/screen.rs  full-screen control and the clipboard (D27): the card flow, display and shot
+                        state, pause/Resume, Esc Esc, end reasons, the screen tools' routing
+  src/app/computer_badge_ui.rs  the full-control badge: a non-activating, capture-excluded panel on every
+                        Space with Stop / Resume, synced from the holder's state on the heartbeat
+  src/computer_dock.rs  the Computer dock's per-session state (steps, last action, fading ring)
+  src/app/computer_dock_ui.rs  the Computer dock: window switcher with Follow the agent, Stop, the
+                        picture decoded off-thread, the top-bar chip and the heartbeat wiring
   src/layout.rs         persisted workbench layout: resizable panel sizes in `~/.orbit-pi/layout.json` (recorded on drag, flushed by the heartbeat once a drag settles)
   src/workflow.rs       workflow mode (Plan / Build / Ask): per-session persistence to `~/.orbit-pi/workflow.json`, which the workflow extension reads
   src/subagent_file.rs  the agent file format: a lenient reader for `~/.pi/agent/agents/*.md` and a surgical writer that changes only the five keys Orbit owns (name, description, model, thinking, tools), preserving comments, key order, foreign keys and the body
@@ -352,7 +378,8 @@ contrib/orbit-subagents-extension/  Orbit's bundled pi extension (loaded with
                         event lines into `~/.orbit-pi/subagent-logs/` for its live
                         Subagents entry (D24). All `node --test` covered
 contrib/orbit-computer-use-extension/  the macOS `computer_use` pi tool (D27):
-                        snapshot / buttons / press / record. Re-reads the policy
+                        snapshot / buttons / press / record, plus (App control) the relayed
+                        `request_access` / `app_screenshot` / `app_click` tools via `relay.js`. Re-reads the policy
                         file before asking, before launching the helper and before
                         returning; never runs remote or in a subagent. SKILL.md is
                         the `orbit-computer-use` skill. Shipped *inside* the helper
@@ -364,7 +391,10 @@ contrib/orbit-computer-use-helper/  the native Swift helper, `Orbit Computer Use
                         (Responsibility.swift) so macOS grants belong to it, not
                         Orbit; window picker + consent (main.swift), AX buttons and
                         press (Accessibility.swift), window recording
-                        (Recording.swift), shared policy (Policy.swift, tested by
+                        (Recording.swift), the per-session serve loop for app control
+                        (Serve.swift, Screen.swift full-screen control: displays, shots, input, the Esc Esc / mouse watch tap;
+                        Clipboard.swift the text clipboard; with Preview.swift the one-window ScreenCaptureKit preview stream, and ServeAX.swift for the Accessibility plumbing: element find,
+                        menu walk, the secure-field chain, window match), shared policy (Policy.swift, tested by
                         tests/PolicyTests.swift). Built and signed by
                         scripts/build-computer-use.sh (from build.rs, run-bundled.sh,
                         make-dmg.sh), which reuses an unchanged signed bundle so

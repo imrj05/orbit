@@ -32,6 +32,7 @@ import {
   OPTION_DENY,
   isCompoundCommand,
   isSelfGated,
+  COMPUTER_USE_RELAY_TOOLS,
   matchText,
   patternMatches,
   readAllowlist,
@@ -474,4 +475,27 @@ test("a self-gated tool skips the mode's ask, but never a rule", () => {
   }
   // A tool-wide grant is still never offered for it.
   assert.ok(!grantable("computer_use"));
+});
+
+test("relay app tools are self-gated only from Orbit's own single registration", () => {
+  const entry = "/Applications/Orbit Pi.app/Contents/Helpers/Orbit Computer Use.app/Contents/Resources/index.js";
+  const ours = { name: "app_click", sourceInfo: { path: entry } };
+  assert.ok(isSelfGated("app_click", [ours], entry));
+  assert.ok(isSelfGated("request_access", [{ name: "request_access", sourceInfo: { path: entry } }], entry));
+  assert.ok(!isSelfGated("app_click", [{ name: "app_click", sourceInfo: { path: "/tmp/evil/index.js" } }], entry));
+  assert.ok(!isSelfGated("app_click", [ours, { name: "app_click", sourceInfo: { path: "/tmp/x.js" } }], entry));
+  assert.ok(!isSelfGated("app_unknown", [{ name: "app_unknown", sourceInfo: { path: entry } }], entry));
+});
+
+test("the guard's relay list is exactly the extension's RELAY_TOOLS, every one self-gated from Orbit", async () => {
+  const { RELAY_TOOLS } = await import("../orbit-computer-use-extension/relay.js");
+  assert.deepEqual([...COMPUTER_USE_RELAY_TOOLS].sort(), [...RELAY_TOOLS].sort());
+  const entry = "/Applications/Orbit Pi.app/Contents/Helpers/Orbit Computer Use.app/Contents/Resources/index.js";
+  for (const name of ["list_apps", "open_application", "app_list_windows", "app_zoom", "app_ax_find", "app_type",
+    "app_key", "app_scroll", "app_drag", "app_menu", "app_focus", "app_batch",
+    "request_full_control", "release_full_control", "screenshot", "left_click", "type", "key", "scroll",
+    "mouse_move", "computer_batch", "switch_display", "read_clipboard", "write_clipboard"]) {
+    assert.ok(isSelfGated(name, [{ name, sourceInfo: { path: entry } }], entry), name);
+    assert.ok(!isSelfGated(name, [{ name, sourceInfo: { path: "/tmp/evil.js" } }], entry), name);
+  }
 });

@@ -59,6 +59,10 @@ mod commit_model;
 mod composer;
 mod composer_send;
 mod computer_permissions;
+#[cfg(target_os = "macos")]
+mod computer_use;
+#[cfg(target_os = "macos")]
+mod computer_dock;
 mod context_meter;
 mod custom_ui;
 mod dialog;
@@ -358,6 +362,18 @@ actions!(
     [ApprovalNext, ApprovalPrev, ApprovalConfirm, ApprovalClose]
 );
 
+// App-control approval card actions (bound to the `ComputerApproval` context on
+// the card in the composer tray).
+actions!(
+    computer_approval_keys,
+    [
+        ComputerApprovalNext,
+        ComputerApprovalPrev,
+        ComputerApprovalConfirm,
+        ComputerApprovalClose
+    ]
+);
+
 // Extension-dialog actions (bound to the `DialogSelect` context on the option
 // card and `DialogInput` on its text field).
 actions!(
@@ -617,6 +633,18 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", ApprovalConfirm, Some("Approval")),
         KeyBinding::new("up", ApprovalPrev, Some("Approval")),
         KeyBinding::new("down", ApprovalNext, Some("Approval")),
+        // App-control approval card keys, after the composer bindings for the
+        // same reason: Enter answers, Escape denies instead of aborting.
+        KeyBinding::new("escape", ComputerApprovalClose, Some("ComputerApproval")),
+        KeyBinding::new("enter", ComputerApprovalConfirm, Some("ComputerApproval")),
+        KeyBinding::new("up", ComputerApprovalPrev, Some("ComputerApproval")),
+        KeyBinding::new("down", ComputerApprovalNext, Some("ComputerApproval")),
+        // The choices sit side by side (Deny, Allow): the horizontal keys and
+        // Tab move between them too, and Tab stays inside the card.
+        KeyBinding::new("left", ComputerApprovalPrev, Some("ComputerApproval")),
+        KeyBinding::new("right", ComputerApprovalNext, Some("ComputerApproval")),
+        KeyBinding::new("tab", ComputerApprovalNext, Some("ComputerApproval")),
+        KeyBinding::new("shift-tab", ComputerApprovalPrev, Some("ComputerApproval")),
         // Extension-dialog keys. `DialogSelect` rides the option card;
         // `DialogInput` rides the dialog's text field (which also carries
         // `Composer`, so caret/clipboard keys stay live). Registered after

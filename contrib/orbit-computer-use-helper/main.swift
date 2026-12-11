@@ -26,6 +26,9 @@ private enum PermissionCommand: String {
             // At most one request per missing permission; never poll for a grant.
             // A prompt can outlive a Settings edit, so don't reuse the first read.
             let rules = try liveRules()
+            // Post-event access is filed under Accessibility: when this run asks for that,
+            // one switch must not raise two dialogs, so it is asked for on a later run.
+            let trustedAtStart = AXIsProcessTrusted()
             if rules.needsScreen && !CGPreflightScreenCaptureAccess() {
                 try Consent.requireConsole()
                 if try liveRules().needsScreen { _ = CGRequestScreenCaptureAccess() }
@@ -37,8 +40,29 @@ private enum PermissionCommand: String {
                     _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
                 }
             }
+            // Posting clicks and keys: filed under Accessibility, but it can lag behind that switch.
+            if trustedAtStart, try liveRules().needsPostEvents, !CGPreflightPostEventAccess() {
+                try Consent.requireConsole()
+                if try liveRules().needsPostEvents { _ = CGRequestPostEventAccess() }
+            }
+            // Clipboard reads: only while the system would still ask (Default). Ask and Always
+            // Deny are the person's own choice in System Settings; never re-prompt over them.
+            if try liveRules().allowsAutonomous("clipboard") && !Clipboard.readsAllowed && Clipboard.access == .systemDefault {
+                try Consent.requireConsole()
+                if try liveRules().allowsAutonomous("clipboard") { Clipboard.requestAccess() }
+            }
+            // Full-screen control's watch tap (Esc Esc, pause on a real mouse movement).
+            if try liveRules().needsInputMonitoring && !CGPreflightListenEventAccess() {
+                try Consent.requireConsole()
+                if try liveRules().needsInputMonitoring { _ = CGRequestListenEventAccess() }
+            }
         }
-        let status = ["screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted()]
+        let status = ["screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(),
+                      "input_monitoring": CGPreflightListenEventAccess(), "clipboard": Clipboard.readsAllowed,
+                      "post_events": CGPreflightPostEventAccess(),
+                      // Whether `request-permissions` can still raise the paste alert (only while the
+                      // setting is the system default); false before macOS 15.4, where access is nil.
+                      "clipboard_asks": Clipboard.access == .systemDefault && !Clipboard.readsAllowed]
         try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(status))
     }
 }
@@ -182,25 +206,18 @@ private enum PermissionCommand: String {
             catch Refusal.blocked { fail(blockedMessage) }
             catch { fail("Permission check unavailable.") }
         }
+        // Autonomous mode: Orbit drives it over stdio and owns approval. No consent
+        // dialog, no deadline; it lives as long as stdin and the parent do.
+        if args.count == 2, args[1] == "serve" {
+            // Only the Orbit that ships this helper may drive it (see `Host`).
+            do { try Host.requireOrbit() } catch { fail("Not started by Orbit.") }
+            let lifeline = lifeline()
+            withExtendedLifetime(lifeline) { Serve.run() }
+        }
         guard let op = Operation(arguments: args) else { fail("Expected a fixed computer-use command.") }
         do { try Policy.requireUnblocked(op) } catch { fail(blockedMessage) }
-        // Independent of AppKit's modal run loop, AX IPC and ScreenCaptureKit callbacks.
-        // The OS tears down this process's capture on exit. No recorder subprocess exists.
         let parent = Consent.caller
-        guard parent > 1 else { fail("No active caller.") }
-        let watchdog = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
-        watchdog.schedule(deadline: .now(), repeating: .milliseconds(200))
-        watchdog.setEventHandler { @Sendable in if getppid() != parent { exit(1) } }
-        watchdog.resume()
-        // Run private-file cleanup for a normal abort or deadline, even if an AX
-        // call is stuck. SIGKILL still tears down the capture at the OS boundary.
-        let signals = [SIGTERM, SIGINT, SIGHUP, SIGALRM].map { number in
-            signal(number, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: number, queue: .global(qos: .userInitiated))
-            source.setEventHandler { @Sendable in exit(1) }
-            source.resume()
-            return source
-        }
+        let (watchdog, signals) = lifeline()
         alarm(300)
         let app = NSApplication.shared
         guard app.setActivationPolicy(.accessory) else { fail("No interactive desktop.") }
@@ -233,6 +250,27 @@ private enum PermissionCommand: String {
         }
         withExtendedLifetime((watchdog, signals)) { app.run() }
         exit(1)
+    }
+
+    // Independent of AppKit's modal run loop, AX IPC and ScreenCaptureKit callbacks.
+    // The OS tears down this process's capture on exit. No recorder subprocess exists.
+    @MainActor private static func lifeline() -> (any DispatchSourceTimer, [any DispatchSourceSignal]) {
+        let parent = Consent.caller
+        guard parent > 1 else { fail("No active caller.") }
+        let watchdog = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
+        watchdog.schedule(deadline: .now(), repeating: .milliseconds(200))
+        watchdog.setEventHandler { @Sendable in if getppid() != parent { exit(1) } }
+        watchdog.resume()
+        // Run private-file cleanup for a normal abort or deadline, even if an AX
+        // call is stuck. SIGKILL still tears down the capture at the OS boundary.
+        let signals = [SIGTERM, SIGINT, SIGHUP, SIGALRM].map { number in
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .global(qos: .userInitiated))
+            source.setEventHandler { @Sendable in exit(1) }
+            source.resume()
+            return source
+        }
+        return (watchdog, signals)
     }
 
     private static let blockedMessage = "Blocked in Orbit computer-use permissions."

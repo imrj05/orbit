@@ -123,6 +123,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSControl",
     "NSMenu",
     "NSMenuItem",
+    # The full-control badge is GPUI's pop-up `NSPanel`: it must become key
+    # only if needed (never, for its buttons) so a click on Stop leaves the
+    # keyboard with the app the agent works in.
+    "NSPanel",
     "NSResponder",
     "NSStatusBar",
     "NSStatusBarButton",
@@ -139,6 +143,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSFont",
     "NSFontDescriptor",
     "NSScreen",
+    # Also the full-control badge (`app/computer_badge_ui.rs`): status level,
+    # every Space, and `sharingType = .none` so captures never show it.
     "NSWindow",
     # Clipboard screenshots (`platform::clipboard_image_png`). macOS puts a
     # TIFF on the pasteboard, which GPUI skips once it has also found text.

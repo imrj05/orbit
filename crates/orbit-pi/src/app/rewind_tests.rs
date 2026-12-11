@@ -601,7 +601,12 @@ fn stale_fork_message_replies_do_not_update_current_picker(cx: &mut gpui::TestAp
 fn direct_rewind_restores_focus_after_lookup(cx: &mut gpui::TestAppContext) {
     let fake = FakePi::start();
     let app = test_app(cx);
-    let cx = cx.add_empty_window();
+    // The app is the window's root, as in the running app: the lookup's
+    // reply restores focus in the main window, never in another of Orbit's.
+    let window = cx
+        .update(|cx| cx.open_window(Default::default(), |_, _| app.clone()))
+        .expect("the main window");
+    let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             adopt_fake_pi(app, &fake);

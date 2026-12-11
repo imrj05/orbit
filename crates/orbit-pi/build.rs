@@ -75,6 +75,9 @@ fn build_dev_computer_use() {
         .arg(&identity)
         .env("VERSION", std::env::var("CARGO_PKG_VERSION").expect("Cargo sets CARGO_PKG_VERSION"))
         .env("ORBIT_SIGN_NO_TIMESTAMP", "1")
+        // Debug builds are Orbit Pi Alpha: the helper gets its own bundle id so
+        // its macOS grants never overwrite the release helper's (or theirs it).
+        .env("ORBIT_HELPER_ALPHA", "1")
         .status()
         .expect("could not run the computer-use bundle builder");
     assert!(

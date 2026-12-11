@@ -527,6 +527,20 @@ export function summarize(toolName, input) {
 export const COMPUTER_USE_TOOL = "computer_use";
 
 /**
+ * Orbit's autonomous app tools, which Orbit itself gates (grant card, level,
+ * policy) over its relay socket. Source of truth: `RELAY_TOOLS` in
+ * contrib/orbit-computer-use-extension/relay.js — duplicated, because each
+ * extension is materialized separately and cannot import another.
+ */
+export const COMPUTER_USE_RELAY_TOOLS = [
+  "request_access", "list_granted_applications", "app_release", "list_apps", "open_application",
+  "app_screenshot", "app_list_windows", "app_zoom", "app_ax_find", "app_click", "app_type", "app_key",
+  "app_scroll", "app_drag", "app_menu", "app_focus", "app_batch",
+  "request_full_control", "release_full_control", "screenshot", "left_click", "type", "key",
+  "scroll", "mouse_move", "computer_batch", "switch_display", "read_clipboard", "write_clipboard",
+];
+
+/**
  * Whether `toolName` is Orbit's own computer-use tool, which confirms every
  * call in pi and again in its native helper, so the guard need not ask first.
  *
@@ -538,7 +552,7 @@ export const COMPUTER_USE_TOOL = "computer_use";
  * `other` tool and keeps the prompt. Rules still decide first in `decide`.
  */
 export function isSelfGated(toolName, tools, expectedPath) {
-  if (toolName !== COMPUTER_USE_TOOL) return false;
+  if (toolName !== COMPUTER_USE_TOOL && !COMPUTER_USE_RELAY_TOOLS.includes(toolName)) return false;
   if (typeof expectedPath !== "string" || !path.isAbsolute(expectedPath)) return false;
   if (!Array.isArray(tools)) return false;
   const named = tools.filter((tool) => tool?.name === toolName);

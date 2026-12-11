@@ -272,6 +272,10 @@ fn computer_use_controls_distinguish_policy_installation_and_os_grants(
                     Some(accessibility) => Ok(crate::computer_permissions::DevicePermissions {
                         screen: true,
                         accessibility,
+                        input_monitoring: None,
+                        clipboard: None,
+                        post_events: None,
+                        clipboard_asks: None,
                     }),
                     None => Err("unsupported command".into()),
                 });
@@ -287,8 +291,11 @@ fn computer_use_controls_distinguish_policy_installation_and_os_grants(
             cx.debug_bounds("computer-use-master").is_some(),
             enabled == Some(true) || (enabled.is_some() && installed)
         );
+        // Request permissions is always beside Check again; it is only
+        // enabled when something it can ask for is missing.
+        assert_eq!(cx.debug_bounds("computer-use-request").is_some(), active);
         assert_eq!(
-            cx.debug_bounds("computer-use-request").is_some(),
+            cx.debug_bounds("computer-use-request-enabled").is_some(),
             active && ax == Some(false) && !block_buttons
         );
         assert_eq!(cx.debug_bounds("computer-use-check").is_some(), active);
@@ -327,4 +334,180 @@ fn full_access_replaces_the_rule_board_with_a_statement(cx: &mut gpui::TestAppCo
     );
     // The baseline row is still there, so the mode can be changed back.
     assert!(cx.debug_bounds("settings-page-title").is_some());
+}
+
+/// The full-screen and clipboard switches ask for a policy edit of their own
+/// capability (recorded, never written to the real file, in tests).
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn the_full_screen_and_clipboard_switches_ask_for_their_capability(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    struct SectionProbe(Entity<OrbitApp>);
+    impl Render for SectionProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0
+                .read(cx)
+                .computer_use_section(*theme::get(cx), self.0.clone(), true)
+        }
+    }
+    let app = cx.update(|cx| cx.new(OrbitApp::new));
+    cx.update(|cx| {
+        app.update(cx, |view, _| {
+            view.computer_permissions_busy = false;
+            view.computer_permissions = Some(Ok(serde_json::from_value(serde_json::json!({
+                "version": 2, "enabled": true, "blocked": [], "autonomous": ["clipboard"]
+            }))
+            .unwrap()));
+        });
+    });
+    // The probe is the window's root, so a click hit-tests the section.
+    let (_, cx) = cx.add_window_view(|_, _| SectionProbe(app.clone()));
+    cx.run_until_parked();
+    for id in ["computer-use-full-screen", "computer-use-clipboard"] {
+        let bounds = cx.debug_bounds(id).expect("the switch");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    }
+    cx.update(|_, cx| {
+        assert_eq!(
+            app.read(cx).computer_changes,
+            vec![
+                super::permissions_ui::ComputerChange::Autonomous("screen", true),
+                super::permissions_ui::ComputerChange::Autonomous("clipboard", false),
+            ]
+        );
+    });
+}
+
+/// Accessibility can read granted while posting clicks and keys is not yet
+/// allowed: only then, and only while app or full-screen control is on, does
+/// the page say so under the status rows, with Request permissions beside it.
+#[gpui::test]
+fn post_events_missing_shows_its_note(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    struct SectionProbe(Entity<OrbitApp>);
+    impl Render for SectionProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0
+                .read(cx)
+                .computer_use_section(*theme::get(cx), self.0.clone(), true)
+        }
+    }
+    let app = cx.update(|cx| cx.new(OrbitApp::new));
+    for (autonomous, accessibility, post_events, shown) in [
+        (serde_json::json!(["app"]), true, Some(false), true),
+        (serde_json::json!(["screen"]), true, Some(false), true),
+        (serde_json::json!(["app"]), true, Some(true), false),
+        (serde_json::json!(["app"]), true, None, false), // an older helper doesn't report it
+        (serde_json::json!(["app"]), false, Some(false), false), // Accessibility's own row says it
+        (serde_json::json!([]), true, Some(false), false), // nothing posts events
+        (serde_json::json!(["clipboard"]), true, Some(false), false),
+    ] {
+        let cx = cx.add_empty_window();
+        cx.update(|_, cx| {
+            app.update(cx, |view, _| {
+                view.computer_permissions = Some(Ok(serde_json::from_value(serde_json::json!({
+                    "version": 2, "enabled": true, "blocked": [], "autonomous": autonomous
+                }))
+                .unwrap()));
+                view.computer_grants.report = Some(Ok(crate::computer_permissions::DevicePermissions {
+                    screen: true,
+                    accessibility,
+                    input_monitoring: Some(true),
+                    clipboard: Some(true),
+                    post_events,
+                    clipboard_asks: None,
+                }));
+            });
+        });
+        cx.draw(
+            point(px(0.), px(0.)),
+            gpui::size(px(620.), px(1400.)),
+            |_, cx| cx.new(|_| SectionProbe(app.clone())),
+        );
+        let what = format!("{autonomous}, accessibility {accessibility}, post_events {post_events:?}");
+        assert_eq!(cx.debug_bounds("computer-post-events-off").is_some(), shown, "{what}");
+        if shown {
+            assert!(cx.debug_bounds("computer-use-request-enabled").is_some(), "Request permissions: {what}");
+        } else if accessibility {
+            assert!(cx.debug_bounds("computer-use-request-disabled").is_some(), "nothing to ask: {what}");
+        }
+    }
+}
+
+/// Saving a switch, a check in flight and the first check on page open must
+/// not move anything: no busy text beside the switches, no "Checking…" row
+/// inserted, the status rows there before the first report, and both buttons
+/// always present (disabled while busy).
+#[gpui::test]
+fn computer_use_section_keeps_its_layout_while_busy_or_checking(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    struct SectionProbe(Entity<OrbitApp>);
+    impl Render for SectionProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0
+                .read(cx)
+                .computer_use_section(*theme::get(cx), self.0.clone(), true)
+        }
+    }
+    let app = cx.update(|cx| cx.new(OrbitApp::new));
+    let granted = crate::computer_permissions::DevicePermissions {
+        screen: true,
+        accessibility: true,
+        input_monitoring: None,
+        clipboard: None,
+        post_events: None,
+        clipboard_asks: None,
+    };
+    let mut layout = None;
+    // (busy saving, check pending, report in hand, Check again enabled)
+    for (busy, pending, reported, check) in [
+        (false, false, true, true),
+        (true, false, true, false),
+        (false, true, true, false),
+        (false, true, false, false),
+        (true, false, false, false),
+    ] {
+        let cx = cx.add_empty_window();
+        cx.update(|_, cx| {
+            app.update(cx, |view, _| {
+                view.computer_permissions = Some(Ok(serde_json::from_value(serde_json::json!({
+                    "version": 2, "enabled": true, "blocked": [], "autonomous": []
+                }))
+                .unwrap()));
+                view.computer_permissions_busy = busy;
+                view.computer_grants.pending = pending;
+                view.computer_grants.report = reported.then_some(Ok(granted));
+            });
+        });
+        cx.draw(
+            point(px(0.), px(0.)),
+            gpui::size(px(620.), px(1400.)),
+            |_, cx| cx.new(|_| SectionProbe(app.clone())),
+        );
+        let what = format!("busy {busy}, pending {pending}, reported {reported}");
+        for id in ["computer-status-screen", "computer-status-accessibility"] {
+            assert!(cx.debug_bounds(id).is_some(), "{id}: {what}");
+        }
+        assert!(cx.debug_bounds("computer-use-request-disabled").is_some(), "{what}");
+        let check = if check { "computer-use-check-enabled" } else { "computer-use-check-disabled" };
+        assert!(cx.debug_bounds(check).is_some(), "{check}: {what}");
+        let bounds: Vec<_> = [
+            "computer-use-master",
+            "computer-use-app-control",
+            "computer-status-accessibility",
+            "computer-use-request",
+            "computer-use-check",
+            "computer-permission-snapshot",
+            "computer-permission-record",
+        ]
+        .into_iter()
+        .map(|id| cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}: {what}")))
+        .collect();
+        match &layout {
+            None => layout = Some(bounds),
+            Some(first) => assert_eq!(first, &bounds, "the section moved: {what}"),
+        }
+    }
 }

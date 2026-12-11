@@ -1658,6 +1658,9 @@ pub(crate) fn render_side_row(
     // remains after that mark is spent.
     review_marks: &Rc<HashMap<PathBuf, ReviewMark>>,
     session_statuses: &Rc<HashMap<PathBuf, SessionStatus>>,
+    // App control per session: "Controlling <apps>" or "Waiting for your
+    // approval" (`OrbitApp::sidebar_computer_marks`, built once per frame).
+    computer_marks: &Rc<HashMap<PathBuf, ComputerMark>>,
     session_menu: Option<&SessionMenu>,
     workspace_menu: Option<&WorkspaceMenu>,
     // Row drag & drop (issue #143): the drags in flight, and whether this
@@ -2280,6 +2283,7 @@ pub(crate) fn render_side_row(
                                     reorderable: app.sessions_reorderable(),
                                     can_move_up,
                                     can_move_down,
+                                    controlling: app.controlling(&session.path).is_some(),
                                     cursor: Default::default(),
                                 };
                                 app.open_session_menu_at(menu, window, cx);
@@ -2333,6 +2337,10 @@ pub(crate) fn render_side_row(
             // same sentence is cut, not redundant — the message line is the
             // only place the ask is readable.
             let message = session.first_message.trim().to_string();
+            let computer_mark = local
+                .then(|| computer_marks.get(&session.path))
+                .flatten()
+                .map(|mark| (mark.text(), matches!(mark, ComputerMark::Waiting)));
             let mark = marks.get(&session.cwd).cloned().unwrap_or_default();
             // A renamed project's rows carry its custom name too (#166).
             let workspace_label = mark
@@ -2452,6 +2460,38 @@ pub(crate) fn render_side_row(
                                 )
                             }),
                     )
+                    // App control while it runs, under the title: which
+                    // apps the agent controls, or that it waits for you.
+                    .when_some(computer_mark, |col, (text, waiting)| {
+                        col.child(
+                            div()
+                                .debug_selector(|| "session-computer".into())
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap(DynamicSpacing::Base04.px(&theme))
+                                .child(icon(
+                                    "icons/monitor.svg",
+                                    IconSize::XSmall.px(&theme),
+                                    if waiting {
+                                        theme.warning
+                                    } else {
+                                        theme.accent_text
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_size(TextSize::XSmall.px(&theme))
+                                        .line_height(BufferLineHeight::Standard.relative())
+                                        .text_color(meta_ink)
+                                        .tip(text.clone())
+                                        .child(EllipsizedLine::new(text)),
+                                ),
+                        )
+                    })
                     // Line 2 — what was actually asked, one line. An empty
                     // message (a session with nothing sent yet) drops the line.
                     // The text sits in a flex row with `flex_1 min_w_0` like the
@@ -2699,6 +2739,26 @@ fn session_title(id: usize, title: SharedString, theme: Theme, running: bool) ->
 
 // ── sidebar row-actions popup ──────────────────────────────────────────
 
+/// A session row's app-control line. Only macOS has app control, so the
+/// variants are built there alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) enum ComputerMark {
+    /// The session holds grants for these apps (joined with ", ").
+    Controlling(String),
+    /// A parked session's approval card waits for the user.
+    Waiting,
+}
+
+impl ComputerMark {
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Self::Controlling(apps) => tr!("sidebar.controlling", apps = apps),
+            Self::Waiting => tr!("sidebar.computer_waiting"),
+        }
+    }
+}
+
 /// The actions popup anchored to a session row: rename / pin / archive /
 /// copy path / clone / delete, or the delete confirmation once armed. Painted via
 /// `deferred` + `anchored` (same convention as the composer pickers),
@@ -2709,6 +2769,7 @@ fn session_title(id: usize, title: SharedString, theme: Theme, running: bool) ->
 pub(crate) enum RowMenuItem {
     SessionMoveUp,
     SessionMoveDown,
+    StopComputer,
     Rename,
     Pin,
     Archive,
@@ -2732,6 +2793,7 @@ impl RowMenuItem {
         match self {
             Self::SessionMoveUp => "menu-move-up",
             Self::SessionMoveDown => "menu-move-down",
+            Self::StopComputer => "menu-stop-computer",
             Self::Rename => "menu-rename",
             Self::Pin => "menu-pin",
             Self::Archive => "menu-archive",
@@ -2758,6 +2820,9 @@ pub(super) fn session_menu_items(menu: &SessionMenu) -> Vec<(RowMenuItem, bool)>
     if menu.reorderable {
         items.push((RowMenuItem::SessionMoveUp, menu.can_move_up));
         items.push((RowMenuItem::SessionMoveDown, menu.can_move_down));
+    }
+    if menu.controlling {
+        items.push((RowMenuItem::StopComputer, true));
     }
     items.extend([
         (RowMenuItem::Rename, true),
@@ -2836,6 +2901,22 @@ pub(crate) fn session_menu_popup(
                     lit == Some("menu-move-down"),
                     theme,
                     this.clone(),
+                ))
+                .child(context_menu_separator(&theme))
+            })
+            // App control first while it runs: the way to end it from the
+            // list, for this session only (no confirmation, like the dock's
+            // Stop).
+            .when(menu.controlling, |list| {
+                list.child(menu_item(
+                    "menu-stop-computer",
+                    "icons/stop-square.svg",
+                    tr!("sidebar.stop_computer"),
+                    theme,
+                    this.clone(),
+                    false,
+                    lit == Some("menu-stop-computer"),
+                    |app, cx| app.on_menu_stop_computer(cx),
                 ))
                 .child(context_menu_separator(&theme))
             })
@@ -4481,6 +4562,15 @@ impl OrbitApp {
         cx.notify();
     }
 
+    /// Stop controlling apps in the session the open row menu belongs to:
+    /// only that session's host revokes its grants, without a question.
+    pub(super) fn on_menu_stop_computer(&mut self, cx: &mut Context<Self>) {
+        if let Some(menu) = self.session_menu.take() {
+            self.stop_computer_on(&menu.path, cx);
+        }
+        cx.notify();
+    }
+
     /// Duplicate the session the open row menu belongs to, so it shows up as
     /// its own row to branch off. The source is only read, so — unlike Delete —
     /// this is safe for a session with a live pi process.
@@ -5962,6 +6052,7 @@ impl OrbitApp {
                     self.on_session_move(&path, item == RowMenuItem::SessionMoveUp, cx);
                 }
             }
+            RowMenuItem::StopComputer => self.on_menu_stop_computer(cx),
             RowMenuItem::Rename => self.on_menu_rename_session(window, cx),
             RowMenuItem::Pin => self.on_menu_toggle_pin(cx),
             RowMenuItem::Archive => self.on_menu_toggle_archive(cx),
@@ -6015,6 +6106,7 @@ impl OrbitApp {
                     reorderable: self.sessions_reorderable(),
                     can_move_up,
                     can_move_down,
+                    controlling: self.controlling(&session.path).is_some(),
                     cursor: Default::default(),
                 };
                 let items = session_menu_items(&menu);
@@ -6280,6 +6372,8 @@ mod tests {
         /// The workspace header above the row, for a grouped list. `None` is
         /// a flat list, where each row names its own workspace.
         header: Option<PathBuf>,
+        /// The row's app-control line, if any.
+        computer: Option<ComputerMark>,
         theme: Theme,
     }
 
@@ -6333,6 +6427,13 @@ mod tests {
                 &branches,
                 &Rc::default(),
                 &statuses,
+                &Rc::new(
+                    self.computer
+                        .clone()
+                        .map(|mark| (self.session.path.clone(), mark))
+                        .into_iter()
+                        .collect(),
+                ),
                 None,
                 None,
                 &SidebarDragPaint::idle(),
@@ -6383,6 +6484,7 @@ mod tests {
                     active,
                     show_updated,
                     header: None,
+                    computer: None,
                     theme,
                 })
             });
@@ -6451,6 +6553,7 @@ mod tests {
                     active: false,
                     show_updated: true,
                     header: header.clone(),
+                    computer: None,
                     theme,
                 })
             });
@@ -6498,6 +6601,61 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// App control reads under the title while it runs: the apps the agent
+    /// controls, or that a parked session waits for approval.
+    #[gpui::test]
+    fn computer_mark_sits_under_the_title(cx: &mut gpui::TestAppContext) {
+        use std::time::{Duration, SystemTime};
+
+        let theme = Theme::for_id(crate::theme::ThemeId::Orbit);
+        cx.update(|cx| cx.set_global(theme));
+        let app = cx.update(|cx| cx.new(OrbitApp::new));
+        let test_cx = cx;
+        let session = SessionInfo {
+            path: "/tmp/project/computer.jsonl".into(),
+            id: "computer".into(),
+            cwd: "/tmp/project".into(),
+            title: "Write a note".into(),
+            first_message: String::new(),
+            modified: SystemTime::now() - Duration::from_secs(60),
+        };
+        for computer in [
+            None,
+            Some(ComputerMark::Controlling("TextEdit".into())),
+            Some(ComputerMark::Waiting),
+        ] {
+            let cx = test_cx.add_empty_window();
+            let probe = cx.update(|_, cx| {
+                cx.new(|_| SessionRowProbe {
+                    app: app.clone(),
+                    session: session.clone(),
+                    status: None,
+                    active: false,
+                    show_updated: true,
+                    header: Some(PathBuf::from("/tmp/project")),
+                    computer: computer.clone(),
+                    theme,
+                })
+            });
+            cx.draw(
+                point(px(0.), px(0.)),
+                gpui::size(px(248.), px(160.)),
+                |_, _| probe.clone(),
+            );
+            let line = cx.debug_bounds("session-computer");
+            assert_eq!(line.is_some(), computer.is_some(), "{computer:?}");
+            if let Some(line) = line {
+                let title = cx.debug_bounds("session-title").expect("title");
+                assert!(line.origin.y >= title.origin.y + title.size.height, "{computer:?}");
+            }
+        }
+        assert_eq!(
+            ComputerMark::Controlling("TextEdit, Notes".into()).text(),
+            "Controlling TextEdit, Notes"
+        );
+        assert_eq!(ComputerMark::Waiting.text(), "Waiting for your approval");
     }
 
     struct SessionCardProbe {
@@ -6596,6 +6754,7 @@ mod tests {
                     active: false,
                     show_updated: false,
                     header: None,
+                    computer: None,
                     theme,
                 }
             })
@@ -7097,6 +7256,7 @@ mod tests {
                     reorderable: false,
                     can_move_up: false,
                     can_move_down: false,
+                    controlling: false,
                     cursor: Default::default(),
                 };
                 app.session_menu = Some(menu.clone());
@@ -7341,4 +7501,20 @@ mod tests {
         }
         assert!(status_lane_tip(StatusLane::Progress, Some(SessionStatus::Running)).is_some());
     }
+}
+
+/// App control is macOS-only: elsewhere no session controls an app.
+#[cfg(not(target_os = "macos"))]
+impl OrbitApp {
+    pub(crate) fn controlling(&self, _session: &Path) -> Option<String> {
+        None
+    }
+
+    pub(crate) fn sidebar_computer_marks(&self) -> HashMap<PathBuf, ComputerMark> {
+        HashMap::new()
+    }
+
+    pub(crate) fn stop_computer_on(&mut self, _session: &Path, _cx: &mut Context<Self>) {}
+
+    pub(super) fn end_computer_capabilities(&mut self, _off: super::permissions_ui::CapabilitiesOff) {}
 }
