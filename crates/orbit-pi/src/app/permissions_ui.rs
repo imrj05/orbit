@@ -177,11 +177,19 @@ impl GrantStatus {
             status.partial = true;
         }
         if policy.needs_clipboard() {
-            statuses.push(("clipboard", clipboard, grants.clipboard, true, true));
+            // The helper only asks while paste privacy is the system default;
+            // after Ask or Always Deny only System Settings can change it, so
+            // Request permissions isn't offered for it (an older helper,
+            // which doesn't say, still is).
+            let asks = grants.clipboard_asks != Some(false);
+            statuses.push(("clipboard", clipboard, grants.clipboard, true, asks));
             if grants.clipboard == Some(false) {
-                status
-                    .notes
-                    .push(("computer-clipboard-off", tr!("permissions.clipboard_off")));
+                let note = if asks {
+                    tr!("permissions.clipboard_off")
+                } else {
+                    tr!("permissions.clipboard_off_settings")
+                };
+                status.notes.push(("computer-clipboard-off", note));
             }
         }
         for (key, label, granted, needed, asks) in statuses {
@@ -1380,6 +1388,7 @@ mod grant_tests {
                 input_monitoring: None,
                 clipboard: None,
                 post_events: None,
+                clipboard_asks: None,
             }),
         );
         assert!(grants.pending && grants.report.is_none());
@@ -1392,6 +1401,47 @@ mod grant_tests {
             "version": 2, "enabled": true, "blocked": blocked, "autonomous": autonomous
         }))
         .unwrap()
+    }
+
+    fn report(screen: bool, clipboard: Option<bool>, clipboard_asks: Option<bool>) -> DevicePermissions {
+        DevicePermissions {
+            screen,
+            accessibility: screen,
+            input_monitoring: Some(true),
+            clipboard,
+            post_events: Some(true),
+            clipboard_asks,
+        }
+    }
+
+    /// Request permissions is only offered for the clipboard while the
+    /// helper can still raise the paste alert; after Ask or Always Deny the
+    /// note sends the person to System Settings instead.
+    #[test]
+    fn the_clipboard_is_only_partial_while_the_helper_can_ask() {
+        let all = ["snapshot", "record", "buttons", "press"];
+        let clipboard_only = policy(&all, &["clipboard"]);
+        for (asks, partial, note) in [
+            (None, true, tr!("permissions.clipboard_off")), // an older helper
+            (Some(true), true, tr!("permissions.clipboard_off")),
+            (Some(false), false, tr!("permissions.clipboard_off_settings")),
+        ] {
+            let status = GrantStatus::of(&clipboard_only, Some(&Ok(report(true, Some(false), asks))));
+            assert_eq!(status.partial, partial, "{asks:?}");
+            assert_eq!(status.notes, vec![("computer-clipboard-off", note)], "{asks:?}");
+            assert!(status.rows.contains(&("clipboard", tr!("permissions.computer_clipboard"), Some(false))));
+        }
+        let granted = GrantStatus::of(&clipboard_only, Some(&Ok(report(true, Some(true), Some(false)))));
+        assert!(!granted.partial && granted.notes.is_empty());
+    }
+
+    /// With only full-screen control on, the helper needs Screen Recording
+    /// and Accessibility, so their absence is something to request.
+    #[test]
+    fn full_screen_control_alone_needs_screen_and_accessibility() {
+        let all = ["snapshot", "record", "buttons", "press"];
+        let status = GrantStatus::of(&policy(&all, &["screen"]), Some(&Ok(report(false, None, None))));
+        assert!(status.partial);
     }
 
     /// No report yet: the same rows the report will fill, each "Checking…".
@@ -1422,6 +1472,7 @@ mod grant_tests {
                 input_monitoring: Some(false),
                 clipboard: None,
                 post_events: None,
+                clipboard_asks: None,
             })
         };
         let mut grants = ComputerGrants {

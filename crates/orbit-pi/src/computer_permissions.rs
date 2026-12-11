@@ -54,6 +54,12 @@ pub(crate) struct DevicePermissions {
     /// an older helper.
     #[serde(default)]
     pub(crate) post_events: Option<bool>,
+    /// Whether `request-permissions` can still raise the system's paste
+    /// alert: only while Paste from Other Apps is the system default. After
+    /// Ask or Always Deny only System Settings changes it. `None` from an
+    /// older helper.
+    #[serde(default)]
+    pub(crate) clipboard_asks: Option<bool>,
 }
 
 impl DevicePermissions {
@@ -191,23 +197,26 @@ impl ComputerPermissions {
     }
 
     /// Whether the allowed operations need Accessibility: buttons and press
-    /// read and act through AX, and App control clicks through it. Nothing
-    /// does while the master switch is off (as the helper's `Policy.swift`).
+    /// read and act through AX, and app and full-screen control post clicks
+    /// and keys. Mirrors the helper's `Policy.needsAccessibility`; nothing
+    /// does while the master switch is off.
     pub(crate) fn needs_accessibility(&self) -> bool {
         self.enabled
             && (!self.is_blocked("buttons")
                 || !self.is_blocked("press")
-                || self.autonomous_enabled("app"))
+                || self.autonomous_enabled("app")
+                || self.autonomous_enabled("screen"))
     }
 
     /// Whether the allowed operations need Screen Recording: every legacy
-    /// operation captures, and App control takes screenshots. Nothing does
-    /// while the master switch is off.
+    /// operation captures, app control takes window screenshots and
+    /// full-screen control captures the display. Mirrors the helper's
+    /// `Policy.needsScreen`; nothing does while the master switch is off.
     pub(crate) fn needs_screen(&self) -> bool {
         self.enabled
-            && (self.needs_accessibility()
-                || !self.is_blocked("snapshot")
-                || !self.is_blocked("record"))
+            && (OPS.iter().any(|op| !self.is_blocked(op))
+                || self.autonomous_enabled("app")
+                || self.autonomous_enabled("screen"))
     }
 
     /// Whether full-screen control is on, so its watch tap (Esc Esc, pause
@@ -319,6 +328,61 @@ mod tests {
             )
             .unwrap();
             assert_eq!(DevicePermissions::check(&helper).unwrap().post_events, want);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clipboard_asks_parses_and_old_helpers_read_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("Fake Helper");
+        let reply = |json: &str| format!("#!/bin/sh\necho '{json}'\n");
+        std::fs::write(&helper, reply(r#"{"screen":true,"accessibility":true,"clipboard":false}"#)).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(DevicePermissions::check(&helper).unwrap().clipboard_asks, None, "an older helper");
+        for (value, want) in [("false", Some(false)), ("true", Some(true))] {
+            // The longest reply a current helper writes stays under the cap.
+            std::fs::write(
+                &helper,
+                reply(&format!(
+                    r#"{{"screen":false,"accessibility":false,"input_monitoring":false,"clipboard":false,"post_events":false,"clipboard_asks":{value}}}"#
+                )),
+            )
+            .unwrap();
+            assert_eq!(DevicePermissions::check(&helper).unwrap().clipboard_asks, want);
+        }
+    }
+
+    /// The helper's `Policy.needsScreen` / `needsAccessibility` truth table
+    /// (contrib/orbit-computer-use-helper/Policy.swift): Settings must ask
+    /// for exactly what the helper will need.
+    #[test]
+    fn needs_mirror_the_helper_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let all = ["snapshot", "record", "buttons", "press"];
+        // enabled, blocked, autonomous, needs_screen, needs_accessibility
+        type Case<'a> = (bool, &'a [&'a str], &'a [&'a str], bool, bool);
+        let cases: &[Case] = &[
+            (false, &[], &["app", "screen", "clipboard"], false, false),
+            (true, &all, &[], false, false),
+            (true, &all, &["clipboard"], false, false),
+            (true, &all, &["app"], true, true),
+            (true, &all, &["screen"], true, true),
+            (true, &["record", "buttons", "press"], &[], true, false),
+            (true, &["snapshot", "buttons", "press"], &[], true, false),
+            (true, &["snapshot", "record", "press"], &[], true, true),
+            (true, &["snapshot", "record", "buttons"], &[], true, true),
+            (true, &[], &[], true, true),
+        ];
+        for &(enabled, blocked, autonomous, screen, ax) in cases {
+            let json = serde_json::json!({
+                "version": 2, "enabled": enabled, "blocked": blocked, "autonomous": autonomous
+            });
+            std::fs::write(&path, json.to_string()).unwrap();
+            let policy = ComputerPermissions::load_at(&path).unwrap();
+            assert_eq!((policy.needs_screen(), policy.needs_accessibility()), (screen, ax), "{json}");
         }
     }
 

@@ -275,6 +275,7 @@ fn computer_use_controls_distinguish_policy_installation_and_os_grants(
                         input_monitoring: None,
                         clipboard: None,
                         post_events: None,
+                        clipboard_asks: None,
                     }),
                     None => Err("unsupported command".into()),
                 });
@@ -416,6 +417,7 @@ fn post_events_missing_shows_its_note(cx: &mut gpui::TestAppContext) {
                     input_monitoring: Some(true),
                     clipboard: Some(true),
                     post_events,
+                    clipboard_asks: None,
                 }));
             });
         });
@@ -456,6 +458,7 @@ fn computer_use_section_keeps_its_layout_while_busy_or_checking(cx: &mut gpui::T
         input_monitoring: None,
         clipboard: None,
         post_events: None,
+        clipboard_asks: None,
     };
     let mut layout = None;
     // (busy saving, check pending, report in hand, Check again enabled)

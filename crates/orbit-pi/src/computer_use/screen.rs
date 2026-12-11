@@ -189,6 +189,12 @@ impl ScreenState {
         })
     }
 
+    /// Whether full control is starting or active (its watch tap and
+    /// screen claim ride on the current helper).
+    pub(super) fn controlling(&self) -> bool {
+        matches!(self.phase, Some(Phase::Starting { .. } | Phase::Active(_)))
+    }
+
     /// Whether the clipboard is granted.
     pub(super) fn clipboard(&self) -> bool {
         self.clipboard

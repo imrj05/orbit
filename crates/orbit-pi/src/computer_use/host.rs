@@ -29,7 +29,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use serde_json::Value;
@@ -49,6 +49,10 @@ const MAX_HELPER_LINE: u64 = 32 * 1024 * 1024;
 /// Consecutive helper timeouts after which the helper is taken as stuck and
 /// stopped; the next command starts a fresh one.
 const STUCK_AFTER_TIMEOUTS: u32 = 3;
+/// At most one helper restart per this long for a missing Screen Recording
+/// or post-event grant, so a permission that is truly off doesn't respawn
+/// the helper on every call.
+const PERMISSION_RETIRE_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum HostEvent {
@@ -228,6 +232,8 @@ pub(super) struct State {
     calls: HashMap<u64, Call>,
     /// Consecutive commands of the current helper that got no reply in time.
     helper_timeouts: u32,
+    /// When a helper was last retired for a missing permission.
+    permission_retired: Option<Instant>,
     /// The live preview: slot, wanted switch, pin, the stream in flight.
     pub preview: Preview,
 }
@@ -365,6 +371,36 @@ impl State {
             self.unclaimed.push((bundle.to_owned(), gen));
         }
         self.preview_revoked(Some(bundle))
+    }
+
+    /// Helper `gen` answered `permission_screen` / `permission_events`.
+    /// macOS usually applies a Screen Recording or Input Monitoring grant
+    /// only to a new process, so a long-lived helper keeps refusing after
+    /// the person allowed it: retire it so the next command spawns a fresh
+    /// one. Unlike the watchdog this ends nothing: grants, the clipboard and
+    /// screenshots stay (element handles are the old helper's and go). Not
+    /// while full control runs (it can't without Screen Recording anyway,
+    /// and its tap is this helper's), not while the helper has other
+    /// commands in flight, and at most once per
+    /// [`PERMISSION_RETIRE_EVERY`]. True when it was retired. Never blocks.
+    fn retire_for_permission(&mut self, gen: u64, now: Instant) -> bool {
+        if self.helper.as_ref().map(|h| h.gen) != Some(gen)
+            || self.screen.controlling()
+            || self.calls.values().any(|c| c.gen == gen)
+            || self
+                .permission_retired
+                .is_some_and(|at| now.duration_since(at) < PERMISSION_RETIRE_EVERY)
+        {
+            return false;
+        }
+        self.permission_retired = Some(now);
+        if let Some(helper) = self.helper.take() {
+            helper.stop();
+        }
+        // `helper_exited` will see another generation and return early, so
+        // nothing is revoked.
+        self.elements.clear();
+        true
     }
 
     /// Helper command `gen` got no reply in time. After
@@ -635,7 +671,15 @@ impl Shared {
                 st.inflight.remove(rid);
             }
         }
+        let retired = matches!(
+            &outcome,
+            Err(f) if matches!(f.code, ErrorCode::PermissionScreen | ErrorCode::PermissionEvents)
+        ) && st.retire_for_permission(gen, Instant::now());
         drop(st);
+        if retired {
+            // A preview stream died with that helper: start it again on the next.
+            self.preview_sync();
+        }
         if matches!(&outcome, Err(f) if f.code == ErrorCode::Timeout) {
             // The watchdog may have replaced the helper (ending full
             // control): its claim goes, and a wanted stream is started again
@@ -2400,6 +2444,70 @@ done
             assert!(took < Duration::from_millis(200), "{name} took {took:?}");
         }
         drop(c);
+    }
+
+    /// A helper that lacked Screen Recording keeps lacking it until it is a
+    /// new process: a `permission_screen` reply retires it (grants kept), and
+    /// the next call runs on a fresh helper. A second refusal within the
+    /// rate limit does not respawn again.
+    #[test]
+    fn a_permission_refusal_retires_the_helper_and_keeps_grants() {
+        let script = r#"#!/bin/sh
+log="$(dirname "$0")/helper.log"
+echo start >> "$log"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$log"
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"cmd":"cancel"'*) ;;
+    *'"cmd":"resolve"'*) printf '{"id":%s,"result":{"name":"TextEdit","bundle":"com.apple.TextEdit","pid":%s,"level":"full"}}\n' "$id" "$PPID" ;;
+    *'"cmd":"screenshot"'*) printf '{"id":%s,"error":"permission_screen"}\n' "$id" ;;
+    *) printf '{"id":%s,"error":"internal"}\n' "$id" ;;
+  esac
+done
+"#;
+        let fx = fixture_with(script);
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        ask(&fx, &mut c, json!({"apps": ["TextEdit"]}), true);
+        let starts = || fx.log().iter().filter(|l| *l == "start").count();
+        assert_eq!(starts(), 1);
+        let out = c.call("s1", "app_screenshot", json!({"app": "TextEdit"}));
+        assert_eq!(out["error"], "permission_screen");
+        assert!(fx.host.shared.lock().helper.is_none(), "retired");
+        assert_eq!(fx.host.granted().len(), 1, "grants kept");
+        let out = c.call("s2", "app_screenshot", json!({"app": "TextEdit"}));
+        assert_eq!(out["error"], "permission_screen");
+        assert_eq!(starts(), 2, "the second call ran on a fresh helper");
+        assert!(
+            fx.host.shared.lock().helper.is_some(),
+            "within the rate limit the helper is kept"
+        );
+        let out = c.call("s3", "app_screenshot", json!({"app": "TextEdit"}));
+        assert_eq!(out["error"], "permission_screen");
+        assert_eq!(starts(), 2, "no respawn within 10 s");
+        assert_eq!(fx.host.granted().len(), 1, "grants still kept");
+        assert!(
+            !fx.host.drain().iter().any(|e| matches!(e, HostEvent::Revoked(_) | HostEvent::Failed(_))),
+            "nothing was revoked or reported failed"
+        );
+    }
+
+    #[test]
+    fn the_permission_retire_skips_a_stale_or_busy_helper() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        fx.host.shared.start_helper().unwrap();
+        let mut st = fx.host.shared.lock();
+        let gen = st.helper_gen().unwrap();
+        assert!(!st.retire_for_permission(gen + 1, Instant::now()), "a stale generation");
+        let (tx, _rx) = mpsc::channel();
+        st.calls.insert(99, Call { gen, on: CallOn::Nothing, reply: tx });
+        assert!(!st.retire_for_permission(gen, Instant::now()), "another command in flight");
+        st.calls.remove(&99);
+        let now = Instant::now();
+        assert!(st.retire_for_permission(gen, now));
+        assert!(st.helper.is_none());
     }
 
     #[test]

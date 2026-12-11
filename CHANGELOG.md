@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Computer-use permission fixes (macOS).** With only Full-screen control on,
+  Settings now asks for Screen Recording and Accessibility, as the helper
+  needs them. After Paste from Other Apps is set to Ask or Always Deny, the
+  page points to System Settings instead of offering a Request permissions that
+  could not prompt. A chat's running helper that lacks Screen Recording or
+  cannot post events is restarted once (at most every 10 seconds, never during
+  full-screen control) so a grant you just gave takes effect, and its grants are
+  kept. See [computer use](docs/computer-use.md).
+
 - **Settings → Permissions → Computer use no longer jumps (macOS)** while it
   saves a switch or checks permissions: the status rows are there from the
   start (saying Checking…), and Request permissions stays beside Check again,

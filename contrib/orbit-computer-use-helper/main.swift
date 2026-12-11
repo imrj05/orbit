@@ -59,7 +59,10 @@ private enum PermissionCommand: String {
         }
         let status = ["screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(),
                       "input_monitoring": CGPreflightListenEventAccess(), "clipboard": Clipboard.readsAllowed,
-                      "post_events": CGPreflightPostEventAccess()]
+                      "post_events": CGPreflightPostEventAccess(),
+                      // Whether `request-permissions` can still raise the paste alert (only while the
+                      // setting is the system default); false before macOS 15.4, where access is nil.
+                      "clipboard_asks": Clipboard.access == .systemDefault && !Clipboard.readsAllowed]
         try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(status))
     }
 }
