@@ -117,6 +117,9 @@ impl MessageScrollerState {
             .set(ix.min(self.item_count().saturating_sub(1)));
     }
 
+    /// The list state as it stands, for tests that read offsets. Rendering
+    /// uses [`Self::list_state_for_frame`].
+    #[cfg(test)]
     pub fn list_state(&self) -> ListState {
         self.list.clone()
     }
