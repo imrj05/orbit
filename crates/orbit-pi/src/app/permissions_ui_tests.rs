@@ -290,8 +290,11 @@ fn computer_use_controls_distinguish_policy_installation_and_os_grants(
             cx.debug_bounds("computer-use-master").is_some(),
             enabled == Some(true) || (enabled.is_some() && installed)
         );
+        // Request permissions is always beside Check again; it is only
+        // enabled when something it can ask for is missing.
+        assert_eq!(cx.debug_bounds("computer-use-request").is_some(), active);
         assert_eq!(
-            cx.debug_bounds("computer-use-request").is_some(),
+            cx.debug_bounds("computer-use-request-enabled").is_some(),
             active && ax == Some(false) && !block_buttons
         );
         assert_eq!(cx.debug_bounds("computer-use-check").is_some(), active);
@@ -424,9 +427,84 @@ fn post_events_missing_shows_its_note(cx: &mut gpui::TestAppContext) {
         let what = format!("{autonomous}, accessibility {accessibility}, post_events {post_events:?}");
         assert_eq!(cx.debug_bounds("computer-post-events-off").is_some(), shown, "{what}");
         if shown {
-            assert!(cx.debug_bounds("computer-use-request").is_some(), "Request permissions: {what}");
+            assert!(cx.debug_bounds("computer-use-request-enabled").is_some(), "Request permissions: {what}");
         } else if accessibility {
-            assert!(cx.debug_bounds("computer-use-request").is_none(), "nothing to ask: {what}");
+            assert!(cx.debug_bounds("computer-use-request-disabled").is_some(), "nothing to ask: {what}");
+        }
+    }
+}
+
+/// Saving a switch, a check in flight and the first check on page open must
+/// not move anything: no busy text beside the switches, no "Checking…" row
+/// inserted, the status rows there before the first report, and both buttons
+/// always present (disabled while busy).
+#[gpui::test]
+fn computer_use_section_keeps_its_layout_while_busy_or_checking(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    struct SectionProbe(Entity<OrbitApp>);
+    impl Render for SectionProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0
+                .read(cx)
+                .computer_use_section(*theme::get(cx), self.0.clone(), true)
+        }
+    }
+    let app = cx.update(|cx| cx.new(OrbitApp::new));
+    let granted = crate::computer_permissions::DevicePermissions {
+        screen: true,
+        accessibility: true,
+        input_monitoring: None,
+        clipboard: None,
+        post_events: None,
+    };
+    let mut layout = None;
+    // (busy saving, check pending, report in hand, Check again enabled)
+    for (busy, pending, reported, check) in [
+        (false, false, true, true),
+        (true, false, true, false),
+        (false, true, true, false),
+        (false, true, false, false),
+        (true, false, false, false),
+    ] {
+        let cx = cx.add_empty_window();
+        cx.update(|_, cx| {
+            app.update(cx, |view, _| {
+                view.computer_permissions = Some(Ok(serde_json::from_value(serde_json::json!({
+                    "version": 2, "enabled": true, "blocked": [], "autonomous": []
+                }))
+                .unwrap()));
+                view.computer_permissions_busy = busy;
+                view.computer_grants.pending = pending;
+                view.computer_grants.report = reported.then_some(Ok(granted));
+            });
+        });
+        cx.draw(
+            point(px(0.), px(0.)),
+            gpui::size(px(620.), px(1400.)),
+            |_, cx| cx.new(|_| SectionProbe(app.clone())),
+        );
+        let what = format!("busy {busy}, pending {pending}, reported {reported}");
+        for id in ["computer-status-screen", "computer-status-accessibility"] {
+            assert!(cx.debug_bounds(id).is_some(), "{id}: {what}");
+        }
+        assert!(cx.debug_bounds("computer-use-request-disabled").is_some(), "{what}");
+        let check = if check { "computer-use-check-enabled" } else { "computer-use-check-disabled" };
+        assert!(cx.debug_bounds(check).is_some(), "{check}: {what}");
+        let bounds: Vec<_> = [
+            "computer-use-master",
+            "computer-use-app-control",
+            "computer-status-accessibility",
+            "computer-use-request",
+            "computer-use-check",
+            "computer-permission-snapshot",
+            "computer-permission-record",
+        ]
+        .into_iter()
+        .map(|id| cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}: {what}")))
+        .collect();
+        match &layout {
+            None => layout = Some(bounds),
+            Some(first) => assert_eq!(first, &bounds, "the section moved: {what}"),
         }
     }
 }

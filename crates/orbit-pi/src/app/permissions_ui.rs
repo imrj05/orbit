@@ -78,7 +78,7 @@ impl CapabilitiesOff {
 #[derive(Default)]
 pub(super) struct ComputerGrants {
     generation: u64,
-    pending: bool,
+    pub(super) pending: bool,
     pub(super) report: Option<Result<DevicePermissions, String>>,
     /// The person turned full-screen control on while no usable status was
     /// in hand (a check in flight, or none yet): ask macOS once that check
@@ -113,6 +113,85 @@ impl ComputerGrants {
             self.report = Some(report);
             self.pending = false;
         }
+    }
+}
+
+/// What the macOS status rows say, from the policy and the helper's last
+/// report: the rows (`None` = no report yet, "Checking…"), the notes under
+/// them, and whether anything Request permissions could ask for is missing.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct GrantStatus {
+    pub(super) rows: Vec<(&'static str, String, Option<bool>)>,
+    pub(super) notes: Vec<(&'static str, String)>,
+    pub(super) partial: bool,
+}
+
+impl GrantStatus {
+    pub(super) fn of(
+        policy: &ComputerPermissions,
+        report: Option<&Result<DevicePermissions, String>>,
+    ) -> Self {
+        let mut status = Self::default();
+        let screen = (tr!("permissions.computer_screen"), policy.needs_screen());
+        let ax = (tr!("permissions.computer_ax"), policy.needs_accessibility());
+        let input = tr!("permissions.computer_input_monitoring");
+        let clipboard = tr!("permissions.computer_clipboard");
+        let grants = match report {
+            // A failed check says so in its own note; no rows are guessed.
+            Some(Err(_)) => return status,
+            None => {
+                status.rows.push(("screen", screen.0, None));
+                status.rows.push(("accessibility", ax.0, None));
+                if policy.needs_input_monitoring() {
+                    status.rows.push(("input-monitoring", input, None));
+                }
+                if policy.needs_clipboard() {
+                    status.rows.push(("clipboard", clipboard, None));
+                }
+                return status;
+            }
+            Some(Ok(grants)) => grants,
+        };
+        // (key, label, granted, needed, Request permissions can ask)
+        let mut statuses = vec![
+            ("screen", screen.0, Some(grants.screen), screen.1, true),
+            ("accessibility", ax.0, Some(grants.accessibility), ax.1, true),
+        ];
+        // An older helper reports neither: its rows are left out, not guessed.
+        if policy.needs_input_monitoring() {
+            statuses.push(("input-monitoring", input, grants.input_monitoring, true, true));
+            // Full control still works without it: Stop on the badge and the dock.
+            if grants.input_monitoring == Some(false) {
+                status
+                    .notes
+                    .push(("computer-input-monitoring-off", tr!("permissions.input_monitoring_off")));
+            }
+        }
+        // macOS files posting clicks and keys under Accessibility, but the
+        // two can disagree after the switch is flipped: say so only then,
+        // and only while something posts them. Request permissions asks.
+        if policy.needs_post_events() && grants.accessibility && grants.post_events == Some(false) {
+            status
+                .notes
+                .push(("computer-post-events-off", tr!("permissions.post_events_off")));
+            status.partial = true;
+        }
+        if policy.needs_clipboard() {
+            statuses.push(("clipboard", clipboard, grants.clipboard, true, true));
+            if grants.clipboard == Some(false) {
+                status
+                    .notes
+                    .push(("computer-clipboard-off", tr!("permissions.clipboard_off")));
+            }
+        }
+        for (key, label, granted, needed, asks) in statuses {
+            let Some(granted) = granted else {
+                continue;
+            };
+            status.rows.push((key, label, Some(granted)));
+            status.partial |= needed && asks && !granted;
+        }
+        status
     }
 }
 
@@ -529,14 +608,13 @@ impl OrbitApp {
                             });
                         },
                     );
-                    let progress = self
-                        .computer_permissions_busy
-                        .then(|| tr!("common.checking"));
+                    // No busy meta beside the switch: text that comes and
+                    // goes there reflows the row (edits no-op while busy).
                     rows.push(self.setting_row(
                         theme,
                         &tr!("permissions.computer_enable"),
                         None,
-                        progress.as_deref(),
+                        None,
                         Some(control),
                     ));
                 }
@@ -612,9 +690,7 @@ impl OrbitApp {
         disclosure: &str,
         blocked: bool,
     ) -> AnyElement {
-        let state = if self.computer_permissions_busy {
-            tr!("explorer.saving")
-        } else if blocked {
+        let state = if blocked {
             tr!("permissions.computer_blocked")
         } else {
             tr!("permissions.computer_ask")
@@ -654,9 +730,6 @@ impl OrbitApp {
         this: Entity<OrbitApp>,
         on: bool,
     ) -> AnyElement {
-        let progress = self
-            .computer_permissions_busy
-            .then(|| tr!("explorer.saving"));
         let control = crate::ui::switch::switch("computer-use-app-control", on, &theme, move |_, cx| {
             this.update(cx, |app, cx| {
                 app.update_computer_permissions(ComputerChange::Autonomous("app", !on), cx);
@@ -666,7 +739,7 @@ impl OrbitApp {
             theme,
             &tr!("permissions.computer_app_control"),
             Some(&tr!("permissions.computer_app_control_description")),
-            progress.as_deref(),
+            None,
             Some(control),
         )
     }
@@ -682,9 +755,6 @@ impl OrbitApp {
         description: &str,
         on: bool,
     ) -> AnyElement {
-        let progress = self
-            .computer_permissions_busy
-            .then(|| tr!("explorer.saving"));
         let control = crate::ui::switch::switch(id, on, &theme, move |_, cx| {
             this.update(cx, |app, cx| {
                 app.update_computer_permissions(ComputerChange::Autonomous(cap, !on), cx);
@@ -694,69 +764,31 @@ impl OrbitApp {
             theme,
             title,
             Some(description),
-            progress.as_deref(),
+            None,
             Some(control),
         )
     }
 
     fn computer_grant_rows(&self, theme: Theme, this: Entity<OrbitApp>, policy: &ComputerPermissions) -> Vec<AnyElement> {
+        let status = GrantStatus::of(policy, self.computer_grants.report.as_ref());
         let mut rows = Vec::new();
-        let mut partial = false;
-        let mut notes = Vec::new();
-        if let Some(Ok(grants)) = self.computer_grants.report.as_ref() {
-            let (needs_screen, needs_ax) = (policy.needs_screen(), policy.needs_accessibility());
-            let mut statuses = vec![
-                (tr!("permissions.computer_screen"), Some(grants.screen), needs_screen),
-                (tr!("permissions.computer_ax"), Some(grants.accessibility), needs_ax),
-            ];
-            // An older helper reports neither: its rows are left out, not
-            // guessed.
-            if policy.needs_input_monitoring() {
-                statuses.push((
-                    tr!("permissions.computer_input_monitoring"),
-                    grants.input_monitoring,
-                    true,
-                ));
-                // Full control still works without it: Stop on the badge
-                // and the dock.
-                if grants.input_monitoring == Some(false) {
-                    notes.push(("computer-input-monitoring-off", tr!("permissions.input_monitoring_off")));
-                }
-            }
-            // macOS files posting clicks and keys under Accessibility, but the
-            // two can disagree after the switch is flipped: say so only then,
-            // and only while something posts them. Request permissions asks.
-            if policy.needs_post_events()
-                && grants.accessibility
-                && grants.post_events == Some(false)
-            {
-                notes.push(("computer-post-events-off", tr!("permissions.post_events_off")));
-                partial = true;
-            }
-            if policy.needs_clipboard() {
-                statuses.push((
-                    tr!("permissions.computer_clipboard"),
-                    grants.clipboard,
-                    true,
-                ));
-                if grants.clipboard == Some(false) {
-                    notes.push(("computer-clipboard-off", tr!("permissions.clipboard_off")));
-                }
-            }
-            for (label, granted, needed) in statuses {
-                let Some(granted) = granted else {
-                    continue;
-                };
-                let status = if granted {
-                    tr!("permissions.computer_granted")
-                } else {
-                    tr!("permissions.computer_not_granted")
-                };
-                rows.push(self.setting_row(theme, &label, None, Some(&status), None));
-                partial |= needed && !granted;
-            }
+        for (key, label, granted) in status.rows {
+            // No report yet: the same rows, saying Checking…, so the page
+            // doesn't grow when the first answer lands.
+            let text = match granted {
+                None => tr!("common.checking"),
+                Some(true) => tr!("permissions.computer_granted"),
+                Some(false) => tr!("permissions.computer_not_granted"),
+            };
+            let selector = format!("computer-status-{key}");
+            rows.push(
+                div()
+                    .debug_selector(move || selector.clone())
+                    .child(self.setting_row(theme, &label, None, Some(&text), None))
+                    .into_any_element(),
+            );
         }
-        for (selector, note) in notes {
+        for (selector, note) in status.notes {
             rows.push(
                 div()
                     .debug_selector(move || selector.to_owned())
@@ -764,13 +796,16 @@ impl OrbitApp {
                     .into_any_element(),
             );
         }
-        if partial {
+        if status.partial {
             rows.push(note_row(
                 &tr!("permissions.computer_privacy_hint"),
                 theme.text_secondary,
                 theme,
             ));
         }
+        // Both buttons are always there (a check in flight disables them,
+        // keeping their labels), so nothing below moves while it runs.
+        let busy = self.computer_grants.pending || self.computer_permissions_busy;
         let mut actions = row_frame(theme).flex_row().flex_wrap();
         for (request, id, label, focus) in [
             (
@@ -786,27 +821,28 @@ impl OrbitApp {
                 &self.computer_check_focus,
             ),
         ] {
-            if request && !partial {
-                continue;
-            }
             let view = this.clone();
-            let busy = self.computer_grants.pending || self.computer_permissions_busy;
+            // Request permissions has nothing to ask while nothing is missing.
+            let disabled = busy || (request && !status.partial);
             let mut button = Button::new(id, ButtonVariant::Secondary)
                 .label(label)
-                .disabled(busy);
-            if !busy {
+                .disabled(disabled);
+            if !disabled {
                 button = button.focus(focus);
             }
             actions = actions.child(
-                button
-                    .on_click(&theme, move |_, _, cx| {
-                        view.update(cx, |app, cx| app.inspect_computer_grants(request, cx));
+                div()
+                    .debug_selector(move || {
+                        format!("{id}-{}", if disabled { "disabled" } else { "enabled" })
                     })
-                    .debug_selector(move || id.to_owned()),
+                    .child(
+                        button
+                            .on_click(&theme, move |_, _, cx| {
+                                view.update(cx, |app, cx| app.inspect_computer_grants(request, cx));
+                            })
+                            .debug_selector(move || id.to_owned()),
+                    ),
             );
-        }
-        if self.computer_grants.pending {
-            rows.push(note_row(&tr!("common.checking"), theme.text_muted, theme));
         }
         rows.push(actions.into_any_element());
         rows
@@ -1349,6 +1385,28 @@ mod grant_tests {
         assert!(grants.pending && grants.report.is_none());
         grants.finish(grants.generation, Err("helper unavailable".into()));
         assert!(!grants.pending && matches!(grants.report, Some(Err(_))));
+    }
+
+    fn policy(blocked: &[&str], autonomous: &[&str]) -> ComputerPermissions {
+        serde_json::from_value(serde_json::json!({
+            "version": 2, "enabled": true, "blocked": blocked, "autonomous": autonomous
+        }))
+        .unwrap()
+    }
+
+    /// No report yet: the same rows the report will fill, each "Checking…".
+    #[test]
+    fn no_report_yet_shows_every_row_as_checking() {
+        let status = GrantStatus::of(&policy(&[], &["screen", "clipboard"]), None);
+        let keys: Vec<_> = status.rows.iter().map(|(key, _, granted)| (*key, *granted)).collect();
+        assert_eq!(
+            keys,
+            [("screen", None), ("accessibility", None), ("input-monitoring", None), ("clipboard", None)]
+        );
+        assert!(!status.partial && status.notes.is_empty());
+        let status = GrantStatus::of(&policy(&[], &[]), None);
+        assert_eq!(status.rows.len(), 2);
+        assert!(GrantStatus::of(&policy(&[], &[]), Some(&Err("old helper".into()))).rows.is_empty());
     }
 
     /// The Full-screen switch turned on while a check was in flight (or with

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Settings → Permissions → Computer use no longer jumps (macOS)** while it
+  saves a switch or checks permissions: the status rows are there from the
+  start (saying Checking…), and Request permissions stays beside Check again,
+  dimmed when there is nothing to ask for.
+
 - **See and revoke every chat's computer-use grants in Settings (macOS).**
   **Settings → Permissions → Active grants** lists what each chat holds right
   now, including chats in the background: each app with its level, full-screen
