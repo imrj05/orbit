@@ -117,6 +117,9 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/mcp/secrets.rs    MCP `${NAME}` secret store (~/.orbit-pi/mcp-secrets.json, 0600)
   src/mcp/manager.rs    McpManager: one source of truth + `pi mcp list --json` probe + fingerprints
   docs/mcp.md           MCP architecture, configuration, secrets, lifecycle, troubleshooting
+  docs/quantum-readiness.md  the release-signing trust model: hybrid Ed25519 + ML-DSA
+                        update signatures, key provisioning and rollout order, and why the
+                        audit's TLS half cannot be fixed while gpui pins reqwest to ring
   src/app/updater_ui.rs signed-updater modal (check/version+changelog/Download with progress/Restart, Version History), rows, pill, event drain
   src/app/search.rs     in-transcript find (⌘F): matches, counts, prev/next, row wash
   src/app/remote_ui.rs  remote (SSH) sessions: picker host rows, the `spawn_pi` seam every restart
@@ -439,6 +442,7 @@ Look-up order:
 | `serde` / `serde_json` 1 | JSONL envelopes, on-disk stores | https://serde.rs | Permissive protocol parsing: unknown shapes pass through as raw JSON; no `deny_unknown_fields` on RPC types. |
 | `anyhow` 1 | context on fallible plumbing | https://docs.rs/anyhow/1 | `Context` at boundaries; no `unwrap`/`expect` in a render path or on RPC data. |
 | `ed25519-dalek` 3 | release-signature verification | https://docs.rs/ed25519-dalek/3 | Verify before writing bytes to disk. No skip or fallback path. |
+| `ml-dsa` 0.1.3 | post-quantum release-signature verification (FIPS 204) | https://docs.rs/ml-dsa/0.1.3 | Pure Rust, so no C/CMake build dependency. Ed25519 stays mandatory; an ML-DSA signature is required too whenever the build trusts an ML-DSA key (D28, `docs/quantum-readiness.md`). Never relax that to a fallback. |
 | `chrono` 0.4 | local timestamps | https://docs.rs/chrono/0.4 | `default-features = false` + `clock`; formatting only. |
 | `base64` 0.22 | image payloads over RPC | https://docs.rs/base64/0.22 | Prompt attachments only, never state files. |
 | `image` 0.25 | wallpaper decode, resize, blur, effect | https://docs.rs/image/0.25 | Decode once into the wallpaper cache (`wallpaper::prepare`), bounded by `MAX_EDGE`/`EFFECT_MAX_EDGE`; never re-decode per frame. |

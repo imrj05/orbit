@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Hybrid update signatures.** The in-app updater can now require a
+  post-quantum signature beside the Ed25519 one it has always checked. A build
+  that compiles in an ML-DSA-65 public key
+  (`ORBIT_UPDATE_MLDSA_PUBLIC_KEY`) also requires the feed's
+  `orbit:mldsaSignature`, and refuses a release that omits it — so an attacker
+  cannot downgrade a release by stripping the stronger signature — while a
+  build without the key verifies exactly as before. `scripts/appcast.py` signs
+  both when `ORBIT_UPDATE_MLDSA_PRIVATE_KEY` is set and writes an
+  Ed25519-only feed otherwise. Sign with ML-DSA **before** shipping a build
+  that trusts the key. See [quantum readiness](crates/orbit-pi/docs/quantum-readiness.md).
+
 ## [0.2.25] - 2026-12-11
 
 - **Computer-use review fixes (macOS).** The helper's `serve` mode now runs

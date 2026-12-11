@@ -7,6 +7,12 @@
 //! staged. Checks run on their own threads and report back through a channel,
 //! so the UI only ever sees [`UpdateStatus`] and [`UpdaterEvent`].
 //!
+//! Signing is hybrid. Every artifact must carry the Ed25519 signature this
+//! build has always required. A build that also trusts an ML-DSA-65 key (see
+//! [`PUBLIC_MLDSA_KEY`]) additionally requires the post-quantum signature from
+//! the same feed entry, so an attacker who can forge Ed25519 cannot fall back
+//! to it by stripping the stronger signature.
+//!
 //! A check only reads the feed: it names the release, its notes, and the
 //! artifact URL, and no bytes move until
 //! [`Updater::download_available_update`] is asked for them. That keeps a
@@ -83,6 +89,10 @@ pub enum UpdaterEvent {
 /// The public half of the release signing key, read from
 /// `ORBIT_UPDATE_PUBLIC_KEY` (or a bundled `Info.plist`) by `build.rs`.
 const PUBLIC_ED_KEY: &str = env!("ORBIT_UPDATE_PUBLIC_KEY");
+
+/// The post-quantum half of the release signing key: base64 of the raw
+/// ML-DSA-65 verifying key, or empty in a build that trusts Ed25519 only.
+const PUBLIC_MLDSA_KEY: &str = env!("ORBIT_UPDATE_MLDSA_PUBLIC_KEY");
 
 /// The release feed for this platform and architecture. `ORBIT_UPDATE_FEED_URL`
 /// overrides it at build time. A Sparkle appcast cannot say which binary an
@@ -225,6 +235,16 @@ impl Updater {
         }
         if verifying_key().is_none() {
             eprintln!("Orbit updater: the compiled-in public key is not a valid ed25519 key");
+            return None;
+        }
+        // A build that trusts a post-quantum key must be able to use it. An
+        // unusable key leaves the updater dormant rather than quietly falling
+        // back to Ed25519 alone, which would silently drop the stronger half
+        // of the signature.
+        if !PUBLIC_MLDSA_KEY.trim().is_empty() && mldsa_verifying_key().is_none() {
+            eprintln!(
+                "Orbit updater: the compiled-in ML-DSA public key is not a valid ML-DSA-65 key"
+            );
             return None;
         }
 
@@ -1391,6 +1411,9 @@ struct ReleaseOffer {
     notes: Option<String>,
     url: String,
     signature: String,
+    /// The feed's post-quantum signature, when the release carries one. This
+    /// build requires it only when it trusts an ML-DSA key.
+    mldsa_signature: Option<String>,
     length: Option<u64>,
 }
 
@@ -1421,6 +1444,7 @@ fn fetch_feed() -> anyhow::Result<Fetched> {
             notes: item.notes,
             url: item.url,
             signature: item.signature,
+            mldsa_signature: item.mldsa_signature,
             length: item.length,
         }),
         history,
@@ -1499,7 +1523,7 @@ fn fetch_artifact(
             actual_length == declared_length,
             "the update artifact does not match the length the feed declared"
         );
-        verify_artifact(&mut file, &offer.signature)?;
+        verify_artifact(&mut file, &offer.signature, offer.mldsa_signature.as_deref())?;
         Ok(file)
     });
     match verified {
@@ -1717,11 +1741,47 @@ fn extract_release_archive(
     Ok(())
 }
 
-fn verify_artifact(file: &mut std::fs::File, signature: &str) -> anyhow::Result<()> {
+fn verify_artifact(
+    file: &mut std::fs::File,
+    signature: &str,
+    mldsa_signature: Option<&str>,
+) -> anyhow::Result<()> {
+    use std::io::{Read as _, Seek as _};
+
     let key = verifying_key().ok_or_else(|| anyhow::anyhow!("the public key is unusable"))?;
-    verify_artifact_with_key(file, signature, &key)
+    let post_quantum = mldsa_verifying_key();
+
+    // One read: both signatures cover exactly the bytes that were staged.
+    file.rewind()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    verify_artifact_bytes(&bytes, signature, mldsa_signature, &key, post_quantum.as_ref())
 }
 
+/// The signing policy, independent of where the keys came from: Ed25519 is
+/// always required, and ML-DSA as well whenever this build trusts an ML-DSA
+/// key. A feed that omits the post-quantum signature in that case is rejected
+/// rather than downgraded to Ed25519 alone.
+fn verify_artifact_bytes(
+    bytes: &[u8],
+    signature: &str,
+    mldsa_signature: Option<&str>,
+    key: &ed25519_dalek::VerifyingKey,
+    post_quantum: Option<&ml_dsa::VerifyingKey<ml_dsa::MlDsa65>>,
+) -> anyhow::Result<()> {
+    verify_ed25519_bytes(bytes, signature, key)?;
+    match post_quantum {
+        Some(post_quantum) => {
+            let signature = mldsa_signature.ok_or_else(|| {
+                anyhow::anyhow!("the update artifact carries no post-quantum signature")
+            })?;
+            verify_mldsa_bytes(bytes, signature, post_quantum)
+        }
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
 fn verify_artifact_with_key(
     file: &mut std::fs::File,
     signature: &str,
@@ -1729,17 +1789,60 @@ fn verify_artifact_with_key(
 ) -> anyhow::Result<()> {
     use std::io::{Read as _, Seek as _};
 
+    file.rewind()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    verify_ed25519_bytes(&bytes, signature, key)
+}
+
+fn verify_ed25519_bytes(
+    bytes: &[u8],
+    signature: &str,
+    key: &ed25519_dalek::VerifyingKey,
+) -> anyhow::Result<()> {
     let signature = base64::engine::general_purpose::STANDARD
         .decode(signature.trim())
         .ok()
         .and_then(|bytes| <[u8; 64]>::try_from(bytes).ok())
         .map(|bytes| ed25519_dalek::Signature::from_bytes(&bytes))
         .ok_or_else(|| anyhow::anyhow!("the update signature is malformed"))?;
-    file.rewind()?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    key.verify_strict(&bytes, &signature)
+    key.verify_strict(bytes, &signature)
         .map_err(|_| anyhow::anyhow!("the update artifact failed signature verification"))
+}
+
+/// Verify the ML-DSA-65 signature over the same artifact bytes. Reaching this
+/// with an unusable signature is a failure, never a fallback to Ed25519.
+fn verify_mldsa_bytes(
+    bytes: &[u8],
+    signature: &str,
+    key: &ml_dsa::VerifyingKey<ml_dsa::MlDsa65>,
+) -> anyhow::Result<()> {
+    use ml_dsa::Verifier as _;
+
+    let malformed = || anyhow::anyhow!("the post-quantum update signature is malformed");
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(signature.trim())
+        .map_err(|_| malformed())?;
+    let encoded = ml_dsa::EncodedSignature::<ml_dsa::MlDsa65>::try_from(raw.as_slice())
+        .map_err(|_| malformed())?;
+    let signature =
+        ml_dsa::Signature::<ml_dsa::MlDsa65>::decode(&encoded).ok_or_else(malformed)?;
+    key.verify(bytes, &signature).map_err(|_| {
+        anyhow::anyhow!("the update artifact failed post-quantum signature verification")
+    })
+}
+
+/// The ML-DSA key this build trusts, or `None` for the Ed25519-only path.
+fn mldsa_verifying_key() -> Option<ml_dsa::VerifyingKey<ml_dsa::MlDsa65>> {
+    mldsa_key_from_base64(PUBLIC_MLDSA_KEY)
+}
+
+fn mldsa_key_from_base64(encoded: &str) -> Option<ml_dsa::VerifyingKey<ml_dsa::MlDsa65>> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .ok()?;
+    let key = ml_dsa::EncodedVerifyingKey::<ml_dsa::MlDsa65>::try_from(bytes.as_slice()).ok()?;
+    Some(ml_dsa::VerifyingKey::<ml_dsa::MlDsa65>::decode(&key))
 }
 
 fn verifying_key() -> Option<ed25519_dalek::VerifyingKey> {
@@ -2033,6 +2136,9 @@ mod feed {
         pub(super) version: String,
         pub(super) url: String,
         pub(super) signature: String,
+        /// The ML-DSA-65 signature the release writer emitted beside the Ed25519
+        /// one, when this release was dual-signed.
+        pub(super) mldsa_signature: Option<String>,
         pub(super) length: Option<u64>,
         /// The release notes the feed carries in `<description>`, already
         /// XML-unescaped. `None` when absent or blank.
@@ -2055,6 +2161,7 @@ mod feed {
                         .or_else(|| attribute(enclosure, "sparkle:shortVersionString"))?,
                     url: attribute(enclosure, "url")?,
                     signature: attribute(enclosure, "sparkle:edSignature")?,
+                    mldsa_signature: attribute(enclosure, "orbit:mldsaSignature"),
                     length: attribute(enclosure, "length").and_then(|it| it.parse().ok()),
                     notes: element(item, "description").map(|notes| unescape(&notes)),
                 })
@@ -2163,6 +2270,21 @@ mod feed {
                 .next()
                 .expect("the signed item remains");
             assert_eq!(item.version, "0.1.4");
+        }
+
+        #[test]
+        fn a_post_quantum_signature_is_read_from_the_enclosure() {
+            let dual = FEED.replace(
+                " sparkle:edSignature=\"newsig\"",
+                " sparkle:edSignature=\"newsig\" orbit:mldsaSignature=\"pqsig\"",
+            );
+            let parsed = items(&dual);
+            assert_eq!(parsed[0].mldsa_signature.as_deref(), Some("pqsig"));
+            assert_eq!(parsed[1].mldsa_signature, None, "an Ed25519-only item");
+
+            // An Ed25519-only feed still parses; the refusal happens at
+            // verification time, where it depends on the trusted key set.
+            assert_eq!(items(FEED)[0].mldsa_signature, None);
         }
 
         #[test]
@@ -2300,6 +2422,13 @@ mod tests {
         );
     }
 
+    /// The ML-DSA-65 key and signature below were produced by the release
+    /// signer itself (`openssl genpkey -algorithm mldsa65`, then the same
+    /// `pkeyutl -sign` invocation `scripts/appcast.py` runs), so this pins the
+    /// release tooling and the verifier together.
+    const POST_QUANTUM_PUBLIC: &str = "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";
+    const POST_QUANTUM_SIGNATURE: &str = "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";
+
     /// The interop the whole update path rests on: a signature produced by
     /// the release tooling verifies here, and a tampered payload does not.
     #[test]
@@ -2327,6 +2456,100 @@ mod tests {
             key.verify_strict(b"tampered installer", &signature)
                 .is_err(),
             "a modified download must not verify"
+        );
+    }
+
+    /// The post-quantum half of that contract: a signature from the release
+    /// tooling verifies, and a modified or malformed one does not.
+    #[test]
+    fn a_post_quantum_signature_verifies_and_tampering_does_not() {
+        const PAYLOAD: &[u8] = b"Orbit-Pi-0.2.25-arm64.tar.gz contents";
+
+        let key = mldsa_key_from_base64(POST_QUANTUM_PUBLIC).expect("a valid ML-DSA-65 key");
+
+        verify_mldsa_bytes(PAYLOAD, POST_QUANTUM_SIGNATURE, &key)
+            .expect("a release ML-DSA signature must verify");
+        assert!(
+            verify_mldsa_bytes(b"tampered installer", POST_QUANTUM_SIGNATURE, &key).is_err(),
+            "a modified download must not verify"
+        );
+        assert!(
+            verify_mldsa_bytes(PAYLOAD, "not base64!", &key).is_err(),
+            "a malformed signature must not verify"
+        );
+        assert!(
+            verify_mldsa_bytes(
+                PAYLOAD,
+                &base64::engine::general_purpose::STANDARD.encode([0_u8; 16]),
+                &key,
+            )
+            .is_err(),
+            "a truncated signature must not verify"
+        );
+        assert!(
+            mldsa_key_from_base64("not base64!").is_none(),
+            "a malformed key never becomes a trust anchor"
+        );
+    }
+
+    /// Signing is hybrid. Once a build trusts an ML-DSA key, an entry that
+    /// carries only the Ed25519 signature is refused, so an attacker cannot
+    /// downgrade a release by stripping the stronger signature.
+    #[test]
+    fn a_missing_post_quantum_signature_is_refused_once_the_key_is_trusted() {
+        use ed25519_dalek::Signer as _;
+
+        const PAYLOAD: &[u8] = b"Orbit-Pi-0.2.25-arm64.tar.gz contents";
+
+        let classical = ed25519_dalek::SigningKey::from_bytes(&[9_u8; 32]);
+        let post_quantum = mldsa_key_from_base64(POST_QUANTUM_PUBLIC).expect("a valid key");
+        let ed25519 = |bytes: &[u8]| {
+            base64::engine::general_purpose::STANDARD.encode(classical.sign(bytes).to_bytes())
+        };
+
+        // Dual-signed: accepted.
+        verify_artifact_bytes(
+            PAYLOAD,
+            &ed25519(PAYLOAD),
+            Some(POST_QUANTUM_SIGNATURE),
+            &classical.verifying_key(),
+            Some(&post_quantum),
+        )
+        .expect("both signatures verify");
+
+        // The post-quantum signature stripped: refused.
+        let error = verify_artifact_bytes(
+            PAYLOAD,
+            &ed25519(PAYLOAD),
+            None,
+            &classical.verifying_key(),
+            Some(&post_quantum),
+        )
+        .expect_err("a downgrade to Ed25519 alone is not allowed");
+        assert!(error.to_string().contains("post-quantum"), "{error}");
+
+        // The same entry for a build that trusts no ML-DSA key: unchanged.
+        verify_artifact_bytes(
+            PAYLOAD,
+            &ed25519(PAYLOAD),
+            None,
+            &classical.verifying_key(),
+            None,
+        )
+        .expect("Ed25519 alone still verifies without a PQ key");
+
+        // A valid Ed25519 signature over other bytes cannot carry the artifact
+        // past the post-quantum check.
+        assert!(
+            verify_artifact_bytes(
+                b"different payload",
+                &ed25519(b"different payload"),
+                Some(POST_QUANTUM_SIGNATURE),
+                &classical.verifying_key(),
+                Some(&post_quantum),
+            )
+            .is_err(),
+            "the PQ signature must cover the same bytes"
         );
     }
 
