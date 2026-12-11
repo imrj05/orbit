@@ -678,7 +678,7 @@ pub(crate) mod tests {
     }
 
     /// Grants the clipboard through the app's card.
-    fn grant_clipboard(cx: &mut gpui::TestAppContext, app: &Entity<OrbitApp>, c: &mut Client) {
+    pub(crate) fn grant_clipboard(cx: &mut gpui::TestAppContext, app: &Entity<OrbitApp>, c: &mut Client) {
         c.send(json!({"id": "r", "tool": "read_clipboard", "params": {}}));
         until(cx, app, "the clipboard card", |app, _| {
             app.computer_access.as_ref().map(|card| card.kind)

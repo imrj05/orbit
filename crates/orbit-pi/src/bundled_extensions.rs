@@ -153,6 +153,16 @@ pub(crate) struct BundledExtensions {
 }
 
 impl BundledExtensions {
+    /// A bundle whose computer-use helper counts as installed (tests only:
+    /// nothing runs it, since tests never start a host).
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn with_computer_use_helper() -> Self {
+        Self {
+            computer_use: Some((PathBuf::from("index.js"), PathBuf::from("helper"))),
+            ..Default::default()
+        }
+    }
+
     /// Materialize the bundled extensions under `~/.orbit-pi/`. Best-effort:
     /// a filesystem failure degrades to no extension, never a blocked launch.
     pub(crate) fn install() -> Self {

@@ -202,6 +202,19 @@ fn answer_card(host: &ComputerUseHost, card: &PendingComputerAccess, allow: bool
     }
 }
 
+/// Stop for a chat that is not on screen: full control ends (as Stopped,
+/// not Revoked), then every grant, and its dock state clears. Shared by the
+/// sidebar row menu and Settings' Stop all, whether or not the chat has a
+/// session file yet.
+pub(super) fn stop_parked_computer(parked: &mut ParkedSession) {
+    if let Some(host) = &parked.computer {
+        host.stop_full_control();
+        host.revoke_all();
+    }
+    parked.computer_dock.set_granted(false);
+    parked.computer_dock.set_full_control(None);
+}
+
 /// The names of the apps `host` has granted, in grant order. Takes the host's
 /// lock: call it on a `Granted` / `Revoked` event, never per frame.
 pub(super) fn granted_names(host: &ComputerUseHost) -> Vec<String> {
@@ -302,12 +315,7 @@ impl OrbitApp {
         if self.current_session_path.as_deref() == Some(session) {
             self.stop_computer_use(cx);
         } else if let Some(parked) = self.lives.get_mut(session) {
-            if let Some(host) = &parked.computer {
-                host.stop_full_control();
-                host.revoke_all();
-            }
-            parked.computer_dock.set_granted(false);
-            parked.computer_dock.set_full_control(None);
+            stop_parked_computer(parked);
             cx.notify();
         }
     }

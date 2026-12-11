@@ -432,14 +432,13 @@ impl OrbitApp {
                 this.clone(),
                 self.extensions.has_computer_use(),
             ));
-            // Every chat's live grants, with Revoke: only while the installed
-            // feature is on (switching it off has already ended them).
-            #[cfg(target_os = "macos")]
-            if self.extensions.has_computer_use()
-                && matches!(&self.computer_permissions, Some(Ok(policy)) if policy.enabled())
-            {
-                sections.push(self.active_grants_section(theme, this.clone()));
-            }
+        }
+        // Every chat's live grants, with Revoke: only while the installed
+        // feature is on (switching it off has already ended them). Shown even
+        // beside a remote chat, since local parked chats can hold grants.
+        #[cfg(target_os = "macos")]
+        if self.active_grants_shown() {
+            sections.push(self.active_grants_section(theme, this.clone()));
         }
         sections.push(self.permissions_baseline(theme, this.clone(), cx));
         sections.push(if self.access_mode == AccessMode::FullAccess {

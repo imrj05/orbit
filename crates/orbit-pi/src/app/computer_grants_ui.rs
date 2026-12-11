@@ -18,12 +18,15 @@
 //! the clipboard row ends the clipboard, and Stop all is the sidebar row
 //! menu's Stop for that chat.
 
-use super::computer_use_ui::{computer_label, granted_names, level_line};
+use super::computer_use_ui::{computer_label, granted_names, level_line, stop_parked_computer};
 use super::permissions_ui::note_row;
 use super::*;
 use crate::computer_dock::ComputerDock;
 use crate::computer_use::host::{ComputerUseHost, GrantSnapshot};
-use crate::theme::tokens::{ButtonSize, DynamicSpacing};
+use crate::computer_use::screen::FullControlState;
+use crate::computer_use::AppIdentity;
+use crate::theme::tokens::{ButtonSize, DynamicSpacing, TextSize};
+use crate::ui::text::EllipsizedLine;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::style::text::section_label;
 
@@ -70,12 +73,13 @@ impl OrbitApp {
     /// nothing (and with no open card) are left out. Takes each host's lock
     /// briefly: call it on the heartbeat or an action, never per frame.
     pub(crate) fn active_grants(&self) -> Vec<ActiveGrantRow> {
-        let listed = |path: &Path| {
-            self.sessions
-                .iter()
-                .find(|session| session.path == path)
-                .map(|session| session.title.as_str())
-        };
+        // One pass over the session list, not one per chat.
+        let titles: HashMap<&Path, &str> = self
+            .sessions
+            .iter()
+            .map(|session| (session.path.as_path(), session.title.as_str()))
+            .collect();
+        let listed = |path: &Path| titles.get(path).copied();
         let mut rows = Vec::new();
         if let Some(host) = &self.computer {
             let chat = computer_label(self.current_session_path.as_deref().and_then(listed), || {
@@ -98,12 +102,7 @@ impl OrbitApp {
             })
             .collect();
         // `lives` is a map: order by title, then path, so the list holds still.
-        parked.sort_by(|a, b| {
-            a.chat
-                .to_lowercase()
-                .cmp(&b.chat.to_lowercase())
-                .then_with(|| a.session.cmp(&b.session))
-        });
+        parked.sort_by_cached_key(|row| (row.chat.to_lowercase(), row.session.clone()));
         rows.extend(parked);
         rows.extend(self.pending_parks.iter().filter_map(|parked| {
             let host = parked.computer.as_ref()?;
@@ -127,28 +126,49 @@ impl OrbitApp {
     /// Heartbeat: while Settings → Permissions is the visible page, re-read
     /// the grants; true (repaint) only when they changed.
     pub(super) fn tick_active_grants(&mut self) -> bool {
-        if !self.settings_open || self.settings_section != SettingsSection::Permissions {
+        if !self.settings_open
+            || self.settings_section != SettingsSection::Permissions
+            || !self.active_grants_shown()
+        {
             return false;
         }
         self.refresh_active_grants()
     }
 
+    /// Whether the page carries Active grants: the helper is installed and
+    /// the policy is on. Not tied to the on-screen chat, which may be remote
+    /// while local parked chats hold grants.
+    pub(super) fn active_grants_shown(&self) -> bool {
+        self.extensions.has_computer_use()
+            && matches!(&self.computer_permissions, Some(Ok(policy)) if policy.enabled())
+    }
+
     /// The chat whose host listens on `key`, with its dock state, wherever
     /// it lives now. `None` once the chat has closed.
     fn computer_host_by_key(&mut self, key: &Path) -> Option<(&ComputerUseHost, &mut ComputerDock)> {
-        if self
-            .computer
-            .as_ref()
-            .is_some_and(|host| host.socket_path() == key)
-        {
+        if self.on_screen_host_is(key) {
             return self.computer.as_ref().map(|host| (host, &mut self.computer_dock));
         }
+        let parked = self.parked_by_key(key)?;
+        Some((parked.computer.as_ref()?, &mut parked.computer_dock))
+    }
+
+    fn on_screen_host_is(&self, key: &Path) -> bool {
+        self.computer
+            .as_ref()
+            .is_some_and(|host| host.socket_path() == key)
+    }
+
+    /// The parked chat (with or without a file yet) whose host is on `key`.
+    fn parked_by_key(&mut self, key: &Path) -> Option<&mut ParkedSession> {
         self.lives
             .values_mut()
             .chain(self.pending_parks.iter_mut())
-            .find_map(|parked| {
-                let host = parked.computer.as_ref().filter(|host| host.socket_path() == key)?;
-                Some((host, &mut parked.computer_dock))
+            .find(|parked| {
+                parked
+                    .computer
+                    .as_ref()
+                    .is_some_and(|host| host.socket_path() == key)
             })
     }
 
@@ -182,30 +202,10 @@ impl OrbitApp {
     /// Stop all: every grant of the chat on `key` ends, as the sidebar row
     /// menu's Stop does. A closed chat: nothing.
     pub(crate) fn stop_computer_chat(&mut self, key: &Path, cx: &mut Context<Self>) {
-        let on_screen = self
-            .computer
-            .as_ref()
-            .is_some_and(|host| host.socket_path() == key);
-        let parked = self
-            .lives
-            .iter()
-            .find(|(_, parked)| {
-                parked
-                    .computer
-                    .as_ref()
-                    .is_some_and(|host| host.socket_path() == key)
-            })
-            .map(|(path, _)| path.clone());
-        if on_screen {
+        if self.on_screen_host_is(key) {
             self.stop_computer_use(cx);
-        } else if let Some(path) = parked {
-            self.stop_computer_on(&path, cx);
-        } else if let Some((host, dock)) = self.computer_host_by_key(key) {
-            // Parked before it had a file: no path to stop it by.
-            host.stop_full_control();
-            host.revoke_all();
-            dock.set_granted(false);
-            dock.set_full_control(None);
+        } else if let Some(parked) = self.parked_by_key(key) {
+            stop_parked_computer(parked);
         }
         self.after_grant_action(cx);
     }
@@ -266,10 +266,16 @@ impl OrbitApp {
             .justify_between()
             .gap(DynamicSpacing::Base16.px(&theme))
             .child(
-                section_label(&grant.chat, &theme)
+                // The chat's own title, in its own case: a plain secondary
+                // line under the section's label, never a second label.
+                div()
                     .flex_1()
                     .min_w_0()
-                    .truncate(),
+                    .overflow_hidden()
+                    .text_size(TextSize::Small.px(&theme))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text_secondary)
+                    .child(EllipsizedLine::new(grant.chat.clone())),
             );
         if grant.holds_grants() {
             let (view, key) = (this.clone(), key.clone());
@@ -291,7 +297,7 @@ impl OrbitApp {
             let revoke = action_button(id, tr!("permissions.revoke"), theme, move |cx| {
                 view.update(cx, |app, cx| app.revoke_computer_app(&key, &bundle, cx));
             });
-            let not_running = app.pid.is_none().then(|| tr!("permissions.grant_not_running"));
+            let not_running = app_detail(app);
             rows.push(tagged(
                 format!("active-grant-{ix}-app-{}", app.bundle),
                 self.setting_row(
@@ -313,7 +319,7 @@ impl OrbitApp {
                     view.update(cx, |app, cx| app.stop_computer_full_control(&key, cx));
                 },
             );
-            let paused = state.paused.then(|| tr!("permissions.grant_paused"));
+            let paused = full_control_detail(state);
             rows.push(tagged(
                 format!("active-grant-{ix}-full-control"),
                 self.setting_row(
@@ -357,6 +363,16 @@ impl OrbitApp {
     }
 }
 
+/// An app row's detail: "Not running" while the granted app has no process.
+fn app_detail(app: &AppIdentity) -> Option<String> {
+    app.pid.is_none().then(|| tr!("permissions.grant_not_running"))
+}
+
+/// The full-control row's detail: "Paused" while the person has paused it.
+fn full_control_detail(state: FullControlState) -> Option<String> {
+    state.paused.then(|| tr!("permissions.grant_paused"))
+}
+
 /// A row's trailing action: the settings page's Secondary button.
 fn action_button(
     id: String,
@@ -381,10 +397,12 @@ fn tagged(selector: String, row: AnyElement) -> AnyElement {
 mod tests {
     use super::*;
     use crate::app::computer_badge_ui::tests::{
-        fake_pi, grant_full_control, host, new_app, settings_change, take_host, until,
+        fake_pi, grant_clipboard, grant_full_control, host, new_app, settings_change, take_host,
+        until,
     };
     use crate::app::computer_use_ui::tests::grant_app;
     use crate::app::permissions_ui::ComputerChange;
+    use crate::bundled_extensions::BundledExtensions;
     use crate::computer_use::host::tests::Client;
     use serde_json::json;
 
@@ -416,7 +434,8 @@ mod tests {
         vcx
     }
 
-    /// An app on Settings → Permissions with the on-screen chat's host.
+    /// An app on Settings → Permissions, the helper installed and the
+    /// policy on, with the on-screen chat's host.
     fn on_screen(
         cx: &mut gpui::TestAppContext,
     ) -> (Entity<OrbitApp>, Client, tempfile::TempDir) {
@@ -427,6 +446,11 @@ mod tests {
             app.update(cx, |app, _| {
                 app.settings_open = true;
                 app.settings_section = SettingsSection::Permissions;
+                app.extensions = BundledExtensions::with_computer_use_helper();
+                app.computer_permissions = Some(Ok(serde_json::from_value(
+                    json!({"version": 2, "enabled": true, "blocked": []}),
+                )
+                .unwrap()));
                 app.current_session_path = Some(dir.path().join("live.jsonl"));
                 app.computer = Some(host);
             })
@@ -434,21 +458,14 @@ mod tests {
         (app, c, dir)
     }
 
-    /// Parks the on-screen chat (with a file) and puts a new host on screen.
+    /// Parks the on-screen chat (pending when it has no file) and puts a new
+    /// local chat on screen.
     fn park_and_replace(
         cx: &mut gpui::TestAppContext,
         app: &Entity<OrbitApp>,
         parked_dir: &tempfile::TempDir,
     ) -> (Client, tempfile::TempDir) {
-        let pi = fake_pi(parked_dir.path());
-        cx.update(|cx| {
-            app.update(cx, |app, _| {
-                app.adopt_client(pi);
-                app.busy = true;
-                app.execution.start();
-                app.park_active_session();
-            })
-        });
+        park(cx, app, parked_dir);
         let (fx, c) = host("");
         let (dir, host) = take_host(fx);
         let pi = fake_pi(dir.path());
@@ -462,6 +479,18 @@ mod tests {
         (c, dir)
     }
 
+    fn park(cx: &mut gpui::TestAppContext, app: &Entity<OrbitApp>, dir: &tempfile::TempDir) {
+        let pi = fake_pi(dir.path());
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.adopt_client(pi);
+                app.busy = true;
+                app.execution.start();
+                app.park_active_session();
+            })
+        });
+    }
+
     fn tick(cx: &mut gpui::TestAppContext, app: &Entity<OrbitApp>) {
         cx.update(|cx| app.update(cx, |app, cx| app.tick_computer_use(cx)));
     }
@@ -470,15 +499,18 @@ mod tests {
         cx.update(|cx| app.read(cx).computer_active_grants.clone())
     }
 
+    fn key(cx: &mut gpui::TestAppContext, app: &Entity<OrbitApp>, ix: usize) -> PathBuf {
+        rows(cx, app)[ix].host.clone()
+    }
+
     #[gpui::test]
     fn active_grants_follow_the_hosts(cx: &mut gpui::TestAppContext) {
         let (app, mut c, _dir) = on_screen(cx);
         grant_app(cx, &app, &mut c, "a", "TextEdit");
-        until(cx, &app, "the row lists TextEdit", |app, _| {
-            app.computer_active_grants
-                .first()
-                .is_some_and(|row| row.snapshot.apps.iter().any(|a| a.bundle == TEXTEDIT))
-        });
+        tick(cx, &app);
+        let listed = rows(cx, &app);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].snapshot.apps[0].bundle, TEXTEDIT);
         let vcx = paint(cx, &app);
         assert!(vcx.debug_bounds(name(format!("active-grant-0-app-{TEXTEDIT}"))).is_some());
         assert!(vcx.debug_bounds(name(format!("active-grant-0-revoke-{TEXTEDIT}"))).is_some());
@@ -498,14 +530,83 @@ mod tests {
         assert!(vcx.debug_bounds(name(format!("active-grant-0-app-{TEXTEDIT}"))).is_none());
         assert!(vcx.debug_bounds("computer-active-grants-empty").is_some());
 
-        // Off the page, the heartbeat reads no host.
+        // Another Settings page, or Settings closed: the heartbeat reads no host.
+        for (open, section) in [
+            (true, SettingsSection::General),
+            (false, SettingsSection::Permissions),
+        ] {
+            cx.update(|cx| {
+                app.update(cx, |app, _| {
+                    app.settings_open = open;
+                    app.settings_section = section;
+                })
+            });
+            let id = format!("{open}");
+            grant_app(cx, &app, &mut c, &id, "TextEdit");
+            tick(cx, &app);
+            assert!(rows(cx, &app).is_empty(), "not refreshed while hidden");
+            cx.update(|cx| {
+                assert!(app.read(cx).computer.as_ref().unwrap().revoke_app(TEXTEDIT));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn active_grants_wait_for_the_installed_feature_to_be_on(cx: &mut gpui::TestAppContext) {
+        let (app, mut c, _dir) = on_screen(cx);
         cx.update(|cx| {
             app.update(cx, |app, _| {
-                app.settings_section = SettingsSection::General;
+                app.computer_permissions = Some(Ok(serde_json::from_value(
+                    json!({"version": 2, "enabled": false, "blocked": []}),
+                )
+                .unwrap()));
             })
         });
-        grant_app(cx, &app, &mut c, "b", "TextEdit");
-        assert!(rows(cx, &app).is_empty(), "not refreshed while hidden");
+        // The heartbeat runs while the grant goes through.
+        grant_app(cx, &app, &mut c, "a", "TextEdit");
+        tick(cx, &app);
+        assert!(rows(cx, &app).is_empty(), "policy off: no host is read");
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.computer_permissions = Some(Ok(serde_json::from_value(
+                    json!({"version": 2, "enabled": true, "blocked": []}),
+                )
+                .unwrap()));
+                app.extensions = BundledExtensions::default();
+            })
+        });
+        tick(cx, &app);
+        assert!(rows(cx, &app).is_empty(), "no helper: no host is read");
+        cx.update(|cx| {
+            app.update(cx, |app, _| app.extensions = BundledExtensions::with_computer_use_helper())
+        });
+        tick(cx, &app);
+        assert_eq!(rows(cx, &app).len(), 1, "installed and on: listed");
+    }
+
+    #[gpui::test]
+    fn a_remote_chat_on_screen_still_lists_local_parked_grants(cx: &mut gpui::TestAppContext) {
+        let (app, mut c, dir) = on_screen(cx);
+        grant_app(cx, &app, &mut c, "a", "TextEdit");
+        park(cx, &app, &dir);
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.computer = None;
+                app.current_session_path = None;
+                app.remote = Some(
+                    serde_json::from_value(json!({"name": "box", "ssh": "box", "dir": "/srv"}))
+                        .unwrap(),
+                );
+            })
+        });
+        tick(cx, &app);
+        assert_eq!(rows(cx, &app).len(), 1, "the parked chat's grants");
+        let vcx = cx.add_empty_window();
+        vcx.draw(point(px(0.), px(0.)), gpui::size(px(960.), px(2400.)), |_, _| app.clone());
+        assert!(
+            vcx.debug_bounds(name(format!("active-grant-0-app-{TEXTEDIT}"))).is_some(),
+            "the section shows beside a remote chat"
+        );
     }
 
     #[gpui::test]
@@ -515,8 +616,9 @@ mod tests {
         grant_app(cx, &app, &mut parked_c, "p", "TextEdit");
         let (mut c, _dir) = park_and_replace(cx, &app, &parked_dir);
         grant_app(cx, &app, &mut c, "n", "Notes");
-        until(cx, &app, "both chats listed", |app, _| app.computer_active_grants.len() == 2);
+        tick(cx, &app);
         let listed = rows(cx, &app);
+        assert_eq!(listed.len(), 2, "{listed:?}");
         assert_eq!(listed[0].snapshot.apps[0].bundle, "com.apple.Notes", "on screen first");
         assert_eq!(listed[1].session.as_deref(), Some(parked_path.as_path()));
         let toasts = cx.update(|cx| app.read(cx).toasts.len());
@@ -524,10 +626,7 @@ mod tests {
         // Click the parked chat's Revoke.
         let (_, vcx) = cx.add_window_view(|_, _| Probe(app.clone()));
         vcx.run_until_parked();
-        let notes_row = vcx
-            .debug_bounds("active-grant-0-app-com.apple.Notes")
-            .expect("the on-screen Notes row");
-        assert!(notes_row.size.width > px(0.));
+        assert!(vcx.debug_bounds("active-grant-0-app-com.apple.Notes").is_some());
         let revoke = vcx
             .debug_bounds(name(format!("active-grant-1-revoke-{TEXTEDIT}")))
             .expect("the parked chat's Revoke");
@@ -542,9 +641,10 @@ mod tests {
             assert_eq!(live.len(), 1, "the on-screen grant stays");
             assert_eq!(live[0].bundle, "com.apple.Notes");
             assert_eq!(app.computer_active_grants.len(), 1);
-            assert_eq!(app.toasts.len(), toasts, "no toast");
         });
+        // The parked host's `Revoked` event drains here: still no toast.
         tick(cx, &app);
+        assert_eq!(cx.update(|cx| app.read(cx).toasts.len()), toasts, "no toast");
         let typed = parked_c.call("t", "app_type", json!({"app": "TextEdit", "text": "x", "window": 7}));
         assert_eq!(typed["error"], "not_granted", "{typed}");
     }
@@ -557,8 +657,9 @@ mod tests {
         let (mut c, _dir) = park_and_replace(cx, &app, &gone_dir);
         grant_app(cx, &app, &mut c, "a", "Calculator");
         grant_full_control(cx, &app, &mut c);
-        until(cx, &app, "both chats listed", |app, _| app.computer_active_grants.len() == 2);
-        let gone_key = rows(cx, &app)[1].host.clone();
+        tick(cx, &app);
+        assert_eq!(rows(cx, &app).len(), 2);
+        let gone_key = key(cx, &app, 1);
 
         // The parked chat closes while Settings shows its rows.
         cx.update(|cx| app.update(cx, |app, _| drop(app.lives.remove(&gone_path))));
@@ -586,7 +687,8 @@ mod tests {
         grant_app(cx, &app, &mut parked_c, "p", "TextEdit");
         let (mut c, _dir) = park_and_replace(cx, &app, &parked_dir);
         grant_app(cx, &app, &mut c, "a", "Calculator");
-        until(cx, &app, "both chats listed", |app, _| app.computer_active_grants.len() == 2);
+        tick(cx, &app);
+        assert_eq!(rows(cx, &app).len(), 2);
 
         settings_change(cx, &app, ComputerChange::Autonomous("app", false));
         tick(cx, &app);
@@ -613,7 +715,7 @@ mod tests {
         grant_full_control(cx, &app, &mut parked_c);
         let (mut c, _dir) = park_and_replace(cx, &app, &parked_dir);
         grant_app(cx, &app, &mut c, "a", "Calculator");
-        until(cx, &app, "both chats listed", |app, _| app.computer_active_grants.len() == 2);
+        tick(cx, &app);
         let listed = rows(cx, &app);
         let parked = listed
             .iter()
@@ -636,5 +738,144 @@ mod tests {
             assert_eq!(app.computer_active_grants.len(), 1);
             assert_ne!(app.computer_active_grants[0].host, key);
         });
+    }
+
+    #[gpui::test]
+    fn stop_all_on_the_on_screen_chat(cx: &mut gpui::TestAppContext) {
+        let (app, mut c, _dir) = on_screen(cx);
+        grant_app(cx, &app, &mut c, "a", "TextEdit");
+        grant_full_control(cx, &app, &mut c);
+        tick(cx, &app);
+        let key = key(cx, &app, 0);
+        cx.update(|cx| app.update(cx, |app, cx| app.stop_computer_chat(&key, cx)));
+        cx.update(|cx| {
+            let app = app.read(cx);
+            let host = app.computer.as_ref().unwrap();
+            assert!(host.granted().is_empty() && host.full_control().is_none());
+            assert!(!app.computer_dock.granted());
+            assert!(app.computer_dock.stopped(), "the dock says it stopped, as its own Stop does");
+            assert!(app.computer_active_grants.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn stopping_full_control_from_settings_keeps_app_grants(cx: &mut gpui::TestAppContext) {
+        let (app, mut c, _dir) = on_screen(cx);
+        grant_app(cx, &app, &mut c, "a", "TextEdit");
+        grant_full_control(cx, &app, &mut c);
+        tick(cx, &app);
+        let vcx = paint(cx, &app);
+        assert!(vcx.debug_bounds("active-grant-0-stop").is_some());
+        let key = key(cx, &app, 0);
+        cx.update(|cx| app.update(cx, |app, cx| app.stop_computer_full_control(&key, cx)));
+        cx.update(|cx| {
+            let app = app.read(cx);
+            let host = app.computer.as_ref().unwrap();
+            assert!(host.full_control().is_none());
+            assert_eq!(host.granted().len(), 1, "TextEdit stays");
+            assert_eq!(app.computer_dock.full_control(), None);
+            let row = &app.computer_active_grants[0];
+            assert!(row.snapshot.full_control.is_none());
+            assert_eq!(row.snapshot.apps.len(), 1);
+        });
+        let vcx = paint(cx, &app);
+        assert!(vcx.debug_bounds("active-grant-0-full-control").is_none());
+    }
+
+    #[gpui::test]
+    fn revoking_the_clipboard_from_settings(cx: &mut gpui::TestAppContext) {
+        let (app, mut c, _dir) = on_screen(cx);
+        grant_app(cx, &app, &mut c, "a", "TextEdit");
+        grant_clipboard(cx, &app, &mut c);
+        tick(cx, &app);
+        assert!(rows(cx, &app)[0].snapshot.clipboard);
+        let vcx = paint(cx, &app);
+        assert!(vcx.debug_bounds("active-grant-0-clipboard").is_some());
+        assert!(vcx.debug_bounds("active-grant-0-revoke-clipboard").is_some());
+        let key = key(cx, &app, 0);
+        cx.update(|cx| app.update(cx, |app, cx| app.revoke_computer_clipboard(&key, cx)));
+        let row = rows(cx, &app);
+        assert!(!row[0].snapshot.clipboard);
+        assert_eq!(row[0].snapshot.apps.len(), 1, "the app grant stays");
+    }
+
+    #[gpui::test]
+    fn an_open_card_shows_as_waiting(cx: &mut gpui::TestAppContext) {
+        let (app, mut c, _dir) = on_screen(cx);
+        c.send(json!({"id": "n", "tool": "request_access", "params": {"apps": ["Notes"]}}));
+        until(cx, &app, "the card", |app, _| app.computer_access.is_some());
+        tick(cx, &app);
+        let listed = rows(cx, &app);
+        assert_eq!(listed.len(), 1, "a card alone lists the chat");
+        assert!(listed[0].snapshot.waiting && listed[0].snapshot.apps.is_empty());
+        let vcx = paint(cx, &app);
+        assert!(vcx.debug_bounds("active-grant-0-waiting").is_some());
+        assert!(vcx.debug_bounds("active-grant-0-stop-all").is_none(), "nothing to stop");
+    }
+
+    #[gpui::test]
+    fn actions_reach_a_chat_parked_before_it_had_a_file(cx: &mut gpui::TestAppContext) {
+        let (app, mut pending_c, pending_dir) = on_screen(cx);
+        cx.update(|cx| app.update(cx, |app, _| app.current_session_path = None));
+        grant_app(cx, &app, &mut pending_c, "p", "TextEdit");
+        grant_app(cx, &app, &mut pending_c, "q", "Calculator");
+        grant_full_control(cx, &app, &mut pending_c);
+        let (mut c, _dir) = park_and_replace(cx, &app, &pending_dir);
+        grant_app(cx, &app, &mut c, "a", "Notes");
+        tick(cx, &app);
+        let listed = rows(cx, &app);
+        assert_eq!(cx.update(|cx| app.read(cx).pending_parks.len()), 1);
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert_eq!(listed[1].session, None);
+        assert_eq!(listed[1].chat, tr!("computer_use.background_chat"));
+        let key = listed[1].host.clone();
+
+        cx.update(|cx| app.update(cx, |app, cx| app.revoke_computer_app(&key, TEXTEDIT, cx)));
+        cx.update(|cx| {
+            let pending = &app.read(cx).pending_parks[0];
+            let granted = pending.computer.as_ref().unwrap().granted();
+            assert_eq!(granted.len(), 1);
+            assert_eq!(granted[0].bundle, "com.apple.calculator");
+            let controlling = pending.computer_dock.controlling().unwrap_or_default();
+            assert!(controlling.starts_with("Calculator") && !controlling.contains("TextEdit"), "{controlling}");
+        });
+        cx.update(|cx| app.update(cx, |app, cx| app.stop_computer_chat(&key, cx)));
+        cx.update(|cx| {
+            let app = app.read(cx);
+            let pending = &app.pending_parks[0];
+            let host = pending.computer.as_ref().unwrap();
+            assert!(host.granted().is_empty() && host.full_control().is_none());
+            assert!(!pending.computer_dock.granted());
+            assert_eq!(pending.computer_dock.full_control(), None);
+            assert_eq!(app.computer.as_ref().unwrap().granted().len(), 1, "on screen untouched");
+            assert_eq!(app.computer_active_grants.len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn not_running_and_paused_details(cx: &mut gpui::TestAppContext) {
+        let (app, mut c, _dir) = on_screen(cx);
+        grant_app(cx, &app, &mut c, "a", "TextEdit");
+        grant_app(cx, &app, &mut c, "n", "Notes");
+        grant_full_control(cx, &app, &mut c);
+        c.call("s", "screenshot", json!({}));
+        // `slowpause` reports a real mouse movement while it runs.
+        let out = c.call("k", "key", json!({"keys": "slowpause"}));
+        assert!(out.get("result").is_some(), "{out}");
+        until(cx, &app, "paused", |app, _| {
+            app.computer_active_grants
+                .first()
+                .and_then(|row| row.snapshot.full_control)
+                .is_some_and(|state| state.paused)
+        });
+        let row = rows(cx, &app).remove(0);
+        let details: Vec<_> = row.snapshot.apps.iter().map(app_detail).collect();
+        assert_eq!(details, vec![None, Some(tr!("permissions.grant_not_running"))]);
+        assert_eq!(
+            row.snapshot.full_control.and_then(full_control_detail),
+            Some(tr!("permissions.grant_paused"))
+        );
+        let running = FullControlState { paused: false, tap: true, display: 1 };
+        assert_eq!(full_control_detail(running), None);
     }
 }
