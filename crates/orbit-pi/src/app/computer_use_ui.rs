@@ -28,6 +28,7 @@
 //! While a session holds full control, the floating badge
 //! (`computer_badge_ui.rs`) shows, whichever session it is.
 
+use super::permissions_ui::CapabilitiesOff;
 use super::sidebar::ComputerMark;
 use super::*;
 use crate::computer_permissions::ComputerPermissions;
@@ -277,13 +278,18 @@ impl OrbitApp {
         marks
     }
 
-    /// Settings turned a capability off (`apps`: app control or the master
-    /// switch; `screen`: full-screen control or the master switch;
-    /// `clipboard`: the clipboard or the master switch): every session that
-    /// holds it loses it now, on screen, parked or waiting to park, and an
-    /// open card asking for it is withdrawn. Ending app grants leaves full
-    /// control and the clipboard to their own flags.
-    pub(super) fn end_computer_capabilities(&mut self, apps: bool, screen: bool, clipboard: bool) {
+    /// Settings turned capabilities off ([`CapabilitiesOff`]): every session
+    /// that holds one loses it now, on screen, parked or waiting to park,
+    /// and an open card asking for it is withdrawn. Ending app grants leaves
+    /// full control and the clipboard to their own flags. Idempotent: it
+    /// runs again once the policy file is written.
+    pub(super) fn end_computer_capabilities(&mut self, off: CapabilitiesOff) {
+        let CapabilitiesOff {
+            apps,
+            screen,
+            clipboard,
+            master,
+        } = off;
         let docks = std::iter::once((self.computer.as_ref(), &mut self.computer_dock)).chain(
             self.lives
                 .values_mut()
@@ -294,7 +300,7 @@ impl OrbitApp {
             let Some(host) = host else { continue };
             // Its open card goes too (the UI drops it on `AccessWithdrawn`).
             if apps {
-                host.withdraw_app_cards();
+                host.withdraw_app_cards(master);
                 host.revoke_apps();
                 dock.set_granted(false);
             }
@@ -845,6 +851,41 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn a_written_off_change_ends_what_was_granted_since(cx: &mut gpui::TestAppContext) {
+        let app = new_app(cx);
+        let (fx, mut c) = host("");
+        let (_dir, live) = take_host(fx);
+        cx.update(|cx| app.update(cx, |app, _| app.computer = Some(live)));
+        settings_change(cx, &app, ComputerChange::Autonomous("app", false));
+        // A card answered between the first pass and the write.
+        grant_app(cx, &app, &mut c, "a", "TextEdit");
+        let policy = serde_json::from_value(
+            json!({"version": 2, "enabled": true, "blocked": [], "autonomous": []}),
+        )
+        .unwrap();
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.finish_computer_change(ComputerChange::Autonomous("app", false), Ok(policy), None, cx);
+                assert!(app.computer.as_ref().unwrap().granted().is_empty(), "ended again");
+                assert!(!app.computer_dock.granted());
+            })
+        });
+        // A failed write ends nothing more: the switch is still on.
+        grant_app(cx, &app, &mut c, "b", "TextEdit");
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.finish_computer_change(
+                    ComputerChange::Autonomous("app", false),
+                    Err("disk full".into()),
+                    None,
+                    cx,
+                );
+                assert_eq!(app.computer.as_ref().unwrap().granted().len(), 1);
+            })
+        });
+    }
+
+    #[gpui::test]
     fn app_capability_off_ends_app_grants_and_cards(cx: &mut gpui::TestAppContext) {
         let app = new_app(cx);
         // A parked chat holding TextEdit, with a card for Notes still open.
@@ -908,8 +949,11 @@ pub(crate) mod tests {
 
         settings_change(cx, &app, ComputerChange::Autonomous("app", false));
 
-        assert_eq!(c.recv().unwrap(), json!({"id": "n", "error": "cancelled"}));
-        assert_eq!(parked_c.recv().unwrap(), json!({"id": "pn", "error": "cancelled"}));
+        let off = |id: &str| {
+            json!({"id": id, "error": "cancelled", "message": crate::computer_use::wire::APP_CONTROL_OFF})
+        };
+        assert_eq!(c.recv().unwrap(), off("n"));
+        assert_eq!(parked_c.recv().unwrap(), off("pn"));
         until(cx, &app, "the cards go", |app, _| {
             app.computer_access.is_none()
                 && app.lives.get(&parked_path).is_some_and(|p| p.computer_access.is_none())

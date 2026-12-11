@@ -99,6 +99,9 @@ pub(super) enum Answer {
     },
     Denied,
     Cancelled,
+    /// Withdrawn because Settings turned a switch off: `cancelled`, with
+    /// this text saying which.
+    Withdrawn(&'static str),
 }
 
 pub(super) struct PendingAccess {
@@ -318,7 +321,7 @@ impl State {
 
     /// Voids every in-flight app command on `bundle` (all of them for
     /// `None`) and queues a helper cancel for each: an observing one answers
-    /// `not_granted`, an acting one `cancelled` with [`wire::APP_ENDED_MIDWAY`]
+    /// `not_granted`, an acting one `cancelled` with [`super::wire::APP_ENDED_MIDWAY`]
     /// (it may have happened).
     fn void_calls(&mut self, bundle: Option<&str>) {
         let on_app = |on: &CallOn, acting: bool| match on {
@@ -482,8 +485,9 @@ impl Shared {
     }
 
     /// Ends the grant `app` names (bundle id exactly, or app name) and
-    /// returns it: its in-flight commands are voided (`not_granted`), its
-    /// screenshots forgotten, its claim released by the generation read
+    /// returns it: its in-flight commands are voided (an observation
+    /// `not_granted`, an action `cancelled` with [`super::wire::APP_ENDED_MIDWAY`]),
+    /// its screenshots forgotten, its claim released by the generation read
     /// here, `Revoked` emitted and the preview moved on. The one path behind
     /// the model's `app_release` and Settings' Revoke. Never blocks; never
     /// call with `state` held.
@@ -968,15 +972,20 @@ impl ComputerUseHost {
         let _ = pending.answer.send(Answer::Granted { granted, in_use });
     }
 
-    /// Stop: ends every grant, voids in-flight helper commands
-    /// (`not_granted`) and stops the preview stream (`Revoked`). Never blocks.
+    /// Stop and the relay gone: ends every grant (the apps, full-screen
+    /// control and the clipboard), voids in-flight helper commands (an
+    /// observation `not_granted`; an app action `cancelled` with
+    /// [`super::wire::APP_ENDED_MIDWAY`], a full-control action or clipboard write
+    /// `cancelled` with its own midway text) and stops the preview stream
+    /// (`Revoked`). Never blocks.
     pub(crate) fn revoke_all(&self) {
         let revoked = self.shared.lock().revoke_all();
         self.shared.revoked(revoked);
     }
 
-    /// Settings turned app control off: every app grant ends now (in-flight
-    /// app commands answer `not_granted`, claims are released, `Revoked` is
+    /// Settings turned app control off: every app grant ends now (an
+    /// in-flight observation answers `not_granted`, an action `cancelled`
+    /// with [`super::wire::APP_ENDED_MIDWAY`]; claims are released, `Revoked` is
     /// emitted); full-screen control and the clipboard stay. Never blocks.
     pub(crate) fn revoke_apps(&self) {
         let (revoked, spawn) = self.shared.lock().revoke_apps();
@@ -992,13 +1001,19 @@ impl ComputerUseHost {
         self.shared.release_app(bundle).is_some()
     }
 
-    /// Settings turned app control off: an open `request_access` card is
-    /// withdrawn (its request answers `cancelled`, the UI gets
+    /// Settings turned app control (`master_off`: computer use altogether)
+    /// off: an open `request_access` card is withdrawn (its request answers
+    /// `cancelled` with the text naming that switch, the UI gets
     /// `AccessWithdrawn`; a claim an Allow made meanwhile goes back in
     /// `settle_access`), and a request still resolving its apps is cancelled
     /// before it can raise one. Full-control and clipboard cards are
     /// [`Self::withdraw_cards`]'. Never blocks.
-    pub(crate) fn withdraw_app_cards(&self) {
+    pub(crate) fn withdraw_app_cards(&self, master_off: bool) {
+        let why = if master_off {
+            super::wire::COMPUTER_USE_OFF
+        } else {
+            super::wire::APP_CONTROL_OFF
+        };
         {
             let mut st = self.shared.lock();
             for cancelled in st.resolving.values_mut() {
@@ -1006,7 +1021,7 @@ impl ComputerUseHost {
             }
             let pending: Vec<(String, PendingAccess)> = st.access.drain().collect();
             for (request, pending) in pending {
-                let _ = pending.answer.send(Answer::Cancelled);
+                let _ = pending.answer.send(Answer::Withdrawn(why));
                 st.outbox.push(HostEvent::AccessWithdrawn { request });
             }
         }
@@ -1517,6 +1532,18 @@ done
         let _listener = UnixListener::bind(&live).unwrap();
         let plain = run.join("cu-2222222222222222.sock");
         std::fs::write(&plain, b"").unwrap();
+        // A dropped listener can take a moment to refuse: wait until it
+        // does, so the start below sees it dead.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match UnixStream::connect(&stale) {
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => break,
+                _ => {
+                    assert!(Instant::now() < deadline, "the stale socket never refused");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
         let helper = dir.path().join("helper");
         let host = ComputerUseHost::start_in(&run, helper, Locks::default()).unwrap();
         assert!(!stale.exists(), "a dead relay socket is removed");
@@ -2076,6 +2103,51 @@ done
     }
 
     #[test]
+    fn app_control_off_says_which_switch_before_resolving() {
+        // The real helper refuses every app while the policy has app
+        // control off: a bare `blocked` would not say why.
+        let blocked = FAKE_HELPER.replace(
+            r#"    *'"cmd":"resolve"'*)"#,
+            r#"    *'"cmd":"resolve"'*) printf '{"id":%s,"error":"blocked"}\n' "$id" ;;
+    *'"cmd":"never"'*)"#,
+        );
+        assert_ne!(blocked, FAKE_HELPER);
+        let fx = fixture_with(&blocked);
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        let off = |id: &str, text: &str| json!({"id": id, "error": "blocked", "message": text});
+        fx.host.set_capabilities(vec!["clipboard"]);
+        let reply = c.call("a", "request_access", json!({"apps": ["TextEdit"]}));
+        assert_eq!(reply, off("a", crate::computer_use::wire::APP_CONTROL_OFF));
+        fx.host.set_capabilities(vec!["app"]);
+        fx.host.set_computer_use_enabled(false);
+        let reply = c.call("b", "request_access", json!({"apps": ["TextEdit"]}));
+        assert_eq!(reply, off("b", crate::computer_use::wire::COMPUTER_USE_OFF));
+        assert_eq!(fx.logged("resolve"), 0, "nothing was resolved");
+        assert!(!fx.host.drain().iter().any(requested));
+    }
+
+    #[test]
+    fn a_withdrawn_app_card_says_which_switch_went_off() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        for (id, master, text) in [
+            ("a", false, crate::computer_use::wire::APP_CONTROL_OFF),
+            ("b", true, crate::computer_use::wire::COMPUTER_USE_OFF),
+        ] {
+            c.send(json!({"id": id, "tool": "request_access", "params": {"apps": ["TextEdit"]}}));
+            wait_for(&fx.host, requested);
+            fx.host.withdraw_app_cards(master);
+            assert_eq!(
+                c.recv().unwrap(),
+                json!({"id": id, "error": "cancelled", "message": text})
+            );
+            wait_for(&fx.host, |e| matches!(e, HostEvent::AccessWithdrawn { request } if request == id));
+        }
+    }
+
+    #[test]
     fn app_control_off_raises_no_card() {
         let fx = fixture();
         fx.host.bind_peer(std::process::id());
@@ -2088,8 +2160,9 @@ done
         // Off while the helper resolves the app ("Slow" takes a second).
         fx.host.set_capabilities(vec!["app"]);
         c.send(json!({"id": "b", "tool": "request_access", "params": {"apps": ["Slow"]}}));
+        // The refusal above resolved nothing: this is the first resolve.
         let deadline = Instant::now() + Duration::from_secs(2);
-        while fx.logged("resolve") < 2 {
+        while fx.logged("resolve") < 1 {
             assert!(Instant::now() < deadline, "the resolve never reached the helper");
             std::thread::sleep(Duration::from_millis(5));
         }

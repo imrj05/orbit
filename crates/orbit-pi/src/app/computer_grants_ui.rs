@@ -132,6 +132,20 @@ impl OrbitApp {
         {
             return false;
         }
+        // No host anywhere: nothing to read (the common case, every beat).
+        let any_host = self.computer.is_some()
+            || self
+                .lives
+                .values()
+                .chain(self.pending_parks.iter())
+                .any(|parked| parked.computer.is_some());
+        if !any_host {
+            if self.computer_active_grants.is_empty() {
+                return false;
+            }
+            self.computer_active_grants.clear();
+            return true;
+        }
         self.refresh_active_grants()
     }
 

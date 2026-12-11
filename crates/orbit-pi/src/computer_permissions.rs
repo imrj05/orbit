@@ -217,6 +217,13 @@ impl ComputerPermissions {
         self.enabled && self.autonomous_enabled("screen")
     }
 
+    /// Whether app or full-screen control is on, so the helper posts clicks
+    /// and keys (post-event access). As the helper's
+    /// `Policy.needsPostEvents`, nothing does with the master switch off.
+    pub(crate) fn needs_post_events(&self) -> bool {
+        self.enabled && (self.autonomous_enabled("app") || self.autonomous_enabled("screen"))
+    }
+
     /// Whether clipboard access is on, so the helper needs Paste from Other
     /// Apps to read it. Nothing does with the master switch off.
     pub(crate) fn needs_clipboard(&self) -> bool {

@@ -40,6 +40,39 @@ pub(super) enum ComputerChange {
     Autonomous(&'static str, bool),
 }
 
+/// What a Settings change turns off. Each flag ends that capability's grants
+/// and open cards in every chat (`OrbitApp::end_computer_capabilities`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct CapabilitiesOff {
+    /// App control: app grants and `request_access` cards.
+    pub apps: bool,
+    /// Full-screen control and its card.
+    pub screen: bool,
+    /// The clipboard grant and its card.
+    pub clipboard: bool,
+    /// The master switch (all three): withdrawn cards say computer use is off.
+    pub master: bool,
+}
+
+impl CapabilitiesOff {
+    /// The capabilities `change` turns off, if it turns any off.
+    pub(super) fn of(change: ComputerChange) -> Option<Self> {
+        let off = Self::default();
+        Some(match change {
+            ComputerChange::Autonomous("app", false) => Self { apps: true, ..off },
+            ComputerChange::Autonomous("screen", false) => Self { screen: true, ..off },
+            ComputerChange::Autonomous("clipboard", false) => Self { clipboard: true, ..off },
+            ComputerChange::Enabled(false) => Self {
+                apps: true,
+                screen: true,
+                clipboard: true,
+                master: true,
+            },
+            _ => return None,
+        })
+    }
+}
+
 /// macOS can leave a request open while the user disables Orbit's policy.
 /// A late helper reply must never replace the status of a newer choice.
 #[derive(Default)]
@@ -143,22 +176,12 @@ impl OrbitApp {
         // Turning a capability off ends it now in every session that holds
         // it, before the file is written (ending control is safe whatever
         // the write does). A deferred macOS ask for full control goes too.
-        match change {
-            ComputerChange::Autonomous("app", false) => {
-                self.end_computer_capabilities(true, false, false);
-            }
-            ComputerChange::Autonomous("screen", false) => {
+        let off = CapabilitiesOff::of(change);
+        if let Some(off) = off {
+            if off.screen {
                 self.computer_grants.ask_when_checked = false;
-                self.end_computer_capabilities(false, true, false);
             }
-            ComputerChange::Autonomous("clipboard", false) => {
-                self.end_computer_capabilities(false, false, true);
-            }
-            ComputerChange::Enabled(false) => {
-                self.computer_grants.ask_when_checked = false;
-                self.end_computer_capabilities(true, true, true);
-            }
-            _ => {}
+            self.end_computer_capabilities(off);
         }
         // Tests never write the user's real policy: an edit is recorded and
         // goes no further (the file half is `computer_permissions`' tests).
@@ -205,34 +228,53 @@ impl OrbitApp {
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                let enabled = policy.as_ref().is_ok_and(ComputerPermissions::enabled);
-                let request = matches!(change, ComputerChange::Enabled(true))
-                    && matches!(probe, Some(Ok(_)))
-                    && enabled;
-                if probe.is_some() {
-                    app.computer_grants.report = probe;
-                } else if matches!(change, ComputerChange::Reload) && !enabled {
-                    app.computer_grants.invalidate();
-                }
-                let saved = policy.is_ok();
-                app.computer_permissions = Some(policy);
-                app.computer_permissions_busy = false;
-                if request || (enabled && matches!(change, ComputerChange::Reload)) {
-                    app.inspect_computer_grants(request, cx);
-                } else if enabled && saved {
-                    if let ComputerChange::Autonomous(cap, on) = change {
-                        // Full-screen control's turn-on asks macOS for Input
-                        // Monitoring (only what is still missing is asked
-                        // for) — now, or once a status check lands; any other
-                        // capability re-reads the status so its rows appear.
-                        let ask = on && cap == "screen" && app.computer_grants.ask_now_or_later();
-                        app.inspect_computer_grants(ask, cx);
-                    }
-                }
-                cx.notify();
+                app.finish_computer_change(change, policy, probe, cx);
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// A policy edit's background half came back: take the policy (or its
+    /// error) and the probe, then re-read or ask for the macOS grants it
+    /// needs. An off change that was written ends its capabilities once
+    /// more: a card answered, or a request that passed its capability check,
+    /// between the first pass and the write could have granted again.
+    pub(super) fn finish_computer_change(
+        &mut self,
+        change: ComputerChange,
+        policy: Result<ComputerPermissions, String>,
+        probe: Option<Result<DevicePermissions, String>>,
+        cx: &mut Context<Self>,
+    ) {
+        let enabled = policy.as_ref().is_ok_and(ComputerPermissions::enabled);
+        let request =
+            matches!(change, ComputerChange::Enabled(true)) && matches!(probe, Some(Ok(_))) && enabled;
+        if probe.is_some() {
+            self.computer_grants.report = probe;
+        } else if matches!(change, ComputerChange::Reload) && !enabled {
+            self.computer_grants.invalidate();
+        }
+        let saved = policy.is_ok();
+        self.computer_permissions = Some(policy);
+        self.computer_permissions_busy = false;
+        if saved {
+            if let Some(off) = CapabilitiesOff::of(change) {
+                self.end_computer_capabilities(off);
+            }
+        }
+        if request || (enabled && matches!(change, ComputerChange::Reload)) {
+            self.inspect_computer_grants(request, cx);
+        } else if enabled && saved {
+            if let ComputerChange::Autonomous(cap, on) = change {
+                // Full-screen control's turn-on asks macOS for Input
+                // Monitoring (only what is still missing is asked for) —
+                // now, or once a status check lands; any other capability
+                // re-reads the status so its rows appear.
+                let ask = on && cap == "screen" && self.computer_grants.ask_now_or_later();
+                self.inspect_computer_grants(ask, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -682,9 +724,14 @@ impl OrbitApp {
                 }
             }
             // macOS files posting clicks and keys under Accessibility, but the
-            // two can disagree after the switch is flipped: say so only then.
-            if grants.accessibility && grants.post_events == Some(false) {
+            // two can disagree after the switch is flipped: say so only then,
+            // and only while something posts them. Request permissions asks.
+            if policy.needs_post_events()
+                && grants.accessibility
+                && grants.post_events == Some(false)
+            {
                 notes.push(("computer-post-events-off", tr!("permissions.post_events_off")));
+                partial = true;
             }
             if policy.needs_clipboard() {
                 statuses.push((

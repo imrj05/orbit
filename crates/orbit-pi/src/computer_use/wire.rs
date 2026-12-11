@@ -70,7 +70,7 @@ pub(crate) const COMPUTER_USE_OFF: &str =
     "Computer use is off. The person can enable it in Settings → Permissions.";
 /// An app action (click, typing, keys, scroll, drag, menu, focus, open)
 /// whose grant ended while the helper worked.
-pub(crate) const APP_ENDED_MIDWAY: &str = "App access ended while this action was in progress; it may or may not have happened. Take an app_screenshot to check.";
+pub(crate) const APP_ENDED_MIDWAY: &str = "App access ended while this action was in progress; it may or may not have happened. If the task still needs the app, call request_access again, then take an app_screenshot to check before retrying.";
 /// `request_access` while Settings has app control off.
 pub(crate) const APP_CONTROL_OFF: &str =
     "App control is off. The person can enable it in Settings → Permissions.";

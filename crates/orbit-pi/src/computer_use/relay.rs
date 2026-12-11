@@ -77,6 +77,9 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
         return Err(ErrorCode::Internal.into());
     }
     let view_only = request.params.get("maxLevel").and_then(Value::as_str) == Some("view");
+    // Before resolving: with app control off the helper refuses every app,
+    // and the model should hear why, not a bare `blocked`.
+    app_control_on(shared)?;
 
     let cancelled = || shared.lock().resolve_cancelled(&request.id);
     let mut apps: Vec<AppIdentity> = Vec::new();
@@ -135,16 +138,9 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
         );
     }
 
-    // Settings may have turned app control off while the helper resolved
-    // (its switch withdraws open cards, not one about to open). Off the
-    // lock: it reads the policy file.
-    match shared.capability("app") {
-        Capability::On => {}
-        Capability::Off => return Err(Failure::with(ErrorCode::Blocked, wire::APP_CONTROL_OFF)),
-        Capability::MasterOff => {
-            return Err(Failure::with(ErrorCode::Blocked, wire::COMPUTER_USE_OFF))
-        }
-    }
+    // Again: Settings may have turned app control off while the helper
+    // resolved (its switch withdraws open cards, not one about to open).
+    app_control_on(shared)?;
     let (tx, rx) = mpsc::channel();
     {
         let mut st = shared.lock();
@@ -207,6 +203,18 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
             )
         }
         Answer::Cancelled => Err(ErrorCode::Cancelled.into()),
+        Answer::Withdrawn(why) => Err(Failure::with(ErrorCode::Cancelled, why)),
+    }
+}
+
+/// Whether Settings has app control (and computer use) on; off is `blocked`
+/// with the text saying which switch. Reads the policy file: never call with
+/// `state` held.
+fn app_control_on(shared: &Shared) -> Result<(), Failure> {
+    match shared.capability("app") {
+        Capability::On => Ok(()),
+        Capability::Off => Err(Failure::with(ErrorCode::Blocked, wire::APP_CONTROL_OFF)),
+        Capability::MasterOff => Err(Failure::with(ErrorCode::Blocked, wire::COMPUTER_USE_OFF)),
     }
 }
 

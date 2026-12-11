@@ -54,17 +54,17 @@ Rules under full control:
 
 ## Refusals and what to do
 
-- **`not_granted`**: the app is not granted in this chat, or the grant ended (the app quit, the person pressed Stop). Call `request_access` again if the task still needs it.
+- **`not_granted`**: the app is not granted in this chat, or the grant ended (the app quit, the person pressed Stop, the app was revoked in Settings, App control turned off). Call `request_access` again if the task still needs it.
 - **Denied**: the person said no. Do not ask for that app again unless they tell you to.
 - **`blocked`**: Orbit does not allow this app or action (a never app, a level limit, a secure field, a reserved shortcut), the Mac is locked, or a capability is off. If the reply says computer use, App control, Full-screen control or the clipboard is off, tell the person they can turn it on in Settings → Permissions, and stop. Do not retry the same thing.
 - **`paused`**: the person moved the mouse. Wait for them to press Resume.
 - **`in_use`**: another chat holds this app, or holds full control. The reply may name that chat. Ask the person to stop it there first, or work in another app. The same applies when an app in the way is held by another chat.
-- **`cancelled`**: if the reply says the action "may or may not have happened", take a screenshot (`app_screenshot`, or `screenshot` under full control; read the clipboard after a cut-off write) before retrying. Never repeat it blind.
+- **`cancelled`**: if the reply says the action "may or may not have happened", its access ended midway. For an app, call `request_access` again if the task still needs it, then take an `app_screenshot` to check before retrying; under full control take a `screenshot`; after a cut-off clipboard write, read the clipboard. Never repeat it blind.
 - **Missing macOS permission**: tell the person where to grant it (Settings → Permissions). Do not run setup commands yourself.
 
 ## Plan and Ask
 
-Plan and Ask chats can only observe: `request_access`, `app_screenshot`, `app_zoom`, `app_list_windows`, `app_ax_find`, and under an existing grant `screenshot` and `read_clipboard`. Acting, `open_application`, `app_batch`, asking for full control, `switch_display` and `write_clipboard` need Build.
+Plan and Ask chats can only observe: `list_apps`, `request_access` (anything granted is view-only), `list_granted_applications`, `app_screenshot`, `app_zoom`, `app_list_windows`, `app_ax_find` and `app_release`; `screenshot` and `release_full_control` under full control the chat already holds; and `read_clipboard`, which still asks on its card. Acting, `open_application`, `app_batch`, asking for full control, `switch_display` and `write_clipboard` need Build.
 
 ## The per-call `computer_use` tool
 

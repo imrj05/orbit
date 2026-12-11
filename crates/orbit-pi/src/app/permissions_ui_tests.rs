@@ -377,7 +377,8 @@ fn the_full_screen_and_clipboard_switches_ask_for_their_capability(
 }
 
 /// Accessibility can read granted while posting clicks and keys is not yet
-/// allowed: only then does the page say so, under the status rows.
+/// allowed: only then, and only while app or full-screen control is on, does
+/// the page say so under the status rows, with Request permissions beside it.
 #[gpui::test]
 fn post_events_missing_shows_its_note(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
@@ -390,37 +391,42 @@ fn post_events_missing_shows_its_note(cx: &mut gpui::TestAppContext) {
         }
     }
     let app = cx.update(|cx| cx.new(OrbitApp::new));
-    for (accessibility, post_events, shown) in [
-        (true, Some(false), true),
-        (true, Some(true), false),
-        (true, None, false), // an older helper doesn't report it
-        (false, Some(false), false), // Accessibility's own row says it
+    for (autonomous, accessibility, post_events, shown) in [
+        (serde_json::json!(["app"]), true, Some(false), true),
+        (serde_json::json!(["screen"]), true, Some(false), true),
+        (serde_json::json!(["app"]), true, Some(true), false),
+        (serde_json::json!(["app"]), true, None, false), // an older helper doesn't report it
+        (serde_json::json!(["app"]), false, Some(false), false), // Accessibility's own row says it
+        (serde_json::json!([]), true, Some(false), false), // nothing posts events
+        (serde_json::json!(["clipboard"]), true, Some(false), false),
     ] {
         let cx = cx.add_empty_window();
         cx.update(|_, cx| {
             app.update(cx, |view, _| {
-                view.computer_permissions = Some(Ok(serde_json::from_value(
-                    serde_json::json!({"enabled": true, "blocked": []}),
-                )
+                view.computer_permissions = Some(Ok(serde_json::from_value(serde_json::json!({
+                    "version": 2, "enabled": true, "blocked": [], "autonomous": autonomous
+                }))
                 .unwrap()));
                 view.computer_grants.report = Some(Ok(crate::computer_permissions::DevicePermissions {
                     screen: true,
                     accessibility,
-                    input_monitoring: None,
-                    clipboard: None,
+                    input_monitoring: Some(true),
+                    clipboard: Some(true),
                     post_events,
                 }));
             });
         });
         cx.draw(
             point(px(0.), px(0.)),
-            gpui::size(px(620.), px(1200.)),
+            gpui::size(px(620.), px(1400.)),
             |_, cx| cx.new(|_| SectionProbe(app.clone())),
         );
-        assert_eq!(
-            cx.debug_bounds("computer-post-events-off").is_some(),
-            shown,
-            "accessibility {accessibility}, post_events {post_events:?}"
-        );
+        let what = format!("{autonomous}, accessibility {accessibility}, post_events {post_events:?}");
+        assert_eq!(cx.debug_bounds("computer-post-events-off").is_some(), shown, "{what}");
+        if shown {
+            assert!(cx.debug_bounds("computer-use-request").is_some(), "Request permissions: {what}");
+        } else if accessibility {
+            assert!(cx.debug_bounds("computer-use-request").is_none(), "nothing to ask: {what}");
+        }
     }
 }
