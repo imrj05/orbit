@@ -214,6 +214,8 @@ crates/orbit-pi/      The GPUI app — window, transcript, markdown, workbench
 crates/orbit-rpc/     pi CLI RPC client (process lifecycle + JSONL protocol)
 contrib/              Bundled pi extensions (access guard, auth/quota bridges)
 scripts/make-dmg.sh   Build a signed .app + DMG (arm64 / universal)
+scripts/make-prerelease.sh  Notarized, Gatekeeper-verified pre-release build
+                      for testing on other Macs (needs NOTARY_PROFILE)
 assets/icons/         App icon (logo-icon.png source, icon.icns, icon.png)
 marketing/            Next.js landing page
 PRODUCT.md            Product definition, capabilities, constraints

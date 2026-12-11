@@ -7,6 +7,12 @@
 //! same key macOS tooling reads), and finally to an empty string, which leaves
 //! the updater dormant.
 //!
+//! The optional post-quantum half (`ORBIT_UPDATE_MLDSA_PUBLIC_KEY`, base64 of a
+//! raw ML-DSA-65 verifying key) is compiled in the same way. When it is absent
+//! the updater verifies Ed25519 only, exactly as before; when it is present an
+//! artifact must also carry a valid ML-DSA signature, so a release cannot be
+//! downgraded to the classical signature alone.
+//!
 //! On Windows the binary also gets an embedded icon, version metadata, and the
 //! per-monitor-DPI manifest (see [`embed_windows_resources`]).
 
@@ -15,11 +21,15 @@ use std::path::PathBuf;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=ORBIT_UPDATE_PUBLIC_KEY");
+    println!("cargo:rerun-if-env-changed=ORBIT_UPDATE_MLDSA_PUBLIC_KEY");
     track_locales();
     track_assets();
 
     let key = public_key();
     println!("cargo:rustc-env=ORBIT_UPDATE_PUBLIC_KEY={key}");
+
+    let mldsa_key = mldsa_public_key();
+    println!("cargo:rustc-env=ORBIT_UPDATE_MLDSA_PUBLIC_KEY={mldsa_key}");
 
     build_dev_computer_use();
     embed_windows_resources();
@@ -177,6 +187,36 @@ fn public_key() -> String {
         return String::new();
     }
     println!("cargo:rerun-if-changed={PLIST}");
+
+    let Ok(plist) = std::fs::read_to_string(PLIST) else {
+        return String::new();
+    };
+    plist
+        .split_once(MARKER)
+        .and_then(|(_, rest)| rest.split_once("<string>"))
+        .and_then(|(_, rest)| rest.split_once("</string>"))
+        .map(|(value, _)| value.trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// The post-quantum verifying key, base64 of the raw ML-DSA-65 bytes.
+///
+/// Same precedence as [`public_key`]: the environment first, then
+/// `ORBITMLDsaPublicKey` in the bundled `Info.plist`, then empty — which keeps
+/// this build on the Ed25519-only path.
+fn mldsa_public_key() -> String {
+    if let Ok(value) = std::env::var("ORBIT_UPDATE_MLDSA_PUBLIC_KEY") {
+        let value = value.trim().to_owned();
+        if !value.is_empty() {
+            return value;
+        }
+    }
+
+    const PLIST: &str = "resources/Info.plist";
+    const MARKER: &str = "<key>ORBITMLDsaPublicKey</key>";
+    if !std::path::Path::new(PLIST).exists() {
+        return String::new();
+    }
 
     let Ok(plist) = std::fs::read_to_string(PLIST) else {
         return String::new();

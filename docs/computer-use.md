@@ -124,6 +124,8 @@ Open **+ → Manage computer-use permissions…** or **Settings → Permissions 
 
 macOS files sending clicks and keys under Accessibility, but the two can disagree for a while after you change the Accessibility switch. When Accessibility reads granted and sending events does not, the page says "Orbit Computer Use can't send clicks or keys yet". **Request permissions** then asks for it while App control or Full-screen control is on (in a later press than the one that asks for Accessibility, so one press never raises two dialogs); turning Orbit Computer Use off and on again under Privacy & Security → Accessibility also fixes it.
 
+macOS ties each grant to the helper's code signature, which includes the signing team. After you install a build signed by a different team (switching between two Developer IDs, say), System Settings can still show **Orbit Computer Use** switched on while this page reads Not granted: that row belongs to the old signature. Remove it with **−** under Privacy & Security, then press **Request permissions** here.
+
 Each operation row tells you what the operation does and what it shares. **Needs approval** lets it ask; **Blocked** prevents the operation. Neither choice is an “always allow” grant. This policy is local to this Mac, applies across local sessions, and still applies under Full access.
 
 The extension checks the policy before prompting, before launching the helper and before returning the result. The helper also checks before taking an action and during a recording. A new block cannot undo a button press or retract an image the provider already received. If the permissions file can't be read or is invalid, tools refuse to run instead of guessing.
