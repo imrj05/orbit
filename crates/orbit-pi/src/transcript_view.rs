@@ -7354,6 +7354,7 @@ fn render_detail_body(
             .flex_1()
             .min_w_0()
             .overflow_x_scroll()
+            .shift_wheel_to_horizontal()
             .child(column.flex_none().whitespace_nowrap());
         // Only a sideways gesture scrolls the output; a plain wheel keeps
         // scrolling the transcript instead of being turned into a sideways
@@ -11434,7 +11435,8 @@ fn render_table(
         ))
         .w_full()
         .min_w_0()
-        .overflow_x_scroll();
+        .overflow_x_scroll()
+        .shift_wheel_to_horizontal();
     // Keep ordinary vertical wheel input on the transcript, not the table.
     // Native horizontal input and Shift+wheel can still pan the table.
     scroll.style().restrict_scroll_to_axis = Some(true);
@@ -16519,6 +16521,14 @@ mod tests {
 
         cx.simulate_event(gpui::ScrollWheelEvent {
             position: point(px(150.), px(20.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-60.))),
+            ..Default::default()
+        });
+        draw(cx);
+        assert_eq!(selection.borrow().blocks[5].bounds.left(), last_before.left());
+
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: point(px(150.), px(20.)),
             delta: gpui::ScrollDelta::Pixels(point(px(-1000.), px(0.))),
             ..Default::default()
         });
@@ -16530,6 +16540,133 @@ mod tests {
             last_after.right() <= px(300.),
             "the last column must be reachable"
         );
+    }
+
+    // The virtualized list has its own wheel listener, just like the transcript.
+    struct NestedWheelProbe {
+        list: gpui::ListState,
+        handle: ScrollHandle,
+        content_width: Pixels,
+        two_axes: bool,
+        shift_wheel_to_horizontal: bool,
+        bubbled: Rc<std::cell::Cell<u32>>,
+    }
+
+    impl gpui::Render for NestedWheelProbe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let handle = self.handle.clone();
+            let width = self.content_width;
+            let two_axes = self.two_axes;
+            let shift_wheel_to_horizontal = self.shift_wheel_to_horizontal;
+            let bubbled = self.bubbled.clone();
+            div()
+                .size_full()
+                .on_scroll_wheel(move |_, _, _| bubbled.set(bubbled.get() + 1))
+                .child(
+                    crate::ui::list::virtual_list(self.list.clone(), move |ix, _, _| {
+                        if ix != 0 {
+                            return div().h(px(100.)).into_any_element();
+                        }
+                        let mut scroller = div()
+                            .id("nested-wheel-scroller")
+                            .size(px(100.))
+                            .overflow_x_scroll()
+                            .when(two_axes, |el| el.overflow_y_scroll())
+                            .when(shift_wheel_to_horizontal, |el| el.shift_wheel_to_horizontal())
+                            .track_scroll(&handle);
+                        scroller.style().restrict_scroll_to_axis = Some(!two_axes);
+                        scroller
+                            .child(div().w(width).h(px(if two_axes { 200. } else { 100. })))
+                            .into_any_element()
+                    })
+                    .size(px(100.)),
+                )
+        }
+    }
+
+    impl NestedWheelProbe {
+        fn new(content_width: f32, two_axes: bool) -> Self {
+            Self {
+                list: gpui::ListState::new(3, gpui::ListAlignment::Top, px(0.)).measure_all(),
+                handle: ScrollHandle::new(),
+                content_width: px(content_width),
+                two_axes,
+                shift_wheel_to_horizontal: true,
+                bubbled: Rc::default(),
+            }
+        }
+    }
+
+    fn shift_wheel(cx: &mut gpui::VisualTestContext, delta: gpui::ScrollDelta) {
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(px(50.), px(50.)),
+            delta,
+            modifiers: gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    }
+
+    #[gpui::test]
+    fn shift_wheel_windows_delta_stops_at_horizontal_scroller(cx: &mut gpui::TestAppContext) {
+        let probe = NestedWheelProbe::new(200., false);
+        let handle = probe.handle.clone();
+        let bubbled = probe.bubbled.clone();
+        let (_, cx) = cx.add_window_view(|_, _| probe);
+
+        // Windows translates Shift+wheel to horizontal lines before dispatch.
+        shift_wheel(cx, gpui::ScrollDelta::Lines(point(-1., 0.)));
+        assert!(handle.offset().x < px(0.));
+        assert_eq!(bubbled.get(), 0);
+    }
+
+    #[gpui::test]
+    fn shift_wheel_moves_only_horizontally_in_two_axis_scroller(cx: &mut gpui::TestAppContext) {
+        let probe = NestedWheelProbe::new(200., true);
+        let list = probe.list.clone();
+        let handle = probe.handle.clone();
+        let (_, cx) = cx.add_window_view(|_, _| probe);
+        let before = list.logical_scroll_top();
+
+        shift_wheel(cx, gpui::ScrollDelta::Pixels(point(px(0.), px(-20.))));
+        assert_eq!(handle.offset(), point(px(-20.), px(0.)));
+
+        shift_wheel(cx, gpui::ScrollDelta::Pixels(point(px(-10.), px(-40.))));
+        assert_eq!(handle.offset(), point(px(-30.), px(0.)));
+        let after = list.logical_scroll_top();
+        assert_eq!(after.item_ix, before.item_ix);
+        assert_eq!(after.offset_in_item, before.offset_in_item);
+    }
+
+    #[gpui::test]
+    fn shift_wheel_preserves_vertical_input_without_horizontal_opt_in(cx: &mut gpui::TestAppContext) {
+        let mut probe = NestedWheelProbe::new(200., true);
+        probe.shift_wheel_to_horizontal = false;
+        let handle = probe.handle.clone();
+        let (_, cx) = cx.add_window_view(|_, _| probe);
+
+        shift_wheel(cx, gpui::ScrollDelta::Pixels(point(px(0.), px(-20.))));
+        assert_eq!(handle.offset(), point(px(0.), px(-20.)));
+    }
+
+    #[gpui::test]
+    fn shift_wheel_bubbles_when_horizontal_scroller_cannot_move(cx: &mut gpui::TestAppContext) {
+        for (width, x) in [(100., px(0.)), (200., px(-100.))] {
+            let probe = NestedWheelProbe::new(width, false);
+            let list = probe.list.clone();
+            let handle = probe.handle.clone();
+            let bubbled = probe.bubbled.clone();
+            handle.set_offset(point(x, px(0.)));
+            let (_, window) = cx.add_window_view(|_, _| probe);
+            assert_eq!(handle.offset().x, x);
+
+            shift_wheel(window, gpui::ScrollDelta::Pixels(point(px(0.), px(-20.))));
+            assert_eq!(bubbled.get(), 1);
+            assert_eq!(handle.offset(), point(x, px(0.)));
+            assert_eq!(list.logical_scroll_top().offset_in_item, px(20.));
+        }
     }
 
     /// A prompt sent with attached files ends with the mention block the

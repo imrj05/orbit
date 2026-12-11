@@ -1072,14 +1072,10 @@ impl Element for List {
         cx: &mut App,
     ) {
         let current_view = window.current_view();
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            for item in &mut prepaint.layout.item_layouts {
-                item.element.paint(window, cx);
-            }
-        });
-
         let list_state = self.state.clone();
         let hitbox_id = prepaint.hitbox.id;
+        // Bubble listeners run in reverse registration order. Register before
+        // painting rows so a nested scroller can handle the wheel first.
         // Apply only this event's delta to the live offset. The listener is
         // reused across frames, and folding every delta back onto the scroll
         // position captured at the first paint replays the whole gesture and
@@ -1100,6 +1096,12 @@ impl Element for List {
                     window,
                     cx,
                 )
+            }
+        });
+
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for item in &mut prepaint.layout.item_layouts {
+                item.element.paint(window, cx);
             }
         });
     }
