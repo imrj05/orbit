@@ -25,7 +25,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -234,6 +234,11 @@ pub(super) struct State {
     helper: Option<Helper>,
     next_helper_gen: u64,
     next_helper_id: u64,
+    /// The last line the current (or most recent) helper wrote to stderr, with
+    /// its gen. `serve` reports a startup refusal — no interactive desktop, not
+    /// started by Orbit — only there, so without this an `internal` reply could
+    /// not say why the helper never answered.
+    helper_stderr: Option<(u64, String)>,
     calls: HashMap<u64, Call>,
     /// Consecutive commands of the current helper that got no reply in time.
     helper_timeouts: u32,
@@ -244,6 +249,23 @@ pub(super) struct State {
 }
 
 impl State {
+    /// `internal`, plus the dead helper's last stderr line when it left one.
+    /// That line is the only place `serve` reports a startup refusal, so it is
+    /// what turns an opaque `internal` into a reason.
+    fn internal_failure(&self) -> Failure {
+        let latest = self
+            .helper_stderr
+            .as_ref()
+            .filter(|(gen, _)| *gen == self.next_helper_gen);
+        match latest {
+            Some((_, line)) => Failure::with(
+                ErrorCode::Internal,
+                format!("The computer-use helper stopped before it could start: {line}"),
+            ),
+            None => ErrorCode::Internal.into(),
+        }
+    }
+
     /// Whether `request_access` `id` was cancelled (or forgotten because its
     /// relay closed) while it resolved.
     pub(super) fn resolve_cancelled(&self, id: &str) -> bool {
@@ -654,7 +676,7 @@ impl Shared {
             }
             // The helper may have exited since `ensure_helper`.
             let Some(gen) = st.helper.as_ref().map(|h| h.gen) else {
-                return Err(ErrorCode::Internal.into());
+                return Err(st.internal_failure());
             };
             st.next_helper_id += 1;
             let id = st.next_helper_id;
@@ -788,10 +810,14 @@ impl Shared {
             .arg("serve")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("spawn {}", self.helper_path.display()))?;
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let (Some(stdin), Some(stdout), Some(stderr)) = (
+            child.stdin.take(),
+            child.stdout.take(),
+            child.stderr.take(),
+        ) else {
             let _ = child.kill();
             let _ = child.wait();
             anyhow::bail!("helper pipes missing");
@@ -804,6 +830,15 @@ impl Shared {
             let _ = child.kill();
             let _ = child.wait();
             return Err(e).context("helper writer thread");
+        }
+        let shared = self.clone();
+        let errors = std::thread::Builder::new()
+            .name("computer-use-helper-err".into())
+            .spawn(move || helper_stderr(shared, gen, stderr));
+        if let Err(e) = errors {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e).context("helper stderr thread");
         }
         let pid = child.id();
         let shared = self.clone();
@@ -836,7 +871,7 @@ impl Shared {
             .collect();
         for id in ids {
             if let Some(call) = st.calls.remove(&id) {
-                let _ = call.reply.send(Err(ErrorCode::Internal.into()));
+                let _ = call.reply.send(Err(st.internal_failure()));
             }
         }
         // Before `revoke_all`, so full control ends for the reason it did.
@@ -1354,6 +1389,23 @@ fn relay_reader(
         }
     }
     shared.relay_closed(conn);
+}
+
+/// Keeps the last line the helper wrote to stderr. `serve` reports a startup
+/// refusal only there and the host otherwise discards it, so this is what lets
+/// an `internal` reply name the reason instead of shrugging.
+fn helper_stderr(shared: Arc<Shared>, gen: u64, stderr: ChildStderr) {
+    let mut reader = BufReader::new(stderr);
+    let mut line = Vec::new();
+    while let Some(()) = read_bounded(&mut reader, &mut line, MAX_HELPER_LINE) {
+        let Ok(text) = std::str::from_utf8(&line) else {
+            continue;
+        };
+        let text = text.trim();
+        if !text.is_empty() {
+            shared.lock().helper_stderr = Some((gen, text.to_owned()));
+        }
+    }
 }
 
 fn helper_reader(shared: Arc<Shared>, gen: u64, mut child: Child, stdout: ChildStdout) {
@@ -2592,6 +2644,29 @@ done
             assert!(took < Duration::from_millis(200), "{name} took {took:?}");
         }
         drop(c);
+    }
+
+    /// `serve` reports a startup refusal only on stderr, and the host used to
+    /// discard it: the reply said `internal` and nothing else. The last line the
+    /// helper wrote is now part of the `internal` reply.
+    #[test]
+    fn an_internal_reply_names_the_helpers_last_stderr_line() {
+        let script = r#"#!/bin/sh
+echo "Not started by Orbit." >&2
+exit 1
+"#;
+        let fx = fixture_with(script);
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        // The first death races its own stderr reader; a later call reads what
+        // the last helper left behind, which is the path a retry takes.
+        let _ = c.call("l1", "list_apps", json!({}));
+        let out = c.call("l2", "list_apps", json!({}));
+        assert_eq!(out["error"], "internal");
+        assert_eq!(
+            out["message"],
+            "The computer-use helper stopped before it could start: Not started by Orbit."
+        );
     }
 
     /// A helper that lacked Screen Recording keeps lacking it until it is a
