@@ -562,12 +562,15 @@ impl ComposerInput {
     /// can tell us.
     ///
     /// Focus leaving always ends a composition: the IME targets one control,
-    /// so another one taking over means it is gone. A deactivated window ends
-    /// it too on Windows — the IME cancels the composition there and gpui
-    /// 0.2.2 drops `WM_IME_ENDCOMPOSITION` — where the flag would otherwise
-    /// keep claiming every key after the user comes back from another app.
-    /// macOS and X11 report the end themselves (`unmarkText`,
-    /// `handle_ime_unmark`), so the caller passes `false` for them.
+    /// so another one taking over means it is gone. Focus moves inside one
+    /// window are gpui's own, so the platform never reports them. A
+    /// deactivated window ends it too on Windows: the IME cancels the
+    /// composition there, and the vendored gpui's `WM_IME_ENDCOMPOSITION`
+    /// patch (README.orbit.md §7) only reaches this field if it is still the
+    /// window's input handler. This is the backstop that keeps the flag from
+    /// claiming every key after the user comes back from another app. macOS
+    /// and X11 report the end themselves (`unmarkText`, `handle_ime_unmark`),
+    /// so the caller passes `false` for them.
     fn composition_ended(&self, window: &Window, window_deactivation_ends: bool) -> bool {
         self.composing
             && (!self.focus_handle.is_focused(window)
@@ -2846,10 +2849,11 @@ impl Render for ComposerInput {
         // the paint pass).
         self.sync_spell_check(cx);
         // A composition cannot outlive focus: once another control takes over,
-        // the IME has ended the session and gpui 0.2.2 never says so (it never
-        // handles `WM_IME_ENDCOMPOSITION`), so the flag would keep claiming
-        // keystrokes — on Windows, every one of them (`platform_marked_range`).
-        // Close it on the first frame the window says the IME is done with it.
+        // the IME is done with this field, but a focus move inside the window
+        // is gpui's own and no platform message reports it. The flag would keep
+        // claiming keystrokes — on Windows, every one of them
+        // (`platform_marked_range`). Close it on the first frame the window
+        // says the IME is done with it.
         if self.composition_ended(window, cfg!(target_os = "windows")) {
             self.end_composition();
         }
@@ -4357,10 +4361,10 @@ mod geometry_tests {
         });
     }
 
-    /// gpui 0.2.2 never reports `WM_IME_ENDCOMPOSITION`, so a session the IME
-    /// abandoned on focus loss would keep claiming keys — every key, once the
-    /// Windows gate reports an empty marked span. The first unfocused frame
-    /// closes it.
+    /// A focus move inside the window is gpui's own, so no platform message
+    /// ends the session the IME abandoned there; it would keep claiming keys —
+    /// every key, once the Windows gate reports an empty marked span. The
+    /// first unfocused frame closes it.
     #[gpui::test]
     fn ime_session_ends_when_the_composer_loses_focus(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
@@ -4411,9 +4415,11 @@ mod geometry_tests {
     }
 
     /// Deactivating the window is the other way a Windows composition is
-    /// abandoned: Alt-Tab mid-composition, come back, and the IME's own
-    /// `WM_IME_ENDCOMPOSITION` was never reported. Focus is still on the field
-    /// there, so only the window's activation says the session is over.
+    /// abandoned: Alt-Tab mid-composition and come back. The vendored gpui
+    /// forwards `WM_IME_ENDCOMPOSITION` (README.orbit.md §7), but this rule is
+    /// the backstop for when that end never reaches the field. Focus is still
+    /// on the field there, so only the window's activation says the session is
+    /// over.
     #[gpui::test]
     fn ime_session_ends_with_the_windows_window(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
