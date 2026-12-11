@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gap measured the scroll range without it, so scrolling up snapped back to
   the live edge and the next notch went up again. The remeasure is now applied
   when the frame lays the list out, so a notch always moves one notch.
+- **Wide transcript tables no longer hijack the wheel (#197).** A plain wheel
+  scrolls the conversation. **Shift+wheel** pans a wide table sideways without
+  moving the conversation; if the table cannot pan in that direction, the
+  gesture is passed on.
+
+## [0.2.25] - 2026-12-11
 
 - **Computer-use review fixes (macOS).** The helper's `serve` mode now runs
   only when started by the Orbit that ships it (a Developer ID helper also
@@ -3757,7 +3763,7 @@ not asked on every turn.
 - In-transcript find (⌘F) and a full-window image lightbox.
 - Native macOS app bundle, Developer-ID signed and notarizable.
 
-[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.24...HEAD
+[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.25...HEAD
 [0.0.1]: https://github.com/imrj05/orbit/releases/tag/v0.0.1
 [0.0.2]: https://github.com/imrj05/orbit/releases/tag/v0.0.2
 [0.0.3]: https://github.com/imrj05/orbit/releases/tag/v0.0.3
@@ -3802,3 +3808,4 @@ not asked on every turn.
 [0.2.22]: https://github.com/imrj05/orbit/releases/tag/v0.2.22
 [0.2.23]: https://github.com/imrj05/orbit/releases/tag/v0.2.23
 [0.2.24]: https://github.com/imrj05/orbit/releases/tag/v0.2.24
+[0.2.25]: https://github.com/imrj05/orbit/releases/tag/v0.2.25
