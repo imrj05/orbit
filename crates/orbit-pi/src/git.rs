@@ -19,7 +19,7 @@ use crate::turn_review::{ChangedFile, TurnFiles};
 
 /// One `git diff` capture: numstat summary plus the (possibly full-context)
 /// patch text.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ReviewDiff {
     pub numstat: String,
     pub patch: String,
@@ -27,6 +27,10 @@ pub struct ReviewDiff {
     /// expansion). False when the hydrated patch exceeded the safety cap and
     /// Git was re-run with 3 lines of context.
     pub complete_context: bool,
+    /// The two revisions the diff was taken between, so a binary image's
+    /// sides can be read as `<rev>:<path>` (`review_image`). `None` for a
+    /// diff that did not come from Git.
+    pub range: Option<(String, String)>,
 }
 
 const MAX_HYDRATED_PATCH_BYTES: usize = 32 * 1024 * 1024;
@@ -427,6 +431,7 @@ fn collect_review_diff_inner(
         numstat,
         patch,
         complete_context,
+        range: Some((from, to)),
     })
 }
 

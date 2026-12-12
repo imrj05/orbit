@@ -45,7 +45,7 @@ Rules under full control:
 - **Menu bar and Dock** cannot be clicked. Use key shortcuts.
 - **Reserved shortcuts** such as cmd+space, cmd+tab and screenshot shortcuts are refused.
 - **Typing needs a readable focused text field.** Some games and custom-drawn apps cannot be typed into.
-- **Stop.** The person can press Stop on the badge or in the Computer dock, or press Esc twice. That ends full control. Ask again only if the task still needs it.
+- **Stop.** The person can press Stop on the badge or on the chat's live band, or press Esc twice. That ends full control. Ask again only if the task still needs it.
 - **Paused.** If the person moves the mouse, control is paused. Wait until they press Resume. Do not retry in a loop.
 
 ## The clipboard

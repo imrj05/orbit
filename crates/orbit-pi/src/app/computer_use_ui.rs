@@ -406,6 +406,9 @@ impl OrbitApp {
                 }
                 self.computer_access = Some(card);
                 self.computer_access_focus_pending = true;
+                // The card lives in the composer tray: an enlarged view
+                // would cover it while it takes the keyboard.
+                self.computer_enlarged = false;
                 continue;
             }
             match event {
@@ -430,11 +433,11 @@ impl OrbitApp {
                 }
                 // The Computer dock: the first grant opens it, actions count.
                 HostEvent::Granted(_) | HostEvent::Revoked(_) | HostEvent::Acted(_) => {
-                    self.apply_dock_event(&event, cx);
+                    self.apply_dock_event(&event);
                 }
                 // Started, paused, resumed or ended (an end may come with
                 // no start: Stop during the start): the host's state now.
-                HostEvent::FullControl(_) => self.apply_dock_event(&event, cx),
+                HostEvent::FullControl(_) => self.apply_dock_event(&event),
             }
         }
         cx.notify();

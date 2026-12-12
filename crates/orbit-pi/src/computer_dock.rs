@@ -1,12 +1,12 @@
-//! The Computer dock's per-session state: how many app actions the agent
-//! took, the last one (for the footer's summary), the action ring, and
-//! whether the dock already opened itself.
+//! The live computer-use view's per-session state: how many app actions the
+//! agent took, the last one (for the band's summary), the action ring, and
+//! whether a stopped stream still has something to say.
 //!
-//! Pure state, no I/O and no GPUI: `app/computer_dock_ui.rs` paints it. It
-//! rides on the session (parked and restored with it). Whether the dock is
-//! *shown* is the app-wide `computer_dock_open` flag, which this model never
-//! touches: [`ComputerDock::on_granted`] only tells the caller that this is
-//! the session's first grant, the one time the dock opens by itself.
+//! Pure state, no I/O and no GPUI: `app/computer_dock_ui.rs` paints it, as
+//! the live band on the composer tray and its enlarged view. It rides on the
+//! session (parked and restored with it). The band shows whenever
+//! [`ComputerDock::has_content`]; whether it is *enlarged* is the app-wide
+//! `computer_enlarged` flag, which this model never touches.
 //!
 //! Summaries are local UI text: nothing here is logged or sent anywhere.
 
@@ -29,8 +29,6 @@ pub(crate) struct ComputerDock {
     /// When the last pointed action happened and where (fractions of the
     /// window, 0..1).
     ring: Option<(Instant, [f32; 2])>,
-    /// The dock opened itself once already (the first grant).
-    auto_opened: bool,
     /// The preview stopped (the helper's reason or Stop); the dock keeps
     /// showing why even after the grants are gone.
     stopped: bool,
@@ -54,18 +52,21 @@ impl ComputerDock {
         self.last = Some(acted);
     }
 
-    /// A grant was approved. True exactly once per session: the caller
-    /// opens the dock then, and never again on its own.
-    pub(crate) fn on_granted(&mut self) -> bool {
+    /// A grant was approved: the view is live (again, after a stop).
+    pub(crate) fn on_granted(&mut self) {
         self.granted = true;
-        // Granted again after a stop: the dock is live once more.
         self.stopped = false;
-        !std::mem::replace(&mut self.auto_opened, true)
     }
 
     /// The preview stopped (its reason is in the host's slot).
     pub(crate) fn on_stopped(&mut self) {
         self.stopped = true;
+    }
+
+    /// The reader closed a stopped band: forget the stop, so the band goes
+    /// until the next grant. A live grant or full control keeps it.
+    pub(crate) fn dismiss(&mut self) {
+        self.stopped = false;
     }
 
     /// Whether the session still holds a grant. No grant clears the cached
@@ -83,17 +84,13 @@ impl ComputerDock {
         self.apps = apps;
     }
 
-    /// Full control as the host now reports it (`None`: not held).
-    /// Returns true when it just started: the caller opens the dock then,
-    /// once per session, as for a first grant.
-    pub(crate) fn set_full_control(&mut self, state: Option<FullControlState>) -> bool {
-        let started = state.is_some() && self.full_control.is_none();
-        self.full_control = state;
-        if started {
+    /// Full control as the host now reports it (`None`: not held). A start
+    /// makes the view live again after a stop.
+    pub(crate) fn set_full_control(&mut self, state: Option<FullControlState>) {
+        if state.is_some() && self.full_control.is_none() {
             self.stopped = false;
-            return !std::mem::replace(&mut self.auto_opened, true);
         }
-        false
+        self.full_control = state;
     }
 
     pub(crate) fn full_control(&self) -> Option<FullControlState> {
@@ -239,16 +236,22 @@ mod tests {
     }
 
     #[test]
-    fn the_dock_opens_itself_once() {
+    fn the_band_shows_while_granted_and_a_stop_stays_until_dismissed() {
         let mut dock = ComputerDock::default();
         assert!(!dock.has_content());
-        assert!(dock.on_granted(), "the first grant opens the dock");
-        assert!(!dock.on_granted(), "never again on its own");
+        dock.on_granted();
         assert!(dock.has_content());
         dock.set_granted(false);
         assert!(!dock.has_content());
         dock.on_stopped();
         assert!(dock.has_content(), "a stop keeps saying why");
+        dock.dismiss();
+        assert!(!dock.has_content(), "closing a stopped band removes it");
+        dock.on_stopped();
+        dock.on_granted();
+        assert!(!dock.stopped(), "a new grant is live again");
+        dock.dismiss();
+        assert!(dock.has_content(), "dismiss never hides a live grant");
     }
 
     #[test]
@@ -303,22 +306,22 @@ mod tests {
     }
 
     #[test]
-    fn computer_full_control_opens_the_dock_once_and_counts_as_control() {
+    fn computer_full_control_counts_as_control_and_clears_a_stop() {
         let mut dock = ComputerDock::default();
         let state = FullControlState {
             paused: false,
             tap: true,
             display: 1,
         };
-        assert!(dock.set_full_control(Some(state)), "the first start opens it");
+        dock.on_stopped();
+        dock.set_full_control(Some(state));
+        assert!(!dock.stopped(), "a start is live again");
         assert!(dock.has_content());
         assert_eq!(dock.controlling().as_deref(), Some("the screen"));
-        assert!(!dock.set_full_control(Some(state)), "still on: no reopen");
-        dock.set_full_control(None);
-        assert!(!dock.set_full_control(Some(state)), "never again on its own");
         dock.set_apps(vec!["TextEdit".into()]);
         assert_eq!(dock.controlling().as_deref(), Some("TextEdit, the screen"));
-        assert!(!dock.on_granted(), "the grant shares the one auto-open");
+        dock.set_full_control(None);
+        assert_eq!(dock.controlling().as_deref(), Some("TextEdit"));
     }
 
     #[test]

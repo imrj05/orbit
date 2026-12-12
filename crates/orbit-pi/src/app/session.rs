@@ -996,6 +996,11 @@ impl OrbitApp {
             cx.notify();
             return;
         }
+        // The enlarged live computer-use view goes back to its band.
+        #[cfg(target_os = "macos")]
+        if self.shrink_computer_view(cx) {
+            return;
+        }
         if self.session_name_editing {
             self.cancel_session_name_edit(cx);
             return;
@@ -1945,7 +1950,7 @@ impl OrbitApp {
     pub(super) fn open_session_details(&mut self, cx: &mut Context<Self>) {
         self.session_details_open = true;
         self.subagent_dock_open = false;
-        self.computer_dock_open = false;
+        self.computer_enlarged = false;
         // The quota popover floats over the dock; do not leave it hanging.
         self.quota_popup_open = false;
         // One right dock at a time.
@@ -2129,7 +2134,7 @@ impl OrbitApp {
         self.worktrees_open = false;
         self.session_details_open = false;
         self.subagent_dock_open = false;
-        self.computer_dock_open = false;
+        self.computer_enlarged = false;
         // Files is another main-area feature; leave it for the Git card.
         self.close_files(cx);
         // Review owns the right dock and would otherwise show beside the Git
@@ -2197,7 +2202,7 @@ impl OrbitApp {
         // One right dock at a time.
         self.session_details_open = false;
         self.subagent_dock_open = false;
-        self.computer_dock_open = false;
+        self.computer_enlarged = false;
         self.sidepane.update(cx, |pane, cx| pane.show_review(cx));
     }
 
@@ -2208,7 +2213,7 @@ impl OrbitApp {
         self.worktrees_open = false;
         self.session_details_open = false;
         self.subagent_dock_open = false;
-        self.computer_dock_open = false;
+        self.computer_enlarged = false;
         // Files is another main-area feature; leave it for the Usage card.
         self.close_files(cx);
         self.usage.update(cx, |page, cx| page.open(cx));
@@ -3789,7 +3794,7 @@ impl OrbitApp {
             // One right dock at a time.
             self.session_details_open = false;
             self.subagent_dock_open = false;
-            self.computer_dock_open = false;
+            self.computer_enlarged = false;
         }
         self.sidepane.update(cx, |pane, cx| pane.toggle(cx));
         cx.notify();
@@ -3894,7 +3899,7 @@ impl OrbitApp {
             self.sidepane.update(cx, |pane, cx| pane.close(cx));
             self.session_details_open = false;
             self.subagent_dock_open = false;
-            self.computer_dock_open = false;
+            self.computer_enlarged = false;
         }
         cx.notify();
     }

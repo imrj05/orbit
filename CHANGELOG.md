@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Changed images show a preview in Review and the Git page.** A changed
+  PNG, JPEG, GIF, WebP, BMP or TIFF now shows its Before and After pictures
+  side by side, each with its pixel size and file size ("1280 × 800 ·
+  245.3 KB"), instead of "Binary file changed". An added or deleted image
+  shows its one side; one over 20 MB or 36 megapixels shows its size without
+  the picture, and an animated GIF shows its first frame. Pictures load in
+  the background as small thumbnails and are cached, so refreshing the diff
+  doesn't read them again, and the memory behind a picture is freed once the
+  diff no longer shows it.
+- **The computer-use live view is in the chat now (macOS).** While the agent
+  controls an app, a band above the composer shows the window live, with the
+  step and last action and **Open app**, **Stop** and **Enlarge** buttons.
+  Enlarge (or a click on the picture) fills the window with the live view
+  and its window switcher; Escape goes back. The Computer panel no longer
+  opens on the right and the top bar's monitor button is gone, so the side
+  panels stay yours. The sidebar's "Controlling …" line stays, as text only.
 - **Scrolling up while a run streams no longer jumps (#204).** Each heartbeat
   told the transcript list that the streaming answer had grown, and until the
   next frame the list counted that answer as 0 px tall. A wheel notch in that

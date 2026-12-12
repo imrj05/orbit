@@ -229,10 +229,14 @@ impl Render for OrbitApp {
             self.layout_restored = true;
             self.apply_stored_arrangement(window, cx);
         }
-        // Preview frames the Computer dock replaced: their GPU textures go
-        // now, while there is a window to release them from.
+        // Preview frames the live computer-use view replaced: their GPU
+        // textures go now, while there is a window to release them from.
+        // The band says it is shown again when this frame builds it.
         #[cfg(target_os = "macos")]
-        self.drop_retired_previews(window);
+        {
+            self.drop_retired_previews(window);
+            self.computer_band_shown.set(false);
+        }
         if self.session_branch_ready {
             self.session_branch_ready = false;
             self.open_rewind_picker(window, cx);
@@ -554,9 +558,6 @@ impl Render for OrbitApp {
         // ── Subagents (right dock) ── one entry per delegated child; it takes
         // the slot Review would, and borrows Review's width.
         let subagents_width = self.subagent_dock_width(cx);
-        // ── Computer (right dock) ── the agent's window, live; the same slot
-        // and Review's width, like the Subagents dock.
-        let computer_width = self.computer_dock_width(cx);
         // The pane's ceiling is the window minus the sidebar and the Explorer;
         // Full width expands to it and collapses the chat column. The Explorer
         // is closed whenever the pane opens, so this is usually the sidebar's
@@ -615,8 +616,7 @@ impl Render for OrbitApp {
                     + explorer_width
                     + pane_width
                     + details_width
-                    + subagents_width
-                    + computer_width,
+                    + subagents_width,
             ) < 720.;
         // While a feature card is open, its title moves up into the shared top
         // bar (see `GitPanel::top_bar_leading` / `UsagePage::top_bar_leading`);
@@ -666,11 +666,6 @@ impl Render for OrbitApp {
         // Subagents dock — appears once this session has opened a delegated
         // child, beside Review rather than inside it (#190).
         top_controls = top_controls.children(self.render_subagents_control(theme, cx));
-        // Computer dock — appears while this session has app control.
-        #[cfg(target_os = "macos")]
-        {
-            top_controls = top_controls.children(self.render_computer_control(theme, cx));
-        }
         top_controls = top_controls
             // Review dock — the side-panel toggle and the working tree's
             // change counts folded into one chip
@@ -1892,6 +1887,19 @@ impl Render for OrbitApp {
             // opened by the download control and Check for Updates. Below the
             // extension dialog (a run blocks on it) and the lightbox.
             .children(self.updater_dialog_layer(window, cx))
+            // ── the enlarged live computer-use view — full-window, opened
+            // from the composer tray's live band, shrunk by its button or
+            // Escape.
+            .children({
+                #[cfg(target_os = "macos")]
+                {
+                    self.render_computer_enlarged(cx)
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    None::<AnyElement>
+                }
+            })
             // ── image lightbox — full-window, above everything; opened from a
             // transcript image tile, dismissed by click or Escape.
             .children(
@@ -3064,8 +3072,7 @@ impl OrbitApp {
             - explorer_width
             - pane_width
             - self.session_details_width(cx)
-            - self.subagent_dock_width(cx)
-            - self.computer_dock_width(cx))
+            - self.subagent_dock_width(cx))
         .max(px(0.))
     }
 
@@ -3079,7 +3086,6 @@ impl OrbitApp {
             && !self.sidepane.read(cx).is_open()
             && !self.project_panel.read(cx).is_open()
             && !self.subagent_dock_visible(cx)
-            && !self.computer_dock_visible(cx)
     }
 
     /// Whether the Subagents dock takes the right dock this frame: it is
@@ -3104,39 +3110,18 @@ impl OrbitApp {
         }
     }
 
-    /// Whether the Computer dock takes the right dock this frame: it is open,
-    /// this session has app control to show (a grant, or a stream that
-    /// stopped and says why), Settings is closed, and no other right dock
-    /// holds the slot (opening one closes it anyway).
-    pub(super) fn computer_dock_visible(&self, cx: &App) -> bool {
-        self.computer_dock_open
-            && self.computer_dock_has_content()
-            && !self.settings_open
-            && !self.sidepane.read(cx).is_open()
-            && !self.project_panel.read(cx).is_open()
-            && !self.subagent_dock_visible(cx)
-    }
-
-    /// Whether this session has anything for the Computer dock to show.
+    /// Whether this session has anything for the live computer-use band to
+    /// show: a grant, full-screen control, or a stream that stopped and says
+    /// why. The band rides on the composer tray; there is no right dock.
     #[cfg(target_os = "macos")]
     pub(super) fn computer_dock_has_content(&self) -> bool {
         self.computer.is_some() && self.computer_dock.has_content()
     }
 
-    /// App control is macOS-only: elsewhere the dock has nothing to show.
+    /// App control is macOS-only: elsewhere the band has nothing to show.
     #[cfg(not(target_os = "macos"))]
     pub(super) fn computer_dock_has_content(&self) -> bool {
         false
-    }
-
-    /// The width the Computer dock takes from the main area: Review's docked
-    /// width, like the Subagents dock.
-    pub(super) fn computer_dock_width(&self, cx: &App) -> Pixels {
-        if self.computer_dock_visible(cx) {
-            self.sidepane.read(cx).docked_width()
-        } else {
-            px(0.)
-        }
     }
 
     /// Whether there is a session to describe. The new-task page (no
@@ -3191,12 +3176,7 @@ impl OrbitApp {
             && self.remote.is_none();
         let details_visible = self.session_details_visible(cx);
         let subagents_visible = self.subagent_dock_visible(cx);
-        let computer_visible = self.computer_dock_visible(cx);
-        let open = explorer_visible
-            || pane_visible
-            || details_visible
-            || subagents_visible
-            || computer_visible;
+        let open = explorer_visible || pane_visible || details_visible || subagents_visible;
 
         let slot = if explorer_visible {
             RightDock::Explorer
@@ -3204,8 +3184,6 @@ impl OrbitApp {
             RightDock::Review
         } else if subagents_visible {
             RightDock::Subagents
-        } else if computer_visible {
-            RightDock::Computer
         } else if details_visible {
             RightDock::Details
         } else {
@@ -3223,7 +3201,7 @@ impl OrbitApp {
             RightDock::Explorer => self.project_panel.read(cx).width(),
             RightDock::Review => self.sidepane.read(cx).width(),
             RightDock::Details => px(SESSION_DETAILS_W),
-            RightDock::Subagents | RightDock::Computer => self.sidepane.read(cx).docked_width(),
+            RightDock::Subagents => self.sidepane.read(cx).docked_width(),
             RightDock::None => px(0.),
         };
 
@@ -3247,10 +3225,6 @@ impl OrbitApp {
                     self.render_subagent_dock(theme, window.viewport_size().height, cx)
                 }
                 RightDock::Details => self.render_session_details_panel(cx),
-                #[cfg(target_os = "macos")]
-                RightDock::Computer => self.render_computer_dock(theme, window, cx),
-                #[cfg(not(target_os = "macos"))]
-                RightDock::Computer => div().into_any_element(),
                 RightDock::None => div().into_any_element(),
             },
         )
@@ -5717,6 +5691,11 @@ impl OrbitApp {
     /// the composer stands alone.
     pub(super) fn composer_tray(&self, theme: &Theme, cx: &Context<Self>) -> Option<AnyElement> {
         let strips: Vec<AnyElement> = [
+            // The live computer-use view first: it stays while the agent
+            // controls an app, and the strips that ask for an answer sit
+            // nearest the composer below it.
+            #[cfg(target_os = "macos")]
+            self.computer_live_band(cx),
             self.run_status_strip(cx),
             self.ask_panel(cx),
             self.inline_dialog(cx),

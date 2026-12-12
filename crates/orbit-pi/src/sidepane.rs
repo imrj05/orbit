@@ -161,6 +161,16 @@ pub struct SidePane {
     follow_latest_turn: bool,
     /// Monotonic id so a slow load for a previous source can be discarded.
     load_generation: u64,
+    /// Before/after pictures of the diff's binary images, by file row
+    /// (`review_image`), loaded off the UI thread after each snapshot.
+    image_previews: HashMap<usize, crate::review_image::ImagePreview>,
+    /// Decoded image sides by blob id, reused across refreshes.
+    image_cache: crate::review_image::BlobCache,
+    /// Thumbnails that left `image_cache`, whose GPU textures the next
+    /// render releases (`Window::drop_image` needs the window).
+    retired_images: Vec<Arc<gpui::RenderImage>>,
+    /// Bumped per image load, so a slower earlier load never lands.
+    image_generation: u64,
     /// The source filter dropdown is open.
     source_menu_open: bool,
     /// Guards against the outside-dismiss click's mouse-up re-opening the
@@ -255,6 +265,10 @@ impl SidePane {
             source: Source::default(),
             follow_latest_turn: true,
             load_generation: 0,
+            image_previews: HashMap::new(),
+            image_cache: Default::default(),
+            retired_images: Vec::new(),
+            image_generation: 0,
             source_menu_open: false,
             menu_dismissed_at: crate::ui::popover::DismissGuard::default(),
             diff_list: ListState::new(0, ListAlignment::Top, px(400.)),
@@ -924,18 +938,26 @@ impl SidePane {
                                 complete_context: unstaged.complete_context,
                             },
                         ];
-                        return Ok::<_, String>(review::parse_sections(
-                            Source::Uncommitted,
-                            &sections,
-                        ));
+                        let snapshot = review::parse_sections(Source::Uncommitted, &sections);
+                        let staged_label = tr!("git_panel.section_staged");
+                        let jobs = crate::review_image::jobs(&snapshot, |label| {
+                            if label == Some(staged_label.as_str()) {
+                                staged.range.clone()
+                            } else {
+                                unstaged.range.clone()
+                            }
+                        });
+                        return Ok::<_, String>((snapshot, jobs));
                     }
                     let data = git::collect_review_diff(&cwd, source, session.as_deref())?;
-                    Ok(review::parse_collected(
+                    let snapshot = review::parse_collected(
                         source,
                         &data.numstat,
                         &data.patch,
                         data.complete_context,
-                    ))
+                    );
+                    let jobs = crate::review_image::jobs(&snapshot, |_| data.range.clone());
+                    Ok((snapshot, jobs))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -974,7 +996,10 @@ impl SidePane {
                         &diff.patch,
                         diff.complete_context,
                     );
+                    let range = diff.range.clone();
+                    let jobs = crate::review_image::jobs(&snapshot, |_| range.clone());
                     self.apply_snapshot(snapshot);
+                    self.load_image_previews(jobs, cx);
                     cx.notify();
                     return;
                 }
@@ -995,13 +1020,75 @@ impl SidePane {
             snapshot.truncated = true;
         }
         self.apply_snapshot(snapshot);
+        // The conversation's own changes carry no revisions to read from.
+        self.load_image_previews(Vec::new(), cx);
         cx.notify();
+    }
+
+    /// Read the snapshot's images (`review_image::load`) off the UI thread and
+    /// show them in place of their "Binary file changed" rows. No jobs clears
+    /// any previous pictures.
+    fn load_image_previews(
+        &mut self,
+        jobs: Vec<crate::review_image::ImageJob>,
+        cx: &mut Context<Self>,
+    ) {
+        self.image_generation = self.image_generation.wrapping_add(1);
+        if jobs.is_empty() {
+            if !self.image_previews.is_empty() || !self.image_cache.is_empty() {
+                self.image_previews.clear();
+                let dropped = std::mem::take(&mut self.image_cache);
+                self.retire_images(&dropped, cx);
+                self.remeasure_diff_rows();
+                cx.notify();
+            }
+            return;
+        }
+        let generation = self.image_generation;
+        let cwd = crate::review_image::cwd_or_current(self.workspace.as_ref());
+        let cache = self.image_cache.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::review_image::load(&cwd, &jobs, &cache) });
+        cx.spawn(async move |this, cx| {
+            let (previews, cache) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.image_generation != generation {
+                    return;
+                }
+                let previous = std::mem::replace(&mut this.image_cache, cache);
+                this.retire_images(&previous, cx);
+                // A refresh that read the same blobs changes nothing on screen.
+                if crate::review_image::same_previews(&this.image_previews, &previews) {
+                    return;
+                }
+                this.image_previews = previews;
+                // A picture row is taller than the line it replaces.
+                this.remeasure_diff_rows();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Queue the thumbnails in `previous` that the current cache no longer
+    /// holds; the next render frees their textures.
+    fn retire_images(
+        &mut self,
+        previous: &crate::review_image::BlobCache,
+        cx: &mut Context<Self>,
+    ) {
+        let retired = crate::review_image::retired_images(previous, &self.image_cache);
+        if !retired.is_empty() {
+            self.retired_images.extend(retired);
+            cx.notify();
+        }
     }
 
     fn finish_review_load(
         &mut self,
         generation: u64,
-        parsed: Result<Snapshot, String>,
+        parsed: Result<(Snapshot, Vec<crate::review_image::ImageJob>), String>,
         cx: &mut Context<Self>,
     ) {
         // A newer load (e.g. a workspace or source change) wins.
@@ -1010,8 +1097,9 @@ impl SidePane {
         }
         self.review_loading = false;
         match parsed {
-            Ok(snapshot) => {
+            Ok((snapshot, jobs)) => {
                 self.apply_snapshot(snapshot);
+                self.load_image_previews(jobs, cx);
                 self.review_error = None;
             }
             Err(error) => self.review_error = Some(error),
@@ -1028,6 +1116,8 @@ impl SidePane {
         if self.pending_select.is_none() && self.review.as_deref() == Some(&snapshot) {
             return;
         }
+        // File rows may have moved: the next image load fills them again.
+        self.image_previews.clear();
         let previous_dirs = self.review.as_ref().map_or_else(HashSet::new, |snapshot| {
             review::directory_paths(&snapshot.files)
         });
@@ -2262,7 +2352,11 @@ impl SidePane {
             }
             LineKind::Gap(gap) => self.render_gap(index, gap.clone(), theme, cx),
             LineKind::HunkHeader => render_hunk_header(&line.content, theme, self.wrap),
-            LineKind::Meta => render_meta(&line.content, theme, self.wrap),
+            LineKind::Meta => match self.image_previews.get(&line.file_index) {
+                // A binary image: its pictures instead of "Binary file changed".
+                Some(preview) => crate::diff_view::render_image_preview(preview, theme),
+                None => render_meta(&line.content, theme, self.wrap),
+            },
             LineKind::Context | LineKind::Addition | LineKind::Deletion => {
                 if !self.split {
                     return render_code_row(line, theme, self.wrap);
@@ -2779,6 +2873,9 @@ impl Source {
 
 impl Render for SidePane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for image in self.retired_images.drain(..) {
+            let _ = window.drop_image(image);
+        }
         // Embedded: paint the browser directly, filling its host surface.
         if self.embedded {
             let theme = *theme::get(cx);
@@ -2988,6 +3085,7 @@ mod tests {
                         numstat: "1\t0\tshell.txt\n".into(),
                         patch: String::new(),
                         complete_context: true,
+                        range: None,
                     },
                     cx,
                 );
@@ -3051,7 +3149,7 @@ mod tests {
                     pane.set_workspace(Some("new".into()), cx);
                     assert!(pane.review.is_none());
                     assert_eq!(pane.review_loading, open);
-                    pane.finish_review_load(generation, Ok(old), cx);
+                    pane.finish_review_load(generation, Ok((old, Vec::new())), cx);
                     assert!(
                         pane.review.is_none(),
                         "old workspace result must be ignored"
@@ -3088,6 +3186,7 @@ mod tests {
                             numstat: "1\t0\told.txt\n".into(),
                             patch: "diff --git a/old.txt b/old.txt\n--- a/old.txt\n+++ b/old.txt\n@@ -0,0 +1 @@\n+old\n".into(),
                             complete_context: true,
+                            range: None,
                         },
                         cx,
                     );
@@ -3128,6 +3227,7 @@ mod tests {
                         numstat: String::new(),
                         patch: String::new(),
                         complete_context: true,
+                        range: None,
                     },
                     cx,
                 );
@@ -3191,7 +3291,7 @@ mod tests {
                 pane.load_generation = 10;
                 pane.mark_review_stale(cx);
                 let snapshot = crate::review::parse_collected(Source::Uncommitted, "", "", false);
-                pane.finish_review_load(10, Ok(snapshot), cx);
+                pane.finish_review_load(10, Ok((snapshot, Vec::new())), cx);
                 assert_eq!(
                     pane.load_generation, 11,
                     "a dirty in-flight load must be retried"
@@ -3966,6 +4066,7 @@ mod tests {
                     numstat: "1\t0\twrong.rs\n".into(),
                     patch: "diff --git a/wrong.rs b/wrong.rs\n--- a/wrong.rs\n+++ b/wrong.rs\n@@ -0,0 +1 @@\n+wrong\n".into(),
                     complete_context: true,
+                    range: None,
                 }, cx);
                 let generation = pane.begin_turn_checkpoint(1, cx);
                 pane.clear_turn_checkpoints(cx);
@@ -3998,6 +4099,7 @@ mod tests {
                         numstat: "1\t0\tnamed.rs\n".into(),
                         patch: "diff --git a/named.rs b/named.rs\n--- a/named.rs\n+++ b/named.rs\n@@ -0,0 +1 @@\n+final\n".into(),
                         complete_context: true,
+                        range: None,
                     },
                     cx,
                 );
@@ -4012,6 +4114,7 @@ mod tests {
                         numstat: String::new(),
                         patch: String::new(),
                         complete_context: true,
+                        range: None,
                     },
                     cx,
                 );
@@ -4037,6 +4140,7 @@ mod tests {
                         numstat: "1\t0\tnew.rs\n".into(),
                         patch: "diff --git a/new.rs b/new.rs\n--- a/new.rs\n+++ b/new.rs\n@@ -0,0 +1 @@\n+new\n".into(),
                         complete_context: true,
+                        range: None,
                     },
                     cx,
                 );
@@ -4073,6 +4177,7 @@ mod tests {
                         numstat: "1\t0\tother.rs\n".into(),
                         patch: "diff --git a/other.rs b/other.rs\n--- a/other.rs\n+++ b/other.rs\n@@ -0,0 +1 @@\n+from_checkpoint\n".into(),
                         complete_context: true,
+                        range: None,
                     },
                     cx,
                 );
@@ -4157,6 +4262,84 @@ mod tests {
         });
     }
 
+    /// A changed picture shows its before and after sides with their sizes,
+    /// in the docked Review and in the Git page's grouped Changes, instead of
+    /// "Binary file changed".
+    #[gpui::test]
+    fn a_changed_image_previews_both_sides(cx: &mut gpui::TestAppContext) {
+        let png = |w: u32, h: u32| {
+            let mut out = Vec::new();
+            image::RgbaImage::new(w, h)
+                .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+                .unwrap();
+            out
+        };
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        for args in [
+            &["init", "--quiet"][..],
+            &["config", "user.name", "Orbit Test"],
+            &["config", "user.email", "orbit@example.com"],
+            &["config", "commit.gpgsign", "false"],
+        ] {
+            assert!(git::command(root).args(args).status().unwrap().success());
+        }
+        std::fs::write(root.join("shot.png"), png(4, 4)).unwrap();
+        for args in [&["add", "."][..], &["commit", "--quiet", "-m", "base"]] {
+            assert!(git::command(root).args(args).status().unwrap().success());
+        }
+        std::fs::write(root.join("shot.png"), png(8, 2)).unwrap();
+
+        cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+        let cx = cx.add_empty_window();
+        let pane = cx.update(|_, cx| cx.new(SidePane::new));
+        for embedded in [false, true] {
+            cx.update(|_, cx| {
+                pane.update(cx, |pane, cx| {
+                    pane.open = true;
+                    pane.set_embedded(embedded, cx);
+                    pane.set_available_width(px(900.), cx);
+                    pane.workspace = Some(root.to_path_buf());
+                    pane.source = Source::Uncommitted;
+                    pane.image_previews.clear();
+                    pane.load_review(cx);
+                });
+            });
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                cx.run_until_parked();
+                let loaded = cx.update(|_, cx| !pane.read(cx).image_previews.is_empty());
+                if loaded {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "the image never loaded");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            cx.update(|_, cx| {
+                pane.update(cx, |pane, _| {
+                    let preview = pane.image_previews.values().next().unwrap();
+                    let old = preview.old.as_ref().expect("the committed side");
+                    let new = preview.new.as_ref().expect("the worktree side");
+                    assert_eq!(old.dims, Some((4, 4)));
+                    assert_eq!(new.dims, Some((8, 2)));
+                    assert!(new.caption().starts_with("8 × 2 · "), "{}", new.caption());
+                    // The Git page opens with every file folded.
+                    pane.collapsed_files.clear();
+                    pane.remeasure_diff_rows();
+                });
+            });
+            let _ = cx.draw(
+                point(px(0.), px(0.)),
+                gpui::size(px(900.), px(800.)),
+                |_, _| div().size_full().flex().flex_col().child(pane.clone()),
+            );
+            assert!(
+                cx.debug_bounds("review-image-preview").is_some(),
+                "the picture row replaces the binary line (embedded={embedded})"
+            );
+        }
+    }
+
     /// Checkpoint-only changes remain identifiable in the complete net diff.
     #[gpui::test]
     fn a_turn_adds_worktree_changes_no_call_named(cx: &mut gpui::TestAppContext) {
@@ -4193,6 +4376,7 @@ mod tests {
                                 +formatted\n"
                             .into(),
                         complete_context: true,
+                        range: None,
                     },
                     cx,
                 );
@@ -4238,6 +4422,7 @@ mod tests {
                                 +formatted\n"
                             .into(),
                         complete_context: true,
+                        range: None,
                     },
                     cx,
                 );
@@ -4274,6 +4459,7 @@ mod tests {
                                 +formatted\n"
                             .into(),
                         complete_context: true,
+                        range: None,
                     },
                     cx,
                 );
