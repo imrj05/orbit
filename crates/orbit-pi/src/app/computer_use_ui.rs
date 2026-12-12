@@ -406,6 +406,9 @@ impl OrbitApp {
                 }
                 self.computer_access = Some(card);
                 self.computer_access_focus_pending = true;
+                // The card lives in the composer tray: an enlarged view
+                // would cover it while it takes the keyboard.
+                self.computer_enlarged = false;
                 continue;
             }
             match event {

@@ -11,9 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PNG, JPEG, GIF, WebP, BMP or TIFF now shows its Before and After pictures
   side by side, each with its pixel size and file size ("1280 × 800 ·
   245.3 KB"), instead of "Binary file changed". An added or deleted image
-  shows its one side; one over 20 MB shows its size without the picture.
-  Pictures load in the background and are cached, so refreshing the diff
-  doesn't read them again.
+  shows its one side; one over 20 MB or 36 megapixels shows its size without
+  the picture, and an animated GIF shows its first frame. Pictures load in
+  the background as small thumbnails and are cached, so refreshing the diff
+  doesn't read them again, and the memory behind a picture is freed once the
+  diff no longer shows it.
 - **The computer-use live view is in the chat now (macOS).** While the agent
   controls an app, a band above the composer shows the window live, with the
   step and last action and **Open app**, **Stop** and **Enlarge** buttons.

@@ -411,14 +411,20 @@ impl OrbitApp {
         self.computer_band_shown.get() || self.computer_enlarged_visible(cx)
     }
 
-    /// Whether the enlarged live view covers the window this frame.
+    /// Whether the enlarged live view covers the window this frame. Never
+    /// over an open approval card: the card holds the keyboard, and a choice
+    /// must not be made on a request the user cannot see.
     pub(super) fn computer_enlarged_visible(&self, _cx: &App) -> bool {
-        self.computer_enlarged && self.computer_dock_has_content() && !self.settings_open
+        self.computer_enlarged
+            && self.computer_access.is_none()
+            && self.computer_dock_has_content()
+            && !self.settings_open
     }
 
-    /// Enlarge: the live view over the whole window.
+    /// Enlarge: the live view over the whole window. Refused while an
+    /// approval card waits for an answer.
     pub(super) fn enlarge_computer_view(&mut self, cx: &mut Context<Self>) {
-        if self.computer_dock_has_content() {
+        if self.computer_dock_has_content() && self.computer_access.is_none() {
             self.computer_enlarged = true;
             cx.notify();
         }
@@ -1090,6 +1096,23 @@ mod tests {
                 assert!(app.shrink_computer_view(cx), "Escape stops at the view");
                 assert!(!app.shrink_computer_view(cx), "and only once");
                 assert!(app.sidepane.read(cx).is_open(), "Review never moved");
+
+                // An approval card never sits under the enlarged view, where
+                // it would take keys for a request the user cannot see.
+                app.enlarge_computer_view(cx);
+                app.apply_computer_events(
+                    vec![crate::computer_use::host::HostEvent::ClipboardRequested {
+                        request: "r1".into(),
+                    }],
+                    cx,
+                );
+                assert!(app.computer_access.is_some(), "the card opened");
+                assert!(!app.computer_enlarged_visible(cx), "a card shrinks the view");
+                app.enlarge_computer_view(cx);
+                assert!(
+                    !app.computer_enlarged_visible(cx),
+                    "and the view stays in its band while the card waits"
+                );
             });
         });
     }

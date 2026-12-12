@@ -166,6 +166,9 @@ pub struct SidePane {
     image_previews: HashMap<usize, crate::review_image::ImagePreview>,
     /// Decoded image sides by blob id, reused across refreshes.
     image_cache: crate::review_image::BlobCache,
+    /// Thumbnails that left `image_cache`, whose GPU textures the next
+    /// render releases (`Window::drop_image` needs the window).
+    retired_images: Vec<Arc<gpui::RenderImage>>,
     /// Bumped per image load, so a slower earlier load never lands.
     image_generation: u64,
     /// The source filter dropdown is open.
@@ -264,6 +267,7 @@ impl SidePane {
             load_generation: 0,
             image_previews: HashMap::new(),
             image_cache: Default::default(),
+            retired_images: Vec::new(),
             image_generation: 0,
             source_menu_open: false,
             menu_dismissed_at: crate::ui::popover::DismissGuard::default(),
@@ -1031,9 +1035,10 @@ impl SidePane {
     ) {
         self.image_generation = self.image_generation.wrapping_add(1);
         if jobs.is_empty() {
-            if !self.image_previews.is_empty() {
+            if !self.image_previews.is_empty() || !self.image_cache.is_empty() {
                 self.image_previews.clear();
-                self.image_cache.clear();
+                let dropped = std::mem::take(&mut self.image_cache);
+                self.retire_images(&dropped, cx);
                 self.remeasure_diff_rows();
                 cx.notify();
             }
@@ -1051,7 +1056,8 @@ impl SidePane {
                 if this.image_generation != generation {
                     return;
                 }
-                this.image_cache = cache;
+                let previous = std::mem::replace(&mut this.image_cache, cache);
+                this.retire_images(&previous, cx);
                 // A refresh that read the same blobs changes nothing on screen.
                 if crate::review_image::same_previews(&this.image_previews, &previews) {
                     return;
@@ -1063,6 +1069,20 @@ impl SidePane {
             });
         })
         .detach();
+    }
+
+    /// Queue the thumbnails in `previous` that the current cache no longer
+    /// holds; the next render frees their textures.
+    fn retire_images(
+        &mut self,
+        previous: &crate::review_image::BlobCache,
+        cx: &mut Context<Self>,
+    ) {
+        let retired = crate::review_image::retired_images(previous, &self.image_cache);
+        if !retired.is_empty() {
+            self.retired_images.extend(retired);
+            cx.notify();
+        }
     }
 
     fn finish_review_load(
@@ -2853,6 +2873,9 @@ impl Source {
 
 impl Render for SidePane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for image in self.retired_images.drain(..) {
+            let _ = window.drop_image(image);
+        }
         // Embedded: paint the browser directly, filling its host surface.
         if self.embedded {
             let theme = *theme::get(cx);

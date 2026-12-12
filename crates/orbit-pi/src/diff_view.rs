@@ -264,13 +264,14 @@ pub fn render_image_preview(
             .flex()
             .items_center()
             .justify_center();
-        let picture = match &side.image {
-            Some(image) => picture.child(
-                gpui::img(gpui::ImageSource::Image(image.clone()))
+        let picture = match &side.picture {
+            crate::review_image::Picture::Shown(image) => picture.child(
+                gpui::img(gpui::ImageSource::Render(image.clone()))
                     .size_full()
                     .object_fit(gpui::ObjectFit::Contain),
             ),
-            None => picture.child(
+            crate::review_image::Picture::Unreadable => picture,
+            crate::review_image::Picture::TooLarge => picture.child(
                 div()
                     .px(DynamicSpacing::Base08.px(&theme))
                     .text_size(TextSize::Small.px(&theme))
