@@ -222,6 +222,9 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/app/computer_dock_ui.rs  the live band on the composer tray (thumbnail, step and last action,
                         Open app / Stop / Enlarge) and its enlarged full-window view with the window
                         switcher; the picture decoded off-thread and the heartbeat wiring
+  src/computer_dock.rs  the Computer dock's per-session state (steps, last action, fading ring)
+  src/app/computer_dock_ui.rs  the Computer dock: window switcher with Follow the agent, Stop, the
+                        picture decoded off-thread, the top-bar chip and the heartbeat wiring
   src/layout.rs         persisted workbench layout: resizable panel sizes in `~/.orbit-pi/layout.json` (recorded on drag, flushed by the heartbeat once a drag settles)
   src/workflow.rs       workflow mode (Plan / Build / Ask): per-session persistence to `~/.orbit-pi/workflow.json`, which the workflow extension reads
   src/subagent_file.rs  the agent file format: a lenient reader for `~/.pi/agent/agents/*.md` and a surgical writer that changes only the five keys Orbit owns (name, description, model, thinking, tools), preserving comments, key order, foreign keys and the body

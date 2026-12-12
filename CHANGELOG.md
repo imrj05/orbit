@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and its window switcher; Escape goes back. The Computer panel no longer
   opens on the right and the top bar's monitor button is gone, so the side
   panels stay yours. The sidebar's "Controlling …" line stays, as text only.
+- **Scrolling up while a run streams no longer jumps (#204).** Each heartbeat
+  told the transcript list that the streaming answer had grown, and until the
+  next frame the list counted that answer as 0 px tall. A wheel notch in that
+  gap measured the scroll range without it, so scrolling up snapped back to
+  the live edge and the next notch went up again. The remeasure is now applied
+  when the frame lays the list out, so a notch always moves one notch.
 - **Computer use works again on current macOS.** Every computer-use command
   (screenshots, screen recording, app control) failed with "Computer use hit an
   internal error": the helper treated `setActivationPolicy(.accessory)`
