@@ -274,7 +274,7 @@ fn thumbnail(decoded: image::DynamicImage) -> Arc<RenderImage> {
         decoded
     };
     let mut pixels = decoded.into_rgba8();
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
