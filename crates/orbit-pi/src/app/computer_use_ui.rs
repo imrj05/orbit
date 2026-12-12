@@ -430,11 +430,11 @@ impl OrbitApp {
                 }
                 // The Computer dock: the first grant opens it, actions count.
                 HostEvent::Granted(_) | HostEvent::Revoked(_) | HostEvent::Acted(_) => {
-                    self.apply_dock_event(&event, cx);
+                    self.apply_dock_event(&event);
                 }
                 // Started, paused, resumed or ended (an end may come with
                 // no start: Stop during the start): the host's state now.
-                HostEvent::FullControl(_) => self.apply_dock_event(&event, cx),
+                HostEvent::FullControl(_) => self.apply_dock_event(&event),
             }
         }
         cx.notify();

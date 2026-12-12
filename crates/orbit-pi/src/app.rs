@@ -343,8 +343,6 @@ pub(crate) enum RightDock {
     Details,
     /// The Subagents dock: one entry per opened delegated child (#190).
     Subagents,
-    /// The Computer dock: the agent's window, live, with Stop.
-    Computer,
 }
 
 pub(crate) use crate::ui::dialog::{ModalFocus, ReturnFocus};
@@ -1215,17 +1213,21 @@ pub struct OrbitApp {
     /// the other docks; its entries ride on the session's transcript, so the
     /// dock shows only while the current session has one.
     subagent_dock_open: bool,
-    /// Whether the Computer dock (the agent's window, live) is open in the
-    /// right dock. App-wide like the others; its state rides on the session
-    /// (`computer_dock`), so it shows only while this session has app control.
-    computer_dock_open: bool,
+    /// Whether the live computer-use view is enlarged to the full window
+    /// (from the composer tray's live band). It shows only while this
+    /// session has app control; switching sessions closes it.
+    computer_enlarged: bool,
     /// The on-screen session's Computer dock: steps, last action, ring.
     #[cfg(target_os = "macos")]
     computer_dock: crate::computer_dock::ComputerDock,
-    /// The decoded preview frame the dock paints, and the frames waiting for
-    /// a window to drop them (`computer_dock_ui.rs`).
+    /// The decoded preview frame the live view paints, and the frames
+    /// waiting for a window to drop them (`computer_dock_ui.rs`).
     #[cfg(target_os = "macos")]
     computer_preview: computer_dock_ui::PreviewView,
+    /// Whether the last render built the composer tray's live band; the
+    /// heartbeat streams only while it (or the enlarged view) is on screen.
+    #[cfg(target_os = "macos")]
+    computer_band_shown: std::cell::Cell<bool>,
     /// The full-control badge window, app-wide (`computer_badge_ui.rs`).
     #[cfg(target_os = "macos")]
     computer_badge: computer_badge_ui::BadgeSlot,
@@ -2394,7 +2396,7 @@ impl OrbitApp {
             if pane.read(cx).is_open() {
                 this.project_panel.update(cx, |panel, cx| panel.close(cx));
                 this.subagent_dock_open = false;
-                this.computer_dock_open = false;
+                this.computer_enlarged = false;
             }
             // A full-width Review pane hides the terminal's chat column.
             this.sync_terminal_active(cx);
@@ -2455,7 +2457,7 @@ impl OrbitApp {
                 // whichever path opened it.
                 if panel.read(cx).is_open() {
                     app.subagent_dock_open = false;
-                    app.computer_dock_open = false;
+                    app.computer_enlarged = false;
                 }
                 app.record_arrangement(cx);
             }),
@@ -2970,11 +2972,13 @@ impl OrbitApp {
             refreshing: false,
             session_details_open: false,
             subagent_dock_open: false,
-            computer_dock_open: false,
+            computer_enlarged: false,
             #[cfg(target_os = "macos")]
             computer_dock: Default::default(),
             #[cfg(target_os = "macos")]
             computer_preview: Default::default(),
+            #[cfg(target_os = "macos")]
+            computer_band_shown: Default::default(),
             #[cfg(target_os = "macos")]
             computer_badge: Default::default(),
             #[cfg(target_os = "macos")]

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Changed images show a preview in Review and the Git page.** A changed
+  PNG, JPEG, GIF, WebP, BMP or TIFF now shows its Before and After pictures
+  side by side, each with its pixel size and file size ("1280 × 800 ·
+  245.3 KB"), instead of "Binary file changed". An added or deleted image
+  shows its one side; one over 20 MB shows its size without the picture.
+  Pictures load in the background and are cached, so refreshing the diff
+  doesn't read them again.
+- **The computer-use live view is in the chat now (macOS).** While the agent
+  controls an app, a band above the composer shows the window live, with the
+  step and last action and **Open app**, **Stop** and **Enlarge** buttons.
+  Enlarge (or a click on the picture) fills the window with the live view
+  and its window switcher; Escape goes back. The Computer panel no longer
+  opens on the right and the top bar's monitor button is gone, so the side
+  panels stay yours. The sidebar's "Controlling …" line stays, as text only.
 - **Computer use works again on current macOS.** Every computer-use command
   (screenshots, screen recording, app control) failed with "Computer use hit an
   internal error": the helper treated `setActivationPolicy(.accessory)`

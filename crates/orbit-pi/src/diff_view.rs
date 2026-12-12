@@ -230,6 +230,101 @@ pub fn render_hunk_header(content: &str, theme: Theme, wrap: bool) -> AnyElement
         .into_any_element()
 }
 
+/// A changed image's row, in place of "Binary file changed": the old and new
+/// pictures side by side (one side for an added or deleted image), each
+/// labelled Before / After over its pixel size and file size. A side too
+/// large to load keeps its caption over a quiet note instead of a picture.
+pub fn render_image_preview(
+    preview: &crate::review_image::ImagePreview,
+    theme: Theme,
+) -> AnyElement {
+    // Bespoke: a picture's box in a diff row. Tall enough to judge a change
+    // at a glance, short enough that a list of images still scans; widths
+    // follow each picture's aspect within these bounds.
+    const BOX_H: f32 = 160.;
+    const BOX_MIN_W: f32 = 64.;
+    const BOX_MAX_W: f32 = 320.;
+    let gutter_w = diff_gutter_width();
+    let radius = crate::theme::tokens::Radius::Medium.px(&theme);
+    let side = |label: String, side: &crate::review_image::ImageSide| {
+        let width = side
+            .dims
+            .filter(|(_, h)| *h > 0)
+            .map(|(w, h)| (BOX_H * w as f32 / h as f32).clamp(BOX_MIN_W, BOX_MAX_W))
+            .unwrap_or(BOX_H);
+        let picture = div()
+            .w(px(width))
+            .h(px(BOX_H))
+            .flex_none()
+            .rounded(radius)
+            .overflow_hidden()
+            .border_1()
+            .border_color(theme.hairline())
+            .bg(theme.surface_secondary)
+            .flex()
+            .items_center()
+            .justify_center();
+        let picture = match &side.image {
+            Some(image) => picture.child(
+                gpui::img(gpui::ImageSource::Image(image.clone()))
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Contain),
+            ),
+            None => picture.child(
+                div()
+                    .px(DynamicSpacing::Base08.px(&theme))
+                    .text_size(TextSize::Small.px(&theme))
+                    .text_color(theme.text_muted)
+                    .text_align(gpui::TextAlign::Center)
+                    .child(tr!("review.image_too_large")),
+            ),
+        };
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(DynamicSpacing::Base04.px(&theme))
+            .child(crate::ui::style::text::section_label(label, &theme))
+            .child(picture)
+            .child(
+                div()
+                    .font(crate::ui::style::text::num_font())
+                    .text_size(TextSize::XSmall.px(&theme))
+                    .text_color(theme.text_muted)
+                    .child(side.caption()),
+            )
+    };
+    div()
+        .debug_selector(|| "review-image-preview".to_string())
+        .w_full()
+        .min_w_0()
+        .flex()
+        .child(div().w(px(gutter_w)).flex_none())
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .py(DynamicSpacing::Base08.px(&theme))
+                .pr(px(10.))
+                .flex()
+                .flex_wrap()
+                .gap(DynamicSpacing::Base16.px(&theme))
+                .children(
+                    preview
+                        .old
+                        .as_ref()
+                        .map(|old| side(tr!("review.image_before"), old)),
+                )
+                .children(
+                    preview
+                        .new
+                        .as_ref()
+                        .map(|new| side(tr!("review.image_after"), new)),
+                ),
+        )
+        .into_any_element()
+}
+
 pub fn render_meta(content: &str, theme: Theme, wrap: bool) -> AnyElement {
     let gutter_w = diff_gutter_width();
     div()

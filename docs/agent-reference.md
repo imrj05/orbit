@@ -150,6 +150,8 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/assets.rs         include_dir AssetSource (SVGs + app icon)
   src/app_icon.rs       dock icon (macOS; Alpha in debug builds) + Settings → About mark
   src/review.rs         git diff model: sources, parsing, context gaps, changed-files tree
+  src/review_image.rs   Before / After previews of a diff's changed images: blob reads at the diff's
+                        revisions (off-thread, cached by blob id), pixel size and file size
   src/checkpoint.rs     per-turn git snapshot refs (refs/orbit/…) backing Review's Last Turn
   src/highlight.rs      paint-only syntax lexer for diff lines (Waku port, 16 languages)
   src/sidepane.rs       Review pane: virtualized diff, sticky file headers, tree, source menu
@@ -216,9 +218,10 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         state, pause/Resume, Esc Esc, end reasons, the screen tools' routing
   src/app/computer_badge_ui.rs  the full-control badge: a non-activating, capture-excluded panel on every
                         Space with Stop / Resume, synced from the holder's state on the heartbeat
-  src/computer_dock.rs  the Computer dock's per-session state (steps, last action, fading ring)
-  src/app/computer_dock_ui.rs  the Computer dock: window switcher with Follow the agent, Stop, the
-                        picture decoded off-thread, the top-bar chip and the heartbeat wiring
+  src/computer_dock.rs  the live computer-use view's per-session state (steps, last action, fading ring)
+  src/app/computer_dock_ui.rs  the live band on the composer tray (thumbnail, step and last action,
+                        Open app / Stop / Enlarge) and its enlarged full-window view with the window
+                        switcher; the picture decoded off-thread and the heartbeat wiring
   src/layout.rs         persisted workbench layout: resizable panel sizes in `~/.orbit-pi/layout.json` (recorded on drag, flushed by the heartbeat once a drag settles)
   src/workflow.rs       workflow mode (Plan / Build / Ask): per-session persistence to `~/.orbit-pi/workflow.json`, which the workflow extension reads
   src/subagent_file.rs  the agent file format: a lenient reader for `~/.pi/agent/agents/*.md` and a surgical writer that changes only the five keys Orbit owns (name, description, model, thinking, tools), preserving comments, key order, foreign keys and the body

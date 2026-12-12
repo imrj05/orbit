@@ -1,36 +1,36 @@
-//! The Computer dock: the window the agent works in, live, with **Stop**.
+//! The live computer-use view: the window the agent works in, in the chat.
 //!
-//! A right dock of its own (`RightDock::Computer`), sharing the slot, its
-//! slide and Review's docked width with the Subagents dock: opening any right
-//! dock closes the others. Showing it is the app-wide `computer_dock_open`
-//! flag; the session's own state ([`ComputerDock`]: steps, last action, ring,
-//! whether it opened itself) rides on the session and parks with it.
+//! A band on the composer tray (`composer_tray`) while the session has app
+//! control: a live thumbnail of the window, "Step N" and the last action,
+//! and **Enlarge**, **Open app** and **Stop**. Enlarge (or a click on the
+//! thumbnail) shows the same stream over the whole window with the window
+//! switcher; Escape, the close button or a click on the scrim shrinks it
+//! back. There is no right dock: the preview never takes the side panels.
+//! The session's own state ([`ComputerDock`]: steps, last action, ring)
+//! rides on the session and parks with it.
 //!
-//! **Opening.** The dock opens by itself once per session, on the first
-//! granted request (`HostEvent::Granted`); after that only the top-bar chip
-//! opens or hides it, so coming back to a session never pops a dock the
-//! reader hid.
-//!
-//! **Streaming.** The host streams only while this session is on screen and
-//! its dock is visible: the heartbeat calls `set_preview_wanted` when that
-//! changes, and parking a session turns it off. The heartbeat takes the slot
-//! only when its serial changed, decodes the JPEG off the UI thread, and the
-//! frame it replaces is dropped from the GPU on the next paint.
+//! **Streaming.** The host streams only while this session's band (or its
+//! enlarged view) was in the last frame and Orbit's window can be seen: the
+//! heartbeat calls `set_preview_wanted` when that changes, and parking a
+//! session turns it off. The heartbeat takes the slot only when its serial
+//! changed, decodes the JPEG off the UI thread, and the frame it replaces
+//! is dropped from the GPU on the next paint.
 //!
 //! **Stop** ends full-screen control and every grant of the session
 //! (`stop_full_control`, then `revoke_all`) without asking: in-flight app
 //! commands fail `not_granted` and the stream stops. While the session holds
-//! full control the header says so instead of naming a window.
+//! full control the band says so instead of naming a window.
 //!
-//! No app icon in the header: the host has no icon source, and a generic
-//! glyph would pretend otherwise.
+//! **Open app** brings the shown window's app forward (`open -b`), so the
+//! reader can look at it themselves; it is not an agent action and takes no
+//! grant.
 
 use super::computer_use_ui::granted_names;
 use super::*;
 use crate::computer_dock::ComputerDock;
 use crate::computer_use::host::{ComputerUseHost, HostEvent};
 use crate::computer_use::preview::{PreviewFrame, PreviewState, PreviewStop, PreviewWindow};
-use crate::theme::tokens::{ButtonSize, DynamicSpacing, TextSize};
+use crate::theme::tokens::{ButtonSize, DynamicSpacing, IconSize, TextSize};
 use crate::ui::button::{Button, ButtonVariant, IconButton};
 use crate::ui::prelude::*;
 use gpui::{canvas, Bounds, Corners, RenderImage};
@@ -231,12 +231,15 @@ fn window_label(window: &PreviewWindow) -> SharedString {
 }
 
 impl OrbitApp {
-    /// Parking: the session stops streaming and takes its dock state along.
+    /// Parking: the session stops streaming, leaves the enlarged view, and
+    /// takes its view state along.
     pub(super) fn take_computer_dock(&mut self) -> ComputerDock {
         if let Some(host) = &self.computer {
             host.set_preview_wanted(false);
         }
         self.computer_preview.reset();
+        // The enlarged view belongs to the session on screen.
+        self.computer_enlarged = false;
         std::mem::take(&mut self.computer_dock)
     }
 
@@ -254,15 +257,12 @@ impl OrbitApp {
     }
 
     /// Heartbeat: one action, grant or revocation of the active host.
-    pub(super) fn apply_dock_event(&mut self, event: &HostEvent, cx: &mut Context<Self>) {
+    pub(super) fn apply_dock_event(&mut self, event: &HostEvent) {
         match event {
             HostEvent::Granted(_) => {
-                let open = self.computer_dock.on_granted();
+                self.computer_dock.on_granted();
                 if let Some(host) = &self.computer {
                     self.computer_dock.set_apps(granted_names(host));
-                }
-                if open {
-                    self.show_computer_dock(cx);
                 }
             }
             HostEvent::Revoked(_) => {
@@ -281,9 +281,7 @@ impl OrbitApp {
             // may already be stale.
             HostEvent::FullControl(_) => {
                 let state = self.computer.as_ref().and_then(ComputerUseHost::full_control);
-                if self.computer_dock.set_full_control(state) {
-                    self.show_computer_dock(cx);
-                }
+                self.computer_dock.set_full_control(state);
             }
             _ => return,
         }
@@ -293,16 +291,17 @@ impl OrbitApp {
         }
     }
 
-    /// Heartbeat: keep the host's stream in step with the dock, and take a
-    /// changed slot (decoding a new frame off the UI thread).
+    /// Heartbeat: keep the host's stream in step with the live view, and
+    /// take a changed slot (decoding a new frame off the UI thread).
     ///
-    /// The stream is wanted only while the dock is visible *and* the main
-    /// window is open and on screen: the heartbeat runs on the app, so with
-    /// the window closed nothing would paint (or release) the frames it
-    /// decodes, and a minimized, hidden or covered window shows none of them.
+    /// The stream is wanted only while the band or the enlarged view was in
+    /// the last frame *and* the main window is open and on screen: the
+    /// heartbeat runs on the app, so with the window closed nothing would
+    /// paint (or release) the frames it decodes, and a minimized, hidden or
+    /// covered window shows none of them.
     pub(super) fn tick_computer_dock(&mut self, cx: &mut Context<Self>) {
         let (window_open, window_visible) = main_window_shown(cx);
-        let wanted = window_open && window_visible && self.computer_dock_visible(cx);
+        let wanted = window_open && window_visible && self.computer_view_shown(cx);
         let view = &mut self.computer_preview;
         if !window_open {
             // Never painted again, so never in an atlas a window could
@@ -406,38 +405,81 @@ impl OrbitApp {
         }
     }
 
-    /// Show the Computer dock in the right-dock slot (one dock at a time).
-    pub(super) fn show_computer_dock(&mut self, cx: &mut Context<Self>) {
-        if self.sidepane.read(cx).is_open() {
-            self.sidepane.update(cx, |pane, cx| pane.close(cx));
-        }
-        if self.project_panel.read(cx).is_open() {
-            self.project_panel.update(cx, |panel, cx| panel.close(cx));
-        }
-        self.session_details_open = false;
-        self.subagent_dock_open = false;
-        // The quota popover floats over the dock; do not leave it hanging.
-        self.quota_popup_open = false;
-        // Set last: closing Review above clears it through the pane observer.
-        self.computer_dock_open = true;
-        cx.notify();
+    /// Whether the live view is on screen this frame: the band was built
+    /// in the last render (`composer_tray`), or the view is enlarged.
+    pub(super) fn computer_view_shown(&self, cx: &App) -> bool {
+        self.computer_band_shown.get() || self.computer_enlarged_visible(cx)
     }
 
-    /// Hide the Computer dock. Its state stays on the session.
-    pub(super) fn close_computer_dock(&mut self, cx: &mut Context<Self>) {
-        if self.computer_dock_open {
-            self.computer_dock_open = false;
+    /// Whether the enlarged live view covers the window this frame.
+    pub(super) fn computer_enlarged_visible(&self, _cx: &App) -> bool {
+        self.computer_enlarged && self.computer_dock_has_content() && !self.settings_open
+    }
+
+    /// Enlarge: the live view over the whole window.
+    pub(super) fn enlarge_computer_view(&mut self, cx: &mut Context<Self>) {
+        if self.computer_dock_has_content() {
+            self.computer_enlarged = true;
             cx.notify();
         }
     }
 
-    /// The top-bar chip: show the dock, or hide it when it is showing.
-    pub(super) fn toggle_computer_dock(&mut self, cx: &mut Context<Self>) {
-        if self.computer_dock_visible(cx) {
-            self.close_computer_dock(cx);
-        } else if self.computer_dock_has_content() {
-            self.show_computer_dock(cx);
+    /// Back to the band. True when it was enlarged (Escape stops there).
+    pub(super) fn shrink_computer_view(&mut self, cx: &mut Context<Self>) -> bool {
+        let was = std::mem::take(&mut self.computer_enlarged);
+        if was {
+            cx.notify();
         }
+        was
+    }
+
+    /// Close a band that only says the stream stopped.
+    fn dismiss_computer_band(&mut self, cx: &mut Context<Self>) {
+        self.computer_dock.dismiss();
+        self.computer_enlarged = false;
+        cx.notify();
+    }
+
+    /// The bundle of the app the view shows: the shown frame's, else the
+    /// first window the switcher lists. `None` in full control with no
+    /// window yet.
+    fn computer_view_bundle(&self) -> Option<String> {
+        let view = &self.computer_preview;
+        view.shown
+            .as_ref()
+            .map(|shown| shown.bundle.clone())
+            .or_else(|| view.windows.first().map(|w| w.bundle.clone()))
+            .filter(|bundle| !bundle.is_empty())
+    }
+
+    /// Open app: bring the shown app forward for the reader. Off the UI
+    /// thread; a failure (the app quit) says so in a toast.
+    fn open_computer_app(&mut self, cx: &mut Context<Self>) {
+        let Some(bundle) = self.computer_view_bundle() else {
+            return;
+        };
+        let task = cx.background_spawn(async move {
+            std::process::Command::new("/usr/bin/open")
+                .arg("-b")
+                .arg(&bundle)
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false)
+        });
+        cx.spawn(async move |this, cx| {
+            if !task.await {
+                this.update(cx, |app, cx| {
+                    app.push_toast(
+                        crate::toast::ToastKind::Error,
+                        tr!("computer_dock.open_failed"),
+                        None,
+                    );
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Stop: every grant of this session ends, now, without a question.
@@ -483,72 +525,6 @@ impl OrbitApp {
                 None => app,
             },
         )
-    }
-
-    fn computer_dock_header(
-        &self,
-        theme: Theme,
-        windows: &[PreviewWindow],
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let stop = cx.entity();
-        let close = cx.entity();
-        let subject = match self.computer_dock.full_control() {
-            Some(state) if state.paused => Some(tr!("computer_dock.full_screen_paused")),
-            Some(_) => Some(tr!("computer_dock.full_screen")),
-            None => self.computer_dock_subject(windows),
-        };
-        let stoppable =
-            self.computer_dock.granted() || self.computer_dock.full_control().is_some();
-        div()
-            .debug_selector(|| "right-dock-computer-header".to_string())
-            .h(px(super::session::SESSION_DETAILS_HEADER_H))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(DynamicSpacing::Base06.px(&theme))
-            .pl(DynamicSpacing::Base12.px(&theme))
-            .pr(DynamicSpacing::Base06.px(&theme))
-            .border_b_1()
-            .border_color(theme.hairline())
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(TextSize::Small.px(&theme))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text_primary)
-                    .child(tr!("computer_dock.title")),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "right-dock-computer-subject".to_string())
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(TextSize::Small.px(&theme))
-                    .text_color(theme.text_muted)
-                    .children(subject),
-            )
-            .children(stoppable.then(|| {
-                Button::new("computer-dock-stop", ButtonVariant::Danger)
-                    .size(ButtonSize::Default)
-                    .icon("icons/stop.svg")
-                    .label(tr!("computer_dock.stop"))
-                    .tip(tr!("computer_dock.stop_tip"))
-                    .on_click(&theme, move |_, _, cx| {
-                        stop.update(cx, |app, cx| app.stop_computer_use(cx));
-                    })
-                    .debug_selector(|| "computer-dock-stop".to_string())
-            }))
-            .child(
-                IconButton::new("right-dock-computer-close", "icons/x.svg")
-                    .tip(tr!("common.close"))
-                    .faded(&theme, |button| {
-                        button.on_click(move |_, _, cx| {
-                            close.update(cx, |app, cx| app.close_computer_dock(cx));
-                        })
-                    }),
-            )
     }
 
     /// "Follow the agent" first, then every granted window with a
@@ -619,23 +595,6 @@ impl OrbitApp {
             .child(strip)
     }
 
-    /// The line the body shows instead of a frame: why the stream stopped,
-    /// or that it waits for the agent. `None` while a frame shows.
-    pub(super) fn computer_dock_state_line(&self) -> Option<String> {
-        let view = &self.computer_preview;
-        if view.status == Status::Live && view.image.is_some() && view.shown.is_some() {
-            return None;
-        }
-        Some(match view.status {
-            Status::Stopped(reason) => stop_line(reason),
-            // Stop pressed before any frame: say so, not "waiting".
-            _ if self.computer_dock.stopped() && !self.computer_dock.granted() => {
-                tr!("computer_dock.stopped")
-            }
-            _ => tr!("computer_dock.waiting"),
-        })
-    }
-
     /// The app the shown frame belongs to, by the granted window's name.
     fn shown_app<'a>(&self, windows: &'a [PreviewWindow]) -> Option<&'a str> {
         let shown = self.computer_preview.shown.as_ref()?;
@@ -645,34 +604,14 @@ impl OrbitApp {
             .map(|w| w.app.as_str())
     }
 
-    /// The frame, scaled to fit with its aspect kept, and the ring where the
-    /// last pointed action landed; or one centred line saying why there is
-    /// no frame.
-    fn computer_dock_body(&self, theme: Theme, window: &Window) -> AnyElement {
+    /// The live frame, scaled to fit with its aspect kept, and the ring
+    /// where the last pointed action landed; `None` with no frame to show.
+    /// One renderer for the band's thumbnail and the enlarged view.
+    fn computer_frame(&self, theme: Theme, radius: Pixels) -> Option<AnyElement> {
         let view = &self.computer_preview;
-        let frame = match (view.status, &view.image, &view.shown) {
-            (Status::Live, Some(image), Some(shown)) => Some((image.clone(), shown.size)),
-            _ => None,
-        };
-        let Some((image, size)) = frame else {
-            let line = self.computer_dock_state_line().unwrap_or_default();
-            return div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(DynamicSpacing::Base16.px(&theme))
-                .child(
-                    div()
-                        .debug_selector(|| "computer-dock-state".to_string())
-                        .text_size(TextSize::Small.px(&theme))
-                        .text_color(theme.text_muted)
-                        .text_align(TextAlign::Center)
-                        .child(line),
-                )
-                .into_any_element();
+        let (image, size) = match (view.status, &view.image, &view.shown) {
+            (Status::Live, Some(image), Some(shown)) => (image.clone(), shown.size),
+            _ => return None,
         };
         // The ring marks the last action only over the window it acted in.
         let same_window = view
@@ -684,157 +623,340 @@ impl OrbitApp {
             .ring_alpha(Instant::now(), theme.reduce_motion())
             .zip(self.computer_dock.ring_point())
             .filter(|_| same_window);
-        if ring.is_some() {
-            // Repaint until the ring is gone (it fades, or ends at 600 ms).
-            window.request_animation_frame();
-        }
         let ring_size = ButtonSize::Medium.height(&theme);
         // Bespoke: the action ring's stroke is twice the hairline so it reads
         // over any picture; no token names a mark drawn on content.
         let ring_stroke = crate::theme::tokens::BORDER_WIDTH * 2.;
         let ring_ink = theme.accent;
-        let radius = crate::theme::tokens::Radius::Medium.px(&theme);
-        div()
-            .debug_selector(|| "computer-dock-frame".to_string())
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .p(DynamicSpacing::Base12.px(&theme))
-            .child(
-                canvas(
-                    move |_, _, _| {},
-                    move |bounds, _, window, _| {
-                        let rect = fit(bounds, size);
-                        let _ = window.paint_image(rect, Corners::all(radius), image, 0, false);
-                        if let Some((alpha, [x, y])) = ring {
-                            let center = point(
-                                rect.origin.x + rect.size.width * x,
-                                rect.origin.y + rect.size.height * y,
-                            );
-                            let half = ring_size / 2.;
-                            let ring_bounds = Bounds::new(
-                                point(center.x - half, center.y - half),
-                                gpui::size(ring_size, ring_size),
-                            );
-                            window.paint_quad(gpui::quad(
-                                ring_bounds,
-                                Corners::all(half),
-                                gpui::transparent_black(),
-                                ring_stroke,
-                                ring_ink.opacity(alpha),
-                                gpui::BorderStyle::Solid,
-                            ));
-                        }
-                    },
-                )
-                .size_full(),
-            )
-            .into_any_element()
-    }
-
-    /// "Step N" and the last action in words.
-    fn computer_dock_footer(&self, theme: Theme) -> Option<impl IntoElement> {
-        let steps = self.computer_dock.steps();
-        if steps == 0 {
-            return None;
-        }
         Some(
-            div()
-                .debug_selector(|| "computer-dock-footer".to_string())
-                .flex_none()
-                .w_full()
-                .h(ButtonSize::Default.height(&theme))
-                .px(DynamicSpacing::Base12.px(&theme))
-                .flex()
-                .items_center()
-                .gap(DynamicSpacing::Base06.px(&theme))
-                .border_t_1()
-                .border_color(theme.hairline())
-                .child(
-                    div()
-                        .flex_none()
-                        .font(crate::ui::style::text::num_font())
-                        .text_size(TextSize::XSmall.px(&theme))
-                        .text_color(theme.text_muted)
-                        .child(tr!("computer_dock.step", count = steps)),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .truncate()
-                        .text_size(TextSize::Small.px(&theme))
-                        .text_color(theme.text_secondary)
-                        .children(self.computer_dock.summary()),
-                ),
+            canvas(
+                move |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let rect = fit(bounds, size);
+                    let _ = window.paint_image(rect, Corners::all(radius), image, 0, false);
+                    let Some((alpha, [x, y])) = ring else {
+                        return;
+                    };
+                    // Repaint until the ring is gone (it fades, or ends at 600 ms).
+                    window.request_animation_frame();
+                    let center = point(
+                        rect.origin.x + rect.size.width * x,
+                        rect.origin.y + rect.size.height * y,
+                    );
+                    let half = ring_size / 2.;
+                    let ring_bounds = Bounds::new(
+                        point(center.x - half, center.y - half),
+                        gpui::size(ring_size, ring_size),
+                    );
+                    window.paint_quad(gpui::quad(
+                        ring_bounds,
+                        Corners::all(half),
+                        gpui::transparent_black(),
+                        ring_stroke,
+                        ring_ink.opacity(alpha),
+                        gpui::BorderStyle::Solid,
+                    ));
+                },
+            )
+            .size_full()
+            .into_any_element(),
         )
     }
 
-    /// The Computer dock: the shared dock frame, its header with Stop, the
-    /// window switcher, the live frame and the step footer.
-    pub(super) fn render_computer_dock(
-        &self,
-        theme: Theme,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let width = self.sidepane.read(cx).docked_width();
-        let windows = &self.computer_preview.windows;
-        let body = div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(self.computer_dock_header(theme, windows, cx))
-            .children(
-                (!windows.is_empty()).then(|| self.computer_window_switcher(theme, windows, cx)),
-            )
-            .child(self.computer_dock_body(theme, window))
-            .children(self.computer_dock_footer(theme))
-            .into_any_element();
-        crate::sidepane::dock_shell("right-dock-computer", width, theme, body).into_any_element()
+    /// What the view is about: full-screen control, the shown window
+    /// ("Zed — README.md"), or the granted apps ("Controlling Zed").
+    fn computer_view_title(&self) -> String {
+        match self.computer_dock.full_control() {
+            Some(state) if state.paused => tr!("computer_dock.full_screen_paused"),
+            Some(_) => tr!("computer_dock.full_screen"),
+            None => self
+                .computer_dock_subject(&self.computer_preview.windows)
+                .or_else(|| {
+                    self.computer_dock
+                        .controlling()
+                        .map(|apps| tr!("sidebar.controlling", apps = apps.as_str()))
+                })
+                .unwrap_or_else(|| tr!("computer_dock.title")),
+        }
     }
 
-    /// The top bar's Computer chip: shown while this session has app control
-    /// to show; it toggles the dock and stays lifted while the dock shows.
-    pub(super) fn render_computer_control(
-        &self,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        if !self.computer_dock_has_content() {
+    /// The second line: why the stream stopped, "Step N · <last action>",
+    /// or that it waits for the agent's first action.
+    fn computer_view_detail(&self) -> String {
+        let dock = &self.computer_dock;
+        match self.computer_preview.status {
+            Status::Stopped(reason) => stop_line(reason),
+            _ if dock.stopped() && !dock.granted() && dock.full_control().is_none() => {
+                tr!("computer_dock.stopped")
+            }
+            _ if dock.steps() > 0 => match dock.summary() {
+                Some(action) => tr!(
+                    "computer_dock.band_detail",
+                    count = dock.steps(),
+                    action = action.as_str()
+                ),
+                None => tr!("computer_dock.step", count = dock.steps()),
+            },
+            _ => tr!("computer_dock.waiting"),
+        }
+    }
+
+    /// Whether Stop has anything to end.
+    fn computer_stoppable(&self) -> bool {
+        self.computer_dock.granted() || self.computer_dock.full_control().is_some()
+    }
+
+    /// The band's and the enlarged view's trailing actions: Open app, then
+    /// Stop while there is control to end (or Close on a stopped band).
+    fn computer_view_actions(&self, theme: Theme, cx: &Context<Self>) -> gpui::Div {
+        let app = cx.entity();
+        let mut actions = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(DynamicSpacing::Base04.px(&theme));
+        if self.computer_view_bundle().is_some() && self.computer_dock.full_control().is_none() {
+            let open = app.clone();
+            let name = self
+                .shown_app(&self.computer_preview.windows)
+                .map(str::to_owned)
+                .or_else(|| self.computer_dock.last_app().map(str::to_owned));
+            let tip = match name {
+                Some(name) => tr!("computer_dock.open_app", app = name.as_str()),
+                None => tr!("computer_dock.open_app_generic"),
+            };
+            actions = actions.child(
+                IconButton::new("computer-view-open", "icons/arrow-up-right.svg")
+                    .tip(tip)
+                    .on_click(&theme, move |_, _, cx| {
+                        open.update(cx, |app, cx| app.open_computer_app(cx));
+                    })
+                    .debug_selector(|| "computer-view-open".to_string()),
+            );
+        }
+        if self.computer_stoppable() {
+            let stop = app.clone();
+            actions = actions.child(
+                Button::new("computer-dock-stop", ButtonVariant::Danger)
+                    .size(ButtonSize::Default)
+                    .icon("icons/stop.svg")
+                    .label(tr!("computer_dock.stop"))
+                    .tip(tr!("computer_dock.stop_tip"))
+                    .on_click(&theme, move |_, _, cx| {
+                        stop.update(cx, |app, cx| app.stop_computer_use(cx));
+                    })
+                    .debug_selector(|| "computer-dock-stop".to_string()),
+            );
+        }
+        actions
+    }
+
+    /// The live band on the composer tray: thumbnail (a click enlarges it),
+    /// what the agent controls and its last action, then Enlarge, Open app
+    /// and Stop. `None` while the session has no app control to show.
+    pub(super) fn computer_live_band(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let shown = self.computer_dock_has_content() && !self.settings_open;
+        self.computer_band_shown.set(shown);
+        if !shown {
             return None;
         }
-        let open = self.computer_dock_visible(cx);
-        Some(
-            header_icon_button(
-                "header-computer",
-                &theme,
-                open,
+        let theme = *theme::get(cx);
+        let radius = crate::theme::tokens::Radius::Medium.px(&theme);
+        // Bespoke: the thumbnail is a 16:10 preview sized to read a window's
+        // layout at a glance without taking the transcript's room; no token
+        // names a picture's box.
+        let thumb_h = px(72.);
+        let thumb_w = px(116.);
+        let enlarge = cx.entity();
+        let thumb = div()
+            .id("computer-live-thumb")
+            .debug_selector(|| "computer-live-thumb".to_string())
+            .flex_none()
+            .w(thumb_w)
+            .h(thumb_h)
+            .rounded(radius)
+            .overflow_hidden()
+            .bg(theme.surface_secondary)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .tip(tr!("computer_dock.enlarge"))
+            .on_click(move |_, _, cx| {
+                enlarge.update(cx, |app, cx| app.enlarge_computer_view(cx));
+            })
+            .child(self.computer_frame(theme, radius).unwrap_or_else(|| {
                 icon(
                     "icons/monitor.svg",
-                    ButtonSize::Medium.icon_size().px(&theme),
-                    if open {
-                        theme.text_primary
-                    } else {
-                        theme.text_secondary
-                    },
-                ),
+                    IconSize::Medium.px(&theme),
+                    theme.text_muted,
+                )
+                .into_any_element()
+            }));
+        let stopped_only = !self.computer_stoppable();
+        let grow = cx.entity();
+        let mut actions = self.computer_view_actions(theme, cx).child(
+            IconButton::new("computer-view-enlarge", "icons/arrow-expand.svg")
+                .tip(tr!("computer_dock.enlarge"))
+                .on_click(&theme, move |_, _, cx| {
+                    grow.update(cx, |app, cx| app.enlarge_computer_view(cx));
+                })
+                .debug_selector(|| "computer-view-enlarge".to_string()),
+        );
+        if stopped_only {
+            let dismiss = cx.entity();
+            actions = actions.child(
+                IconButton::new("computer-view-dismiss", "icons/x.svg")
+                    .tip(tr!("common.close"))
+                    .on_click(&theme, move |_, _, cx| {
+                        dismiss.update(cx, |app, cx| app.dismiss_computer_band(cx));
+                    })
+                    .debug_selector(|| "computer-view-dismiss".to_string()),
+            );
+        }
+        Some(
+            div()
+                .id("computer-live-band")
+                .debug_selector(|| "computer-live-band".to_string())
+                .w_full()
+                .px(DynamicSpacing::Base12.px(&theme))
+                .py(DynamicSpacing::Base08.px(&theme))
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base12.px(&theme))
+                .child(thumb)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(DynamicSpacing::Base02.px(&theme))
+                        .child(
+                            div()
+                                .debug_selector(|| "computer-live-title".to_string())
+                                .truncate()
+                                .text_size(TextSize::Small.px(&theme))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text_primary)
+                                .child(self.computer_view_title()),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "computer-dock-state".to_string())
+                                .truncate()
+                                .text_size(TextSize::Small.px(&theme))
+                                .text_color(theme.text_muted)
+                                .child(self.computer_view_detail()),
+                        ),
+                )
+                .child(actions)
+                .into_any_element(),
+        )
+    }
+
+    /// The enlarged live view: one card over the window's media scrim with
+    /// the title, the window switcher, the live frame and the band's
+    /// actions; Shrink (or Escape) goes back to the band. `None` unless
+    /// enlarged.
+    pub(super) fn render_computer_enlarged(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if !self.computer_enlarged_visible(cx) {
+            return None;
+        }
+        let theme = *theme::get(cx);
+        let windows = &self.computer_preview.windows;
+        let shrink = cx.entity();
+        let header = div()
+            .debug_selector(|| "computer-enlarged-header".to_string())
+            .flex_none()
+            .w_full()
+            .h(px(super::session::SESSION_DETAILS_HEADER_H))
+            .flex()
+            .items_center()
+            .gap(DynamicSpacing::Base08.px(&theme))
+            .pl(DynamicSpacing::Base16.px(&theme))
+            .pr(DynamicSpacing::Base08.px(&theme))
+            .border_b_1()
+            .border_color(theme.hairline())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_baseline()
+                    .gap(DynamicSpacing::Base08.px(&theme))
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(relative(0.6))
+                            .truncate()
+                            .text_size(TextSize::Small.px(&theme))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text_primary)
+                            .child(self.computer_view_title()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(TextSize::Small.px(&theme))
+                            .text_color(theme.text_muted)
+                            .child(self.computer_view_detail()),
+                    ),
             )
-            .debug_selector(|| "header-computer".into())
-            .tip(if open {
-                tr!("computer_dock.hide")
-            } else {
-                tr!("computer_dock.show")
-            })
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    this.menu_dismissed_at.clear();
-                    this.toggle_computer_dock(cx);
-                }),
-            ),
+            .child(self.computer_view_actions(theme, cx))
+            .child(
+                IconButton::new("computer-view-shrink", "icons/arrow-shrink.svg")
+                    .tip(tr!("computer_dock.shrink"))
+                    .on_click(&theme, move |_, _, cx| {
+                        shrink.update(cx, |app, cx| {
+                            app.shrink_computer_view(cx);
+                        });
+                    })
+                    .debug_selector(|| "computer-view-shrink".to_string()),
+            );
+        let radius = crate::theme::tokens::Radius::Medium.px(&theme);
+        let body = match self.computer_frame(theme, radius) {
+            Some(frame) => div()
+                .debug_selector(|| "computer-dock-frame".to_string())
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .p(DynamicSpacing::Base12.px(&theme))
+                .child(frame),
+            None => div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(DynamicSpacing::Base16.px(&theme))
+                .child(
+                    div()
+                        .text_size(TextSize::Small.px(&theme))
+                        .text_color(theme.text_muted)
+                        .text_align(TextAlign::Center)
+                        .child(self.computer_view_detail()),
+                ),
+        };
+        let card = crate::ui::dialog::modal_card(&theme)
+            .debug_selector(|| "computer-enlarged".to_string())
+            .size_full()
+            .child(header)
+            .children((!windows.is_empty()).then(|| self.computer_window_switcher(theme, windows, cx)))
+            .child(body);
+        Some(
+            div()
+                .id("computer-enlarged-layer")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(theme.scrim_media())
+                .p(DynamicSpacing::Base32.px(&theme))
+                .flex()
+                .child(card)
+                .into_any_element(),
         )
     }
 }
@@ -859,6 +981,8 @@ mod tests {
         loop {
             let done = cx.update(|cx| {
                 app.update(cx, |app, cx| {
+                    // What a render does: the tray builds the band (or not).
+                    let _ = app.computer_live_band(cx);
                     app.tick_computer_use(cx);
                     step(app, cx)
                 })
@@ -944,7 +1068,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_first_grant_opens_the_dock_and_closes_review(cx: &mut gpui::TestAppContext) {
+    fn a_grant_shows_the_band_and_never_takes_the_right_dock(cx: &mut gpui::TestAppContext) {
         let app = new_app(cx);
         let (_dir, mut guard) = granted_host("");
         cx.update(|cx| {
@@ -953,28 +1077,20 @@ mod tests {
                 app.computer = guard.host.take();
             });
         });
-        until(cx, &app, "the dock opens", |app, cx| {
-            app.computer_dock_visible(cx)
+        until(cx, &app, "the band shows", |app, _| {
+            app.computer_band_shown.get()
         });
         cx.update(|cx| {
             app.update(cx, |app, cx| {
-                assert!(!app.sidepane.read(cx).is_open(), "Review gives up the slot");
-                assert!(!app.subagent_dock_visible(cx));
-                // Hidden by the reader: a later grant does not reopen it.
-                app.close_computer_dock(cx);
-                app.apply_computer_events(vec![HostEvent::Granted(Vec::new())], cx);
-                assert!(!app.computer_dock_visible(cx), "it opens itself once");
-                app.toggle_computer_dock(cx);
-                assert!(app.computer_dock_visible(cx), "the chip opens it");
-                // Opening Review takes the slot back.
-                app.open_review(cx);
+                assert!(app.sidepane.read(cx).is_open(), "Review keeps the slot");
+                assert!(!app.computer_enlarged_visible(cx), "not enlarged by itself");
+                app.enlarge_computer_view(cx);
+                assert!(app.computer_enlarged_visible(cx));
+                assert!(app.computer_view_shown(cx));
+                assert!(app.shrink_computer_view(cx), "Escape stops at the view");
+                assert!(!app.shrink_computer_view(cx), "and only once");
+                assert!(app.sidepane.read(cx).is_open(), "Review never moved");
             });
-        });
-        cx.run_until_parked();
-        cx.update(|cx| {
-            let app = app.read(cx);
-            assert!(!app.computer_dock_visible(cx));
-            assert!(!app.computer_dock_open);
         });
     }
 
@@ -1016,19 +1132,19 @@ mod tests {
                 app.computer = guard.host.take();
             });
         });
-        until(cx, &app, "the dock opens", |app, cx| {
-            app.computer_dock_visible(cx)
+        until(cx, &app, "the band shows", |app, _| {
+            app.computer_band_shown.get()
         });
         (app, session)
     }
 
     #[gpui::test]
-    fn a_hidden_dock_stays_hidden_when_the_session_returns(cx: &mut gpui::TestAppContext) {
+    fn the_view_state_parks_with_the_session(cx: &mut gpui::TestAppContext) {
         let (dir, mut guard) = granted_host("");
         let (app, session) = app_on_session(cx, dir.path(), &mut guard);
         cx.update(|cx| {
             app.update(cx, |app, cx| {
-                app.close_computer_dock(cx);
+                app.enlarge_computer_view(cx);
                 app.park_active_session();
                 assert!(
                     !app.computer_dock_has_content(),
@@ -1037,8 +1153,8 @@ mod tests {
                 app.switch_to_session(session.clone(), true, cx);
                 assert!(app.computer_dock_has_content(), "and came back with it");
                 assert!(
-                    !app.computer_dock_visible(cx),
-                    "coming back must not pop the hidden dock open"
+                    !app.computer_enlarged_visible(cx),
+                    "switching sessions shrinks the enlarged view"
                 );
                 assert_eq!(
                     app.computer_dock.steps(),
@@ -1097,7 +1213,7 @@ mod tests {
             .expect("the window");
         cx.run_until_parked();
         until(cx, &app, "unwanted", |app, cx| {
-            app.computer_dock_open && !app.computer_preview.wanted && !main_window_shown(cx).0
+            !app.computer_preview.wanted && !main_window_shown(cx).0
         });
         cx.update(|cx| {
             let app = app.read(cx);
@@ -1140,9 +1256,11 @@ mod tests {
                 Status::Idle,
                 "the old frame stays hidden"
             );
+            assert!(app.computer_frame(Theme::for_id(ThemeId::Orbit), px(4.)).is_none());
             assert_eq!(
-                app.computer_dock_state_line().as_deref(),
-                Some("Waiting for the agent's first action")
+                app.computer_view_detail(),
+                "Step 1 · Looked at TextEdit",
+                "the band keeps the session's step while it waits"
             );
         });
     }
@@ -1269,8 +1387,8 @@ mod tests {
         cx.update(|cx| {
             app.update(cx, |app, _| app.computer = guard.host.take());
         });
-        until(cx, &app, "the dock opens", |app, cx| {
-            app.computer_dock_visible(cx)
+        until(cx, &app, "the band shows", |app, _| {
+            app.computer_band_shown.get()
         });
         cx.update(|cx| {
             app.update(cx, |app, cx| {
@@ -1278,11 +1396,17 @@ mod tests {
                 app.stop_computer_use(cx);
                 assert!(app.computer.as_ref().unwrap().granted().is_empty());
                 assert!(!app.computer_dock.granted());
-                assert!(app.computer_dock_visible(cx), "the dock stays to say so");
+                assert!(app.computer_dock_has_content(), "the band stays to say so");
             });
         });
         until(cx, &app, "the stop is shown", |app, _| {
-            app.computer_dock_state_line().as_deref() == Some("Stopped")
+            app.computer_view_detail() == "Stopped"
+        });
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.dismiss_computer_band(cx);
+                assert!(!app.computer_dock_has_content(), "Close removes the band");
+            });
         });
         drop(dir);
     }
@@ -1299,31 +1423,37 @@ mod tests {
             app.update(cx, |app, _| app.computer = guard.host.take());
         });
         until(cx, &app, "the window is gone", |app, _| {
-            app.computer_dock_state_line().as_deref() == Some("The window closed")
+            app.computer_view_detail() == "The window closed"
         });
         let cx = cx.add_empty_window();
         let viewport = gpui::size(px(1400.), px(900.));
         let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
-        assert!(cx.debug_bounds("right-dock-computer").is_some(), "the dock");
-        assert!(cx.debug_bounds("right-dock-computer-header").is_some());
+        assert!(cx.debug_bounds("composer-tray").is_some(), "on the tray");
+        assert!(cx.debug_bounds("computer-live-band").is_some(), "the band");
+        assert!(cx.debug_bounds("computer-live-thumb").is_some());
         assert!(cx.debug_bounds("computer-dock-stop").is_some(), "Stop");
+        assert!(cx.debug_bounds("computer-view-enlarge").is_some());
+        assert!(
+            cx.debug_bounds("computer-dock-state").is_some(),
+            "the reason line"
+        );
+        assert!(cx.debug_bounds("computer-enlarged").is_none());
+        // Nothing of it in the side panels or the top bar.
+        assert!(cx.debug_bounds("side-pane").is_none());
+        assert!(cx.debug_bounds("header-computer").is_none(), "no top-bar chip");
+
+        cx.update(|_, cx| app.update(cx, |app, cx| app.enlarge_computer_view(cx)));
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        assert!(cx.debug_bounds("computer-enlarged").is_some(), "enlarged");
+        assert!(cx.debug_bounds("computer-enlarged-header").is_some());
+        assert!(cx.debug_bounds("computer-view-shrink").is_some());
         // The only window is gone, so it left the switcher, and a switcher
         // with no window to pin is not shown.
         assert!(
             cx.debug_bounds("computer-dock-windows").is_none(),
             "no switcher"
         );
-        assert!(
-            cx.debug_bounds("computer-dock-state").is_some(),
-            "the reason line"
-        );
         assert!(cx.debug_bounds("computer-dock-frame").is_none(), "no frame");
-        assert!(cx.debug_bounds("computer-dock-footer").is_some(), "Step 1");
-        assert!(
-            cx.debug_bounds("header-computer").is_some(),
-            "the top-bar chip"
-        );
-        assert!(cx.debug_bounds("side-pane").is_none());
     }
 
     #[test]

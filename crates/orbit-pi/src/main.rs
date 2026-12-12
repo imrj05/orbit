@@ -120,6 +120,7 @@ mod remote_hosts;
 mod remote_sessions;
 mod repository_clone;
 mod review;
+mod review_image;
 mod rewind;
 mod rewind_picker;
 mod right_dock;
