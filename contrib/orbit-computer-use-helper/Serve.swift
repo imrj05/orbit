@@ -9,6 +9,17 @@ import ScreenCaptureKit
 // identity and its own TCC grants before every command, and exits when stdin closes or
 // the parent dies (the watchdog in `main`).
 
+extension NSApplication {
+    // The helper bundle declares LSUIElement, so it already runs as an accessory
+    // app. macOS (seen on 27.2) can answer false to setActivationPolicy(.accessory)
+    // for such a bundle although nothing needs to change, and treating that as
+    // "no interactive desktop" stopped every computer-use command before it ran.
+    // Only a policy that really is something else must be (and can be) changed.
+    func becomeAccessory() -> Bool {
+        activationPolicy() == .accessory || setActivationPolicy(.accessory)
+    }
+}
+
 // The fixed wire error set. Nothing else is ever sent as `error`.
 enum ServeError: String, Error {
     case notGranted = "not_granted", windowGone = "window_gone", permissionScreen = "permission_screen",
@@ -297,7 +308,11 @@ private struct InstalledApp {
     // Called from `main` after the watchdog is armed. Never returns.
     static func run() -> Never {
         let app = NSApplication.shared
-        guard app.setActivationPolicy(.accessory) else { exit(1) }
+        guard app.becomeAccessory() else {
+            // The host pipes stderr into the `internal` reply it raises.
+            try? FileHandle.standardError.write(contentsOf: Data("No interactive desktop.\n".utf8))
+            exit(1)
+        }
         // stdin is read off the main thread; each line hops to the main queue in order.
         Thread.detachNewThread { @Sendable in
             while let line = readLine(strippingNewline: true) {

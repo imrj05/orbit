@@ -49,3 +49,4 @@ orbit-update.pem
 .agents/skills/*
 !.agents/skills/orbit-design/
 !.agents/skills/orbit-design/SKILL.md
+.openbitfun/
