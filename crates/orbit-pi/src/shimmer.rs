@@ -5,7 +5,7 @@
 
 use gpui::{
     point, relative, App, Bounds, ContentMask, Element, GlobalElementId, Hsla, InspectorElementId,
-    IntoElement, LayoutId, Pixels, SharedString, Style, TextRun, Window, WrappedLine,
+    LayoutId, Pixels, SharedString, Style, TextRun, TruncateFrom, Window, WrappedLine,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -31,13 +31,6 @@ impl ShimmerText {
             highlight,
             phase: 0.0,
         }
-    }
-}
-
-impl IntoElement for ShimmerText {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
@@ -91,11 +84,17 @@ impl Element for ShimmerText {
         // Truncate to the row width with gpui's own helper, so the ellipsis
         // matches the rest of the UI. These runs are only shaped for glyph
         // geometry; the painted colors are rebuilt below.
-        let mut runs = vec![run(self.text.len(), self.base)];
-        let display = window
+        let runs = [run(self.text.len(), self.base)];
+        let (display, runs) = window
             .text_system()
             .line_wrapper(font.clone(), font_size)
-            .truncate_line(self.text.clone(), bounds.size.width, "\u{2026}", &mut runs);
+            .truncate_line(
+                self.text.clone(),
+                bounds.size.width,
+                "\u{2026}",
+                &runs,
+                TruncateFrom::End,
+            );
 
         let Ok(measured) =
             window
@@ -127,7 +126,7 @@ impl Element for ShimmerText {
         window
             .text_system()
             .shape_text(display, font_size, &colored, None, None)
-            .map(|lines| lines.to_vec())
+            .map(|lines| lines.into_vec())
             .unwrap_or_default()
     }
 

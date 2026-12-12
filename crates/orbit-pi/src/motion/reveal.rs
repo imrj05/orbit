@@ -5,7 +5,7 @@
 //! eye reads the card as arriving from the control that opened it.
 
 use gpui::{
-    point, px, Animation, AnimationExt, AnyElement, Corner, ElementId, IntoElement, Pixels, Point,
+    point, px, Animation, AnimationExt, AnyElement, Anchor, ElementId, IntoElement, Pixels, Point,
     SharedString, Styled,
 };
 
@@ -21,7 +21,7 @@ use crate::theme::Theme;
 /// and 1 at rest.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Travel {
-    pub(crate) corner: Corner,
+    pub(crate) corner: Anchor,
     pub(crate) distance: Pixels,
 }
 
@@ -29,7 +29,7 @@ impl Travel {
     /// The menu travel `DESIGN.md` names for popovers and dialogs.
     pub(crate) const DISTANCE: Pixels = px(8.0);
 
-    pub(crate) fn new(corner: Corner) -> Self {
+    pub(crate) fn new(corner: Anchor) -> Self {
         Self {
             corner,
             distance: Self::DISTANCE,
@@ -41,8 +41,9 @@ impl Travel {
         // Vertical only: every menu opens above or below its control, and a
         // sideways drift reads as sliding rather than arriving.
         let y = match self.corner {
-            Corner::TopLeft | Corner::TopRight => -1.0,
-            Corner::BottomLeft | Corner::BottomRight => 1.0,
+            Anchor::TopLeft | Anchor::TopCenter | Anchor::TopRight => -1.0,
+            Anchor::BottomLeft | Anchor::BottomCenter | Anchor::BottomRight => 1.0,
+            Anchor::LeftCenter | Anchor::RightCenter => 0.0,
         };
         point(px(0.0), self.distance * remaining * y)
     }
@@ -63,7 +64,7 @@ pub(crate) fn enter<T>(
     name: impl Into<SharedString>,
     theme: &Theme,
     role: Motion,
-    corner: Option<Corner>,
+    corner: Option<Anchor>,
 ) -> AnyElement
 where
     T: Styled + IntoElement + 'static,
@@ -139,10 +140,10 @@ mod tests {
     #[test]
     fn travel_moves_a_card_out_of_its_anchor_and_rests_at_zero() {
         for (corner, direction) in [
-            (Corner::TopLeft, -1.0),
-            (Corner::TopRight, -1.0),
-            (Corner::BottomLeft, 1.0),
-            (Corner::BottomRight, 1.0),
+            (Anchor::TopLeft, -1.0),
+            (Anchor::TopRight, -1.0),
+            (Anchor::BottomLeft, 1.0),
+            (Anchor::BottomRight, 1.0),
         ] {
             let travel = Travel::new(corner);
             assert_eq!(
@@ -163,7 +164,7 @@ mod tests {
 
     #[test]
     fn an_entrance_fades_from_nothing_and_settles_at_rest() {
-        let travel = Travel::new(Corner::BottomLeft);
+        let travel = Travel::new(Anchor::BottomLeft);
         let (opacity, offset) = entrance_frame(0.0, Some(travel));
         assert_eq!(opacity, 0.0, "a surface starts invisible");
         assert_eq!(
@@ -221,7 +222,7 @@ mod tests {
             cx.new(|_| Probe {
                 theme,
                 arriving: false,
-            })
+            }).into_element()
         });
         let resting = cx.debug_bounds("arrive-inner").expect("the box lays out");
 
@@ -230,7 +231,7 @@ mod tests {
             cx.new(|_| Probe {
                 theme,
                 arriving: true,
-            })
+            }).into_element()
         });
         let arriving = cx.debug_bounds("arrive-inner").expect("the box lays out");
 

@@ -263,7 +263,7 @@ fn circle_stroke(
     cy: Pixels,
     radius: Pixels,
     stroke: Pixels,
-) -> anyhow::Result<gpui::Path<Pixels>> {
+) -> anyhow::Result<gpui::Path> {
     // Two semicircles: a single 360° SVG arc is degenerate (start == end).
     let mut builder = PathBuilder::stroke(stroke);
     builder.move_to(point(cx, cy - radius));
@@ -290,7 +290,7 @@ fn arc_stroke(
     radius: Pixels,
     fraction: f32,
     stroke: Pixels,
-) -> anyhow::Result<gpui::Path<Pixels>> {
+) -> anyhow::Result<gpui::Path> {
     // 12 o'clock, clockwise. `sweep = true` is SVG clockwise.
     let start = point(cx, cy - radius);
     let angle = fraction * std::f32::consts::TAU;

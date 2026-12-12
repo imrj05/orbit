@@ -2231,6 +2231,7 @@ impl Theme {
     /// border under a broad shadow reads as a ghost card).
     pub fn composer_shadow(self) -> Vec<BoxShadow> {
         vec![BoxShadow {
+            inset: false,
             color: self.shadow_contact,
             offset: point(px(0.), px(2.)),
             blur_radius: px(10.),

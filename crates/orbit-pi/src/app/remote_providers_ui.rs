@@ -1024,7 +1024,7 @@ fn machine_menu(
             })
         })
         .child(body);
-    anchored_menu(Corner::TopLeft, point(
+    anchored_menu(Anchor::TopLeft, point(
             px(0.),
             ButtonSize::Large.height(&theme) + crate::theme::tokens::popover::MENU_OFFSET,
         ), popup)

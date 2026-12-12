@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/imrj05/orbit/actions/workflows/ci.yml/badge.svg)](https://github.com/imrj05/orbit/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.94%2B-orange.svg)](https://rustup.rs/)
+[![Rust](https://img.shields.io/badge/rust-1.100.1-orange.svg)](https://rustup.rs/)
 
 ![Orbit's banner: the headline "A native workbench for the pi coding agent", the tagline "Chat, review, and commit in one window — the same sessions as the terminal", and macOS, Windows, and Linux listed, beside a screenshot of Orbit's New task page with its projects sidebar, an orbit workspace picker, and the composer set to Build, deepseek-v4.1-flash:1017, and High thinking.](marketing/public/app-preview.webp)
 
@@ -186,6 +186,10 @@ Extract the release tarball into its own `orbit-pi` or `orbit-pi-*` directory an
 
 ## Structure
 
+Source builds use Rust **1.100.1** (`rust-toolchain.toml`). Orbit pins GPUI core
+and `gpui_platform` to **0.3.0**. The platform crate selects native font and
+shader support on macOS and Wayland and X11 on Linux.
+
 ```
 ┌───────────────────────────────────────────┐
 │  Orbit (Rust) — GPUI, Metal-rendered UI   │
@@ -204,7 +208,7 @@ Extract the release tarball into its own `orbit-pi` or `orbit-pi-*` directory an
 └───────────────────────────────────────────┘
 ```
 
-Orbit spawns the `pi` CLI as a child process per open session and speaks its RPC protocol: JSON requests on stdin, JSON-line events on stdout (text/thinking deltas, tool calls, question dialogs, settle signals). Everything user-facing is painted by GPUI on Metal — no DOM, no CSS, no browser engine. The agent runtime stays `pi` itself, so the model catalog, thinking levels, and persistence remain pi's own.
+Orbit spawns the `pi` CLI as a child process per open session and speaks its RPC protocol: JSON requests on stdin, JSON-line events on stdout (text/thinking deltas, tool calls, question dialogs, settle signals). Everything user-facing is painted by GPUI (Metal on macOS) — no DOM, no CSS, no browser engine. The agent runtime stays `pi` itself, so the model catalog, thinking levels, and persistence remain pi's own.
 
 ### Project layout
 

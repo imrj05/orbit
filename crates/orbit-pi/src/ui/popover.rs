@@ -10,7 +10,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    anchored, deferred, div, AnchoredPositionMode, AnyElement, App, Corner, InteractiveElement,
+    anchored, deferred, div, AnchoredPositionMode, AnyElement, App, Anchor, InteractiveElement,
     IntoElement, MouseDownEvent, ParentElement, Pixels, Point, SharedString, Styled, Window,
 };
 
@@ -122,7 +122,7 @@ impl<E: InteractiveElement> PopoverExt for E {}
 /// window margin. A menu that measures in window space cannot flip, so it takes
 /// [`anchored_popover_in_window`] instead and does not snap.
 pub(crate) fn anchored_popover(
-    corner: Corner,
+    corner: Anchor,
     offset: Point<Pixels>,
     popup: impl IntoElement + 'static,
     id: impl Into<SharedString>,
@@ -138,7 +138,7 @@ pub(crate) fn anchored_popover(
 /// is what `Travel` is for; it reads as arriving rather than as popping.
 pub(crate) fn anchored_popover_on(
     role: Motion,
-    corner: Corner,
+    corner: Anchor,
     offset: Point<Pixels>,
     popup: impl IntoElement + 'static,
     id: impl Into<SharedString>,
@@ -198,8 +198,8 @@ pub(crate) fn dropdown_below_on(
 ) -> AnyElement {
     let anchor = div().absolute().bottom_0().size(gpui::px(0.));
     let (anchor, corner) = match align {
-        DropdownAlign::Start => (anchor.left_0(), Corner::TopLeft),
-        DropdownAlign::End => (anchor.right_0(), Corner::TopRight),
+        DropdownAlign::Start => (anchor.left_0(), Anchor::TopLeft),
+        DropdownAlign::End => (anchor.right_0(), Anchor::TopRight),
     };
     anchor
         .child(anchored_popover_on(
@@ -225,7 +225,7 @@ pub(crate) fn column_menu(
     theme: &Theme,
 ) -> AnyElement {
     anchored_popover(
-        Corner::BottomLeft,
+        Anchor::BottomLeft,
         gpui::point(gpui::px(0.), -crate::theme::tokens::popover::MENU_OFFSET),
         menu,
         id,
@@ -245,8 +245,8 @@ pub(crate) fn dropdown_above(
 ) -> AnyElement {
     let anchor = div().absolute().top_0().size(gpui::px(0.));
     let (anchor, corner) = match align {
-        DropdownAlign::Start => (anchor.left_0(), Corner::BottomLeft),
-        DropdownAlign::End => (anchor.right_0(), Corner::BottomRight),
+        DropdownAlign::Start => (anchor.left_0(), Anchor::BottomLeft),
+        DropdownAlign::End => (anchor.right_0(), Anchor::BottomRight),
     };
     anchor
         .child(anchored_popover(
@@ -266,13 +266,13 @@ pub(crate) fn dropdown_above(
 /// the pointer has no edge to travel from, and the keyboard twin matches it.
 pub(crate) fn row_menu(
     at: Option<Point<Pixels>>,
-    corner: Corner,
+    corner: Anchor,
     below: Pixels,
     popup: impl IntoElement + 'static,
 ) -> AnyElement {
     match at {
         Some(at) => anchored()
-            .anchor(Corner::TopLeft)
+            .anchor(Anchor::TopLeft)
             .position(at)
             .snap_to_window_with_margin(popover::WINDOW_MARGIN)
             .child(deferred(popup))
@@ -286,7 +286,7 @@ pub(crate) fn row_menu(
 /// no entrance motion (a hover card, a filter panel, a host menu). For a menu
 /// that should travel out of its trigger, use [`anchored_popover`].
 pub(crate) fn anchored_menu(
-    corner: Corner,
+    corner: Anchor,
     offset: Point<Pixels>,
     popup: impl IntoElement + 'static,
 ) -> AnyElement {
@@ -319,7 +319,7 @@ pub(crate) fn anchored_popover_at(
 /// Anchor a popover measured in window space. No snap: the position is
 /// absolute, and sliding it would move the menu away from its trigger.
 pub(crate) fn anchored_popover_in_window(
-    corner: Corner,
+    corner: Anchor,
     offset: Point<Pixels>,
     popup: impl IntoElement + 'static,
     id: impl Into<SharedString>,
@@ -352,7 +352,7 @@ where
 /// so the card reads as arriving from the control that opened it. Dismissal
 /// stays instant — a menu that lingers after a click is a tax on the next one.
 pub(crate) fn popover_enter_from<E>(
-    corner: Corner,
+    corner: Anchor,
     id: impl Into<SharedString>,
     el: E,
     theme: &Theme,

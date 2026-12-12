@@ -120,7 +120,7 @@ fn the_comment_field_answers_enter_escape_and_backspace(cx: &mut gpui::TestAppCo
         cx.draw(
             gpui::point(px(0.), px(0.)),
             gpui::size(px(1000.), px(800.)),
-            move |_, _| app,
+            move |_, _| app.into_element(),
         );
     };
     draw(&app, cx);
@@ -148,7 +148,7 @@ fn the_comment_field_answers_enter_escape_and_backspace(cx: &mut gpui::TestAppCo
     });
 
     // An edit Escape undoes; the quote stays.
-    cx.update(|window, cx| app.read(cx).annotations[0].comment.read(cx).focus(window));
+    cx.update(|window, cx| app.read(cx).annotations[0].comment.read(cx).focus_handle(cx).focus(window, cx));
     draw(&app, cx);
     cx.simulate_input("!!");
     draw(&app, cx);
@@ -167,7 +167,7 @@ fn the_comment_field_answers_enter_escape_and_backspace(cx: &mut gpui::TestAppCo
             app.annotations[0]
                 .comment
                 .update(cx, |input, cx| input.set_text("x", cx));
-            app.annotations[0].comment.read(cx).focus(window);
+            app.annotations[0].comment.read(cx).focus_handle(cx).focus(window, cx);
         });
     });
     draw(&app, cx);

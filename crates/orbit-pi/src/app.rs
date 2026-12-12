@@ -33,7 +33,7 @@ use base64::Engine as _;
 use gpui::{
     anchored, deferred, div, img, linear_color_stop, linear_gradient, point, prelude::*, px,
     relative, uniform_list, AnchoredPositionMode, Animation, AnimationExt, AnyElement, App,
-    ClickEvent, ClipboardItem, Context, Corner, DragMoveEvent, ElementId, Entity, ExternalPaths,
+    ClickEvent, ClipboardItem, Context, Anchor, DragMoveEvent, ElementId, Entity, ExternalPaths,
     FocusHandle, Focusable, FontWeight, Hsla, Image, ImageSource, IntoElement, ListAlignment,
     ListState, MouseButton, MouseDownEvent, MouseUpEvent, ObjectFit, PathPromptOptions, Pixels,
     Point, Render, ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement,
@@ -1822,6 +1822,8 @@ impl Attachment {
             gpui::ImageFormat::Bmp => "bmp",
             gpui::ImageFormat::Svg => "svg",
             gpui::ImageFormat::Tiff => "tiff",
+            gpui::ImageFormat::Ico => "ico",
+            gpui::ImageFormat::Pnm => "pnm",
         };
         Self::from_bytes(
             tr!("app.pasted_image", index = index + 1, ext = ext),
@@ -2361,7 +2363,7 @@ impl OrbitApp {
                     modifiers.platform
                 };
                 if keystroke.key != "c"
-                    || !modifiers.secondary()
+                    || !modifiers.secondary(cx)
                     || modifiers.shift
                     || modifiers.alt
                     || extra_modifier
@@ -3346,7 +3348,7 @@ impl OrbitApp {
         // the window usually was frontmost when the user closed it — which
         // would keep a run that settles with no window open from notifying.
         let this = cx.weak_entity();
-        let closed = cx.on_window_closed(move |cx| {
+        let closed = cx.on_window_closed(move |cx, _| {
             this.update(cx, |app, _| app.window_active = false).ok();
         });
         // A surface hands focus back to its opener (`ReturnFocus`), which may
@@ -3354,7 +3356,7 @@ impl OrbitApp {
         // With nothing focused the keyboard would reach no handler, so the
         // composer takes it.
         let focus_lost = cx.on_focus_lost(window, |app, window, cx| {
-            app.input.read(cx).focus(window);
+            app.input.read(cx).focus_handle(cx).focus(window, cx);
         });
         let settings_nav = cx.on_focus_in(&self.settings_nav_focus, window, |app, _, cx| {
             app.settings_nav_scroll.scroll_to_item(app.settings_nav_cursor);
@@ -3423,7 +3425,7 @@ impl OrbitApp {
             }));
         });
         let this = cx.weak_entity();
-        let closed = cx.on_window_closed(move |cx| {
+        let closed = cx.on_window_closed(move |cx, _| {
             this.update(cx, |app, _| app.flush_window_state()).ok();
         });
         let quit = cx.on_app_quit(|app, _| {

@@ -1705,7 +1705,7 @@ impl GitPanel {
                 })
                 .await;
             let prompt = fix_checks_prompt(&url, &head, &logs, &others);
-            let _ = this.update_in(cx, |panel, window, cx| {
+            Self::update_in_origin(this, cx, |panel, window, cx| {
                 panel.pr_busy = false;
                 cx.notify();
                 // Deferred: starting a task updates the app, which owns
@@ -1714,6 +1714,18 @@ impl GitPanel {
             });
         })
         .detach();
+    }
+
+    // WeakEntity::update_in looks up the panel's current window, which may
+    // be absent if the user switched pages while the GitHub job ran.
+    fn update_in_origin(
+        this: gpui::WeakEntity<Self>,
+        cx: &mut gpui::AsyncWindowContext,
+        update: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        let _ = cx.update(|window, cx| {
+            let _ = this.update(cx, |panel, cx| update(panel, window, cx));
+        });
     }
 
     // ── GitHub dropdowns: Agent menus and "for me" filters ─────────────
@@ -1994,7 +2006,7 @@ impl GitPanel {
                     Ok::<String, String>(branch)
                 })
                 .await;
-            let _ = this.update_in(cx, |panel, window, cx| {
+            Self::update_in_origin(this, cx, |panel, window, cx| {
                 panel.operation_busy = false;
                 match result {
                     Ok(branch) => {
@@ -2044,7 +2056,7 @@ impl GitPanel {
                 .background_executor()
                 .spawn(async move { gh::review_threads(&owner, &name, number) })
                 .await;
-            let _ = this.update_in(cx, |panel, window, cx| {
+            Self::update_in_origin(this, cx, |panel, window, cx| {
                 panel.pr_busy = false;
                 match result {
                     Ok(threads) if threads.is_empty() => {
@@ -3157,7 +3169,7 @@ impl GitPanel {
                     };
                     if opening {
                         this.clear_branch_filter(cx);
-                        window.focus(&this.branch_filter.read(cx).focus_handle(cx));
+                        window.focus(&this.branch_filter.read(cx).focus_handle(cx), cx);
                     }
                     cx.notify();
                 }),
@@ -3741,8 +3753,8 @@ impl GitPanel {
             .track_scroll(&self.list_scroll)
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, _| {
-                    window.focus(&this.list_focus);
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    window.focus(&this.list_focus, cx);
                 }),
             )
             .on_action(cx.listener(|this, _: &crate::GitListPrev, _, cx| {
@@ -4493,12 +4505,12 @@ impl GitPanel {
             // The click that dismissed the menu was this chip: the editor held
             // focus before the popup opened, so give it back instead of leaving
             // it on the now-hidden search field.
-            self.message.read(cx).focus_handle(cx).focus(window);
+            self.message.read(cx).focus_handle(cx).focus(window, cx);
             return;
         }
         if self.commit_model_menu_open {
             self.close_commit_model_menu(cx);
-            self.message.read(cx).focus_handle(cx).focus(window);
+            self.message.read(cx).focus_handle(cx).focus(window, cx);
             return;
         }
         self.commit_model_menu_open = true;
@@ -4509,7 +4521,7 @@ impl GitPanel {
         self.commit_model_highlight = self.commit_model_selected_row(&rows).unwrap_or(0);
         self.commit_model_scroll
             .scroll_to_item(self.commit_model_highlight);
-        window.focus(&self.commit_model_filter.read(cx).focus_handle(cx));
+        window.focus(&self.commit_model_filter.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -4562,7 +4574,7 @@ impl GitPanel {
             });
         self.commit_model.persist();
         self.commit_model_menu_open = false;
-        self.message.read(cx).focus_handle(cx).focus(window);
+        self.message.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -4612,7 +4624,7 @@ impl GitPanel {
             .on_mouse_up(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_action(cx.listener(|this, _: &crate::PickerCancel, window, cx| {
                 this.close_commit_model_menu(cx);
-                this.message.read(cx).focus_handle(cx).focus(window);
+                this.message.read(cx).focus_handle(cx).focus(window, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::PickerConfirm, window, cx| {
                 this.confirm_commit_model(window, cx)
@@ -5000,7 +5012,7 @@ impl GitPanel {
         self.branch_more_open = false;
         self.menu_dismissed_at.arm();
         let focus = self.branch_input.read(cx).focus_handle(cx);
-        window.focus(&focus);
+        window.focus(&focus, cx);
         cx.notify();
     }
 
@@ -5151,7 +5163,7 @@ impl GitPanel {
         }
         self.branch_menu_open = opening;
         if opening {
-            window.focus(&self.branch_filter.read(cx).focus_handle(cx));
+            window.focus(&self.branch_filter.read(cx).focus_handle(cx), cx);
         }
         cx.notify();
     }
@@ -6368,7 +6380,7 @@ impl GitPanel {
                     .on_mouse_up(
                         gpui::MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
-                            this.message.read(cx).focus_handle(cx).focus(window);
+                            this.message.read(cx).focus_handle(cx).focus(window, cx);
                         }),
                     )
                     .on_action(cx.listener(|this, _: &crate::GitCommitSubmit, _, cx| {
@@ -9963,9 +9975,9 @@ impl GitPanel {
         if showing != self.confirm_showing {
             self.confirm_showing = showing;
             if showing {
-                window.focus(&self.confirm_cancel_focus);
+                window.focus(&self.confirm_cancel_focus, cx);
             } else {
-                window.focus(&self.list_focus);
+                window.focus(&self.list_focus, cx);
             }
         }
         if !showing {
@@ -12361,7 +12373,7 @@ fn graph_line(
     from: gpui::Point<Pixels>,
     to: gpui::Point<Pixels>,
     stroke: Pixels,
-) -> anyhow::Result<gpui::Path<Pixels>> {
+) -> anyhow::Result<gpui::Path> {
     let mut builder = PathBuilder::stroke(stroke);
     builder.move_to(from);
     builder.line_to(to);
@@ -12696,7 +12708,7 @@ mod tests {
         cx.draw(
             gpui::point(px(0.), px(0.)),
             gpui::size(px(900.), px(400.)),
-            |_, _| probe.clone(),
+            |_, _| probe.clone().into_element(),
         );
         let row_h = cx.update(|_, cx| DynamicSpacing::Base48.px(theme::get(cx)));
         (
@@ -12857,7 +12869,7 @@ mod tests {
             panel
         });
         cx.run_until_parked();
-        cx.update(|window, cx| window.focus(&panel.read(cx).list_focus));
+        cx.update(|window, cx| window.focus(&panel.read(cx).list_focus.clone(), cx));
         cx.run_until_parked();
 
         let cursor =
@@ -12917,13 +12929,13 @@ mod tests {
         cx.draw(
             gpui::point(px(0.), px(0.)),
             gpui::size(px(500.), px(400.)),
-            |_, _| input.clone(),
+            |_, _| input.clone().into_element(),
         );
-        cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window));
+        cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window, cx));
         cx.draw(
             gpui::point(px(0.), px(0.)),
             gpui::size(px(500.), px(400.)),
-            |_, _| input.clone(),
+            |_, _| input.clone().into_element(),
         );
         cx.update(|_, cx| input.update(cx, |input, cx| input.replace_range(0..0, "new", cx)));
         cx.dispatch_action(crate::Undo);
@@ -13045,7 +13057,7 @@ mod tests {
                 });
             });
             let _ = cx.draw(point(px(0.), px(0.)), size(px(width), px(600.)), |_, cx| {
-                cx.new(|_| ConfirmPopupProbe(panel.clone()))
+                cx.new(|_| ConfirmPopupProbe(panel.clone())).into_element()
             });
             let card = cx.debug_bounds("git-confirm-card").unwrap();
             // The question and the consequence share the header, so the
@@ -13108,7 +13120,7 @@ mod tests {
         let cx = cx.add_empty_window();
         for width in [208., 240., 320.] {
             cx.draw(point(px(0.), px(0.)), size(px(width), px(400.)), |_, cx| {
-                cx.new(|_| GithubHeaderProbe)
+                cx.new(|_| GithubHeaderProbe).into_element()
             });
             let header = cx.debug_bounds("github-row-header").unwrap();
             let state = cx.debug_bounds("github-row-state").unwrap();
@@ -13216,7 +13228,7 @@ mod tests {
             let mut title_widths = Vec::new();
             for pathological in [false, true] {
                 cx.draw(point(px(0.), px(0.)), size(px(width), px(600.)), |_, cx| {
-                    cx.new(|_| RowProbe(pathological))
+                    cx.new(|_| RowProbe(pathological)).into_element()
                 });
                 let row = cx.debug_bounds("github-row").unwrap();
                 let header = cx.debug_bounds("github-row-header").unwrap();
@@ -13294,7 +13306,7 @@ mod tests {
                 let _ = cx.draw(point(px(0.), px(0.)), size(px(width), px(600.)), |_, cx| {
                     cx.new(|_| RowLinesProbe {
                         title: title.clone(),
-                    })
+                    }).into_element()
                 });
                 let row = cx.debug_bounds("github-row").unwrap();
                 let header = cx.debug_bounds("github-row-header").unwrap();
@@ -13368,11 +13380,11 @@ mod tests {
         cx.update(|cx| cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit)));
         let cx = cx.add_empty_window();
         let _ = cx.draw(point(px(0.), px(0.)), size(px(320.), px(600.)), |_, cx| {
-            cx.new(|_| RowListProbe { count: 1 })
+            cx.new(|_| RowListProbe { count: 1 }).into_element()
         });
         let natural = cx.debug_bounds("github-row").unwrap().size.height;
         let _ = cx.draw(point(px(0.), px(0.)), size(px(320.), px(600.)), |_, cx| {
-            cx.new(|_| RowListProbe { count: 40 })
+            cx.new(|_| RowListProbe { count: 40 }).into_element()
         });
         let row = cx.debug_bounds("github-row").unwrap();
         let title = cx.debug_bounds("github-row-title").unwrap();
@@ -13434,7 +13446,7 @@ mod tests {
                     cx.new(|_| GithubToolbarProbe {
                         panel: panel.clone(),
                         kind,
-                    })
+                    }).into_element()
                 });
                 let bar = cx.debug_bounds("github-filter-bar").unwrap();
                 let states = cx.debug_bounds("github-filter-states").unwrap();
@@ -13673,7 +13685,7 @@ mod tests {
                 );
                 let comment = cx.debug_bounds("github-comment").unwrap();
                 assert!(comment.right() <= scroll.right(), "{comment:?} {scroll:?}");
-                cx.simulate_event(gpui::ScrollWheelEvent {
+                cx.simulate_event(gpui::ScrollEvent {
                     position: point(
                         scroll.left() + scroll.size.width / 2.,
                         scroll.top() + px(30.),
@@ -13686,7 +13698,7 @@ mod tests {
                 let eyebrow_after = cx.debug_bounds("github-detail-eyebrow").unwrap();
                 assert_eq!(pinned.top(), pinned_after.top());
                 assert!(eyebrow_after.top() < eyebrow.top(), "document must scroll at {width}x{height}, pr={is_pr}: {eyebrow:?} -> {eyebrow_after:?}");
-                cx.simulate_event(gpui::ScrollWheelEvent {
+                cx.simulate_event(gpui::ScrollEvent {
                     position: point(
                         scroll.left() + scroll.size.width / 2.,
                         scroll.top() + px(30.),
@@ -13850,7 +13862,7 @@ mod tests {
                         let kept = painted.strip_suffix('\u{2026}').expect(&context);
                         assert!(kept.len() > 20 && title.starts_with(kept), "{context}");
                     }
-                    cx.simulate_event(gpui::ScrollWheelEvent {
+                    cx.simulate_event(gpui::ScrollEvent {
                         position: point(
                             scroll.left() + scroll.size.width / 2.,
                             scroll.top() + px(30.),
@@ -13871,7 +13883,7 @@ mod tests {
                     );
                     assert_eq!(painted_title(), painted, "{context}");
                     // Returning to the top leaves the same title in place.
-                    cx.simulate_event(gpui::ScrollWheelEvent {
+                    cx.simulate_event(gpui::ScrollEvent {
                         position: point(
                             scroll.left() + scroll.size.width / 2.,
                             scroll.top() + px(30.),
@@ -13946,7 +13958,7 @@ mod tests {
         });
         let cx = cx.add_empty_window();
         let _ = cx.draw(point(px(0.), px(0.)), size(px(1000.), px(640.)), |_, cx| {
-            cx.new(|_| PullsPageProbe(panel.clone()))
+            cx.new(|_| PullsPageProbe(panel.clone())).into_element()
         });
         assert!(cx.debug_bounds("github-detail-pinned-title").is_some());
         assert!(cx.debug_bounds("github-pr-summary").is_some());
@@ -13987,7 +13999,7 @@ mod tests {
         });
         let cx = cx.add_empty_window();
         let _ = cx.draw(point(px(0.), px(0.)), size(px(1000.), px(600.)), |_, cx| {
-            cx.new(|_| GithubSplitProbe(panel.clone()))
+            cx.new(|_| GithubSplitProbe(panel.clone())).into_element()
         });
         let list = cx.debug_bounds("github-split-list").unwrap();
         let handle = cx.debug_bounds("github-split-handle").unwrap();

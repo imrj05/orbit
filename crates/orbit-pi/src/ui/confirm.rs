@@ -314,7 +314,7 @@ impl ConfirmPrompt {
                     let page = (height - overlap).max(height / 2.);
                     let offset = scroll.offset();
                     let y =
-                        (offset.y + page * direction).clamp(-scroll.max_offset().height, px(0.));
+                        (offset.y + page * direction).clamp(-scroll.max_offset().y, px(0.));
                     if y != offset.y {
                         scroll.set_offset(gpui::point(offset.x, y));
                         window.refresh();
@@ -347,7 +347,7 @@ fn target_scroll_indicator(scroll: ScrollHandle, theme: &Theme) -> impl IntoElem
     gpui::canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
-            let max = scroll.max_offset().height;
+            let max = scroll.max_offset().y;
             let track = bounds.size.height - inset * 2.;
             if max <= px(0.) || track <= px(0.) {
                 return;
@@ -411,7 +411,7 @@ mod tests {
         let answer = Rc::new(Cell::new(None));
         let (probe, cx) = cx.add_window_view(|window, cx| {
             let cancel = cx.focus_handle();
-            window.focus(&cancel);
+            window.focus(&cancel, cx);
             PromptProbe {
                 cancel,
                 confirm: cx.focus_handle(),
@@ -422,7 +422,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(answer.take(), Some(false), "Enter on Cancel is safe");
 
-        cx.update(|window, cx| window.focus(&probe.read(cx).confirm));
+        cx.update(|window, cx| window.focus(&probe.read(cx).confirm.clone(), cx));
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         assert_eq!(answer.take(), Some(true), "Enter on Delete confirms");

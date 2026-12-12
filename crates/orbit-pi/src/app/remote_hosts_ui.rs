@@ -1408,7 +1408,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(1200.), px(820.)),
-            |_, _| app.clone(),
+            |_, _| app.clone().into_element(),
         );
         assert!(
             cx.debug_bounds("settings-nav-settings.remote_hosts").is_some(),
@@ -1475,7 +1475,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(1200.), px(820.)),
-                |_, _| app.clone(),
+                |_, _| app.clone().into_element(),
             );
         };
         draw(cx);

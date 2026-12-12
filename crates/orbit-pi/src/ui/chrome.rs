@@ -29,7 +29,7 @@ use crate::ui::style::control::{press, TipExt};
 /// (`view::TITLEBAR_CONTROLS_W`).
 pub(crate) const HEADER_CTRL_H: f32 = 28.;
 
-/// Corner radius of the rectangular header chips. Header chips are buttons, so
+/// Anchor radius of the rectangular header chips. Header chips are buttons, so
 /// they take [`button::RADIUS`] rather than a fixed 8px: that keeps them in
 /// step with the button scale when the Operational design system tightens it.
 /// Every header chip, including the quota meter, shares this corner.
@@ -51,6 +51,7 @@ fn header_lifted(theme: &Theme) -> gpui::StyleRefinement {
         ))
         .border_color(theme.border_strong)
         .shadow(vec![gpui::BoxShadow {
+            inset: false,
             color: theme.shadow_contact,
             offset: point(px(0.), px(1.)),
             blur_radius: px(3.),

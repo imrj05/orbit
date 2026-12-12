@@ -838,7 +838,7 @@ impl OrbitApp {
                     input.insert_at_caret(&format!("{} ", path.display()), cx);
                 });
                 if let Some(window) = window {
-                    self.input.read(cx).focus(window);
+                    self.input.read(cx).focus_handle(cx).focus(window, cx);
                 }
             }
         }
@@ -976,9 +976,11 @@ impl OrbitApp {
                         .collect::<Vec<_>>()
                 })
                 .await;
-            let _ = this.update_in(cx, |app, window, cx| {
-                app.queue_picked(queued, Some(window), cx);
-                cx.notify();
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |app, cx| {
+                    app.queue_picked(queued, Some(window), cx);
+                    cx.notify();
+                });
             });
         })
         .detach();
@@ -1015,7 +1017,7 @@ impl OrbitApp {
         self.refresh_computer_policy_for_menu(cx);
         self.add_menu_highlight.highlight(0);
         // Focus the menu so ↑/↓/Enter/Escape dispatch to it.
-        window.focus(&self.add_menu_focus);
+        window.focus(&self.add_menu_focus, cx);
         cx.notify();
     }
 
@@ -1024,7 +1026,7 @@ impl OrbitApp {
         if self.add_menu_open {
             self.add_menu_open = false;
             self.add_menu_highlight.highlight(0);
-            self.input.read(cx).focus(window);
+            self.input.read(cx).focus_handle(cx).focus(window, cx);
             cx.notify();
         }
     }
@@ -1101,7 +1103,7 @@ impl OrbitApp {
                 .input
                 .update(cx, |input, cx| input.insert_at_caret("@", cx)),
             3 if self.can_manage_computer_use() => {
-                self.input.read(cx).focus(window);
+                self.input.read(cx).focus_handle(cx).focus(window, cx);
                 self.focus_settings_back(window, cx);
                 self.set_settings_section(SettingsSection::Permissions, cx);
                 self.settings_open = true;
@@ -1116,7 +1118,7 @@ impl OrbitApp {
             }),
             _ => {}
         }
-        self.input.read(cx).focus(window);
+        self.input.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -1229,7 +1231,7 @@ impl OrbitApp {
                 .unwrap_or(0),
         );
         // Focus the menu so ↑/↓/Enter/Escape dispatch to it.
-        window.focus(&self.access_menu_focus);
+        window.focus(&self.access_menu_focus, cx);
         cx.notify();
     }
 
@@ -1237,7 +1239,7 @@ impl OrbitApp {
     pub(super) fn close_access_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.access_menu_open {
             self.access_menu_open = false;
-            self.input.read(cx).focus(window);
+            self.input.read(cx).focus_handle(cx).focus(window, cx);
             cx.notify();
         }
     }
@@ -1350,7 +1352,7 @@ impl OrbitApp {
                 .position(|mode| *mode == self.workflow_mode)
                 .unwrap_or(0),
         );
-        window.focus(&self.workflow_menu_focus);
+        window.focus(&self.workflow_menu_focus, cx);
         cx.notify();
     }
 
@@ -1358,7 +1360,7 @@ impl OrbitApp {
     pub(super) fn close_workflow_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.workflow_menu_open {
             self.workflow_menu_open = false;
-            self.input.read(cx).focus(window);
+            self.input.read(cx).focus_handle(cx).focus(window, cx);
             cx.notify();
         }
     }

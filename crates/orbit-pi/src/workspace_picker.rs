@@ -281,7 +281,7 @@ impl WorkspacePicker {
         } else if bottom > current + viewport.size.height {
             target = bottom - viewport.size.height;
         }
-        let max = self.scroll.max_offset().height.max(px(0.));
+        let max = self.scroll.max_offset().y.max(px(0.));
         self.scroll
             .set_offset(point(px(0.), -target.clamp(px(0.), max)));
     }

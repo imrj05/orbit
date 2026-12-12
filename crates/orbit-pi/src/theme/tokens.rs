@@ -56,7 +56,7 @@ impl Theme {
     }
 }
 
-// ── Corner radius + borders (`gpui_macros/src/styles.rs`) ───────────────
+// ── Anchor radius + borders (`gpui_macros/src/styles.rs`) ───────────────
 
 /// Orbit's corner scale, in pixels. Fixed: there is no user rounding setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -862,6 +862,7 @@ impl ElevationIndex {
 
 fn drop_shadow(offset_y: f32, blur: f32, alpha: f32) -> BoxShadow {
     BoxShadow {
+        inset: false,
         color: hsla(0., 0., 0., alpha),
         offset: point(px(0.), px(offset_y)),
         blur_radius: px(blur),

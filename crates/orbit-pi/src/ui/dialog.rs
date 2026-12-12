@@ -386,12 +386,12 @@ pub(crate) struct ModalFocus {
 impl ModalFocus {
     /// The modal is opening and `target` takes the keyboard. Re-opening an
     /// open modal keeps the original opener.
-    pub(crate) fn open(&mut self, target: &FocusHandle, window: &mut Window, cx: &App) {
+    pub(crate) fn open(&mut self, target: &FocusHandle, window: &mut Window, cx: &mut App) {
         if !self.open {
             self.opener.capture(target, window, cx);
             self.open = true;
         }
-        window.focus(target);
+        window.focus(target, cx);
     }
 
     /// Call every frame. Returns `Some(opener)` exactly once, on the first
@@ -434,10 +434,10 @@ pub(crate) fn ring_step(current: Option<usize>, len: usize, backwards: bool) -> 
 /// Move focus one stop around `stops`, the modal's focusable controls in
 /// order. The modal binds Tab / Shift-Tab in its key context to this, which is
 /// what traps focus inside it: GPUI's own `focus_next` walks the whole window.
-pub(crate) fn focus_ring(stops: &[FocusHandle], backwards: bool, window: &mut Window) {
+pub(crate) fn focus_ring(stops: &[FocusHandle], backwards: bool, window: &mut Window, cx: &mut App) {
     let current = stops.iter().position(|stop| stop.is_focused(window));
     if let Some(next) = ring_step(current, stops.len(), backwards) {
-        window.focus(&stops[next]);
+        window.focus(&stops[next], cx);
     }
 }
 

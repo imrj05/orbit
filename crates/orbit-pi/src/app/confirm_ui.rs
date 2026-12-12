@@ -424,7 +424,7 @@ impl OrbitApp {
         if showing != self.confirm_showing {
             self.confirm_showing = showing;
             if showing {
-                window.focus(&self.modal_cancel_focus);
+                window.focus(&self.modal_cancel_focus, cx);
             } else {
                 self.return_focus(None, window, cx);
             }
@@ -527,7 +527,7 @@ mod tests {
         crate::theme::set_os_reduce_motion_for_test(true);
         let cx = cx.add_empty_window();
         cx.draw(point(px(0.), px(0.)), size(px(900.), px(600.)), |_, cx| {
-            cx.new(|_| PromptProbe)
+            cx.new(|_| PromptProbe).into_element()
         });
         let card = cx
             .debug_bounds("probe-confirm-card")
@@ -591,7 +591,7 @@ mod tests {
         });
         let (probe, cx) = cx.add_window_view(|window, cx| {
             let cancel = cx.focus_handle();
-            window.focus(&cancel);
+            window.focus(&cancel, cx);
             SessionModalProbe {
                 prompt,
                 scroll: ScrollHandle::new(),
@@ -673,7 +673,7 @@ mod tests {
         );
         assert!(actions.bottom() <= card.bottom());
         let scroll = cx.update(|_, cx| probe.read(cx).scroll.clone());
-        assert!(scroll.max_offset().height > px(0.));
+        assert!(scroll.max_offset().y > px(0.));
         assert_eq!(scroll.offset().y, px(0.));
 
         cx.simulate_keystrokes("pagedown");
@@ -695,7 +695,7 @@ mod tests {
             cx.simulate_keystrokes("pagedown");
             cx.run_until_parked();
         }
-        assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+        assert_eq!(scroll.offset().y, -scroll.max_offset().y);
         let file = cx.debug_bounds("session-delete-confirm-file").unwrap();
         let body = scroll.bounds();
         assert!(file.top() >= body.top() && file.bottom() <= body.bottom() + px(1.));

@@ -90,7 +90,7 @@ fn the_insertion_line_marks_only_the_target_header(cx: &mut gpui::TestAppContext
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(260.), px(80.)),
-            |_, _| probe.clone(),
+            |_, _| probe.clone().into_element(),
         );
         cx.debug_bounds("sidebar-project-drop-line")
     };
@@ -193,7 +193,7 @@ fn the_session_insertion_line_marks_only_the_target_row(cx: &mut gpui::TestAppCo
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(260.), px(60.)),
-            |_, _| probe.clone(),
+            |_, _| probe.clone().into_element(),
         );
         cx.debug_bounds("sidebar-session-drop-line")
     };

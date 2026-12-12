@@ -214,7 +214,7 @@ mod tests {
                 cx.notify();
             });
         });
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
 
         let title = cx.debug_bounds("settings-page-title").expect("identity name");
         let version = cx.debug_bounds("about-version").expect("version line");

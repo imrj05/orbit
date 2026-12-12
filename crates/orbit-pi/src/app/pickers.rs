@@ -78,7 +78,7 @@ impl OrbitApp {
             return;
         }
         if self.workspace_picker.take().is_some() {
-            window.focus(&self.new_task_folder_focus);
+            window.focus(&self.new_task_folder_focus, cx);
             cx.notify();
             return;
         }
@@ -141,11 +141,11 @@ impl OrbitApp {
                     // Pointer dismissal may be the first half of a click on
                     // another control; preserve the existing composer route
                     // and let that control's own handler take focus next.
-                    app.input.read(cx).focus(window);
+                    app.input.read(cx).focus_handle(cx).focus(window, cx);
                 } else {
                     // Escape and reactivating the current row are keyboard
                     // dismissals: return to the trigger that opened the flow.
-                    window.focus(&app.new_task_folder_focus);
+                    window.focus(&app.new_task_folder_focus, cx);
                 }
                 cx.notify();
             })
@@ -166,7 +166,7 @@ impl OrbitApp {
                 cx,
             )
         });
-        window.focus(&picker.read(cx).focus_handle(cx));
+        window.focus(&picker.read(cx).focus_handle(cx), cx);
         self.workspace_picker = Some(picker);
         cx.notify();
     }
@@ -187,7 +187,7 @@ impl OrbitApp {
         // Ready to type: the empty state is gone, so put the caret in the
         // composer. Callers with no window (the Worktrees page's Open, the
         // status bar's location rows) use the quiet form.
-        self.input.read(cx).focus(window);
+        self.input.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -382,7 +382,7 @@ impl OrbitApp {
             .with_trigger_top(self.chip_top.clone())
         });
         // Focus the popup's filter input so typing filters immediately.
-        window.focus(&selector.read(cx).focus_handle(cx));
+        window.focus(&selector.read(cx).focus_handle(cx), cx);
         self.model_selector = Some((kind, selector));
         cx.notify();
     }
@@ -390,7 +390,7 @@ impl OrbitApp {
     /// Drop the popup (if open) and put focus back on the composer.
     pub(super) fn close_model_selector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.model_selector.take().is_some() {
-            self.input.read(cx).focus(window);
+            self.input.read(cx).focus_handle(cx).focus(window, cx);
             cx.notify();
         }
     }
@@ -433,8 +433,8 @@ impl OrbitApp {
         let target = opener
             .filter(|opener| !(sidebar_hidden && self.sidebar_focus.contains(opener, window)));
         match target {
-            Some(handle) => window.focus(&handle),
-            None => self.input.read(cx).focus(window),
+            Some(handle) => window.focus(&handle, cx),
+            None => self.input.read(cx).focus_handle(cx).focus(window, cx),
         }
     }
 
@@ -541,7 +541,7 @@ impl OrbitApp {
         let palette_focus = palette.read(cx).focus_handle(cx);
         self.palette_return_focus
             .capture(&palette_focus, window, cx);
-        window.focus(&palette_focus);
+        window.focus(&palette_focus, cx);
         self.command_palette = Some(palette);
         cx.notify();
     }
@@ -596,7 +596,7 @@ impl OrbitApp {
             CommandId::NewProject => self.new_project(window, cx),
             CommandId::RefreshSessions => self.on_refresh(&crate::RefreshSessions, window, cx),
             CommandId::FocusComposer => {
-                self.input.read(cx).focus(window);
+                self.input.read(cx).focus_handle(cx).focus(window, cx);
             }
             CommandId::FocusSessions => {
                 self.on_focus_sessions(&crate::FocusSessions, window, cx);
@@ -772,7 +772,7 @@ impl OrbitApp {
             return;
         }
         if self.branch_picker.take().is_some() {
-            self.input.read(cx).focus(window);
+            self.input.read(cx).focus_handle(cx).focus(window, cx);
             cx.notify();
             return;
         }
@@ -809,31 +809,33 @@ impl OrbitApp {
                 .background_executor()
                 .spawn(async move { load_local_branches(&load_cwd) })
                 .await;
-            let _ = this.update_in(cx, |app, window, cx| {
-                app.branch_operation_pending = false;
-                cx.notify();
-                // The workspace may have changed while the list was read.
-                let still_here = app
-                    .current_workspace
-                    .clone()
-                    .or_else(|| std::env::current_dir().ok())
-                    .is_some_and(|now| now == cwd);
-                if !still_here || app.remote.is_some() {
-                    return;
-                }
-                match loaded {
-                    None => app.toast_warning(tr!("git.not_a_repository")),
-                    Some(LocalBranches {
-                        current,
-                        branches,
-                        error,
-                    }) => {
-                        if let Some(err) = error {
-                            app.toast_error(tr!("pickers.branch_list_failed", error = err));
-                        }
-                        app.show_branch_picker(&cwd, current, branches, window, cx);
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |app, cx| {
+                    app.branch_operation_pending = false;
+                    cx.notify();
+                    // The workspace may have changed while the list was read.
+                    let still_here = app
+                        .current_workspace
+                        .clone()
+                        .or_else(|| std::env::current_dir().ok())
+                        .is_some_and(|now| now == cwd);
+                    if !still_here || app.remote.is_some() {
+                        return;
                     }
-                }
+                    match loaded {
+                        None => app.toast_warning(tr!("git.not_a_repository")),
+                        Some(LocalBranches {
+                            current,
+                            branches,
+                            error,
+                        }) => {
+                            if let Some(err) = error {
+                                app.toast_error(tr!("pickers.branch_list_failed", error = err));
+                            }
+                            app.show_branch_picker(&cwd, current, branches, window, cx);
+                        }
+                    }
+                });
             });
         })
         .detach();
@@ -887,7 +889,7 @@ impl OrbitApp {
                 cx,
             )
         });
-        window.focus(&picker.read(cx).focus_handle(cx));
+        window.focus(&picker.read(cx).focus_handle(cx), cx);
         self.branch_picker = Some(picker);
         cx.notify();
     }

@@ -847,7 +847,7 @@ impl ProjectPanel {
             error: None,
             _sub: sub,
         });
-        input.read(cx).focus(window);
+        input.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
@@ -890,7 +890,7 @@ impl ProjectPanel {
 
     fn cancel_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.entry.take().is_some() {
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
             cx.notify();
         }
     }
@@ -925,7 +925,7 @@ impl ProjectPanel {
         self.pending_delete = Some(DeleteConfirm { path, name, is_dir });
         // The prompt opens with the safe choice focused, so a stray Enter
         // cancels instead of deleting.
-        window.focus(&self.delete_cancel_focus);
+        window.focus(&self.delete_cancel_focus, cx);
         cx.notify();
     }
 
@@ -935,7 +935,7 @@ impl ProjectPanel {
         };
         let handler = self.on_file_op.clone();
         self.notice = None;
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
         handler(
             FileOpRequest::Delete {
@@ -948,7 +948,7 @@ impl ProjectPanel {
 
     fn cancel_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending_delete.take().is_some() {
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
             cx.notify();
         }
     }
@@ -1471,7 +1471,7 @@ impl ProjectPanel {
                         this.cancel_entry(window, cx);
                         return;
                     }
-                    window.focus(&this.focus);
+                    window.focus(&this.focus, cx);
                     this.cursor = Some(index);
                     this.activate(index, cx);
                 }))
@@ -1480,7 +1480,7 @@ impl ProjectPanel {
                     cx.listener({
                         let row = row.clone();
                         move |this, event: &MouseDownEvent, window, cx| {
-                            window.focus(&this.focus);
+                            window.focus(&this.focus, cx);
                             this.cursor = Some(index);
                             this.open_menu(row.clone(), event.position, cx);
                         }
@@ -1897,7 +1897,7 @@ mod tests {
         });
         let drawn = panel.clone();
         cx.draw(gpui::point(px(0.), px(0.)), gpui::size(px(800.), px(600.)), move |_, _| {
-            drawn.clone()
+            drawn.clone().into_element()
         });
         let bounds = cx.debug_bounds("project-panel").expect("the dock");
         assert!(
@@ -1942,7 +1942,7 @@ mod tests {
         });
         let drawn = panel.clone();
         cx.draw(gpui::point(px(0.), px(0.)), gpui::size(px(280.), px(600.)), move |_, _| {
-            drawn.clone()
+            drawn.clone().into_element()
         });
         assert!(cx.debug_bounds("explorer-no-matches").is_some());
         let _ = std::fs::remove_dir_all(root);
@@ -1987,7 +1987,7 @@ mod tests {
             gpui::size(px(280.), px(600.)),
             {
                 let drawn = drawn.clone();
-                move |_, _| drawn.clone()
+                move |_, _| drawn.clone().into_element()
             },
         );
         assert_prompt_has_width(cx, "rename");
@@ -2001,7 +2001,7 @@ mod tests {
             gpui::size(px(280.), px(600.)),
             {
                 let drawn = drawn.clone();
-                move |_, _| drawn.clone()
+                move |_, _| drawn.clone().into_element()
             },
         );
         assert_prompt_has_width(cx, "new file");
@@ -2048,7 +2048,7 @@ mod tests {
                     panel.cursor = panel.rows.iter().position(|row| row.path == cursor_path);
                     assert!(panel.cursor.is_some());
                     if focused {
-                        window.focus(&panel.focus);
+                        window.focus(&panel.focus, cx);
                     }
                     cx.notify();
                 });
@@ -2057,7 +2057,7 @@ mod tests {
             visual.draw(
                 gpui::point(px(0.), px(0.)),
                 gpui::size(px(280.), px(600.)),
-                move |_, _| drawn.clone(),
+                move |_, _| drawn.clone().into_element(),
             );
             assert_eq!(
                 visual.debug_bounds("tree-row-focus-ring").is_some(),

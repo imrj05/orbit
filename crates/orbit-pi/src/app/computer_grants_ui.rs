@@ -443,7 +443,7 @@ mod tests {
     ) -> &'a mut gpui::VisualTestContext {
         let vcx = cx.add_empty_window();
         vcx.draw(point(px(0.), px(0.)), gpui::size(px(620.), px(1200.)), |_, cx| {
-            cx.new(|_| Probe(app.clone()))
+            cx.new(|_| Probe(app.clone())).into_element()
         });
         vcx
     }
@@ -616,7 +616,7 @@ mod tests {
         tick(cx, &app);
         assert_eq!(rows(cx, &app).len(), 1, "the parked chat's grants");
         let vcx = cx.add_empty_window();
-        vcx.draw(point(px(0.), px(0.)), gpui::size(px(960.), px(2400.)), |_, _| app.clone());
+        vcx.draw(point(px(0.), px(0.)), gpui::size(px(960.), px(2400.)), |_, _| app.clone().into_element());
         assert!(
             vcx.debug_bounds(name(format!("active-grant-0-app-{TEXTEDIT}"))).is_some(),
             "the section shows beside a remote chat"

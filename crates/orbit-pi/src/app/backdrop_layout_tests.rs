@@ -58,7 +58,7 @@ fn new_task_backdrop_spans_the_composer_region(cx: &mut gpui::TestAppContext) {
     }
     let view = cx.update(|_, cx| cx.new(|_| Layout(app)));
     let _ = cx.draw(point(px(0.), px(0.)), size(px(1000.), px(700.)), |_, _| {
-        view.clone()
+        view.clone().into_element()
     });
 
     let backdrop = cx
@@ -313,7 +313,7 @@ fn provider_name_column_has_a_real_width(cx: &mut gpui::TestAppContext) {
 
     let cx = cx.add_empty_window();
     let _ = cx.draw(point(px(0.), px(0.)), size(px(1000.), px(300.)), |_, cx| {
-        cx.new(|_| CardHeaderTestView)
+        cx.new(|_| CardHeaderTestView).into_element()
     });
     let name = cx.debug_bounds("provider-name").expect("name laid out");
     let id = cx.debug_bounds("provider-id").expect("id laid out");
@@ -356,7 +356,7 @@ fn settings_navigation_keeps_control_size_in_short_windows(cx: &mut gpui::TestAp
 
     for width in [720., 1200.] {
         let _ = cx.draw(point(px(0.), px(0.)), size(px(width), px(460.)), |_, _| {
-            app.clone()
+            app.clone().into_element()
         });
         let first = cx
             .debug_bounds("settings-nav-settings.general")
@@ -467,7 +467,7 @@ fn settings_cards_stay_inside_the_content_column(cx: &mut gpui::TestAppContext) 
 
     let cx = cx.add_empty_window();
     let _ = cx.draw(point(px(0.), px(0.)), size(px(1240.), px(700.)), |_, cx| {
-        cx.new(|_| SettingsCardTestView)
+        cx.new(|_| SettingsCardTestView).into_element()
     });
     let card = cx.debug_bounds("settings-card").expect("card");
     let desc = cx.debug_bounds("settings-card-desc").expect("description");
@@ -574,7 +574,7 @@ fn provider_grid_columns_fit_inside_the_content_column(cx: &mut gpui::TestAppCon
 
     let cx = cx.add_empty_window();
     let _ = cx.draw(point(px(0.), px(0.)), size(px(1240.), px(700.)), |_, cx| {
-        cx.new(|_| ProviderGridTestView)
+        cx.new(|_| ProviderGridTestView).into_element()
     });
     let scroll = cx.debug_bounds("grid-scroll").expect("scroll container");
     assert_eq!(scroll.size.width, px(CONTENT_MAX_W));
@@ -642,7 +642,7 @@ fn flex_none_keeps_icons_from_collapsing(cx: &mut gpui::TestAppContext) {
 
     let cx = cx.add_empty_window();
     let _ = cx.draw(point(px(0.), px(0.)), size(px(400.), px(200.)), |_, cx| {
-        cx.new(|_| Probe)
+        cx.new(|_| Probe).into_element()
     });
     let fixed = cx.debug_bounds("probe-icon-fixed").expect("fixed icon");
     let shrunk = cx.debug_bounds("probe-icon-shrunk").expect("shrunk icon");

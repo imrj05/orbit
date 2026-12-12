@@ -216,7 +216,7 @@ mod tests {
         });
         let (view, cx) = cx.add_window_view(|_, _| FooterProbe);
         cx.draw(point(px(0.), px(0.)), gpui::size(px(400.), px(300.)), |_, _| {
-            view.clone()
+            view.clone().into_element()
         });
         let glyph = cx.debug_bounds("picker-row-leading").expect("row glyph");
         let text = cx

@@ -1,6 +1,5 @@
 use super::format::*;
 use super::*;
-use gpui::Timer;
 
 impl OrbitApp {
     /// Record a status message; the status bar surfaces it briefly (see
@@ -831,7 +830,7 @@ impl OrbitApp {
         }
         self.auto_restart_scheduled = true;
         cx.spawn(async move |this, cx| {
-            Timer::after(AUTO_RESTART_DELAY).await;
+            cx.background_executor().timer(AUTO_RESTART_DELAY).await;
             let _ = this.update(cx, |app, cx| {
                 app.auto_restart_scheduled = false;
                 if app.should_auto_restart_now() {

@@ -687,7 +687,7 @@ impl Render for OrbitApp {
                 self.dialog_focus_pending = false;
                 let focus = dialog.read(cx).focus_handle(cx);
                 self.dialog_return_focus.capture(&focus, window, cx);
-                window.focus(&focus);
+                window.focus(&focus, cx);
             }
         }
         // A custom-UI surface owns the keyboard while it is open; the newest
@@ -696,8 +696,8 @@ impl Render for OrbitApp {
         if self.custom_ui_focus_pending {
             self.custom_ui_focus_pending = false;
             match self.custom_ui.last() {
-                Some(ui) => window.focus(&ui.read(cx).focus_handle(cx)),
-                None => self.input.read(cx).focus(window),
+                Some(ui) => window.focus(&ui.read(cx).focus_handle(cx), cx),
+                None => window.focus(&self.input.read(cx).focus_handle(cx), cx),
             }
         }
         // The inline approval bar owns the keyboard the same way.
@@ -705,7 +705,7 @@ impl Render for OrbitApp {
             self.approval_focus_pending = false;
             self.approval_return_focus
                 .capture(&self.approval_focus, window, cx);
-            window.focus(&self.approval_focus);
+            window.focus(&self.approval_focus, cx);
         }
         // The app-control card owns the keyboard the same way.
         #[cfg(target_os = "macos")]
@@ -722,7 +722,7 @@ impl Render for OrbitApp {
             ) {
                 let field = self.worktree_field_input.read(cx).focus_handle(cx);
                 self.worktree_return_focus.capture(&field, window, cx);
-                window.focus(&field);
+                window.focus(&field, cx);
             }
         } else if self.worktree_dialog.is_none() {
             if let Some(opener) = self.worktree_return_focus.take() {
@@ -734,13 +734,13 @@ impl Render for OrbitApp {
             self.updater_dialog_focus_pending = false;
             self.updater_return_focus
                 .capture(&self.updater_dialog_focus, window, cx);
-            window.focus(&self.updater_dialog_focus);
+            window.focus(&self.updater_dialog_focus, cx);
         }
         // The inline ask panel owns the keyboard while it is open.
         if self.ask_focus_pending {
             self.ask_focus_pending = false;
             let focus = self.ask_focus.clone();
-            window.focus(&focus);
+            window.focus(&focus, cx);
         }
         // The SSH password dialog takes the keyboard when it opens, and a
         // remote task started from a background check hands it to the
@@ -792,14 +792,14 @@ impl Render for OrbitApp {
             && self.project_trust_prompt.is_none()
         {
             self.composer_focus_pending = false;
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
         }
         // Settings → MCP hands the keyboard to the server list so ↑/↓ walk
         // the rows without a mouse.
         if self.mcp_focus_pending {
             self.mcp_focus_pending = false;
             if self.settings_open && self.settings_section == SettingsSection::Mcp {
-                window.focus(&self.mcp_list_focus);
+                window.focus(&self.mcp_list_focus, cx);
             }
         }
 
@@ -1033,7 +1033,7 @@ impl Render for OrbitApp {
                                     } else {
                                         div()
                                             .id("sidebar-sessions")
-                                            .on_scroll_wheel(cx.listener(|app, _, _, cx| {
+                                            .on_scroll(cx.listener(|app, _, _, cx| {
                                                 app.clear_session_card(cx);
                                             }))
                                             .flex_1()
@@ -1139,7 +1139,7 @@ impl Render for OrbitApp {
                                         div()
                                             .id("sidebar-runtime-status")
                                             .flex()
-                                            .flex_shrink()
+                                            .flex_shrink_1()
                                             .min_w_0()
                                             .h(px(28.))
                                             .items_center()
@@ -1316,7 +1316,7 @@ impl Render for OrbitApp {
                                             ))
                                             .child(
                                                 div()
-                                                    .flex_shrink()
+                                                    .flex_shrink_1()
                                                     .min_w_0()
                                                     .max_w(px(200.))
                                                     .truncate()
@@ -2284,7 +2284,7 @@ impl OrbitApp {
 
     pub(super) fn dismiss_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_follow_up_suggestions();
-        self.input.read(cx).focus(window);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -2301,7 +2301,7 @@ impl OrbitApp {
         {
             self.input.update(cx, |input, cx| input.set_text(text, cx));
             self.clear_follow_up_suggestions();
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
         }
     }
@@ -2643,7 +2643,7 @@ impl OrbitApp {
                         // Match the adjacent footer controls without adding click behavior.
                         // Bespoke: inert — the send hints borrow a button frame only to align with the footer controls; nothing here is pressable.
                         button_frame(div(), &theme, ButtonSize::Default)
-                            .flex_shrink()
+                            .flex_shrink_1()
                             .min_w_0()
                             .child(
                                 div()
@@ -4635,7 +4635,7 @@ impl OrbitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.input.read(cx).focus(window);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -4653,7 +4653,7 @@ impl OrbitApp {
         if self.focus_traversal_blocked() {
             return;
         }
-        window.focus_next();
+        window.focus_next(cx);
         cx.notify();
     }
 
@@ -4670,7 +4670,7 @@ impl OrbitApp {
         if self.focus_traversal_blocked() {
             return;
         }
-        window.focus_prev();
+        window.focus_prev(cx);
         cx.notify();
     }
 
@@ -4791,7 +4791,7 @@ impl OrbitApp {
             {
                 stops.push(self.rename_close_focus.clone());
             }
-            crate::ui::dialog::focus_ring(&stops, backwards, window);
+            crate::ui::dialog::focus_ring(&stops, backwards, window, cx);
             cx.notify();
         }
         true

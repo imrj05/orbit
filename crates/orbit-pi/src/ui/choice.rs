@@ -293,7 +293,7 @@ mod tests {
             let (view, cx) =
                 cx.add_window_view(|_, _| Probe(label, description, recommended));
             let _ = cx.draw(point(px(0.), px(0.)), gpui::size(px(700.), px(500.)), |_, _| {
-                view.clone()
+                view.clone().into_element()
             });
             let label_bounds = cx.debug_bounds("choice-label").expect("label laid out");
             assert!(

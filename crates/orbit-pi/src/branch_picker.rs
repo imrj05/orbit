@@ -165,7 +165,7 @@ impl BranchPicker {
         if self.mode == Mode::Create {
             self.mode = Mode::Browse;
             self.highlighted = 0;
-            window.focus(&self.filter.read(cx).focus_handle(cx));
+            window.focus(&self.filter.read(cx).focus_handle(cx), cx);
             cx.notify();
             return;
         }
@@ -271,7 +271,7 @@ impl BranchPicker {
         self.create_input.update(cx, |input, cx| {
             input.clear(cx);
         });
-        window.focus(&self.create_input.read(cx).focus_handle(cx));
+        window.focus(&self.create_input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 }
@@ -609,7 +609,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(POPOVER_W + 16.), px(600.)),
-            |_, _| picker.clone(),
+            |_, _| picker.clone().into_element(),
         );
 
         let theme = cx.update(|_, cx| *theme::get(cx));

@@ -417,13 +417,6 @@ pub(crate) struct PointerWatch {
     child: AnyElement,
 }
 
-impl IntoElement for PointerWatch {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
 
 impl Element for PointerWatch {
     type RequestLayoutState = ();
@@ -730,7 +723,7 @@ mod tests {
     /// frame; `simulate_mouse_move` alone only updates the pointer and the hit
     /// test.
     fn frame(cx: &mut gpui::VisualTestContext) {
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 
     /// `fade` is the chainable form: the treatment wraps the element, and the
@@ -775,7 +768,7 @@ mod tests {
         let theme = Theme::dark();
         let cx = cx.add_empty_window();
         cx.draw(point(px(0.), px(0.)), size(px(300.), px(200.)), |_, cx| {
-            cx.new(|_| Probe(theme))
+            cx.new(|_| Probe(theme)).into_element()
         });
         let shell = cx.debug_bounds("fade-shell").expect("the control lays out");
         let a = cx.debug_bounds("fade-child-a").expect("the first child");
@@ -1146,7 +1139,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.0), px(0.0)),
             gpui::size(px(400.0), px(300.0)),
-            |_, cx| cx.new(|_| Probe { theme }),
+            |_, cx| cx.new(|_| Probe { theme }).into_element(),
         );
         let bounds = cx
             .debug_bounds("hover-reduced-probe")

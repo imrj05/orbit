@@ -694,7 +694,7 @@ mod tests {
             app.update(cx, |app, cx| app.open_dock_subagent(tab(), cx));
         });
         let viewport = gpui::size(px(1400.), px(900.));
-        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
         assert!(cx.debug_bounds("right-dock-subagent").is_some(), "the subagent dock");
         assert!(cx.debug_bounds("right-dock-subagents-header").is_some(), "its header");
         assert!(cx.debug_bounds("right-dock-subagent-tabs").is_some(), "its tab strip");
@@ -709,7 +709,7 @@ mod tests {
             app.update(cx, |app, cx| app.open_review(cx));
         });
         cx.run_until_parked();
-        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
         assert!(cx.debug_bounds("side-pane").is_some(), "Review is showing");
         assert!(cx.debug_bounds("right-dock-tab-0").is_none(), "with no subagent entry");
         assert!(cx.debug_bounds("right-dock-subagent").is_none());
@@ -770,7 +770,7 @@ mod tests {
         });
         let cx = cx.add_empty_window();
         let viewport = gpui::size(px(1400.), px(900.));
-        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
         assert!(cx.debug_bounds("right-dock-subagent-transcript").is_some());
         assert!(cx.debug_bounds("right-dock-subagent-status").is_some());
         // Each child is its own tab, side by side on one row — not a stacked
@@ -790,7 +790,7 @@ mod tests {
         cx.update(|_, cx| {
             app.update(cx, |app, cx| app.activate_dock_tab(second, cx));
         });
-        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
         assert!(cx.debug_bounds("right-dock-subagent-transcript").is_none());
         assert!(cx.debug_bounds("subagent-panel-header").is_some());
 

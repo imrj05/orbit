@@ -715,7 +715,11 @@ pub(crate) fn empty_search_state(
 /// Number shortcuts are available only with the platform's primary modifier
 /// held on its own, not while composing a different shortcut.
 pub(crate) fn show_session_shortcuts(modifiers: gpui::Modifiers) -> bool {
-    modifiers.secondary() && modifiers.number_of_modifiers() == 1
+    if cfg!(target_os = "macos") {
+        modifiers == gpui::Modifiers::command()
+    } else {
+        modifiers == gpui::Modifiers::control()
+    }
 }
 
 /// Whether a session answers the sidebar's search query.
@@ -2256,7 +2260,7 @@ pub(crate) fn render_side_row(
                 // Wheel and click do not synthesize a hover-leave, so the
                 // card (and a timer that has not fired yet) would stay on
                 // the row the pointer has already left.
-                .on_scroll_wheel({
+                .on_scroll({
                     let this = this.clone();
                     move |_, _, cx| {
                         this.update(cx, |app, cx| app.clear_session_card(cx));
@@ -2303,7 +2307,7 @@ pub(crate) fn render_side_row(
                         } else {
                             app.on_open_session(session, cx);
                         }
-                        app.input.read(cx).focus(window);
+                        window.focus(&app.input.read(cx).focus_handle(cx), cx);
                     });
                 });
             // Status sits beside the task. A one-line row is 28px tall, the
@@ -2549,7 +2553,7 @@ pub(crate) fn render_side_row(
                                             .max_w(px(110.))
                                             .min_w_0()
                                             .flex()
-                                            .flex_shrink()
+                                            .flex_shrink_1()
                                             .items_center()
                                             .gap(DynamicSpacing::Base04.px(&theme))
                                             .child(project_icon(
@@ -2658,7 +2662,7 @@ pub(crate) fn render_side_row(
                 };
                 card = card.child(div().absolute().top_0().right_0().size(px(0.)).child(
                     anchored_menu(
-                        Corner::TopLeft,
+                        Anchor::TopLeft,
                         point(tooltip::offset_x(&theme), px(0.)),
                         SessionCardPopup {
                             hover,
@@ -3056,7 +3060,7 @@ pub(crate) fn session_menu_popup(
     // pickers. `snap_to_window` keeps it inside the window near the edges.
     row_menu(
         menu.at,
-        Corner::TopLeft,
+        Anchor::TopLeft,
         TextSize::Default.px(&theme) + DynamicSpacing::Base06.px(&theme),
         popup,
     )
@@ -3463,7 +3467,7 @@ pub(crate) fn workspace_menu_popup(
 
     row_menu(
         menu.at,
-        Corner::TopLeft,
+        Anchor::TopLeft,
         ButtonSize::Compact.height(&theme) + popover::MENU_OFFSET,
         popup,
     )
@@ -3919,7 +3923,7 @@ fn sidebar_show_popup(
     // again (as anchored_menu does) would paint it apart from its parent.
     anchored()
         .position_mode(AnchoredPositionMode::Local)
-        .anchor(Corner::TopLeft)
+        .anchor(Anchor::TopLeft)
         .offset(point(popover::MENU_OFFSET, px(0.)))
         .snap_to_window_with_margin(popover::WINDOW_MARGIN)
         .child(popup)
@@ -4516,13 +4520,13 @@ impl OrbitApp {
     fn dismiss_transient_popups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_session_card(cx);
         if self.command_palette.take().is_some() {
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
         }
         if self.branch_picker.take().is_some() {
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
         }
         if self.workspace_picker.take().is_some() {
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
         }
         if self.model_selector.is_some() {
             self.close_model_selector(window, cx);
@@ -4765,7 +4769,7 @@ impl OrbitApp {
         self.naming_layout = false;
         // Hand focus back to the composer: the menu is gone, so the caret must
         // not stay in a field nobody can see.
-        self.input.read(cx).focus(window);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -4779,7 +4783,7 @@ impl OrbitApp {
         if crate::layout::save_named(&name) {
             self.layout_name.update(cx, |input, cx| input.clear(cx));
             self.naming_layout = false;
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
         }
     }
@@ -4807,7 +4811,7 @@ impl OrbitApp {
     pub(super) fn focus_session_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_visible = true;
         self.record_arrangement(cx);
-        self.sidebar_search.read(cx).focus(window);
+        window.focus(&self.sidebar_search.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -5796,7 +5800,7 @@ impl OrbitApp {
         let rows = self.sidebar_rows_for_nav();
         self.sidebar_cursor =
             (!rows.is_empty()).then(|| self.active_session_row(&rows).unwrap_or(0));
-        window.focus(&self.sidebar_focus);
+        window.focus(&self.sidebar_focus, cx);
         cx.notify();
     }
 
@@ -5958,7 +5962,7 @@ impl OrbitApp {
             return;
         }
         let handle = &self.session_card_scroll;
-        let max = handle.max_offset().height;
+        let max = handle.max_offset().y;
         if max <= px(0.) {
             return;
         }
@@ -6173,7 +6177,7 @@ impl OrbitApp {
                 // The row is a destination: hand focus back to the composer
                 // so typing resumes immediately.
                 self.sidebar_cursor = None;
-                self.input.read(cx).focus(window);
+                window.focus(&self.input.read(cx).focus_handle(cx), cx);
             }
             SideRow::Workspace { label, .. } => {
                 let working = self.workspace_label();
@@ -6212,7 +6216,7 @@ impl OrbitApp {
             SideRow::RemoteSession(row) => {
                 self.open_remote_session(row.host.clone(), row.session.clone(), cx);
                 self.sidebar_cursor = None;
-                self.input.read(cx).focus(window);
+                window.focus(&self.input.read(cx).focus_handle(cx), cx);
             }
             // A day label opens nothing; Enter on it is a no-op.
             SideRow::DateSection { .. } => {}
@@ -6238,7 +6242,7 @@ impl OrbitApp {
             return;
         }
         self.sidebar_cursor = None;
-        self.input.read(cx).focus(window);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -6302,7 +6306,7 @@ impl OrbitApp {
             },
             cx,
         );
-        window.focus(&self.sidebar_focus);
+        window.focus(&self.sidebar_focus, cx);
         cx.notify();
     }
 
@@ -6491,7 +6495,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width), px(160.)),
-                |_, _| probe.clone(),
+                |_, _| probe.clone().into_element(),
             );
             let mut bounds = |name| {
                 cx.debug_bounds(name)
@@ -6560,7 +6564,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(248.), px(160.)),
-                |_, _| probe.clone(),
+                |_, _| probe.clone().into_element(),
             );
             assert_eq!(
                 cx.debug_bounds("session-location").is_some(),
@@ -6642,7 +6646,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(248.), px(160.)),
-                |_, _| probe.clone(),
+                |_, _| probe.clone().into_element(),
             );
             let line = cx.debug_bounds("session-computer");
             assert_eq!(line.is_some(), computer.is_some(), "{computer:?}");
@@ -6683,7 +6687,7 @@ mod tests {
                             .top(origin.y)
                             .size(px(0.))
                             .child(anchored_menu(
-                                Corner::TopLeft,
+                                Anchor::TopLeft,
                                 point(tooltip::offset_x(&self.theme), px(0.)),
                                 card,
                             )),
@@ -6863,7 +6867,7 @@ mod tests {
                 };
                 let viewport = gpui::size(px(960.), px(640.));
                 cx.draw(point(px(0.), px(0.)), viewport, |_, cx| {
-                    session_card_probe(&hover, &theme, Some(origin), cx)
+                    session_card_probe(&hover, &theme, Some(origin), cx).into_element()
                 });
                 let bounds = cx
                     .debug_bounds("session-tooltip")
@@ -6986,12 +6990,12 @@ mod tests {
         let scroll = gpui::ScrollHandle::new();
         let draw = |cx: &mut gpui::VisualTestContext, scroll: &gpui::ScrollHandle| {
             cx.draw(point(px(0.), px(0.)), viewport, |_, cx| {
-                session_card_probe_with_scroll(&hover, &theme, None, scroll.clone(), cx)
+                session_card_probe_with_scroll(&hover, &theme, None, scroll.clone(), cx).into_element()
             });
         };
 
         draw(cx, &scroll);
-        let max = scroll.max_offset().height;
+        let max = scroll.max_offset().y;
         assert!(
             max > px(0.),
             "the card tracks the handle and overflows: max {max:?}"
@@ -7046,7 +7050,7 @@ mod tests {
             app.clear_session_card(cx);
         });
         let viewport = cx.update(|window, _| window.viewport_size());
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
 
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
@@ -7081,7 +7085,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(960.), px(640.)),
-                |_, cx| session_card_probe(hover, &theme, None, cx),
+                |_, cx| session_card_probe(hover, &theme, None, cx).into_element(),
             );
             cx.debug_bounds("session-card-summary")
         };
@@ -7118,7 +7122,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(960.), px(640.)),
-                |_, cx| session_card_probe(hover, &theme, None, cx),
+                |_, cx| session_card_probe(hover, &theme, None, cx).into_element(),
             );
             assert!(cx.debug_bounds("session-card-providers").is_some());
             cx.debug_bounds("session-tooltip").unwrap().size.height
@@ -7169,7 +7173,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(960.), px(640.)),
-                |_, cx| session_card_probe(&hover, &theme, None, cx),
+                |_, cx| session_card_probe(&hover, &theme, None, cx).into_element(),
             );
             let card = cx.debug_bounds("session-tooltip").unwrap();
             let location = cx.debug_bounds("session-card-location").unwrap();
@@ -7199,7 +7203,7 @@ mod tests {
             short_cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(960.), px(640.)),
-                |_, cx| session_card_probe(&hover, &theme, None, cx),
+                |_, cx| session_card_probe(&hover, &theme, None, cx).into_element(),
             );
             assert!(
                 providers.size.height
@@ -7219,7 +7223,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(960.), px(640.)),
-                |_, cx| session_card_probe(&hover, &theme, None, cx),
+                |_, cx| session_card_probe(&hover, &theme, None, cx).into_element(),
             );
             assert!(cx.debug_bounds("session-card-branch").is_none());
             assert!(cx.debug_bounds("session-card-providers").is_none());

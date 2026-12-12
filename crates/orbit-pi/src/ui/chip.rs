@@ -904,7 +904,7 @@ mod tests {
             let mut rest = ChipButton::new("r", outlined).frame(&theme);
             assert_ne!(frame.style().background, Some(theme.surface_active.into()));
             assert_ne!(frame.style().background, rest.style().background, "{id:?}");
-            assert_eq!(frame.style().text.as_ref().and_then(|t| t.color), Some(theme.text_disabled), "{id:?}");
+            assert_eq!(frame.style().text.color, Some(theme.text_disabled), "{id:?}");
         }
     }
 
@@ -925,7 +925,7 @@ mod tests {
             assert_eq!(disabled.border_color, rest.border_color, "{id:?}");
             assert_eq!(disabled.border_widths, rest.border_widths, "{id:?}");
             assert_eq!(disabled.padding, rest.padding, "{id:?}");
-            assert_eq!(disabled.text.as_ref().and_then(|t| t.color), Some(theme.text_disabled), "{id:?}");
+            assert_eq!(disabled.text.color, Some(theme.text_disabled), "{id:?}");
         }
     }
 
@@ -947,7 +947,7 @@ mod tests {
             assert!(bare.background.is_none(), "{id:?}");
             assert!(bare.size.height.is_none(), "{id:?}");
             assert_eq!(
-                bare.text.as_ref().and_then(|text| text.color),
+                bare.text.color,
                 Some(theme.success),
                 "{id:?}"
             );

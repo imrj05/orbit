@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Migrated Orbit to GPUI 0.3.0 and its separate platform crate (#219). Source
+  builds now use Rust 1.100.1. This update preserves existing UI behavior;
+  adoption of new GPUI features is deferred.
+
 ## [0.2.26] - 2026-12-13
 
 - **Changed images show a preview in Review and the Git page.** A changed

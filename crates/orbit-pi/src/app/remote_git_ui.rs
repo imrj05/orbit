@@ -164,18 +164,20 @@ impl OrbitApp {
                 .background_executor()
                 .spawn(async move { remote_hosts::list_branches(&list_host, secret.as_deref()) })
                 .await;
-            let _ = this.update_in(cx, |app, window, cx| {
-                app.branch_operation_pending = false;
-                match listed {
-                    Ok(branches) => {
-                        app.show_remote_branch_picker(&host, branches, current, window, cx)
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |app, cx| {
+                    app.branch_operation_pending = false;
+                    match listed {
+                        Ok(branches) => {
+                            app.show_remote_branch_picker(&host, branches, current, window, cx)
+                        }
+                        Err(failure) => app.toast_error(tr!(
+                            "pickers.branch_list_failed",
+                            error = super::remote_providers_ui::failure_text(failure, &host)
+                        )),
                     }
-                    Err(failure) => app.toast_error(tr!(
-                        "pickers.branch_list_failed",
-                        error = super::remote_providers_ui::failure_text(failure, &host)
-                    )),
-                }
-                cx.notify();
+                    cx.notify();
+                });
             });
         })
         .detach();
@@ -242,7 +244,7 @@ impl OrbitApp {
                 cx,
             )
         });
-        window.focus(&picker.read(cx).focus_handle(cx));
+        window.focus(&picker.read(cx).focus_handle(cx), cx);
         self.branch_picker = Some(picker);
     }
 

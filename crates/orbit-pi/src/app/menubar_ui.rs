@@ -177,7 +177,7 @@ fn open_panel(shell: Entity<OrbitApp>, anchor: Option<PanelAnchor>, cx: &mut App
         .and_then(|anchor| {
             cx.displays()
                 .into_iter()
-                .find(|display| u32::from(display.id()) == anchor.display)
+                .find(|display| u64::from(display.id()) == u64::from(anchor.display))
         })
         .or_else(|| cx.primary_display());
     let Some(display) = display else {
@@ -229,13 +229,16 @@ fn open_panel(shell: Entity<OrbitApp>, anchor: Option<PanelAnchor>, cx: &mut App
         app_id: Some("dev.orbit.pi".into()),
         ..Default::default()
     };
-    let opened = cx.open_window(options, |window, cx| {
+    let opened = cx.open_window(options, move |window, cx| {
         cx.new(|cx| MenuBarPanel::new(shell, max_h, window, cx))
     });
-    match opened {
-        Ok(handle) => cx.global_mut::<PanelState>().window = Some(handle),
-        Err(err) => eprintln!("Orbit: could not open the usage panel: {err}"),
-    }
+    cx.spawn(async move |cx| {
+        match opened.await {
+            Ok(handle) => cx.update(|cx| cx.global_mut::<PanelState>().window = Some(handle)),
+            Err(err) => eprintln!("Orbit: could not open the usage panel: {err}"),
+        }
+    })
+    .detach();
 }
 
 /// The panel's root view.
@@ -261,7 +264,7 @@ impl MenuBarPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         // The shell notifies whenever its state moves (a quota snapshot, a
         // refresh finishing); the panel shows that state, so it follows.
         let repaint = cx.observe(&shell, |_, _, cx| cx.notify());

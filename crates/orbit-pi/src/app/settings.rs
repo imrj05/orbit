@@ -22,7 +22,7 @@ use crate::ui::style::surface::SurfaceExt;
 use gpui::{canvas, Bounds, DispatchPhase, Div, Hitbox, HitboxBehavior, MouseMoveEvent, Stateful};
 
 /// The pinned GPUI release (`crates/orbit-pi/Cargo.toml`), shown on About.
-const GPUI_VERSION: &str = "0.2.2";
+const GPUI_VERSION: &str = "0.3.0";
 
 // Font registration completes at startup, before settings can render. Cache the
 // snapshot for this process rather than enumerating platform fonts each frame.
@@ -803,7 +803,7 @@ impl OrbitApp {
                                         })
                                         .on_click(move |_, window, cx| {
                                             this.update(cx, |app, cx| {
-                                                window.focus(&app.settings_nav_focus);
+                                                window.focus(&app.settings_nav_focus, cx);
                                                 app.activate_settings_nav_row(index, cx);
                                             });
                                         })
@@ -3671,7 +3671,7 @@ impl OrbitApp {
             .overflow_y_scroll()
             // GPUI's overflow handler does not consume the wheel event; keep
             // it from scrolling the settings page as well, even at the ends.
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(chips);
 
         let ids: Vec<(String, String)> = models
@@ -8095,7 +8095,7 @@ impl OrbitApp {
                             app.settings_filter
                                 .update(cx, |filter, cx| filter.clear(cx));
                             let handle = app.settings_filter.read(cx).focus_handle(cx);
-                            window.focus(&handle);
+                            window.focus(&handle, cx);
                         }
                         cx.notify();
                     });
@@ -8305,7 +8305,7 @@ impl OrbitApp {
             .w_full()
             .debug_selector(|| "settings-select-list".to_string())
             .h(list_h)
-            .track_scroll(self.settings_select_scroll.clone())
+            .track_scroll(&self.settings_select_scroll)
             .py(list_pad_y)
             .into_any_element()
         };
@@ -8373,7 +8373,7 @@ impl OrbitApp {
                 .right_0()
                 .size(px(0.))
                 .child(anchored_popover_in_window(
-                    Corner::TopRight,
+                    Anchor::TopRight,
                     point(px(0.), size.height(&theme) + popover::MENU_OFFSET),
                     popup,
                     "anchored_popover_in_window-in-11",
@@ -8738,12 +8738,12 @@ impl OrbitApp {
         self.open_settings(cx);
     }
 
-    pub(super) fn focus_settings_back(&mut self, window: &mut Window, cx: &App) {
+    pub(super) fn focus_settings_back(&mut self, window: &mut Window, cx: &mut App) {
         if !self.settings_open {
             self.settings_return_focus
                 .capture(&self.settings_back_focus, window, cx);
         }
-        window.focus(&self.settings_back_focus);
+        window.focus(&self.settings_back_focus, cx);
     }
 
     /// App-menu “About Orbit Pi”: the same surface Settings → About owns, so
@@ -9354,7 +9354,7 @@ impl OrbitApp {
                 .with_placeholder("sk-…")
         });
         let focus = key.read(cx).focus_handle(cx);
-        window.focus(&focus);
+        window.focus(&focus, cx);
         self.provider_key_editor = Some(ProviderKeyEditor {
             provider_id,
             provider_name,
@@ -9603,7 +9603,7 @@ impl OrbitApp {
         } else {
             id_input.read(cx).focus_handle(cx)
         };
-        window.focus(&focus);
+        window.focus(&focus, cx);
         self.provider_editor = Some(ProviderEditor {
             original_id: provider_id,
             in_catalog,
@@ -10434,7 +10434,7 @@ mod about_banner_tests {
             })
         });
         let viewport = gpui::size(px(960.), px(640.));
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
 
         let title = cx.debug_bounds("settings-page-title").expect("the name");
         let mark = cx.debug_bounds("about-identity-mark").expect("the mark");
@@ -10485,7 +10485,7 @@ mod about_banner_tests {
             })
         });
         let viewport = cx.update(|window, _| window.viewport_size());
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
 
         assert!(cx.debug_bounds("about-star-banner").is_none());
         assert!(cx.debug_bounds("about-star-toggle").is_some());

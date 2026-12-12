@@ -29,12 +29,12 @@ fn draw(cx: &mut VisualTestContext, app: &Entity<OrbitApp>) {
     let _ = cx.draw(
         point(px(0.), px(0.)),
         gpui::size(px(1470.), px(922.)),
-        |_, _| app.clone(),
+        |_, _| app.clone().into_element(),
     );
 }
 
 fn wheel(cx: &mut VisualTestContext, dy: f32) {
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position: point(px(700.), px(700.)),
         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(dy))),
         ..Default::default()
@@ -129,7 +129,7 @@ fn the_settings_content_fits_a_narrow_window(cx: &mut gpui::TestAppContext) {
     let _ = cx.draw(
         point(px(0.), px(0.)),
         gpui::size(px(1178.), px(922.)),
-        |_, _| app.clone(),
+        |_, _| app.clone().into_element(),
     );
 
     let content = cx.debug_bounds("settings-content").expect("content");

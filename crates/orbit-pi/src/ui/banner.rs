@@ -332,7 +332,7 @@ mod tests {
         let mut strip = Banner::strip(BannerTone::Error, "Could not rename", &theme);
         let style = strip.style();
         assert_eq!(
-            style.text.as_ref().and_then(|text| text.color),
+            style.text.color,
             Some(theme.error)
         );
         assert_eq!(style.background, Some(theme.error.opacity(0.12).into()));
@@ -349,7 +349,7 @@ mod tests {
                 assert_eq!(note.style().background, Some(tone.colors(&theme).0.into()));
             }
             let mut error = Banner::note(BannerTone::Error, "x", &theme);
-            assert_eq!(error.style().text.as_ref().and_then(|t| t.color), Some(theme.error));
+            assert_eq!(error.style().text.color, Some(theme.error));
         }
     }
 

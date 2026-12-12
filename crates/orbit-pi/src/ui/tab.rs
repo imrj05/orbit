@@ -266,7 +266,7 @@ mod tests {
             );
             assert!(resting.style().background.is_none(), "{id:?}");
             assert_eq!(
-                resting.style().text.as_ref().and_then(|text| text.color),
+                resting.style().text.color,
                 Some(theme.text_muted),
                 "{id:?}"
             );
@@ -299,15 +299,15 @@ mod tests {
         }
 
         let (_probe, cx) = cx.add_window_view(|_, _| Probe(Theme::dark()));
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         let tab = cx.debug_bounds("tab-probe").expect("the tab lays out");
         cx.simulate_mouse_move(tab.center(), None, Modifiers::none());
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         let hovered = Transitions::get("tab:tab-probe").expect("the hover is tracked");
         assert_eq!(hovered.to(), 1.0);
 
         cx.simulate_mouse_move(point(px(600.0), px(10.0)), None, Modifiers::none());
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(Transitions::get("tab:tab-probe").map(|t| t.to()), Some(0.0));
     }
 

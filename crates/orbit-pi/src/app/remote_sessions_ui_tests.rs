@@ -466,7 +466,7 @@ fn the_server_groups_paint_in_the_sidebar(cx: &mut gpui::TestAppContext) {
     let _ = cx.draw(
         gpui::point(px(0.), px(0.)),
         gpui::size(px(1280.), px(900.)),
-        |_, _| app.clone(),
+        |_, _| app.clone().into_element(),
     );
     assert!(
         cx.debug_bounds("remote-host-group-vps").is_some(),
@@ -499,7 +499,7 @@ fn remote_rows_use_the_same_preview_visibility_as_local_rows(cx: &mut gpui::Test
         let _ = cx.draw(
             gpui::point(px(0.), px(0.)),
             gpui::size(px(1280.), px(900.)),
-            |_, _| app.clone(),
+            |_, _| app.clone().into_element(),
         );
     };
     draw(cx);
@@ -554,7 +554,7 @@ fn the_git_page_shows_the_hosts_repository(cx: &mut gpui::TestAppContext) {
     let _ = cx.draw(
         gpui::point(px(0.), px(0.)),
         gpui::size(px(1280.), px(900.)),
-        |_, _| app.clone(),
+        |_, _| app.clone().into_element(),
     );
     assert!(
         cx.debug_bounds("remote-git-page").is_some(),

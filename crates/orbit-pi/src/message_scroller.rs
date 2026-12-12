@@ -143,7 +143,7 @@ impl MessageScrollerState {
     /// the list's own figure, or the last layout's while remeasured rows wait
     /// for layout (see `extent_before_remeasure`).
     fn scroll_extent(&self) -> Pixels {
-        let live = self.list.max_offset_for_scrollbar().height;
+        let live = self.list.max_offset_for_scrollbar().y;
         self.extent_before_remeasure
             .get()
             .map_or(live, |held| held.max(live))
@@ -326,7 +326,7 @@ impl MessageScrollerState {
         // below the actual scroll top. Clamp that sentinel to the real pixel
         // range before applying a chained wheel delta; otherwise small upward
         // gestures over a Thought card get clamped straight back to the tail.
-        let max = self.list.max_offset_for_scrollbar().height;
+        let max = self.list.max_offset_for_scrollbar().y;
         let current = (-self.list.scroll_px_offset_for_scrollbar().y).clamp(px(0.), max);
         let target = (current + distance).clamp(px(0.), max);
         if target == max {
@@ -505,6 +505,58 @@ fn render_jump_button(state: MessageScrollerState, theme: Theme) -> impl IntoEle
 
 #[cfg(test)]
 mod tests {
+    // Exercise the actual Metal pipeline, including its opaque-quad prepass.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn metal_backdrop_blurs_only_earlier_draws() -> anyhow::Result<()> {
+        use gpui::{point, size, Bounds, ContentMask, DevicePixels, Quad, ScaledPixels, Scene};
+
+        let mut renderer = gpui_platform::current_headless_renderer()?.unwrap();
+        let extent = size(DevicePixels(64), DevicePixels(64));
+        let rect = |x, width| Bounds {
+            origin: point(ScaledPixels(x), ScaledPixels(0.)),
+            size: size(ScaledPixels(width), ScaledPixels(64.)),
+        };
+        let full = rect(0., 64.);
+        let base = Quad {
+            bounds: full,
+            content_mask: ContentMask { bounds: full },
+            ..Default::default()
+        };
+        for fade in [false, true] {
+            let mut scene = Scene::default();
+            scene.insert_primitive(Quad { background: gpui::black().into(), ..base });
+            scene.insert_primitive(Quad {
+                bounds: rect(32., 32.),
+                background: gpui::white().into(),
+                ..base
+            });
+            scene.push_layer();
+            scene.insert_primitive(Quad {
+                border_color: if fade {
+                    gpui::backdrop_blur_fade_marker(4.)
+                } else {
+                    gpui::backdrop_blur_marker(4.)
+                },
+                ..base
+            });
+            scene.insert_primitive(Quad {
+                bounds: rect(8., 4.),
+                background: gpui::white().into(),
+                ..base
+            });
+            scene.pop_layer();
+            scene.finish();
+            let image = renderer.render_scene_to_image(&scene, extent)?;
+            let red = |x, y| image.get_pixel(x, y)[0];
+            assert!(red(7, 60) < 5 && red(8, 60) > 250, "foreground leaked into glass");
+            assert!((50..200).contains(&red(31, 60)), "expected a softened edge");
+            assert_eq!(red(31, 3) < 10, fade);
+        }
+        Ok(())
+    }
+
     use super::*;
 
     /// The transcript's bottom fade must never print a band the page does not
@@ -689,7 +741,7 @@ mod tests {
     }
 
     fn wheel(cx: &mut gpui::VisualTestContext, dy: f32) {
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: gpui::point(px(300.), px(200.)),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
             ..Default::default()
@@ -883,7 +935,7 @@ mod tests {
             })
         });
         draw_probe(cx, &probe);
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: gpui::point(px(300.), px(200.)),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(150.))),
             ..Default::default()

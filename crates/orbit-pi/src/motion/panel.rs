@@ -505,7 +505,7 @@ mod tests {
             cx.new(|_| Probe {
                 theme,
                 anchor: Anchor::Bottom,
-            })
+            }).into_element()
         });
         let wrapper = cx
             .debug_bounds("panel-axis-bottom")
@@ -531,7 +531,7 @@ mod tests {
             cx.new(|_| Probe {
                 theme,
                 anchor: Anchor::Right,
-            })
+            }).into_element()
         });
         let wrapper = cx
             .debug_bounds("panel-axis-right")

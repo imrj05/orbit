@@ -47,7 +47,7 @@ fn send_stays_inside_the_composer_with_long_model_names(cx: &mut gpui::TestAppCo
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(width), px(720.)),
-            |_, _| app.clone(),
+            |_, _| app.clone().into_element(),
         );
         let card = cx.debug_bounds("composer-box").expect("composer");
         let send = cx.debug_bounds("send-btn").expect("send");
@@ -122,7 +122,7 @@ fn wide_composer_keeps_the_mode_controls_on_one_line(cx: &mut gpui::TestAppConte
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(width), px(720.)),
-            |_, _| app.clone(),
+            |_, _| app.clone().into_element(),
         );
         let access = cx.debug_bounds("access-chip").expect("access");
         let workflow = cx.debug_bounds("workflow-chip").expect("workflow");
@@ -159,7 +159,7 @@ fn narrow_composer_mode_controls_open_their_menus(cx: &mut gpui::TestAppContext)
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(520.), px(720.)),
-            |_, _| app.clone(),
+            |_, _| app.clone().into_element(),
         );
     };
     draw(cx);
@@ -259,7 +259,7 @@ fn queue_bar_is_one_compact_grouped_surface(cx: &mut gpui::TestAppContext) {
                 cx.new(|_| QueueBarProbe {
                     app: app.clone(),
                     width,
-                })
+                }).into_element()
             },
         );
         cx.debug_bounds("queue-bar")
@@ -359,7 +359,7 @@ fn a_queued_skill_file_stays_clamped_inside_its_row(cx: &mut gpui::TestAppContex
             cx.new(|_| QueueBarProbe {
                 app: app.clone(),
                 width,
-            })
+            }).into_element()
         },
     );
     let empty = cx.debug_bounds("queue-bar");
@@ -378,7 +378,7 @@ fn a_queued_skill_file_stays_clamped_inside_its_row(cx: &mut gpui::TestAppContex
             cx.new(|_| QueueBarProbe {
                 app: app.clone(),
                 width,
-            })
+            }).into_element()
         },
     );
     let bar = cx.debug_bounds("queue-bar").expect("queue strip drawn");
@@ -437,7 +437,7 @@ fn sending_hints_match_footer_metrics_and_share_the_context_row(cx: &mut gpui::T
                     cx.new(|_| ComposerStatusProbe {
                         app: app.clone(),
                         width,
-                    })
+                    }).into_element()
                 },
             );
             let hints = cx
@@ -502,7 +502,7 @@ fn an_idle_status_row_keeps_the_send_hints_out_of_the_chrome(cx: &mut gpui::Test
                     cx.new(|_| ComposerStatusProbe {
                         app: app.clone(),
                         width,
-                    })
+                    }).into_element()
                 },
             );
             assert!(
@@ -553,7 +553,7 @@ fn the_thinking_chip_appears_only_when_the_model_has_a_ladder(cx: &mut gpui::Tes
         let _ = window.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(60.)),
-            |_, cx| cx.new(|_| ComposerRowProbe { app: app.clone() }),
+            |_, cx| cx.new(|_| ComposerRowProbe { app: app.clone() }).into_element(),
         );
         assert_eq!(
             can_choose,
@@ -594,7 +594,7 @@ fn the_access_chip_names_the_mode_only_when_it_is_not_the_default(cx: &mut gpui:
         let _ = window.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(60.)),
-            |_, cx| cx.new(|_| ComposerRowProbe { app: app.clone() }),
+            |_, cx| cx.new(|_| ComposerRowProbe { app: app.clone() }).into_element(),
         );
         assert!(
             window.debug_bounds("access-chip").is_some(),
@@ -618,7 +618,7 @@ fn the_access_chip_names_the_mode_only_when_it_is_not_the_default(cx: &mut gpui:
         let _ = window.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(60.)),
-            |_, cx| cx.new(|_| ComposerRowProbe { app: app.clone() }),
+            |_, cx| cx.new(|_| ComposerRowProbe { app: app.clone() }).into_element(),
         );
         let open = window
             .debug_bounds("access-chip")
@@ -666,7 +666,7 @@ fn an_edited_row_holds_its_inline_field(cx: &mut gpui::TestAppContext) {
                 cx.new(|_| QueueBarProbe {
                     app: app.clone(),
                     width,
-                })
+                }).into_element()
             },
         );
     };
@@ -773,7 +773,7 @@ fn extension_text_widget_height_is_bounded(cx: &mut gpui::TestAppContext) {
     cx.draw(
         point(px(0.), px(0.)),
         gpui::size(px(360.), px(500.)),
-        |_, _| probe.clone(),
+        |_, _| probe.clone().into_element(),
     );
     let card = cx
         .debug_bounds("ext-widget-long-text")
@@ -830,7 +830,7 @@ fn follow_up_suggestions_stay_inside_the_composer_column(cx: &mut gpui::TestAppC
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(width, px(500.)),
-            |_, _| probe.clone(),
+            |_, _| probe.clone().into_element(),
         );
     };
     draw(cx);
@@ -915,7 +915,7 @@ fn the_send_control_keeps_the_button_padding_gap_and_centre(cx: &mut gpui::TestA
     let _ = window.draw(
         point(px(0.), px(0.)),
         gpui::size(px(900.), px(60.)),
-        |_, cx| cx.new(|_| ComposerRowProbe { app: app.clone() }),
+        |_, cx| cx.new(|_| ComposerRowProbe { app: app.clone() }).into_element(),
     );
     let send = window
         .debug_bounds("send-btn")
@@ -955,7 +955,7 @@ fn the_send_control_keeps_the_button_padding_gap_and_centre(cx: &mut gpui::TestA
     let _ = window.draw(
         point(px(0.), px(0.)),
         gpui::size(px(900.), px(60.)),
-        |_, cx| cx.new(|_| ComposerRowProbe { app: app.clone() }),
+        |_, cx| cx.new(|_| ComposerRowProbe { app: app.clone() }).into_element(),
     );
     let send = window
         .debug_bounds("send-btn")
@@ -1031,7 +1031,7 @@ fn the_model_picker_never_covers_its_chip(cx: &mut gpui::TestAppContext) {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(960.), px(height)),
-                |_, _| app.clone(),
+                |_, _| app.clone().into_element(),
             );
         };
         // The chip lays out (and records its edge) before the picker opens,
@@ -1081,7 +1081,7 @@ fn the_queue_tray_is_layered_onto_the_composer(cx: &mut gpui::TestAppContext) {
             };
         });
     });
-    let _ = cx.draw(point(px(0.), px(0.)), size, |_, _| app.clone());
+    let _ = cx.draw(point(px(0.), px(0.)), size, |_, _| app.clone().into_element());
 
     let tray = cx.debug_bounds("composer-tray").expect("tray drawn");
     let queue = cx.debug_bounds("queue-bar").expect("queue drawn");

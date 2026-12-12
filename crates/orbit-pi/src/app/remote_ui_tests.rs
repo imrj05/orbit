@@ -220,7 +220,7 @@ fn draw(cx: &mut gpui::VisualTestContext, app: &Entity<OrbitApp>) {
     let _ = cx.draw(
         point(px(0.), px(0.)),
         gpui::size(px(1100.), px(760.)),
-        |_, _| app.clone(),
+        |_, _| app.clone().into_element(),
     );
 }
 

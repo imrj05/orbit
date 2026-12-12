@@ -354,7 +354,7 @@ fn missing_worktree_only_offers_local_when_an_owner_is_known(cx: &mut gpui::Test
             });
         })
     });
-    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     assert!(window_cx
         .debug_bounds("worktree-unavailable-local")
         .is_none());
@@ -367,7 +367,7 @@ fn missing_worktree_only_offers_local_when_an_owner_is_known(cx: &mut gpui::Test
             cx.notify();
         })
     });
-    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     assert!(window_cx
         .debug_bounds("worktree-unavailable-local")
         .is_some());
@@ -434,7 +434,7 @@ fn clone_dialog_keyboard_walks_controls_and_submits_validation(cx: &mut gpui::Te
         })
     });
     let draw = |cx: &mut gpui::VisualTestContext| {
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     };
     draw(window_cx);
     window_cx.simulate_keystrokes("tab");
@@ -499,7 +499,7 @@ fn clone_dialog_keyboard_clones_a_local_repository(cx: &mut gpui::TestAppContext
         })
     });
     let draw = |cx: &mut gpui::VisualTestContext| {
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     };
     draw(window_cx);
     window_cx.simulate_keystrokes("tab");
@@ -589,7 +589,7 @@ fn a_cloned_repository_registers_and_appears_in_the_sidebar(cx: &mut gpui::TestA
         })
     });
     let draw = |cx: &mut gpui::VisualTestContext| {
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     };
     // Tab to Browse and activate it: choosing the destination is the step the
     // clone cannot proceed without.
@@ -666,7 +666,7 @@ fn clone_dialog_cancellation_signals_the_operation(cx: &mut gpui::TestAppContext
 fn working_folder_hints_match_the_registered_keys(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         crate::bind_keys(cx);
-        let action = |key: &str, context: &str| {
+        let action = |key: &'static str, context: &str| {
             let (bindings, _) = cx.key_bindings().borrow().bindings_for_input(
                 &[gpui::Keystroke::parse(key).unwrap()],
                 &[gpui::KeyContext::parse(context).unwrap()],
@@ -723,7 +723,7 @@ fn work_in_keyboard_hints_fit_at_maximum_ui_scale(cx: &mut gpui::TestAppContext)
             app.work_in_menu_open = true;
         })
     });
-    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     let popup = window_cx.debug_bounds("work-in-popup").expect("popup");
     let footer = window_cx
         .debug_bounds("working-folder-keyboard-hints")
@@ -823,8 +823,8 @@ fn the_status_bar_picker_rows_tile_at_one_two_line_height(cx: &mut gpui::TestApp
 
     // Two frames: the picker's rows come from the cached list, which the first
     // draw settles.
-    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
-    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
 
     let list = window_cx.debug_bounds("work-in-list").expect("the list");
     let device = window_cx
@@ -1061,11 +1061,11 @@ fn the_flyout_draws_beside_the_picker(cx: &mut gpui::TestAppContext) {
         })
     });
     // The first frame paints the submenu row, whose bounds anchor the flyout.
-    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     window_cx.update(|window, cx| {
         app.update(cx, |app, cx| app.open_work_in_flyout(window, cx))
     });
-    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     let popup = window_cx.debug_bounds("work-in-popup").expect("picker");
     let flyout = window_cx.debug_bounds("work-in-worktrees").expect("flyout");
     assert!(
@@ -1138,7 +1138,7 @@ fn the_folder_picker_draws_no_worktree_or_host_rows(cx: &mut gpui::TestAppContex
             app.toggle_workspace_picker(window, cx);
         })
     });
-    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     assert!(window_cx.debug_bounds("workspace-entry-0").is_some(), "the current folder");
     assert!(
         window_cx.debug_bounds("workspace-entry-1").is_none(),

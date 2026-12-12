@@ -1104,7 +1104,7 @@ mod tests {
             let link = LinkButton::new("l", "Changelog");
             let mut quiet = link.frame(&theme);
             assert_eq!(
-                quiet.style().text.as_ref().and_then(|text| text.color),
+                quiet.style().text.color,
                 Some(theme.accent_text),
                 "{id:?}"
             );

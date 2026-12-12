@@ -148,7 +148,7 @@ mod tests {
         assert_eq!(protected_leading.style().background, fill);
         assert_eq!(protected_trailing.style().background, fill);
         assert_eq!(
-            plain.style().text.as_ref().and_then(|text| text.color),
+            plain.style().text.color,
             Some(theme.text_muted)
         );
     }

@@ -35,7 +35,7 @@ fn new_task_app(cx: &mut gpui::TestAppContext) -> Entity<OrbitApp> {
 
 fn draw(cx: &mut gpui::VisualTestContext, app: &Entity<OrbitApp>, w: f32, h: f32) {
     let viewport = gpui::size(px(w), px(h));
-    let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
 }
 
 /// The page: one centered composer, narrower than a session's, with its
@@ -503,7 +503,7 @@ fn the_folder_chip_opens_from_the_keyboard_and_regains_focus_on_escape(
 
     cx.update(|window, cx| {
         let focus = app.read(cx).new_task_folder_focus.clone();
-        window.focus(&focus);
+        window.focus(&focus, cx);
     });
     assert!(cx.update(|window, cx| { app.read(cx).new_task_folder_focus.is_focused(window) }));
     // Rebuild the dispatch tree around the newly focused chip before sending

@@ -202,7 +202,9 @@ fn pointer_from_transcript_to_picker_forks_the_clicked_user_turn(cx: &mut gpui::
     });
     let viewport = cx.update(|window, _| window.viewport_size());
     let draw = |cx: &mut gpui::VisualTestContext| {
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
+            app.clone().into_element()
+        });
     };
     draw(cx);
     draw(cx);
@@ -598,20 +600,22 @@ fn stale_fork_message_replies_do_not_update_current_picker(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
-fn direct_rewind_restores_focus_after_lookup(cx: &mut gpui::TestAppContext) {
+async fn direct_rewind_restores_focus_after_lookup(cx: &mut gpui::TestAppContext) {
     let fake = FakePi::start();
     let app = test_app(cx);
     // The app is the window's root, as in the running app: the lookup's
     // reply restores focus in the main window, never in another of Orbit's.
+    let root = app.clone();
     let window = cx
-        .update(|cx| cx.open_window(Default::default(), |_, _| app.clone()))
+        .update(|cx| cx.open_window(Default::default(), move |_, _| root))
+        .await
         .expect("the main window");
     let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             adopt_fake_pi(app, &fake);
             app.transcript.load_from(&conversation());
-            window.focus(&app.input.read(cx).focus_handle(cx));
+            window.focus(&app.input.read(cx).focus_handle(cx), cx);
             app.rewind_to_turn(2, window, cx);
         });
     });

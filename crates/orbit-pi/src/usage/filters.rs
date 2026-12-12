@@ -22,7 +22,7 @@ use crate::ui::prelude::{
 };
 use chrono::Datelike;
 use gpui::{
-    div, point, prelude::*, px, AnyElement, App, Corner, ElementId, Entity,
+    div, point, prelude::*, px, AnyElement, App, Anchor, ElementId, Entity,
     FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString, Window,
 };
 
@@ -59,7 +59,7 @@ pub fn chip_with_menu(
     id: &'static str,
     chip: impl IntoElement,
     open: bool,
-    corner: Corner,
+    corner: Anchor,
     theme: Theme,
     panel: impl FnOnce() -> AnyElement,
 ) -> AnyElement {

@@ -8,6 +8,7 @@
 //! commits/cancellations clear it (see `EntityInputHandler` below).
 
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -16,7 +17,7 @@ use gpui::{
     ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Image, InspectorElementId,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels,
-    ScrollWheelEvent, SharedString, Style, Task, TextAlign, TextRun, Timer, UTF16Selection,
+    ScrollEvent, SharedString, Style, Task, TextAlign, TextRun, UTF16Selection,
     UnderlineStyle, Window, WrappedLine,
 };
 
@@ -201,7 +202,7 @@ pub struct ComposerInput {
     composing: bool,
     /// Layout snapshot from the last prepaint, for hit-testing and IME
     /// bounds outside the paint pass.
-    last_lines: Vec<WrappedLine>,
+    last_lines: Rc<Vec<WrappedLine>>,
     /// Byte offset of each logical line's first byte (`WrappedLine::len`
     /// excludes the newline that `shape_text` split off, hence +1 steps).
     last_line_starts: Vec<usize>,
@@ -320,7 +321,7 @@ impl ComposerInput {
             is_selecting: false,
             marked_range: None,
             composing: false,
-            last_lines: Vec::new(),
+            last_lines: Rc::default(),
             last_line_starts: Vec::new(),
             last_line_height: px(18.),
             last_bounds: None,
@@ -658,8 +659,8 @@ impl ComposerInput {
         self.replace_range(at..at, text, cx);
     }
 
-    pub fn focus(&self, window: &mut Window) {
-        window.focus(&self.focus_handle);
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus_handle, cx);
     }
 
     // ── caret blink ────────────────────────────────────────────────────
@@ -718,9 +719,9 @@ impl ComposerInput {
 
     fn schedule_blink(&mut self, after: Duration, epoch: usize, cx: &mut Context<Self>) {
         self._blink_task = Some(cx.spawn(async move |this, cx| {
-            Timer::after(after).await;
+            cx.background_executor().timer(after).await;
             if let Some(this) = this.upgrade() {
-                this.update(cx, |input, cx| input.blink(epoch, cx)).ok();
+                this.update(cx, |input, cx| input.blink(epoch, cx));
             }
         }));
     }
@@ -755,9 +756,9 @@ impl ComposerInput {
         }
         self.spell_pending = true;
         self._spell_task = Some(cx.spawn(async move |this, cx| {
-            Timer::after(SPELL_CHECK_DELAY).await;
+            cx.background_executor().timer(SPELL_CHECK_DELAY).await;
             if let Some(this) = this.upgrade() {
-                this.update(cx, |input, cx| input.check_spelling(cx)).ok();
+                this.update(cx, |input, cx| input.check_spelling(cx));
             }
         }));
     }
@@ -1255,7 +1256,7 @@ impl ComposerInput {
         // Focus on press, like a native field: the arrows and clipboard keys
         // are live before the button is released, and the input does not
         // depend on an ancestor's mouse-up handler to claim focus.
-        window.focus(&self.focus_handle);
+        self.focus(window, cx);
         self.is_selecting = true;
         let offset = self.index_for_mouse_position(event.position);
         match event.click_count {
@@ -1298,7 +1299,7 @@ impl ComposerInput {
 
     fn on_scroll_wheel(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1348,7 +1349,7 @@ impl ComposerInput {
                         .iter()
                         .filter_map(|entry| match entry {
                             ClipboardEntry::Image(image) => Some(image.clone()),
-                            ClipboardEntry::String(_) => None,
+                            ClipboardEntry::String(_) | ClipboardEntry::ExternalPaths(_) => None,
                         })
                         .collect()
                 })
@@ -2318,15 +2319,8 @@ struct TextElement {
     input: Entity<ComposerInput>,
 }
 
-impl IntoElement for TextElement {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 struct PrepaintState {
-    lines: Vec<WrappedLine>,
+    lines: Rc<Vec<WrappedLine>>,
     /// y offset of each logical line in content coordinates.
     line_y: Vec<Pixels>,
     scroll_offset: Pixels,
@@ -2496,10 +2490,10 @@ impl Element for TextElement {
         } else {
             px(0.)
         };
-        let lines: Vec<WrappedLine> = window
+        let lines = window
             .text_system()
             .shape_text(display_text, font_size, &runs, wrap_width, None)
-            .map(|shaped| shaped.to_vec())
+            .map(|shaped| Rc::new(shaped.into_vec()))
             .unwrap_or_default();
 
         // Byte offset and y of each logical line (`WrappedLine::len`
@@ -2509,7 +2503,7 @@ impl Element for TextElement {
         let mut line_y = Vec::with_capacity(lines.len());
         let mut byte_acc = 0usize;
         let mut y_acc = px(0.);
-        for line in &lines {
+        for line in lines.iter() {
             line_starts.push(byte_acc);
             line_lens.push(line.len());
             line_y.push(y_acc);
@@ -2696,7 +2690,7 @@ impl Element for TextElement {
                 window
                     .text_system()
                     .shape_text(text.into(), font_size, &[run], None, None)
-                    .map(|shaped| shaped.to_vec())
+                    .map(|shaped| shaped.into_vec())
                     .unwrap_or_default()
             } else {
                 Vec::new()
@@ -2899,7 +2893,7 @@ impl Render for ComposerInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+            .on_scroll(cx.listener(Self::on_scroll_wheel))
             .child(TextElement { input: cx.entity() })
             .children({
                 let this = cx.entity();
@@ -2918,7 +2912,7 @@ mod tests {
         resolve_placeholder, scrollbar_thumb_height, spell_target_at, underline_misses,
         word_range_at, ComposerInput, PromptHistory, SpellMenu,
     };
-    use gpui::{point, px, AppContext as _, MouseButton, SharedString, TextRun};
+    use gpui::{point, px, AppContext as _, IntoElement as _, MouseButton, SharedString, TextRun};
 
     /// Regression for #213: a focused composer in a background window must
     /// not blink, because every blink repaints the whole window.
@@ -3149,7 +3143,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(420.), px(160.)),
-                |_, _| input.clone(),
+                |_, _| input.clone().into_element(),
             );
         };
         draw(cx);
@@ -3446,7 +3440,7 @@ mod geometry_tests {
 
     fn draw(cx: &mut VisualTestContext, harness: &Entity<Harness>) {
         let _ = cx.draw(point(px(0.), px(0.)), size(px(500.), px(400.)), |_, _| {
-            harness.clone()
+            harness.clone().into_element()
         });
     }
 
@@ -3618,12 +3612,12 @@ mod geometry_tests {
         });
         let draw = |cx: &mut VisualTestContext| {
             let _ = cx.draw(point(px(0.), px(0.)), size(px(500.), px(400.)), |_, _| {
-                harness.clone()
+                harness.clone().into_element()
             });
         };
         let wheel_over_input = |cx: &mut VisualTestContext| {
             let bounds = cx.update(|_, cx| input.read(cx).last_bounds.expect("bounds"));
-            cx.simulate_event(ScrollWheelEvent {
+            cx.simulate_event(ScrollEvent {
                 position: bounds.center(),
                 delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
                 ..Default::default()
@@ -3738,7 +3732,7 @@ mod geometry_tests {
         });
         draw(cx, &harness);
         cx.update(|_, cx| input.update(cx, |input, cx| input.set_text("abc\ndef", cx)));
-        cx.update(|window, cx| input.update(cx, |input, _| input.focus(window)));
+        cx.update(|window, cx| input.update(cx, |input, cx| input.focus(window, cx)));
         draw(cx, &harness);
 
         // Caret starts at the end (byte 7); two lefts land on byte 5.
@@ -3797,7 +3791,7 @@ mod geometry_tests {
                             .on_mouse_up(
                                 MouseButton::Left,
                                 cx.listener(|this, _, window, cx| {
-                                    this.input.read(cx).focus(window);
+                                    this.input.update(cx, |input, cx| input.focus(window, cx));
                                 }),
                             )
                             .child(self.input.clone()),
@@ -3823,17 +3817,17 @@ mod geometry_tests {
             })
         });
         let _ = cx.draw(point(px(0.), px(0.)), size(px(500.), px(400.)), |_, _| {
-            harness.clone()
+            harness.clone().into_element()
         });
         cx.update(|_, cx| input.update(cx, |input, cx| input.set_text("abc\ndef", cx)));
         let _ = cx.draw(point(px(0.), px(0.)), size(px(500.), px(400.)), |_, _| {
-            harness.clone()
+            harness.clone().into_element()
         });
 
         let bounds = cx.debug_bounds("composer-input").expect("input bounds");
         cx.simulate_click(bounds.center(), Modifiers::none());
         let _ = cx.draw(point(px(0.), px(0.)), size(px(500.), px(400.)), |_, _| {
-            harness.clone()
+            harness.clone().into_element()
         });
 
         let focused = cx.update(|window, cx| input.read(cx).focus_handle(cx).is_focused(window));
@@ -3859,26 +3853,19 @@ mod geometry_tests {
     /// Option+Left/Right move by word; Cmd+Left/Right jump to the line edges.
     #[gpui::test]
     fn word_and_line_navigation(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
-        let input = cx.update(|_, cx| {
+        let input = cx.update(|cx| {
             cx.set_global(theme::Theme::for_id(theme::ThemeId::Orbit));
             cx.bind_keys([
                 KeyBinding::new("alt-left", WordLeft, Some("Composer")),
                 KeyBinding::new("alt-right", WordRight, Some("Composer")),
-                KeyBinding::new("secondary-left", LineLeft, Some("Composer")),
-                KeyBinding::new("secondary-right", LineRight, Some("Composer")),
+                crate::key_binding(cx, "secondary-left", LineLeft, Some("Composer")),
+                crate::key_binding(cx, "secondary-right", LineRight, Some("Composer")),
             ]);
             cx.new(ComposerInput::new)
         });
-        let harness = cx.update(|_, cx| {
-            cx.new(|_| Harness {
-                input: input.clone(),
-            })
-        });
-        draw(cx, &harness);
+        let (_, cx) = cx.add_window_view(|_, _| Harness { input: input.clone() });
         cx.update(|_, cx| input.update(cx, |input, cx| input.set_text("hello world\nfoo bar", cx)));
-        cx.update(|window, cx| input.update(cx, |input, _| input.focus(window)));
-        draw(cx, &harness);
+        cx.update(|window, cx| input.update(cx, |input, cx| input.focus(window, cx)));
         let caret =
             |cx: &mut VisualTestContext| cx.update(|_, cx| input.read(cx).selected_range.start);
 
@@ -3928,7 +3915,7 @@ mod geometry_tests {
 
     fn draw_editor(cx: &mut VisualTestContext, harness: &Entity<EditorHarness>) {
         let _ = cx.draw(point(px(0.), px(0.)), size(px(500.), px(300.)), |_, _| {
-            harness.clone()
+            harness.clone().into_element()
         });
     }
 
@@ -4386,7 +4373,7 @@ mod geometry_tests {
                 input.replace_and_mark_text_in_range(None, "", None, window, cx);
             });
             assert!(input.read(cx).is_composing());
-            window.focus(&input.read(cx).focus_handle(cx));
+            window.focus(&input.read(cx).focus_handle(cx), cx);
             // gpui's test window reports itself inactive until it is asked to
             // activate, and on Windows an inactive window ends the session on
             // the next frame (the IME cancels the composition there, which is
@@ -4406,7 +4393,7 @@ mod geometry_tests {
             "a focused session outlives a frame"
         );
 
-        cx.update(|window, _| window.blur());
+        cx.update(|window, cx| window.blur(cx));
         draw(cx, &harness);
         assert!(
             !cx.update(|_, cx| input.read(cx).is_composing()),
@@ -4425,7 +4412,7 @@ mod geometry_tests {
         let cx = cx.add_empty_window();
         let input = ime_input(cx);
         cx.update(|window, cx| {
-            window.focus(&input.read(cx).focus_handle(cx));
+            window.focus(&input.read(cx).focus_handle(cx), cx);
             input.update(cx, |input, cx| {
                 input.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
                 input.replace_and_mark_text_in_range(None, "", None, window, cx);

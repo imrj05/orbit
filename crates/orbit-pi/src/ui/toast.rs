@@ -368,7 +368,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             AvailableSpace::min_size(),
-            move |_, cx| cx.new(|_| PromptView(theme)),
+            move |_, cx| cx.new(|_| PromptView(theme)).into_element(),
         );
         let card = cx
             .debug_bounds("prompt-card")

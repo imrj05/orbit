@@ -723,7 +723,7 @@ impl ModelSelector {
         // cue. It grows over the first 28px of travel rather than switching on.
         let (left, right) = rail_shadow_opacities(
             f32::from(self.scope_scroll.offset().x),
-            f32::from(self.scope_scroll.max_offset().width),
+            f32::from(self.scope_scroll.max_offset().x),
         );
         let shadow = |on_left: bool, opacity: f32| {
             let mut el = div()
@@ -763,7 +763,7 @@ impl ModelSelector {
             return;
         };
         let viewport = self.scope_scroll.bounds();
-        let max = f32::from(self.scope_scroll.max_offset().width);
+        let max = f32::from(self.scope_scroll.max_offset().x);
         if viewport.size.width <= px(0.) || max <= 0. {
             return;
         }
@@ -964,7 +964,7 @@ impl ModelSelector {
         for delay in [16_u64, 50, 120, 250] {
             let this = cx.weak_entity();
             cx.spawn(async move |_, cx| {
-                gpui::Timer::after(Duration::from_millis(delay)).await;
+                cx.background_executor().timer(Duration::from_millis(delay)).await;
                 this.update(cx, |selector, cx| {
                     let rows = selector.rows(&selector.last_filter);
                     let ix = selector.highlighted;
@@ -1131,7 +1131,7 @@ impl Render for ModelSelector {
             self.scope_rail_measured = true;
             let this = cx.weak_entity();
             cx.spawn(async move |_, cx| {
-                gpui::Timer::after(Duration::from_millis(32)).await;
+                cx.background_executor().timer(Duration::from_millis(32)).await;
                 this.update(cx, |_, cx| cx.notify()).ok();
             })
             .detach();
@@ -2333,13 +2333,13 @@ mod tests {
                     cx,
                 )
             });
-            window.focus(&selector.read(cx).focus_handle(cx));
+            window.focus(&selector.read(cx).focus_handle(cx), cx);
             selector
         });
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(360.), px(700.)),
-            |_, _| selector.clone(),
+            |_, _| selector.clone().into_element(),
         );
 
         let theme = Theme::for_id(ThemeId::Orbit);
@@ -2411,7 +2411,7 @@ mod tests {
                     cx,
                 )
             });
-            window.focus(&selector.read(cx).focus_handle(cx));
+            window.focus(&selector.read(cx).focus_handle(cx), cx);
             selector
         })
     }
@@ -2430,7 +2430,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(360.), px(700.)),
-                |_, _| selector.clone(),
+                |_, _| selector.clone().into_element(),
             );
         };
         draw(cx);
@@ -2506,13 +2506,13 @@ mod tests {
                     cx,
                 )
             });
-            window.focus(&selector.read(cx).focus_handle(cx));
+            window.focus(&selector.read(cx).focus_handle(cx), cx);
             selector
         });
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(360.), px(700.)),
-            |_, _| selector.clone(),
+            |_, _| selector.clone().into_element(),
         );
 
         let base = 1
@@ -2527,7 +2527,7 @@ mod tests {
                     .bounds_for_item(ix)
                     .expect("the provider chip laid out"),
                 selector.scope_scroll.bounds(),
-                selector.scope_scroll.max_offset().width,
+                selector.scope_scroll.max_offset().x,
             )
         });
         assert!(max > px(0.), "twelve providers overflow a 360px rail");
@@ -2557,7 +2557,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(360.), px(700.)),
-                |_, _| selector.clone(),
+                |_, _| selector.clone().into_element(),
             );
         };
         draw(cx);
@@ -2601,7 +2601,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(360.), px(700.)),
-                |_, _| selector.clone(),
+                |_, _| selector.clone().into_element(),
             );
         };
         draw(cx);
@@ -2624,7 +2624,7 @@ mod tests {
     /// there too, or ↑/↓ move the composer caret and the list never moves.
     #[gpui::test]
     fn arrow_keys_resolve_inside_the_anchored_popup(cx: &mut gpui::TestAppContext) {
-        use gpui::{anchored, deferred, AnchoredPositionMode, Corner};
+        use gpui::{anchored, deferred, Anchor, AnchoredPositionMode};
 
         struct Host(Entity<ModelSelector>);
         impl Render for Host {
@@ -2632,7 +2632,7 @@ mod tests {
                 div().relative().size_full().child(
                     anchored()
                         .position_mode(AnchoredPositionMode::Local)
-                        .anchor(Corner::BottomLeft)
+                        .anchor(Anchor::BottomLeft)
                         .offset(point(px(0.), -px(8.)))
                         .snap_to_window_with_margin(px(8.))
                         .child(deferred(self.0.clone())),
@@ -2648,7 +2648,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(700.)),
-            |_, _| host.clone(),
+            |_, _| host.clone().into_element(),
         );
         assert_eq!(cx.update(|_, cx| selector.read(cx).highlighted), 1);
         cx.simulate_keystrokes("down");
@@ -2681,7 +2681,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(360.), px(700.)),
-            |_, _| selector.clone(),
+            |_, _| selector.clone().into_element(),
         );
         assert_eq!(cx.update(|_, cx| selector.read(cx).highlighted), 1);
         cx.simulate_keystrokes("down");
@@ -2734,7 +2734,7 @@ mod tests {
                 )
             })
         };
-        cx.update(|window, cx| window.focus(&selector.read(cx).focus_handle(cx)));
+        cx.update(|window, cx| window.focus(&selector.read(cx).focus_handle(cx), cx));
         cx.run_until_parked();
 
         cx.simulate_keystrokes("secondary-,");
@@ -2772,7 +2772,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(900.)),
-            |_, _| selector.clone(),
+            |_, _| selector.clone().into_element(),
         );
         assert!(cx.debug_bounds("picker-manage-models").is_none());
     }
@@ -2802,7 +2802,7 @@ mod tests {
                     cx,
                 )
             });
-            window.focus(&selector.read(cx).focus_handle(cx));
+            window.focus(&selector.read(cx).focus_handle(cx), cx);
             selector
         })
     }
@@ -2836,7 +2836,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(900.)),
-            |_, _| model.clone(),
+            |_, _| model.clone().into_element(),
         );
         let model_surface = cx.debug_bounds("picker-surface").expect("model surface");
         assert_eq!(model_surface.size.width, px(MODEL_POPOVER_W));
@@ -2858,7 +2858,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(900.)),
-            |_, _| thinking.clone(),
+            |_, _| thinking.clone().into_element(),
         );
         let thinking_surface = cx.debug_bounds("picker-surface").expect("thinking surface");
         assert_eq!(thinking_surface.size.width, px(THINKING_POPOVER_W));

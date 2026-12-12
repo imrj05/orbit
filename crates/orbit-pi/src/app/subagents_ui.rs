@@ -2380,7 +2380,7 @@ impl OrbitApp {
             }
             Some(SubagentAction::CloseSettings) => {
                 self.close_settings_unchecked(cx);
-                self.input.read(cx).focus(window);
+                window.focus(&self.input.read(cx).focus_handle(cx), cx);
             }
             Some(action) => self.run_subagent_action(action, cx),
             None => {}
@@ -3000,7 +3000,7 @@ mod tests {
         });
 
         // Empty state.
-        cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
 
         cx.update(|_, cx| {
             app.update(cx, |app, cx| {
@@ -3011,7 +3011,7 @@ mod tests {
                 cx.notify();
             });
         });
-        cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
         let detail = cx
             .debug_bounds("subagents-detail")
             .expect("the detail column rendered");
@@ -3024,7 +3024,7 @@ mod tests {
                 cx.notify();
             });
         });
-        cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
 
         cx.update(|_, cx| {
             app.update(cx, |app, cx| {
@@ -3034,7 +3034,7 @@ mod tests {
                 cx.notify();
             });
         });
-        cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     }
 
     /// The page must not present a catalog the model never sees (D-C). The
@@ -3060,7 +3060,7 @@ mod tests {
         let editor_name =
             cx.update(|_, cx| app.read(cx).subagent_editor.as_ref().unwrap().name.clone());
         // No report yet: absence is not a verdict, so nothing is claimed.
-        cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
         assert!(cx.debug_bounds("subagents-inactive").is_none());
 
         cx.update(|_, cx| {
@@ -3076,7 +3076,7 @@ mod tests {
                 assert_eq!(app.subagent_editor.as_ref().unwrap().name, editor_name);
             });
         });
-        cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
         let banner = cx
             .debug_bounds("subagents-inactive")
             .expect("the stand-down banner rendered");
@@ -3100,7 +3100,7 @@ mod tests {
                 );
             });
         });
-        cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
         assert!(cx.debug_bounds("subagents-inactive").is_none());
     }
 
@@ -3470,7 +3470,7 @@ mod tests {
                 app.start_new_subagent(cx);
                 let prompt = app.subagent_editor.as_ref().unwrap().prompt.clone();
                 prompt.update(cx, |input, cx| input.set_text("draft", cx));
-                prompt.read(cx).focus(window);
+                window.focus(&prompt.read(cx).focus_handle(cx), cx);
                 assert!(!app.close_settings(cx));
                 app.confirm_subagent_discard(window, cx);
                 assert!(!app.settings_open);

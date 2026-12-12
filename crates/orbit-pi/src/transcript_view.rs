@@ -28,7 +28,7 @@ use gpui::{
     AnyElement, App, Bounds, ClipboardItem, CursorStyle, DispatchPhase, Element, ElementId, Font,
     FontFeatures, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla, Image,
     ImageSource, InspectorElementId, InteractiveText, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, ScrollHandle, ScrollWheelEvent, SharedString,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, ScrollHandle, ScrollEvent, SharedString,
     StrikethroughStyle, StyledText, TextAlign, TextLayout, TextRun, TransformationMatrix,
     UnderlineStyle, Window,
 };
@@ -567,7 +567,7 @@ pub(crate) fn open_selection_menu_from_keyboard(
     let items = menu.items();
     menu.highlight
         .first(items.len(), |ix| items[ix].enabled(true, can_quote));
-    window.focus(&focus);
+    window.focus(&focus, cx);
     state.borrow_mut().menu = Some(menu);
     window.refresh();
     true
@@ -666,10 +666,10 @@ impl TextMenuItem {
 }
 
 /// Close the text menu and give focus back to whatever held it before.
-fn close_text_menu(state: &TextSelectionState, window: &mut Window) {
+fn close_text_menu(state: &TextSelectionState, window: &mut Window, cx: &mut App) {
     let restore = state.borrow_mut().menu.take().and_then(|menu| menu.restore);
     if let Some(restore) = restore {
-        window.focus(&restore);
+        window.focus(&restore, cx);
     }
     window.refresh();
 }
@@ -690,7 +690,7 @@ fn run_text_menu_item(
                 .and_then(|menu| menu.file.clone())
                 .zip(state.files.clone())
         };
-        close_text_menu(state, window);
+        close_text_menu(state, window, cx);
         if let Some((path, files)) = target {
             files(path, action, window, cx);
         }
@@ -713,7 +713,7 @@ fn run_text_menu_item(
         };
         // Close first: the menu hands focus back, then the composer takes it
         // for the new quote's comment.
-        close_text_menu(state, window);
+        close_text_menu(state, window, cx);
         if let Some((quote, source, opener)) = quote {
             opener(quote, source, window, cx);
         }
@@ -734,7 +734,7 @@ fn run_text_menu_item(
     if let Some(text) = text {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
-    close_text_menu(state, window);
+    close_text_menu(state, window, cx);
 }
 
 /// The keys the open text menu answers.
@@ -743,7 +743,7 @@ const TEXT_MENU_KEYS: [&str; 7] = ["escape", "up", "down", "home", "end", "enter
 /// Keys while the text menu is open. Disabled entries are skipped.
 fn text_menu_key(state: &TextSelectionState, key: &str, window: &mut Window, cx: &mut App) {
     if key == "escape" {
-        close_text_menu(state, window);
+        close_text_menu(state, window, cx);
         return;
     }
     let (has_selection, can_quote, items) = {
@@ -1692,6 +1692,7 @@ fn paint_link_mark(
     let _ = window.paint_svg(
         bounds,
         "icons/arrow-up-right.svg".into(),
+        None,
         TransformationMatrix::unit(),
         color,
         cx,
@@ -1780,14 +1781,6 @@ impl Element for SelectableText {
     }
 }
 
-impl IntoElement for SelectableText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 /// Register the transcript panel's mouse handlers: drag-select (cross-block),
 /// right-click menu, link clicks, and click-outside clearing. The canvas
 /// listener receives every window mouse event, so a drag that leaves the
@@ -1841,7 +1834,7 @@ fn register_text_selection(
                         .selected_message_ix()
                         .and_then(|ix| messages.borrow().get(ix).map(quote_source));
                     let file = state.borrow().file_at(event.position);
-                    window.focus(&focus);
+                    window.focus(&focus, cx);
                     state.borrow_mut().menu = Some(TextMenu {
                         position: event.position,
                         message_text,
@@ -1999,7 +1992,7 @@ fn text_selection_menu(menu: &TextMenu, state: TextSelectionState, theme: Theme)
             .w(px(220.))
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .dismiss_on_outside(move |_, window, _| close_text_menu(&dismiss, window))
+            .dismiss_on_outside(move |_, window, cx| close_text_menu(&dismiss, window, cx))
             .children(items),
         "anchored_popover_at-in-1",
         &theme,
@@ -4201,7 +4194,7 @@ fn render_thinking_body(
                 // the card is at its end, so hand the leftover wheel back to
                 // the transcript (a card too short to scroll forwards the
                 // whole delta, so the page still moves normally).
-                .on_scroll_wheel({
+                .on_scroll({
                     let handle = handle.clone();
                     let scroller = scroller.clone();
                     let thinking_detached = thinking_detached.clone();
@@ -4275,7 +4268,7 @@ fn chain_thinking_scroll(
     scroller: &MessageScrollerState,
     thinking_detached: &ThinkingDetached,
     key: (usize, usize),
-    event: &ScrollWheelEvent,
+    event: &ScrollEvent,
     line_height: Pixels,
     cx: &mut App,
 ) {
@@ -4287,7 +4280,7 @@ fn chain_thinking_scroll(
         return;
     }
     let offset = handle.offset();
-    let max = handle.max_offset().height;
+    let max = handle.max_offset().y;
     // The built-in listener already added `delta_y` without clamping, so the
     // pre-event offset is this event's offset minus the delta it applied.
     let previous = offset.y - delta_y;
@@ -4901,7 +4894,7 @@ fn render_subagent_card(
                 // chevron do: at most 40% of the row, truncated, with the full
                 // name in the child's log one click down.
                 div()
-                    .flex_shrink()
+                    .flex_shrink(1.)
                     .min_w_0()
                     .max_w(relative(0.4))
                     .truncate()
@@ -12788,7 +12781,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(700.), px(400.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let header = cx
             .debug_bounds("changed-files-header-0")
@@ -13671,7 +13664,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(420.), px(420.)),
-            move |_, _| view.clone(),
+            move |_, _| view.clone().into_element(),
         );
         cx.run_until_parked();
 
@@ -13726,7 +13719,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width), px(600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             let bubble = cx.debug_bounds("test-bubble").expect("message bubble");
             let code = cx.debug_bounds("code-scroll-0-3").expect("code block");
@@ -13773,7 +13766,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(420.), px(420.)),
-                move |_, _| view.clone(),
+                move |_, _| view.clone().into_element(),
             );
             cx.run_until_parked();
         };
@@ -14200,7 +14193,7 @@ mod tests {
         let selection = Rc::new(RefCell::new(state));
         cx.update(|window, cx| {
             let focus = cx.focus_handle();
-            window.focus(&focus);
+            window.focus(&focus, cx);
             selection.borrow_mut().menu = Some(TextMenu {
                 position: gpui::point(px(10.), px(10.)),
                 message_text: "the whole message".to_string(),
@@ -14268,9 +14261,9 @@ mod tests {
         let selection = Rc::new(RefCell::new(TextSelection::new()));
         let opener = cx.update(|window, cx| {
             let opener = cx.focus_handle();
-            window.focus(&opener);
+            window.focus(&opener, cx);
             let focus = cx.focus_handle();
-            window.focus(&focus);
+            window.focus(&focus, cx);
             selection.borrow_mut().menu = Some(TextMenu {
                 position: gpui::point(px(10.), px(10.)),
                 message_text: "the whole message".to_string(),
@@ -14324,7 +14317,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(600.), px(200.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let position = {
             let state = selection.borrow();
@@ -14385,7 +14378,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(600.), px(200.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let state = selection.borrow();
         assert_eq!(state.blocks.len(), 1);
@@ -14414,7 +14407,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(600.), px(200.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let (link_position, card_position) = {
             let state = selection.borrow();
@@ -15216,7 +15209,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         selectors.map(|selector| cx.debug_bounds(selector).is_some())
     }
@@ -15309,7 +15302,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(800.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         draw(cx);
@@ -15351,7 +15344,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(800.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         assert!(cx.debug_bounds("subagent-report-capped").is_some());
         assert_eq!(format_kib(SUBAGENT_PARENT_REPORT_BYTES), "4 KiB");
@@ -15389,7 +15382,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let first = cx
             .debug_bounds("subagent-row-clock-0-0-0")
@@ -15539,7 +15532,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         draw(cx);
@@ -15591,7 +15584,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         draw(cx);
@@ -15613,7 +15606,7 @@ mod tests {
         assert!(!open.borrow().contains(&(0, 0)));
 
         // Tab reaches the first row and paints its ring over the row.
-        cx.update(|window, _| window.focus_next());
+        cx.update(|window, cx| window.focus_next(cx));
         draw(cx);
         // Tab still reaches the row; Orbit just paints no ring on it.
         assert!(
@@ -15662,7 +15655,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(600.), px(1200.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         draw(cx);
@@ -15679,7 +15672,7 @@ mod tests {
         draw(cx);
         assert!(!open.borrow().contains(&(0, 0)));
 
-        cx.update(|window, _| window.focus_next());
+        cx.update(|window, cx| window.focus_next(cx));
         draw(cx);
         // Tab still reaches the row; Orbit just paints no ring on it.
         assert!(
@@ -15730,7 +15723,7 @@ mod tests {
                 cx.draw(
                     point(px(0.), px(0.)),
                     gpui::size(px(900.), px(600.)),
-                    |_, _| view.clone(),
+                    |_, _| view.clone().into_element(),
                 );
             }
         }
@@ -15796,7 +15789,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             assert_eq!(
                 cx.debug_bounds("subagent-strip-stderr").is_some(),
@@ -15872,7 +15865,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(300.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         assert!(
             cx.debug_bounds("rewind-turn-0").is_some(),
@@ -15890,7 +15883,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(300.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         cx.simulate_click(position, gpui::Modifiers::none());
         assert_eq!(
@@ -15903,7 +15896,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(300.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         cx.simulate_click(pdf, gpui::Modifiers::none());
         assert_eq!(exported.borrow()[1], ("first answer".to_string(), true));
@@ -15912,7 +15905,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(300.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         cx.simulate_click(fork, gpui::Modifiers::none());
         assert_eq!(&*forked.borrow(), &[1]);
@@ -15928,7 +15921,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(300.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         cx.simulate_click(regenerate, gpui::Modifiers::none());
         assert_eq!(&*regenerated.borrow(), &[1]);
@@ -15997,7 +15990,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(300.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         draw(cx);
@@ -16054,7 +16047,7 @@ mod tests {
         let _ = text_cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(300.)),
-            |_, _| text_view.clone(),
+            |_, _| text_view.clone().into_element(),
         );
         assert!(
             text_cx.debug_bounds("retry-response-1").is_none(),
@@ -16081,7 +16074,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(150.), px(1200.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         // The fixture has no arguments: its one section is the Output
         // (section 1).
@@ -16144,7 +16137,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(600.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         assert!(cx.debug_bounds("tool-section-label-0-0-0").is_none(), "no Arguments");
         assert!(cx.debug_bounds("tool-section-label-0-0-1").is_none(), "no Output label");
@@ -16201,7 +16194,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(600.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         assert!(
             cx.debug_bounds("tool-command-preview-0-0").is_none(),
@@ -16249,7 +16242,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(600.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         assert!(cx.debug_bounds("tool-command-preview-0-0").is_some());
     }
@@ -16282,7 +16275,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(600.), px(1200.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         draw(cx);
@@ -16348,7 +16341,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(600.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let bounds = cx.debug_bounds("tool-image-0-0-0").expect("tool image");
         let position = point(bounds.left() + px(30.), bounds.top() + px(30.));
@@ -16431,7 +16424,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width), px(1600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             let state = selection.borrow();
             assert_eq!(state.blocks.len(), 6);
@@ -16481,7 +16474,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width), px(800.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             let state = selection.borrow();
             assert_eq!(state.blocks.len(), 10);
@@ -16508,7 +16501,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(300.), px(300.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         draw(cx);
@@ -16519,7 +16512,7 @@ mod tests {
             selection.borrow().blocks[6].bounds.left()
         );
 
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: point(px(150.), px(20.)),
             delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-60.))),
             ..Default::default()
@@ -16527,7 +16520,7 @@ mod tests {
         draw(cx);
         assert_eq!(selection.borrow().blocks[5].bounds.left(), last_before.left());
 
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: point(px(150.), px(20.)),
             delta: gpui::ScrollDelta::Pixels(point(px(-1000.), px(0.))),
             ..Default::default()
@@ -16561,7 +16554,7 @@ mod tests {
             let bubbled = self.bubbled.clone();
             div()
                 .size_full()
-                .on_scroll_wheel(move |_, _, _| bubbled.set(bubbled.get() + 1))
+                .on_scroll(move |_, _, _| bubbled.set(bubbled.get() + 1))
                 .child(
                     crate::ui::list::virtual_list(self.list.clone(), move |ix, _, _| {
                         if ix != 0 {
@@ -16598,7 +16591,7 @@ mod tests {
     }
 
     fn shift_wheel(cx: &mut gpui::VisualTestContext, delta: gpui::ScrollDelta) {
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: point(px(50.), px(50.)),
             delta,
             modifiers: gpui::Modifiers {
@@ -16721,7 +16714,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
 
         let chip = cx
@@ -16848,7 +16841,7 @@ mod tests {
                 cx.draw(
                     point(px(0.), px(0.)),
                     gpui::size(px(width), px(900.)),
-                    |_, _| view.clone(),
+                    |_, _| view.clone().into_element(),
                 );
                 let selection = state.borrow();
                 let last_user = selection
@@ -16908,7 +16901,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width), px(1000.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             let selection = state.borrow();
             let last_user = selection
@@ -16986,7 +16979,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
 
         let bounds = cx
@@ -17037,7 +17030,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(800.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         }
     }
@@ -17085,7 +17078,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width), px(1600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             let selection = state.borrow();
             let bounds = |text: &str| {
@@ -17169,7 +17162,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width), px(1600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             let selection = state.borrow();
             let before = selection
@@ -17276,7 +17269,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width), px(1600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             let column_width = px(CONTENT_MAX_WIDTH.min(width - 40.));
             let column_left = (px(width) - column_width) / 2.;
@@ -17403,7 +17396,7 @@ mod tests {
                 cx.draw(
                     point(px(0.), px(0.)),
                     gpui::size(px(width), height),
-                    |_, _| view.clone(),
+                    |_, _| view.clone().into_element(),
                 );
                 let indicator = cx.debug_bounds("working-indicator").unwrap();
                 // The row's `pb` is `DynamicSpacing::Base24`; only that final
@@ -17446,7 +17439,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(1800.), height),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let last_tool = cx.debug_bounds("tool-card-0-11").unwrap();
         assert!(
@@ -17724,7 +17717,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let position = {
             let state = state.borrow();
@@ -17744,7 +17737,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         for click_count in 1..=2 {
@@ -17797,7 +17790,7 @@ mod tests {
         });
         let composer = cx.update(|window, cx| {
             let composer = cx.focus_handle();
-            window.focus(&composer);
+            window.focus(&composer, cx);
             composer
         });
         toolbar_paint(cx, &view);
@@ -17830,7 +17823,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(600.)),
-            move |_, _| view,
+            move |_, _| view.into_element(),
         );
     }
 
@@ -18016,7 +18009,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let position = {
             let state = state.borrow();
@@ -18036,7 +18029,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         let line = {
@@ -18115,7 +18108,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(600.)),
-                move |_, _| view.clone(),
+                move |_, _| view.clone().into_element(),
             );
         };
         paint(cx);
@@ -18168,10 +18161,6 @@ mod tests {
     }
 
     impl gpui::http_client::HttpClient for PngHttpClient {
-        fn type_name(&self) -> &'static str {
-            "PngHttpClient"
-        }
-
         fn user_agent(&self) -> Option<&gpui::http_client::http::HeaderValue> {
             None
         }
@@ -18230,7 +18219,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(800.), px(4000.)),
-                move |_, _| view.clone(),
+                move |_, _| view.clone().into_element(),
             );
         };
         paint(cx);
@@ -18256,10 +18245,6 @@ mod tests {
     }
 
     impl gpui::http_client::HttpClient for NotFoundHttpClient {
-        fn type_name(&self) -> &'static str {
-            "NotFoundHttpClient"
-        }
-
         fn user_agent(&self) -> Option<&gpui::http_client::http::HeaderValue> {
             None
         }
@@ -18320,7 +18305,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width + 200.), px(600.)),
-                move |_, _| view.clone(),
+                move |_, _| view.clone().into_element(),
             );
             cx.run_until_parked();
         }
@@ -18582,7 +18567,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(1200.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             cx.debug_bounds("tool-card-0-0").is_some()
         };

@@ -120,7 +120,7 @@ fn show_submenu_allows_parent_choice_and_outside_dismissal(cx: &mut gpui::TestAp
     });
     let draw = |cx: &mut gpui::VisualTestContext| {
         let _ = cx.draw(point(px(0.), px(0.)), size(px(1240.), px(760.)), |_, _| {
-            app.clone()
+            app.clone().into_element()
         });
     };
     draw(cx);

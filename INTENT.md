@@ -69,8 +69,10 @@ is its own parser + layout in `src/mermaid/`.
 **Consequence:** with no fallback UI, the GPUI app is the product, and the parity contract below was the build-forward backlog rather than a switch-over checklist. P3/P4 have since landed (see Implementation status); the deleted web app remains recoverable from git history if a reference implementation is ever needed.
 
 ### D4 — GPUI pinned to crates.io, not tracking main
-**Choice:** `gpui = { version = "0.2.2", features = ["runtime_shaders"] }` — upgrades are
-deliberate and scheduled, never `git main`.
+**Choice (#219):** Pin `gpui` and `gpui_platform` to `=0.3.0` with defaults off.
+The platform factory owns `font-kit`, `runtime_shaders`, `wayland` and `x11`.
+Patch published core, Apple and Windows sources under `vendor/`; upgrade them
+together, never from `git main`. `rust-toolchain.toml` pins Rust 1.100.1.
 **Reason:** pre-1.0 API with frequent breaking changes; reproducibility for users and CI.
 **Note:** `runtime_shaders` compiles Metal shaders at app start via the GPU driver, because this
 machine lacks the Xcode MetalToolchain (`metal` CLI). For release builds, consider installing
@@ -91,7 +93,7 @@ native polish and signing remain.
 
 ### D6 — Reference, don't vendor
 Waku's gpui is a fork (`waku-webview` branch) — **their code is pattern reference, not
-copy-paste** for our pinned 0.2.2. Reuse the *designs*: stream veil, one-StyledText-per-block
+copy-paste** for our pinned 0.3.0. Reuse the *designs*: stream veil, one-StyledText-per-block
 markdown, highlight-as-paint, coalesced ≤8.3 Hz commits, per-session process management.
 
 ### D7 — Provider OAuth is an RPC capability, not client logic
@@ -699,7 +701,7 @@ out there, which is the only migration order available to a desktop updater.
   `gpui_http_client` forces `zed-reqwest`'s `rustls-tls-native-roots` (→
   `__rustls-ring`) and `zed-reqwest` has no aws-lc-rs feature, so the provider —
   and with it hybrid ML-KEM key exchange — cannot be changed without replacing
-  the `reqwest` gpui mandates. Re-check after the gpui upgrade (#219).
+  the `reqwest` gpui mandates. Reassess TLS separately from the GPUI migration (#219).
 
 See [quantum readiness](crates/orbit-pi/docs/quantum-readiness.md).
 
@@ -726,6 +728,12 @@ legacy app today:
     as keyboard/mouse surfaces (⌘P palette, shortcuts), not only through menus.
 
 ### Implementation status (living)
+
+- **GPUI 0.3.0 migration (#219, D4).** Orbit uses the split platform factory.
+  Linux selects `QuitMode::Explicit` while the tray is available and restores
+  `LastWindowClosed` otherwise. The patched GPUI build script leaves the Windows
+  manifest to Orbit. Adopting new GPUI features such as springs and container
+  queries is separate work, not part of this compatibility update.
 
 - **Hybrid update signing (D28).** Every release artifact still carries the Ed25519 signature the updater has always required. A build that compiles in an ML-DSA-65 public key (`ORBIT_UPDATE_MLDSA_PUBLIC_KEY`) also requires the feed's `orbit:mldsaSignature`, and refuses a release that omits it, so an attacker cannot downgrade a release by stripping the post-quantum signature; a build without the key verifies exactly as before. `scripts/appcast.py` signs both when `ORBIT_UPDATE_MLDSA_PRIVATE_KEY` (or `--mldsa-key-file`) is set, and writes an Ed25519-only feed otherwise. Provisioning, the fail-closed rollout order, and why the audit's TLS half cannot be fixed inside this repo (gpui pins `zed-reqwest` to ring, which has no ML-KEM key exchange) are in [quantum readiness](crates/orbit-pi/docs/quantum-readiness.md). Covered by `updater.rs` tests: an OpenSSL-produced ML-DSA signature verifies, tampering and malformed signatures do not, and a missing post-quantum signature is refused once the key is trusted.
 
@@ -1848,6 +1856,6 @@ per-tool renderers, Windows/Linux native polish.
    introducing another editor abstraction.
 4. **Mermaid coverage** — a native renderer covers flowcharts only; every other diagram type
    keeps the honest code-block fallback (D2), so no fence ever draws a partial graph.
-5. **GPUI churn** — pinned 0.2.2 (D4); upgrade = its own task with the registry source as docs.
+5. **GPUI churn** — pinned 0.3.0 (D4); upgrade separately against the patched and registry sources.
 6. **Velocity** — Rust UI iteration is 3–5× slower than React hot-reload; the estimates assume
    this, not hope.

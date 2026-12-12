@@ -2607,7 +2607,7 @@ impl SidePane {
                 .flex_1()
                 .min_w_0()
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    window.focus(&this.tree_focus);
+                    window.focus(&this.tree_focus, cx);
                     this.tree_cursor = Some(index);
                     this.toggle_dir(path.clone(), cx);
                 })),
@@ -2680,7 +2680,7 @@ impl SidePane {
                     .flex_1()
                     .min_w_0()
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        window.focus(&this.tree_focus);
+                        window.focus(&this.tree_focus, cx);
                         this.tree_cursor = Some(index);
                         this.select_file(file_index, cx);
                     })),
@@ -3522,7 +3522,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(700.), px(600.)),
-            |_, _| pane.clone(),
+            |_, _| pane.clone().into_element(),
         );
         cx.update(|_, cx| {
             pane.update(cx, |pane, cx| {
@@ -3561,7 +3561,7 @@ mod tests {
         });
         let viewport = gpui::size(px(1200.), px(800.));
         let draw = |cx: &mut gpui::VisualTestContext| {
-            let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| pane.clone());
+            let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| pane.clone().into_element());
         };
 
         // The debug-bounds map keeps entries from earlier frames, so the test
@@ -3617,11 +3617,11 @@ mod tests {
             });
         });
         let viewport = gpui::size(px(1200.), px(800.));
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| pane.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| pane.clone().into_element());
         assert!(cx.debug_bounds("review-file-next").is_none());
 
         cx.update(|_, cx| pane.update(cx, |pane, cx| pane.set_width(px(560.), cx)));
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| pane.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| pane.clone().into_element());
         let next = cx.debug_bounds("review-file-next").unwrap();
         let pane_bounds = cx.debug_bounds("side-pane").unwrap();
         assert!(next.origin.x + next.size.width <= pane_bounds.origin.x + pane_bounds.size.width);
@@ -3744,7 +3744,7 @@ mod tests {
                     cx.notify();
                 });
             });
-            let _ = cx.draw(point(px(0.), px(0.)), viewport(), |_, _| pane.clone());
+            let _ = cx.draw(point(px(0.), px(0.)), viewport(), |_, _| pane.clone().into_element());
         }
     }
 
@@ -3781,7 +3781,7 @@ mod tests {
             });
         });
         let viewport = || gpui::size(px(900.), px(700.));
-        let _ = cx.draw(point(px(0.), px(0.)), viewport(), |_, _| pane.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport(), |_, _| pane.clone().into_element());
 
         let scroller = cx.update(|_, cx| pane.read(cx).h_scroll.bounds());
         assert!(
@@ -3800,12 +3800,12 @@ mod tests {
         );
 
         // Pan the content right: the offset moves, the header must not.
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: point(px(200.), px(400.)),
             delta: gpui::ScrollDelta::Pixels(point(px(-240.), px(0.))),
             ..Default::default()
         });
-        let _ = cx.draw(point(px(0.), px(0.)), viewport(), |_, _| pane.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport(), |_, _| pane.clone().into_element());
         let offset = cx.update(|_, cx| pane.read(cx).h_scroll.offset().x);
         assert!(
             offset < px(0.),

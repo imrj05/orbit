@@ -25,7 +25,7 @@ fn expanding_review_opens_the_sessions_sidebar(cx: &mut gpui::TestAppContext) {
             app.sidepane.update(cx, |pane, cx| pane.toggle(cx));
         });
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     assert!(
         !cx.update(|_, cx| app.read(cx).sidebar_visible),
         "the sidebar starts closed for this test"
@@ -38,7 +38,7 @@ fn expanding_review_opens_the_sessions_sidebar(cx: &mut gpui::TestAppContext) {
                 .update(cx, |pane, cx| pane.toggle_full_width(cx));
         });
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     cx.update(|_, cx| {
         let app = app.read(cx);
         assert!(app.sidepane.read(cx).is_full_width());
@@ -76,7 +76,7 @@ fn expanding_fills_the_page_beside_the_sidebar(cx: &mut gpui::TestAppContext) {
             });
         });
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
 
     // Docked: the pane keeps the width the reader dialed in.
     assert_eq!(
@@ -90,7 +90,7 @@ fn expanding_fills_the_page_beside_the_sidebar(cx: &mut gpui::TestAppContext) {
                 .update(cx, |pane, cx| pane.toggle_full_width(cx));
         });
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     let sidebar_width = cx.update(|_, cx| app.read(cx).sidebar_width);
     assert_eq!(
         cx.update(|_, cx| app.read(cx).sidepane.read(cx).width()),
@@ -104,7 +104,7 @@ fn expanding_fills_the_page_beside_the_sidebar(cx: &mut gpui::TestAppContext) {
                 .update(cx, |pane, cx| pane.leave_full_width(cx));
         });
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     assert_eq!(
         cx.update(|_, cx| app.read(cx).sidepane.read(cx).width()),
         px(400.),
@@ -139,7 +139,7 @@ fn a_wide_docked_review_stays_inside_the_window(cx: &mut gpui::TestAppContext) {
             });
         });
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
 
     let pane = cx.debug_bounds("side-pane").expect("pane laid out");
     assert!(

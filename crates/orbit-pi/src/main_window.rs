@@ -10,10 +10,10 @@
 //! Reopening restores the *same* shell rather than building a second one —
 //! see [`Shell`].
 
-use std::{cell::RefCell, time::Duration};
+use std::time::Duration;
 
 use gpui::{
-    prelude::*, px, size, App, Application, AsyncApp, Bounds, Entity, Focusable, Global, Timer,
+    prelude::*, px, size, App, Application, AsyncApp, Bounds, Entity, Focusable, Global,
     WindowBounds, WindowOptions,
 };
 
@@ -32,7 +32,11 @@ use crate::{
 /// run the user closed the window over, so it is parked in a global instead
 /// and the next window re-renders the state that is already there.
 #[derive(Default)]
-pub struct Shell(pub RefCell<Option<Entity<OrbitApp>>>);
+pub struct Shell {
+    parked: Option<Entity<OrbitApp>>,
+    opening: bool,
+    pending_new_tasks: usize,
+}
 
 impl Global for Shell {}
 
@@ -74,7 +78,7 @@ pub(crate) fn main_window(cx: &App) -> Option<gpui::WindowHandle<OrbitApp>> {
 fn shell(cx: &mut App) -> Entity<OrbitApp> {
     // Clone out and drop the borrow before creating anything that could touch
     // the global again.
-    if let Some(parked) = cx.default_global::<Shell>().0.borrow().clone() {
+    if let Some(parked) = cx.default_global::<Shell>().parked.clone() {
         return parked;
     }
     let app = cx.new(OrbitApp::new);
@@ -82,10 +86,7 @@ fn shell(cx: &mut App) -> Entity<OrbitApp> {
     // (off-thread; icons load once).
     app.update(cx, |app, cx| app.detect_open_in_apps(cx));
     app.update(cx, |app, _| app.seed_quota_from_shared_cache());
-    cx.default_global::<Shell>()
-        .0
-        .borrow_mut()
-        .replace(app.clone());
+    cx.default_global::<Shell>().parked = Some(app.clone());
     spawn_heartbeat(cx, &app);
     spawn_tray_listener(cx);
     spawn_backdrop_clock(cx, &app);
@@ -100,9 +101,7 @@ fn spawn_tray_listener(cx: &mut App) {
     let mut clicks = tray::subscribe();
     cx.spawn(async move |cx: &mut AsyncApp| {
         while clicks.next().await.is_some() {
-            if cx.update(handle_tray_events).is_err() {
-                return;
-            }
+            cx.update(handle_tray_events);
         }
     })
     .detach();
@@ -110,13 +109,18 @@ fn spawn_tray_listener(cx: &mut App) {
 
 /// Open the main window, rendering the parked shell when there is one.
 pub fn open(cx: &mut App) {
+    // Dock and tray requests can arrive before GPUI registers the window.
+    if main_window(cx).is_some() || cx.default_global::<Shell>().opening {
+        return;
+    }
+    cx.default_global::<Shell>().opening = true;
     let app = shell(cx);
 
     // Keep the window usable when shrunk: sidebar (min 200px) + a
     // readable transcript + the composer.
     let min_size = size(px(960.), px(640.));
     let (window_bounds, display_id, opened_as) = initial_bounds(min_size, cx);
-    let Ok(_window) = cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(window_bounds),
             display_id,
@@ -129,7 +133,7 @@ pub fn open(cx: &mut App) {
             window_background: crate::theme::window_background(*crate::theme::get(cx)),
             ..Default::default()
         },
-        |window, cx| {
+        move |window, cx| {
             theme::watch_system_appearance(window, cx);
             // What the close button does is the user's choice (#131).
             window.on_window_should_close(cx, should_close);
@@ -141,7 +145,7 @@ pub fn open(cx: &mut App) {
                 app.watch_window_activation(window, cx);
                 app.watch_window_bounds(opened_as, window, cx);
                 let handle = app.input.read(cx).focus_handle(cx);
-                window.focus(&handle);
+                window.focus(&handle, cx);
             });
 
             // Debug builds only: announce the sampler so "the chord did
@@ -156,18 +160,27 @@ pub fn open(cx: &mut App) {
 
             app
         },
-    ) else {
-        eprintln!("Orbit: could not open the main window");
-        return;
-    };
-
-    sync_tray(cx);
-
-    // Both entries bring the app forward: a Dock click on a windowless app,
-    // or a launch that opened the first window. Neither `focus: true` above
-    // nor macOS's reopen notification activates `NSApp` on its own, so the
-    // window would otherwise stay behind whatever is frontmost.
-    cx.activate(true);
+    );
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let result = opening.await;
+        cx.update(|cx| {
+            let shell = cx.default_global::<Shell>();
+            shell.opening = false;
+            let pending = std::mem::take(&mut shell.pending_new_tasks);
+            match result {
+                Ok(window) => {
+                    sync_tray(cx);
+                    // Window focus alone does not activate NSApp on reopen.
+                    cx.activate(true);
+                    for _ in 0..pending {
+                        new_task(window.into(), cx);
+                    }
+                }
+                Err(error) => eprintln!("Orbit: could not open the main window: {error}"),
+            }
+        });
+    })
+    .detach();
 }
 
 /// Where the main window opens: the frame and windowed/maximized/fullscreen
@@ -234,7 +247,7 @@ fn initial_bounds(
 pub fn request_quit(cx: &mut App) {
     let parked = cx
         .try_global::<Shell>()
-        .and_then(|shell| shell.0.borrow().clone());
+        .and_then(|shell| shell.parked.clone());
     match parked {
         Some(app) => app.update(cx, |app, cx| {
             app.request_quit(crate::app::QuitRequest::User, cx)
@@ -273,9 +286,9 @@ fn tray_labels() -> tray::TrayLabels {
 
 /// Put the tray icon up while the close policy hides to it, and down
 /// otherwise. Called on open and whenever the UI preferences change.
-pub fn sync_tray(cx: &App) {
+pub fn sync_tray(cx: &mut App) {
     let wanted = theme::get(cx).ui.close_behavior == tray::CloseBehavior::HideToTray;
-    tray::set_icon(wanted.then(tray_labels).as_ref());
+    tray::set_icon(wanted.then(tray_labels).as_ref(), cx);
 }
 
 /// Act on the tray icon's clicks, with a full [`App`] in hand.
@@ -287,24 +300,30 @@ fn handle_tray_events(cx: &mut App) {
             }
             TrayEvent::NewTask => {
                 if let Some(window) = reveal(cx) {
-                    window
-                        .update(cx, |_, window, cx| {
-                            window.dispatch_action(Box::new(crate::NewSession), cx)
-                        })
-                        .ok();
+                    new_task(window, cx);
+                } else {
+                    cx.default_global::<Shell>().pending_new_tasks += 1;
                 }
             }
             TrayEvent::Quit => request_quit(cx),
             TrayEvent::TogglePanel(anchor) => {
                 let parked = cx
                     .try_global::<Shell>()
-                    .and_then(|shell| shell.0.borrow().clone());
+                    .and_then(|shell| shell.parked.clone());
                 if let Some(app) = parked {
                     crate::app::menubar_ui::toggle_menu_bar_panel(app, anchor, cx);
                 }
             }
         }
     }
+}
+
+fn new_task(window: gpui::AnyWindowHandle, cx: &mut App) {
+    window
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::NewSession), cx)
+        })
+        .ok();
 }
 
 /// Bring the main window back: show the hidden one (Windows), or open a new
@@ -322,7 +341,7 @@ pub(crate) fn reveal(cx: &mut App) -> Option<gpui::AnyWindowHandle> {
         return Some(window.into());
     }
     open(cx);
-    main_window(cx).map(Into::into)
+    None
 }
 
 /// Drain pi events into the UI for the life of the app.
@@ -336,10 +355,8 @@ fn spawn_heartbeat(cx: &mut App, app: &Entity<OrbitApp>) {
     cx.spawn(async move |cx: &mut AsyncApp| {
         let mut delay = IDLE_BEAT;
         loop {
-            Timer::after(delay).await;
-            // The shell lives in a global until the app quits, so a failure
-            // here means the app is going away and there is nothing to tick.
-            let Ok(beat) = heartbeat.update(cx, |app: &mut OrbitApp, cx| {
+            cx.background_executor().timer(delay).await;
+            let beat = heartbeat.update(cx, |app: &mut OrbitApp, cx| {
                 let on_screen = app.tick(cx);
                 // The headline quota beside the menu-bar icon and in its dial;
                 // an unchanged reading costs nothing (the backend compares
@@ -351,12 +368,10 @@ fn spawn_heartbeat(cx: &mut App, app: &Entity<OrbitApp>) {
                     any: on_screen || app.background_run_live(),
                     frontmost: app.window_frontmost(),
                 }
-            }) else {
-                return;
-            };
+            });
             // Outside the shell's update: showing a window may open one,
             // which renders (and so updates) the shell itself.
-            cx.update(handle_tray_events).ok();
+            cx.update(handle_tray_events);
             delay = heartbeat_delay(beat);
         }
     })
@@ -422,15 +437,14 @@ fn spawn_backdrop_clock(cx: &mut App, app: &Entity<OrbitApp>) {
             // a frame when the phase crosses one, so a page that is not on
             // screen asks for nothing.
             let delay = crate::backdrop::frame_interval();
-            Timer::after(delay).await;
-            let Ok(moving) = field.update(cx, |app: &mut OrbitApp, cx| app.tick_backdrop(cx))
-            else {
-                return;
-            };
+            cx.background_executor().timer(delay).await;
+            let moving = field.update(cx, |app: &mut OrbitApp, cx| app.tick_backdrop(cx));
             if !moving {
                 // Nothing to animate: wait for the page to come back rather
                 // than waking 30 times a second over a session.
-                Timer::after(Duration::from_millis(500)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
             }
         }
     })
@@ -482,11 +496,7 @@ mod tests {
                 "a second open must reuse the shell, not build another"
             );
             assert_eq!(
-                cx.global::<Shell>()
-                    .0
-                    .borrow()
-                    .as_ref()
-                    .map(Entity::entity_id),
+                cx.global::<Shell>().parked.as_ref().map(Entity::entity_id),
                 Some(first),
                 "the shell stays parked for the next window"
             );
@@ -512,7 +522,10 @@ mod tests {
         cx.add_window(|_, _| Other);
         cx.update(|cx| {
             assert_eq!(cx.windows().len(), 1);
-            assert!(main_window(cx).is_none(), "the badge is not the main window");
+            assert!(
+                main_window(cx).is_none(),
+                "the badge is not the main window"
+            );
         });
         let main = cx.add_window(|_, cx| OrbitApp::new(cx));
         cx.update(|cx| {

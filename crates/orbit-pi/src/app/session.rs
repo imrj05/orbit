@@ -673,7 +673,7 @@ impl OrbitApp {
             input: input.clone(),
             _sub: sub,
         });
-        input.read(cx).focus(window);
+        window.focus(&input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -707,14 +707,14 @@ impl OrbitApp {
         }
         *slot = text;
         self.replace_queue(queue);
-        self.input.read(cx).focus(window);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
     /// Close the inline editor, leaving the queued message as it was.
     pub(super) fn cancel_queue_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.queue_edit.take().is_some() {
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
         }
     }
@@ -916,7 +916,7 @@ impl OrbitApp {
             let search = self.settings_search.read(cx);
             if search.focus_handle(cx).is_focused(window) {
                 if !search.is_composing() {
-                    window.focus(&self.settings_nav_focus);
+                    window.focus(&self.settings_nav_focus, cx);
                 }
                 return;
             }
@@ -937,7 +937,7 @@ impl OrbitApp {
         // closed, Tab is the workbench's focus-traversal key and must not be
         // swallowed by this binding.
         if !self.commit_autocomplete_if_open(CompletionIntent::Accept, cx) {
-            window.focus_next();
+            window.focus_next(cx);
         }
     }
 
@@ -1014,12 +1014,12 @@ impl OrbitApp {
             return;
         }
         if self.command_palette.take().is_some() {
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
             return;
         }
         if self.workspace_picker.take().is_some() {
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
             return;
         }
@@ -1029,7 +1029,7 @@ impl OrbitApp {
             let clone = matches!(self.worktree_dialog, Some(WorktreeDialog::Clone));
             self.cancel_worktree_dialog(cx);
             if clone {
-                self.input.read(cx).focus(window);
+                window.focus(&self.input.read(cx).focus_handle(cx), cx);
             }
             return;
         }
@@ -1320,7 +1320,7 @@ impl OrbitApp {
         self.swap_to_new_task_draft(cx);
         self.current_session_path = None;
         self.send(CommandBody::NewSession, "new_session");
-        self.input.read(cx).focus(window);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -1416,7 +1416,7 @@ impl OrbitApp {
             self.swap_to_new_task_draft(cx);
             self.current_session_path = None;
             self.send(CommandBody::NewSession, "new_session");
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
             return;
         }
@@ -1501,7 +1501,7 @@ impl OrbitApp {
                 self.set_error_from("account_profiles", message);
             }
         }
-        self.input.read(cx).focus(window);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -1546,8 +1546,8 @@ impl OrbitApp {
             let Some(folder) = folder else {
                 return;
             };
-            let _ = this.update_in(cx, |app, window, cx| {
-                app.start_task_in_folder(folder, window, cx);
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |app, cx| app.start_task_in_folder(folder, window, cx));
             });
         })
         .detach();
@@ -1582,12 +1582,13 @@ impl OrbitApp {
             // Name it while the folder is still the thing on screen: the
             // dialog is seeded with the folder's own name, so accepting it
             // unchanged keeps today's behaviour (#173).
-            this.update_in(cx, |app, window, cx| {
-                let label = sessions::workspace_label(&folder);
-                app.add_project(folder.clone(), cx);
-                app.open_project_rename(folder, label, window, cx);
-            })
-            .ok();
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |app, cx| {
+                    let label = sessions::workspace_label(&folder);
+                    app.add_project(folder.clone(), cx);
+                    app.open_project_rename(folder, label, window, cx);
+                });
+            });
         })
         .detach();
     }
@@ -2106,7 +2107,7 @@ impl OrbitApp {
     pub(super) fn generate_title_in_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generate_session_title(cx);
         // The wand becomes a spinner while the command runs.
-        self.session_name_input.read(cx).focus(window);
+        window.focus(&self.session_name_input.read(cx).focus_handle(cx), cx);
     }
 
     /// Mirror a generated title only in the draft that requested it and only
@@ -3762,7 +3763,7 @@ impl OrbitApp {
         if !self.sidebar_visible {
             self.sidebar_cursor = None;
             if had_focus {
-                self.input.read(cx).focus(window);
+                window.focus(&self.input.read(cx).focus_handle(cx), cx);
             }
         }
         self.record_arrangement(cx);
@@ -3871,7 +3872,7 @@ impl OrbitApp {
             // A tab with a keyboard list takes focus, so ↑/↓ and Enter work
             // straight after the shortcut.
             if let Some(list) = self.git_panel.read(cx).list_focus_handle() {
-                window.focus(&list);
+                window.focus(&list, cx);
             }
         }
     }
@@ -4182,7 +4183,7 @@ impl OrbitApp {
         if self.composer_popup_open() {
             return;
         }
-        self.input.read(cx).focus(window);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
     }
 
     pub(super) fn on_refresh(
