@@ -220,7 +220,7 @@ private enum PermissionCommand: String {
         let (watchdog, signals) = lifeline()
         alarm(300)
         let app = NSApplication.shared
-        guard app.setActivationPolicy(.accessory) else { fail("No interactive desktop.") }
+        guard app.becomeAccessory() else { fail("No interactive desktop.") }
         Task { @MainActor in
             do {
                 try Consent.requireConsole()

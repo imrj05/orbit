@@ -673,6 +673,36 @@ Plan and Ask allow observation only, matched by exact tool name and registration
 
 The access guard does not add its own Allow once in front of `computer_use`: the tool already confirms each call in pi and again in the helper, and a fourth prompt teaches people to click through. The exemption is by provenance, not name — pi lets any extension register any tool name — so it holds only for the one `computer_use` registered from the entry point Orbit passes as `ORBIT_COMPUTER_USE_EXTENSION`. Permission rules still decide first.
 
+### D28 — Update signatures are hybrid: Ed25519 now, ML-DSA when a key is provisioned
+**Choice:** keep Ed25519 as the always-required release signature and add an
+optional ML-DSA-65 signature beside it. A build that compiles in an ML-DSA
+public key (`ORBIT_UPDATE_MLDSA_PUBLIC_KEY`, raw key base64) requires the ML-DSA
+signature as well; a build without one verifies exactly as before. The feed
+carries it as `orbit:mldsaSignature` on the same `<enclosure>`.
+
+**Reason:** the public key is compiled into shipped binaries, so it cannot be
+rotated for a build already installed. If Ed25519 ever falls, an attacker could
+forge an update for every build in the field. Dual signing lets a release be
+protected by a post-quantum signature without breaking the releases already
+out there, which is the only migration order available to a desktop updater.
+
+**Consequences:**
+- The ML-DSA signature is *required* when the build trusts an ML-DSA key. Making
+  it optional would let an attacker strip it and fall back to Ed25519 — the
+  hybrid-downgrade attack the change exists to prevent — so a missing one fails
+  closed.
+- Provision the key and start signing with it **before** shipping a build that
+  trusts it; such a build refuses an Ed25519-only feed by design.
+- A compiled-in key still cannot be rotated for an installed build. Hybrid
+  signing closes the forgery path, not the revocation one.
+- The TLS half of the same audit is **not** actionable here: gpui's
+  `gpui_http_client` forces `zed-reqwest`'s `rustls-tls-native-roots` (→
+  `__rustls-ring`) and `zed-reqwest` has no aws-lc-rs feature, so the provider —
+  and with it hybrid ML-KEM key exchange — cannot be changed without replacing
+  the `reqwest` gpui mandates. Re-check after the gpui upgrade (#219).
+
+See [quantum readiness](crates/orbit-pi/docs/quantum-readiness.md).
+
 ## The feature parity contract
 
 Everything below must behave identically in the GPUI app (against the pi CLI) as it does in the
@@ -696,6 +726,8 @@ legacy app today:
     as keyboard/mouse surfaces (⌘P palette, shortcuts), not only through menus.
 
 ### Implementation status (living)
+
+- **Hybrid update signing (D28).** Every release artifact still carries the Ed25519 signature the updater has always required. A build that compiles in an ML-DSA-65 public key (`ORBIT_UPDATE_MLDSA_PUBLIC_KEY`) also requires the feed's `orbit:mldsaSignature`, and refuses a release that omits it, so an attacker cannot downgrade a release by stripping the post-quantum signature; a build without the key verifies exactly as before. `scripts/appcast.py` signs both when `ORBIT_UPDATE_MLDSA_PRIVATE_KEY` (or `--mldsa-key-file`) is set, and writes an Ed25519-only feed otherwise. Provisioning, the fail-closed rollout order, and why the audit's TLS half cannot be fixed inside this repo (gpui pins `zed-reqwest` to ring, which has no ML-KEM key exchange) are in [quantum readiness](crates/orbit-pi/docs/quantum-readiness.md). Covered by `updater.rs` tests: an OpenSSL-produced ML-DSA signature verifies, tampering and malformed signatures do not, and a missing post-quantum signature is refused once the key is trusted.
 
 - **Computer use on macOS (D27).** The composer starts a draft for the local `orbit-computer-use` skill, which uses the bundled helper. ScreenCaptureKit supplies selected-window snapshots and short silent recordings; Accessibility supplies labeled buttons and individual approved presses. Computer use is off by default, including on upgrade. A native Settings switch controls the live policy; enabling it starts a helper-owned macOS permission request. The page reports the helper's observed Screen Recording and Accessibility grants separately from Orbit's policy. Disabling needs no restart and doesn't revoke OS grants. See [how to enable computer use, OS requirements and limitations](docs/computer-use.md).
 

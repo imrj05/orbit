@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Computer use works again on current macOS.** Every computer-use command
+  (screenshots, screen recording, app control) failed with "Computer use hit an
+  internal error": the helper treated `setActivationPolicy(.accessory)`
+  answering false as "no interactive desktop" and quit before its first reply.
+  macOS (seen on 27.2) answers false for the helper's bundle, which is already
+  an accessory app, so the helper now accepts that and only fails when its
+  policy really can't change. When it does quit at startup it says why on
+  stderr.
+- **`scripts/make-prerelease.sh`** builds a notarized, stapled pre-release for
+  testing on other Macs. It wraps `make-dmg.sh` with a preflight (a Developer ID
+  identity in the keychain and a working `NOTARY_PROFILE`, checked before the
+  build) and checks the result the way Gatekeeper will (`spctl`, stapled tickets,
+  the app and its computer-use helper signed by the same team). Output goes to
+  `dist/prerelease/<version>-pre.<date>.<commit>/` with `SHA256SUMS` and
+  `BUILD-INFO.txt`, kept out of the release workflow's `dist/*.dmg` glob.
+  Nothing is published.
+
+- **Hybrid update signatures.** The in-app updater can now require a
+  post-quantum signature beside the Ed25519 one it has always checked. A build
+  that compiles in an ML-DSA-65 public key
+  (`ORBIT_UPDATE_MLDSA_PUBLIC_KEY`) also requires the feed's
+  `orbit:mldsaSignature`, and refuses a release that omits it — so an attacker
+  cannot downgrade a release by stripping the stronger signature — while a
+  build without the key verifies exactly as before. `scripts/appcast.py` signs
+  both when `ORBIT_UPDATE_MLDSA_PRIVATE_KEY` is set and writes an
+  Ed25519-only feed otherwise. Sign with ML-DSA **before** shipping a build
+  that trusts the key. See [quantum readiness](crates/orbit-pi/docs/quantum-readiness.md).
 - **Wide transcript tables no longer hijack the wheel (#197).** A plain wheel
   scrolls the conversation. **Shift+wheel** pans a wide table sideways without
   moving the conversation; if the table cannot pan in that direction, the
