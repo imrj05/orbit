@@ -641,13 +641,30 @@ impl BladeRenderer {
     }
 
     pub fn draw(&mut self, scene: &Scene) {
-        self.command_encoder.start();
-        self.atlas.before_frame(&mut self.command_encoder);
-
         let frame = {
             profiling::scope!("acquire frame");
             self.surface.acquire_frame()
         };
+        self.draw_frame(scene, frame);
+    }
+
+    #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "wayland"))]
+    pub fn try_draw(&mut self, scene: &Scene) -> Result<(), &'static str> {
+        let frame = {
+            profiling::scope!("acquire frame");
+            self.surface.try_acquire_frame().ok_or("acquire")?
+        };
+        if self.draw_frame(scene, frame) {
+            Err("present")
+        } else {
+            Ok(())
+        }
+    }
+
+    fn draw_frame(&mut self, scene: &Scene, frame: gpu::Frame) -> bool {
+        self.command_encoder.start();
+        self.atlas.before_frame(&mut self.command_encoder);
+
         self.command_encoder.init_texture(frame.texture());
 
         let globals = GlobalParams {
@@ -907,7 +924,12 @@ impl BladeRenderer {
         drop(pass);
 
         self.command_encoder.present(frame);
-        let sync_point = self.gpu.submit(&mut self.command_encoder);
+        #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "wayland"))]
+        let (sync_point, out_of_date) = self
+            .gpu
+            .submit_with_present_status(&mut self.command_encoder);
+        #[cfg(not(all(any(target_os = "linux", target_os = "freebsd"), feature = "wayland")))]
+        let (sync_point, out_of_date) = (self.gpu.submit(&mut self.command_encoder), false);
 
         profiling::scope!("finish");
         self.instance_belt.flush(&sync_point);
@@ -915,6 +937,7 @@ impl BladeRenderer {
 
         self.wait_for_gpu();
         self.last_sync_point = Some(sync_point);
+        out_of_date
     }
 }
 

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Wayland recovers from an out-of-date Vulkan swapchain.** Orbit retries the
+  current frame after rebuilding the swapchain, even when the window stays the
+  same size.
+
 ## [0.2.26] - 2026-12-13
 
 - **Changed images show a preview in Review and the Git page.** A changed
