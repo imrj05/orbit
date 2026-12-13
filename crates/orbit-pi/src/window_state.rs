@@ -268,6 +268,24 @@ fn overlap_area(a: &Bounds<Pixels>, b: &Bounds<Pixels>) -> f32 {
     f32::from(i.size.width).max(0.) * f32::from(i.size.height).max(0.)
 }
 
+/// The frame to open with when the platform has not reported any display yet.
+///
+/// Wayland can create the main window before an output is known: `restore`
+/// then has no display to choose, and a launch with a history would otherwise
+/// look like a first launch and open zoomed over the whole screen. Nothing can
+/// be clamped without a display, so only a plain windowed frame with a real
+/// size is honored; a maximized or fullscreen save still opens the
+/// first-launch way.
+pub fn windowed_frame_without_displays(saved: &Saved) -> Option<Bounds<Pixels>> {
+    if saved.maximized || saved.fullscreen {
+        return None;
+    }
+    if f32::from(saved.bounds.size.width) <= 0. || f32::from(saved.bounds.size.height) <= 0. {
+        return None;
+    }
+    Some(saved.bounds)
+}
+
 fn persist_path() -> PathBuf {
     crate::platform::home_dir()
         .join(".orbit-pi")
@@ -376,6 +394,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(got.bounds, rect(0., 282., 1100., 700.));
+    }
+
+    #[test]
+    fn a_windowed_frame_opens_when_no_display_is_known_yet() {
+        let frame = rect(16., 16., 1888., 1014.);
+        assert_eq!(
+            windowed_frame_without_displays(&saved(frame, false, None)),
+            Some(frame),
+            "Wayland: the saved frame is honored before an output is reported"
+        );
+        assert_eq!(
+            windowed_frame_without_displays(&saved(frame, true, Some("monitor"))),
+            None,
+            "a maximized save still opens the first-launch way"
+        );
+        assert_eq!(
+            windowed_frame_without_displays(&Saved {
+                fullscreen: true,
+                ..saved(frame, false, None)
+            }),
+            None
+        );
+        assert_eq!(
+            windowed_frame_without_displays(&saved(rect(0., 0., 0., 0.), false, None)),
+            None,
+            "a frame with no size is not a frame"
+        );
     }
 
     #[test]

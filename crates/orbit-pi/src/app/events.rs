@@ -161,6 +161,12 @@ impl OrbitApp {
         ) {
             cx.notify();
         }
+        if let Some(rx) = &self.workspace_watch_rx {
+            if let Ok(started) = rx.try_recv() {
+                self.workspace_watcher = started;
+                self.workspace_watch_rx = None;
+            }
+        }
         let workspace_dirty = self
             .workspace_watcher
             .as_ref()
@@ -1896,10 +1902,18 @@ impl OrbitApp {
             return;
         }
         self.workspace_watch_dir = self.current_workspace.clone();
-        self.workspace_watcher = self
-            .current_workspace
-            .as_deref()
-            .and_then(watch::WorkspaceWatcher::start);
+        self.workspace_watcher = None;
+        self.workspace_watch_rx = self.current_workspace.clone().map(|dir| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            // Adding a recursive watch walks the tree; on a home directory or
+            // a monorepo that is far too slow to do on the heartbeat, where it
+            // froze the whole window at launch. Build it off-thread and adopt
+            // it on a later beat.
+            std::thread::spawn(move || {
+                let _ = tx.send(watch::WorkspaceWatcher::start(&dir));
+            });
+            rx
+        });
         self.refresh_branch_status(cx);
         // The status bar's "Work in" chip and the Worktrees page both read the
         // repository's worktree list, so keep it current on every workspace

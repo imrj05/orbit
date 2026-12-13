@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **A saved window frame survives a Wayland launch.** Wayland can create the
+  main window before the compositor has reported any display. With no display
+  to choose, the saved frame was discarded as a first launch, so a windowed
+  Orbit zoomed over the whole screen on every launch instead of reopening where
+  it was left. A plain windowed save is now honored as-is until a display is
+  known; maximized and fullscreen saves still open the first-launch way.
+
+- **A broad workspace no longer freezes the window at launch.** The workspace
+  watcher placed one recursive watch per directory; a home directory or a
+  monorepo meant tens of thousands of them (49 650 on a home directory here),
+  which saturated a core and starved the compositor's input round trips. The
+  watch is now built off the heartbeat and stays non-recursive above 20 000
+  directories, where the root's own files and git state still refresh Review
+  and deeper edits go through the manual refresh.
+
 ## [0.2.26] - 2026-12-13
 
 - **Changed images show a preview in Review and the Git page.** A changed

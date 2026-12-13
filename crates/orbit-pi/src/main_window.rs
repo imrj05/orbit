@@ -184,7 +184,8 @@ fn initial_bounds(
     cx: &mut App,
 ) -> (WindowBounds, Option<gpui::DisplayId>, window_state::Saved) {
     let displays = cx.displays();
-    let restored = window_state::Saved::load().and_then(|saved| {
+    let saved = window_state::Saved::load();
+    let restored = saved.as_ref().and_then(|saved| {
         let infos: Vec<_> = displays
             .iter()
             .map(|d| window_state::DisplayInfo {
@@ -192,7 +193,7 @@ fn initial_bounds(
                 bounds: d.bounds(),
             })
             .collect();
-        let restore = window_state::restore(&saved, &infos, min_size)?;
+        let restore = window_state::restore(saved, &infos, min_size)?;
         Some((restore, infos))
     });
     if let Some((restore, infos)) = restored {
@@ -207,6 +208,19 @@ fn initial_bounds(
                 display: infos[restore.display].uuid.clone(),
             },
         );
+    }
+
+    // Wayland can create the main window before the platform has reported a
+    // display, so there is nothing to clamp against and `restore` has no
+    // display to choose. The saved frame is still the user's frame: honor it
+    // rather than treating a launch with a history as a first launch and
+    // zooming the window over the whole screen.
+    if displays.is_empty() {
+        if let Some(saved) = saved {
+            if let Some(bounds) = window_state::windowed_frame_without_displays(&saved) {
+                return (WindowBounds::Windowed(bounds), None, saved);
+            }
+        }
     }
 
     let (w, h) = match cx.primary_display().map(|d| d.bounds().size) {

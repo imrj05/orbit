@@ -102,7 +102,20 @@ impl WorkspaceWatcher {
     fn watch(dir: &Path, debounce: Duration) -> Option<Self> {
         let mut debouncers = Vec::new();
         let mut dirty = Vec::new();
-        if let Some((debouncer, rx)) = debounced_watch(dir, debounce, workspace_relevant) {
+        // A recursive watch costs one inotify descriptor per directory. On a
+        // home directory, a monorepo or any broad root that is tens of
+        // thousands of watches, and the kernel-side bookkeeping starves the
+        // compositor's input round trips on Wayland. Above the limit the
+        // workspace is watched non-recursively: the root's own files still
+        // refresh Review and the Git page, and deeper edits arrive through
+        // the manual refresh.
+        let mode = if subtree_exceeds(dir, MAX_WATCHED_DIRS) {
+            RecursiveMode::NonRecursive
+        } else {
+            RecursiveMode::Recursive
+        };
+        if let Some((debouncer, rx)) = debounced_watch_mode(dir, debounce, mode, workspace_relevant)
+        {
             debouncers.push(debouncer);
             dirty.push(rx);
         }
@@ -142,6 +155,42 @@ impl WorkspaceWatcher {
         }
         dirty
     }
+}
+
+/// How many directories a workspace may hold before its watch stops being
+/// recursive. Each one is an inotify descriptor; 20 000 keeps a large monorepo
+/// covered while a home directory or a broad root stays cheap.
+const MAX_WATCHED_DIRS: usize = 20_000;
+
+/// Whether `root` holds more than `limit` directories (or cannot be read), in
+/// which case a recursive watch is too expensive to place. Stops counting at
+/// the limit, so a huge tree costs only `limit` directory reads.
+fn subtree_exceeds(root: &Path, limit: usize) -> bool {
+    let mut seen = 0usize;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !kind.is_dir() && !kind.is_symlink() {
+                continue;
+            }
+            // Symlinked directories are not traversed by the watch either.
+            if kind.is_symlink() {
+                continue;
+            }
+            seen += 1;
+            if seen > limit {
+                return true;
+            }
+            stack.push(entry.path());
+        }
+    }
+    false
 }
 
 /// Git metadata directories a workspace watch must follow: the worktree's own
@@ -299,6 +348,18 @@ mod tests {
         assert!(!batch_wants_refresh(&batch(&["/ws/notes.txt"]), keep));
         assert!(!batch_wants_refresh(&batch(&[]), keep));
         assert!(batch_wants_refresh(&DebouncedEventBatch::Rescan, keep));
+    }
+
+    #[test]
+    fn a_broad_root_is_not_watched_recursively() {
+        let dir = std::env::temp_dir().join("orbit-watch-subtree-limit-test");
+        let _ = fs::remove_dir_all(&dir);
+        for i in 0..5 {
+            fs::create_dir_all(dir.join(format!("sub{i}"))).unwrap();
+        }
+        assert!(!subtree_exceeds(&dir, 20), "a small tree stays recursive");
+        assert!(subtree_exceeds(&dir, 3), "past the limit it is not");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
