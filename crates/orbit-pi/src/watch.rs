@@ -91,10 +91,11 @@ pub struct WorkspaceWatcher {
     dirty: Vec<Receiver<()>>,
 }
 
+const WORKSPACE_DIRECTORY_LIMIT: usize = 4096;
+
 impl WorkspaceWatcher {
-    /// Watch `dir` recursively, plus the repository's Git metadata when that
-    /// lives outside `dir` (linked worktrees). `None` when no backend can
-    /// start; the existing manual refresh buttons still cover that case.
+    /// Watch the workspace and its Git metadata. Large trees and the home
+    /// directory get a root-only workspace watch. Call this off the UI thread.
     pub fn start(dir: &Path) -> Option<Self> {
         Self::watch(dir, Duration::from_millis(500))
     }
@@ -102,24 +103,50 @@ impl WorkspaceWatcher {
     fn watch(dir: &Path, debounce: Duration) -> Option<Self> {
         let mut debouncers = Vec::new();
         let mut dirty = Vec::new();
-        if let Some((debouncer, rx)) = debounced_watch(dir, debounce, workspace_relevant) {
-            debouncers.push(debouncer);
-            dirty.push(rx);
-        }
-        // The per-worktree Git dir is inside the workspace for the main
-        // worktree (already covered by the recursive watch) and outside it
-        // for linked worktrees (needs its own watch).
-        let workspace = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-        for git_dir in git_metadata_dirs(dir) {
-            if git_dir.starts_with(&workspace) {
-                continue;
-            }
-            let root = git_dir.canonicalize().unwrap_or_else(|_| git_dir.clone());
-            if let Some((debouncer, rx)) =
-                debounced_watch(&git_dir, debounce, git_metadata_relevant(root))
-            {
+        let mut add = |watch| {
+            if let Some((debouncer, rx)) = watch {
                 debouncers.push(debouncer);
                 dirty.push(rx);
+            }
+        };
+
+        let workspace = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        let is_home = crate::platform::home_dir_opt()
+            .and_then(|home| home.canonicalize().ok())
+            .is_some_and(|home| home == workspace);
+        let mode = if is_home {
+            RecursiveMode::NonRecursive
+        } else {
+            bounded_watch_mode(&workspace, WORKSPACE_DIRECTORY_LIMIT)
+        };
+        add(debounced_watch_mode(
+            &workspace,
+            debounce,
+            mode,
+            workspace_relevant,
+        ));
+
+        // Root-only workspaces still need Git events. Linked worktrees keep
+        // their metadata outside the workspace and always need separate watches.
+        for git_dir in git_metadata_dirs(&workspace) {
+            if mode == RecursiveMode::Recursive && git_dir.starts_with(&workspace) {
+                continue;
+            }
+            let metadata_mode = bounded_watch_mode(&git_dir, WORKSPACE_DIRECTORY_LIMIT);
+            add(debounced_watch_mode(
+                &git_dir,
+                debounce,
+                metadata_mode,
+                git_metadata_relevant(git_dir.clone()),
+            ));
+            if metadata_mode == RecursiveMode::NonRecursive {
+                let refs = git_dir.join("refs");
+                add(debounced_watch_mode(
+                    &refs,
+                    debounce,
+                    bounded_watch_mode(&refs, WORKSPACE_DIRECTORY_LIMIT),
+                    git_metadata_relevant(git_dir),
+                ));
             }
         }
         if debouncers.is_empty() {
@@ -142,6 +169,35 @@ impl WorkspaceWatcher {
         }
         dirty
     }
+}
+
+/// Notify allocates one inotify watch per directory for recursive Linux
+/// watches. Stop the preflight as soon as the tree exceeds the budget. Count
+/// ignored paths too because the backend still traverses them.
+fn bounded_watch_mode(root: &Path, limit: usize) -> RecursiveMode {
+    let mut pending = vec![root.to_path_buf()];
+    let mut count = 1;
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return RecursiveMode::NonRecursive;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return RecursiveMode::NonRecursive;
+            };
+            let Ok(kind) = entry.file_type() else {
+                return RecursiveMode::NonRecursive;
+            };
+            if kind.is_dir() {
+                count += 1;
+                if count > limit {
+                    return RecursiveMode::NonRecursive;
+                }
+                pending.push(entry.path());
+            }
+        }
+    }
+    RecursiveMode::Recursive
 }
 
 /// Git metadata directories a workspace watch must follow: the worktree's own
@@ -299,6 +355,18 @@ mod tests {
         assert!(!batch_wants_refresh(&batch(&["/ws/notes.txt"]), keep));
         assert!(!batch_wants_refresh(&batch(&[]), keep));
         assert!(batch_wants_refresh(&DebouncedEventBatch::Rescan, keep));
+    }
+
+    #[test]
+    fn large_workspace_watches_only_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src/nested")).unwrap();
+        fs::create_dir_all(dir.path().join("target")).unwrap();
+        assert_eq!(bounded_watch_mode(dir.path(), 4), RecursiveMode::Recursive);
+        assert_eq!(
+            bounded_watch_mode(dir.path(), 3),
+            RecursiveMode::NonRecursive
+        );
     }
 
     #[test]

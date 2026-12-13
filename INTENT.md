@@ -727,6 +727,17 @@ legacy app today:
 
 ### Implementation status (living)
 
+- **Workspace watches.** The heartbeat adopts watches built off the UI thread.
+  Home-directory and large workspace watches cover the root, with separate
+  Git metadata watches where needed.
+
+- **Wayland startup window.** Orbit supplies a windowed restore size and lets
+  the compositor apply its tiling rules, gaps and borders.
+
+- **Wayland presentation recovery.** The vendored GPUI backend recreates the
+  Vulkan swapchain when Blade reports an out-of-date image acquisition or
+  present, then retries the latest scene. Repeated failures back off.
+
 - **Hybrid update signing (D28).** Every release artifact still carries the Ed25519 signature the updater has always required. A build that compiles in an ML-DSA-65 public key (`ORBIT_UPDATE_MLDSA_PUBLIC_KEY`) also requires the feed's `orbit:mldsaSignature`, and refuses a release that omits it, so an attacker cannot downgrade a release by stripping the post-quantum signature; a build without the key verifies exactly as before. `scripts/appcast.py` signs both when `ORBIT_UPDATE_MLDSA_PRIVATE_KEY` (or `--mldsa-key-file`) is set, and writes an Ed25519-only feed otherwise. Provisioning, the fail-closed rollout order, and why the audit's TLS half cannot be fixed inside this repo (gpui pins `zed-reqwest` to ring, which has no ML-KEM key exchange) are in [quantum readiness](crates/orbit-pi/docs/quantum-readiness.md). Covered by `updater.rs` tests: an OpenSSL-produced ML-DSA signature verifies, tampering and malformed signatures do not, and a missing post-quantum signature is refused once the key is trusted.
 
 - **Computer use on macOS (D27).** The composer starts a draft for the local `orbit-computer-use` skill, which uses the bundled helper. ScreenCaptureKit supplies selected-window snapshots and short silent recordings; Accessibility supplies labeled buttons and individual approved presses. Computer use is off by default, including on upgrade. A native Settings switch controls the live policy; enabling it starts a helper-owned macOS permission request. The page reports the helper's observed Screen Recording and Accessibility grants separately from Orbit's policy. Disabling needs no restart and doesn't revoke OS grants. See [how to enable computer use, OS requirements and limitations](docs/computer-use.md).

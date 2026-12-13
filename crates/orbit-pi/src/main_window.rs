@@ -170,21 +170,22 @@ pub fn open(cx: &mut App) {
     cx.activate(true);
 }
 
-/// Where the main window opens: the frame and windowed/maximized/fullscreen
-/// state it last had (#131), clamped onto a display that is still attached, or
-/// — on first launch, or when that display is gone — maximized over a centred
-/// restore frame sized to the primary display so it fits even on small or
-/// scaled screens.
-///
-/// Also returns the state the window opened as, which seeds the bounds
-/// watcher: macOS reports a zoomed window's zoomed frame, so the restore
-/// frame must be known before the first zoom.
+/// Where the main window opens and the state used to seed its bounds watcher.
+/// On Wayland the compositor chooses the initial window state and placement.
+/// Other platforms restore the saved state or open maximized over a centered frame.
 fn initial_bounds(
     min_size: gpui::Size<gpui::Pixels>,
     cx: &mut App,
 ) -> (WindowBounds, Option<gpui::DisplayId>, window_state::Saved) {
+    let saved = window_state::Saved::load();
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if gpui::guess_compositor() == "Wayland" {
+        let opened_as = window_state::wayland_start(saved, min_size);
+        return (WindowBounds::Windowed(opened_as.bounds), None, opened_as);
+    }
+
     let displays = cx.displays();
-    let restored = window_state::Saved::load().and_then(|saved| {
+    let restored = saved.and_then(|saved| {
         let infos: Vec<_> = displays
             .iter()
             .map(|d| window_state::DisplayInfo {

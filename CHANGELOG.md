@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Orbit stays responsive while opening large workspaces.** File watching
+  starts in the background. The home directory and large trees use a
+  root-only workspace watch.
+
+- **Orbit opens with the compositor’s window layout on Wayland.** This keeps
+  desktop gaps and borders visible on launch.
+
+- **Wayland recovers from an out-of-date Vulkan swapchain.** Orbit retries the
+  current frame after rebuilding the swapchain, even when the window stays the
+  same size.
+
 ## [0.2.26] - 2026-12-13
 
 - **Changed images show a preview in Review and the Git page.** A changed

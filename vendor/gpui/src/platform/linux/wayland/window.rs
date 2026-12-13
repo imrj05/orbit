@@ -1,9 +1,11 @@
+use super::presentation_recovery::{PresentationOutcome, PresentationRecovery};
 use std::{
     cell::{Ref, RefCell, RefMut},
     ffi::c_void,
     ptr::NonNull,
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use blade_graphics as gpu;
@@ -96,6 +98,7 @@ pub struct WaylandWindowState {
     display: Option<(ObjectId, Output)>,
     globals: Globals,
     renderer: BladeRenderer,
+    presentation_recovery: PresentationRecovery,
     bounds: Bounds<Pixels>,
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
@@ -170,6 +173,7 @@ impl WaylandWindowState {
             outputs: HashMap::default(),
             display: None,
             renderer,
+            presentation_recovery: PresentationRecovery::default(),
             bounds: options.bounds,
             scale: 1.0,
             input_handler: None,
@@ -236,6 +240,7 @@ impl Drop for WaylandWindow {
         let surface_id = state.surface.id();
         let client = state.client.clone();
 
+        state.presentation_recovery.close();
         state.renderer.destroy();
         if let Some(decoration) = &state.decoration {
             decoration.destroy();
@@ -359,10 +364,40 @@ impl WaylandWindowStatePtr {
         state.resize_throttle = false;
         drop(state);
 
-        let mut cb = self.callbacks.borrow_mut();
-        if let Some(fun) = cb.request_frame.as_mut() {
-            fun(Default::default());
+        self.request_frame(RequestFrameOptions::default());
+    }
+
+    fn request_frame(&self, options: RequestFrameOptions) {
+        if let Some(fun) = self.callbacks.borrow_mut().request_frame.as_mut() {
+            fun(options);
         }
+    }
+
+    fn retry_presentation(&self, delay: Duration) {
+        let executor = self.state.borrow().globals.executor.clone();
+        let state = Rc::downgrade(&self.state);
+        let callbacks = Rc::downgrade(&self.callbacks);
+        executor
+            .spawn(async move {
+                crate::Timer::after(delay).await;
+                let (Some(state), Some(callbacks)) = (state.upgrade(), callbacks.upgrade()) else {
+                    return;
+                };
+                if !state
+                    .borrow_mut()
+                    .presentation_recovery
+                    .retry_timer_elapsed()
+                {
+                    return;
+                }
+                // A failed first present might leave the surface unmapped. Request
+                // a presentation directly without arming another wl_callback.
+                Self { state, callbacks }.request_frame(RequestFrameOptions {
+                    require_presentation: true,
+                    force_render: false,
+                });
+            })
+            .detach();
     }
 
     pub fn handle_xdg_surface_event(&self, event: xdg_surface::Event) {
@@ -1018,8 +1053,37 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn draw(&self, scene: &Scene) {
-        let mut state = self.borrow_mut();
-        state.renderer.draw(scene);
+        let outcome = {
+            let mut state = self.borrow_mut();
+            let device_size = state.bounds.to_device_pixels(state.scale).size;
+            let state = &mut *state;
+            state
+                .presentation_recovery
+                .present(scene, |scene, rebuild| {
+                    if rebuild {
+                        state
+                            .renderer
+                            .update_drawable_size_even_if_unchanged(device_size);
+                    }
+                    state.renderer.try_draw(scene)
+                })
+        };
+        match outcome {
+            PresentationOutcome::RetryAfter { delay, error } => {
+                if std::env::var_os("ORBIT_DIAG_FRAMES").is_some() {
+                    eprintln!(
+                        "Wayland presentation: Vulkan {error} returned VK_ERROR_OUT_OF_DATE_KHR"
+                    );
+                }
+                self.0.retry_presentation(delay);
+            }
+            PresentationOutcome::Presented { recovered: true } => {
+                if std::env::var_os("ORBIT_DIAG_FRAMES").is_some() {
+                    eprintln!("Wayland presentation: recovered after swapchain recreation");
+                }
+            }
+            _ => {}
+        }
     }
 
     fn completed_frame(&self) {

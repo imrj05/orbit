@@ -212,6 +212,27 @@ pub fn restore(saved: &Saved, displays: &[DisplayInfo], min_size: Size<Pixels>) 
     })
 }
 
+/// Seed the window size while leaving the Wayland compositor in charge of
+/// placement, gaps and maximization. Older builds could save their automatic
+/// maximization as if it were the user's choice.
+#[cfg(any(test, target_os = "linux", target_os = "freebsd"))]
+pub(crate) fn wayland_start(saved: Option<Saved>, min_size: Size<Pixels>) -> Saved {
+    let saved_size = saved.map_or(size(px(1240.), px(840.)), |state| state.bounds.size);
+    let bounds = Bounds::new(
+        point(px(0.), px(0.)),
+        size(
+            saved_size.width.max(min_size.width),
+            saved_size.height.max(min_size.height),
+        ),
+    );
+    Saved {
+        bounds,
+        maximized: false,
+        fullscreen: false,
+        display: None,
+    }
+}
+
 /// The windowed frame a first launch gives `display`: 85% of its width and
 /// 90% of its height, capped at 1440 × 920, centred on it.
 pub fn default_frame(display: Bounds<Pixels>) -> Bounds<Pixels> {
@@ -313,6 +334,27 @@ mod tests {
         std::env::temp_dir()
             .join(format!("orbit-window-state-{}", std::process::id()))
             .join(name)
+    }
+
+    #[test]
+    fn wayland_first_launch_uses_a_windowed_size() {
+        let start = wayland_start(None, min());
+        assert_eq!(start.bounds, rect(0., 0., 1240., 840.));
+        assert!(!start.maximized && !start.fullscreen);
+        assert!(start.display.is_none());
+    }
+
+    #[test]
+    fn wayland_keeps_the_saved_size_and_leaves_placement_to_the_compositor() {
+        let frame = rect(40., 30., 1200., 800.);
+        let state = Saved {
+            fullscreen: true,
+            ..saved(frame, true, Some("laptop"))
+        };
+        let start = wayland_start(Some(state), min());
+        assert_eq!(start.bounds, rect(0., 0., 1200., 800.));
+        assert!(!start.maximized && !start.fullscreen);
+        assert!(start.display.is_none());
     }
 
     #[test]

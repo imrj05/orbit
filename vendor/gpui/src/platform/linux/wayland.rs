@@ -2,6 +2,7 @@ mod client;
 mod clipboard;
 mod cursor;
 mod display;
+mod presentation_recovery;
 mod serial;
 mod window;
 

@@ -144,3 +144,14 @@ shift_wheel` exercises dispatch.
 - The pass is macOS-only by construction: `backdrop_blur_supported()` is false
   elsewhere, so `Theme::glass_sigma()` returns `None` and panes keep the
   plain translucent fill they had before.
+
+## Wayland swapchain recovery
+
+Wayland uses the workspace-patched Blade 0.7.1 Vulkan methods to detect
+`VK_ERROR_OUT_OF_DATE_KHR` from acquire and present. It rebuilds the swapchain
+at the current device-pixel size and uses a one-shot timer to retry the latest
+scene. The timer also works before the compositor sends a frame callback.
+
+Run `cargo test -p orbit-pi --test wayland_presentation_recovery` from the
+workspace root to exercise the retry logic without a GPU or a Wayland
+compositor. The Linux CI job runs the same target.

@@ -1892,19 +1892,38 @@ impl OrbitApp {
     /// change, not every heartbeat. The branch chip belongs to the workspace,
     /// so it refetches here too.
     pub(super) fn sync_workspace_watcher(&mut self, cx: &mut Context<Self>) {
-        if self.workspace_watch_dir == self.current_workspace {
-            return;
+        if self.workspace_watch_dir != self.current_workspace {
+            let dir = self.current_workspace.clone();
+            self.workspace_watch_dir = dir.clone();
+            let previous = self.workspace_watcher.take();
+            let (tx, rx) = std::sync::mpsc::channel();
+            // Replacing the receiver discards results for a workspace we left.
+            self.workspace_watch_rx = Some(rx);
+            cx.background_spawn(async move {
+                drop(previous);
+                // Both the tree scan and notify's watch registration can block.
+                let watcher = dir.as_deref().and_then(watch::WorkspaceWatcher::start);
+                let _ = tx.send(watcher);
+            })
+            .detach();
+            self.refresh_branch_status(cx);
+            // The status bar's "Work in" chip and the Worktrees page both read
+            // the repository's worktree list.
+            self.refresh_worktrees(cx);
         }
-        self.workspace_watch_dir = self.current_workspace.clone();
-        self.workspace_watcher = self
-            .current_workspace
-            .as_deref()
-            .and_then(watch::WorkspaceWatcher::start);
-        self.refresh_branch_status(cx);
-        // The status bar's "Work in" chip and the Worktrees page both read the
-        // repository's worktree list, so keep it current on every workspace
-        // move (one background `git worktree list`).
-        self.refresh_worktrees(cx);
+
+        if let Some(rx) = &self.workspace_watch_rx {
+            match rx.try_recv() {
+                Ok(watcher) => {
+                    self.workspace_watcher = watcher;
+                    self.workspace_watch_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.workspace_watch_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
     }
 }
 
