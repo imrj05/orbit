@@ -727,6 +727,10 @@ legacy app today:
 
 ### Implementation status (living)
 
+- **Workspace watches.** The heartbeat adopts watches built off the UI thread.
+  Home-directory and large workspace watches cover the root, with separate
+  Git metadata watches where needed.
+
 - **Wayland startup window.** Orbit supplies a windowed restore size and lets
   the compositor apply its tiling rules, gaps and borders.
 

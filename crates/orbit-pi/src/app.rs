@@ -426,6 +426,7 @@ pub struct OrbitApp {
     /// The directory `workspace_watcher` is pointed at, so a workspace move
     /// re-points the watch (and a failed start is not retried every tick).
     workspace_watch_dir: Option<PathBuf>,
+    workspace_watch_rx: Option<std::sync::mpsc::Receiver<Option<watch::WorkspaceWatcher>>>,
     sidebar_list: ListState,
     sidebar_visible: bool,
     /// Whether the persisted arrangement has been pushed onto the live panels
@@ -2649,6 +2650,7 @@ impl OrbitApp {
             session_watcher: sessions::SessionWatcher::start(),
             workspace_watcher: None,
             workspace_watch_dir: None,
+            workspace_watch_rx: None,
             wallpaper_library: Vec::new(),
             wallpaper_library_watcher: None,
             wallpaper_library_started: false,

@@ -180,6 +180,10 @@ Settings → **Git Accounts** inspects local Git author settings, generic and ho
 - A first-run dependency check for `pi`, `node`, and `git` that reports anything missing with its install command
 - Signed releases: macOS `.dmg` (signed + notarized, universal) and `.tar.gz`, Windows `.exe` / `.zip`, Linux `.deb` / `.tar.gz`, with signed in-app updates on every platform
 
+- Workspace file watches start in the background. Orbit watches only the root
+  for home directories and large trees. Use Refresh for nested file changes in
+  those workspaces.
+
 ### Linux graphics
 
 On Wayland, the compositor controls Orbit’s initial placement and window state,
