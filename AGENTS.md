@@ -138,12 +138,11 @@ tests; a successful run with zero selected tests is not coverage.
   targets in the edit loop. Live tests skip when `pi` is missing; session-store
   tests can skip when `~/.pi/agent/sessions` is empty. Report skipped coverage.
 - CI (`.github/workflows/ci.yml`) builds on macOS, Linux (ubuntu-22.04), and
-  Windows, runs workspace clippy on macOS, and runs the two platform-specific
-  modules whose behavior a maintainer machine cannot cover: `repository_clone::`
-  (process-group kill on Unix, job-object kill on Windows), `working_folder::`, and
-  `worktree::` (real temp repositories and worktrees). **CI does not run the rest of
-  the test suite**; execute the relevant tests locally. A local check does not prove
-  other platforms pass.
+  Windows, runs workspace clippy on macOS, and runs focused platform tests
+  for `repository_clone::`, `working_folder::` and `worktree::` on all three
+  platforms. Linux also runs `wayland_presentation_recovery`. **CI does not
+  run the rest of the test suite**; execute the relevant tests locally.
+  A local check does not prove other platforms pass.
 
 ### Avoid duplicate work and cache churn
 

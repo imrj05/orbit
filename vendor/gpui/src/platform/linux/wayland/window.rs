@@ -1,3 +1,4 @@
+use super::presentation_recovery::{PresentationOutcome, PresentationRecovery};
 use std::{
     cell::{Ref, RefCell, RefMut},
     ffi::c_void,
@@ -82,16 +83,6 @@ struct InProgressConfigure {
     resizing: bool,
     tiling: Tiling,
 }
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PresentationRecovery {
-    Idle,
-    Waiting,
-    Retry,
-}
-
-const FIRST_PRESENT_RETRY: Duration = Duration::from_millis(16);
-const PRESENT_RETRY_BACKOFF: Duration = Duration::from_millis(250);
 
 pub struct WaylandWindowState {
     xdg_surface: xdg_surface::XdgSurface,
@@ -182,7 +173,7 @@ impl WaylandWindowState {
             outputs: HashMap::default(),
             display: None,
             renderer,
-            presentation_recovery: PresentationRecovery::Idle,
+            presentation_recovery: PresentationRecovery::default(),
             bounds: options.bounds,
             scale: 1.0,
             input_handler: None,
@@ -249,7 +240,7 @@ impl Drop for WaylandWindow {
         let surface_id = state.surface.id();
         let client = state.client.clone();
 
-        state.presentation_recovery = PresentationRecovery::Idle;
+        state.presentation_recovery.close();
         state.renderer.destroy();
         if let Some(decoration) = &state.decoration {
             decoration.destroy();
@@ -392,12 +383,12 @@ impl WaylandWindowStatePtr {
                 let (Some(state), Some(callbacks)) = (state.upgrade(), callbacks.upgrade()) else {
                     return;
                 };
+                if !state
+                    .borrow_mut()
+                    .presentation_recovery
+                    .retry_timer_elapsed()
                 {
-                    let mut state = state.borrow_mut();
-                    if state.presentation_recovery != PresentationRecovery::Waiting {
-                        return;
-                    }
-                    state.presentation_recovery = PresentationRecovery::Retry;
+                    return;
                 }
                 // A failed first present might leave the surface unmapped. Request
                 // a presentation directly without arming another wl_callback.
@@ -1062,35 +1053,36 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn draw(&self, scene: &Scene) {
-        let mut state = self.borrow_mut();
-        let recovering = match state.presentation_recovery {
-            PresentationRecovery::Idle => false,
-            PresentationRecovery::Waiting => return,
-            PresentationRecovery::Retry => true,
-        };
-        if recovering {
+        let outcome = {
+            let mut state = self.borrow_mut();
             let device_size = state.bounds.to_device_pixels(state.scale).size;
+            let state = &mut *state;
             state
-                .renderer
-                .update_drawable_size_even_if_unchanged(device_size);
-        }
-        let failure = state.renderer.try_draw(scene).err();
-        if let Some(stage) = failure {
-            state.presentation_recovery = PresentationRecovery::Waiting;
-            drop(state);
-            if std::env::var_os("ORBIT_DIAG_FRAMES").is_some() {
-                eprintln!("Wayland presentation: Vulkan {stage} returned VK_ERROR_OUT_OF_DATE_KHR");
+                .presentation_recovery
+                .present(scene, |scene, rebuild| {
+                    if rebuild {
+                        state
+                            .renderer
+                            .update_drawable_size_even_if_unchanged(device_size);
+                    }
+                    state.renderer.try_draw(scene)
+                })
+        };
+        match outcome {
+            PresentationOutcome::RetryAfter { delay, error } => {
+                if std::env::var_os("ORBIT_DIAG_FRAMES").is_some() {
+                    eprintln!(
+                        "Wayland presentation: Vulkan {error} returned VK_ERROR_OUT_OF_DATE_KHR"
+                    );
+                }
+                self.0.retry_presentation(delay);
             }
-            self.0.retry_presentation(if recovering {
-                PRESENT_RETRY_BACKOFF
-            } else {
-                FIRST_PRESENT_RETRY
-            });
-        } else {
-            state.presentation_recovery = PresentationRecovery::Idle;
-            if recovering && std::env::var_os("ORBIT_DIAG_FRAMES").is_some() {
-                eprintln!("Wayland presentation: recovered after swapchain recreation");
+            PresentationOutcome::Presented { recovered: true } => {
+                if std::env::var_os("ORBIT_DIAG_FRAMES").is_some() {
+                    eprintln!("Wayland presentation: recovered after swapchain recreation");
+                }
             }
+            _ => {}
         }
     }
 
