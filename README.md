@@ -182,6 +182,9 @@ Settings → **Git Accounts** inspects local Git author settings, generic and ho
 
 ### Linux graphics
 
+On Wayland, the compositor controls Orbit’s initial placement and window state,
+including the gaps and borders defined by tiling window managers.
+
 On Wayland, Orbit recreates an out-of-date Vulkan swapchain and retries the
 latest frame. Set `ORBIT_DIAG_FRAMES=1` to log these recovery attempts.
 

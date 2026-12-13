@@ -727,6 +727,9 @@ legacy app today:
 
 ### Implementation status (living)
 
+- **Wayland startup window.** Orbit supplies a windowed restore size and lets
+  the compositor apply its tiling rules, gaps and borders.
+
 - **Wayland presentation recovery.** The vendored GPUI backend recreates the
   Vulkan swapchain when Blade reports an out-of-date image acquisition or
   present, then retries the latest scene. Repeated failures back off.
