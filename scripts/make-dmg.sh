@@ -374,6 +374,13 @@ ensure_binary() {
   if [[ "$rebuild" == "0" && -f "$binary" ]]; then
     return 0
   fi
+  # The pinned toolchain (rust-toolchain.toml) only ships the host's std; a
+  # missing target fails deep in the build with E0463 "can't find crate for
+  # `core`". Say so up front instead.
+  if command -v rustup >/dev/null 2>&1 \
+    && ! rustup target list --installed | grep -qx "$triple"; then
+    die "Rust target $triple is not installed for this toolchain. Run: rustup target add $triple"
+  fi
   info "Building release ($triple)…"
   cargo build --release -p orbit-pi --target "$triple"
 }
