@@ -224,7 +224,7 @@ does today, so this section never describes a surface that has not shipped.
 | Linear rule | Orbit's expression | Status |
 | -- | -- | -- |
 | Surfaces are neutral, not tinted | `background` → `surface` → `surface_elevated` differ by a few lightness points only | Shipped |
-| Separation is a hairline, not a shadow | 1px `border` between regions; `border_subtle` inside one | Shipped |
+| Separation is a hairline, not a shadow | 1px `hairline()` between regions; `hairline_subtle()` inside one. Both use foreground overlays except on opaque Orbit Contrast surfaces | Shipped |
 | Shadows are restrained and primarily for floating overlays | `elevation_2` / `elevation_3` for floating surfaces; existing contact-shadow exceptions are documented below | Shipped |
 | Rounded controls and cards | `Radius::Large` 9px, `panel::RADIUS` 12px, for every palette | Shipped |
 | Density over air: 28px rows, 13–14px body | `ButtonSize::Medium` 28px, `list_item` rows, `TextSize::Default` | Shipped |
@@ -1210,19 +1210,19 @@ Chart reveals and morphs use the separate data-visualisation cadence below:
 
 | Role | Duration | Band | Used for | Status |
 | -- | --: | -- | -- | -- |
-| `Instant` | 50ms | 0–80ms | Press acknowledgement, focus, simple visual feedback | Not built — press and focus swap on one frame; add the role back to `Motion` with its first caller |
+| `Instant` | 50ms | 0–80ms | Press acknowledgement, focus, simple visual feedback | Shipped for shared animated button presses; focus remains immediate |
 | `Interaction` | 150ms | 120–160ms | Hover, selection, menu appearance | Shipped |
 | `Layout` | 200ms | 160–220ms | Panel open/close, disclosure, dialog entrance, contextual transitions | Shipped |
 | `Travel` | 260ms | 220–320ms | A surface moving as a whole, composer dock, send morph | Shipped |
 
-`Interaction` is Zed's own value (`AnimationDuration::Fast`; `Instant` would be
+`Interaction` is Zed's own value (`AnimationDuration::Fast`; `Instant` is
 `AnimationDuration::Instant`), so a surface ported from Zed keeps its cadence. `Layout` is Orbit's: Zed's
 `Slow` is 300ms, which reads as hesitation on a workbench panel. `Travel` is Orbit's
 too: a card crossing 200px in 150ms reads as a teleport, and in 260ms it reads as
 travel.
 
 - **Easing is part of the role.** `Interaction`, `Layout`, and `Travel` decelerate
-  (ease-out quint); `Instant`, when built, is linear (it is feedback, not travel). Nothing bounces,
+  (ease-out quint); `Instant` is linear (it is feedback, not travel). Nothing bounces,
   nothing overshoots.
 - **Streaming is not a role.** Content updates are driven by incoming state and must
   not introduce layout animation; nothing animates text position.
@@ -1249,7 +1249,7 @@ swap states instantly rather than transitioning.
 | Disclosure | chevron, expandable section | `Interaction` | the chevron turns a quarter turn (`helpers::disclosure_chevron`); the section's height snaps | rotation completes instantly, height snaps |
 | Picker caret | chip, dropdown trigger | `Interaction` | the trailing caret points down at rest and turns a half turn to point up while the menu is open (`helpers::dropdown_chevron`); the menu opens below the trigger | rotation completes instantly |
 | Switch | settings toggle (`helpers::switch`) | `Interaction` | the knob travels 18px (the track's inner span) and the track crossfades `surface_elevated` → `accent` | the knob jumps |
-| Menu / popover open | anchored card, context menu | `Interaction` + travel | fade plus an 8px travel out of the anchor edge, as one card; `anchored_popover_at` (a context menu at the pointer) fades only, because it has no edge | the card appears at once |
+| Menu / popover open | anchored card, context menu | `Interaction` + travel | fade plus a 6px travel out of the anchor edge, as one card; `anchored_popover_at` (a context menu at the pointer) fades only, because it has no edge | the card appears at once |
 | Dialog open | modal card | `Layout` | the card fades in over the scrim; it cannot scale for the reason below | the card appears at once |
 | Page open | Files, Git, Usage, Worktrees, the expanded terminal, a Settings section | `Layout` | only the page's content fades, in place, over the card's own canvas (`motion::arrive`); the card, its gutter and the nav beside it never move | the page is painted opaque at once |
 | Panel open / close | sidebar, side pane, explorer, terminal, Git | `Layout` | the panel's own width; chips on its edge ride the same curve | panels snap |

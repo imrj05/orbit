@@ -450,9 +450,10 @@ guard (exit 78) or without `pi` on the login PATH (exit 127), and `exec`s
 --no-approve) --extension <guard>`. Hosts live in
 `~/.orbit-pi/remote-hosts.json`, managed from Settings → Remote hosts (add/edit
 form with `~/.ssh/config` alias suggestions and a read-only Test connection
-probe) and written surgically — only the keys Orbit owns change. Only the agent is remote: every surface that
-reads the local disk (Files, Git, Review, Worktrees, Explorer, `@` mentions) is
-shown as unavailable while `OrbitApp::remote` is set.
+probe) and written surgically — only the keys Orbit owns change. Git status and Review read from the host; SSH terminal tabs are explicit.
+Explorer and `@` share the host's session-relative file list. Previews use a
+separate read-only viewer; Worktrees stays unavailable rather than showing
+the local disk while `OrbitApp::remote` is set.
 
 **Rationale:** pi's RPC is already JSONL over stdio, and ssh carries stdio
 unchanged, so nothing new crosses the wire and `orbit-rpc` keeps its
@@ -470,17 +471,64 @@ parked process could never be resumed, and it is stopped with a toast instead.
 The workflow extension ships with the guard (`RemoteLaunch.extensions`): the
 mode starts as `ORBIT_WORKFLOW_MODE` and later changes are written into the
 host's own store over ssh, because the extension reads that file, not this
-Mac's. Projects reach a host by `git clone` there, never by uploading the
-working tree (t3code's model): only pushed history travels, the host needs its
-own git access, and the ignored files a clone cannot bring are copied one by
-one on stdin into the clone. Not yet: quota, auto-title and subagents on the host (they read state
-Orbit keeps locally), MCP secrets
-forwarding, password logins on Windows, and trusting a new host key in-app.
+Mac's. A project reaches a host by `git clone` there with its own git access,
+and the ignored files a clone cannot bring are copied one by one on stdin into
+the clone. A host card's **Transfer local changes…** previews the branch,
+local-only commits and selected working files (secret-looking and ignored files
+are excluded by default; an explicit tick warns before sending): commits travel
+as a git bundle and tracked changes as a binary patch, with selected untracked
+files copied without overwriting existing host paths. The host refuses dirty,
+wrong-branch or diverged checkouts, verifies the bundle and patch before
+applying, rolls back a failed apply to the pre-transfer HEAD, and builds a
+fresh checkout in a temp directory before moving it into place. The host also receives a versioned bundle carrying
+auto-title, quota and subagents, streamed on stdin before the first RPC request
+and installed beside the guard without growing the single-argument launch
+script; the subagent tool discovers the host's own agent definitions. First-use
+host keys are read with OpenSSH in a separate askpass exchange that neither
+authenticates nor runs a remote command, then shown as the algorithm and SHA256
+fingerprint in the shared confirmation card. Only an explicitly approved,
+unchanged key is written to the host's `known_hosts`; Cancel leaves it
+untouched, and a changed key stays blocked with removal guidance. Settings →
+Permissions, Skills, Plugins and MCP carry one **Machine** selector and always
+name their subject (including `This Mac`). A host page reads that host's own
+rules, skill folders, package sources and MCP server names in one read-only
+round trip; if it cannot, it says so and never falls back to local rows. The
+only host write there is an explicitly confirmed permission import: the preview
+merges this Mac's rules into the host's document, preserves every existing host
+rule and the guard's cap, writes through a validated 0600 temp file, then reads
+the file back. Each host card also manages loopback port forwards as dedicated
+`ssh -N -L` processes on 127.0.0.1, with pre-bind conflict detection, visible
+failure rows and an explicit Close that kills only that process. Shell output
+containing loopback ports is only an offer: a status-bar or host-card Preview
+opens the confirmation card, and only after confirmation does Orbit start the
+forward and open its own `http://127.0.0.1:<local>/` URL. No URL printed by a
+command is auto-opened. Not yet: editing host skills, packages or MCP servers,
+persisting forwards across restarts, MCP secrets forwarding, and in-app
+host-key approval on Windows (its password askpass is native and works there;
+host-key trust is still verified in a terminal).
 Passwords follow t3code: keys first in `BatchMode`; on `Permission denied`
 with a password method listed, a masked dialog asks, and the probe reruns with
 `SSH_ASKPASS` pointed at a secret-free helper that reads the password from one
 ssh process's environment. Memory only, keyed by ssh account, dropped when
 refused.
+
+**Supervised evolution (OPI-66/68 prototype, opt-in):** durable SSH sessions separate
+the lifetime of pi from the lifetime of the SSH client. Direct stdio above
+remains the default unless `ORBIT_SUPERVISED_REMOTE=1` and a matching
+`ORBIT_SUPERVISOR_BINARY` are supplied. The Unix supervisor owns guarded pi,
+uses a same-account 0700/0600 socket and run directory, rejects concurrent
+writers, journals accepted command keys before forwarding, and keeps bounded
+replay. Explicit stop kills the owned child. [Reattachment](crates/orbit-pi/docs/remote-sessions.md#durable-sessions-opi-66-prototype)
+uses two fresh reads and a supervisor snapshot ordered after `get_messages`,
+not historical RPC responses that might trigger actions. No local fallback
+or Node daemon. Settings → Remote hosts lists each host's durable runs as
+Running, Disconnected, Stopped or Unknown. Reattach reconnects, Disconnect
+drops only the SSH bridge, and Stop asks the supervisor explicitly; a run
+persisted by an earlier Orbit stays Unknown until an attachment proves
+otherwise. A remote session row offers Rename, Pin, Archive and confirmed
+Delete. The first three live in Orbit's own `remote-session-meta.json`, keyed by
+ssh account and host path; Delete runs only against a path inside the host's pi
+session store, and a live or unknown run blocks it.
 
 ### D21 — Multiple accounts per provider: every account is its own provider
 
@@ -705,6 +753,105 @@ out there, which is the only migration order available to a desktop updater.
 
 See [quantum readiness](crates/orbit-pi/docs/quantum-readiness.md).
 
+### D29 — Cross-device turn notifications are opt-in, content-blind, and sender-bound
+
+**Choice:** a turn can be announced on the user's other devices through an
+optional relay, and only after the user turns the feature on and confirms a
+paired device on this Mac. The default envelope carries an event kind
+(`turn_finished`, `needs_attention`, `run_failed`), a timestamp, a random id and
+an opaque single-use deep link — never a prompt, reply, tool name, command, file
+path, repository name, branch, model, cost, or screenshot. A session title and a
+host name are separate per-device opt-ins. Devices generate their own X25519
+and Ed25519 keys locally; the relay stores only public keys, a device name,
+timestamps and a push token, and routes sealed-box ciphertext. Pairing is a
+five-minute single-use code confirmed on the desktop; revocation deletes the
+device's keys and queued envelopes, and disabling the feature revokes every
+device. Envelopes are retained at most ten minutes, one pending per device, and
+rate-limited (one per session per 30 s, 20 per device per hour). A sleeping Mac
+sends nothing, and the UI says so; a host may send for a supervised run only
+through a send-only token scoped to that run and expiring with it, behind its
+own per-host switch.
+
+**Rationale:** the local banner already covers a frontmost-adjacent Mac, so the
+only reason to add a network path is distance — and distance is exactly where a
+transcript leak would hurt most. Making the payload a fixed, tiny vocabulary
+keeps the relay content-blind even under compromise, keeps the feature outside
+the telemetry-free promise in PRIVACY.md, and lets a phone's lock screen stay
+generic without lying about what was sent. Options A (APNs directly from the
+Mac), C (user webhook) and D (email) are compared in
+[docs/plans/remote-turn-notifications.md](docs/plans/remote-turn-notifications.md#3-delivery-options-and-the-tradeoffs);
+A cannot notify while the Mac sleeps, which is the case the feature exists for,
+and C/D put plaintext on a third party by default.
+
+**Consequences:**
+- The feature is off by default and has no effect on a turn unless enabled; a
+  relay failure is a quiet Settings line, never a run failure.
+- iOS and Android render the push `alert` text before any extension can decrypt
+  it, so the lock-screen text is generic unless an on-device decryption
+  extension is added later. Richer text is a product decision, not a payload
+  change.
+- The relay's metadata — device ids, push tokens, timing, envelope size, source
+  IP — is visible to its operator; self-hosting is the mitigation, and the
+  hosted relay is not a precondition for the design.
+- Phase 1 (the Mac is the sender) is honest about sleeping Macs. Phase 2 (the
+  supervisor sends for a supervised run) needs a run-scoped send-only token on
+  the host, whose risk is stated in the UI and in the plan.
+- Two open decisions block implementation: relay custody (self-host first is
+  recommended) and the crypto dependency; see §14 of the plan.
+
+See [the design](docs/plans/remote-turn-notifications.md).
+
+### D30 — A remote target must remain SSH, POSIX and host-key verified
+
+**Choice:** Orbit supports a target only when it is reachable with the system
+`ssh`, presents a POSIX `sh` + `node` (+ `git`/`pi`) environment at an absolute
+folder, and has a host key OpenSSH can verify. That makes **a private tunnel to
+an ordinary SSH host (Tailscale first) the recommended first target**, followed
+by a **container that runs its own sshd**, then **WSL reached through sshd**.
+A native `wsl.exe` transport is a later, separate decision that must model the
+distro as *this PC's Linux environment*, not as another machine; `docker exec`
+and per-task `docker run` are out of scope for now.
+
+**Rationale:** every remote feature already shipped — guard install, RPC,
+sessions, Explorer, Git, Review, transfers, attachments, forwards and the
+supervisor — is a POSIX script over ssh stdio (`RemoteTarget`,
+`launch_script`, `run_script_output`). Tunnels and sshd-in-a-container need no
+new transport, so they work today; they only need documentation and a test
+matrix. Wrapping `docker exec` or `wsl.exe` would mean a second transport in
+`PiClient` and every helper, and — for WSL — deleting the host-key trust anchor
+that OPI-69 made explicit. That is a trust-model change, not a target variant,
+so it cannot be slipped in as configuration.
+
+**Consequences:**
+- Container and WSL lifecycle is owned by the user (Docker, compose, WSL). A
+  rebuilt container changes its host key and is correctly blocked until
+  `ssh-keygen -R`; an ended container or distro leaves a durable run **Unknown**
+  (OPI-70), which is the honest report.
+- Tailscale ACLs and Tailscale SSH authenticate the *network/login*, never the
+  host key; Orbit keeps verifying the key on every path, so `NoHost
+  AuthenticationForProxyCommand=no` and the strict policy stay in force.
+- Private tunnels add no telemetry and no new outbound destination: Orbit still
+  talks only to the ssh target the user configured.
+- A Windows machine as a remote host stays unsupported: the scripts are POSIX
+  and the supervisor is Unix-only; that is a separate transport, not a target
+  variant.
+- Adding any non-SSH transport requires a new decision (entry type, trust
+  wording, storage key) and cannot reuse the remote-session sidebar or the
+  "another machine" copy.
+
+Git writes on a host follow the same rule, and the page itself is the same one:
+a remote session renders the shared `GitPanel` with a host source, so the
+Changes tab, per-file rows, file actions, commit bar and Review diff are
+identical to a local session, with the host named in the header. It stages
+selected paths, commits with the message on stdin (`-a` when include-unstaged),
+discards worktree changes, and pushes fast-forward-only, with
+the branch and remote named before the action. Each script refuses a changed
+branch or HEAD, nothing staged, or a missing remote; failed hooks and rejected
+pushes are surfaced rather than retried, and no local Git command runs while a
+remote session is active. Merge, rebase and force-push are not offered.
+
+See [the target comparison](docs/plans/remote-targets.md).
+
 ## The feature parity contract
 
 Everything below must behave identically in the GPUI app (against the pi CLI) as it does in the
@@ -728,6 +875,14 @@ legacy app today:
     as keyboard/mouse surfaces (⌘P palette, shortcuts), not only through menus.
 
 ### Implementation status (living)
+
+- **Motion feedback.** Shared animated presses use the 50ms Instant role. Navigation selection, shell actions and command carets retarget without delaying input. Toasts schedule fade wakeups instead of animating through their stationary lifetime. Model-picker hover follows pointer movement rather than a timer.
+
+- **Shared controls.** Settings and command search share keycaps; credential notices use compact banners. On macOS, `app::screenshot_tests` checks Metal-rendered buttons, switches, sidebar rows, transcript bubbles, composer and confirmation dialogs across all palettes using synthetic windows without session data. Sidebar selection is checked under both full and reduced motion.
+- **Selection and hover.** Inputs and terminal cells use paired selection colors. Opaque editor syntax ink may remain when it clears 4.5:1. Link hover keeps readable accent ink. Workbench draw tests exercise all 14 palettes without pixel comparisons.
+- **Theme refinement.** On dark backgrounds without wallpaper, the composer uses `border_strong` at rest. The open session on opaque dark sidebars moves one third of the way from selected toward pressed. Composer decision prompts, expanded settled thoughts and tool card headings use primary ink. Sidebar dates use secondary ink beside muted counts. Without wallpaper, successful expanded activity summaries and completed read ranges use secondary ink. Settled dark-theme replies on a bare canvas blend assistant ink one third toward secondary, keeping headings, links and code unchanged. Shared hairlines use foreground overlays except on opaque Orbit Contrast. Palette tests check composited dividers, dark card-to-popover OKLCH separation and text hierarchy through pressed states. Semantic foreground, primary and popover aliases resolve existing GPUI roles. Selected rows inherit hover chroma and hue at the OKLCH lightness midpoint to pressed. Custom accent states move toward white in OKLCH. Floating layers retain translucent edges and pair ambient and contact shadows.
+
+- **Shell command groups.** Consecutive shell calls share a panel with independent disclosures. The workflow extension adds an optional purpose description to the stock Bash declaration in model context, without replacing the executor. Live and restored rows prefer supplied descriptions, use conservative local labels for recognized commands, and otherwise preview the command. Formatting and folding are display-only. Copy uses the captured text; failure status uses a reported exit code or generic failure, not mixed stdout.
 
 - **GPUI 0.3.0 migration (#219, D4).** Orbit uses the split platform factory.
   Linux selects `QuitMode::Explicit` while the tray is available and restores
@@ -1018,7 +1173,7 @@ the click cycle, drag snapping and past-the-end hits, and GPUI tests drive real
 double- and triple-clicks; not yet tried by hand in the running app.
 
 Settings → About stars Orbit's repository through the user's signed-in `gh`
-(`gh api /user/starred/OWNER/REPO`; GET to read, PUT/DELETE on click). The
+(`gh api /user/starred/OWNER/REPO`; GET to read, PUT on click, DELETE after confirmation). The
 state is read once per launch when About is first shown; a missing or
 signed-out `gh`, or a token without the scope, turns the same Star button into
 a link that opens the repository in the browser. No token is collected by Orbit.
@@ -1100,6 +1255,18 @@ Menu key opens a sidebar row's menu) and form-modal footer buttons are Tab
 stops. Covered by focused unit and GPUI layout tests; a manual pass across
 palettes in the running app is still outstanding.
 
+The remote status chip and **Open Remote Terminal** palette command start
+a separate interactive SSH tab in the session directory. The local PTY
+launches ssh directly with a validated argument vector, not a command for
+the local shell. The tab retains its original destination across chat changes
+and restart. Closing it leaves pi alone; **+** still starts a local shell.
+
+Remote sessions (D20) reuse eligible key-authenticated OpenSSH connections
+on Unix. Background helpers check the SSH configuration and prepare a private
+control socket; RPC spawns reuse that decision without blocking on config I/O.
+Orbit's master expires after 60 idle seconds. This shares transport, not pi
+process lifetime. Password-bearing commands never start an Orbit-managed master.
+
 Remote sessions (D20) ship agent-only SSH sessions: Settings → Remote hosts
 (host list with Test / Edit / Remove, an add/edit form with `~/.ssh/config` alias
 suggestions, an optional user and port, and a read-only **Test connection**),
@@ -1109,15 +1276,25 @@ failures (cloud root guard with **Use opc**, signals, pi missing), lookup throug
 the user's own login shell and pi's install folders,
 host rows in the "Work in" picker (the new-task folder picker lists folders
 only; the host config lives in Settings → Remote hosts), the host named on the folder chip and the
-status bar, the unavailable state on Files / Worktrees, a read-only Git page that
+status bar, read-only **Test connection** diagnostics for SSH, pi version and CLI capabilities, Git version, directory access and free space (validated fields only, not raw SSH or tool output), the unavailable state on Worktrees, a read-only Git page that
 shows the host's own repository facts for the session's folder (root, branch,
 upstream and ahead/behind, changed files, last commit, `origin`; read over ssh
 with `git_status_script`, nothing written on the host) and the same read's
 branch in the same header/status-bar branch selector as local sessions
 (refreshed at start and after each turn; the picker lists the host's branches
-and switches or creates them there over ssh), Explorer and Review
-closed with a toast, `@` mentions off, file attachments refused with the reason,
-**Add a project to a server** (clone on the host with its own git, then the
+and switches or creates them there over ssh), read-only Review of the host
+repository (staged and unstaged sections, regular untracked files, no local
+checkpoint or image reads, bounded to 2 MiB and 100 untracked files), read-only
+Explorer and `@` suggestions sharing a bounded host index (`app/remote_files_ui.rs`),
+refreshed on demand after turns and branch changes. Remote previews read regular
+files up to 2 MiB over SSH and never enter the local editor or autosave path.
+Non-image file attachments are confirmed before transfer with the host
+destination and total size, uploaded over ssh stdin to a private per-session
+`~/.orbit-pi/attachments/<token>/` directory (0600 files, collision-safe names,
+25 MiB per file / 50 MiB total), and folded into the prompt only as completed
+host paths. Removing a chip or clearing the tray cancels in-flight uploads and
+cleans up completed host files; images remain on pi's unchanged RPC image
+payload. **Add a project to a server** (clone on the host with its own git, then the
 ticked ignored files over ssh stdin; a host entry saved for the clone and
 linked to the local project, so its sessions list inside that project's sidebar
 group — any entry can be linked from the form's optional **Local project
@@ -1125,14 +1302,20 @@ folder**), the
 guard and the workflow extension installed and the mode pinned to
 Supervised on every launch (the access chip shows that and stays locked), the
 Plan / Build / Ask mode synced to the host's store, and the default model
-applied over RPC when the host's catalog has it, and each host's sessions listed in the sidebar (read from the host's own store over ssh, metadata only) and resumed there with `switch_session`. Covered by `orbit-rpc`'s fake-ssh transport
+applied over RPC when the host's catalog has it, and each host's sessions listed in the sidebar (read from the host's own store over ssh, metadata only) and resumed there with `switch_session`. Orbit caches up to 300 rows per SSH account for enabled roots in `remote-sessions.json`, without separate prompt previews or transcripts. The sidebar distinguishes cached results, transport failures, sign-in and scan failures. Timing is the last successful SSH listing duration, not a persistent connection or a ping. A new remote process's first successful `get_state` refreshes the list. Removing or disabling a host prunes rows no longer covered by an enabled folder. Covered by `orbit-rpc`'s fake-ssh transport
 test, `remote_hosts`' store tests (surgical writes, unique names, alias
-discovery) and the app's `remote_ui_tests`; not yet exercised against a real VPS
-or in the GUI by hand. In the sidebar, SSH sessions share local session row
+discovery) and the app's `remote_ui_tests`. Live VPS probes cover Git status,
+connection sharing, the terminal PTY and Review; manual GUI verification remains. In the sidebar, SSH sessions share local session row
 layout and ordering. Linked remote sessions count and sort within their
 project; **One list**, **Recent**, and **By date** sort across machines. The
 open SSH session comes from live RPC before the first SSH list refresh, and
 the sidebar matches it by account and host path, not by local path.
+Opt-in supervised sessions retry broken bridges with bounded backoff, Cancel
+and Esc. Opening a saved sidebar row after restart uses `remote-runs.json`
+to identify the same run. It verifies trust, workspace and pi session before
+restoring the conversation, live reply, queue and unanswered requests.
+A real SSH test recovered and explicitly cancelled a blocking pi selection;
+model-stream interruption and manual GUI verification remain outstanding.
 
 Settings → Git Accounts provides the local-only, read-only Git diagnostics described in D16; it does not check remote access or manage credentials. Its one write is the current repository's own commit identity: *Identity for <project>* saves `user.name` / `user.email` with `git config --local` (validated, off the UI thread, shared by the repository's worktrees) and *Use global identity* unsets them; the global `~/.gitconfig` is never written (`git_identity.rs`, `app/git_accounts_ui.rs`).
 
@@ -1510,6 +1693,8 @@ pointer handoff into the card for scrolling, including a keyboard-opened preview
 No I/O is added to rendering. Native screen-reader semantics, keyboard-only scrolling
 of preview contents and on-device visual verification remain unverified.
 
+Idle session rows use secondary ink for prompt previews and muted ink for age and location. Open rows lift metadata to secondary. Header panel toggles use muted ink when closed and primary when open. Over full-window wallpaper, neutral row text uses primary ink and closed toggles use secondary for contrast.
+
 Session rows show execution status independently of read/unread state. The same
 `SessionExecution` reducer consumes the foreground and parked sessions' real pi
 events: Running, Waiting for approval/input, Retrying, Compacting, Completed,
@@ -1725,6 +1910,11 @@ A transcript table opts out of GPUI's vertical-to-horizontal wheel fallback
 wheel scrolls the conversation; **Shift+wheel** pans the table horizontally
 and is consumed only if the table can move in that direction. The virtualized
 transcript lets its rows handle the wheel before scrolling itself.
+
+A wide transcript table fits the pane first: each column keeps its
+content-weighted width (capped at 340px) as a flex basis and shrinks in
+proportion, wrapping its cells, down to a 96px floor. Only a table whose
+floors still exceed the pane scrolls horizontally.
 
 Inside the integrated terminal a key name is a wire format, not a hint: the
 program behind the PTY only ever sees bytes. Windows reports the spacebar as

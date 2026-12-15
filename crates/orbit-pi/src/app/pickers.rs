@@ -225,17 +225,25 @@ impl OrbitApp {
         // The parked run's busy state lives with the parked session; this
         // view starts idle.
         self.busy = false;
+        let reattach = match &place {
+            TaskPlace::Reattach(_, run) => Some(run.clone()),
+            _ => None,
+        };
         let (workspace, started) = match place {
             TaskPlace::Folder(folder) => {
                 self.remote = None;
+                self.supervised_run = None;
                 // Picking a folder to work in adds it to Orbit's own sidebar list.
                 self.add_workspace(folder.clone(), cx);
                 self.set_current_workspace(folder.clone(), cx);
                 (folder, tr!("pickers.new_task_started"))
             }
-            TaskPlace::Remote(host) => {
+            TaskPlace::Remote(host) | TaskPlace::Reattach(host, _) => {
                 let started = tr!("remote.task_started", host = host.name.clone());
                 self.remote = Some(host);
+                self.supervised_run = None;
+                self.sync_review_target(cx);
+                self.reset_explorer_target(cx);
                 (self.workspace_dir(), started)
             }
         };
@@ -246,6 +254,16 @@ impl OrbitApp {
         self.session_usage = None;
         self.reset_turns(cx);
         self.reset_queue();
+        if let Some(run) = reattach {
+            self.default_model_armed = false;
+            self.current_session_path = run.path.clone();
+            self.session_id = None;
+            self.supervised_run = Some(run);
+            self.composer_is_new_task = false;
+            self.composer_focus_pending = true;
+            self.reconnect_remote(cx);
+            return;
+        }
         match self.spawn_pi(&workspace, true) {
             Ok(client) => {
                 self.adopt_client(client);
@@ -487,6 +505,7 @@ impl OrbitApp {
             side_panel_visible: self.sidepane.read(cx).is_open(),
             terminal_visible: self.terminal_panel.read(cx).is_open(),
             terminal_tabs: self.terminal_panel.read(cx).tab_count(),
+            remote_session: self.remote.is_some(),
             project_panel_visible: self.project_panel.read(cx).is_open(),
             can_choose_model: !self.available_models.is_empty() && !running,
             can_choose_thinking: self.can_choose_thinking() && !running,
@@ -672,17 +691,12 @@ impl OrbitApp {
                 self.toggle_sidebar(window, cx);
                 cx.notify();
             }
-            CommandId::ToggleSidePanel => {
-                // Opening Review replaces the Git page, which shares the window.
-                if !self.sidepane.read(cx).is_open() {
-                    self.close_git_for_review(cx);
-                }
-                self.sidepane.update(cx, |pane, cx| pane.toggle(cx));
-            }
+            CommandId::ToggleSidePanel => self.toggle_side_pane(cx),
             CommandId::ToggleTerminal => {
                 self.terminal_panel
                     .update(cx, |panel, cx| panel.toggle(window, cx));
             }
+            CommandId::OpenRemoteTerminal => self.open_remote_terminal(window, cx),
             CommandId::NewTerminalTab => {
                 self.on_new_terminal_tab(&crate::NewTerminalTab, window, cx);
             }
@@ -1090,7 +1104,10 @@ mod branch_loader_tests {
     }
 
     fn git(cwd: &Path, args: &[&str]) {
-        let status = crate::git::command(cwd).args(args).status().expect("git runs");
+        let status = crate::git::command(cwd)
+            .args(args)
+            .status()
+            .expect("git runs");
         assert!(status.success(), "git {args:?} failed");
     }
 

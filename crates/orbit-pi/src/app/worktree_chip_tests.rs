@@ -420,25 +420,34 @@ fn clone_dialog_rejects_missing_inputs_without_starting(cx: &mut gpui::TestAppCo
     });
 }
 
+// Key dispatch redraws the window root, so the dialog must live in that tree.
+fn clone_window(cx: &mut gpui::TestAppContext) -> (Entity<OrbitApp>, &mut gpui::VisualTestContext) {
+    cx.update(|cx| {
+        cx.set_global(Theme::for_id(ThemeId::Orbit));
+        crate::bind_keys(cx);
+    });
+    cx.add_window_view(|_, cx| {
+        let mut app = OrbitApp::new(cx);
+        for dependency in &mut app.deps {
+            dependency.installed = true;
+        }
+        app.setup_open = false;
+        app
+    })
+}
+
 #[gpui::test]
 fn clone_dialog_keyboard_walks_controls_and_submits_validation(cx: &mut gpui::TestAppContext) {
     let fixture = Fixture::new("clone-keyboard");
-    let app = test_app(cx);
-    cx.update(crate::bind_keys);
-    let window_cx = cx.add_empty_window();
-    let viewport = window_cx.update(|window, _| window.viewport_size());
+    let (app, window_cx) = clone_window(cx);
     window_cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.open_clone_dialog(window, cx);
             app.clone_test_parent = Some(fixture.repo());
         })
     });
-    let draw = |cx: &mut gpui::VisualTestContext| {
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
-    };
-    draw(window_cx);
+    window_cx.run_until_parked();
     window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
     window_cx.update(|window, cx| {
         assert!(app
             .read(cx)
@@ -448,7 +457,6 @@ fn clone_dialog_keyboard_walks_controls_and_submits_validation(cx: &mut gpui::Te
             .is_focused(window))
     });
     window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
     window_cx.update(|window, cx| assert!(app.read(cx).clone_browse_focus.is_focused(window)));
     window_cx.simulate_keystrokes("space");
     window_cx.update(|_, cx| {
@@ -457,15 +465,11 @@ fn clone_dialog_keyboard_walks_controls_and_submits_validation(cx: &mut gpui::Te
             Some(fixture.repo().as_path())
         )
     });
-    draw(window_cx);
     window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
     window_cx.update(|window, cx| assert!(app.read(cx).clone_confirm_focus.is_focused(window)));
     window_cx.simulate_keystrokes("enter");
     window_cx.update(|_, cx| assert!(app.read(cx).worktree_dialog_error.is_some()));
-    draw(window_cx);
     window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
     window_cx.update(|window, cx| assert!(app.read(cx).clone_cancel_focus.is_focused(window)));
     window_cx.simulate_keystrokes("space");
     window_cx.update(|_, cx| assert!(app.read(cx).worktree_dialog.is_none()));
@@ -483,10 +487,7 @@ fn clone_dialog_keyboard_clones_a_local_repository(cx: &mut gpui::TestAppContext
         .status
         .success());
     let destination = fixture.repo().join("copy");
-    let app = test_app(cx);
-    cx.update(crate::bind_keys);
-    let window_cx = cx.add_empty_window();
-    let viewport = window_cx.update(|window, _| window.viewport_size());
+    let (app, window_cx) = clone_window(cx);
     window_cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.open_clone_dialog(window, cx);
@@ -498,25 +499,15 @@ fn clone_dialog_keyboard_clones_a_local_repository(cx: &mut gpui::TestAppContext
                 .update(cx, |input, cx| input.set_text("copy", cx));
         })
     });
-    let draw = |cx: &mut gpui::VisualTestContext| {
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
-    };
-    draw(window_cx);
-    window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
-    window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
-    window_cx.simulate_keystrokes("space");
+    window_cx.run_until_parked();
+    window_cx.simulate_keystrokes("tab tab space");
     window_cx.update(|_, cx| {
         assert_eq!(
             app.read(cx).clone_parent.as_deref(),
             Some(fixture.repo().as_path())
         )
     });
-    draw(window_cx);
-    window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
-    window_cx.simulate_keystrokes("enter");
+    window_cx.simulate_keystrokes("tab enter");
     window_cx.update(|_, cx| {
         assert!(
             app.read(cx).clone_operation.is_some() || app.read(cx).worktree_dialog.is_none(),
@@ -570,10 +561,7 @@ fn a_cloned_repository_registers_and_appears_in_the_sidebar(cx: &mut gpui::TestA
         .success());
     let destination = root.join("copy");
     let canonical = sessions::canonical_workspace_path(&destination);
-    let app = test_app(cx);
-    cx.update(crate::bind_keys);
-    let window_cx = cx.add_empty_window();
-    let viewport = window_cx.update(|window, _| window.viewport_size());
+    let (app, window_cx) = clone_window(cx);
     window_cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             // A group header per project is the mode that shows a clone as a
@@ -588,18 +576,10 @@ fn a_cloned_repository_registers_and_appears_in_the_sidebar(cx: &mut gpui::TestA
                 .update(cx, |input, cx| input.set_text("copy", cx));
         })
     });
-    let draw = |cx: &mut gpui::VisualTestContext| {
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
-    };
     // Tab to Browse and activate it: choosing the destination is the step the
     // clone cannot proceed without.
-    draw(window_cx);
-    window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
-    window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
-    window_cx.simulate_keystrokes("space");
-    draw(window_cx);
+    window_cx.run_until_parked();
+    window_cx.simulate_keystrokes("tab tab space");
     window_cx.update(|_, cx| {
         assert_eq!(app.read(cx).clone_parent.as_deref(), Some(root.as_path()));
         assert!(
@@ -607,9 +587,7 @@ fn a_cloned_repository_registers_and_appears_in_the_sidebar(cx: &mut gpui::TestA
             "a destination chosen in the dialog is not a project yet"
         );
     });
-    window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
-    window_cx.simulate_keystrokes("enter");
+    window_cx.simulate_keystrokes("tab enter");
     for _ in 0..100 {
         window_cx.run_until_parked();
         if window_cx.update(|_, cx| app.read(cx).clone_operation.is_none()) {

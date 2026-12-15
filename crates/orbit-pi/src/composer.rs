@@ -2007,39 +2007,67 @@ fn underline_misses(
         color: Some(theme.error),
         wavy: true,
     };
-    let mut out: Vec<TextRun> = Vec::with_capacity(runs.len() + misspelled.len() * 2);
+    style_spans(runs, misspelled, |run| run.underline = Some(mark))
+}
+
+/// Keep readable token colors, but never layer a mention tint over selection.
+fn selection_runs(
+    runs: Vec<TextRun>,
+    selected: &Range<usize>,
+    base: &TextRun,
+    theme: &theme::Theme,
+) -> Vec<TextRun> {
+    if selected.is_empty() {
+        return runs;
+    }
+    let rgb = |color: gpui::Hsla| {
+        let color = gpui::Rgba::from(color);
+        [color.r, color.g, color.b]
+    };
+    let wash = rgb(theme.selection);
+    style_spans(runs, std::slice::from_ref(selected), |run| {
+        run.background_color = None;
+        if run.color == base.color
+            || run.color.a < 1.
+            || crate::wallpaper::contrast_ratio(rgb(run.color), wash) < 4.5
+        {
+            run.color = theme.selection_fg;
+        }
+    })
+}
+
+/// Apply paint-only changes to sorted, disjoint byte ranges.
+fn style_spans(
+    runs: Vec<TextRun>,
+    spans: &[Range<usize>],
+    style: impl Fn(&mut TextRun),
+) -> Vec<TextRun> {
+    let mut out = Vec::with_capacity(runs.len() + spans.len() * 2);
     let mut offset = 0;
-    for run in runs {
+    for mut run in runs {
         let run_end = offset + run.len;
         let mut cursor = offset;
-        for span in misspelled {
+        for span in spans {
             let start = span.start.max(offset);
             let end = span.end.min(run_end);
             if start >= end {
                 continue;
             }
             if start > cursor {
-                out.push(slice_run(&run, start - cursor, false, &mark));
+                run.len = start - cursor;
+                out.push(run.clone());
             }
-            out.push(slice_run(&run, end - start, true, &mark));
+            run.len = end - start;
+            let mut styled = run.clone();
+            style(&mut styled);
+            out.push(styled);
             cursor = end;
         }
         if cursor < run_end {
-            out.push(slice_run(&run, run_end - cursor, false, &mark));
+            run.len = run_end - cursor;
+            out.push(run);
         }
         offset = run_end;
-    }
-    // `shape_text` must not see a zero-length run.
-    out.retain(|run| run.len > 0);
-    out
-}
-
-/// One slice of `run` of `len` bytes, underlined when `misspelled`.
-fn slice_run(run: &TextRun, len: usize, misspelled: bool, mark: &UnderlineStyle) -> TextRun {
-    let mut out = run.clone();
-    out.len = len;
-    if misspelled {
-        out.underline = Some(*mark);
     }
     out
 }
@@ -2483,6 +2511,7 @@ impl Element for TextElement {
             (SharedString::from(content.clone()), runs)
         };
 
+        let runs = selection_runs(runs, &selected_range, &base, theme);
         let font_size = style.font_size.to_pixels(window.rem_size());
         let wrap_width = (wrap && bounds.size.width > px(0.)).then_some(bounds.size.width);
         let gutter_width = if gutter {
@@ -2623,7 +2652,7 @@ impl Element for TextElement {
                             map(x0, y),
                             point(map(x1, y).x, map(x1, y).y + line_height),
                         ),
-                        theme.accent.opacity(0.25),
+                        theme.selection,
                     ));
                 }
             }
@@ -2686,7 +2715,7 @@ impl Element for TextElement {
                     .join("\n");
                 let mut run = base.clone();
                 run.len = text.len();
-                run.color = theme.text_muted.opacity(0.7);
+                run.color = theme.text_muted;
                 window
                     .text_system()
                     .shape_text(text.into(), font_size, &[run], None, None)
@@ -2922,6 +2951,44 @@ mod tests {
         assert!(!super::caret_should_blink(true, false));
         assert!(!super::caret_should_blink(false, true));
         assert!(!super::caret_should_blink(false, false));
+    }
+
+    #[test]
+    fn selection_preserves_readable_tokens_and_replaces_low_contrast_ink() {
+        use crate::theme::{Theme, ThemeId};
+
+        for id in ThemeId::ALL {
+            let theme = Theme::for_id(id);
+            let base = TextRun {
+                len: 3,
+                font: gpui::font("Test"),
+                color: theme.text_secondary,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let token = TextRun {
+                color: theme.accent_text,
+                background_color: Some(theme.overlay),
+                ..base.clone()
+            };
+            let faint = TextRun {
+                color: theme.selection,
+                ..base.clone()
+            };
+            let runs =
+                super::selection_runs(vec![base.clone(), token, faint], &(1..8), &base, &theme);
+            assert_eq!(
+                runs.iter().map(|r| r.len).collect::<Vec<_>>(),
+                [1, 2, 3, 2, 1]
+            );
+            assert_eq!(runs[0].color, base.color);
+            assert_eq!(runs[1].color, theme.selection_fg);
+            assert_eq!(runs[2].color, theme.accent_text);
+            assert!(runs[2].background_color.is_none());
+            assert_eq!(runs[3].color, theme.selection_fg);
+            assert_eq!(runs[4].color, theme.selection);
+        }
     }
 
     /// `/command` and `@file` tokens carry a whisper of their own hue behind
@@ -3710,12 +3777,8 @@ mod geometry_tests {
         assert_eq!(caret(cx), 12, "up returns to line 2");
     }
 
-    /// The arrow keys bound in the `Composer` context must move the caret
-    /// while the input is focused.
-    #[gpui::test]
-    fn arrow_keys_move_the_caret(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
-        let input = cx.update(|_, cx| {
+    fn keyboard_input(cx: &mut TestAppContext) -> Entity<ComposerInput> {
+        cx.update(|cx| {
             cx.set_global(theme::Theme::for_id(theme::ThemeId::Orbit));
             cx.bind_keys([
                 KeyBinding::new("left", Left, Some("Composer")),
@@ -3724,16 +3787,21 @@ mod geometry_tests {
                 KeyBinding::new("down", Down, Some("Composer")),
             ]);
             cx.new(ComposerInput::new)
+        })
+    }
+
+    /// The arrow keys bound in the `Composer` context must move the caret
+    /// while the input is focused.
+    #[gpui::test]
+    fn arrow_keys_move_the_caret(cx: &mut TestAppContext) {
+        let input = keyboard_input(cx);
+        let (_, cx) = cx.add_window_view(|_, _| Harness {
+            input: input.clone(),
         });
-        let harness = cx.update(|_, cx| {
-            cx.new(|_| Harness {
-                input: input.clone(),
-            })
-        });
-        draw(cx, &harness);
+        cx.simulate_resize(size(px(500.), px(400.)));
         cx.update(|_, cx| input.update(cx, |input, cx| input.set_text("abc\ndef", cx)));
         cx.update(|window, cx| input.update(cx, |input, cx| input.focus(window, cx)));
-        draw(cx, &harness);
+        cx.run_until_parked();
 
         // Caret starts at the end (byte 7); two lefts land on byte 5.
         cx.simulate_keystrokes("left left");
@@ -3799,36 +3867,18 @@ mod geometry_tests {
             }
         }
 
-        let cx = cx.add_empty_window();
-        let input = cx.update(|_, cx| {
-            cx.set_global(theme::Theme::for_id(theme::ThemeId::Orbit));
-            cx.bind_keys([
-                KeyBinding::new("left", Left, Some("Composer")),
-                KeyBinding::new("right", Right, Some("Composer")),
-                KeyBinding::new("up", Up, Some("Composer")),
-                KeyBinding::new("down", Down, Some("Composer")),
-            ]);
-            cx.new(ComposerInput::new)
+        let input = keyboard_input(cx);
+        let (_, cx) = cx.add_window_view(|_, cx| ClickHarness {
+            input: input.clone(),
+            root_focus: cx.focus_handle(),
         });
-        let harness = cx.update(|_, cx| {
-            cx.new(|cx| ClickHarness {
-                input: input.clone(),
-                root_focus: cx.focus_handle(),
-            })
-        });
-        let _ = cx.draw(point(px(0.), px(0.)), size(px(500.), px(400.)), |_, _| {
-            harness.clone().into_element()
-        });
+        cx.simulate_resize(size(px(500.), px(400.)));
         cx.update(|_, cx| input.update(cx, |input, cx| input.set_text("abc\ndef", cx)));
-        let _ = cx.draw(point(px(0.), px(0.)), size(px(500.), px(400.)), |_, _| {
-            harness.clone().into_element()
-        });
+        cx.run_until_parked();
 
         let bounds = cx.debug_bounds("composer-input").expect("input bounds");
         cx.simulate_click(bounds.center(), Modifiers::none());
-        let _ = cx.draw(point(px(0.), px(0.)), size(px(500.), px(400.)), |_, _| {
-            harness.clone().into_element()
-        });
+        cx.run_until_parked();
 
         let focused = cx.update(|window, cx| input.read(cx).focus_handle(cx).is_focused(window));
         assert!(focused, "the input is focused after clicking it");

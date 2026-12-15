@@ -131,6 +131,7 @@ fn an_attachment_alone_makes_the_send_control_live(cx: &mut gpui::TestAppContext
                 path: PathBuf::from("/tmp/notes.md"),
                 name: "notes.md".into(),
                 size: 12,
+                remote: None,
             });
             assert!(app.send_has_payload(cx));
         });

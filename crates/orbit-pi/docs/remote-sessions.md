@@ -1,8 +1,11 @@
 # Remote sessions over SSH (agent only)
 
 Status: **shipped, agent only** (D20 in `INTENT.md`). Covered by the fake-ssh
-transport test and `app/remote_ui_tests.rs`; not yet exercised against a real
-VPS or in the GUI by hand.
+transport test and `app/remote_ui_tests.rs`. On an ARM64 Linux VPS, the live
+SSH Git probe passed with key authentication and Git 2.43.0. Separately,
+pi 1.5.2 answered `get_state` and `get_messages` in an isolated, ephemeral
+RPC session with extensions disabled. This did not exercise Orbit's guarded
+launch, a model turn, disconnect recovery or the GUI by hand.
 
 ## What it is
 
@@ -11,8 +14,8 @@ Orbit stays local. pi's RPC is JSONL over stdio and ssh forwards stdio
 unchanged, so the existing `PiClient` transport drives it with no remote
 server, port forward or pairing step.
 
-Only the agent runs remotely. The explorer, Git, Review and the terminal read
-the local disk and are not remote-aware.
+Git status, Review, Explorer, `@` file suggestions and explicit SSH terminal
+tabs work on the host. File previews are read-only.
 
 ## Pieces
 
@@ -62,10 +65,19 @@ Modelled on t3code's environment panel, built from the MCP page's anatomy
   `Host` aliases; patterns skipped; `Include` followed), Username and Port side
   by side, Remote directory, Display name (defaults to the host), an inline
   error, and **Test connection** / Cancel / Save. Enter saves, Escape cancels.
-- **Test connection** runs `orbit_rpc::remote::probe_script` over the same ssh
-  options as a launch: `cd` into the directory, check `pi` is on the login
-  PATH, print `pi --version`. It writes nothing on the host. It runs on the
-  background executor; a result for older form values is dropped.
+- **Test connection** runs `orbit_rpc::remote::diagnostics_script` over SSH
+  on the background executor. It checks Node availability, pi's version and
+  advertised RPC, extension and project trust flags, Git's version, directory
+  read/write/search permissions and free MiB on that filesystem (`df -Pk`).
+  It checks permission bits rather than creating a file, so it cannot
+  guarantee a write will succeed under quotas. No project or agent starts.
+  Only validated numbers and fixed guidance reach the report, not banners,
+  paths, raw stderr or help text. The normal launch probe stays separate:
+  optional Git features do not gate starting a task.
+  To test with a verified key-authenticated alias, set `ORBIT_TEST_SSH_HOST`
+  and `ORBIT_TEST_SSH_DIR` to the alias and an empty disposable directory,
+  then run `cargo test -p orbit-pi --bin orbit-pi -- --ignored --exact remote_hosts::tests::live_remote_diagnostics --nocapture`.
+  The test also checks a nonexistent child; remove the still-empty directory.
 - Editing the host the active remote session uses updates it for the next
   restart; the running process keeps its connection.
 
@@ -78,22 +90,33 @@ ssh -T -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 \
 
 The script, in order:
 
-1. writes the access guard (`index.js`, `policy.js`, `package.json`) to
+1. puts Node on `PATH` and reads a versioned extension bundle from stdin
+   through the host's Node. `install.cjs` stages the title, quota and subagent
+   sources under `~/.orbit-pi/remote-bundle-v1-<hash>/assets/`, verifies every
+   byte when another connection already published that version, and never
+   touches the first newline-delimited RPC request that follows the advertised
+   byte count;
+2. writes the access guard (`index.js`, `policy.js`, `package.json`) to
    `~/.orbit-pi/remote-guard/` and the workflow extension (same three files)
    to `~/.orbit-pi/remote-workflow/`, with quoted heredocs;
-2. writes `{"mode":"supervised"}` to `~/.orbit-pi/access.json` on the host;
-3. `cd`s into `dir` (exit 66 if missing);
-4. refuses to continue without the guard (exit 78);
-5. checks `pi` is on the login shell's PATH (exit 127);
-6. `exec`s `env ORBIT_WORKFLOW_MODE=<mode> pi --mode rpc (--approve only for a
+3. writes `{"mode":"supervised"}` to `~/.orbit-pi/access.json` on the host;
+4. `cd`s into `dir` (exit 66 if missing);
+5. refuses to continue without the guard (exit 78);
+6. checks `pi` is on the login shell's PATH (exit 127);
+7. `exec`s `env ORBIT_WORKFLOW_MODE=<mode> pi --mode rpc (--approve only for a
    trusted remote workspace, otherwise --no-approve) --extension
-   ~/.orbit-pi/remote-guard/index.js --extension ~/.orbit-pi/remote-workflow/index.js`.
+   ~/.orbit-pi/remote-guard/index.js --extension ~/.orbit-pi/remote-workflow/index.js
+   --extension ~/.orbit-pi/remote-bundle-v1-<hash>/index.js`. The bundle entry
+   registers auto-title, quota and subagents; the subagent tool reads agents
+   from the host's pi agent directory, not this Mac's Settings.
    The decision is persisted locally per remote account+directory; an unknown or
    denied workspace never loads project resources and no local MCP secrets are
    forwarded in either state.
 
 The whole script is one argument of the remote shell's `-c`, which Linux caps
-at 128 KiB; a test keeps the shipped files under 96 KiB.
+at 128 KiB; a test keeps the shipped guard, workflow and installer under
+96 KiB. The extension sources themselves cross on stdin, so a larger bundle
+does not grow that argument.
 
 **Workflow mode on the host.** `ORBIT_WORKFLOW_MODE` covers a new session until
 the host's store has its id, or an existing session only when its stored value
@@ -119,6 +142,65 @@ the host did not get.
 - Host and directory are validated (no leading `-`, no whitespace or control
   characters, absolute path) and shell-quoted.
 
+## Connection sharing
+
+On Unix, background SSH helpers inspect the effective configuration with
+`ssh -G` before connecting. For key-based connections without a configured
+control socket, active master settings or forwarding, Orbit requests
+`ControlMaster=auto` and `ControlPersist=60`. The socket lives in the private
+`~/.orbit-pi/ssh/` directory. Its name combines the requested SSH alias and
+port hash with OpenSSH's `%C` (resolved endpoint). Separate project folders
+on the same account can share it. Session launches use the most recent
+helper decision for that account, or ordinary SSH if none is available.
+
+An unsafe or overlong socket path, failed configuration check or Windows
+client leaves the original SSH invocation intact. Interactive sign-in and
+commands carrying an askpass password do not request Orbit-managed sharing.
+OpenSSH can still apply the user's own settings. A shared connection can
+outlive its last channel by 60 seconds; this does **not** keep pi alive when
+the session channel closes.
+
+To check reuse with a trusted key-authenticated alias without forwards,
+run the following on Unix. It compares the server's connection tuple across
+two commands without printing endpoint addresses or starting pi.
+
+```sh
+ORBIT_TEST_SSH_HOST=orbit-test cargo test -p orbit-rpc --test remote_fake_ssh -- \
+  --ignored --exact live_ssh_reuses_one_connection_across_helpers --nocapture
+```
+
+## Private tunnels
+
+Orbit always calls the system `ssh`, so any path that ends in an SSH connection
+works without changes — the recommended way to reach a home server or a laptop
+is a private tunnel rather than a public address.
+
+- **Tailscale / ZeroTier.** Add a host with the MagicDNS name (`buildbox`) or the
+  tailnet address (`100.x.y.z`). Tailscale ACLs are *additional* to the SSH host
+  key, never a replacement: Orbit still verifies the key (`NoHostAuthentication
+  ForLocalhost=no` even for `localhost`). An expired node key or an offline node
+  looks like a connect timeout, not an auth failure, so no password dialog
+  appears.
+- **Tailscale SSH** (`tailscale up --ssh`): Orbit still runs `ssh <name>` and
+  still pins the host key; the tailnet policy authorises the login. Keep the key
+  pin — it is one trust step and keeps one policy across every target.
+- **Cloudflare Tunnel / a jump host.** Put the stanza in `~/.ssh/config`:
+
+  ```sshconfig
+  Host buildbox
+    HostName buildbox.example.com
+    ProxyCommand cloudflared access ssh --hostname %h
+  ```
+
+  Orbit's host-key policy disables the proxy-command host-auth bypass
+  (`NoHostAuthenticationForProxyCommand=no`), so a proxy can never weaken
+  verification. `ProxyJump` works the same way; a changed key on either hop
+  blocks the connection with OpenSSH's own message.
+- **What a tunnel does not fix.** The target still needs POSIX `sh`, `node`,
+  `git` and `pi` on the login PATH, and an absolute folder. A tunnel that
+  reaches a container or a distro is an ordinary SSH target with the lifecycle
+  notes in [the target comparison](../../../docs/plans/remote-targets.md).
+
 ## Passwords
 
 After t3code's flow (`app/ssh_auth_ui.rs`):
@@ -130,19 +212,25 @@ After t3code's flow (`app/ssh_auth_ui.rs`):
    field that refuses copy). A server that lists only `publickey` gets an
    explanation instead of a prompt.
 3. The probe runs again with `BatchMode=no`, `NumberOfPasswordPrompts=1` and
-   `SSH_ASKPASS` pointed at `~/.orbit-pi/ssh-askpass/askpass.sh` (0700, holds
-   no secret), with the password in `ORBIT_SSH_AUTH_SECRET` on that one ssh
-   process only (`SSH_ASKPASS_REQUIRE=force`).
-4. The helper prints the password for password and verification-code prompts,
-   answers `no` to "trust this host key? (yes/no)", and declines key
-   passphrases, so the account password is never offered as a passphrase and
-   a host key is never accepted silently.
+   `SSH_ASKPASS` pointed at `~/.orbit-pi/ssh-askpass/askpass.sh` on Unix (0700,
+   holds no secret), or at the Orbit executable itself on Windows, re-entered
+   before single-instance/GPUI setup via `ORBIT_SSH_ASKPASS_HELPER=1`. The
+   password is in `ORBIT_SSH_AUTH_SECRET` on that one ssh process only
+   (`SSH_ASKPASS_REQUIRE=force`); it is never in argv, a helper file or a log.
+4. Both helpers use the same decision order: they print the password for
+   password and verification-code prompts, answer `no` to "trust this host key?
+   (yes/no)", and decline key passphrases, so the account password is never
+   offered as a passphrase and a host key is never accepted silently.
 5. A refused password is forgotten at once and asked again, up to three tries.
    An accepted one is kept in memory for that ssh account (`user@host:port`)
    until Orbit quits, and reused by the session spawn and its restarts. It is
    never written to disk or logged.
-6. An unknown or changed host key is reported with the `ssh …` command to run
-   in a terminal to check the fingerprint.
+6. An unknown host key is inspected with OpenSSH in a separate askpass
+   exchange that never authenticates or runs a remote command. Orbit shows the
+   algorithm and SHA256 fingerprint in the confirmation card; **Trust this
+   server** reconnects, checks the same key, and lets OpenSSH write it to
+   `known_hosts`. **Cancel** leaves `known_hosts` unchanged. A changed key is
+   never offered; it keeps its distinct `ssh-keygen -R` guidance.
 
 ## What a failed check says
 
@@ -210,9 +298,11 @@ on the script; any other shell gets `sh -l`.
 
 ## Add a project to a server
 
-After t3code's "Add to another machine". Nothing of the working tree is
-uploaded: the server clones the project with **its own git**, and Orbit copies
-only the ignored files the user ticks.
+After t3code's "Add to another machine". The server clones the project with
+**its own git**, and Orbit copies only the ignored files the user ticks. A
+separate **Transfer local changes…** action on a host card previews and safely
+transfers unpushed commits and working changes to a fresh or clean existing
+checkout (below).
 
 - **Where:** the Work in picker's **Add this project to a server…** (under the
   hosts, when a host exists, on the new-task page) and a host card's ⋯ →
@@ -262,6 +352,14 @@ pi writes a remote session's file on the host, so this Mac's
   base64 image crosses; drafts (no user message) are skipped like locally;
   files over 16 MB are read head and tail only. `remote_sessions::parse` turns
   the lines into rows.
+- **History actions:** a remote row's right-click menu offers Rename, Pin,
+  Archive and Delete. Pin, archive and the display name live in
+  `~/.orbit-pi/remote-session-meta.json`, keyed by ssh account and host path;
+  they never write the host's session file or a local session. Delete first
+  checks the connection (so a saved password works), then removes only a path
+  inside the host's pi `sessions/` store; it is refused while the session is
+  open or has a live/unknown supervised run. The other menu actions stay out
+  because they address this Mac's files or processes.
 - **Grouping and sorting:** a server is listed once and each session belongs
   to the enabled entry with the deepest folder containing its cwd. In **By
   project**, linked sessions sort by activity alongside local sessions and
@@ -276,9 +374,24 @@ pi writes a remote session's file on the host, so this Mac's
   (`RemoteHost::local_dir`; `~/` is the home folder).
 - **When:** the live row appears once a user message and its session path
   are known, without waiting for the SSH scan. The scan runs at launch, on
-  ⌘R, and after a remote turn settles. Those scans are quiet; the refresh
+  ⌘R, after a remote turn settles, and on the first successful `get_state`
+  from a newly connected or restarted remote pi. A successful **Test
+  connection** on a saved host retries a stale list. These scans are quiet; the refresh
   button on a server group or a failed server's status row can open the
   password prompt (`AuthThen::SessionList`).
+- **Offline cache:** Orbit restores `~/.orbit-pi/remote-sessions.json` before
+  the launch scan. The file is atomically replaced (0600 on Unix), keyed by
+  SSH destination and port. It holds only session IDs, file paths, working
+  directories, titles and modification times for enabled folders. A title can
+  come from the first prompt; the separate preview, transcript and password
+  are never written. Disabling or removing a host prunes rows that no other
+  enabled folder covers, and removing the last rows deletes the file.
+- **Connection state:** while checking or after a failure, cached history
+  stays marked. An SSH transport failure shows **Offline**; sign-in, a
+  failed scan and a disconnected agent have separate states. Hover for
+  details. A successful scan replaces the snapshot, even if empty. The
+  duration measures the SSH request including the server scan, not a ping
+  or a guarantee the host is still connected. There is no background polling.
 - **Resume:** the connection check (`AuthThen::ResumeSession`), then the
   remote start in the session's own cwd, then `switch_session` with the host
   path — the reattach a remote restart uses. The launch carries no
@@ -307,10 +420,31 @@ pi writes a remote session's file on the host, so this Mac's
   ref rules first). Git's errors come back as the toast; the folder is read
   again after every switch.
   The Work-in control is left out.
-- **Off while remote:** Files, Git and Worktrees render "Files live on
-  <host>"; the Explorer and Review toggles explain with a toast and stay closed;
-  `@` mentions return nothing. The local terminal still works: it is a real
-  local shell.
+- **Review:** ⌘⇧R opens the remote repository's uncommitted changes, not a
+  single turn. Staged and unstaged changes appear in separate sections. A
+  partially staged file can appear in both. Refresh, reopening the pane, a
+  branch switch and settling a turn read the host again. There is no remote
+  watcher. No local Git fallback, image reads or staging actions are available.
+- **Explorer and `@`:** opening Explorer or typing `@` loads one shared index
+  for the active session directory (including a resumed session's own cwd).
+  In Git it lists tracked and non-ignored untracked files. Outside Git it
+  walks the folder, skipping metadata and common dependency/build directories.
+  The index stops at 50,000 entries, 24 levels or 2 MiB of JSON. Non-UTF-8
+  names and paths with control characters or backslashes are omitted.
+  Hidden files are searchable even when hidden in Explorer. Selecting a path
+  with spaces inserts a code span, as with local file attachments.
+  A settled turn, a branch switch or **… → Refresh** invalidates the index.
+  No host watcher runs. Reopen a file to reload its preview. Only regular
+  files up to 2 MiB are previewed; symlinks are refused. Markdown and SVG
+  appear as source so references cannot load local resources.
+- **Off while remote:** Worktrees, file editing and local file operations.
+- **Terminal:** click the host chip below the composer or choose **Open Remote
+  Terminal** in the command palette. The integrated PTY runs `ssh -t` in a
+  separate tab. SSH handles its own prompts. If the session folder is missing,
+  the command exits instead of opening a shell in the home directory. The tab
+  keeps its SSH destination even when a command changes the terminal title.
+  Restart reconnects to the original folder, not the currently selected chat.
+  Closing the tab does not stop pi. ⌘J toggles the panel; **+** opens a local tab.
 - **Restarts stay remote:** every respawn goes through `OrbitApp::spawn_pi`.
   ⌘N, a folder pick and opening a listed session are local and clear the
   remote state.
@@ -335,34 +469,365 @@ behind it is not installed on the host (only the access guard is).
 | Settings → Providers sign-in | `pi /login` over `ssh -t` on the host during a remote session (`orbit_rpc::remote::login_script` + `interactive_ssh_command`); **Restart pi** then reattaches to the host's session file | **Fixed** | — |
 | Settings → Providers API keys, custom providers | This Mac view: local `auth.json`, `models.json`. Host view: **Add API key** (pick a key-based provider, paste the key or **Use this Mac's key**; written into the host's `auth.json` by its own Node, the key on ssh stdin only — `orbit_rpc::remote::set_api_key_script`), and **Sign in** (pi's `/login` over `ssh -t` in a tab of Orbit's own terminal panel, for subscriptions) | **Done**; custom `models.json` providers on a host are edited on the host | Edit a host's `models.json` over ssh |
 | Default session model | local `session-defaults.json`; a remote start arms the RPC push (`apply_default_model`), checked against the **host's** catalog | **Fixed**: applied when the host has that model, skipped silently when it does not | — |
-| File attachments (non-image) | folded into `@<local path>` | **Refused** with a toast (`push_file`, and again at send for a tray filled earlier); images still work | Upload over ssh |
-| `@` file mentions | local index | Off (correct) | Remote index over ssh |
+| File attachments (non-image) | confirmed destination/size; uploaded over ssh stdin to a private per-session host directory, then folded as `@<host path>` | **Done**: collisions get a suffix, uploads are bounded and chunk-cancelled, and only completed host paths reach the prompt | — |
+| `@` file mentions | local index | Host index shared with Explorer | — |
 | Access mode chip | local `access.json` | **Fixed**: shows Supervised with a tooltip naming the host; the menu stays shut and says why | — |
-| Settings → Permissions rules | local `access-rules.json` | Not applied (guard reads the host's file) | Sync the rules file to the host at launch |
+| Settings → Permissions rules | local `access-rules.json`; a host's own file on its page | **Done (read-only + import)**: a machine selector; the host's rules are shown as the guard reads them, and **Import rules from this Mac** previews a merge that preserves every host rule before writing | Editing individual host rules here |
 | Plan / Build / Ask chip | workflow extension, installed on the host with the guard | **Fixed**: starts in the chosen mode; changes are written to the host's `workflow.json` | — |
-| Auto-title | title extension | **Missing**: remote sessions stay untitled | Install with the guard |
-| Subagents (tool, Settings page) | subagents extension, local agent files | **Missing** | Install extension; agent files are the host's |
-| Quota / usage meters | quota extension + `get_entries` | **Missing**: no quota for remote sessions | Install the quota extension |
+| Auto-title | title extension from the remote bundle | **Done**: generated on the host | — |
+| Subagents (tool, Settings page) | subagents extension from the remote bundle, the host's agent files | **Done**: the tool delegates on the host; Settings → Subagents still describes this Mac | Per-host agent editing and Settings view |
+| Quota / usage meters | quota extension from the remote bundle + the host's `get_entries` | **Done**: meters report the host's configured providers | — |
 | Usage page | local session files | Local history only | Read the host's sessions over ssh |
-| Git page | the host's own `git`, read over ssh (`orbit_rpc::remote::git_status_script`, read-only, `GIT_OPTIONAL_LOCKS=0`) | **Done (read-only)**: the session folder's repository root, branch (or detached HEAD), upstream with ahead/behind, changed-file count, last commit and `origin` (credentials stripped), or "not a repository" / "git is not installed"; refreshed when the page opens and from its Refresh button | Staging, commit and push on the host |
+| Git page | **the same `GitPanel`**, sourced from the host: `git_status_script` + `git_changes_script` reads, `git_stage_script`/`git_stage_all_script`/`git_unstage_all_script`/`git_discard_script`/`git_commit_script`/`git_push_script` writes | **Done for Changes**: the identical page, commit bar and Review diff view, with the host named in the header and per-file status/stats from the host; staging, discard, commit (message on stdin, `-a` when include-unstaged) and fast-forward-only push are fenced to the branch/HEAD the page showed | History, graph, stashes and the GitHub tabs (they say so on a host rather than showing this Mac's data); merge/rebase/force-push |
+| Transfer local commits and working changes | previewed bundle + binary patch + selected files over ssh stdin (`transfer_apply_script`) | **Done**: fresh checkout or clean matching existing checkout; dirty/diverged/conflicts refuse or roll back, secrets and ignored files excluded by default | — |
 | Sidebar sessions, resume | the host's own store, listed over ssh (`list_sessions_script`) | **Done**: a group per host entry; a click resumes on the host | — |
-| Settings → Skills, Plugins, MCP | local files, local `pi mcp list` | Describe this Mac | Per-host versions over ssh |
-| Files, Git, Review, Worktrees, Explorer | local disk | Off with an explanation (correct) | Remote file/Git over ssh |
-| Terminal (⌘J) | local PTY | A local shell (honest) | Optional "ssh into host" tab |
+| Settings → Skills, Plugins, MCP | local files; the host's skill folders, `settings.json` packages and `mcp.json` names on its pages | **Done (read-only)**: the machine selector names the host and the page shows its inventory, never this Mac's | Editing a host's skills, packages or MCP servers |
+| Review | `review_script` via SSH, parsed on the background executor | Read-only repository diff | No turn checkpoints or image previews |
+| Files and Explorer | local disk | Read-only host tree and previews | Editing |
+| Worktrees | local disk | Off with an explanation | Remote worktrees |
+| Terminal (⌘J) | local PTY | Local shells and separate SSH tabs in the session directory | — |
+| Port forwards / preview | local processes | **Done**: per-host loopback forwards with conflicts and Close; detected shell ports are offers only, and an explicit confirmation starts the forward before opening a locally constructed preview URL | Keep forwards across app restarts; remote-to-local service discovery |
 | Commit message generation | local `pi -p` | Local (and off with Git) | — |
 | Notifications, toasts, export | local UI | Works | — |
 
+## Port forwards and previews
+
+Each host card in Settings → Remote hosts has a **Port forwards** section. An
+**Add forward** dialog takes a remote port and an optional local port (blank
+means the same number) and starts a dedicated
+`ssh -N -L 127.0.0.1:<local>:127.0.0.1:<remote>` process. It never joins an
+Orbit-managed `ControlMaster`, keeps strict host checking, and exits on forward
+failure. The local port is checked before spawning; a bind error is kept as a
+visible **Conflict** row. **Close** kills that ssh process and removes the row;
+forwards are runtime-only and disappear when the host is removed or the app
+exits.
+
+Loopback ports printed by shell tool output (`localhost:`, `127.0.0.1:`,
+`0.0.0.0:`, `[::1]:`, `[::]:`) become **offers**: a status-bar **Preview :N**
+chip and a **Detected port N** row in the host card. Detection never starts a
+forward and never opens a URL. Clicking Preview opens the shared confirmation
+card; only after confirmation does Orbit check the connection, start the
+forward, wait for `127.0.0.1:<local>` to accept, and open its own constructed
+`http://127.0.0.1:<local>/`. Arbitrary URLs in command output are never
+opened. **Dismiss** removes an offer, and the forward row's **Open** button
+reopens the local preview explicitly.
+
+## Remote file attachments
+
+Attaching a non-image file while the session runs on a host does not send it
+immediately. The composer queues a chip and opens the shared confirmation card
+with the host, destination directory (`~/.orbit-pi/attachments/<session-token>/`),
+each file name and size, and the total size. Cancel removes the queued files
+without touching the host. Confirm runs the normal connection check (including
+password and host-key prompts), then uploads each file over ssh stdin.
+
+The host script validates the token and basename, enforces the 25 MiB per-file
+cap (the app also caps the batch at 50 MiB), reads the complete advertised
+byte count before creating any file, and creates the private `0700` directory
+and `0600` file with an exclusive open. Existing names get `-2`, `-3`, … suffixes.
+Bytes are streamed in chunks; removing the chip cancels an in-flight upload by
+killing ssh (no host file exists yet because the script waits for all bytes),
+and a completed upload whose chip disappeared is removed with a best-effort
+cleanup ssh. The prompt folds an `@<host path>` only when the upload is complete
+and belongs to the active host; any pending, failed, local, or other-host file
+blocks send with the reason. Image attachments are unchanged and still travel
+in pi's prompt image payload.
+
+## Transfer local changes
+
+Each host card has **Transfer local changes…** (`app/server_transfer_ui.rs`,
+`transfer.rs`). The modal reads the local repository and the host checkout
+(`orbit_rpc::remote::transfer_inspect_script`) off the UI thread, then shows:
+
+- the destination host/folder and whether it is a fresh or existing checkout;
+- the local branch and local-only commits (`remote HEAD..HEAD`, or unpushed
+  commits for a fresh clone);
+- tracked changes, untracked files and ignored files with checkboxes. Tracked
+  changes and ordinary untracked files start selected; **ignored and
+  secret-looking files (`.env*`, keys, credentials, `.ssh`/`.aws`) are excluded
+  by default**. Ticking a secret shows a warning and is the explicit approval;
+- a blocked state for dirty, wrong-branch, detached or diverged host checkouts.
+
+Confirming builds a git bundle (full branch), a binary patch limited to the
+selected tracked paths, and base64 copies of selected untracked/ignored files
+(1 MiB each, 32 MiB total), all sent on stdin to
+`transfer_apply_script`. The host refuses a non-empty destination instead of a
+checkout, dirty/wrong-branch/diverged existing repositories, or selected files
+that already exist. Fresh checkouts clone/initialize in a private temp
+directory and move into place only after every step succeeds. Existing
+checkouts fast-forward the bundle, check the patch with `git apply --check`
+before applying, and copy files exclusively; a conflict, failed copy or signal
+rolls back to the pre-transfer HEAD and removes files written by the transfer.
+The dialog reports completion or a specific refusal (dirty, diverged, conflict,
+exists, no branch) without overwriting host work. Local-only commit transfer
+does not replace a host push; after it succeeds the host branch is at the local
+HEAD plus the selected working changes.
+
+## Git writes on the host
+
+A remote session opens **the same Git panel** as a local one; the page's header
+names the host, and every fact on it comes from that checkout. The Changes tab
+is the Review diff view plus the commit bar, exactly as locally: per-file
+staged/unstaged rows with git's own added/deleted counts, the file actions
+(Stage / Unstage / Discard), **Stage all**, **Discard all**, and the commit bar
+(Commit, Commit and push, Push, with the include-unstaged switch and message
+generation). Writes run the host scripts: `git add -A --`, `git restore
+--staged --`, `git restore --worktree`/`git clean -fdq` for discard, `git commit
+-F -` with the message on **stdin** (`-a` when include-unstaged is on), and
+`HEAD:refs/heads/<branch>` to the branch's upstream remote (setting it when the
+branch has none).
+
+The tabs that still read only this Mac — History, Graph, Stashes, Issues, Pull
+requests, Actions — say **“Not on the host checkout yet”** on a host session
+instead of showing another machine's repository, and the bar never offers Pull,
+Merge, Rebase or a GitHub-repository publish there, because no host script
+performs them.
+
+Every write is fenced to what the page showed: the script refuses when the host
+branch changed, when HEAD moved since the read, when nothing is staged, or when
+the remote is missing. Pushes are never forced; a rejected non-fast-forward,
+remote hook, or missing host credential is reported with git's own last lines.
+A failing `pre-commit` hook is reported as a failed commit with the hook's
+output, and the page re-reads the changed paths so the index is not misreported.
+After a successful stage/commit/push the page refreshes, and every failure keeps
+its explanation on screen.
+
+Nothing on this page runs a local Git command: the local checkout, its index and
+its remotes are never touched while a remote session is on screen.
+
+## Per-machine Settings pages
+
+Permissions, Skills, Plugins and MCP each carry the same **Machine** selector.
+With no host there is still a `This Mac` chip, so the page names its subject
+rather than leaving it to inference. Choosing a host replaces the page with
+that host's inventory; a read failure says so and never borrows local rows.
+
+One SSH read (`machine_inventory_script`) returns the host's
+`access-rules.json`, user and project skill folders, package sources from
+`settings.json`, and MCP server names from `mcp.json`. It reads no secret
+values and writes nothing. The host remains authoritative for all four pages;
+they are read-only except for the permission import.
+
+**Import.** The host page shows its rules as the guard reads them. **Import
+rules from this Mac** builds a merged document in the preview card: same
+scope/target/pattern host rules win, the host's order is preserved, the guard's
+200-rule cap holds, and duplicate or unknown local rules are skipped. Cancel
+writes nothing. Confirming writes through a 0600 temp file after Node validates
+the document, renames it into place, then re-reads the host so the page shows
+what the guard will read. A host file that exists but is not valid JSON is not
+replaced at all.
+
+## Read-only SSH Review
+
+The host's Node runtime collects Git patches from the repository root with
+optional locks, external diff drivers and text conversion disabled. Untracked
+regular files use `git diff --no-index`; ignored files and untracked symlinks
+are excluded. The response is capped at 2 MiB of JSON and 100 untracked files.
+A partial indicator covers these limits and the existing rendered-line cap.
+The pane rejects old results after a target change. A failed read offers Retry.
+
+For the opt-in test, create a fresh disposable repository on a verified SSH
+host with pi, Node and Git installed. Run inside that empty directory:
+
+```sh
+git init -q
+printf 'staged\n' >both.txt
+git add -- both.txt
+printf 'working\n' >both.txt
+printf 'new\n' >"new 'file'.txt"
+printf '\000\001\002' >z.bin
+mkdir 'sub folder'
+sha256sum .git/index *.txt z.bin
+```
+
+On the client, substitute the verified SSH alias and absolute subdirectory:
+
+```sh
+ORBIT_TEST_SSH_HOST=orbit-test ORBIT_TEST_SSH_DIR="/tmp/EXAMPLE/sub folder" \
+  cargo test -p orbit-pi --bin orbit-pi -- --ignored --exact remote_hosts::tests::live_remote_review_parses_both_sections_and_binary_files
+```
+
+Compare checksums again and remove the disposable repository. This passed on
+an ARM64 Linux VPS with Git 2.43.0; the index and file checksums matched.
+
+## Sidebar cache smoke test
+
+Create a disposable directory on the host. From inside it, write a synthetic
+session (do not point the test at a real pi store):
+
+```sh
+mkdir -p sessions/fixture
+printf '{"type":"session","id":"fixture","cwd":"%s"}\n' "$PWD" >sessions/fixture/chat.jsonl
+printf '%s\n' '{"type":"message","message":{"role":"user","content":"private preview"}}' \
+  '{"type":"session_info","name":"Fixture"}' >>sessions/fixture/chat.jsonl
+sha256sum sessions/fixture/chat.jsonl
+```
+
+Use the verified alias and that absolute directory on the client:
+
+```sh
+ORBIT_TEST_SSH_HOST=orbit-test ORBIT_TEST_SSH_DIR=/tmp/EXAMPLE \
+  cargo test -p orbit-pi --bin orbit-pi -- --ignored --exact remote_hosts::tests::live_remote_sidebar_cache_round_trip --nocapture
+```
+
+The test overrides `PI_CODING_AGENT_DIR` only for the SSH scan. It checks
+the restored title, omitted preview and deletion in an isolated local store.
+Compare the checksum again and remove the disposable directory.
+
+## Explorer smoke test
+
+In a new disposable directory on the host, create a nested session fixture:
+
+```sh
+git init -q
+mkdir -p "Orbit's session/src"
+echo other > sibling
+echo ignored >> .git/info/exclude
+cd "Orbit's session"
+echo test > .hidden
+printf '%s\n' 'fn main() {}' > "src/Orbit's file.rs"
+echo skip > ignored
+ln -s ../sibling outside
+git add .hidden
+```
+
+On the client, use the verified alias and the absolute nested directory:
+
+```sh
+ORBIT_TEST_SSH_HOST=orbit-test ORBIT_TEST_SSH_DIR="/tmp/EXAMPLE/Orbit's session" \
+  cargo test -p orbit-pi --bin orbit-pi -- --ignored --exact remote_hosts::tests::live_remote_explorer_lists_mentions_and_previews_only_session_files
+```
+
+Check the fixture and remove it. On the ARM64 Linux VPS the mention matched
+the host file, the preview returned its exact bytes, traversal and symlink
+reads failed, and all file checksums (including Git metadata) stayed unchanged.
+
+## SSH terminal smoke test
+
+On Unix, use a previously verified key-authenticated alias. This opens the
+same terminal PTY and SSH argument vector as the app with non-interactive
+authentication, checks the shell's working directory via the terminal grid,
+then exits. It does not start pi or exercise the GUI controls.
+
+```sh
+ORBIT_TEST_SSH_HOST=orbit-test cargo test -p orbit-pi --bin orbit-pi -- \
+  --ignored --exact terminal::tests::live_remote_terminal_starts_in_the_session_directory
+```
+
+## SSH Git smoke test
+
+On Unix, `cargo test -p orbit-rpc --test remote_fake_ssh` checks the Git
+probe locally with a fake SSH executable. To exercise real SSH, use an
+already verified, key-authenticated disposable account. On that host, run:
+
+```sh
+dir=$(mktemp -d)
+git init -q "$dir/Orbit's checkout"
+printf 'test\n' > "$dir/Orbit's checkout/change.txt"
+printf '%s\n' "$dir"
+```
+
+On the client, substitute the SSH alias and printed absolute directory:
+
+```sh
+ORBIT_TEST_SSH_HOST=orbit-test ORBIT_TEST_SSH_DIR="/tmp/EXAMPLE/Orbit's checkout" \
+  cargo test -p orbit-rpc --test remote_fake_ssh -- --ignored --exact live_ssh_reads_git_status
+```
+
+The probe expects one changed path, rejects unknown host keys and never
+starts pi. Remove the temporary checkout on the disposable host afterwards.
+This does not exercise the GUI, password prompts or mid-turn disconnects.
+
+## Durable sessions (OPI-66 prototype)
+
+OPI-66 and OPI-68 extend D20 behind an explicit development opt-in. Set
+`ORBIT_SUPERVISED_REMOTE=1` and `ORBIT_SUPERVISOR_BINARY` to a supervisor
+binary built for the host, then start a new remote task. `orbit-supervisor`
+is a sibling binary from `orbit-rpc`; `launch` detaches it with `setsid` on
+Linux (or `nohup` where setsid is unavailable), and `bridge` carries SSH
+stdio to its Unix socket. Direct SSH remains the default, and supervisor
+failure never silently falls back to direct transport.
+
+- **Ownership.** A detached, per-run native supervisor owns one guarded
+  `pi --mode rpc` child and drains its stdio even without a client. It uses
+  the existing guarded launch script and project trust decision. The run
+  directory is 0700, the socket and metadata are 0600, with no listening TCP
+  port. Admit one writer, reject concurrent attachment, and invalidate old
+  writer generations before accepting new commands. The bridge sends a
+  lightweight keepalive so an abandoned SSH channel cannot strand the only
+  attachment slot.
+- **Attach, never implicitly start.** Negotiate a versioned LF-delimited
+  JSON envelope outside pi's unchanged RPC. Match the SSH account, canonical
+  workspace, trust decision and unique run ID, not just the pi history file.
+  Return the current pi session ID on attach. A changed trust decision,
+  incompatible version or missing run stops automatic recovery. Offer a
+  fresh direct session only by explicit choice after ruling out a live owner.
+- **Recovery.** The app tries a fresh bridge immediately and then waits
+  1, 3 and 8 seconds between attempts. Each handshake has a 25-second
+  deadline. Cancel or Esc leaves the agent alone. Reconnect starts a new
+  attempt budget. Changing sessions detaches rather than stopping the run.
+  On restart, open the remote row in the sidebar. Orbit looks up its account
+  and session path in `remote-runs.json`, checks the enabled folder and trust
+  decision, then verifies the run ID, session ID and session path. It does
+  not automatically take over the foreground workspace at startup.
+- **Management.** Settings → Remote hosts lists every durable run Orbit knows
+  for that host. A run attached to this window reads **Running**; a lost
+  bridge reads **Disconnected**; a run this app watched exit reads **Stopped**;
+  a run persisted by an earlier process reads **Unknown** until an attachment
+  proves otherwise. **Reattach** reconnects the run, **Disconnect** drops only
+  the SSH bridge (the supervisor keeps owning pi), and **Stop** asks the
+  supervisor explicitly. Disconnect never deletes history; Stop never deletes
+  local or host sessions.
+- **Delivery.** The protocol supports bounded sequence replay. For recovery
+  Orbit discards historical events and issues fresh `get_state` and
+  `get_messages` reads. The supervisor sends a matching `snapshot` frame
+  immediately after the messages response, before the next live event. It
+  includes activity, the latest partial assistant message when available,
+  the latest queue update and unanswered blocking requests. These are held
+  in memory separately from replay. The app replaces the transcript and
+  drains events after this boundary, even if the replay ring overflowed.
+  It never sends a prompt, switches session or replays notifications to
+  reconstruct the turn.
+- **Writes.** Give each mutation a stable per-run command key. Record its
+  acceptance in an owner-only append-only journal and `sync_data` before
+  forwarding; repeats are acknowledged as duplicates without execution even
+  after cached replies expire. The journal is bounded at 10,000 keys, and a
+  corrupt journal fails closed. An unknown outcome requires reconciliation,
+  not resubmission. Only forward one `extension_ui_response` for an
+  outstanding request ID; while detached leave it pending, never infer
+  consent from reconnect or restore a local computer-use grant.
+- **Lifecycle.** SSH loss means disconnected, not `ProcessExited` for pi.
+  Retry transient failures with capped backoff and cancellation; stop on
+  authentication or host-key errors. Intentional detach suppresses retries.
+  Abort interrupts the turn; explicit stop terminates the owned child and
+  removes its socket. Only confirmed child exit clears live state. If the
+  supervisor disappears, report unknown status until ownership is checked;
+  history alone cannot prove a turn survived.
+
+Local tests cover identity/protocol rejection, competing writers, command
+deduplication, ring eviction, request expiry, duplicate answers, turn
+completion while detached, cancellation and owner-only run metadata.
+
+The opt-in `live_supervised_agent_survives_the_ssh_bridge_and_stops_on_request`
+test uses a fresh `/tmp/orbit-opi…` workspace, a private test HOME and a
+matching host helper. On ARM64 Linux with pi 1.5.2, a test extension opened
+a blocking selection. A new bridge recovered the same session and request
+ID after SSH loss, explicitly cancelled it, and stopped the agent. No model
+was called. Verify exit and remove only that fixture after the test.
+
+Still to verify before enabling by default: a real model stream interrupted
+mid-turn, sleep and restart in the GUI, host reboot, and packaged helpers.
+
 ## Not done
 
-- Remote file, Git and Review views (the panels are off, not remote-aware).
-- Remote sessions have no pin, rename, archive or delete action in the
-  sidebar. The list is in memory only: it is fetched again at launch, so an
-  offline server shows no sessions.
-- The quota, title and subagent extensions are not installed on the host, so
-  remote sessions have no usage meters, no auto-title and no `subagent` tool.
-- Non-image file attachments are refused rather than uploaded.
+- Automatic foreground takeover after restart and packaged per-platform
+  supervisor binaries. The prototype requires `ORBIT_SUPERVISED_REMOTE=1`
+  and `ORBIT_SUPERVISOR_BINARY`.
+- Remote file editing. Git writes are limited to staging, committing and pushing the session folder's checkout; merge/rebase and force-push are not offered.
+- Offline remote history does not include transcripts. Rename is an Orbit
+  display name, not a write to the host's session file.
 - Add to a server has no file search (t3code's dialog has one) and does not
   forward this Mac's git credentials: the server needs its own access.
 - MCP secrets are not forwarded.
-- Password logins on Windows (the askpass helper is POSIX sh); keys work there.
-- Trusting a new host key from the app: it is verified in a terminal.
+- In-app host-key approval remains Unix-only; on Windows an unknown host key is
+  verified in a terminal before Orbit connects.

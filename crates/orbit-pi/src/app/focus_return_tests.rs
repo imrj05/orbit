@@ -91,6 +91,7 @@ fn settings_keyboard_navigation_moves_focus_before_opening_a_section(
 
     cx.simulate_keystrokes("shift-tab");
     cx.update(|window, cx| assert!(app.read(cx).settings_back_focus.is_focused(window)));
+    cx.simulate_keystrokes("enter");
     cx.simulate_event(gpui::KeyUpEvent {
         keystroke: gpui::Keystroke::parse("enter").expect("a valid key"),
     });

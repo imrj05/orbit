@@ -40,13 +40,13 @@ fn switching_the_palette_repaints_every_surface(cx: &mut gpui::TestAppContext) {
     });
 }
 
-/// The opt-in Operational system is a theme layer over the same shell: both
-/// appearances must paint the full workbench without a second widget tree.
+/// Exercise layout and paint on the same live workbench for every dark and
+/// light palette. The test window does not compare rasterized pixels.
 #[gpui::test]
-fn operational_dark_and_light_paint_the_same_workbench(cx: &mut gpui::TestAppContext) {
+fn all_palettes_paint_the_same_workbench(cx: &mut gpui::TestAppContext) {
     let app = test_app(cx);
     let cx = cx.add_empty_window();
-    for id in [ThemeId::Operational, ThemeId::OperationalLight] {
+    for id in ThemeId::ALL {
         cx.update(|_, cx| {
             let ui = theme::get(cx).ui;
             cx.set_global(Theme::for_id(id).with_ui(ui));

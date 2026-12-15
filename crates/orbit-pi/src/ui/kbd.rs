@@ -53,6 +53,28 @@ pub(crate) fn kbd_key(label: impl Into<SharedString>, theme: &Theme) -> AnyEleme
     .into_any_element()
 }
 
+/// One already formatted chord in a shortcut reference row. Unlike the
+/// inline legend, this keeps the platform's entire label on a single cap.
+pub(crate) fn chord_keycap(
+    label: impl Into<SharedString>,
+    inset: DynamicSpacing,
+    theme: &Theme,
+) -> gpui::Div {
+    div()
+        .h(ButtonSize::Default.height(theme))
+        .min_w(gpui::px(28.))
+        .px(inset.px(theme))
+        .rounded(Radius::Large.px(theme))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(theme.overlay_strong)
+        .text_size(TextSize::Small.px(theme))
+        .text_color(theme.text_muted)
+        .child(label.into())
+}
+
 /// Group the platform-specific key labels of a canonical shortcut chord.
 pub(crate) fn kbd_shortcut(chord: &str, theme: &Theme) -> AnyElement {
     div()

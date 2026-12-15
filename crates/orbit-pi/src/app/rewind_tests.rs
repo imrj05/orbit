@@ -323,6 +323,7 @@ fn process_exit_during_fork_keeps_source_and_draft_on_reconnect(cx: &mut gpui::T
                 path: "/tmp/notes.md".into(),
                 name: "notes.md".into(),
                 size: 1,
+                remote: None,
             });
             app.open_rewind_picker(window, cx);
         })
@@ -448,6 +449,7 @@ fn delayed_fork_exit_respawns_child(cx: &mut gpui::TestAppContext) {
                 path: "/tmp/notes.md".into(),
                 name: "notes.md".into(),
                 size: 1,
+                remote: None,
             });
             app.open_rewind_picker(window, cx);
         })
@@ -462,6 +464,9 @@ fn delayed_fork_exit_respawns_child(cx: &mut gpui::TestAppContext) {
             assert_eq!(app.current_session_path.as_ref(), Some(&source));
         })
     });
+    // Arm and fire GPUI's simulated restart timer before waiting for real RPC I/O.
+    cx.run_until_parked();
+    cx.executor().advance_clock(AUTO_RESTART_DELAY);
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         cx.run_until_parked();
@@ -906,6 +911,7 @@ fn successful_fork_parks_original_draft_and_attachments(cx: &mut gpui::TestAppCo
                 path: PathBuf::from("/tmp/notes.md"),
                 name: "notes.md".into(),
                 size: 12,
+                remote: None,
             });
             app.pasted_texts.push(PastedText::new("long paste".into()));
             // A paste may still be held by the input when the fork response
@@ -956,6 +962,7 @@ fn successful_fork_without_known_original_path_keeps_the_draft_in_place(
                 path: "/tmp/a".into(),
                 name: "a".into(),
                 size: 1,
+                remote: None,
             });
             app.on_fork_response(
                 Some(&serde_json::json!({"text":"old prompt", "cancelled":false})),
@@ -982,6 +989,7 @@ fn cancelled_fork_keeps_the_original_draft_and_attachments(cx: &mut gpui::TestAp
                 path: "/tmp/a".into(),
                 name: "a".into(),
                 size: 1,
+                remote: None,
             });
             app.on_fork_response(Some(&serde_json::json!({"cancelled":true})), &mut false, cx);
             assert_eq!(app.current_session_path.as_ref(), Some(&original));
@@ -1384,6 +1392,7 @@ fn a_regenerate_keeps_an_unsaved_draft_and_sends_nothing(cx: &mut gpui::TestAppC
                 path: PathBuf::from("/tmp/notes.md"),
                 name: "notes.md".into(),
                 size: 12,
+                remote: None,
             });
             let mut refresh = false;
             app.on_fork_response(

@@ -77,6 +77,7 @@ pub enum CommandId {
     ToggleSidePanel,
     ToggleTerminal,
     NewTerminalTab,
+    OpenRemoteTerminal,
     CloseTerminalTab,
     NextTerminalTab,
     PrevTerminalTab,
@@ -615,6 +616,13 @@ pub static COMMANDS: &[CommandSpec] = &[
             shortcuts::TERMINAL,
         ),
         "command_palette.hide_terminal",
+    ),
+    command(
+        CommandId::OpenRemoteTerminal,
+        Panels,
+        "icons/server-stack.svg",
+        "terminal.open_remote",
+        "ssh remote shell server terminal tab vps",
     ),
     with_chord(
         command(
@@ -1322,7 +1330,8 @@ fn action_binding(cx: &gpui::App, binding: &Binding) -> Option<KeyBinding> {
         CommandId::ReviewCollapseAll => key_binding(cx, chord, ReviewCollapseAll, context),
         CommandId::ReviewClose => key_binding(cx, chord, ReviewClose, context),
         // Palette-only commands have no keymap row.
-        CommandId::RenameSession
+        CommandId::OpenRemoteTerminal
+        | CommandId::RenameSession
         | CommandId::NewProject
         | CommandId::PinSession
         | CommandId::CloneSession

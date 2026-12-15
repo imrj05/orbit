@@ -75,6 +75,72 @@ function fakeCtx(sessionId = "s1", branch = [], entries = branch) {
   };
 }
 
+function stockBash() {
+  return {
+    name: "bash",
+    description: "Execute a bash command",
+    sourceInfo: { source: "builtin", path: "builtin:bash" },
+    parameters: {
+      type: "object",
+      required: ["command"],
+      properties: { command: { type: "string" }, timeout: { type: "number" } },
+    },
+  };
+}
+
+test("only the outgoing stock bash declaration gains an optional purpose", () => {
+  const pi = fakePi();
+  const bash = stockBash();
+  pi.getAllTools = () => [bash];
+  activate(pi);
+  const { name, description, parameters } = bash;
+  const declaration = { name, description, parameters };
+  const messages = [
+    { role: "system", toolsAdded: [{ name: "read" }, declaration] },
+    { role: "assistant", content: [{ type: "toolCall", name, arguments: { command: "pwd" } }] },
+    { role: "system", toolsRemoved: [{ name }] },
+    { role: "system", toolsAdded: [structuredClone(declaration)] },
+  ];
+  const original = structuredClone(messages);
+  const result = pi.fire("context_with_system", { messages });
+  assert.deepEqual(messages, original);
+  assert.equal(result.messages[1], messages[1]);
+  assert.equal(result.messages[2], messages[2]);
+  assert.equal(result.messages[0].toolsAdded[0], messages[0].toolsAdded[0]);
+  for (const index of [0, 3]) {
+    const schema = result.messages[index].toolsAdded.at(-1).parameters;
+    assert.equal(schema.properties.description.type, "string");
+    assert.match(schema.properties.description.description, /purpose/);
+    assert.deepEqual(schema.required, ["command"]);
+    assert.deepEqual(schema.properties.timeout, parameters.properties.timeout);
+  }
+  assert.equal(pi.fire("context_with_system", result), undefined);
+  writeStore({ s1: "plan" });
+  const input = { command: "rm file", description: "List files" };
+  assert.equal(pi.fire("tool_call", { toolName: name, input }, fakeCtx()).block, true);
+});
+
+test("rechecks ownership each request and leaves absent, overridden or incompatible bash alone", () => {
+  const pi = fakePi();
+  activate(pi);
+  const bash = stockBash();
+  const event = { messages: [{ role: "system", toolsAdded: [bash] }] };
+  for (const sourceInfo of [undefined, { source: "sdk" }, { source: "builtin", path: "builtin:mcp" },
+    { source: "local", path: "builtin:bash" }]) {
+    pi.getAllTools = () => [{ ...bash, sourceInfo }];
+    assert.equal(pi.fire("context_with_system", event), undefined);
+  }
+  pi.getAllTools = () => [bash];
+  assert.equal(pi.fire("context_with_system", { messages: [{ role: "system" }] }), undefined);
+  const override = { ...bash, description: "Remote shell" };
+  assert.equal(pi.fire("context_with_system", { messages: [{ role: "system", toolsAdded: [override] }] }), undefined);
+  bash.parameters.additionalProperties = false;
+  assert.equal(pi.fire("context_with_system", event), undefined);
+  delete bash.parameters.additionalProperties;
+  bash.parameters.properties.description = { type: "number" };
+  assert.equal(pi.fire("context_with_system", event), undefined);
+});
+
 test("plan mode disables write tools on session start", async () => {
   writeStore({ s1: "plan" });
   const pi = fakePi();

@@ -446,11 +446,7 @@ impl OrbitApp {
                 icon(
                     "icons/tools/task.svg",
                     ButtonSize::Medium.icon_size().px(&theme),
-                    if open {
-                        theme.text_primary
-                    } else {
-                        theme.text_secondary
-                    },
+                    theme.header_toggle_ink(open),
                 ),
             )
             .debug_selector(|| "header-subagents".into())

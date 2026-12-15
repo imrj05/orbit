@@ -468,7 +468,7 @@ impl OrbitApp {
         };
         if let Some(original) = original {
             match remote_hosts::upsert(original.as_deref(), &host) {
-                Ok(()) => self.reload_remote_hosts(),
+                Ok(()) => self.reload_remote_hosts(cx),
                 Err(err) => {
                     self.toast_error(tr!("server_clone.save_failed", error = format!("{err:#}")))
                 }
@@ -815,8 +815,9 @@ impl OrbitApp {
                 .px(DynamicSpacing::Base08.px(&theme))
                 .py(DynamicSpacing::Base04.px(&theme))
                 .when(!disabled, |row| row.cursor_pointer())
-                .when(disabled, |row| row.opacity(0.5))
-                .child(check_box(file.selected, theme))
+                .child(check_box(file.selected, theme).when(disabled, |box_| {
+                    box_.border_color(theme.text_disabled).bg(theme.overlay)
+                }))
                 .child(
                     div()
                         .flex_1()
@@ -824,7 +825,11 @@ impl OrbitApp {
                         .truncate()
                         .font_family(crate::theme::code_font_family())
                         .text_size(TextSize::Small.px(&theme))
-                        .text_color(theme.text_primary)
+                        .text_color(if disabled {
+                            theme.text_secondary
+                        } else {
+                            theme.text_primary
+                        })
                         .child(file.path.clone()),
                 )
                 .child(

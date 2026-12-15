@@ -3,8 +3,8 @@
 //! `ssh <host> sh -c '<login dispatch>' orbit '<launch script>'` runs `pi --mode rpc` on another
 //! machine. The RPC protocol is already JSONL over stdio, and ssh forwards
 //! stdio unchanged, so the same [`PiClient`](crate::PiClient) transport drives
-//! the remote agent. Only the agent runs remotely: files, Git and the explorer
-//! stay on the local machine (see `crates/orbit-pi/docs/remote-sessions.md`).
+//! the remote agent. Short host scripts also supply Git and explorer data
+//! (see `crates/orbit-pi/docs/remote-sessions.md`).
 //!
 //! Safety: the launch script installs Orbit's access guard on the host and
 //! refuses to start pi unless the guard file is in place, so a remote session
@@ -12,6 +12,28 @@
 //! every launch.
 
 use anyhow::{bail, Result};
+
+mod host_key;
+pub use host_key::{approve_host_key, inspect_host_key, HostKeyFingerprint};
+
+// Command-line values win over permissive host and wildcard config stanzas.
+// The proxy-command bypass is only present in newer OpenSSH releases.
+const HOST_KEY_POLICY: &[&str] = &[
+    "-oIgnoreUnknown=NoHostAuthenticationForProxyCommand",
+    "-oNoHostAuthenticationForProxyCommand=no",
+    "-oNoHostAuthenticationForLocalhost=no",
+    "-oVerifyHostKeyDNS=no",
+    "-oUpdateHostKeys=no",
+];
+
+fn strict_host_key(args: &mut Vec<String>) {
+    args.push("-oStrictHostKeyChecking=yes".into());
+    args.extend(HOST_KEY_POLICY.iter().map(|s| s.to_string()));
+    // An existing external master would bypass host verification entirely.
+    if !args.iter().any(|arg| arg == "-S") {
+        args.push("-oControlPath=none".into());
+    }
+}
 
 /// Where the guard lives on the remote host, relative to `$HOME`.
 pub const REMOTE_GUARD_DIR: &str = ".orbit-pi/remote-guard";
@@ -24,11 +46,91 @@ pub const GUARD_MISSING_EXIT: i32 = 78;
 /// one ssh process that needs it and never written anywhere.
 pub const ASKPASS_SECRET_ENV: &str = "ORBIT_SSH_AUTH_SECRET";
 
+/// Set on the ssh process so a Windows native askpass re-exec of Orbit knows
+/// it is acting as the helper, not starting the workbench.
+pub const ASKPASS_HELPER_ENV: &str = "ORBIT_SSH_ASKPASS_HELPER";
+
+/// What the native askpass says to one ssh prompt. Kept as data so the same
+/// decision is unit-testable on every platform.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AskpassReply {
+    /// Print this line (a password or the host-trust `no`).
+    Answer(String),
+    /// Refuse an unknown host key. Never sends the account password.
+    RefuseHostKey,
+    /// Decline a local key passphrase so the password is never offered as one.
+    DeclinePassphrase,
+    /// ssh asked for a password but this process was given no secret.
+    MissingSecret,
+}
+
+/// Decide the reply to an ssh askpass prompt using the same rules as
+/// [`ASKPASS_SCRIPT`]. Host trust and key passphrases are handled before the
+/// password is ever consulted.
+pub fn askpass_reply(prompt: &str, secret: Option<&str>) -> AskpassReply {
+    let lower = prompt.to_ascii_lowercase();
+    if lower.contains("yes/no") {
+        return AskpassReply::RefuseHostKey;
+    }
+    if lower.contains("assphrase") {
+        return AskpassReply::DeclinePassphrase;
+    }
+    match secret {
+        Some(secret) => AskpassReply::Answer(secret.to_owned()),
+        None => AskpassReply::MissingSecret,
+    }
+}
+
+fn emit_askpass_reply(
+    reply: &AskpassReply,
+    out: &mut dyn std::io::Write,
+    err: &mut dyn std::io::Write,
+) -> i32 {
+    match reply {
+        AskpassReply::Answer(answer) => {
+            let _ = writeln!(out, "{answer}");
+            let _ = out.flush();
+            0
+        }
+        AskpassReply::RefuseHostKey => {
+            let _ = writeln!(out, "no");
+            let _ = out.flush();
+            0
+        }
+        AskpassReply::DeclinePassphrase => 1,
+        AskpassReply::MissingSecret => {
+            let _ = writeln!(err, "orbit: ssh-askpass called without a password");
+            1
+        }
+    }
+}
+
+/// Windows' native ssh-askpass is this same executable. When ssh launches it
+/// with the helper marker and the prompt argument, this writes the answer to
+/// stdout and returns the process exit code; otherwise `None` means the normal
+/// app should start. The secret is read from the environment ssh inherited, so
+/// it never appears in argv, a file or a log.
+pub fn run_askpass_helper() -> Option<i32> {
+    std::env::var_os(ASKPASS_HELPER_ENV)?;
+    let prompt = std::env::args_os()
+        .nth(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let secret =
+        std::env::var_os(ASKPASS_SECRET_ENV).map(|value| value.to_string_lossy().into_owned());
+    let reply = askpass_reply(&prompt, secret.as_deref());
+    let stdout = std::io::stdout();
+    let stderr = std::io::stderr();
+    let mut out = stdout.lock();
+    let mut err = stderr.lock();
+    Some(emit_askpass_reply(&reply, &mut out, &mut err))
+}
+
 /// The `SSH_ASKPASS` helper (POSIX sh). ssh runs it for every question it
 /// would otherwise ask on a terminal, with the question as `$1`:
 ///
 /// - "(yes/no…)" — trusting an unknown host key. Answered `no`: a host key is
-///   verified by the user in a terminal, never accepted silently.
+///   verified separately, never accepted by the password helper.
 /// - "passphrase" — unlocking a local key. Declined, so the account password
 ///   is never offered as a key passphrase; ssh moves on to the next method.
 /// - anything else — a password or keyboard-interactive code: the secret.
@@ -64,6 +166,7 @@ pub fn apply_password(command: &mut std::process::Command, password: SshPassword
     command
         .env("SSH_ASKPASS", password.askpass)
         .env("SSH_ASKPASS_REQUIRE", "force")
+        .env(ASKPASS_HELPER_ENV, "1")
         .env(ASKPASS_SECRET_ENV, password.secret);
     if std::env::var_os("DISPLAY").is_none() {
         command.env("DISPLAY", "orbit");
@@ -234,6 +337,177 @@ PATH="${{PI%/*}}:$PATH"; export PATH
     )
 }
 
+#[cfg(unix)]
+mod sharing {
+    use std::collections::HashMap;
+    use std::fs;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::path::Path;
+    use std::process::Command;
+    use std::sync::{LazyLock, Mutex};
+
+    use super::RemoteTarget;
+
+    // Background helpers refresh eligibility. The foreground RPC spawn only
+    // reads the last result, never running ssh -G or touching disk on a frame.
+    type Account = (String, Option<u16>);
+    static SOCKETS: LazyLock<Mutex<HashMap<Account, String>>> = LazyLock::new(Mutex::default);
+
+    fn account(target: &RemoteTarget) -> Account {
+        (target.host.trim().to_owned(), target.port)
+    }
+
+    pub(super) fn path(target: &RemoteTarget) -> Option<String> {
+        SOCKETS.lock().unwrap().get(&account(target)).cloned()
+    }
+
+    pub(super) fn prepare(target: &RemoteTarget) {
+        let path = discover(target);
+        let mut sockets = SOCKETS.lock().unwrap();
+        let key = account(target);
+        if let Some(path) = path {
+            sockets.insert(key, path);
+        } else {
+            sockets.remove(&key);
+        }
+    }
+
+    fn discover(target: &RemoteTarget) -> Option<String> {
+        target.validate().ok()?;
+        let mut ssh = Command::new("ssh");
+        ssh.args(["-G", "-T", "-o", "BatchMode=yes"]);
+        if let Some(port) = target.port {
+            ssh.arg("-p").arg(port.to_string());
+        }
+        let config = ssh.args(["--", target.host.trim()]).output().ok()?;
+        if !config.status.success() || !eligible(std::str::from_utf8(&config.stdout).ok()?) {
+            return None;
+        }
+        let home = std::env::var_os("HOME")?;
+        let home = Path::new(&home);
+        let path = socket_path(home, target)?;
+        private_dir(home, &home.join(".orbit-pi/ssh"))?;
+        Some(path)
+    }
+
+    fn eligible(config: &str) -> bool {
+        // Leave user-managed masters and forwarding lifetimes to OpenSSH.
+        config
+            .lines()
+            .any(|l| matches!(l, "controlmaster false" | "controlmaster no"))
+            && config.lines().all(|line| match line.split_once(' ') {
+                Some(("controlpath" | "localforward" | "remoteforward" | "dynamicforward", _)) => {
+                    false
+                }
+                Some(("controlpersist" | "forwardagent" | "forwardx11", value)) => {
+                    matches!(value, "no" | "false")
+                }
+                _ => true,
+            })
+    }
+
+    fn socket_path(home: &Path, target: &RemoteTarget) -> Option<String> {
+        // %C includes the resolved host, user and port. Also separate aliases
+        // with different identities/routes to the same endpoint.
+        let mut hash = DefaultHasher::new();
+        // Never attach to a pre-strict-checking Orbit master.
+        ("strict", account(target)).hash(&mut hash);
+        let home_str = home.to_str()?;
+        let dir = home.join(".orbit-pi/ssh");
+        let path = format!("{}/{:010x}%C", dir.to_str()?, hash.finish() >> 24);
+        // %C expands to 40 bytes. OpenSSH 10.5 adds a dot and 16 random
+        // characters before linking the final socket. macOS allows 103 bytes.
+        if !home.is_absolute() || home_str.contains(['%', '$']) || path.len() - 2 + 40 + 17 >= 104 {
+            return None;
+        }
+        Some(path)
+    }
+
+    fn private_dir(home: &Path, dir: &Path) -> Option<()> {
+        let owner = fs::metadata(home).ok()?.uid();
+        for parent in [dir.parent()?, dir] {
+            if let Err(e) = fs::DirBuilder::new().mode(0o700).create(parent) {
+                if e.kind() != std::io::ErrorKind::AlreadyExists {
+                    return None;
+                }
+            }
+            let meta = fs::symlink_metadata(parent).ok()?;
+            let forbidden = if parent == dir { 0o077 } else { 0o022 };
+            if !meta.is_dir() || meta.uid() != owner || meta.mode() & (0o700 | forbidden) != 0o700 {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        #[test]
+        fn socket_fits_with_openssh_suffix_and_separates_aliases_not_projects() {
+            let home = Path::new("/Users/example-user12");
+            let mut target = RemoteTarget {
+                host: "prod".into(),
+                port: None,
+                dir: "/one".into(),
+            };
+            let path = socket_path(home, &target).unwrap();
+            assert_eq!(path.replace("%C", &"a".repeat(40)).len() + 17, 103);
+            assert!(socket_path(Path::new("/Users/example-user123"), &target).is_none());
+            target.dir = "/two".into();
+            assert_eq!(socket_path(home, &target).unwrap(), path);
+            target.host = "staging".into();
+            assert_ne!(socket_path(home, &target).unwrap(), path);
+        }
+
+        #[test]
+        fn existing_multiplexing_and_forwards_are_not_overridden() {
+            let base = "controlmaster false\ncontrolpersist no\nforwardagent no\n";
+            assert!(eligible(base));
+            assert!(!eligible("controlmaster auto\n"));
+            assert!(!eligible(""));
+            for option in [
+                "controlpath /private/socket",
+                "localforward 8080 localhost:80",
+                "remoteforward 9000 localhost:90",
+                "forwardagent yes",
+                "forwardx11 yes",
+            ] {
+                assert!(!eligible(&format!("{base}{option}\n")), "{option}");
+            }
+        }
+
+        #[test]
+        fn control_directory_must_be_private_and_not_a_symlink() {
+            let home = std::env::temp_dir().join(format!("orbit-ssh-dir-{}", std::process::id()));
+            fs::create_dir(&home).unwrap();
+            let dir = home.join(".orbit-pi/ssh");
+            private_dir(&home, &dir).unwrap();
+            private_dir(&home, &dir).unwrap();
+            assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(private_dir(&home, &dir).is_none());
+            fs::remove_dir(&dir).unwrap();
+            symlink(&home, &dir).unwrap();
+            assert!(private_dir(&home, &dir).is_none());
+            fs::remove_dir_all(home).unwrap();
+        }
+    }
+}
+
+/// Refresh sharing for this SSH account from a background helper, before
+/// building its argv. Unsupported clients and unsafe paths keep direct SSH.
+pub fn prepare_ssh_sharing(target: &RemoteTarget) {
+    #[cfg(unix)]
+    sharing::prepare(target);
+    #[cfg(not(unix))]
+    let _ = target;
+}
+
 /// The argv passed to `ssh` (everything after the binary name).
 ///
 /// `-T` and `BatchMode=yes` make ssh non-interactive: a host that needs a
@@ -260,6 +534,21 @@ pub fn ssh_args(target: &RemoteTarget, remote_script: &str, password: bool) -> V
     .iter()
     .map(|s| (*s).to_string())
     .collect();
+    // An Orbit-managed master must never inherit the askpass secret.
+    #[cfg(unix)]
+    if !password {
+        if let Some(path) = sharing::path(target) {
+            args.extend([
+                "-o".into(),
+                "ControlMaster=auto".into(),
+                "-o".into(),
+                "ControlPersist=60".into(),
+                "-S".into(),
+                path,
+            ]);
+        }
+    }
+    strict_host_key(&mut args);
     if password {
         // One try: the helper answers every prompt with the same secret, so a
         // wrong password would otherwise be sent three times.
@@ -329,13 +618,32 @@ pub fn list_models_script() -> String {
 }
 
 /// A whole command line for a local shell that runs `script` on the host in
-/// an interactive terminal: `ssh -t [-p PORT] -- HOST '<remote command>'`,
-/// every word quoted. `-t` gives the remote side a terminal, so pi's login
-/// prompts, a password and a new host key are all asked in that window by
-/// ssh and pi themselves.
+/// an interactive terminal, every word quoted. `-t` gives the remote side a
+/// terminal for passwords and pi login prompts, not host-key approval.
 pub fn interactive_ssh_command(target: &RemoteTarget, script: &str) -> Result<String> {
+    let words = interactive_ssh_args(target, script)?;
+    Ok(std::iter::once("ssh")
+        .chain(words.iter().map(String::as_str))
+        .map(shell_quote)
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
+/// Direct PTY argv, not a local shell command. A missing workspace must
+/// terminate the tab rather than leave a prompt in the host's home directory.
+pub fn remote_shell_args(target: &RemoteTarget) -> Result<Vec<String>> {
+    let script = format!(
+        r#"cd -- {} || exit 66
+exec "${{SHELL:-/bin/sh}}" -i"#,
+        shell_quote(&target.dir)
+    );
+    interactive_ssh_args(target, &script)
+}
+
+fn interactive_ssh_args(target: &RemoteTarget, script: &str) -> Result<Vec<String>> {
     target.validate()?;
-    let mut words = vec!["ssh".to_string(), "-t".to_string()];
+    let mut words = vec!["-t".to_string()];
+    strict_host_key(&mut words);
     if let Some(port) = target.port {
         words.push("-p".into());
         words.push(port.to_string());
@@ -343,11 +651,57 @@ pub fn interactive_ssh_command(target: &RemoteTarget, script: &str) -> Result<St
     words.push("--".into());
     words.push(target.host.trim().to_string());
     words.push(remote_command(script));
-    Ok(words
-        .iter()
-        .map(|word| shell_quote(word))
-        .collect::<Vec<_>>()
-        .join(" "))
+    Ok(words)
+}
+
+/// A dedicated loopback forward for one remote port. It never joins an
+/// Orbit-managed master (forwardings belong to the channel that requested
+/// them), so adding or closing one cannot disturb a session's connection
+/// sharing. User-configured forwards still apply to this ssh process, as they
+/// would to any dedicated ssh invocation.
+pub fn forward_args(
+    target: &RemoteTarget,
+    local_port: u16,
+    remote_port: u16,
+    password: bool,
+) -> Result<Vec<String>> {
+    target.validate()?;
+    if local_port == 0 || remote_port == 0 {
+        bail!("port must be between 1 and 65535");
+    }
+    let mut args: Vec<String> = vec![
+        "-N".into(),
+        "-T".into(),
+        "-o".into(),
+        if password { "BatchMode=no" } else { "BatchMode=yes" }.into(),
+        "-o".into(),
+        "ExitOnForwardFailure=yes".into(),
+
+        "-o".into(),
+        "ConnectTimeout=15".into(),
+        "-o".into(),
+        "ServerAliveInterval=15".into(),
+        "-o".into(),
+        "ServerAliveCountMax=3".into(),
+        "-o".into(),
+        "PermitLocalCommand=no".into(),
+        "-o".into(),
+        "RemoteCommand=none".into(),
+        "-o".into(),
+        "RequestTTY=no".into(),
+    ];
+    strict_host_key(&mut args);
+    args.extend([
+        "-L".into(),
+        format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}"),
+    ]);
+    if let Some(port) = target.port {
+        args.push("-p".into());
+        args.push(port.to_string());
+    }
+    args.push("--".into());
+    args.push(target.host.trim().to_string());
+    Ok(args)
 }
 
 /// Build the POSIX script that installs the guard (and any other extensions),
@@ -409,6 +763,71 @@ pub fn launch_script(target: &RemoteTarget, launch: &RemoteLaunch<'_>) -> Result
     Ok(script)
 }
 
+/// The supervisor binary's path in the login account's home.
+pub const SUPERVISOR_PATH: &str = "$HOME/.orbit-pi/bin/orbit-supervisor";
+
+/// A run id is also a directory name and a protocol identity. Keep it to
+/// characters that are safe in both a quoted shell word and a JSON string.
+pub fn validate_run_id(run_id: &str) -> Result<()> {
+    let mut chars = run_id.chars();
+    if run_id.is_empty()
+        || run_id.len() > 128
+        || !chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        bail!("invalid supervisor run id");
+    }
+    Ok(())
+}
+
+/// Launch a durable supervisor that owns the guarded pi child. The command
+/// returns only after the supervisor's socket accepts a connection; the SSH
+/// session that ran it can then close without stopping pi.
+pub fn supervisor_launch_script(
+    target: &RemoteTarget,
+    launch: &RemoteLaunch<'_>,
+    run_id: &str,
+) -> Result<String> {
+    validate_run_id(run_id)?;
+    let inner = launch_script(target, launch)?;
+    let trust = if launch.approve_project {
+        "trusted"
+    } else {
+        "untrusted"
+    };
+    Ok(format!(
+        "exec \"{SUPERVISOR_PATH}\" launch --run-dir \"$HOME/.orbit-pi/runs/{run_id}\" --run-id {run_id} --workspace {dir} --trust {trust} -- sh -c {inner}
+",
+        dir = shell_quote(&target.dir),
+        inner = shell_quote(&inner),
+    ))
+}
+
+/// Attach SSH stdio to an existing supervisor. The bridge never starts or
+/// stops pi; losing it only disconnects the transport.
+pub fn supervisor_bridge_script(run_id: &str) -> Result<String> {
+    validate_run_id(run_id)?;
+    Ok(format!(
+        "exec \"{SUPERVISOR_PATH}\" bridge --run-dir \"$HOME/.orbit-pi/runs/{run_id}\"
+"
+    ))
+}
+
+/// Install the supervisor from stdin without exposing credentials in argv or
+/// modifying an existing file in place. The caller supplies raw bytes.
+pub fn supervisor_install_script() -> &'static str {
+    r#"set -eu
+mkdir -p "$HOME/.orbit-pi/bin"
+tmp="$HOME/.orbit-pi/bin/.orbit-supervisor.$$"
+trap 'rm -f "$tmp"' EXIT HUP INT TERM
+cat > "$tmp"
+[ -s "$tmp" ] || { echo 'orbit: empty supervisor binary' >&2; exit 65; }
+chmod 700 "$tmp"
+mv -f "$tmp" "$HOME/.orbit-pi/bin/orbit-supervisor"
+trap - EXIT HUP INT TERM
+"#
+}
+
 /// Append one quoted heredoc per file, writing it into the shell directory
 /// expression `dir` (already quoted where it expands).
 fn write_files(script: &mut String, dir: &str, files: &[RemoteFile<'_>]) -> Result<()> {
@@ -468,6 +887,32 @@ pub fn probe_script(target: &RemoteTarget) -> Result<String> {
     ));
     script.push_str("printf '%s\\n' \"$out\" | tail -n 1\n");
     Ok(script)
+}
+
+/// Settings-only diagnostics. No agent launch, project loading, write test or
+/// update check. Keep tool stderr and help text out of the report.
+pub fn diagnostics_script(target: &RemoteTarget) -> Result<String> {
+    target.validate()?;
+    Ok(format!(
+        r#"set -eu
+printf '%s\n' '{PROBE_STARTED}'
+{node}export LC_ALL=C PI_CODING_AGENT_DIR=/dev/null PI_SKIP_VERSION_CHECK=1
+version=$("$PI" --version </dev/null 2>/dev/null) || version=unknown
+help=$("$PI" --no-approve --help </dev/null 2>/dev/null) || help=
+for flag in '--mode ' rpc '--extension' '--approve' '--no-approve'; do
+  case "$help" in *"$flag"*) ;; *) version=unsupported ;; esac
+done
+git_version=$(git --version 2>/dev/null) || git_version=missing
+git_version=${{git_version#git version }}
+space=directory
+if cd -- {dir} 2>/dev/null && [ -r . ] && [ -x . ] && [ -w . ]; then
+  space=$(df -Pk . 2>/dev/null | awk 'NR == 2 {{print $4}}') || space=unknown
+fi
+printf 'orbit-check:%s|%s|%s\n' "$version" "${{git_version%% *}}" "$space"
+"#,
+        node = node_on_path(),
+        dir = shell_quote(&target.dir),
+    ))
 }
 
 /// What [`probe_script`] prints before anything else.
@@ -701,7 +1146,7 @@ exec node -e {js} "$HOME/.orbit-pi/workflow.json" {id} {mode}
 /// Put the Node that runs the host's pi on `PATH`: pi's own directory (an
 /// npm or nvm install keeps `node` beside it), then the Node.js Orbit's
 /// installer unpacks. Exits 69 when there is none.
-fn node_on_path() -> String {
+pub fn node_on_path() -> String {
     format!(
         r#"{locate}node_bin="${{XDG_DATA_HOME:-$HOME/.local/share}}/pi-node/current/bin"
 if [ -x "$node_bin/node" ]; then PATH="$node_bin:$PATH"; export PATH; fi
@@ -786,6 +1231,279 @@ fail "$kind"
     ))
 }
 
+/// What [`transfer_inspect_script`] prints first; `key: value` lines follow.
+pub const TRANSFER_INSPECT_STARTED: &str = "orbit-transfer-inspect: started";
+/// Result lines from [`transfer_apply_script`]: `ok <head>` or
+/// `failed <kind>\t<detail>`.
+pub const TRANSFER_PREFIX: &str = "orbit-transfer: ";
+
+/// Read whether `dest` is a clean checkout, missing, empty, or not a
+/// repository. Read-only; `git` errors are reported as a `state:` line.
+pub fn transfer_inspect_script(dest: &str) -> Result<String> {
+    if !is_clone_destination(dest) {
+        bail!("`{dest}` is not a folder under ~ or an absolute path");
+    }
+    let dest = match dest.strip_prefix("~/") {
+        Some(rest) => format!("\"$HOME\"/{}", shell_quote(rest.trim_end_matches('/'))),
+        None => shell_quote(dest.trim_end_matches('/')),
+    };
+    Ok(format!(
+        r#"set -u
+printf '%s\n' '{TRANSFER_INSPECT_STARTED}'
+dest={dest}
+if [ ! -e "$dest" ]; then echo 'state: missing'; exit 0; fi
+if [ ! -d "$dest" ]; then echo 'state: not-dir'; exit 0; fi
+if [ ! -d "$dest/.git" ]; then
+  if [ -n "$(ls -A "$dest" 2>/dev/null)" ]; then echo 'state: not-empty'; else echo 'state: empty'; fi
+  exit 0
+fi
+command -v git >/dev/null 2>&1 || {{ echo 'state: git-missing'; exit 0; }}
+cd "$dest" 2>/dev/null || {{ echo 'state: unreadable'; exit 0; }}
+echo 'state: repo'
+printf 'branch: %s\n' "$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+printf 'head: %s\n' "$(git rev-parse HEAD 2>/dev/null || true)"
+if [ -n "$(git status --porcelain 2>/dev/null | head -n 1)" ]; then echo 'dirty: yes'; else echo 'dirty: no'; fi
+"#,
+        dest = dest,
+    ))
+}
+
+/// Apply a previewed transfer to `dest`, receiving JSON on stdin (see
+/// [`crate::remote::transfer_apply_script`]). Fresh checkouts are cloned or
+/// initialized in a private temp directory and moved into place only after
+/// the bundle, patch and selected files all succeed. Existing checkouts must
+/// be clean on the same branch and expected HEAD; a failed patch or file copy
+/// rolls the checkout back to its pre-transfer HEAD. Secrets never appear on
+/// the command line: the payload travels on stdin.
+pub fn transfer_apply_script(dest: &str) -> Result<String> {
+    if !is_clone_destination(dest) {
+        bail!("`{dest}` is not a folder under ~ or an absolute path");
+    }
+    let dest = match dest.strip_prefix("~/") {
+        Some(rest) => format!("\"$HOME\"/{}", shell_quote(rest.trim_end_matches('/'))),
+        None => shell_quote(dest.trim_end_matches('/')),
+    };
+    Ok(format!(
+        "set -eu\n{node}exec node -e {js} {dest}\n",
+        node = node_on_path(),
+        js = shell_quote(TRANSFER_APPLY_JS),
+        dest = dest,
+    ))
+}
+
+const TRANSFER_APPLY_JS: &str = r#"
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawnSync } = require("child_process");
+const dest = process.argv[1];
+const payload = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
+const tempDir = path.join(os.homedir(), ".orbit-pi", "transfers", String(process.pid) + "-" + Date.now());
+const state = { fresh: false, existing: false, repo: dest, preHead: null, written: [], moved: false, tempCheckout: null, finished: false };
+
+function runGit(args, cwd) {
+  const result = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (result.error) throw new Error(result.error.message);
+  if (result.status !== 0) {
+    const detail = String(result.stderr || result.stdout || "git failed").trim().split("\n").slice(-3).join(" | ");
+    throw new Error(detail || "git failed");
+  }
+  return String(result.stdout || "").trim();
+}
+function gitOk(args, cwd) {
+  try { runGit(args, cwd); return true; } catch { return false; }
+}
+function cleanupFiles() {
+  for (const rel of state.written) {
+    try { fs.rmSync(path.join(state.repo, rel), { force: true }); } catch {}
+  }
+  state.written = [];
+}
+function rollback() {
+  try {
+    if (state.fresh) {
+      if (state.moved) {
+        try { fs.rmSync(dest, { recursive: true, force: true }); } catch {}
+      }
+      if (state.tempCheckout) {
+        try { fs.rmSync(state.tempCheckout, { recursive: true, force: true }); } catch {}
+      }
+    } else if (state.existing && state.preHead) {
+      cleanupFiles();
+      try { runGit(["reset", "--hard", state.preHead], state.repo); } catch {}
+      // A clean checkout had no untracked paths when the transfer began, so
+      // anything untracked now was added by the patch or a selected file.
+      try {
+        const leftovers = runGit(["status", "--porcelain=v1", "-z", "--untracked-files=all"], state.repo);
+        for (const entry of leftovers.split("\0")) {
+          if (!entry.startsWith("?? ")) continue;
+          try { fs.rmSync(path.join(state.repo, entry.slice(3)), { force: true }); } catch {}
+        }
+      } catch {}
+    }
+  } catch {}
+}
+function finishFail(kind, detail) {
+  if (!state.finished) {
+    state.finished = true;
+    rollback();
+    let text = String(detail || "").replace(/[\r\n\t]+/g, " ").trim();
+    if (text.length > 300) text = text.slice(-300);
+    process.stdout.write("orbit-transfer: failed " + kind + (text ? "\t" + text : "") + "\n");
+  }
+}
+for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    if (!state.finished) {
+      state.finished = true;
+      rollback();
+    }
+    process.exit(1);
+  });
+}
+function decode(value) {
+  if (!value) return Buffer.alloc(0);
+  const bytes = Buffer.from(String(value), "base64");
+  return bytes;
+}
+function inside(root, candidate) {
+  const realRoot = fs.realpathSync(root);
+  let probe = candidate;
+  while (!fs.existsSync(probe)) probe = path.dirname(probe);
+  const real = fs.realpathSync(probe);
+  return real === realRoot || real.startsWith(realRoot + path.sep);
+}
+function writeSelected(root, file) {
+  const rel = String((file && file.path) || "");
+  if (!rel || path.isAbsolute(rel) || rel.includes("\0") || rel.split(/[\\/]/).includes("..")) {
+    throw new Error("invalid file path " + rel);
+  }
+  const target = path.join(root, rel);
+  if (fs.existsSync(target)) throw new Error("already exists: " + rel);
+  const dir = path.dirname(target);
+  fs.mkdirSync(dir, { recursive: true });
+  if (!inside(root, dir)) throw new Error("folder escapes the checkout: " + rel);
+  const bytes = decode(file.data);
+  const fd = fs.openSync(target, "wx", file.secret ? 0o600 : 0o644);
+  try {
+    fs.writeFileSync(fd, bytes);
+    fs.fsyncSync(fd);
+  } catch (error) {
+    try { fs.closeSync(fd); } catch {}
+    try { fs.rmSync(target, { force: true }); } catch {}
+    throw error;
+  }
+  fs.closeSync(fd);
+  return rel;
+}
+try {
+  if (!payload || typeof payload.branch !== "string" || !payload.branch) throw new Error("bad request");
+  fs.mkdirSync(tempDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(tempDir, 0o700);
+  const files = Array.isArray(payload.files) ? payload.files : [];
+  for (const file of files) {
+    const rel = String((file && file.path) || "");
+    if (!rel || path.isAbsolute(rel) || rel.includes("\0") || rel.split(/[\\/]/).includes("..")) {
+      finishFail("invalid-path", rel); process.exit(0);
+    }
+    if (fs.existsSync(path.join(dest, rel))) {
+      finishFail("exists", rel); process.exit(0);
+    }
+  }
+  const hasRepo = fs.existsSync(path.join(dest, ".git"));
+  if (hasRepo) {
+    state.existing = true;
+    if (runGit(["status", "--porcelain"], dest) !== "") { finishFail("dirty", "host checkout has changes"); process.exit(0); }
+    let branch = "";
+    try { branch = runGit(["symbolic-ref", "--quiet", "--short", "HEAD"], dest); } catch {}
+    if (branch !== payload.branch) { finishFail("divergent", "host is on " + (branch || "detached HEAD")); process.exit(0); }
+    const head = runGit(["rev-parse", "HEAD"], dest);
+    if (payload.expectedHead && head !== payload.expectedHead) { finishFail("divergent", "host HEAD changed"); process.exit(0); }
+    state.preHead = head;
+  } else {
+    if (fs.existsSync(dest) && (!fs.statSync(dest).isDirectory() || fs.readdirSync(dest).length)) {
+      finishFail("not-empty", "destination is not empty"); process.exit(0);
+    }
+    state.fresh = true;
+    state.tempCheckout = path.join(tempDir, "checkout");
+    if (payload.cloneUrl) {
+      runGit(["clone", "--quiet", "--", String(payload.cloneUrl), state.tempCheckout], tempDir);
+    } else {
+      fs.mkdirSync(state.tempCheckout, { recursive: true });
+      runGit(["init", "--quiet"], state.tempCheckout);
+    }
+  }
+  const repo = state.fresh ? state.tempCheckout : dest;
+  let bundleFile = null;
+  if (payload.bundle) {
+    bundleFile = path.join(tempDir, "transfer.bundle");
+    fs.writeFileSync(bundleFile, decode(payload.bundle), { mode: 0o600 });
+    runGit(["bundle", "verify", bundleFile], repo);
+  }
+  if (state.fresh) {
+    if (bundleFile) {
+      runGit(["fetch", "--quiet", bundleFile, "refs/heads/" + payload.branch], repo);
+      runGit(["checkout", "-B", payload.branch, "FETCH_HEAD"], repo);
+    } else if (payload.cloneUrl) {
+      if (!gitOk(["rev-parse", "--verify", "refs/heads/" + payload.branch], repo)) {
+        if (gitOk(["rev-parse", "--verify", "refs/remotes/origin/" + payload.branch], repo)) {
+          runGit(["checkout", "-b", payload.branch, "origin/" + payload.branch], repo);
+        } else {
+          finishFail("no-branch", payload.branch); process.exit(0);
+        }
+      } else {
+        runGit(["checkout", payload.branch], repo);
+      }
+    } else {
+      runGit(["symbolic-ref", "HEAD", "refs/heads/" + payload.branch], repo);
+    }
+  } else if (bundleFile) {
+    runGit(["fetch", "--quiet", bundleFile, "refs/heads/" + payload.branch], repo);
+    try {
+      runGit(["merge", "--ff-only", "FETCH_HEAD"], repo);
+    } catch (error) {
+      finishFail("divergent", error.message); process.exit(0);
+    }
+  }
+  if (payload.patch) {
+    const patchFile = path.join(tempDir, "transfer.patch");
+    fs.writeFileSync(patchFile, decode(payload.patch), { mode: 0o600 });
+    try {
+      runGit(["apply", "--check", patchFile], repo);
+      runGit(["apply", patchFile], repo);
+    } catch (error) {
+      finishFail("conflict", error.message); process.exit(0);
+    }
+  }
+  for (const file of files) {
+    try { state.written.push(writeSelected(repo, file)); }
+    catch (error) { finishFail("file", error.message); process.exit(0); }
+  }
+  if (state.fresh) {
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    if (fs.existsSync(dest)) fs.rmdirSync(dest);
+    fs.renameSync(state.tempCheckout, dest);
+    state.moved = true;
+    state.tempCheckout = null;
+    state.repo = dest;
+  }
+  state.finished = true;
+  let head = "none";
+  try { head = runGit(["rev-parse", "HEAD"], dest); } catch {}
+  process.stdout.write("orbit-transfer: ok " + head + "\n");
+} catch (error) {
+  finishFail("failed", error && error.message ? error.message : String(error));
+} finally {
+  try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {}
+}
+"#;
+
 /// The JavaScript [`copy_files_script`] runs with the host's Node: read a
 /// JSON list of `{path, data}` (base64) from stdin and write each file under
 /// the project, 0600, through a temp file and a rename. A path that is
@@ -865,12 +1583,14 @@ const limit = Number(process.argv[2]) || 300;
 const HUGE = 16 * 1024 * 1024;
 const files = [];
 let groups = [];
-try { groups = fs.readdirSync(root, { withFileTypes: true }); } catch (error) { groups = []; }
+try { groups = fs.readdirSync(root, { withFileTypes: true }); }
+catch (error) { if (error.code !== "ENOENT") throw error; }
 for (const group of groups) {
   if (!group.isDirectory()) continue;
   const dir = path.join(root, group.name);
   let names = [];
-  try { names = fs.readdirSync(dir); } catch (error) { names = []; }
+  try { names = fs.readdirSync(dir); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
   for (const name of names) {
     if (!name.endsWith(".jsonl")) continue;
     const file = path.join(dir, name);
@@ -948,6 +1668,244 @@ pub fn list_sessions_script(limit: usize) -> String {
     )
 }
 
+/// Delete one session file from the host's pi store. Only an absolute
+/// `.jsonl` path under the store's `sessions/` directory is accepted, so a
+/// stale or hostile list row can never reach an unrelated file.
+pub fn delete_session_script(path: &str) -> Result<String> {
+    let plain = !path.is_empty()
+        && path.len() <= 4096
+        && path.starts_with('/')
+        && path.ends_with(".jsonl")
+        && !path.chars().any(|c| c.is_control())
+        && !path.split('/').any(|part| part == "..");
+    if !plain {
+        bail!("invalid remote session path");
+    }
+    let quoted = shell_quote(path);
+    Ok(format!(
+        "set -eu\nroot=\"${{PI_CODING_AGENT_DIR:-$HOME/.pi/agent}}/sessions\"\ncase {quoted} in \"$root\"/*) ;; *) echo 'orbit: session path is outside the host store' >&2; exit 67 ;; esac\n[ -f {quoted} ] || {{ echo 'orbit: session file not found' >&2; exit 66; }}\nrm -f -- {quoted}\n"
+    ))
+}
+
+/// Read the host-side state that the Permissions, Skills, Plugins and MCP
+/// pages describe. Read-only: one JSON document with the raw access rules,
+/// skill folders, package sources and MCP server names. Project files are read
+/// from `project`, the host directory the session runs in.
+pub fn machine_inventory_script(project: &str) -> Result<String> {
+    if !project.starts_with('/') || project.chars().any(char::is_control) {
+        bail!("invalid remote project directory");
+    }
+    Ok(format!(
+        "set -eu\n{node}exec node -e {js} \"${{PI_CODING_AGENT_DIR:-$HOME/.pi/agent}}\" {project}\n",
+        node = node_on_path(),
+        js = shell_quote(MACHINE_INVENTORY_JS),
+        project = shell_quote(project),
+    ))
+}
+
+const MACHINE_INVENTORY_JS: &str = r#"
+const fs = require('fs');
+const path = require('path');
+const [root, project] = process.argv.slice(1);
+const read = file => {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+};
+const rulesFile = path.join(process.env.HOME, '.orbit-pi', 'access-rules.json');
+let rules = null, rulesInvalid = false;
+try {
+  const raw = fs.readFileSync(rulesFile, 'utf8');
+  try { rules = JSON.parse(raw); } catch { rulesInvalid = true; }
+} catch {}
+const scopes = raw => raw === 'any' || raw === 'session' || (typeof raw === 'string' && raw.startsWith('agent:') && raw.length > 6);
+if (rules !== null) {
+  rulesInvalid = !rules || rules.version !== 1 || !Array.isArray(rules.rules) || rules.rules.length > 200
+    || !rules.rules.every(rule => rule && scopes(rule.scope)
+      && ['read','edit','exec','net','mcp','delegate','other','any'].includes(rule.target)
+      && ['allow','ask','deny'].includes(rule.action)
+      && typeof rule.pattern === 'string' && [...rule.pattern].length <= 200);
+}
+const out = { rules, rulesInvalid, skills: [], packages: [], mcp: [], warnings: [] };
+const skillRoots = [
+  ['user', path.join(root, 'skills')],
+  ['project', path.join(project, '.pi', 'skills')],
+  ['project', path.join(project, '.agents', 'skills')],
+];
+const seen = new Set();
+for (const [scope, dir] of skillRoots) {
+  let names = [];
+  try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+  for (const entry of names) {
+    if (!entry.isDirectory()) continue;
+    const file = path.join(dir, entry.name);
+    try { if (!fs.statSync(path.join(file, 'SKILL.md')).isFile()) continue; } catch { continue; }
+    if (seen.has(file)) continue;
+    seen.add(file);
+    out.skills.push({ name: entry.name, path: file, scope });
+  }
+}
+for (const [scope, file] of [
+  ['user', path.join(root, 'settings.json')],
+  ['project', path.join(project, '.pi', 'settings.json')],
+]) {
+  const doc = read(file);
+  if (!doc) continue;
+  const entries = Array.isArray(doc.packages) ? doc.packages : [];
+  for (const entry of entries) {
+    const source = typeof entry === 'string' ? entry : entry && typeof entry.source === 'string' ? entry.source : null;
+    if (!source) continue;
+    out.packages.push({ source, scope, enabled: !(entry && typeof entry === 'object' && entry.autoload === false) });
+  }
+}
+for (const [scope, file] of [
+  ['user', path.join(root, 'mcp.json')],
+  ['project', path.join(project, '.pi', 'mcp.json')],
+]) {
+  const doc = read(file);
+  const servers = doc && doc.mcpServers && typeof doc.mcpServers === 'object' ? doc.mcpServers : {};
+  for (const name of Object.keys(servers)) out.mcp.push({ name, scope });
+}
+process.stdout.write(JSON.stringify(out));
+"#;
+
+/// Replace the host's `~/.orbit-pi/access-rules.json` with the JSON supplied on
+/// stdin, after Node validates its shape. Written through a 0600 temp file and
+/// a rename, so a failed import cannot leave the guard a partial policy.
+pub fn write_permissions_script() -> Result<String> {
+    Ok(format!(
+        r#"set -eu
+mkdir -p "$HOME/.orbit-pi"
+path="$HOME/.orbit-pi/access-rules.json"
+tmp="$path.$$"
+trap 'rm -f "$tmp"' EXIT HUP INT TERM
+cat > "$tmp"
+chmod 600 "$tmp"
+{node}node -e {js} "$tmp"
+mv -f "$tmp" "$path"
+trap - EXIT HUP INT TERM
+"#,
+        node = node_on_path(),
+        js = shell_quote(MACHINE_RULES_VALIDATE_JS),
+    ))
+}
+
+const MACHINE_RULES_VALIDATE_JS: &str = r#"
+const fs = require('fs');
+const doc = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+const scopes = raw => raw === 'any' || raw === 'session' || (typeof raw === 'string' && raw.startsWith('agent:') && raw.length > 6);
+if (!doc || doc.version !== 1 || !Array.isArray(doc.rules) || doc.rules.length > 200) process.exit(65);
+const ok = doc.rules.every(rule => rule && typeof rule === 'object'
+  && scopes(rule.scope)
+  && ['read','edit','exec','net','mcp','delegate','other','any'].includes(rule.target)
+  && ['allow','ask','deny'].includes(rule.action)
+  && typeof rule.pattern === 'string' && [...rule.pattern].length <= 200);
+if (!ok) process.exit(65);
+"#;
+
+/// Largest file one remote attachment may carry. The host script refuses a
+/// larger advertised size; the app also checks before spawning ssh.
+pub const REMOTE_ATTACHMENT_MAX_BYTES: u64 = 25 * 1024 * 1024;
+
+fn validate_attachment_token(token: &str) -> Result<()> {
+    if token.is_empty()
+        || token.len() > 64
+        || token == "."
+        || token == ".."
+        || !token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        bail!("invalid attachment session token");
+    }
+    Ok(())
+}
+
+fn validate_attachment_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name.chars().count() > 200
+        || name == "."
+        || name == ".."
+        || name
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c.is_control())
+    {
+        bail!("invalid attachment name");
+    }
+    Ok(())
+}
+
+/// Receive one attachment on the host's private
+/// `~/.orbit-pi/attachments/<token>/` directory through ssh stdin. The bytes
+/// are read and bounded before any host file is created; the final name gets
+/// a `-2`, `-3`, … suffix when needed and is created with `O_EXCL` at 0600.
+pub fn upload_attachment_script(token: &str, name: &str, size: u64) -> Result<String> {
+    validate_attachment_token(token)?;
+    validate_attachment_name(name)?;
+    if size == 0 || size > REMOTE_ATTACHMENT_MAX_BYTES {
+        bail!("attachment size is outside the allowed range");
+    }
+    Ok(format!(
+        "set -eu\n{node}exec node -e {js} \"${{HOME}}/.orbit-pi/attachments/{token}\" {name} {size}\n",
+        node = node_on_path(),
+        js = shell_quote(UPLOAD_ATTACHMENT_JS),
+        name = shell_quote(name),
+        size = size,
+    ))
+}
+
+const UPLOAD_ATTACHMENT_JS: &str = r#"
+const fs = require('fs');
+const path = require('path');
+const [dir, name, sizeArg] = process.argv.slice(1);
+const size = Number(sizeArg);
+if (!Number.isSafeInteger(size) || size <= 0 || size > 26214400) process.exit(65);
+if (name !== path.basename(name) || name === '.' || name === '..' || /[\/\\\x00-\x1f]/.test(name)) process.exit(65);
+const bytes = Buffer.alloc(size);
+for (let offset = 0; offset < size;) {
+  const count = fs.readSync(0, bytes, offset, size - offset, null);
+  if (!count) throw new Error('orbit: truncated attachment upload');
+  offset += count;
+}
+fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+fs.chmodSync(dir, 0o700);
+const ext = path.extname(name);
+const stem = name.slice(0, name.length - ext.length) || name;
+for (let n = 1; n <= 1000; n++) {
+  const candidate = n === 1 ? name : `${stem}-${n}${ext}`;
+  const file = path.join(dir, candidate);
+  let fd = null;
+  try {
+    fd = fs.openSync(file, 'wx', 0o600);
+  } catch (error) {
+    if (error.code === 'EEXIST') continue;
+    throw error;
+  }
+  try {
+    fs.writeFileSync(fd, bytes);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+  } catch (error) {
+    if (fd !== null) { try { fs.closeSync(fd); } catch {} }
+    try { fs.unlinkSync(file); } catch {}
+    throw error;
+  }
+  process.stdout.write(JSON.stringify({ path: file, name: candidate, size }));
+  process.exit(0);
+}
+throw new Error('orbit: too many attachment name collisions');
+"#;
+
+/// Remove one previously uploaded attachment by its validated name. Used only
+/// when a completed upload was cancelled or its chip was removed before send.
+pub fn delete_attachment_script(token: &str, name: &str) -> Result<String> {
+    validate_attachment_token(token)?;
+    validate_attachment_name(name)?;
+    Ok(format!(
+        "set -eu\ndir=\"$HOME/.orbit-pi/attachments/{token}\"\nrm -f -- \"$dir\"/{name}\n",
+        name = shell_quote(name),
+    ))
+}
+
 /// What [`git_status_script`] prints first; `key: value` lines follow.
 pub const GIT_STATUS_STARTED: &str = "orbit-git: started";
 
@@ -975,6 +1933,7 @@ pub fn git_status_script(target: &RemoteTarget) -> Result<String> {
         ("root", "git rev-parse --show-toplevel"),
         ("branch", "git branch --show-current"),
         ("head", "git log -1 --format='%h %s'"),
+        ("head_sha", "git rev-parse HEAD"),
         (
             "upstream",
             "git rev-parse --abbrev-ref --symbolic-full-name '@{u}'",
@@ -992,6 +1951,581 @@ pub fn git_status_script(target: &RemoteTarget) -> Result<String> {
     }
     Ok(script)
 }
+
+/// What [`git_changes_script`] prints before its single JSON line.
+pub const GIT_CHANGES_STARTED: &str = "orbit-git-changes: started";
+
+/// Whether `path` is a repository-relative path the git scripts may pass to
+/// git: not absolute, no `..` segment, no control characters, no leading `-`
+/// (which git would read as an option).
+pub fn is_repo_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 4096
+        && !path.starts_with(['/', '-'])
+        && !path.chars().any(char::is_control)
+        && !path.split('/').any(|part| part == ".." || part == ".")
+}
+
+fn quote_repo_paths(paths: &[String]) -> Result<Vec<String>> {
+    if paths.is_empty() {
+        bail!("no paths selected");
+    }
+    if paths.len() > 500 {
+        bail!("too many paths selected");
+    }
+    paths
+        .iter()
+        .map(|path| {
+            if !is_repo_path(path) {
+                bail!("`{path}` is not a repository-relative path");
+            }
+            Ok(shell_quote(path))
+        })
+        .collect()
+}
+
+/// List every changed path with its index and worktree status letters, so the
+/// Git page can offer per-path staging. Read-only (`--porcelain -z`).
+pub fn git_changes_script(target: &RemoteTarget) -> Result<String> {
+    target.validate()?;
+    Ok(format!(
+        "set -eu\nprintf '%s\\n' '{GIT_CHANGES_STARTED}'\n{node}cd -- {dir}\nexec node -e {js}\n",
+        node = node_on_path(),
+        dir = shell_quote(&target.dir),
+        js = shell_quote(GIT_CHANGES_JS),
+    ))
+}
+
+const GIT_CHANGES_JS: &str = r#"
+const { spawnSync } = require("child_process");
+const run = (args) => spawnSync("git", args, {
+  encoding: "utf8",
+  env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+  maxBuffer: 8 * 1024 * 1024,
+});
+const status = run(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+if (status.error || status.status !== 0) {
+  console.log(JSON.stringify({ repo: false, changes: [] }));
+  process.exit(0);
+}
+// `--numstat -z`: "adds<TAB>deletes<TAB>path" per entry; a rename adds two NUL
+// fields (source then destination), and a binary file reports "-" counts.
+const numstat = (args) => {
+  const out = run(args);
+  const map = new Map();
+  if (out.error || out.status !== 0) return map;
+  const fields = String(out.stdout || "").split("\0");
+  for (let i = 0; i < fields.length; i++) {
+    const entry = fields[i];
+    if (!entry) continue;
+    const parts = entry.split("\t");
+    if (parts.length < 3) continue;
+    const [adds, dels, head] = parts;
+    let path = head;
+    if (head === "") {
+      const destination = fields[i + 2];
+      i += 2;
+      if (!destination) continue;
+      path = destination;
+    }
+    const count = (value) => (value === "-" ? 0 : Number(value) || 0);
+    map.set(path, [count(adds), count(dels)]);
+  }
+  return map;
+};
+const stagedStats = numstat(["diff", "--cached", "--numstat", "-z"]);
+const unstagedStats = numstat(["diff", "--numstat", "-z"]);
+const parts = String(status.stdout || "").split("\0");
+const changes = [];
+for (let i = 0; i < parts.length; i++) {
+  const entry = parts[i];
+  if (!entry || entry.length < 4) continue;
+  const index = entry[0];
+  const worktree = entry[1];
+  let path = entry.slice(3);
+  let orig = null;
+  if (index === "R" || index === "C" || worktree === "R" || worktree === "C") {
+    orig = entry.slice(3);
+    path = parts[i + 1];
+    i++;
+    if (!path) continue;
+  }
+  const staged = stagedStats.get(path) || [0, 0];
+  const unstaged = unstagedStats.get(path) || [0, 0];
+  changes.push({
+    path,
+    orig,
+    index,
+    worktree,
+    stagedAdditions: staged[0],
+    stagedDeletions: staged[1],
+    unstagedAdditions: unstaged[0],
+    unstagedDeletions: unstaged[1],
+  });
+  if (changes.length >= 500) break;
+}
+console.log(JSON.stringify({ repo: true, changes }));
+"#;
+
+/// Result prefix for staging, commit and push scripts: `ok <detail>` or
+/// `failed <kind>\t<detail>`.
+pub const GIT_WRITE_PREFIX: &str = "orbit-git-write: ";
+
+/// Stage or unstage exactly the selected paths. `staged = true` runs
+/// `git add -A --`; unstage restores from the index, falling back to
+/// `git rm --cached` in a repository with no commits yet.
+pub fn git_stage_script(target: &RemoteTarget, paths: &[String], staged: bool) -> Result<String> {
+    target.validate()?;
+    let quoted = quote_repo_paths(paths)?.join(" ");
+    let action = if staged {
+        format!("git add -A -- {quoted}")
+    } else {
+        format!(
+            "git restore --staged -- {quoted} 2>/dev/null || git rm -r --cached --quiet -- {quoted} >/dev/null 2>&1"
+        )
+    };
+    Ok(format!(
+        r#"set -u
+cd -- {dir} 2>/dev/null || {{ echo '{GIT_WRITE_PREFIX}failed dir-missing'; exit 0; }}
+say() {{ printf '%s%s\n' '{GIT_WRITE_PREFIX}' "$1"; }}
+command -v git >/dev/null 2>&1 || {{ say 'failed git-missing'; exit 0; }}
+out=$({action} 2>&1) || {{
+  printf '%s\n' "$out" | tail -n 3 | while IFS= read -r line; do say "detail $line"; done
+  say 'failed stage'
+  exit 0
+}}
+say 'ok staged'
+"#,
+        dir = shell_quote(&target.dir),
+    ))
+}
+
+/// Commit the staged index with `message` supplied on **stdin** (never argv),
+/// refusing when the host branch or HEAD moved since the page was read.
+pub fn git_commit_script(
+    target: &RemoteTarget,
+    branch: &str,
+    expected_head: &str,
+    include_unstaged: bool,
+) -> Result<String> {
+    target.validate()?;
+    if !is_branch_name(branch) {
+        bail!("`{branch}` is not a valid branch name");
+    }
+    if expected_head.len() < 7 || !expected_head.chars().all(|c| c.is_ascii_hexdigit()) {
+        bail!("`{expected_head}` is not a commit hash");
+    }
+    Ok(format!(
+        r#"set -u
+say() {{ printf '%s%s\n' '{GIT_WRITE_PREFIX}' "$1"; }}
+cd -- {dir} 2>/dev/null || {{ say 'failed dir-missing'; exit 0; }}
+command -v git >/dev/null 2>&1 || {{ say 'failed git-missing'; exit 0; }}
+tmp=$(mktemp "${{TMPDIR:-/tmp}}/orbit-commit.XXXXXX") || {{ say 'failed temp'; exit 0; }}
+trap 'rm -f "$tmp"' EXIT HUP INT TERM
+cat > "$tmp"
+branch=$(git branch --show-current 2>/dev/null)
+[ "$branch" = {branch} ] || {{ say "failed branch-changed $branch"; exit 0; }}
+head=$(git rev-parse HEAD 2>/dev/null)
+case "$head" in {expected_head}*) ;; *) say 'failed head-changed'; exit 0 ;; esac
+if [ "{all}" = "" ]; then
+  git diff --cached --quiet 2>/dev/null && {{ say 'failed nothing-staged'; exit 0; }}
+else
+  [ -n "$(git status --porcelain 2>/dev/null | head -n 1)" ] || {{ say 'failed nothing-staged'; exit 0; }}
+fi
+if out=$(git commit {all}-F "$tmp" 2>&1); then
+  sha=$(git rev-parse --short HEAD 2>/dev/null)
+  say "ok $sha"
+  exit 0
+fi
+printf '%s\n' "$out" | tail -n 6 | while IFS= read -r line; do say "detail $line"; done
+say 'failed commit'
+"#,
+        dir = shell_quote(&target.dir),
+        branch = shell_quote(branch),
+        expected_head = expected_head,
+        all = if include_unstaged { "-a " } else { "" },
+    ))
+}
+
+/// Stage every change on the host (`git add -A`).
+pub fn git_stage_all_script(target: &RemoteTarget) -> Result<String> {
+    target.validate()?;
+    Ok(format!(
+        r#"set -u
+say() {{ printf '%s%s
+' '{GIT_WRITE_PREFIX}' "$1"; }}
+cd -- {dir} 2>/dev/null || {{ say 'failed dir-missing'; exit 0; }}
+command -v git >/dev/null 2>&1 || {{ say 'failed git-missing'; exit 0; }}
+if out=$(git add -A 2>&1); then say 'ok staged'; exit 0; fi
+printf '%s
+' "$out" | tail -n 3 | while IFS= read -r line; do say "detail $line"; done
+say 'failed stage'
+"#,
+        dir = shell_quote(&target.dir),
+    ))
+}
+
+/// Unstage everything on the host, keeping the working tree.
+pub fn git_unstage_all_script(target: &RemoteTarget) -> Result<String> {
+    target.validate()?;
+    Ok(format!(
+        r#"set -u
+say() {{ printf '%s%s
+' '{GIT_WRITE_PREFIX}' "$1"; }}
+cd -- {dir} 2>/dev/null || {{ say 'failed dir-missing'; exit 0; }}
+command -v git >/dev/null 2>&1 || {{ say 'failed git-missing'; exit 0; }}
+if out=$(git reset --mixed -q HEAD 2>&1 || git rm -r --cached --quiet . 2>&1); then say 'ok unstaged'; exit 0; fi
+printf '%s
+' "$out" | tail -n 3 | while IFS= read -r line; do say "detail $line"; done
+say 'failed unstage'
+"#,
+        dir = shell_quote(&target.dir),
+    ))
+}
+
+/// Discard worktree changes for exactly `paths`, or every unstaged change when
+/// `paths` is empty. A tracked path is restored from the index; an untracked
+/// path has no committed version, so it is removed.
+pub fn git_discard_script(target: &RemoteTarget, paths: &[String]) -> Result<String> {
+    target.validate()?;
+    // Matches the local panel: restore tracked files from the index, then
+    // remove the untracked files the working tree added.
+    let action = match paths.is_empty() {
+        true => "git restore --worktree -- . 2>/dev/null || true\ngit clean -fdq".to_string(),
+        false => {
+            let quoted = quote_repo_paths(paths)?.join(" ");
+            format!(
+                "tracked=''\nuntracked=''\nfor p in {quoted}; do\n  if git ls-files --error-unmatch -- \"$p\" >/dev/null 2>&1; then tracked=\"$tracked $p\"; else untracked=\"$untracked $p\"; fi\ndone\n[ -z \"$tracked\" ] || git restore --worktree -- $tracked || exit 1\n[ -z \"$untracked\" ] || rm -f -- $untracked"
+            )
+        }
+    };
+    Ok(format!(
+        r#"set -u
+say() {{ printf '%s%s\n' '{GIT_WRITE_PREFIX}' "$1"; }}
+cd -- {dir} 2>/dev/null || {{ say 'failed dir-missing'; exit 0; }}
+command -v git >/dev/null 2>&1 || {{ say 'failed git-missing'; exit 0; }}
+if out=$({{
+{action}
+}} 2>&1); then say 'ok discarded'; exit 0; fi
+printf '%s\n' "$out" | tail -n 3 | while IFS= read -r line; do say "detail $line"; done
+say 'failed discard'
+"#,
+        dir = shell_quote(&target.dir),
+    ))
+}
+
+/// Push the host's current HEAD to `branch` on `remote`, refusing a moved
+/// branch or HEAD. Never forces; `GIT_TERMINAL_PROMPT=0` keeps a missing
+/// host credential from hanging the SSH channel.
+pub fn git_push_script(
+    target: &RemoteTarget,
+    branch: &str,
+    remote: &str,
+    expected_head: &str,
+    set_upstream: bool,
+) -> Result<String> {
+    target.validate()?;
+    if !is_branch_name(branch) {
+        bail!("`{branch}` is not a valid branch name");
+    }
+    if remote.is_empty()
+        || remote.starts_with('-')
+        || remote.len() > 64
+        || !remote
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        bail!("`{remote}` is not a remote name");
+    }
+    if expected_head.len() < 7 || !expected_head.chars().all(|c| c.is_ascii_hexdigit()) {
+        bail!("`{expected_head}` is not a commit hash");
+    }
+    let upstream = if set_upstream { "--set-upstream " } else { "" };
+    Ok(format!(
+        r#"set -u
+say() {{ printf '%s%s\n' '{GIT_WRITE_PREFIX}' "$1"; }}
+cd -- {dir} 2>/dev/null || {{ say 'failed dir-missing'; exit 0; }}
+command -v git >/dev/null 2>&1 || {{ say 'failed git-missing'; exit 0; }}
+branch=$(git branch --show-current 2>/dev/null)
+[ "$branch" = {branch} ] || {{ say "failed branch-changed $branch"; exit 0; }}
+head=$(git rev-parse HEAD 2>/dev/null)
+case "$head" in {expected_head}*) ;; *) say 'failed head-changed'; exit 0 ;; esac
+remote_name={remote}
+git remote get-url "$remote_name" >/dev/null 2>&1 || {{ say 'failed remote-missing'; exit 0; }}
+export GIT_TERMINAL_PROMPT=0
+if out=$(git push {upstream}"$remote_name" "HEAD:refs/heads/$branch" 2>&1); then
+  say "ok $remote_name/$branch"
+  exit 0
+fi
+printf '%s\n' "$out" | tail -n 6 | while IFS= read -r line; do say "detail $line"; done
+case "$out" in
+  *"pre-receive hook declined"*|*"hook declined"*) say 'failed hook' ;;
+  *rejected*|*"non-fast-forward"*|*"fetch first"*|*"Updates were rejected"*) say 'failed rejected' ;;
+  *"Authentication failed"*|*"could not read Username"*|*"Permission denied"*|*"terminal prompts disabled"*) say 'failed auth' ;;
+  *) say 'failed push' ;;
+esac
+"#,
+        dir = shell_quote(&target.dir),
+        branch = shell_quote(branch),
+        remote = shell_quote(remote),
+        expected_head = expected_head,
+    ))
+}
+
+/// What [`list_files_script`] prints before its single JSON result line.
+pub const FILES_STARTED: &str = "orbit-files: started";
+
+/// List existing regular files relative to the session directory, including
+/// dotfiles. The result is `{files, truncated}`; Git supplies the ignore rules
+/// in a worktree, otherwise a bounded walk skips metadata and dependencies.
+pub fn list_files_script(target: &RemoteTarget) -> Result<String> {
+    target.validate()?;
+    Ok(format!(
+        "set -eu\nprintf '%s\\n' '{FILES_STARTED}'\n{node}cd -- {dir}\nexec node -e {js}\n",
+        node = node_on_path(),
+        dir = shell_quote(&target.dir),
+        js = shell_quote(LIST_FILES_JS),
+    ))
+}
+
+const LIST_FILES_JS: &str = r#"
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const maxBytes = 2 * 1024 * 1024, maxDepth = 24;
+const files = new Set();
+let entries = 50000, truncated = false;
+let remaining = maxBytes - Buffer.byteLength(JSON.stringify({ files: [], truncated }));
+
+function add(file) {
+  if (files.has(file)) return true;
+  remaining -= Buffer.byteLength(JSON.stringify(file)) + (files.size ? 1 : 0);
+  if (remaining < 0) return false;
+  files.add(file);
+  return true;
+}
+
+// A cached path can have been deleted or replaced by a symlink, including
+// any of its parent directories. Never stat through such a parent.
+function fromGit(output) {
+  let start = 0;
+  while (start < output.length) {
+    const end = output.indexOf(0, start);
+    if (end < 0 || --entries < 0) return false;
+    const raw = output.subarray(start, end);
+    start = end + 1;
+    const file = raw.toString();
+    if (!Buffer.from(file).equals(raw) || file.includes('\\')) continue;
+    const parts = file.split('/');
+    if (parts.length > maxDepth) { truncated = true; continue; }
+    if (parts.some(p => !p || p === '.' || p === '..')) continue;
+    let path = '';
+    for (const part of parts) {
+      path = path ? path + '/' + part : part;
+      const stat = fs.lstatSync(path, { throwIfNoEntry: false });
+      if (path === file && stat?.isFile() && !add(file)) return false;
+      if (!stat?.isDirectory()) break;
+    }
+  }
+  return true;
+}
+
+const skip = new Set(['.git', '.hg', '.svn', '.jj', '.ds_store', 'thumbs.db',
+  'node_modules', 'target', 'vendor', '.venv', '__pycache__']);
+function walk(prefix, depth) {
+  // Read incrementally: even a single directory may exceed the entire budget.
+  const dir = fs.opendirSync(prefix || '.', { encoding: 'buffer' });
+  try {
+    for (let entry; (entry = dir.readSync());) {
+      if (--entries < 0) return false;
+      const name = entry.name.toString();
+      if (!Buffer.from(name).equals(entry.name) || name.includes('\\') || skip.has(name.toLowerCase())) continue;
+      const file = prefix + name;
+      if (entry.isFile() && !add(file)) return false;
+      if (entry.isDirectory()) {
+        if (depth === maxDepth) truncated = true;
+        else if (!walk(file + '/', depth + 1)) return false;
+      }
+    }
+    return true;
+  } finally { dir.closeSync(); }
+}
+
+const git = spawnSync('git', ['-c', 'core.fsmonitor=false', 'ls-files', '-z',
+  '--cached', '--others', '--exclude-standard', '--', '.'], {
+  env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
+  maxBuffer: maxBytes, timeout: 15000, stdio: ['ignore', 'pipe', 'pipe']
+});
+if (git.error?.code === 'ENOENT' || (git.status === 128 && git.stderr.toString().startsWith('fatal: not a git repository'))) {
+  if (!walk('', 1)) truncated = true;
+} else {
+  // On overflow keep only complete NUL records, never retry without ignores.
+  if (git.error?.code === 'ENOBUFS') truncated = true;
+  else if (git.error) throw git.error;
+  else if (git.status !== 0) throw new Error(git.stderr.toString().slice(0, 512));
+  if (!fromGit(git.stdout)) truncated = true;
+}
+console.log(JSON.stringify({ files: [...files].sort(), truncated }));
+"#;
+
+/// What [`read_file_script`] prints before its single JSON result line.
+pub const FILE_STARTED: &str = "orbit-file: started";
+
+/// Read a session-relative regular file as `{size, base64}`. Files larger
+/// than 2 MiB return only their size and an empty base64 string.
+pub fn read_file_script(target: &RemoteTarget, relative: &str) -> Result<String> {
+    target.validate()?;
+    if relative.len() > 4096
+        || relative.contains(['\0', '\\'])
+        || relative.split('/').any(|p| matches!(p, "" | "." | ".."))
+    {
+        bail!("expected a file path relative to the remote session");
+    }
+    Ok(format!(
+        "set -eu\nprintf '%s\\n' '{FILE_STARTED}'\n{node}cd -- {dir}\nexec node -e {js} -- {file}\n",
+        node = node_on_path(),
+        dir = shell_quote(&target.dir),
+        js = shell_quote(READ_FILE_JS),
+        file = shell_quote(relative),
+    ))
+}
+
+const READ_FILE_JS: &str = r#"
+const fs = require('node:fs');
+const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+const parts = process.argv[1].split('/');
+const file = parts.pop();
+// Pin each parent before advancing the cwd. A rename or symlink swap must
+// not redirect the next component between checking it and opening it.
+for (const part of parts) {
+  const fd = fs.openSync(part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  try {
+    const parent = fs.fstatSync(fd, { bigint: true });
+    process.chdir(part);
+    const cwd = fs.statSync('.', { bigint: true });
+    if (cwd.dev !== parent.dev || cwd.ino !== parent.ino) throw new Error('Directory changed');
+  } finally { fs.closeSync(fd); }
+}
+if (!fs.lstatSync(file).isFile()) throw new Error('Not a regular file');
+const fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+try {
+  const stat = fs.fstatSync(fd);
+  if (!stat.isFile()) throw new Error('Not a regular file');
+  const size = stat.size;
+  const data = Buffer.alloc(size <= 2 * 1024 * 1024 ? size : 0);
+  for (let offset = 0; offset < data.length;) {
+    const n = fs.readSync(fd, data, offset, data.length - offset, offset);
+    if (!n) throw new Error('File changed while reading');
+    offset += n;
+  }
+  console.log(JSON.stringify({ size, base64: data.toString('base64') }));
+} finally { fs.closeSync(fd); }
+"#;
+
+/// What [`review_script`] prints before its single JSON result line.
+pub const REVIEW_STARTED: &str = "orbit-review: started";
+
+/// Collect root-relative staged and unstaged review sections without refreshing
+/// the host index. Untracked files belong to the unstaged section.
+pub fn review_script(target: &RemoteTarget) -> Result<String> {
+    target.validate()?;
+    Ok(format!(
+        "set -eu\nprintf '%s\\n' '{REVIEW_STARTED}'\ncd -- {dir}\nexport GIT_OPTIONAL_LOCKS=0\n{node}exec node -e {js}\n",
+        dir = shell_quote(&target.dir),
+        node = node_on_path(),
+        js = shell_quote(REVIEW_JS),
+    ))
+}
+
+const REVIEW_JS: &str = r#"
+const { spawnSync } = require('node:child_process');
+const { lstatSync } = require('node:fs');
+const limit = 2 * 1024 * 1024;
+const section = () => ({ numstat: '', patch: '' });
+const result = { staged: section(), unstaged: section(), truncated: false };
+let remaining = limit - Buffer.byteLength(JSON.stringify(result));
+
+function git(args, noIndex = false) {
+  const run = spawnSync('git', ['-c', 'core.quotePath=false', ...args], {
+    maxBuffer: limit, stdio: ['ignore', 'pipe', 'inherit']
+  });
+  if (run.error?.code === 'ENOBUFS') result.truncated = true;
+  else if (run.error) throw run.error;
+  else if (run.status !== 0 && !(noIndex && run.status === 1)) {
+    throw new Error(`git ${args[0]} failed (${run.signal || run.status})`);
+  }
+  return run.stdout.toString('utf8');
+}
+
+// Budget escaped bytes on the wire, keeping only complete lines.
+function append(out, key, text) {
+  while (text) {
+    const bytes = Buffer.byteLength(JSON.stringify(text)) - 2;
+    if (bytes <= remaining) {
+      remaining -= bytes;
+      out[key] += text;
+      return;
+    }
+    result.truncated = true;
+    const end = Math.floor(text.length * remaining / bytes);
+    if (!end) return;
+    text = text.slice(0, text.lastIndexOf('\n', end - 1) + 1);
+  }
+}
+
+function diff(out, args, file) {
+  const raw = git(['diff', ...args, '--no-ext-diff', '--no-textconv', '--no-color',
+    '--src-prefix=a/', '--dst-prefix=b//', '--numstat', '-z', '-p', '--',
+    ...(file ? ['/dev/null', file === '-' ? './-' : file] : [])], !!file);
+  if (!raw) return;
+  // -z -p separates numstat from the patch with an extra NUL. Renames
+  // (also /dev/null comparisons) have an empty path then two NUL fields.
+  const split = raw.indexOf('\0\0');
+  if (split < 0) {
+    if (result.truncated) return;
+    throw new Error('Missing git diff section separator');
+  }
+  const fields = raw.slice(0, split).split('\0');
+  let stats = '';
+  for (let i = 0; i < fields.length; i++) {
+    const row = fields[i];
+    const start = row.indexOf('\t', row.indexOf('\t') + 1) + 1;
+    let path = row.slice(start);
+    if (!path) {
+      i += 2;
+      path = file || fields[i];
+    }
+    // The review parser takes a literal, single-line path in column three.
+    stats += row.slice(0, start) + path.replaceAll('\n', '\\n').replace(/\r$/, '\\r') + '\n';
+  }
+  append(out, 'numstat', stats);
+  let patch = raw.slice(split + 2);
+  if (result.truncated) patch = patch.slice(0, patch.lastIndexOf('\n') + 1);
+  // Double slash cannot occur inside a repo path. Restore the real separator
+  // after escaping lookalikes for the review parser's rightmost ` b/` split.
+  patch = patch.replace(/^diff --git .*$/gm, line => line
+    .replace(/ b\/(?!\/)/g, ' \\b/').replace('b//', 'b/').replaceAll('/./-', '/-')
+    .replace(/\\\\|\\n|\\r(?="$)/g, s => s === '\\\\' ? s : '\\' + s));
+  append(out, 'patch', patch);
+}
+
+process.chdir(git(['rev-parse', '--show-toplevel']).replace(/\n$/, ''));
+diff(result.staged, ['--cached', '--find-renames']);
+diff(result.unstaged, ['--find-renames']);
+if (!result.truncated) {
+  const paths = git(['ls-files', '--others', '--exclude-standard', '-z']);
+  let count = 0;
+  for (const path of paths.split('\0').slice(0, -1)) {
+    if (!path) continue;
+    const stat = lstatSync(path);
+    if (!stat.isFile()) continue;
+    if (++count > 100) { result.truncated = true; break; }
+    if (stat.size > limit) { result.truncated = true; continue; }
+    diff(result.unstaged, ['--no-index'], path);
+    if (!remaining || result.truncated) { result.truncated = true; break; }
+  }
+}
+console.log(JSON.stringify(result));
+"#;
 
 /// What [`list_branches_script`] prints first.
 pub const BRANCHES_STARTED: &str = "orbit-branches: started";
@@ -1166,6 +2700,485 @@ mod tests {
         }
         .validate()
         .is_err());
+    }
+
+    #[test]
+    fn deleting_a_session_stays_inside_the_host_store_and_quotes_a_path() {
+        let path = "/home/u/.pi/agent/sessions/-srv-app/a b's.jsonl";
+        let script = delete_session_script(path).expect("a store path");
+        assert!(script.contains("rm -f -- "));
+        assert!(script.contains("case "));
+        for invalid in [
+            "a.jsonl",
+            "/etc/passwd",
+            "/home/u/sessions/../secrets.jsonl",
+            "/home/u/sessions/a.jsonl\nrm -rf /",
+            "/home/u/sessions/a.jsonl\0",
+        ] {
+            assert!(delete_session_script(invalid).is_err(), "{invalid:?}");
+        }
+    }
+
+
+    #[test]
+    fn a_forward_is_loopback_only_strict_and_dedicated() {
+        let target = RemoteTarget {
+            host: "vps".into(),
+            port: Some(2222),
+            dir: "/srv/app".into(),
+        };
+        for (password, batch) in [(false, "BatchMode=yes"), (true, "BatchMode=no")] {
+            let args = forward_args(&target, 3000, 5173, password).unwrap();
+            assert!(args.contains(&"-N".to_string()));
+            assert!(args.contains(&"ExitOnForwardFailure=yes".to_string()));
+            assert!(!args.contains(&"ClearAllForwardings=yes".to_string()));
+            assert!(args.contains(&"-oStrictHostKeyChecking=yes".to_string()));
+            assert!(args.contains(&"-oControlPath=none".to_string()));
+            assert!(args.contains(&batch.to_string()));
+            assert!(!args.contains(&"ControlMaster=auto".to_string()));
+            let forward_ix = args.iter().position(|arg| arg == "-L").unwrap();
+            assert_eq!(args[forward_ix + 1], "127.0.0.1:3000:127.0.0.1:5173");
+            let dash = args.iter().position(|arg| arg == "--").unwrap();
+            assert_eq!(args[dash + 1], "vps");
+            assert!(args[dash..].iter().all(|arg| arg == "--" || arg == "vps"));
+        }
+        assert!(forward_args(&target, 0, 3000, false).is_err());
+        assert!(forward_args(&target, 3000, 0, false).is_err());
+    }
+
+    #[test]
+    fn native_askpass_answers_only_passwords_and_keeps_host_trust_separate() {
+        let prompt = "deploy@vps's password: ";
+        assert_eq!(
+            askpass_reply(prompt, Some("s3cret")),
+            AskpassReply::Answer("s3cret".into())
+        );
+        assert_eq!(
+            askpass_reply(
+                "Are you sure you want to continue connecting (yes/no/[fingerprint])? ",
+                Some("s3cret")
+            ),
+            AskpassReply::RefuseHostKey,
+            "host trust never receives the account password"
+        );
+        assert_eq!(
+            askpass_reply(
+                "Enter passphrase for key '/home/u/.ssh/id_ed25519': ",
+                Some("s3cret")
+            ),
+            AskpassReply::DeclinePassphrase,
+            "the account password is never offered as a key passphrase"
+        );
+        assert_eq!(askpass_reply(prompt, None), AskpassReply::MissingSecret);
+
+        // The secret travels in the ssh child's environment, never its argv.
+        let mut command = std::process::Command::new("ssh");
+        apply_password(
+            &mut command,
+            SshPassword {
+                askpass: std::path::Path::new("/tmp/askpass"),
+                secret: "s3cret",
+            },
+        );
+        let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new(ASKPASS_SECRET_ENV)),
+            Some(&Some(std::ffi::OsStr::new("s3cret")))
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new(ASKPASS_HELPER_ENV)),
+            Some(&Some(std::ffi::OsStr::new("1")))
+        );
+        assert_eq!(command.get_args().count(), 0);
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(
+            emit_askpass_reply(&AskpassReply::Answer("s3cret".into()), &mut out, &mut err),
+            0
+        );
+        assert_eq!(out, b"s3cret\n");
+        assert!(err.is_empty(), "the secret never goes to stderr");
+
+        out.clear();
+        assert_eq!(
+            emit_askpass_reply(&AskpassReply::RefuseHostKey, &mut out, &mut err),
+            0
+        );
+        assert_eq!(out, b"no\n");
+
+        out.clear();
+        err.clear();
+        assert_eq!(
+            emit_askpass_reply(&AskpassReply::MissingSecret, &mut out, &mut err),
+            1
+        );
+        assert!(out.is_empty());
+        let message = String::from_utf8(err).unwrap();
+        assert!(message.contains("without a password"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attachment_upload_is_bounded_private_and_collision_safe() {
+        let Some((home, path)) = script_sandbox("attachment-upload") else {
+            return;
+        };
+        let run = |script: &str, bytes: &[u8]| {
+            use std::io::Write;
+            let mut child = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(script)
+                .env("HOME", &home)
+                .env("PATH", &path)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(bytes).unwrap();
+            child.wait_with_output().unwrap()
+        };
+        let script = upload_attachment_script("session-a", "notes's.txt", 5).unwrap();
+        let first = run(&script, b"hello");
+        assert!(
+            first.status.success(),
+            "{}",
+            String::from_utf8_lossy(&first.stderr)
+        );
+        let value: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+        let first_path = value["path"].as_str().unwrap();
+        assert!(first_path.ends_with("/.orbit-pi/attachments/session-a/notes's.txt"));
+        assert_eq!(std::fs::read(first_path).unwrap(), b"hello");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(first_path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(home.join(".orbit-pi/attachments/session-a"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+        }
+        let second = run(&script, b"world");
+        assert!(second.status.success());
+        let value: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
+        assert_eq!(value["name"], "notes's-2.txt");
+        assert_eq!(std::fs::read(first_path).unwrap(), b"hello", "the first file survives");
+
+        let before = std::fs::read_dir(home.join(".orbit-pi/attachments/session-a"))
+            .unwrap()
+            .count();
+        let truncated = run(&script, b"hi");
+        assert!(!truncated.status.success(), "a short stdin is refused");
+        assert_eq!(
+            std::fs::read_dir(home.join(".orbit-pi/attachments/session-a"))
+                .unwrap()
+                .count(),
+            before,
+            "a truncated upload creates no host file"
+        );
+        for (token, name, size) in [
+            ("../escape", "a.txt", 3),
+            ("session-a", "../a.txt", 3),
+            ("session-a", "a.txt", 0),
+            ("session-a", "a.txt", REMOTE_ATTACHMENT_MAX_BYTES + 1),
+        ] {
+            assert!(upload_attachment_script(token, name, size).is_err());
+        }
+        let clean = run(
+            &delete_attachment_script("session-a", "notes's.txt").unwrap(),
+            b"",
+        );
+        assert!(clean.status.success());
+        assert!(!std::path::Path::new(first_path).exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_git_writes_stage_selected_paths_commit_and_push_without_forcing() {
+        let Some((home, path)) = script_sandbox("git-writes") else {
+            return;
+        };
+        let repo = home.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("HOME", &home)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "t"]);
+        git(&repo, &["config", "user.email", "t@t"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "one\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(
+            &repo,
+            &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"],
+        );
+        std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "two\n").unwrap();
+        std::fs::write(repo.join("new.txt"), "new\n").unwrap();
+
+        let target = RemoteTarget {
+            host: "vps".into(),
+            port: None,
+            dir: repo.display().to_string(),
+        };
+        let run = |script: &str, input: Option<&str>| {
+            use std::io::Write;
+            let mut child = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(script)
+                .current_dir(&repo)
+                .env("HOME", &home)
+                .env("PATH", &path)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            if let Some(input) = input {
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(input.as_bytes())
+                    .unwrap();
+            }
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success());
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+
+        // Partial selection: only a.txt is staged.
+        let changes = run(&git_changes_script(&target).unwrap(), None);
+        assert!(changes.contains("\"path\":\"a.txt\""));
+        assert!(changes.contains("\"path\":\"new.txt\""));
+        let staged = run(
+            &git_stage_script(&target, &["a.txt".into()], true).unwrap(),
+            None,
+        );
+        assert!(staged.contains("orbit-git-write: ok staged"), "{staged}");
+        let porcelain = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["diff", "--cached", "--name-only"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        assert_eq!(porcelain.trim(), "a.txt");
+
+        // Unstage brings it back out of the index.
+        let unstaged = run(
+            &git_stage_script(&target, &["a.txt".into()], false).unwrap(),
+            None,
+        );
+        assert!(unstaged.contains("ok staged"), "{unstaged}");
+        let empty = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["diff", "--cached", "--name-only"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        assert!(empty.trim().is_empty());
+
+        // A failing pre-commit hook is reported with its own output.
+        let hooks = repo.join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join("pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        run(&git_stage_script(&target, &["a.txt".into()], true).unwrap(), None);
+        let head = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let failed = run(
+            &git_commit_script(&target, "main", head.trim(), false).unwrap(),
+            Some("try commit\n"),
+        );
+        assert!(failed.contains("failed commit"), "{failed}");
+        assert!(failed.contains("hook says no"), "{failed}");
+        std::fs::remove_file(&hook).unwrap();
+        // A message on stdin commits; the script's ok carries the short hash.
+        let committed = run(
+            &git_commit_script(&target, "main", head.trim(), false).unwrap(),
+            Some("remote commit\n"),
+        );
+        assert!(committed.contains("orbit-git-write: ok "), "{committed}");
+        let subject = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["log", "-1", "--format=%s"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        assert_eq!(subject.trim(), "remote commit");
+
+        // A moved host HEAD refuses before writing.
+        let stale = run(
+            &git_commit_script(&target, "main", head.trim(), false).unwrap(),
+            Some("again\n"),
+        );
+        assert!(stale.contains("failed head-changed"), "{stale}");
+
+        // Push to an empty bare remote, then a diverged remote refuses.
+        let bare = home.join("origin.git");
+        git(&home, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        git(
+            &repo,
+            &["remote", "add", "origin", bare.to_str().unwrap()],
+        );
+        let head = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let pushed = run(
+            &git_push_script(&target, "main", "origin", head.trim(), true).unwrap(),
+            None,
+        );
+        assert!(pushed.contains("orbit-git-write: ok origin/main"), "{pushed}");
+
+        // Another clone moves main, so the next push is rejected, not forced.
+        let other = home.join("other");
+        git(
+            &home,
+            &["clone", "-q", "-b", "main", bare.to_str().unwrap(), other.to_str().unwrap()],
+        );
+        std::fs::write(other.join("c.txt"), "c\n").unwrap();
+        git(&other, &["add", "."]);
+        git(
+            &other,
+            &["-c", "user.name=o", "-c", "user.email=o@o", "commit", "-qm", "other"],
+        );
+        git(&other, &["push", "-q", "origin", "main"]);
+        std::fs::write(repo.join("a.txt"), "three\n").unwrap();
+        git(&repo, &["add", "a.txt"]);
+        git(
+            &repo,
+            &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "local"],
+        );
+        let head = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let rejected = run(
+            &git_push_script(&target, "main", "origin", head.trim(), false).unwrap(),
+            None,
+        );
+        assert!(rejected.contains("failed rejected"), "{rejected}");
+
+        // Commit with include_unstaged takes the worktree without staging.
+        std::fs::write(repo.join("b.txt"), "unstaged edit\n").unwrap();
+        std::fs::write(repo.join("newer.txt"), "new\n").unwrap();
+        let head = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let committed = run(
+            &git_commit_script(&target, "main", head.trim(), true).unwrap(),
+            Some("with everything\n"),
+        );
+        assert!(committed.contains("orbit-git-write: ok "), "{committed}");
+        let status = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["status", "--porcelain"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        assert!(
+            status.lines().all(|line| line.starts_with("??")),
+            "tracked edits were committed; untracked files stay: {status}"
+        );
+
+        // Stage all, unstage all, then discard one path and the rest.
+        std::fs::remove_file(repo.join("new.txt")).ok();
+        std::fs::remove_file(repo.join("newer.txt")).ok();
+        std::fs::write(repo.join("a.txt"), "edit one\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "edit two\n").unwrap();
+        std::fs::write(repo.join("brand-new.txt"), "untracked\n").unwrap();
+        let staged = run(&git_stage_all_script(&target).unwrap(), None);
+        assert!(staged.contains("ok staged"), "{staged}");
+        let unstaged = run(&git_unstage_all_script(&target).unwrap(), None);
+        assert!(unstaged.contains("ok unstaged"), "{unstaged}");
+        let discarded = run(
+            &git_discard_script(&target, &["a.txt".into()]).unwrap(),
+            None,
+        );
+        assert!(discarded.contains("ok discarded"), "{discarded}");
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "three\n");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("b.txt")).unwrap(),
+            "edit two\n",
+            "an unselected path keeps its edit"
+        );
+        let discarded = run(&git_discard_script(&target, &[]).unwrap(), None);
+        assert!(discarded.contains("ok discarded"), "{discarded}");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("b.txt")).unwrap(),
+            "unstaged edit\n",
+            "discarding restores the last commit"
+        );
+        assert!(
+            !repo.join("brand-new.txt").exists(),
+            "an untracked path is removed, not restored"
+        );
+
+        // Path and remote validation refuses option-like values.
+        assert!(git_stage_script(&target, &["-A".into()], true).is_err());
+        assert!(git_stage_script(&target, &["../escape".into()], true).is_err());
+        assert!(git_stage_script(&target, &[], true).is_err());
+        assert!(git_push_script(&target, "main", "--force", head.trim(), false).is_err());
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -1431,6 +3444,22 @@ mod tests {
     }
 
     #[test]
+    fn remote_shell_preserves_argv_and_refuses_invalid_targets() {
+        let mut host = target("/srv/Orbit's project; echo wrong");
+        host.port = Some(2222);
+        let args = remote_shell_args(&host).unwrap();
+        assert_eq!(args[0], "-t");
+        let last = args.len() - 1;
+        assert_eq!(&args[last - 4..last], ["-p", "2222", "--", "vps"]);
+        assert_eq!(args[last], remote_command(
+            "cd -- '/srv/Orbit'\\''s project; echo wrong' || exit 66\nexec \"${SHELL:-/bin/sh}\" -i"
+        ));
+        host.host = "-V".into();
+        assert!(remote_shell_args(&host).is_err());
+        assert!(remote_shell_args(&target("relative")).is_err());
+    }
+
+    #[test]
     fn the_login_runs_on_the_host_in_a_terminal() {
         let script = login_script(Some("anthropic")).expect("plain id");
         assert!(
@@ -1458,7 +3487,8 @@ mod tests {
         )
         .expect("command");
         assert!(
-            command.starts_with("'ssh' '-t' '-p' '2222' '--' 'ubuntu@vps' "),
+            command.starts_with("'ssh' '-t' '-oStrictHostKeyChecking=yes' ")
+                && command.contains("'-p' '2222' '--' 'ubuntu@vps' "),
             "{command}"
         );
         assert!(
@@ -1484,7 +3514,7 @@ mod tests {
         .unwrap();
         // Replace `ssh` with a stand-in that runs the remote word locally, the
         // way sshd hands it to the login shell.
-        let local = command.replacen("'ssh' '-t' '--' 'vps' ", "sh -c ", 1);
+        let local = format!("sh -c {}", command.split_once("'--' 'vps' ").unwrap().1);
         let output = std::process::Command::new("sh")
             .arg("-c")
             .arg(&local)
@@ -1826,6 +3856,343 @@ mod tests {
         child.wait_with_output().unwrap()
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn diagnostics_probe_checks_tools_and_storage_without_writing() {
+        let Some((home, path)) = script_sandbox("diagnostics") else {
+            return;
+        };
+        let pi = home.join(".pi/agent/bin/pi");
+        let dir = home.join("Orbit's folder");
+        std::fs::create_dir(&dir).unwrap();
+        let check = || {
+            let script = diagnostics_script(&target(dir.to_str().unwrap())).unwrap();
+            let out = run_in(&home, &path, &script, None);
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        std::fs::write(&pi, "#!/bin/sh\necho secret >&2\necho 0.1.0\n").unwrap();
+        let report = check();
+        assert!(report.contains("orbit-check:unsupported|"));
+        assert!(!report.contains("secret"));
+        std::fs::write(&pi, "#!/bin/sh\ncase $1 in --version) echo 1.5.2;; *) echo '--mode rpc --extension --approve --no-approve';; esac\n").unwrap();
+        let report = check();
+        assert!(report.contains("orbit-check:1.5.2|"));
+        assert!(report
+            .trim()
+            .rsplit('|')
+            .next()
+            .unwrap()
+            .parse::<u64>()
+            .is_ok());
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(check().trim().ends_with("|directory"));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn explorer_scripts_reject_bad_targets_and_non_relative_paths() {
+        assert!(list_files_script(&target("relative")).is_err());
+        assert!(read_file_script(&target("relative"), "file").is_err());
+        for file in [
+            "",
+            "/etc/passwd",
+            "..",
+            "a/../b",
+            "./a",
+            "a/",
+            "a//b",
+            "..\\x",
+            "a\0b",
+        ] {
+            assert!(
+                read_file_script(&target("/repo"), file).is_err(),
+                "{file:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    fn explorer_result(
+        home: &std::path::Path,
+        path: &str,
+        script: &str,
+        marker: &str,
+    ) -> serde_json::Value {
+        let out = run_in(home, path, script, None);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let mut lines = stdout.lines();
+        assert_eq!(lines.next(), Some(marker));
+        let json = lines.next().unwrap();
+        assert!(lines.next().is_none());
+        if marker == FILES_STARTED {
+            assert!(json.len() <= 2 * 1024 * 1024);
+        }
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn explorer_lists_git_files_under_the_session_not_the_repo_root() {
+        let Some((home, path)) = script_sandbox("explorer-git") else {
+            return;
+        };
+        let setup = run_in(
+            &home,
+            &path,
+            r#"set -eu
+cd "$HOME"
+git init -q
+mkdir -p "it's nested/dir"
+cd "it's nested"
+touch tracked deleted dir/file ../outside
+git add tracked deleted dir/file ../outside
+rm deleted dir/file
+rmdir dir
+mkdir ../other
+touch ../other/file
+ln -s ../other dir
+ln -s tracked link
+printf 'tracked\nignored\n' > ../.gitignore
+touch ignored .hidden 'new file'"#,
+            None,
+        );
+        assert!(setup.status.success(), "{:?}", setup.stderr);
+        let session = target(home.join("it's nested").to_str().unwrap());
+        let script = list_files_script(&session).unwrap();
+        assert_eq!(
+            explorer_result(&home, &path, &script, FILES_STARTED),
+            serde_json::json!({"files": [".hidden", "new file", "tracked"], "truncated": false})
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn explorer_walk_skips_dependencies_links_and_special_files_and_caps_depth() {
+        let Some((home, path)) = script_sandbox("explorer-walk") else {
+            return;
+        };
+        let setup = run_in(
+            &home,
+            &path,
+            r#"set -eu
+cd "$HOME"
+mkdir -p work/.config work/node_modules/pkg work/.hg
+cd work
+touch .config/file node_modules/pkg/file .hg/index .env
+ln -s .config alias
+ln -s .env link
+ln -s .. outside
+mkfifo pipe"#,
+            None,
+        );
+        assert!(setup.status.success(), "{:?}", setup.stderr);
+        let dir = home.join("work");
+        let session = target(dir.to_str().unwrap());
+        let script = list_files_script(&session).unwrap();
+        let mut expected =
+            serde_json::json!({"files": [".config/file", ".env"], "truncated": false});
+        assert_eq!(
+            explorer_result(&home, &path, &script, FILES_STARTED),
+            expected
+        );
+        let deep = dir.join("d/".repeat(24));
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("too-deep"), "").unwrap();
+        expected["truncated"] = true.into();
+        assert_eq!(
+            explorer_result(&home, &path, &script, FILES_STARTED),
+            expected
+        );
+        for file in [
+            ".config",
+            "link",
+            "alias/file",
+            "outside/.pi/agent/bin/pi",
+            "pipe",
+        ] {
+            let script = read_file_script(&session, file).unwrap();
+            let out = run_in(&home, &path, &script, None);
+            assert!(!out.status.success(), "{file}");
+            assert_eq!(out.stdout, format!("{FILE_STARTED}\n").as_bytes());
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn explorer_git_overflow_keeps_complete_records_without_walking_ignored_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some((home, path)) = script_sandbox("explorer-overflow") else {
+            return;
+        };
+        let bin = home.join(".pi/agent/bin");
+        let git = bin.join("git");
+        std::fs::write(
+            &git,
+            r#"#!/bin/sh
+exec node -e 'process.stdout.write("file\0" + "x".repeat(3 * 1024 * 1024))'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(home.join("file"), "").unwrap();
+        std::fs::write(home.join("ignored"), "").unwrap();
+        let path = format!("{}:{path}", bin.display());
+        let script = list_files_script(&target(home.to_str().unwrap())).unwrap();
+        assert_eq!(
+            explorer_result(&home, &path, &script, FILES_STARTED),
+            serde_json::json!({"files": ["file"], "truncated": true})
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn explorer_reads_literal_binary_paths_and_caps_file_bytes() {
+        let Some((home, path)) = script_sandbox("explorer-read") else {
+            return;
+        };
+        let session = target(home.to_str().unwrap());
+        let read = |file| {
+            let script = read_file_script(&session, file).unwrap();
+            explorer_result(&home, &path, &script, FILE_STARTED)
+        };
+        let file = "-it's $(touch injected)/binary";
+        std::fs::create_dir(home.join("-it's $(touch injected)")).unwrap();
+        std::fs::write(home.join(file), [0, 255, 1]).unwrap();
+        assert_eq!(read(file), serde_json::json!({"size": 3, "base64": "AP8B"}));
+        assert!(!home.join("injected").exists());
+        let limit = 2 * 1024 * 1024;
+        let big = std::fs::File::create(home.join("big")).unwrap();
+        big.set_len(limit).unwrap();
+        let exact = read("big");
+        assert_eq!(exact["size"], limit);
+        assert_eq!(exact["base64"].as_str().unwrap().len(), 2_796_204);
+        big.set_len(limit + 1).unwrap();
+        assert_eq!(
+            read("big"),
+            serde_json::json!({"size": limit + 1, "base64": ""})
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn review_script_collects_both_sections_without_touching_the_index() {
+        let Some((home, path)) = script_sandbox("review") else {
+            return;
+        };
+        let repo = home.join("it's a repo");
+        let nested = repo.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let setup = run_in(
+            &home,
+            &path,
+            r#"set -eu
+cd "$HOME/it's a repo"
+git init -q
+printf 'base\n' > tracked
+printf 'same\n' > old
+git add tracked old
+git -c user.name=test -c user.email=test@example.org commit -qm base
+git mv old 'new "name"'
+printf 'staged\n' > tracked
+git add tracked
+printf 'working\n' > tracked
+printf 'untracked\n' > '-new file'
+printf '\000binary' > image
+ln -s tracked link
+git config diff.external false
+git config diff.test.textconv false
+printf 'tracked diff=test\n' > .git/info/attributes"#,
+            None,
+        );
+        assert!(setup.status.success(), "{:?}", setup.stderr);
+        let index = repo.join(".git/index");
+        let before = std::fs::read(&index).unwrap();
+        let script = review_script(&target(nested.to_str().unwrap())).unwrap();
+        let out = run_in(&home, &path, &script, None);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(std::fs::read(index).unwrap(), before);
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let mut lines = stdout.lines();
+        assert_eq!(lines.next(), Some(REVIEW_STARTED));
+        let data: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert!(lines.next().is_none());
+        assert_eq!(data["truncated"], false);
+        let staged = &data["staged"];
+        assert_eq!(staged["numstat"], "0\t0\tnew \"name\"\n1\t1\ttracked\n");
+        let patch = staged["patch"].as_str().unwrap();
+        assert!(patch.contains(r#"diff --git a/old "b/new \"name\"""#));
+        assert!(patch.contains("-base\n+staged\n"));
+        let unstaged = &data["unstaged"];
+        assert_eq!(
+            unstaged["numstat"],
+            "1\t1\ttracked\n1\t0\t-new file\n-\t-\timage\n"
+        );
+        let patch = unstaged["patch"].as_str().unwrap();
+        assert!(patch.contains("-staged\n+working\n"));
+        assert!(patch.contains("+untracked\n"));
+        assert!(patch.contains("Binary files "));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn review_script_reports_non_repos_and_bounds_output() {
+        let Some((home, path)) = script_sandbox("review-limits") else {
+            return;
+        };
+        let repo = home.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let script = review_script(&target(repo.to_str().unwrap())).unwrap();
+        let failed = run_in(&home, &path, &script, None);
+        assert!(!failed.status.success());
+        assert!(!failed.stderr.is_empty());
+        assert!(run_in(&home, &path, "git init -q \"$HOME/repo\"", None)
+            .status
+            .success());
+        for i in 0..101 {
+            std::fs::write(repo.join(i.to_string()), "line\n").unwrap();
+        }
+        let collect = || {
+            let out = run_in(&home, &path, &script, None);
+            assert!(out.status.success());
+            let stdout = String::from_utf8(out.stdout).unwrap();
+            let json = stdout.lines().nth(1).unwrap();
+            assert!(json.len() <= 2 * 1024 * 1024);
+            let data: serde_json::Value = serde_json::from_str(json).unwrap();
+            assert_eq!(data["truncated"], true);
+            data
+        };
+        let data = collect();
+        assert_eq!(
+            data["unstaged"]["numstat"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .count(),
+            100
+        );
+        std::fs::write(repo.join("0"), "\"\n".repeat(800_000)).unwrap();
+        assert!(run_in(&home, &path, "git -C \"$HOME/repo\" add 0", None)
+            .status
+            .success());
+        assert!(!collect()["staged"]["patch"].as_str().unwrap().is_empty());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
     #[test]
     fn clone_destinations_are_home_relative_or_absolute() {
         assert!(is_clone_destination("~/code/app"));
@@ -2041,6 +4408,123 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_delete_script_removes_only_a_file_inside_the_store() {
+        let Some((home, path)) = script_sandbox("delete-session") else {
+            return;
+        };
+        let store = home.join(".pi/agent/sessions/--srv-app--");
+        std::fs::create_dir_all(&store).unwrap();
+        let session = store.join("a.jsonl");
+        std::fs::write(&session, "{}\n").unwrap();
+        let out = run_in(
+            &home,
+            &path,
+            &delete_session_script(&session.display().to_string()).unwrap(),
+            None,
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!session.exists());
+
+        let outside = home.join("keep.jsonl");
+        std::fs::write(&outside, "{}\n").unwrap();
+        let out = run_in(
+            &home,
+            &path,
+            &delete_session_script(&outside.display().to_string()).unwrap(),
+            None,
+        );
+        assert!(!out.status.success(), "a path outside the store is refused");
+        assert!(outside.exists());
+
+        let missing = store.join("missing.jsonl");
+        let out = run_in(
+            &home,
+            &path,
+            &delete_session_script(&missing.display().to_string()).unwrap(),
+            None,
+        );
+        assert!(!out.status.success(), "a missing file is not a success");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn machine_inventory_reads_only_names_and_user_files() {
+        let Some((home, path)) = script_sandbox("machine-inventory") else {
+            return;
+        };
+        let root = home.join(".pi/agent");
+        std::fs::create_dir_all(root.join("skills/notes")).unwrap();
+        std::fs::write(root.join("skills/notes/SKILL.md"), "# Notes\n").unwrap();
+        std::fs::write(root.join("settings.json"), r#"{"packages":["npm:on",{"source":"npm:off","autoload":false}]}"#).unwrap();
+        std::fs::write(root.join("mcp.json"), r#"{"mcpServers":{"docs":{},"search":{}}}"#).unwrap();
+        std::fs::create_dir_all(home.join(".orbit-pi")).unwrap();
+        std::fs::write(home.join(".orbit-pi/access-rules.json"), r#"{"version":1,"rules":[]}"#).unwrap();
+        let project = home.join("project");
+        std::fs::create_dir_all(project.join(".pi/skills/local")).unwrap();
+        std::fs::write(project.join(".pi/skills/local/SKILL.md"), "# Local\n").unwrap();
+        std::fs::write(project.join(".pi/mcp.json"), r#"{"mcpServers":{"project":{}}}"#).unwrap();
+        let out = run_in(
+            &home,
+            &path,
+            &machine_inventory_script(&project.display().to_string()).unwrap(),
+            None,
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(value["rules"]["version"], 1);
+        assert!(value["skills"].as_array().unwrap().iter().any(|s| s["name"] == "notes"));
+        assert!(value["skills"].as_array().unwrap().iter().any(|s| s["name"] == "local"));
+        assert!(value["packages"].as_array().unwrap().iter().any(|p| p["source"] == "npm:off" && p["enabled"] == false));
+        assert!(value["mcp"].as_array().unwrap().iter().any(|m| m["name"] == "docs"));
+        assert!(value["mcp"].as_array().unwrap().iter().any(|m| m["name"] == "project"));
+        assert_eq!(value["rulesInvalid"], false);
+        std::fs::write(
+            home.join(".orbit-pi/access-rules.json"),
+            r#"{"version":1,"rules":[{"scope":"nowhere","target":"exec","pattern":"","action":"deny"}]}"#,
+        )
+        .unwrap();
+        let out = run_in(
+            &home,
+            &path,
+            &machine_inventory_script(&project.display().to_string()).unwrap(),
+            None,
+        );
+        let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(value["rulesInvalid"], true, "the guard would block this file");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_permissions_validates_and_replaces_atomically() {
+        let Some((home, path)) = script_sandbox("machine-rules") else {
+            return;
+        };
+        let store = home.join(".orbit-pi/access-rules.json");
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        std::fs::write(&store, r#"{"version":1,"rules":[]}"#).unwrap();
+        let good = r#"{"version":1,"rules":[{"scope":"any","target":"exec","pattern":"","action":"deny"}]}"#;
+        let out = run_in(&home, &path, &write_permissions_script().unwrap(), Some(good));
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(std::fs::read_to_string(&store).unwrap().contains(r#""action":"deny""#));
+        let bad = r#"{"version":1,"rules":[{"scope":"nowhere","target":"exec","pattern":"","action":"deny"}]}"#;
+        let out = run_in(&home, &path, &write_permissions_script().unwrap(), Some(bad));
+        assert!(!out.status.success(), "an invalid policy is refused");
+        assert!(std::fs::read_to_string(&store).unwrap().contains(r#""action":"deny""#), "the previous policy survives");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// List a sandboxed session store with this machine's Node: named and
     /// unnamed sessions come back newest-first with the newest user message's
     /// time, a draft and a non-session file are skipped, and `limit` holds.
@@ -2119,6 +4603,15 @@ mod tests {
             2,
             "limit holds"
         );
+        // Only an absent store means no history. Other failures must not
+        // replace the last good sidebar snapshot with an empty list.
+        let root = store.parent().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        let empty = run_in(&home, &path, &list_sessions_script(300), None);
+        assert!(empty.status.success());
+        std::fs::write(root, "not a directory").unwrap();
+        let invalid = run_in(&home, &path, &list_sessions_script(300), None);
+        assert!(!invalid.status.success());
         let _ = std::fs::remove_dir_all(&home);
     }
 

@@ -88,7 +88,11 @@ fn shell(cx: &mut App) -> Entity<OrbitApp> {
     app.update(cx, |app, _| app.seed_quota_from_shared_cache());
     cx.default_global::<Shell>().parked = Some(app.clone());
     spawn_heartbeat(cx, &app);
-    spawn_tray_listener(cx);
+    // A process-global tray sender must not retain a test's thread-local
+    // GPUI executor after its window fixture has been torn down.
+    if !cfg!(test) {
+        spawn_tray_listener(cx);
+    }
     spawn_backdrop_clock(cx, &app);
     app
 }

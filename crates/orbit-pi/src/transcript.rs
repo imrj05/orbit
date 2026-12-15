@@ -6178,6 +6178,43 @@ mod tests {
     /// `toolCall`. One call must produce ONE correctly-named row whose
     /// arguments and result land on it — never a duplicate or a bare "tool".
     #[test]
+    fn shell_purpose_survives_execution_and_session_reload() {
+        let args = json!({"command": "git status -s", "description": "Check for edits before switching branches"});
+        let call = json!({"type": "toolCall", "id": "c1", "name": "bash", "arguments": args});
+        let result = json!({"content": [{"type": "text", "text": " M README.md"}]});
+        let mut live = Transcript::new();
+        live.apply_event(&Event::MessageStart {
+            value: json!({"role": "assistant", "content": []}),
+        });
+        live.apply_event(&Event::MessageUpdate {
+            usage: None,
+            assistant: Some(AssistantMessageEvent::ToolcallEnd {
+                value: json!({"type": "toolcall_end", "toolCall": call}),
+            }),
+        });
+        // Execution may report just the stock arguments, without the model's caption.
+        live.apply_event(&Event::ToolExecutionStart {
+            value: json!({"toolCallId": "c1", "toolName": "bash", "args": {"command": args["command"]}}),
+        });
+        live.apply_event(&Event::ToolExecutionEnd {
+            value: json!({"toolCallId": "c1", "toolName": "bash", "result": result, "isError": false}),
+        });
+        let mut reopened = Transcript::new();
+        reopened.load_from(&json!({"messages": [
+            {"role": "assistant", "content": [call]},
+            {"role": "toolResult", "toolName": "bash", "toolCallId": "c1", "content": result["content"]}
+        ]}));
+        for transcript in [&live, &reopened] {
+            let messages = transcript.messages.borrow();
+            let mut tools = messages[0].tools();
+            let tool = tools.next().unwrap();
+            assert_eq!(tool.args.as_ref(), Some(&args));
+            assert_eq!(tool.output.as_ref().and_then(Value::as_str), Some(" M README.md"));
+            assert!(tools.next().is_none());
+        }
+    }
+
+    #[test]
     fn real_toolcall_wire_shape_produces_one_named_tool_row() {
         let mut transcript = Transcript::new();
         transcript.apply_event(&Event::MessageStart {

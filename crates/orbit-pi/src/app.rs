@@ -32,8 +32,8 @@ use std::{
 use base64::Engine as _;
 use gpui::{
     anchored, deferred, div, img, linear_color_stop, linear_gradient, point, prelude::*, px,
-    relative, uniform_list, AnchoredPositionMode, Animation, AnimationExt, AnyElement, App,
-    ClickEvent, ClipboardItem, Context, Anchor, DragMoveEvent, ElementId, Entity, ExternalPaths,
+    relative, uniform_list, Anchor, AnchoredPositionMode, Animation, AnimationExt, AnyElement, App,
+    ClickEvent, ClipboardItem, Context, DragMoveEvent, ElementId, Entity, ExternalPaths,
     FocusHandle, Focusable, FontWeight, Hsla, Image, ImageSource, IntoElement, ListAlignment,
     ListState, MouseButton, MouseDownEvent, MouseUpEvent, ObjectFit, PathPromptOptions, Pixels,
     Point, Render, ScrollHandle, ScrollStrategy, SharedString, StatefulInteractiveElement,
@@ -1283,6 +1283,7 @@ pub struct OrbitApp {
     /// width, full-page state, or collapse from its header, and the app's
     /// layout (sidebar, main column, terminal) must follow immediately.
     _sidepane_sub: Subscription,
+    _remote_review_sub: Subscription,
     /// Keeps the terminal shell's layout observer alive: the panel can leave the
     /// chat column from its own header chip, and the *app* is what mounts it
     /// outside the column, so that change has to repaint the shell.
@@ -1294,6 +1295,7 @@ pub struct OrbitApp {
     project_panel: Entity<crate::explorer::ProjectPanel>,
     /// Full-page read-only file viewer (the Files surface).
     file_viewer: Entity<crate::explorer::FileViewer>,
+    remote_viewer: Entity<crate::explorer::FileViewer>,
     /// Bottom panel — an integrated shell (cmd-j).
     terminal_panel: Entity<TerminalPanel>,
     /// The Subagents dock's entry list scroller.
@@ -1639,8 +1641,14 @@ pub struct OrbitApp {
     server_clone: Option<server_clone_ui::ServerCloneDialog>,
     /// Each server's session list, keyed by ssh account (`user@host:port`),
     /// shared by every host entry on that server (`remote_sessions_ui.rs`).
-    remote_session_lists: HashMap<String, Vec<crate::remote_sessions::RemoteSession>>,
+    remote_session_lists: crate::remote_sessions::Lists,
+    remote_list_request: u64,
+    remote_cache_save: Option<gpui::Task<()>>,
+    remote_refresh_on_ready: bool,
     remote_session_status: HashMap<String, remote_sessions_ui::RemoteListStatus>,
+    /// The current remote run's identity, kept across bridge reconnects.
+    supervised_run: Option<remote_ui::SupervisedRun>,
+    remote_recovery: remote_recovery::Recovery,
     /// The Git page's view of the live remote session's folder
     /// (`remote_git_ui.rs`).
     remote_git: remote_git_ui::RemoteGitView,
@@ -1651,8 +1659,17 @@ pub struct OrbitApp {
     remote_resuming: bool,
     /// Hands focus back to whatever opened `server_clone` once it closes.
     server_clone_focus: ModalFocus,
+    /// Settings → Permissions/Skills/Plugins/MCP: the machine those pages
+    /// describe. `None` is this Mac; a name is one enabled host.
+    settings_machine: Option<String>,
+    settings_machine_menu: bool,
+    /// The selected host's read-only inventory, or why it could not be read.
+    remote_machine: Option<remote_machine_ui::RemoteMachineState>,
+    remote_machine_request: u64,
     /// The project Rename dialog, while open (`project_rename_ui.rs`).
     project_rename: Option<project_rename_ui::ProjectRename>,
+    /// A remote session's display-name dialog. Stored in Orbit only.
+    remote_rename: Option<project_rename_ui::RemoteRename>,
     /// Hands focus back to whatever opened `project_rename` once it closes.
     project_rename_focus: ModalFocus,
     remote_host_checks: std::collections::HashMap<String, remote_hosts_ui::HostCheck>,
@@ -1660,6 +1677,20 @@ pub struct OrbitApp {
     /// (`RemoteHost::account_key`). Memory only: never written, dropped the
     /// moment the server refuses one, gone when Orbit quits.
     remote_host_secrets: std::collections::HashMap<String, String>,
+    /// Loopback SSH forwards this app owns, and the ports shell output has
+    /// offered to preview. Forwards are runtime-only; closing one kills its ssh.
+    remote_forwards: Vec<remote_forwards_ui::RemoteForward>,
+    remote_forward_next_id: u64,
+    remote_forward_editor: Option<remote_forwards_ui::RemoteForwardEditor>,
+    detected_ports: Vec<remote_forwards_ui::DetectedPort>,
+    /// Remote attachment uploads: ids, cancellation flags, and the private
+    /// per-session directory token for the active host/session.
+    remote_upload_next_id: u64,
+    remote_upload_cancels:
+        HashMap<u64, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    remote_attachment_dir: Option<(String, String, String)>,
+    /// The open "Transfer local changes" preview dialog, if any.
+    server_transfer: Option<server_transfer_ui::ServerTransferDialog>,
     /// The open SSH password dialog, and its focus hand-off.
     remote_password_prompt: Option<ssh_auth_ui::PasswordPrompt>,
     /// Hands focus back to whatever opened `remote_password_prompt` once it closes.
@@ -1732,15 +1763,47 @@ impl PastedText {
 /// splicing a path into the middle of the sentence being typed.
 #[derive(Clone)]
 struct AttachedFile {
-    /// Absolute path on disk (what the agent resolves).
+    /// Local source path (also the agent path for a local session).
     path: PathBuf,
     /// File name, for the chip label.
     name: String,
     /// Byte size, for the chip's secondary label.
     size: u64,
+    /// Remote upload state. `None` means this is a local attachment.
+    remote: Option<RemoteFileAttachment>,
+}
+
+/// A non-image attachment being uploaded (or already uploaded) to the active
+/// remote host. `host_path` is set only after the complete bytes landed on the
+/// host, so a prompt can never mention an unfinished upload.
+#[derive(Clone)]
+struct RemoteFileAttachment {
+    host: crate::remote_hosts::RemoteHost,
+    upload_id: u64,
+    token: String,
+    host_path: Option<String>,
+    state: RemoteFileState,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum RemoteFileState {
+    AwaitingConfirmation,
+    Uploading,
+    Uploaded,
+    Failed(String),
 }
 
 impl AttachedFile {
+    /// The path the agent should be told about: the completed host path for
+    /// a remote upload, otherwise this Mac's path.
+    fn agent_path(&self) -> PathBuf {
+        self.remote
+            .as_ref()
+            .and_then(|remote| remote.host_path.as_deref())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.path.clone())
+    }
+
     /// Queue `path` when it names a regular file. `None` for directories and
     /// unreadable paths, which fall back to a plain path reference at the
     /// caret (an agent can still list a folder, but it is not an attachment).
@@ -1757,6 +1820,7 @@ impl AttachedFile {
             path: path.to_path_buf(),
             name,
             size: meta.len(),
+            remote: None,
         })
     }
 }
@@ -1932,13 +1996,6 @@ impl OrbitApp {
     /// prompt needs the mention once, and a duplicate chip would only look
     /// like a mistake to remove.
     fn push_file(&mut self, file: AttachedFile, cx: &mut Context<Self>) {
-        // A file rides as a path the agent opens itself, and a remote agent
-        // cannot open this Mac's paths: refuse it here instead of sending a
-        // mention that points nowhere on the host.
-        if self.refuse_files_for_remote(1) {
-            cx.notify();
-            return;
-        }
         if self.files.iter().any(|queued| queued.path == file.path) {
             cx.notify();
             return;
@@ -1948,6 +2005,10 @@ impl OrbitApp {
             cx.notify();
             return;
         }
+        if let Some(host) = self.remote.clone() {
+            self.push_remote_file(file, host, cx);
+            return;
+        }
         self.files.push(file);
         cx.notify();
     }
@@ -1955,7 +2016,7 @@ impl OrbitApp {
     /// Drop every queued attachment and leave the typed text alone.
     fn clear_attachments(&mut self, cx: &mut Context<Self>) {
         self.attachments.clear();
-        self.files.clear();
+        self.discard_all_attached_files(cx);
         self.pasted_texts.clear();
         cx.notify();
     }
@@ -2083,15 +2144,16 @@ impl OrbitApp {
                 .with_max_lines(1)
                 .with_wrap(false)
         });
-        let work_in_filter_sub = cx.observe(&work_in_worktree_filter, |app: &mut Self, input, cx| {
-            let text = input.read(cx).text().trim().to_lowercase();
-            if app.work_in_worktree_query != text {
-                app.work_in_worktree_query = text;
-                app.work_in_flyout_highlight = crate::ui::menu::MenuState::default();
-                app.work_in_flyout_scroll.set_offset(point(px(0.), px(0.)));
-                cx.notify();
-            }
-        });
+        let work_in_filter_sub =
+            cx.observe(&work_in_worktree_filter, |app: &mut Self, input, cx| {
+                let text = input.read(cx).text().trim().to_lowercase();
+                if app.work_in_worktree_query != text {
+                    app.work_in_worktree_query = text;
+                    app.work_in_flyout_highlight = crate::ui::menu::MenuState::default();
+                    app.work_in_flyout_scroll.set_offset(point(px(0.), px(0.)));
+                    cx.notify();
+                }
+            });
         let sidebar_search_sub = cx.observe(&sidebar_search, |app: &mut Self, input, cx| {
             let text = input.read(cx).text().trim().to_lowercase();
             if app.sidebar_query != text {
@@ -2217,14 +2279,13 @@ impl OrbitApp {
         // from Finder the process cwd is `/`, so the store is the real
         // default; a deleted folder falls back to cwd. Sessions live in the
         // real ~/.pi/agent/sessions so they are shared with the CLI.
-        let workspace = load_last_workspace()
-            .unwrap_or_else(|| {
-                first_launch_workspace(
-                    std::env::current_dir().ok(),
-                    std::env::current_exe().ok(),
-                    crate::platform::home_dir_opt(),
-                )
-            });
+        let workspace = load_last_workspace().unwrap_or_else(|| {
+            first_launch_workspace(
+                std::env::current_dir().ok(),
+                std::env::current_exe().ok(),
+                crate::platform::home_dir_opt(),
+            )
+        });
         let workspace = sessions::canonical_workspace_path(&workspace);
         let workspace_logo = crate::workspace_logo::load(&workspace);
         let extensions = BundledExtensions::install();
@@ -2251,8 +2312,7 @@ impl OrbitApp {
         let initial_trust_key = project_trust_ui::trust_key(&workspace, None);
         let initial_trust = project_trust.decision(&initial_trust_key);
         let initial_trusted = initial_trust.is_trusted();
-        let project_trust_prompt = (initial_trust
-            == crate::project_trust::TrustDecision::Unknown)
+        let project_trust_prompt = (initial_trust == crate::project_trust::TrustDecision::Unknown)
             .then(|| project_trust_ui::ProjectTrustPrompt {
                 key: initial_trust_key,
                 workspace: workspace.display().to_string(),
@@ -2304,6 +2364,7 @@ impl OrbitApp {
             }
             this.project_panel.update(cx, |_, cx| cx.notify());
             this.file_viewer.update(cx, |_, cx| cx.notify());
+            this.remote_viewer.update(cx, |_, cx| cx.notify());
             this.sidepane.update(cx, |_, cx| cx.notify());
             this.terminal_panel.update(cx, |_, cx| cx.notify());
             this.git_panel.update(cx, |_, cx| cx.notify());
@@ -2391,6 +2452,7 @@ impl OrbitApp {
 
         // Right side pane: Review (git diff).
         let sidepane = cx.new(SidePane::new);
+        let remote_review_sub = cx.subscribe(&sidepane, Self::load_remote_review);
         let sidepane_sub = cx.observe(&sidepane, |this, pane, cx| {
             // Review, the Explorer and the Subagents dock are mutually
             // exclusive right docks. Catch every path that opens Review, not
@@ -2453,7 +2515,17 @@ impl OrbitApp {
         // Any open/close on a dock or the shell re-records the arrangement, so
         // the next launch lands in the same shape. The store compares first, so
         // an unrelated notify (a terminal tab, a tree refresh) costs nothing.
+        let remote_viewer = cx.new(|cx| crate::explorer::FileViewer::new(Rc::new(|_| {}), cx));
         let layout_subs = vec![
+            cx.subscribe(&project_panel, Self::on_remote_explorer_request),
+            cx.observe(&remote_viewer, |app: &mut Self, viewer, cx| {
+                if app.remote.is_some() {
+                    let active = viewer.read(cx).active_display();
+                    app.project_panel
+                        .update(cx, |panel, cx| panel.set_active(active, cx));
+                    cx.notify();
+                }
+            }),
             cx.observe(&project_panel, |app: &mut Self, panel, cx| {
                 // The Explorer takes the right dock from the Subagents dock,
                 // whichever path opened it.
@@ -2485,6 +2557,9 @@ impl OrbitApp {
             )
         });
         let file_viewer_sub = cx.observe(&file_viewer, |this, viewer, cx| {
+            if this.remote.is_some() {
+                return;
+            }
             let active = viewer.read(cx).active_display();
             this.project_panel
                 .update(cx, |panel, cx| panel.set_active(active, cx));
@@ -2530,20 +2605,27 @@ impl OrbitApp {
             }
             cx.notify();
         });
-        let identity_input = |id: &'static str, placeholder: &'static str, cx: &mut Context<Self>| {
-            cx.new(|cx| {
-                ComposerInput::new(cx)
-                    .with_element_id(id)
-                    .with_placeholder_key(placeholder)
-                    .with_key_context("Composer Picker")
-                    .with_max_lines(1)
-                    .with_wrap(false)
-            })
-        };
-        let git_identity_name =
-            identity_input("git-identity-name", "git_accounts.local_name_placeholder", cx);
-        let git_identity_email =
-            identity_input("git-identity-email", "git_accounts.local_email_placeholder", cx);
+        let identity_input =
+            |id: &'static str, placeholder: &'static str, cx: &mut Context<Self>| {
+                cx.new(|cx| {
+                    ComposerInput::new(cx)
+                        .with_element_id(id)
+                        .with_placeholder_key(placeholder)
+                        .with_key_context("Composer Picker")
+                        .with_max_lines(1)
+                        .with_wrap(false)
+                })
+            };
+        let git_identity_name = identity_input(
+            "git-identity-name",
+            "git_accounts.local_name_placeholder",
+            cx,
+        );
+        let git_identity_email = identity_input(
+            "git-identity-email",
+            "git_accounts.local_email_placeholder",
+            cx,
+        );
         // Typing changes whether Save is live.
         let git_identity_subs = [&git_identity_name, &git_identity_email]
             .map(|input| cx.observe(input, |_, _, cx| cx.notify()));
@@ -3003,9 +3085,11 @@ impl OrbitApp {
             turns: crate::turn_review::TurnClock::default(),
             sidepane,
             _sidepane_sub: sidepane_sub,
+            _remote_review_sub: remote_review_sub,
             _terminal_width_sub: terminal_width_sub,
             project_panel,
             file_viewer,
+            remote_viewer,
             _file_viewer_sub: file_viewer_sub,
             terminal_panel,
             right_dock_scroll: ScrollHandle::new(),
@@ -3137,15 +3221,33 @@ impl OrbitApp {
             remote_key_editor_focus: ModalFocus::default(),
             server_clone: None,
             remote_session_lists: HashMap::new(),
+            remote_list_request: 0,
+            remote_cache_save: None,
+            remote_refresh_on_ready: false,
             remote_session_status: HashMap::new(),
+            supervised_run: None,
+            remote_recovery: remote_recovery::Recovery::default(),
             remote_git: Default::default(),
             remote_sessions_collapsed: HashSet::new(),
             remote_resuming: false,
             server_clone_focus: ModalFocus::default(),
+            settings_machine: None,
+            settings_machine_menu: false,
+            remote_machine: None,
+            remote_machine_request: 0,
             project_rename: None,
+            remote_rename: None,
             project_rename_focus: ModalFocus::default(),
             remote_host_checks: std::collections::HashMap::new(),
             remote_host_secrets: std::collections::HashMap::new(),
+            remote_forwards: Vec::new(),
+            remote_forward_next_id: 1,
+            remote_forward_editor: None,
+            detected_ports: Vec::new(),
+            remote_upload_next_id: 1,
+            remote_upload_cancels: HashMap::new(),
+            remote_attachment_dir: None,
+            server_transfer: None,
             remote_password_prompt: None,
             remote_password_focus: ModalFocus::default(),
             remote_password_focus_pending: false,
@@ -3301,7 +3403,7 @@ impl OrbitApp {
         app.check_pi_update_on_launch(cx);
         // Each remote host's sessions for the sidebar; a server that wants a
         // password waits for its group's refresh button.
-        app.refresh_remote_sessions(false, cx);
+        app.restore_remote_sessions(cx);
         app.check_plugin_updates_on_launch(cx);
         // Route banner clicks back to their session (bundle builds only).
         notifications::init();
@@ -3359,7 +3461,8 @@ impl OrbitApp {
             app.input.read(cx).focus_handle(cx).focus(window, cx);
         });
         let settings_nav = cx.on_focus_in(&self.settings_nav_focus, window, |app, _, cx| {
-            app.settings_nav_scroll.scroll_to_item(app.settings_nav_cursor);
+            app.settings_nav_scroll
+                .scroll_to_item(app.settings_nav_cursor);
             cx.notify();
         });
         self._window_watchers = vec![activation, closed, focus_lost, settings_nav];
@@ -3548,8 +3651,7 @@ impl OrbitApp {
             .current_workspace
             .clone()
             .or_else(|| std::env::current_dir().ok());
-        self.sidepane
-            .update(cx, |pane, cx| pane.set_workspace(workspace.clone(), cx));
+        self.sync_review_target(cx);
         self.terminal_panel
             .update(cx, |panel, cx| panel.set_workspace(workspace.clone(), cx));
         let provider = self.model_provider.clone();
@@ -3573,9 +3675,14 @@ impl OrbitApp {
                 models,
                 cx,
             );
+            // The same page, sourced from the host while the session is remote.
+            panel.set_remote(
+                self.remote.clone(),
+                self.remote.as_ref().and_then(|host| self.remote_secret(host)),
+                cx,
+            );
         });
-        self.project_panel
-            .update(cx, |panel, cx| panel.set_workspace(workspace.clone(), cx));
+        self.sync_explorer_target(cx);
         let session = self.session_id.clone();
         let turn = self.turns.latest;
         self.sidepane.update(cx, |pane, cx| {
@@ -4368,9 +4475,7 @@ pub(crate) fn first_launch_workspace(
         let in_install_dir = install_dir.is_some_and(|dir| cwd.starts_with(dir));
         !is_root && !in_install_dir
     });
-    meaningful
-        .or(home)
-        .unwrap_or_else(|| PathBuf::from("."))
+    meaningful.or(home).unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn persist_last_workspace(path: &Path) {
@@ -4496,6 +4601,9 @@ struct SessionMenu {
     /// Whether the session holds app-control grants, resolved when the menu
     /// opens: the menu then offers Stop controlling apps.
     controlling: bool,
+    /// A session that lives on a remote host. Its menu offers only the
+    /// Orbit-owned history actions; no path here is ever used locally.
+    remote: Option<remote_sessions_ui::RemoteSessionMenu>,
     /// The keyboard cursor over [`session_menu_items`]; ignored by `==`.
     cursor: crate::ui::menu::MenuCursor,
 }
@@ -4976,7 +5084,6 @@ enum SettingsSelect {
 // wiring. Rendering and feature-specific logic live in child modules; they
 // are descendants of `app`, so they reach private fields/methods directly.
 mod annotations;
-mod file_menu;
 mod ask;
 mod auth_prompt;
 mod bug_report_ui;
@@ -4990,8 +5097,11 @@ mod computer_grants_ui;
 #[cfg(target_os = "macos")]
 mod computer_use_ui;
 mod confirm_ui;
+mod remote_attachments_ui;
+mod remote_forwards_ui;
 mod dialogs;
 mod events;
+mod file_menu;
 pub(crate) mod format;
 mod git_accounts_ui;
 mod git_activity_ui;
@@ -5006,13 +5116,17 @@ mod plugin_update_ui;
 mod project_rename_ui;
 mod project_trust_ui;
 mod provider_accounts;
-mod remote_hosts_ui;
-mod repo_star;
-mod right_dock_ui;
-mod remote_providers_ui;
+mod remote_files_ui;
 mod remote_git_ui;
+mod remote_hosts_ui;
+mod remote_machine_ui;
+pub(crate) mod remote_providers_ui;
+mod server_transfer_ui;
+mod remote_recovery;
 mod remote_sessions_ui;
 mod remote_ui;
+mod repo_star;
+mod right_dock_ui;
 mod server_clone_ui;
 mod ssh_auth_ui;
 use remote_ui::{remote_unavailable, TaskPlace};
@@ -5047,13 +5161,11 @@ mod cancel_tests;
 #[cfg(test)]
 mod composer_chrome_tests;
 #[cfg(test)]
-mod computer_use_tests;
-#[cfg(test)]
-mod first_launch_tests;
-#[cfg(test)]
 mod composer_draft_tests;
 #[cfg(test)]
 mod composer_layout_tests;
+#[cfg(test)]
+mod computer_use_tests;
 #[cfg(test)]
 mod context_meter_tests;
 #[cfg(test)]
@@ -5061,11 +5173,13 @@ mod devicons_tests;
 #[cfg(test)]
 mod error_label_tests;
 #[cfg(test)]
+mod first_launch_tests;
+#[cfg(test)]
 mod focus_return_tests;
 #[cfg(test)]
-mod git_chip_tests;
-#[cfg(test)]
 mod git_activity_tests;
+#[cfg(test)]
+mod git_chip_tests;
 #[cfg(test)]
 mod manage_models_tests;
 #[cfg(test)]
@@ -5096,6 +5210,8 @@ mod remote_sessions_ui_tests;
 mod remote_ui_tests;
 #[cfg(test)]
 mod rewind_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod screenshot_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]

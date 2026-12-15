@@ -11,6 +11,8 @@
 
 pub mod client;
 pub mod remote;
+#[cfg(unix)]
+pub mod supervisor;
 pub mod types;
 
 pub use client::{

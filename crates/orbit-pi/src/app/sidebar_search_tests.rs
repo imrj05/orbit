@@ -163,8 +163,7 @@ fn session_search_shortcut_focuses_the_sidebar_input(cx: &mut gpui::TestAppConte
         cx.set_global(Theme::for_id(ThemeId::Orbit));
         crate::bind_keys(cx);
     });
-    let cx = cx.add_empty_window();
-    let app = cx.update(|_, cx| cx.new(OrbitApp::new));
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
     cx.update(|_, cx| {
         app.update(cx, |app, _| {
             for dependency in &mut app.deps {
@@ -426,8 +425,7 @@ fn j_and_k_move_the_cursor_but_still_type_in_search(cx: &mut gpui::TestAppContex
         cx.set_global(Theme::for_id(ThemeId::Orbit));
         crate::bind_keys(cx);
     });
-    let cx = cx.add_empty_window();
-    let app = cx.update(|_, cx| cx.new(OrbitApp::new));
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
     cx.update(|_, cx| {
         app.update(cx, |app, _| {
             for dependency in &mut app.deps {

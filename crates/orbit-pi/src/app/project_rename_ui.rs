@@ -21,6 +21,13 @@ struct RenameForm {
     save_enabled: bool,
 }
 
+/// The open Rename dialog for a remote session's display name.
+pub(crate) struct RemoteRename {
+    pub(crate) host: crate::remote_hosts::RemoteHost,
+    pub(crate) session: crate::remote_sessions::RemoteSession,
+    pub(crate) input: Entity<ComposerInput>,
+}
+
 /// The open Rename dialog.
 pub(crate) struct ProjectRename {
     /// The project's folder — the key its mark is stored under.
@@ -72,6 +79,89 @@ impl OrbitApp {
         self.project_rename_focus.open(&target, window, cx);
         self.project_rename = Some(ProjectRename { cwd, folder, input });
         cx.notify();
+    }
+
+    /// Open the display-name dialog on a remote session. The name is Orbit's
+    /// own metadata; pi's session file on the host is never written.
+    pub(super) fn open_remote_rename(
+        &mut self,
+        remote: super::remote_sessions_ui::RemoteSessionMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session_name_editing || self.project_rename.is_some() || self.remote_rename.is_some()
+        {
+            cx.notify();
+            return;
+        }
+        let account = remote.host.account_key();
+        let current = crate::remote_session_meta::name_for(&account, &remote.session.path)
+            .unwrap_or_else(|| remote.session.title.clone());
+        let input = cx.new(|cx| {
+            ComposerInput::new(cx)
+                .with_element_id("remote-rename-input")
+                .with_key_context("Composer Picker")
+                .with_max_lines(1)
+                .with_wrap(false)
+                .with_placeholder(remote.session.title.clone())
+                .with_text(current)
+        });
+        let target = input.read(cx).focus_handle(cx);
+        self.project_rename_focus.open(&target, window, cx);
+        self.remote_rename = Some(RemoteRename {
+            host: remote.host,
+            session: remote.session,
+            input,
+        });
+        cx.notify();
+    }
+
+    /// Store the typed display name (blank restores pi's title) and close.
+    pub(super) fn remote_rename_save(&mut self, cx: &mut Context<Self>) {
+        let Some(rename) = self.remote_rename.as_ref() else {
+            return;
+        };
+        if crate::composer::any_composing(cx, &[&rename.input]) {
+            return;
+        }
+        let name = rename.input.read(cx).text();
+        crate::remote_session_meta::set_name(
+            &rename.host.account_key(),
+            &rename.session.path,
+            &name,
+        );
+        self.remote_rename = None;
+        cx.notify();
+    }
+
+    pub(super) fn remote_rename_cancel(&mut self, cx: &mut Context<Self>) {
+        if self.remote_rename.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn remote_rename_layer(
+        &self,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let rename = self.remote_rename.as_ref()?;
+        let theme = theme.for_floating();
+        Some(self.rename_dialog(
+            "remote-session-rename",
+            RenameForm {
+                title: tr!("remote_sessions.rename_title"),
+                description: tr!("remote_sessions.rename_body"),
+                field: FormRow::new(
+                    tr!("session.name"),
+                    TextField::new(rename.input.clone(), theme.background).render(&theme),
+                ),
+                save_enabled: true,
+            },
+            [Self::remote_rename_cancel, Self::remote_rename_save],
+            theme,
+            cx,
+        ))
     }
 
     /// Store the typed name (or clear it) and close.

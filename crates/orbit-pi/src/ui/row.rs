@@ -376,7 +376,7 @@ pub(crate) fn option_row(
             .items_center()
             .justify_center()
             .bg(if lit {
-                theme.text_primary.opacity(0.14)
+                theme.overlay_strong
             } else {
                 theme.overlay
             })
@@ -415,7 +415,7 @@ pub(crate) fn option_row(
                     .text_size(picker::SECONDARY_TEXT.px(theme))
                     .line_height(picker::stack_line_height(picker::SECONDARY_TEXT, theme))
                     .text_color(if lit {
-                        theme.text_primary.opacity(0.75)
+                        theme.text_secondary
                     } else {
                         theme.text_muted
                     })
@@ -554,10 +554,10 @@ mod tests {
     fn the_open_row_keeps_its_selection_under_the_pointer() {
         let theme = Theme::dark();
         let open = nav_row_fill(&theme, true, false);
-        assert_eq!(open.at(0.).0, Some(theme.surface_selected), "at rest");
+        assert_eq!(open.at(0.).0, Some(theme.session_wash()), "at rest");
         assert_eq!(
             open.at(1.).0,
-            Some(theme.surface_selected),
+            Some(theme.session_wash()),
             "under the pointer"
         );
         // The keyboard cursor rests on the wash; an idle row has none.
@@ -624,12 +624,13 @@ pub(crate) fn nav_row<E: Styled>(el: E, theme: &Theme, height: NavRowHeight) -> 
 }
 
 /// A navigation row's fill, for `motion::hover`. The open row (`selected`)
-/// holds `surface_selected` at rest and under the pointer, so hovering it never
+/// holds its session wash at rest and under the pointer, so hovering it never
 /// reads as leaving the selection; the keyboard cursor rests on the hover wash;
 /// every other row fades the wash in.
 pub(crate) fn nav_row_fill(theme: &Theme, selected: bool, cursor: bool) -> crate::motion::Hover {
     if selected {
-        crate::motion::Hover::over(Some(theme.selected_wash()), theme.selected_wash())
+        let wash = theme.session_wash();
+        crate::motion::Hover::over(Some(wash), wash)
     } else {
         crate::motion::Hover::over(cursor.then_some(theme.hover_wash()), theme.hover_wash())
     }

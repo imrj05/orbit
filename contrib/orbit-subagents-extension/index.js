@@ -131,6 +131,7 @@ export default function activate(pi, overrides = {}) {
     spawn: overrides.spawn ?? nodeSpawn,
     now: overrides.now ?? (() => Date.now()),
     home: overrides.home ?? process.env.HOME ?? process.env.USERPROFILE,
+    userDir: overrides.userDir,
     env: overrides.env ?? process.env,
     tempDir: overrides.tempDir ?? os.tmpdir(),
     piLauncher: overrides.piLauncher ?? resolvePiLauncher({
@@ -146,6 +147,8 @@ export default function activate(pi, overrides = {}) {
     return { active: false, reason: "no tool registration API" };
   }
 
+  // pi reports the outer extension's entry when the remote bundle delegates here.
+  const entryPath = overrides.entryPath ?? SELF_PATH;
   let registered = null;
   /**
    * Whether the `subagent` name is ours to register (D-C). Decided once the
@@ -156,7 +159,7 @@ export default function activate(pi, overrides = {}) {
   /** Build the prompt surface from the enabled agents and register on change. */
   function refreshDescription() {
     const builtins = safeBuiltins();
-    const { agents } = discoverAgents({ builtins, userDir: userAgentDir(deps.home) });
+    const { agents } = discoverAgents({ builtins, userDir: deps.userDir ?? userAgentDir(deps.home) });
     const config = loadConfig(configPath(deps));
     const enabled = agents.filter((agent) => agentEntry(config, agent.name).enabled);
     const prompt = {
@@ -196,14 +199,14 @@ export default function activate(pi, overrides = {}) {
     // stand-down that outlives its cause. Our own earlier registration in this
     // process is filtered out by `isSelf`, so a repeat session still decides in
     // our favour.
-    ownership = decideOwnership(pi);
+    ownership = decideOwnership(pi, entryPath);
     if (ownership.active) {
       refreshDescription();
       // pi keeps the *first* registration for a name (`getAllRegisteredTools`
       // is first-wins), so an inert registration has to be reported, not
       // pretended.
       const winner = findTool(pi, TOOL_NAME);
-      if (winner && !isSelf(winner?.sourceInfo?.path)) {
+      if (winner && !isSelf(winner?.sourceInfo?.path, entryPath)) {
         ownership = {
           active: false,
           reason: "shadowed by an earlier registration",
@@ -224,7 +227,7 @@ export default function activate(pi, overrides = {}) {
   // session_start handler has completed, including handlers that await I/O.
   pi.on?.("before_agent_start", (_event, ctx) => {
     const winner = findTool(pi, TOOL_NAME);
-    if (winner && !isSelf(winner.sourceInfo?.path)) {
+    if (winner && !isSelf(winner.sourceInfo?.path, entryPath)) {
       const wasActive = ownership?.active;
       ownership = { active: false, reason: "shadowed by another registration", owner: winner.sourceInfo?.path ?? null };
       if (wasActive) announceInactive(ctx, ownership);
@@ -255,10 +258,10 @@ function findTool(pi, name) {
   return readToolList(pi)?.find((tool) => tool?.name === name) ?? null;
 }
 
-function isSelf(sourcePath) {
-  if (!sourcePath || !SELF_PATH) return false;
+function isSelf(sourcePath, entryPath) {
+  if (!sourcePath || !entryPath) return false;
   try {
-    return path.resolve(sourcePath) === path.resolve(SELF_PATH);
+    return path.resolve(sourcePath) === path.resolve(entryPath);
   } catch {
     return false;
   }
@@ -270,12 +273,12 @@ function isSelf(sourcePath) {
  * Every `reason` here is a sentence the user may read: the page shows it
  * verbatim when no owner file is known, and the toast composes it when none is.
  */
-function decideOwnership(pi) {
+function decideOwnership(pi, entryPath) {
   const all = readToolList(pi);
   if (all === null) {
     return { active: false, reason: "pi's tool list could not be read", owner: null };
   }
-  const claimed = all.find((tool) => tool?.name === TOOL_NAME && !isSelf(tool?.sourceInfo?.path));
+  const claimed = all.find((tool) => tool?.name === TOOL_NAME && !isSelf(tool?.sourceInfo?.path, entryPath));
   if (claimed) {
     const owner = claimed?.sourceInfo?.path ?? null;
     return {
@@ -286,7 +289,7 @@ function decideOwnership(pi) {
       owner,
     };
   }
-  return { active: true, reason: "available", owner: SELF_PATH };
+  return { active: true, reason: "available", owner: entryPath };
 }
 
 /** Stand down out loud, through the one channel a session has. */
@@ -391,7 +394,7 @@ export async function executeTool({ params, signal, onUpdate, ctx, pi, deps, cou
   const cwd = typeof params?.cwd === "string" && params.cwd !== "" ? params.cwd : ctx?.cwd ?? process.cwd();
 
   const builtins = safeBuiltins();
-  const { agents } = discoverAgents({ builtins, userDir: userAgentDir(deps.home) });
+  const { agents } = discoverAgents({ builtins, userDir: deps.userDir ?? userAgentDir(deps.home) });
   const config = loadConfig(configPath(deps));
 
   if (!config.enabled) {

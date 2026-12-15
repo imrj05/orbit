@@ -249,7 +249,7 @@ pub(crate) enum PressedRamp {
 }
 
 impl PressedRamp {
-    fn fill(self, theme: &Theme) -> Hsla {
+    pub(crate) fn fill(self, theme: &Theme) -> Hsla {
         match self {
             Self::Wash => InteractionState::Pressed
                 .fill(theme)

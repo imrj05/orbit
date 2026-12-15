@@ -388,9 +388,9 @@ pub fn parse_sections(source: Source, sections: &[SectionInput<'_>]) -> Snapshot
             section.patch,
             section.complete_context,
         );
-        if !section.complete_context || parsed.truncated {
-            truncated = true;
-        }
+        // A bounded-context patch can still contain every change. The
+        // collector reports its own byte limit separately from the row cap.
+        truncated |= parsed.truncated;
         if parsed.files.is_empty() {
             continue;
         }

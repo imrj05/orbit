@@ -1362,6 +1362,7 @@ mod tests {
                     can_move_up: false,
                     can_move_down: false,
                     controlling: app.controlling(&session.path).is_some(),
+                    remote: None,
                     cursor: Default::default(),
                 };
                 assert!(super::super::sidebar::session_menu_items(&menu)
@@ -1395,6 +1396,7 @@ mod tests {
             can_move_up: false,
             can_move_down: false,
             controlling: false,
+            remote: None,
             cursor: Default::default(),
         };
         assert!(!super::super::sidebar::session_menu_items(&menu)

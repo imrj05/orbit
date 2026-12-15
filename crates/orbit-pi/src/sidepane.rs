@@ -131,6 +131,7 @@ pub struct SidePane {
 
     /// Workspace the pane operates on (kept in sync by the app).
     workspace: Option<PathBuf>,
+    remote: Option<crate::remote_hosts::RemoteHost>,
     /// pi session id, used to identify the current turn's checkpoints.
     session: Option<String>,
     /// Latest turn the menu labels as Last Turn.
@@ -230,6 +231,13 @@ pub struct SidePane {
     tree_dirty: bool,
 }
 
+pub(crate) struct RemoteReviewRequest {
+    pub host: crate::remote_hosts::RemoteHost,
+    pub generation: u64,
+}
+
+impl gpui::EventEmitter<RemoteReviewRequest> for SidePane {}
+
 impl SidePane {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let tree_filter = cx.new(|cx| {
@@ -250,6 +258,7 @@ impl SidePane {
             restore_width: width,
             full_width: false,
             workspace: None,
+            remote: None,
             session: None,
             latest_turn: None,
             turn_records: crate::turn_review::TurnRecords::default(),
@@ -300,6 +309,8 @@ impl SidePane {
         self.open = !self.open;
         if !self.open {
             self.source_menu_open = false;
+            // No filesystem watcher runs on the host.
+            self.review_stale |= self.remote.is_some();
         } else if self.review_stale && !self.review_loading {
             self.load_review(cx);
         }
@@ -554,7 +565,22 @@ impl SidePane {
     /// Keep the pane's workspace in sync with the app (called every frame;
     /// cheap no-op when unchanged). A workspace change invalidates Review.
     pub fn set_workspace(&mut self, workspace: Option<PathBuf>, cx: &mut Context<Self>) {
-        if workspace != self.workspace {
+        self.set_review_target(workspace, None, cx);
+    }
+
+    pub(crate) fn set_review_target(
+        &mut self,
+        workspace: Option<PathBuf>,
+        remote: Option<crate::remote_hosts::RemoteHost>,
+        cx: &mut Context<Self>,
+    ) {
+        if workspace != self.workspace || remote != self.remote {
+            if remote != self.remote {
+                self.source = Source::Uncommitted;
+                self.source_menu_open = false;
+                self.load_image_previews(Vec::new(), cx);
+            }
+            self.remote = remote;
             self.workspace = workspace;
             self.turn_extras.clear();
             self.checkpoint_pending.clear();
@@ -661,6 +687,7 @@ impl SidePane {
         }
         self.open = false;
         self.source_menu_open = false;
+        self.review_stale |= self.remote.is_some();
         // A pane that comes back later must not come back as a full-width
         // sheet; restore the width the reader dialed in.
         self.full_width = false;
@@ -865,6 +892,9 @@ impl SidePane {
     /// The header names what is on screen, not the panel's name: the source is
     /// otherwise only visible inside the menu.
     fn header_title(&self) -> String {
+        if let Some(host) = &self.remote {
+            return tr!("remote_git.title", host = host.name.clone());
+        }
         let mut title = self.source_label(self.source);
         if self.showing_running_turn() {
             title.push_str(" · ");
@@ -897,6 +927,15 @@ impl SidePane {
             self.load_conversation_review(cx);
             return;
         }
+        self.load_generation = self.load_generation.wrapping_add(1);
+        let generation = self.load_generation;
+        self.review_loading = true;
+        self.review_stale = false;
+        cx.notify();
+        if let Some(host) = self.remote.clone() {
+            cx.emit(RemoteReviewRequest { host, generation });
+            return;
+        }
         let cwd = self
             .workspace
             .clone()
@@ -908,13 +947,6 @@ impl SidePane {
         // section and a Changes (unstaged) section; picking a specific source
         // from the filter narrows it to that one capture instead.
         let grouped = self.embedded && source == Source::Uncommitted;
-        self.load_generation = self.load_generation.wrapping_add(1);
-        let generation = self.load_generation;
-        self.review_loading = true;
-        self.review_stale = false;
-        // Paint the loading state on the click's own frame; without this the
-        // spinner can be replaced by the result before it is ever drawn.
-        cx.notify();
         cx.spawn(async move |this, cx| {
             let parsed = cx
                 .background_executor()
@@ -938,7 +970,8 @@ impl SidePane {
                                 complete_context: unstaged.complete_context,
                             },
                         ];
-                        let snapshot = review::parse_sections(Source::Uncommitted, &sections);
+                        let mut snapshot = review::parse_sections(Source::Uncommitted, &sections);
+                        snapshot.truncated |= !staged.complete_context || !unstaged.complete_context;
                         let staged_label = tr!("git_panel.section_staged");
                         let jobs = crate::review_image::jobs(&snapshot, |label| {
                             if label == Some(staged_label.as_str()) {
@@ -1083,6 +1116,19 @@ impl SidePane {
             self.retired_images.extend(retired);
             cx.notify();
         }
+    }
+
+    pub(crate) fn finish_remote_review(
+        &mut self,
+        generation: u64,
+        result: Result<Snapshot, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_review_load(
+            generation,
+            result.map(|snapshot| (snapshot, Vec::new())),
+            cx,
+        );
     }
 
     fn finish_review_load(
@@ -1275,6 +1321,10 @@ impl SidePane {
     /// A missing turn stays on Last Turn so a non-repo workspace does not fall
     /// through to Uncommitted.
     pub fn show_review_turn(&mut self, turn: Option<usize>, cx: &mut Context<Self>) {
+        if self.remote.is_some() {
+            self.show_review(cx);
+            return;
+        }
         self.open = true;
         let turn = turn.filter(|turn| *turn > 0);
         self.follow_latest_turn = turn.is_none();
@@ -1628,7 +1678,7 @@ impl SidePane {
         // The source filter belongs to the docked Review pane. The Git page's
         // embedded browser always shows the working tree split into Staged and
         // Changes sections, so its chip is dropped.
-        let source_chip = (!self.embedded).then(|| {
+        let source_chip = (!self.embedded && self.remote.is_none()).then(|| {
             ChipButton::new("review-source", ChipStyle::Outlined { inset: false })
                 .icon("icons/file-diff.svg")
                 .label(self.source_label(self.source))
@@ -1958,7 +2008,15 @@ impl SidePane {
                 Some(retry),
             )
         } else if let Some(snapshot) = self.review.clone() {
-            if snapshot.files.is_empty() {
+            if snapshot.files.is_empty() && snapshot.truncated {
+                empty_state(
+                    theme,
+                    "icons/file-diff.svg",
+                    &tr!("sidepane.changes_unavailable"),
+                    Some(&tr!("sidepane.partial")),
+                    EmptyFill::Grow,
+                )
+            } else if snapshot.files.is_empty() {
                 // Nothing has landed yet, so do not claim the turn changed
                 // nothing: it has not finished.
                 let empty = if self.showing_running_turn() {
@@ -2212,6 +2270,9 @@ impl SidePane {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if !self.embedded {
+            return None;
+        }
         let mut row = div().flex().flex_none().items_center().gap_2();
         if let Some(action) = self.section_action_row(label, sticky, theme) {
             row = row.child(action);
@@ -2693,7 +2754,7 @@ impl SidePane {
     /// The source filter dropdown, painted over the pane body.
     fn source_menu(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = theme.for_floating();
-        if !self.source_menu_open || self.embedded {
+        if !self.source_menu_open || self.embedded || self.remote.is_some() {
             return None;
         }
         let mut menu = picker_surface(div().id("review-source-menu"), &theme)
@@ -3011,6 +3072,43 @@ mod tests {
             cx.set_global(Theme::for_id(ThemeId::Orbit));
             cx.new(SidePane::new)
         })
+    }
+
+    #[gpui::test]
+    fn remote_review_discards_old_hosts_and_never_loads_turn_checkpoints(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let pane = pane(cx);
+        cx.update(|cx| {
+            pane.update(cx, |pane, cx| {
+                let mut host = crate::remote_hosts::RemoteHost {
+                    name: "dev".into(),
+                    ssh: "host".into(),
+                    user: None,
+                    port: None,
+                    dir: "/one".into(),
+                    enabled: true,
+                    local_dir: None,
+                };
+                pane.set_review_target(None, Some(host.clone()), cx);
+                pane.show_review_turn(Some(1), cx);
+                assert_eq!(pane.source, Source::Uncommitted);
+                let first = pane.load_generation;
+                host.dir = "/two".into();
+                pane.set_review_target(None, Some(host), cx);
+                pane.finish_remote_review(first, Err("old folder".into()), cx);
+                assert!(pane.review_loading && pane.review_error.is_none());
+                let current = pane.load_generation;
+                pane.finish_remote_review(current, Err("offline".into()), cx);
+                assert_eq!(pane.review_error.as_deref(), Some("offline"));
+                pane.close(cx);
+                pane.toggle(cx);
+                assert!(pane.review_loading, "reopening re-reads the host");
+                pane.close(cx);
+                pane.set_workspace(Some("local".into()), cx);
+                assert!(pane.remote.is_none() && pane.review_error.is_none());
+            });
+        });
     }
 
     #[gpui::test]

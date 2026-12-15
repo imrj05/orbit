@@ -116,7 +116,11 @@ mod quota;
 mod quota_hidden;
 mod quota_alerts;
 mod recent_models;
+mod remote_machine;
+mod remote_ports;
+mod transfer;
 mod remote_hosts;
+mod remote_session_meta;
 mod remote_sessions;
 mod repository_clone;
 mod review;
@@ -893,6 +897,12 @@ pub(crate) fn set_app_menus(cx: &mut App) {
 }
 
 fn main() {
+    // Windows' native ssh-askpass is this binary re-entered by ssh. It must
+    // run before the single-instance check and GPUI startup; the secret comes
+    // from the environment ssh inherited, never argv or a file.
+    if let Some(code) = orbit_rpc::remote::run_askpass_helper() {
+        std::process::exit(code);
+    }
     // A hidden re-exec of this binary performs the Unix install swap after
     // the app quits; it must run before any GPUI setup.
     if let Some(code) = updater::run_install_helper() {

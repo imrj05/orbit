@@ -457,12 +457,16 @@ pub enum ProbeFailure {
     /// Connected, but no `pi` on the login PATH or in the usual install
     /// places: it is not installed for this account.
     PiMissing,
+    /// ssh itself failed, rather than a command on a reachable host.
+    Transport(String),
     /// Anything else: the last line ssh or the host wrote.
     Other(String),
 }
 
-/// Where the askpass helper is written: `~/.orbit-pi/ssh-askpass/askpass.sh`,
-/// in a directory only the user can enter.
+/// Where the POSIX askpass helper is written:
+/// `~/.orbit-pi/ssh-askpass/askpass.sh`, in a directory only the user can
+/// enter.
+#[cfg(unix)]
 fn askpass_file() -> PathBuf {
     crate::platform::home_dir()
         .join(".orbit-pi")
@@ -490,15 +494,21 @@ pub fn askpass_path() -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Password logins need a POSIX askpass helper; on Windows only keys work.
-#[cfg(not(unix))]
+/// On Windows the native askpass is this same executable, re-entered with
+/// `ORBIT_SSH_ASKPASS_HELPER=1`; it needs no helper file or script.
+#[cfg(windows)]
 pub fn askpass_path() -> Result<PathBuf> {
-    bail!("SSH password logins are not supported on Windows yet; use an SSH key")
+    std::env::current_exe().context("cannot locate the Orbit executable for ssh-askpass")
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn askpass_path() -> Result<PathBuf> {
+    bail!("SSH password logins are not supported on this platform; use an SSH key")
 }
 
 /// Whether this build can ask for an SSH password at all.
 pub fn passwords_supported() -> bool {
-    cfg!(unix)
+    cfg!(any(unix, windows))
 }
 
 /// Run the read-only connection check for `host` (see
@@ -516,6 +526,92 @@ pub fn probe(
     let script = orbit_rpc::remote::probe_script(&target)
         .map_err(|err| ProbeFailure::Other(format!("{err:#}")))?;
     run_script(&target, &script, password, orbit_rpc::remote::PROBE_STARTED)
+}
+
+/// Test connection renders only known fields. SSH banners, tool output and
+/// raw errors can contain credentials; never include them in Settings.
+pub fn diagnose(
+    host: &RemoteHost,
+    password: Option<&str>,
+) -> std::result::Result<String, ProbeFailure> {
+    let invalid = || ProbeFailure::Other(tr!("remote_hosts.check_ssh"));
+    let target = host.target().map_err(|_| invalid())?;
+    if target.host.contains('/')
+        || target
+            .host
+            .split_once('@')
+            .is_some_and(|(user, _)| user.contains(':') || user.contains('@'))
+        || target.host.matches('@').count() > 1
+    {
+        return Err(invalid());
+    }
+    let script = orbit_rpc::remote::diagnostics_script(&target).map_err(|_| invalid())?;
+    let stdout = run_script_output(
+        &target,
+        &script,
+        password,
+        orbit_rpc::remote::PROBE_STARTED,
+        None,
+    )
+    .map_err(diagnostic_failure)?;
+    diagnostic_summary(&stdout).map_err(ProbeFailure::Other)
+}
+
+fn diagnostic_failure(failure: ProbeFailure) -> ProbeFailure {
+    match failure {
+        ProbeFailure::Transport(_) => ProbeFailure::Transport(tr!("remote_hosts.check_ssh")),
+        ProbeFailure::Other(message)
+            if message == "orbit: Node.js is not available on this server" =>
+        {
+            ProbeFailure::Other(tr!("remote_hosts.check_pi"))
+        }
+        ProbeFailure::Other(_) => ProbeFailure::Other(tr!("remote_hosts.check_ssh")),
+        ProbeFailure::LoginRefused { suggested, .. } => ProbeFailure::LoginRefused {
+            suggested,
+            message: tr!("remote_hosts.check_ssh"),
+        },
+        other => other,
+    }
+}
+
+fn diagnostic_summary(stdout: &str) -> std::result::Result<String, String> {
+    let mut lines = stdout.lines();
+    lines.find(|line| *line == orbit_rpc::remote::PROBE_STARTED);
+    let report = lines
+        .next()
+        .and_then(|line| line.strip_prefix("orbit-check:"))
+        .ok_or_else(|| tr!("remote_hosts.check_pi"))?;
+    let mut fields = report.split('|');
+    let version = |s: &str| {
+        let mut parts = s.split('.');
+        (0..3).all(|_| parts.next().is_some_and(|part| part.parse::<u32>().is_ok()))
+            && parts.next().is_none()
+    };
+    let pi = fields.next().unwrap_or_default();
+    let git = fields.next().unwrap_or_default();
+    let space = fields.next().unwrap_or_default();
+    let mut issues = Vec::new();
+    if !version(pi) {
+        issues.push(tr!("remote_hosts.check_pi"));
+    }
+    if !version(git) {
+        issues.push(tr!("remote_hosts.check_git"));
+    }
+    let kb = space.parse::<u64>().unwrap_or_default();
+    if space == "directory" {
+        issues.push(tr!("remote_hosts.check_dir"));
+    } else if kb == 0 {
+        issues.push(tr!("remote_hosts.check_space"));
+    }
+    if !issues.is_empty() {
+        return Err(issues.join(" "));
+    }
+    Ok(tr!(
+        "remote_hosts.check_summary",
+        pi = pi,
+        git = git,
+        mb = kb / 1024
+    ))
 }
 
 /// Install pi on `host` for its login account (see
@@ -594,7 +690,7 @@ pub fn set_api_key(
         &script,
         password,
         orbit_rpc::remote::KEY_STARTED,
-        Some(&format!("{}\n", key.trim())),
+        Some(format!("{}\n", key.trim()).as_bytes()),
     )
     .map(|_| ())
 }
@@ -659,7 +755,7 @@ pub fn copy_files(
         &script,
         password,
         orbit_rpc::remote::COPY_STARTED,
-        Some(payload),
+        Some(payload.as_bytes()),
     )
 }
 
@@ -681,7 +777,20 @@ pub fn list_sessions(
         orbit_rpc::remote::LIST_SESSIONS_STARTED,
         None,
     )?;
-    Ok(crate::remote_sessions::parse(&stdout))
+    parse_session_listing(&stdout)
+}
+
+fn parse_session_listing(
+    stdout: &str,
+) -> std::result::Result<Vec<crate::remote_sessions::RemoteSession>, ProbeFailure> {
+    // A login script can exit successfully without running the scan.
+    let Some((_, rows)) = stdout.split_once(orbit_rpc::remote::LIST_SESSIONS_STARTED) else {
+        return Err(ProbeFailure::Other(tr!(
+            "remote_hosts.profile_exited",
+            status = 0
+        )));
+    };
+    Ok(crate::remote_sessions::parse(rows))
 }
 
 /// Git facts about a host entry's folder, read over ssh by
@@ -704,6 +813,8 @@ pub struct RemoteGitRepo {
     pub branch: Option<String>,
     /// The last commit: short hash and subject.
     pub head: Option<String>,
+    /// The last commit's full hash, for refusing a write after the host moved.
+    pub head_sha: Option<String>,
     pub upstream: Option<String>,
     /// Commits ahead of and behind the upstream, when there is one.
     pub ahead_behind: Option<(u32, u32)>,
@@ -730,6 +841,7 @@ pub fn parse_git_status(stdout: &str) -> RemoteGit {
             "root" => repo.root = text(),
             "branch" => repo.branch = text(),
             "head" => repo.head = text(),
+            "head_sha" => repo.head_sha = text(),
             "upstream" => repo.upstream = text(),
             "ahead_behind" => {
                 let mut counts = value.split_whitespace().map(str::parse::<u32>);
@@ -750,6 +862,308 @@ pub fn parse_git_status(stdout: &str) -> RemoteGit {
     } else {
         RemoteGit::NotARepository
     }
+}
+
+/// One changed path on the host, with git's two status letters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteGitChange {
+    pub path: String,
+    /// Previous path for a rename/copy.
+    pub orig: Option<String>,
+    pub index: char,
+    pub worktree: char,
+    pub staged_additions: u64,
+    pub staged_deletions: u64,
+    pub unstaged_additions: u64,
+    pub unstaged_deletions: u64,
+}
+
+impl RemoteGitChange {
+    /// The panel's row shape, so the remote Git page is the same panel.
+    pub fn status_row(&self) -> crate::git::StatusRow {
+        crate::git::StatusRow {
+            path: self.path.clone(),
+            orig_path: self.orig.clone(),
+            index: self.index,
+            worktree: self.worktree,
+            staged_additions: self.staged_additions,
+            staged_deletions: self.staged_deletions,
+            unstaged_additions: self.unstaged_additions,
+            unstaged_deletions: self.unstaged_deletions,
+        }
+    }
+}
+
+/// Read [`orbit_rpc::remote::git_changes_script`]'s JSON line.
+pub fn parse_git_changes(stdout: &str) -> Vec<RemoteGitChange> {
+    let Some(line) = stdout
+        .lines()
+        .rev()
+        .find(|line| line.trim_start().starts_with('{'))
+    else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        return Vec::new();
+    };
+    value["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.get("path")?.as_str()?.to_string();
+            let index = entry.get("index")?.as_str()?.chars().next().unwrap_or(' ');
+            let worktree = entry
+                .get("worktree")?
+                .as_str()?
+                .chars()
+                .next()
+                .unwrap_or(' ');
+            let count = |key: &str| {
+                entry
+                    .get(key)
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0)
+            };
+            Some(RemoteGitChange {
+                path,
+                orig: entry
+                    .get("orig")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned),
+                index,
+                worktree,
+                staged_additions: count("stagedAdditions"),
+                staged_deletions: count("stagedDeletions"),
+                unstaged_additions: count("unstagedAdditions"),
+                unstaged_deletions: count("unstagedDeletions"),
+            })
+        })
+        .collect()
+}
+
+/// Every changed path in `host`'s folder, with per-file stats. Read-only;
+/// blocking.
+pub fn git_changes(
+    host: &RemoteHost,
+    password: Option<&str>,
+) -> std::result::Result<Vec<RemoteGitChange>, ProbeFailure> {
+    let other = |err: anyhow::Error| ProbeFailure::Other(format!("{err:#}"));
+    let target = host.target().map_err(other)?;
+    let script = orbit_rpc::remote::git_changes_script(&target).map_err(other)?;
+    let stdout = run_script_output(
+        &target,
+        &script,
+        password,
+        orbit_rpc::remote::GIT_CHANGES_STARTED,
+        None,
+    )?;
+    Ok(parse_git_changes(&stdout))
+}
+
+/// The host checkout's branch facts, in the shapes the Git panel already
+/// renders for a local repository.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemoteBranch {
+    pub branch: Option<String>,
+    pub ahead_behind: Option<(u32, u32)>,
+    pub branches: Vec<crate::git::BranchEntry>,
+    pub has_commits: bool,
+    pub has_remote: bool,
+    pub upstream: Option<String>,
+}
+
+impl RemoteBranch {
+    /// The host checkout's branch facts from one status read plus the branch
+    /// list. `has_commits` comes from a HEAD probe in the branch script.
+    pub fn from_status(repo: &RemoteGitRepo, branches: Vec<crate::git::BranchEntry>) -> Self {
+        let has_commits = repo.head.is_some();
+        let has_remote = repo.origin.is_some();
+        Self {
+            branch: repo.branch.clone(),
+            ahead_behind: repo.ahead_behind,
+            branches,
+            has_commits,
+            has_remote,
+            upstream: repo.upstream.clone(),
+        }
+    }
+}
+
+/// Stage or unstage every change on the host.
+pub fn stage_all(
+    host: &RemoteHost,
+    password: Option<&str>,
+    staged: bool,
+) -> std::result::Result<std::result::Result<String, GitWriteFailure>, ProbeFailure> {
+    let other = |err: anyhow::Error| ProbeFailure::Other(format!("{err:#}"));
+    let target = host.target().map_err(other)?;
+    let script = if staged {
+        orbit_rpc::remote::git_stage_all_script(&target)
+    } else {
+        orbit_rpc::remote::git_unstage_all_script(&target)
+    }
+    .map_err(other)?;
+    let stdout = run_script_output(
+        &target,
+        &script,
+        password,
+        orbit_rpc::remote::GIT_WRITE_PREFIX,
+        None,
+    )?;
+    Ok(parse_git_write(&stdout))
+}
+
+/// Discard worktree changes on the host: `paths`, or all of them when empty.
+pub fn discard_paths(
+    host: &RemoteHost,
+    password: Option<&str>,
+    paths: &[String],
+) -> std::result::Result<std::result::Result<String, GitWriteFailure>, ProbeFailure> {
+    let other = |err: anyhow::Error| ProbeFailure::Other(format!("{err:#}"));
+    let target = host.target().map_err(other)?;
+    let script = orbit_rpc::remote::git_discard_script(&target, paths).map_err(other)?;
+    let stdout = run_script_output(
+        &target,
+        &script,
+        password,
+        orbit_rpc::remote::GIT_WRITE_PREFIX,
+        None,
+    )?;
+    Ok(parse_git_write(&stdout))
+}
+
+/// What a host git write reported, or git's own explanation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitWriteFailure {
+    pub kind: String,
+    pub detail: String,
+}
+
+impl GitWriteFailure {
+    /// The sentence the page shows: a specific refusal when it has one.
+    pub fn text(&self) -> String {
+        match (self.kind.as_str(), self.detail.is_empty()) {
+            ("dir-missing", _) => tr!("remote_git.write_dir_missing"),
+            ("git-missing", _) => tr!("remote_git.write_git_missing"),
+            ("nothing-staged", _) => tr!("remote_git.write_nothing_staged"),
+            ("branch-changed", _) => tr!("remote_git.write_branch_changed"),
+            ("head-changed", _) => tr!("remote_git.write_head_changed"),
+            ("remote-missing", _) => tr!("remote_git.write_remote_missing"),
+            ("rejected", _) => tr!("remote_git.write_rejected"),
+            ("hook", _) => tr!("remote_git.write_hook"),
+            ("auth", _) => tr!("remote_git.write_auth"),
+            (_, false) => self.detail.clone(),
+            ("stage", _) => tr!("remote_git.write_stage_failed"),
+            ("commit", _) => tr!("remote_git.write_commit_failed"),
+            _ => tr!("remote_git.write_push_failed"),
+        }
+    }
+}
+
+/// `Ok(detail)` when the script reported `ok`; otherwise the failure.
+pub fn parse_git_write(stdout: &str) -> std::result::Result<String, GitWriteFailure> {
+    let prefix = orbit_rpc::remote::GIT_WRITE_PREFIX;
+    let mut detail = Vec::new();
+    let mut failure = None;
+    for line in stdout.lines() {
+        let Some(rest) = line.strip_prefix(prefix) else {
+            continue;
+        };
+        if let Some(ok) = rest.strip_prefix("ok ") {
+            return Ok(ok.trim().to_string());
+        }
+        if let Some(rest) = rest.strip_prefix("failed ") {
+            let (kind, inline) = rest.split_once(' ').unwrap_or((rest, ""));
+            failure = Some(GitWriteFailure {
+                kind: kind.to_string(),
+                detail: inline.trim().to_string(),
+            });
+        } else if let Some(line) = rest.strip_prefix("detail ") {
+            detail.push(line.trim().to_string());
+        }
+    }
+    let mut failure = failure.unwrap_or(GitWriteFailure {
+        kind: "transport".into(),
+        detail: String::new(),
+    });
+    if failure.detail.is_empty() {
+        failure.detail = detail
+            .iter()
+            .find(|line| line.starts_with("error:") || line.starts_with("fatal:"))
+            .or(detail.last())
+            .cloned()
+            .unwrap_or_default();
+    }
+    Err(failure)
+}
+
+/// Stage or unstage `paths` on the host. Blocking; call off the UI thread.
+pub fn stage_paths(
+    host: &RemoteHost,
+    password: Option<&str>,
+    paths: &[String],
+    staged: bool,
+) -> std::result::Result<std::result::Result<String, GitWriteFailure>, ProbeFailure> {
+    let other = |err: anyhow::Error| ProbeFailure::Other(format!("{err:#}"));
+    let target = host.target().map_err(other)?;
+    let script = orbit_rpc::remote::git_stage_script(&target, paths, staged).map_err(other)?;
+    let stdout = run_script_output(
+        &target,
+        &script,
+        password,
+        orbit_rpc::remote::GIT_WRITE_PREFIX,
+        None,
+    )?;
+    Ok(parse_git_write(&stdout))
+}
+
+/// Commit the staged index on the host with `message` on stdin.
+pub fn commit_staged(
+    host: &RemoteHost,
+    password: Option<&str>,
+    branch: &str,
+    expected_head: &str,
+    message: &str,
+    include_unstaged: bool,
+) -> std::result::Result<std::result::Result<String, GitWriteFailure>, ProbeFailure> {
+    let other = |err: anyhow::Error| ProbeFailure::Other(format!("{err:#}"));
+    let target = host.target().map_err(other)?;
+    let script =
+        orbit_rpc::remote::git_commit_script(&target, branch, expected_head, include_unstaged)
+            .map_err(other)?;
+    let stdout = run_script_output(
+        &target,
+        &script,
+        password,
+        orbit_rpc::remote::GIT_WRITE_PREFIX,
+        Some(message.as_bytes()),
+    )?;
+    Ok(parse_git_write(&stdout))
+}
+
+/// Push the host's HEAD to `remote/branch`; never forces.
+pub fn push_branch(
+    host: &RemoteHost,
+    password: Option<&str>,
+    branch: &str,
+    remote: &str,
+    expected_head: &str,
+    set_upstream: bool,
+) -> std::result::Result<std::result::Result<String, GitWriteFailure>, ProbeFailure> {
+    let other = |err: anyhow::Error| ProbeFailure::Other(format!("{err:#}"));
+    let target = host.target().map_err(other)?;
+    let script =
+        orbit_rpc::remote::git_push_script(&target, branch, remote, expected_head, set_upstream)
+            .map_err(other)?;
+    let stdout = run_script_output(
+        &target,
+        &script,
+        password,
+        orbit_rpc::remote::GIT_WRITE_PREFIX,
+        None,
+    )?;
+    Ok(parse_git_write(&stdout))
 }
 
 /// The local branches of `host`'s folder, newest commit first, as this
@@ -824,6 +1238,164 @@ pub fn parse_switch_result(stdout: &str) -> std::result::Result<(), String> {
         .unwrap_or_else(|| tr!("remote_git.switch_failed_unknown")))
 }
 
+/// SSH file helpers return a single marked JSON line after any login banner.
+/// Call only on the background executor.
+fn file_report<T: serde::de::DeserializeOwned>(
+    target: &RemoteTarget,
+    script: &str,
+    marker: &str,
+    password: Option<&str>,
+) -> std::result::Result<T, String> {
+    let stdout =
+        run_script_output(target, script, password, marker, None).map_err(|err| match err {
+            ProbeFailure::NeedsPassword { .. } | ProbeFailure::WrongPassword => {
+                tr!("remote_sessions.needs_login")
+            }
+            ProbeFailure::Transport(message)
+            | ProbeFailure::Other(message)
+            | ProbeFailure::LoginRefused { message, .. } => message,
+            ProbeFailure::PiMissing => tr!("remote_hosts.pi_missing"),
+            ProbeFailure::HostKey(_) => tr!(
+                "remote_hosts.host_key_unknown",
+                command = format!("ssh {}", target.host)
+            ),
+        })?;
+    let mut lines = stdout.lines();
+    lines.find(|line| *line == marker);
+    serde_json::from_str(lines.next().unwrap_or_default()).map_err(|err| err.to_string())
+}
+
+pub fn list_files(
+    host: &RemoteHost,
+    password: Option<&str>,
+) -> std::result::Result<crate::explorer::walk::Snapshot, String> {
+    #[derive(Deserialize)]
+    struct Listing {
+        files: Vec<String>,
+        truncated: bool,
+    }
+    let target = host.target().map_err(|err| err.to_string())?;
+    let script = orbit_rpc::remote::list_files_script(&target).map_err(|err| err.to_string())?;
+    let Listing {
+        mut files,
+        truncated,
+    } = file_report(&target, &script, orbit_rpc::remote::FILES_STARTED, password)?;
+    // Paths are also inserted verbatim into prompts. Do not accept control
+    // characters, absolute paths or parent components from the host.
+    files.retain(|path| {
+        path.len() <= 4096
+            && !path.contains('\\')
+            && !path.chars().any(char::is_control)
+            && path.split('/').count() <= crate::explorer::walk::MAX_DEPTH
+            && path
+                .split('/')
+                .all(|part| !matches!(part, "" | "." | ".." | ".git"))
+    });
+    let mut dirs = std::collections::HashSet::new();
+    for path in &files {
+        let mut parent = path.as_str();
+        while let Some((dir, _)) = parent.rsplit_once('/') {
+            if !dirs.insert(dir.to_owned()) {
+                break;
+            }
+            parent = dir;
+        }
+    }
+    Ok(crate::explorer::walk::Snapshot {
+        files,
+        dirs: dirs.into_iter().collect(),
+        truncated,
+    })
+}
+
+pub fn read_file(
+    host: &RemoteHost,
+    relative: &str,
+    password: Option<&str>,
+) -> std::result::Result<(u64, Vec<u8>), String> {
+    use base64::Engine as _;
+    #[derive(Deserialize)]
+    struct Preview {
+        size: u64,
+        base64: String,
+    }
+    let target = host.target().map_err(|err| err.to_string())?;
+    let script =
+        orbit_rpc::remote::read_file_script(&target, relative).map_err(|err| err.to_string())?;
+    let Preview { size, base64 } =
+        file_report(&target, &script, orbit_rpc::remote::FILE_STARTED, password)?;
+    if size > crate::explorer::viewer::MAX_FILE_BYTES {
+        return Ok((size, Vec::new()));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64)
+        .map_err(|err| err.to_string())?;
+    if bytes.len() as u64 != size {
+        return Err(tr!("explorer.read_error"));
+    }
+    Ok((size, bytes))
+}
+
+/// Collect and parse on the background executor. Never resolve a remote path
+/// through the local Git helpers, including image previews.
+pub fn review_snapshot(
+    host: &RemoteHost,
+    password: Option<&str>,
+) -> std::result::Result<crate::review::Snapshot, ProbeFailure> {
+    let other = |err: anyhow::Error| ProbeFailure::Other(format!("{err:#}"));
+    let target = host.target().map_err(other)?;
+    let script = orbit_rpc::remote::review_script(&target).map_err(other)?;
+    let stdout = run_script_output(
+        &target,
+        &script,
+        password,
+        orbit_rpc::remote::REVIEW_STARTED,
+        None,
+    )?;
+    parse_review(&stdout).ok_or_else(|| ProbeFailure::Other(tr!("sidepane.changes_unavailable")))
+}
+
+fn parse_review(stdout: &str) -> Option<crate::review::Snapshot> {
+    use crate::review::{parse_sections, SectionInput, Source};
+
+    #[derive(Deserialize)]
+    struct Section {
+        numstat: String,
+        patch: String,
+    }
+    #[derive(Deserialize)]
+    struct Report {
+        staged: Section,
+        unstaged: Section,
+        truncated: bool,
+    }
+
+    // Shell profiles may print banners. The first line after the marker must
+    // be a complete report; malformed output must never look like a clean tree.
+    let mut lines = stdout.lines();
+    lines.find(|line| *line == orbit_rpc::remote::REVIEW_STARTED)?;
+    let report: Report = serde_json::from_str(lines.next()?).ok()?;
+    let sections = [
+        SectionInput {
+            label: tr!("git_panel.section_staged"),
+            icon: None,
+            numstat: &report.staged.numstat,
+            patch: &report.staged.patch,
+            complete_context: false,
+        },
+        SectionInput {
+            label: tr!("git_panel.section_changes"),
+            icon: None,
+            numstat: &report.unstaged.numstat,
+            patch: &report.unstaged.patch,
+            complete_context: false,
+        },
+    ];
+    let mut snapshot = parse_sections(Source::Uncommitted, &sections);
+    snapshot.truncated |= report.truncated;
+    Some(snapshot)
+}
+
 /// The Git state of `host`'s folder. Read-only; blocking: call it off the
 /// UI thread.
 pub fn git_status(
@@ -866,6 +1438,39 @@ pub fn list_models(
     Ok(parse_model_list(&stdout))
 }
 
+/// Install the native supervisor atomically over SSH stdin. `bytes` is the
+/// platform-specific executable selected by the caller, never part of argv.
+pub fn install_supervisor(
+    host: &RemoteHost,
+    password: Option<&str>,
+    bytes: &[u8],
+) -> std::result::Result<(), ProbeFailure> {
+    let target = host
+        .target()
+        .map_err(|err| ProbeFailure::Other(format!("{err:#}")))?;
+    run_script_output(
+        &target,
+        orbit_rpc::remote::supervisor_install_script(),
+        password,
+        "",
+        Some(bytes),
+    )?;
+    Ok(())
+}
+
+/// The experimental, explicitly selected supervisor executable. Deployment
+/// is still opt-in until signed per-platform helpers ship with the app.
+pub fn supervisor_binary_from_env() -> std::result::Result<Vec<u8>, String> {
+    if let Ok(path) = std::env::var("ORBIT_SUPERVISOR_BINARY") {
+        let metadata = std::fs::metadata(&path).map_err(|err| format!("{path}: {err}"))?;
+        if metadata.len() > 64 * 1024 * 1024 {
+            return Err("supervisor binary is larger than 64 MiB".into());
+        }
+        return std::fs::read(&path).map_err(|err| format!("{path}: {err}"));
+    }
+    Err("ORBIT_SUPERVISOR_BINARY is not set".into())
+}
+
 /// Run `script` on the host with the session's ssh options and read the
 /// result. `started` is what the script prints first, which tells a login
 /// profile that ended the connection apart from a failure in the script.
@@ -885,18 +1490,74 @@ fn run_script(
 }
 
 /// [`run_script`], keeping the whole of stdout.
-fn run_script_output(
+/// Read whether `dest` on `host` is a clean checkout, missing or not a repo.
+pub fn inspect_transfer(
+    host: &RemoteHost,
+    dest: &str,
+    password: Option<&str>,
+) -> std::result::Result<crate::transfer::RemoteCheckout, ProbeFailure> {
+    let target = host
+        .target()
+        .map_err(|err| ProbeFailure::Other(format!("{err:#}")))?;
+    let script = orbit_rpc::remote::transfer_inspect_script(dest)
+        .map_err(|err| ProbeFailure::Other(format!("{err:#}")))?;
+    let stdout = run_script_output(
+        &target,
+        &script,
+        password,
+        orbit_rpc::remote::TRANSFER_INSPECT_STARTED,
+        None,
+    )?;
+    Ok(crate::transfer::parse_remote_checkout(&stdout))
+}
+
+/// Apply a confirmed transfer payload on `host`. The payload travels on stdin;
+/// a script failure returns a parsed kind/detail rather than an SSH error.
+pub fn apply_transfer(
+    host: &RemoteHost,
+    dest: &str,
+    payload: &str,
+    password: Option<&str>,
+) -> std::result::Result<crate::transfer::TransferApplyResult, ProbeFailure> {
+    let target = host
+        .target()
+        .map_err(|err| ProbeFailure::Other(format!("{err:#}")))?;
+    let script = orbit_rpc::remote::transfer_apply_script(dest)
+        .map_err(|err| ProbeFailure::Other(format!("{err:#}")))?;
+    let stdout = run_script_output(&target, &script, password, "", Some(payload.as_bytes()))?;
+    Ok(crate::transfer::parse_apply(&stdout))
+}
+
+/// Delete one session file on the host after the caller has confirmed it.
+/// The script confines the path to the host's own pi session store.
+pub fn delete_session(
+    host: &RemoteHost,
+    path: &str,
+    password: Option<&str>,
+) -> std::result::Result<(), ProbeFailure> {
+    let target = host
+        .target()
+        .map_err(|err| ProbeFailure::Other(format!("{err:#}")))?;
+    let script = orbit_rpc::remote::delete_session_script(path)
+        .map_err(|err| ProbeFailure::Other(format!("{err:#}")))?;
+    run_script_output(&target, &script, password, "", None).map(|_| ())
+}
+
+pub(crate) fn run_script_output(
     target: &orbit_rpc::remote::RemoteTarget,
     script: &str,
     password: Option<&str>,
     started: &str,
-    input: Option<&str>,
+    input: Option<&[u8]>,
 ) -> std::result::Result<String, ProbeFailure> {
     let other = |err: anyhow::Error| ProbeFailure::Other(format!("{err:#}"));
     let askpass = match password {
         Some(_) => Some(askpass_path().map_err(other)?),
         None => None,
     };
+    if password.is_none() {
+        orbit_rpc::remote::prepare_ssh_sharing(target);
+    }
     let args = orbit_rpc::remote::ssh_args(target, script, password.is_some());
     let mut command = std::process::Command::new("ssh");
     command
@@ -923,7 +1584,7 @@ fn run_script_output(
     // remote command's own error.
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
         use std::io::Write;
-        let _ = stdin.write_all(input.as_bytes());
+        let _ = stdin.write_all(input);
     }
     let output = child
         .wait_with_output()
@@ -1010,10 +1671,17 @@ fn classify_failure(
         .rfind(|line| !line.is_empty())
         .unwrap_or_default()
         .to_string();
+    if code == Some(SSH_ERROR_EXIT) {
+        return ProbeFailure::Transport(if last.is_empty() {
+            tr!("remote_hosts.ssh_exit", status = SSH_ERROR_EXIT)
+        } else {
+            last
+        });
+    }
     // The connection worked but Orbit's script never started: the host's
     // login profile (`sh -l`) ended it. A bare status used to be all the user
     // saw (142 is a shell or a program stopped by SIGALRM).
-    if let Some(status) = code.filter(|code| *code != SSH_ERROR_EXIT) {
+    if let Some(status) = code {
         if last.is_empty() && !stdout.contains(started) {
             return ProbeFailure::Other(match orbit_rpc::remote::signal_name(status) {
                 Some(signal) => tr!(
@@ -1065,6 +1733,205 @@ mod tests {
             enabled: true,
             local_dir: None,
         }
+    }
+
+    #[test]
+    fn git_change_and_write_output_parses_without_guessing() {
+        let changes = parse_git_changes(concat!(
+            "orbit-git-changes: started\n",
+            "{\"repo\":true,\"changes\":[",
+            "{\"path\":\"src/main.rs\",\"index\":\" \",\"worktree\":\"M\",",
+            "\"stagedAdditions\":0,\"stagedDeletions\":0,",
+            "\"unstagedAdditions\":3,\"unstagedDeletions\":1},",
+            "{\"path\":\"new.txt\",\"index\":\"?\",\"worktree\":\"?\"},",
+            "{\"path\":\"staged.rs\",\"index\":\"A\",\"worktree\":\" \"}]}\n"
+        ));
+        assert_eq!(changes.len(), 3);
+        assert_eq!(changes[0].path, "src/main.rs");
+        assert_eq!((changes[0].index, changes[0].worktree), (' ', 'M'));
+        assert_eq!((changes[1].index, changes[1].worktree), ('?', '?'));
+        assert_eq!((changes[2].index, changes[2].worktree), ('A', ' '));
+        // The panel's own row shape carries git's letters and stats through.
+        let row = changes[2].status_row();
+        assert_eq!(row.index, 'A');
+        assert!(row.staged());
+
+        let ok = parse_git_write("orbit-git-write: ok abc1234");
+        assert_eq!(ok, Ok("abc1234".to_string()));
+
+        let hook = parse_git_write(concat!(
+            "orbit-git-write: detail hook says no\n",
+            "orbit-git-write: failed commit"
+        ))
+        .unwrap_err();
+        assert_eq!(hook.kind, "commit");
+        assert_eq!(hook.detail, "hook says no");
+
+        let rejected = parse_git_write(concat!(
+            "orbit-git-write: detail ! [rejected] main -> main (non-fast-forward)\n",
+            "orbit-git-write: failed rejected"
+        ))
+        .unwrap_err();
+        assert_eq!(rejected.kind, "rejected");
+        assert_eq!(rejected.text(), tr!("remote_git.write_rejected"));
+
+        let silent = parse_git_write("no result line").unwrap_err();
+        assert_eq!(silent.kind, "transport");
+    }
+
+    #[test]
+    fn password_logins_are_supported_on_desktop_platforms() {
+        #[cfg(any(unix, windows))]
+        assert!(passwords_supported());
+        #[cfg(not(any(unix, windows)))]
+        assert!(!passwords_supported());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_askpass_is_this_executable_with_no_helper_file() {
+        assert_eq!(
+            askpass_path().unwrap(),
+            std::env::current_exe().unwrap(),
+            "Windows re-enters the native executable, never writes a script"
+        );
+    }
+
+    #[test]
+    fn diagnostics_only_display_validated_fields_and_actionable_errors() {
+        let check = |report: &str| {
+            diagnostic_summary(&format!(
+                "banner secret\n{}\n{report}",
+                orbit_rpc::remote::PROBE_STARTED
+            ))
+        };
+        let ok = check("orbit-check:1.5.2|2.43.0|2048").unwrap();
+        assert!(ok.contains("1.5.2") && ok.contains("2.43.0") && !ok.contains("secret"));
+        let error = check("orbit-check:https://user:secret@host|missing|directory").unwrap_err();
+        assert!(!error.contains("secret"));
+        for hint in [
+            tr!("remote_hosts.check_pi"),
+            tr!("remote_hosts.check_git"),
+            tr!("remote_hosts.check_dir"),
+        ] {
+            assert!(error.contains(&hint));
+        }
+        assert_eq!(
+            check("orbit-check:1.5.2|2.43.0|0").unwrap_err(),
+            tr!("remote_hosts.check_space")
+        );
+        let failure = diagnostic_failure(ProbeFailure::Transport("password=secret".into()));
+        assert_eq!(
+            failure,
+            ProbeFailure::Transport(tr!("remote_hosts.check_ssh"))
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a disposable SSH directory"]
+    fn live_remote_diagnostics() {
+        let mut server = host("diagnostics");
+        server.ssh = std::env::var("ORBIT_TEST_SSH_HOST").unwrap();
+        server.dir = std::env::var("ORBIT_TEST_SSH_DIR").unwrap();
+        let report = diagnose(&server, None).unwrap();
+        eprintln!("{report}");
+        assert!(report.contains("Git"));
+        server.dir.push_str("/missing");
+        assert_eq!(
+            diagnose(&server, None),
+            Err(ProbeFailure::Other(tr!("remote_hosts.check_dir")))
+        );
+    }
+
+    #[test]
+    #[ignore = "requires an isolated SSH session store; see remote-sessions.md"]
+    fn live_remote_sidebar_cache_round_trip() {
+        use crate::remote_sessions::{self, Lists};
+        use orbit_rpc::remote::{list_sessions_script, shell_quote, LIST_SESSIONS_STARTED};
+
+        let mut server = host("sidebar");
+        server.ssh = std::env::var("ORBIT_TEST_SSH_HOST").unwrap();
+        server.dir = std::env::var("ORBIT_TEST_SSH_DIR").unwrap();
+        let target = server.target().unwrap();
+        let script = format!(
+            "export PI_CODING_AGENT_DIR={}\n{}",
+            shell_quote(&server.dir),
+            list_sessions_script(remote_sessions::LIST_LIMIT)
+        );
+        let start = std::time::Instant::now();
+        let stdout =
+            run_script_output(&target, &script, None, LIST_SESSIONS_STARTED, None).unwrap();
+        let rows = parse_session_listing(&stdout).unwrap();
+        eprintln!("SSH session refresh: {:?}", start.elapsed());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].first_message, "private preview");
+        let account = server.account_key();
+        let mut lists = Lists::from([(account.clone(), rows)]);
+        remote_sessions::restrict(&mut lists, &[server]);
+        let path = crate::app::workspace_store_dir().join("remote-sessions.json");
+        remote_sessions::write_cache(&path, &lists);
+        let offline = remote_sessions::read_cache(&path);
+        assert_eq!(offline[&account][0].title, "Fixture");
+        assert!(offline[&account][0].first_message.is_empty());
+        remote_sessions::write_cache(&path, &Lists::new());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    #[ignore = "requires a disposable SSH Explorer fixture; see remote-sessions.md"]
+    fn live_remote_explorer_lists_mentions_and_previews_only_session_files() {
+        let mut server = host("explorer");
+        server.ssh = std::env::var("ORBIT_TEST_SSH_HOST").unwrap();
+        server.dir = std::env::var("ORBIT_TEST_SSH_DIR").unwrap();
+        let snapshot = list_files(&server, None).unwrap();
+        assert!(!snapshot.truncated);
+        assert_eq!(snapshot.files, [".hidden", "src/Orbit's file.rs"]);
+        assert_eq!(snapshot.dirs, ["src"]);
+        let index = crate::mentions::MentionIndex::build(&snapshot.dirs, &snapshot.files);
+        assert_eq!(index.query("orbit", 10), ["src/Orbit's file.rs"]);
+        let (_, bytes) = read_file(&server, &snapshot.files[1], None).unwrap();
+        assert_eq!(bytes, b"fn main() {}\n");
+        assert!(read_file(&server, "outside", None).is_err());
+        assert!(read_file(&server, "../sibling", None).is_err());
+    }
+
+    #[test]
+    fn remote_review_requires_a_complete_marked_report() {
+        assert!(parse_review("welcome\n{}").is_none());
+        assert!(parse_review("orbit-review: started\n{}").is_none());
+        let report = serde_json::json!({
+            "staged": {"numstat": "", "patch": ""},
+            "unstaged": {"numstat": "", "patch": ""},
+            "truncated": true,
+        });
+        let snapshot = parse_review(&format!("banner\norbit-review: started\n{report}\n")).unwrap();
+        assert!(snapshot.truncated && snapshot.files.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires a disposable SSH review fixture; see remote-sessions.md"]
+    fn live_remote_review_parses_both_sections_and_binary_files() {
+        let mut server = host("review");
+        server.ssh = std::env::var("ORBIT_TEST_SSH_HOST").unwrap();
+        server.dir = std::env::var("ORBIT_TEST_SSH_DIR").unwrap();
+        let snapshot = review_snapshot(&server, None).expect("read SSH fixture");
+        assert!(!snapshot.truncated);
+        assert_eq!(snapshot.files.len(), 4);
+        assert_eq!(snapshot.files[0].path, "both.txt");
+        assert_eq!(snapshot.files[1].path, "both.txt");
+        assert_eq!(snapshot.files[2].path, "new 'file'.txt");
+        assert_eq!(snapshot.files[3].status, crate::review::FileStatus::Binary);
+        assert_eq!((snapshot.additions, snapshot.deletions), (3, 1));
+        assert_eq!(
+            snapshot
+                .lines
+                .iter()
+                .filter(|line| {
+                    matches!(line.kind, crate::review::LineKind::SectionHeader { .. })
+                })
+                .count(),
+            2
+        );
     }
 
     struct TempDir(PathBuf);
@@ -1280,6 +2147,13 @@ mod tests {
     }
 
     #[test]
+    fn silent_login_is_not_a_successful_empty_session_list() {
+        assert!(parse_session_listing("Welcome\n").is_err());
+        let listing = format!("Welcome\n{}\n", orbit_rpc::remote::LIST_SESSIONS_STARTED);
+        assert!(parse_session_listing(&listing).unwrap().is_empty());
+    }
+
+    #[test]
     fn failures_are_classified_from_stderr() {
         use orbit_rpc::remote::HostKeyProblem;
         let denied = "deploy@vps: Permission denied (publickey,password).";
@@ -1423,7 +2297,7 @@ mod tests {
         // ssh's own failures (255) are never blamed on the profile.
         assert_eq!(
             classify_failure("", "", orbit_rpc::remote::PROBE_STARTED, false, Some(255)),
-            ProbeFailure::Other(tr!("remote_hosts.ssh_exit", status = 255))
+            ProbeFailure::Transport(tr!("remote_hosts.ssh_exit", status = 255))
         );
     }
 

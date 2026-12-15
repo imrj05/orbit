@@ -82,12 +82,21 @@ impl OrbitApp {
     }
 
     /// The About card's Star / Starred button: star or unstar through `gh`.
-    pub(super) fn toggle_repo_star(&mut self, cx: &mut Context<Self>) {
-        let target = match self.repo_star {
-            RepoStar::NotStarred => true,
-            RepoStar::Starred => false,
-            _ => return,
-        };
+    fn toggle_repo_star(&mut self, cx: &mut Context<Self>) {
+        match self.repo_star {
+            RepoStar::NotStarred => self.set_repo_star(true, cx),
+            RepoStar::Starred => self.request_confirm(confirm_ui::PendingConfirm::UnstarOrbit, cx),
+            _ => {}
+        }
+    }
+
+    pub(super) fn set_repo_star(&mut self, target: bool, cx: &mut Context<Self>) {
+        if !matches!(
+            (self.repo_star, target),
+            (RepoStar::Starred, false) | (RepoStar::NotStarred, true)
+        ) {
+            return;
+        }
         let Some((owner, name)) = repo_slug() else {
             return;
         };
@@ -116,7 +125,7 @@ impl OrbitApp {
     }
 
     /// About's Star control, beside the GitHub link. With a usable `gh` it
-    /// stars or unstars in place (Starred carries the accent star); without
+    /// stars or unstars in place (Starred carries a filled gold star); without
     /// one — unknown, missing, signed out — it opens the repository in the
     /// browser, so the button never promises an action it cannot take.
     pub(super) fn repo_star_button(&self, theme: Theme, cx: &Context<Self>) -> AnyElement {
@@ -145,9 +154,8 @@ impl OrbitApp {
             .label(label)
             .loading(loading)
             .tip(tip);
-        // The one accent on the page: a star you have given.
         button = if starred && !loading {
-            button.leading(icon("icons/star.svg", icon_px, theme.accent_text))
+            button.leading(icon("icons/star-filled.svg", icon_px, theme.warning))
         } else {
             button.icon("icons/star.svg")
         };
@@ -191,6 +199,21 @@ mod tests {
             RepoStar::after_update(false, &Err("HTTP 403".into())),
             RepoStar::Starred
         );
+    }
+
+    #[gpui::test]
+    fn clicking_starred_waits_for_confirmation(cx: &mut gpui::TestAppContext) {
+        use super::super::*;
+        let app = cx.new(OrbitApp::new);
+        app.update(cx, |app, cx| {
+            app.repo_star = RepoStar::Starred;
+            app.toggle_repo_star(cx);
+            assert!(matches!(app.pending_confirm, Some(confirm_ui::PendingConfirm::UnstarOrbit)));
+            assert!(app.repo_star_task.is_none());
+            app.cancel_confirm(cx);
+            assert_eq!(app.repo_star, RepoStar::Starred);
+            assert!(app.repo_star_task.is_none());
+        });
     }
 
     /// About is one identity header (mark, name, version line) over one

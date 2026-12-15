@@ -285,6 +285,12 @@ pub(crate) struct Rules {
 }
 
 impl Rules {
+    /// Every stored rule, in file order, for read-only views such as a host's
+    /// imported policy. Writes still go through the typed mutators below.
+    pub(crate) fn entries(&self) -> &[Rule] {
+        &self.rules
+    }
+
     /// The action explicitly set for a family as a whole in `scope` (the
     /// empty-pattern rule), or `None` when the family inherits.
     pub(crate) fn family_rule(&self, scope: &Scope, target: Target) -> Option<Action> {

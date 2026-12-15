@@ -7,6 +7,9 @@ use crate::theme::{tokens::frosted_edge, Theme};
 pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
     /// Preserve a card's hairline while its border channel requests frost.
     /// The caller chooses the fill and radius, including the non-glass fallback.
+    /// Kept beside [`Self::frosted_floating_card`]: the Git page's cards are
+    /// panel-frosted while menus and dialogs are floating-frosted.
+    #[allow(dead_code)]
     fn frosted_card(self, theme: &Theme, border: Hsla, radius: Pixels) -> Self {
         let el = self.border_1();
         if let Some(sigma) = theme.glass_sigma() {
@@ -34,6 +37,7 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
     /// frost with its `edge` hairline, and `fill` (resolved by the caller
     /// through `card_fill`, so glass off keeps the same geometry). Content
     /// and padding stay with the caller.
+    #[allow(dead_code)]
     fn card_surface(self, theme: &Theme, edge: Hsla, fill: impl Into<gpui::Fill>) -> Self {
         let radius = crate::theme::tokens::panel::RADIUS.px(theme);
         self.rounded(radius)
@@ -437,8 +441,11 @@ mod tests {
         let start = settings.find("fn empty_resource_card(").expect("empty card");
         assert!(settings[start..start + 700].contains(".board_surface("));
         // The open Settings section is a selection, not a hover.
-        let start = settings.find("let row = div()\n                                        .id(ElementId::Name(format!(\"settings-nav-").expect("nav row");
-        assert!(settings[start..start + 1500].contains(".bg(theme.selected_wash())"));
+        let (_, nav) = settings.split_once("settings-nav-{label_key}").expect("nav row");
+        let (_, args) = nav.split_once("NavigationItem::new(").expect("shared nav item");
+        let (args, _) = args.split_once(");").expect("nav item arguments");
+        let args: String = args.split_whitespace().collect();
+        assert!(args.trim_end_matches(',').ends_with(",selected,theme.selected_wash()"));
         // Switches are the shared one; the chrome's chip colours are theme roles.
         let mcp = include_str!("../../app/mcp_ui.rs");
         for (source, root) in [(mcp, "fn mcp_switch("), (settings, "fn sidebar_toggle(")] {

@@ -5,6 +5,8 @@
 //! session belongs under. No transcript crosses: opening one resumes it on the
 //! host with `switch_session`, and pi reads the file there.
 
+use std::collections::HashMap;
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -18,7 +20,7 @@ pub const LIST_LIMIT: usize = 300;
 pub const GROUP_VISIBLE: usize = 8;
 
 /// One session in a host's store.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RemoteSession {
     /// The `.jsonl` path on the host (what `switch_session` takes there).
     pub path: String,
@@ -27,9 +29,55 @@ pub struct RemoteSession {
     pub cwd: String,
     /// pi's name for it, or the first message.
     pub title: String,
+    // The offline sidebar only needs the title, never a second prompt preview.
+    #[serde(skip)]
     pub first_message: String,
     /// The newest user message's time (the file's mtime when unstamped).
     pub modified: SystemTime,
+}
+
+pub type Lists = HashMap<String, Vec<RemoteSession>>;
+
+/// Discard rows outside the configured folders, even when another entry
+/// shares this SSH login. Host paths are never resolved on this machine.
+pub fn restrict(lists: &mut Lists, hosts: &[RemoteHost]) {
+    lists.retain(|account, rows| {
+        let roots: Vec<_> = hosts
+            .iter()
+            .filter(|h| h.enabled && h.account_key() == *account)
+            .map(|h| h.dir.as_str())
+            .collect();
+        rows.retain(|row| {
+            row.path.starts_with('/')
+                && row.path.ends_with(".jsonl")
+                && row.cwd.starts_with('/')
+                && !row
+                    .cwd
+                    .split('/')
+                    .chain(row.path.split('/'))
+                    .any(|p| p == "..")
+                && roots.iter().any(|root| belongs_to(&row.cwd, root))
+        });
+        rows.truncate(LIST_LIMIT);
+        !rows.is_empty()
+    });
+}
+
+/// Best effort: missing or corrupt metadata never blocks a live fetch.
+pub fn read_cache(path: &Path) -> Lists {
+    use std::io::Read;
+    std::fs::File::open(path)
+        .ok()
+        .and_then(|file| serde_json::from_reader(file.take(16 * 1024 * 1024)).ok())
+        .unwrap_or_default()
+}
+
+pub fn write_cache(path: &Path, lists: &Lists) {
+    if lists.is_empty() {
+        let _ = std::fs::remove_file(path);
+    } else if let Ok(json) = serde_json::to_string(lists) {
+        let _ = crate::mcp::config::write_atomic_secure(path, &json);
+    }
 }
 
 /// Read the script's output, newest first. Lines that do not parse are

@@ -44,6 +44,9 @@ impl OrbitApp {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.remote_recovery.retrying() {
+            self.cancel_remote_reconnect(cx);
+        }
         self.error = None;
         self.error_source = None;
         cx.notify();
@@ -201,6 +204,8 @@ impl OrbitApp {
             error: None,
         };
         self.client = Some(client);
+        // Wait for the first successful RPC response, not just a spawned ssh.
+        self.remote_refresh_on_ready = self.remote.is_some();
         // A new process starts a new session stream: entry ids from the old
         // process mean nothing here, and its unanswered stats request is gone.
         self.context_stats_in_flight = None;
@@ -213,6 +218,7 @@ impl OrbitApp {
 
     /// Tear down the active pi process (dropping `PiClient` kills the child).
     pub(super) fn drop_client(&mut self) {
+        self.leave_remote_recovery();
         self.account_clone_pending = false;
         if self.execution.status().is_in_progress() {
             self.execution.stop();
@@ -624,11 +630,15 @@ impl OrbitApp {
 
     /// A queued retry may have been superseded by an explicit start or stop.
     pub(super) fn sidebar_runtime_retrying(&self) -> bool {
-        self.auto_restart_scheduled && self.should_auto_restart_now()
+        self.remote_recovery.retrying() || (self.auto_restart_scheduled && self.should_auto_restart_now())
     }
 
     /// Spawn the pi process (Start button). No-op while one is running.
     pub(super) fn runtime_start(&mut self, cx: &mut Context<Self>) {
+        if self.remote_detached() {
+            self.reconnect_remote(cx);
+            return;
+        }
         if self.client.is_some() {
             return;
         }
@@ -659,6 +669,17 @@ impl OrbitApp {
 
     /// Stop the pi process (Stop button).
     pub(super) fn runtime_stop(&mut self, cx: &mut Context<Self>) {
+        if self.supervised_run.is_some() {
+            if let Some(client) = &self.client {
+                if client.request_supervised_stop().is_err() {
+                    self.set_error_from("remote_reconnect", tr!("remote.transport_disconnected"));
+                }
+            } else {
+                self.cancel_remote_reconnect(cx);
+            }
+            cx.notify();
+            return;
+        }
         if self.rewind_transition_pending(cx) {
             return;
         }
@@ -677,6 +698,10 @@ impl OrbitApp {
     /// Stop then start the pi process (Restart button, and the automatic
     /// respawn after an exit).
     pub(super) fn runtime_restart(&mut self, cx: &mut Context<Self>) {
+        if self.supervised_run.is_some() {
+            self.reconnect_remote(cx);
+            return;
+        }
         if self.rewind_transition_pending(cx) {
             return;
         }

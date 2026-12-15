@@ -27,6 +27,7 @@ fn file(path: &str, size: u64) -> AttachedFile {
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_default(),
         size,
+        remote: None,
     }
 }
 

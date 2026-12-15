@@ -293,7 +293,8 @@ fn first_send_slides_the_composer_to_the_bottom(cx: &mut gpui::TestAppContext) {
     std::thread::sleep(Duration::from_millis(320));
     draw(cx, &app, 1200., 760.);
     let start = cx.debug_bounds("composer-box").expect("first frame");
-    std::thread::sleep(Duration::from_millis(80));
+    // GPUI animations use the test executor's clock, not wall time.
+    cx.executor().advance_clock(Duration::from_millis(80));
     draw(cx, &app, 1200., 760.);
     let middle = cx.debug_bounds("composer-box").expect("middle frame");
     let middle_age = cx.update(|_, cx| app.read(cx).new_task_settle_at.unwrap().elapsed());
@@ -493,22 +494,27 @@ fn the_header_controls_fit_with_long_names_at_maximum_scale(cx: &mut gpui::TestA
 /// Space open the same picker (whose current row carries the full path), and
 /// Escape returns focus to the trigger instead of jumping into the composer.
 #[gpui::test]
-fn the_folder_chip_opens_from_the_keyboard_and_regains_focus_on_escape(
+async fn the_folder_chip_opens_from_the_keyboard_and_regains_focus_on_escape(
     cx: &mut gpui::TestAppContext,
 ) {
     let app = new_task_app(cx);
-    let cx = cx.add_empty_window();
-    cx.update(|_, cx| crate::bind_keys(cx));
-    draw(cx, &app, 1100., 720.);
+    cx.update(crate::bind_keys);
+    // Key dispatch uses the window's rendered root, not a one-off draw.
+    let root = app.clone();
+    let window = cx
+        .update(|cx| cx.open_window(Default::default(), move |_, _| root))
+        .await
+        .expect("the new-task window");
+    let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_resize(gpui::size(px(1100.), px(720.)));
+    cx.run_until_parked();
 
     cx.update(|window, cx| {
         let focus = app.read(cx).new_task_folder_focus.clone();
         window.focus(&focus, cx);
     });
     assert!(cx.update(|window, cx| { app.read(cx).new_task_folder_focus.is_focused(window) }));
-    // Rebuild the dispatch tree around the newly focused chip before sending
-    // keys, matching GPUI's frame-driven focus dispatch.
-    draw(cx, &app, 1100., 720.);
+    cx.run_until_parked();
 
     cx.simulate_keystrokes("enter");
     assert!(cx.update(|_, cx| app.read(cx).workspace_picker.is_some()));
@@ -521,7 +527,6 @@ fn the_folder_chip_opens_from_the_keyboard_and_regains_focus_on_escape(
             .focus_handle(cx)
             .is_focused(window)
     }));
-    draw(cx, &app, 1100., 720.);
     assert!(
         cx.debug_bounds("workspace-picker-popup").is_some(),
         "the keyboard-opened picker exposes the current folder's full path"
@@ -530,7 +535,6 @@ fn the_folder_chip_opens_from_the_keyboard_and_regains_focus_on_escape(
     cx.simulate_keystrokes("escape");
     assert!(cx.update(|_, cx| app.read(cx).workspace_picker.is_none()));
     assert!(cx.update(|window, cx| { app.read(cx).new_task_folder_focus.is_focused(window) }));
-    draw(cx, &app, 1100., 720.);
 
     cx.simulate_keystrokes("space");
     assert!(
@@ -694,8 +698,14 @@ fn the_folder_picker_width_excludes_visible_docks(cx: &mut gpui::TestAppContext)
 #[test]
 fn the_composer_border_only_changes_for_file_drag() {
     let theme = Theme::for_id(ThemeId::Orbit);
-    assert_eq!(OrbitApp::composer_border_color(&theme, false), theme.border);
-    assert_eq!(OrbitApp::composer_border_color(&theme, true), theme.accent);
+    let border = OrbitApp::composer_border_color;
+    assert_eq!(border(&theme, false), theme.border_strong);
+    assert_eq!(border(&theme, true), theme.accent);
+    let mut glass = theme;
+    glass.wallpaper.active = true;
+    assert_eq!(border(&glass, false), glass.hairline());
+    let contrast = Theme::for_id(ThemeId::OrbitContrast);
+    assert_eq!(border(&contrast, false), contrast.border);
 }
 
 /// The empty page does not spend its footer on a zero-valued context meter.

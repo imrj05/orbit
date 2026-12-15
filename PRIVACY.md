@@ -55,6 +55,17 @@ data that `pi` writes. This never leaves your machine except through the
 provider calls above:
 
 * workspace list, marks, and sort preferences;
+* the remote sidebar cache (`remote-sessions.json`, owner-only on Unix): the
+  SSH account, session ID, remote file and folder paths, last activity time and
+  title for up to 300 sessions per account. An unnamed session's title can
+  contain the first 80 characters of a prompt. No separate message previews,
+  transcripts or passwords are cached. Removing or disabling a host drops
+  rows outside the remaining enabled folders on that account;
+* for opt-in supervised SSH sessions, `remote-runs.json` (owner-only on Unix)
+  maps the SSH account, workspace, project trust choice and remote session
+  file and ID to a supervisor run ID. It stores no commands, messages,
+  queue contents, answers or passwords. Confirmed exit or removal of the
+  last enabled host covering that folder clears the mapping;
 * explicit workspace project-trust decisions (`project-trust.json`), including
   canonical local folders and remote account+directory identities;
 * theme, appearance, and interface preferences, including your favorite
@@ -69,6 +80,18 @@ There is no `analytics.json`, no pseudonymous identifier, and no queue of
 events.
 
 ## Privacy controls
+
+**Cross-device turn notifications are not implemented yet.** The planned design
+([`docs/plans/remote-turn-notifications.md`](docs/plans/remote-turn-notifications.md),
+INTENT D29) is an opt-in relay that would send a fixed, tiny envelope — an event
+kind, a timestamp, a random id and an opaque deep link — with the session title
+and host name as separate per-device opt-ins, and no transcript content in any
+configuration. Nothing is sent until the user enables the feature and confirms a
+paired device on this Mac; turning it off revokes every paired device. When it
+ships, this file gains an *Other devices* bullet under **What leaves your
+machine** naming the relay metadata (device ids, push tokens, timing, envelope
+size, source IP), its ten-minute retention, and the self-hosted endpoint
+control.
 
 **Settings → Privacy** holds the session-retention control. It lets you
 archive or delete old `pi` sessions on a schedule you choose, entirely on your

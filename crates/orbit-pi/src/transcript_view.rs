@@ -36,6 +36,8 @@ use gpui::{
 use std::ops::Range;
 
 mod color_swatches;
+mod shell_output;
+mod shell_purpose;
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -282,7 +284,7 @@ impl SectionHover {
         } else {
             (elapsed.as_secs_f32() / self.duration.as_secs_f32()).clamp(0.0, 1.0)
         };
-        let eased = 1.0 - (1.0 - progress).powi(3);
+        let eased = Motion::Interaction.easing()(progress);
         self.from + (self.to - self.from) * eased
     }
 
@@ -3205,7 +3207,11 @@ fn user_quote_card(
         .into_any_element()
 }
 
-fn user_message_bubble(body: &str, theme: Theme, column_width: Option<Pixels>) -> gpui::Div {
+pub(crate) fn user_message_bubble(
+    body: &str,
+    theme: Theme,
+    column_width: Option<Pixels>,
+) -> gpui::Div {
     div()
         // A definite width ensures wrapped text is measured at the bubble's
         // actual width, rather than the wider transcript column.
@@ -3424,7 +3430,11 @@ fn render_assistant(message: &ChatMessage, paint: &RowPaint) -> impl IntoElement
                         prose,
                         ix,
                         (step_ix as u64 + 1) * 4096,
-                        theme,
+                        if paint.live || message.error.is_some() {
+                            theme
+                        } else {
+                            theme.for_settled_answer()
+                        },
                         paint.copied_sections.clone(),
                         paint.expanded_blocks.clone(),
                         !paint.live,
@@ -3801,7 +3811,7 @@ fn render_activity_group(
         // instead of a full-width band across the answer column.
         .items_start()
         .child({
-            // A quiet text control, not a framed chip: muted ink at rest, the
+            // A quiet text control, not a framed chip: muted when folded, the
             // shared hover wash under the pointer, and the same `›` disclosure
             // the rows inside use. `open(false)` keeps an expanded group from
             // holding a filled pill — the turned chevron and the rail below
@@ -3811,7 +3821,6 @@ fn render_activity_group(
                 ChipStyle::Quiet,
             )
             .shrink()
-            .subdued()
             .caret(false)
             .label(title)
             .trailing(disclosure_chevron(
@@ -3821,6 +3830,11 @@ fn render_activity_group(
                 theme.text_muted,
                 &theme,
             ));
+            let chip = if open && !live && !any_failed && !theme.wallpaper.active {
+                chip
+            } else {
+                chip.subdued()
+            };
             let chip = match state_glyph {
                 Some(state) => chip.leading(state),
                 None => chip,
@@ -3840,6 +3854,7 @@ fn render_activity_group(
             });
             ActivityToggleKeys {
                 focus_id: format!("activity-toggle-focus-{ix}-{}", key.1).into(),
+                reveal: None,
                 row: div()
                     .id(ElementId::NamedInteger(
                         "activity-toggle-keys".into(),
@@ -3867,7 +3882,13 @@ fn render_activity_group(
             // Flat rows sit close; the rail is the group, not the gaps.
             .gap(DynamicSpacing::Base04.px(&theme));
         let mut tool_base = tool_base;
+        // A shell run can cross work-only steps, but never a thought, an answer
+        // or a different tool. The commands keep their original flat keys.
+        let mut run: Option<gpui::Div> = None;
         for (step_ix, step) in steps.iter().enumerate() {
+            if !step.thinking.is_empty() || (step_ix > 0 && !steps[step_ix - 1].text.is_empty()) {
+                body = body.children(run.take());
+            }
             if !step.thinking.is_empty() {
                 let duration = step_thinking_duration(all_steps, range.start + step_ix);
                 // Only the turn's last step can still be streaming; earlier
@@ -3892,18 +3913,17 @@ fn render_activity_group(
                     thinking_detached.clone(),
                 ));
             }
-            body = body.children(step.tools.iter().enumerate().map(|(tool_ix, tool)| {
+            for (tool_ix, tool) in step.tools.iter().enumerate() {
                 let flat = tool_base + tool_ix;
-                // Only the turn's newest call can still be running; every
-                // earlier call is done and shows its check even while a
-                // later step streams.
                 let pulse = live && flat == last_tool;
-                // An explicit open wins; otherwise the reader's preference
-                // decides (a tool card has no run state of its own, so
-                // `follow_run` means closed — the pre-#80 behavior).
+                let shell = tool_command(tool).is_some();
                 let explicit_open = expanded_tools.borrow().contains(&(ix, flat));
-                let tool_open = explicit_open || agent_calls.open_by_default(false);
-                render_activity_card(
+                let closed = shell
+                    && expanded_sections
+                        .borrow()
+                        .contains(&(ix, flat, shell_output::CLOSED));
+                let tool_open = explicit_open || (!closed && agent_calls.open_by_default(false));
+                let row = render_activity_card(
                     tool,
                     pulse,
                     theme,
@@ -3919,11 +3939,28 @@ fn render_activity_group(
                     image_opener.clone(),
                     dock_opener.clone(),
                     workspace,
-                )
-            }));
+                );
+                if shell {
+                    let panel = match run.take() {
+                        Some(panel) => {
+                            panel.child(div().w_full().h(BORDER_WIDTH).bg(theme.hairline()))
+                        }
+                        None => div()
+                            .debug_selector(move || format!("shell-group-{ix}-{flat}"))
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .inspector_card(&theme, frosted_transcript_fill(theme)),
+                    };
+                    run = Some(panel.child(row));
+                } else {
+                    body = body.children(run.take()).child(row);
+                }
+            }
             tool_base += step.tools.len();
         }
-        group = group.child(body);
+        group = group.child(body.children(run));
     }
 
     group
@@ -4125,8 +4162,10 @@ fn render_thinking_body(
                                 // Accent is a state: only the live thought.
                                 .text_color(if live {
                                     theme.accent_text
-                                } else {
+                                } else if collapsed {
                                     theme.text_secondary
+                                } else {
+                                    theme.text_primary
                                 })
                                 .child(label),
                         )
@@ -4623,6 +4662,7 @@ type ActivityToggleFn = Rc<dyn Fn(&mut App)>;
 #[derive(IntoElement)]
 struct ActivityToggleKeys {
     focus_id: SharedString,
+    reveal: Option<(Theme, f32)>,
     row: gpui::Stateful<gpui::Div>,
     toggle: ActivityToggleFn,
 }
@@ -4631,6 +4671,7 @@ impl RenderOnce for ActivityToggleKeys {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let ActivityToggleKeys {
             focus_id,
+            reveal,
             row,
             toggle,
         } = self;
@@ -4640,12 +4681,25 @@ impl RenderOnce for ActivityToggleKeys {
             })
             .read(cx)
             .clone();
-        row.track_focus(&focus)
+        let row = row.track_focus(&focus)
             .key_context("ActivityToggle")
             // A click is pointer work: keep focus where the reader left it.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_action(move |_: &crate::ActivityToggle, _, cx| toggle(cx))
-            .relative()
+            .relative();
+        if let Some((theme, target)) = reveal {
+            let role = if target > 0. { Motion::Interaction } else { Motion::Layout };
+            crate::motion::state(
+                row.focus(|s| s.opacity(1.)),
+                format!("action-fade-{focus_id}"),
+                &theme,
+                role,
+                target,
+                |row, opacity| row.opacity(opacity),
+            )
+        } else {
+            row.into_any_element()
+        }
     }
 }
 
@@ -4658,6 +4712,7 @@ fn activity_keys(
     match keys {
         Some((focus_id, toggle)) => ActivityToggleKeys {
             focus_id,
+            reveal: None,
             row,
             toggle,
         }
@@ -6147,6 +6202,60 @@ fn format_kib(bytes: usize) -> String {
     format!("{} KiB", bytes.div_ceil(1024))
 }
 
+/// The detail mounts or unmounts at its final height on the toggle. Only the
+/// header's fixed-size glyph travels, so a virtualized message needs no further
+/// remeasurement and a closing detail cannot cover the next command.
+#[derive(IntoElement)]
+struct CommandChevron {
+    id: SharedString,
+    open: bool,
+    size: Pixels,
+    color: Hsla,
+    duration: Duration,
+}
+
+impl CommandChevron {
+    fn frame(
+        &self,
+        previous: Option<crate::motion::transition::Transition>,
+        now: Instant,
+    ) -> crate::motion::transition::Transition {
+        use crate::motion::transition::Transition;
+
+        let target = if self.open { 1. } else { 0. };
+        let mut turn = previous.unwrap_or_else(|| {
+            Transition::settled(target, now).easing(Motion::Layout.easing())
+        });
+        if self.duration.is_zero() || turn.to() != target {
+            turn.retarget(target, self.duration, now);
+        }
+        turn
+    }
+}
+
+impl RenderOnce for CommandChevron {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Keyed state lasts only while mounted. A remount starts settled, and
+        // streamed output does not restart a turn already in progress.
+        let state = window.use_keyed_state(ElementId::Name(self.id.clone()), cx, |_, _| {
+            Cell::new(None)
+        });
+        let now = Instant::now();
+        let turn = self.frame(state.read(cx).get(), now);
+        state.read(cx).set(Some(turn));
+        if !turn.is_done(now) {
+            window.request_animation_frame();
+        }
+        let angle = std::f32::consts::FRAC_PI_2 * turn.value_at(now);
+        gpui::svg()
+            .path("icons/chevron-right.svg")
+            .flex_none()
+            .size(self.size)
+            .text_color(self.color)
+            .with_transformation(gpui::Transformation::rotate(gpui::radians(angle)))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_activity_card(
     tool: &ToolCall,
@@ -6249,15 +6358,25 @@ fn render_activity_card(
     // the rounded border. The first and last children carry the card's own
     // radius instead.
     let detail_shown = tool_open && has_detail;
-    // An open command card reads its full command in the detail, so the
-    // header leaves its truncated preview out.
-    let command_in_detail = is_command && detail_shown;
-    let header_is_only_child = !detail_shown && !tool.failed;
+    let purpose = shell_purpose::caption(tool);
+    let completed = is_command && !tool.failed && !pulse && tool.output.is_some();
+    let error_strip = tool.failed && !is_command;
+    let header_is_only_child = !detail_shown && !error_strip;
     let toggle: ActivityToggleFn = Rc::new({
         let scroller = scroller.clone();
+        let sections = expanded_sections.clone();
         move |cx| {
             let mut open = expanded_tools.borrow_mut();
-            if !open.remove(&key) {
+            if is_command {
+                let closed = (key.0, key.1, shell_output::CLOSED);
+                if tool_open {
+                    open.remove(&key);
+                    sections.borrow_mut().insert(closed);
+                } else {
+                    sections.borrow_mut().remove(&closed);
+                    open.insert(key);
+                }
+            } else if !open.remove(&key) {
                 open.insert(key);
             }
             drop(open);
@@ -6278,14 +6397,14 @@ fn render_activity_card(
         .w_full()
         .min_w_0()
         .overflow_hidden()
-        .map(|card| {
+        .when(!is_command, |card| {
             if carded {
                 card.inspector_card(&theme, frosted_transcript_fill(theme))
             } else {
                 flat_activity_row(card, &theme)
             }
         })
-        .inspector_lift(&theme, detail_shown)
+        .inspector_lift(&theme, detail_shown && !is_command)
         .child(activity_keys(
             div()
                 .id(ElementId::NamedInteger(
@@ -6310,52 +6429,57 @@ fn render_activity_card(
                 })
                 .when(has_detail, |row| row.cursor_pointer())
                 .hover_on_glass(&theme)
-                .child(activity_glyph(icon, tone, &theme))
-                .child(
-                    div()
-                        .flex_none()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_secondary)
-                        .child(action),
-                )
-                // Open, a command card shows the full command as the first
-                // line of its detail; repeating a truncated copy in the
-                // header only doubled it. The spacer keeps the chevron put.
-                .when(command_in_detail, |row| row.child(div().flex_1().min_w_0()))
-                .when(!detail.is_empty() && !command_in_detail, |row| {
-                    if is_command {
-                        // Terminal preview: a muted prompt sigil then the
-                        // command in the code face, in one settled ink. A
-                        // folded row is an index line; syntax color belongs
-                        // to the open detail, where the command is read —
-                        // across a long turn it outshouted the answer.
-                        row.child(
-                            div()
+                .when(is_command, |row| {
+                    let mut row = row
+                        .h(DynamicSpacing::Base40.px(&theme))
+                        .px(DynamicSpacing::Base12.px(&theme))
+                        .gap(DynamicSpacing::Base04.px(&theme))
+                        .text_color(theme.text_secondary);
+                    let title = div().min_w_0().truncate();
+                    if let Some(caption) = purpose {
+                        let hint = if completed {
+                            format!("{} · {caption}", tr!("transcript.shell_completed"))
+                        } else {
+                            caption.clone()
+                        };
+                        row = row.tip(hint);
+                        row = row.child(
+                            title
+                                .debug_selector(move || {
+                                    format!("shell-purpose-{}-{}", key.0, key.1)
+                                })
+                                .child(caption),
+                        );
+                    } else if detail_shown {
+                        row = row.child(title.child(action.clone()));
+                    } else {
+                        row = row.child(
+                            title
                                 .debug_selector(move || {
                                     format!("tool-command-preview-{}-{}", key.0, key.1)
                                 })
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .flex()
-                                .items_center()
-                                .gap(DynamicSpacing::Base06.px(&theme))
                                 .font_family(theme::code_font_family())
                                 .text_size(theme.code_px(12.))
-                                .child(div().flex_none().text_color(theme.text_muted).child("$"))
-                                .child(
-                                    // `truncate` ellipsizes at the painted
-                                    // width; gpui shapes styled runs through
-                                    // the same `truncate_line`.
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(theme.text_secondary)
-                                        .child(detail),
-                                ),
-                        )
-                    } else if let Some(url) = tool_url(tool) {
+                                .child(format!("$ {detail}")),
+                        );
+                    }
+                    row
+                })
+                .when(!is_command, |row| {
+                    row.child(activity_glyph(icon, tone, &theme)).child(
+                        div()
+                            .flex_none()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if carded {
+                                theme.text_primary
+                            } else {
+                                theme.text_secondary
+                            })
+                            .child(action),
+                    )
+                })
+                .when(!detail.is_empty() && !is_command, |row| {
+                    if let Some(url) = tool_url(tool) {
                         // A fetch tool's preview is the URL itself: a link
                         // that opens the browser without toggling the card
                         // (the row's own click expands the detail).
@@ -6407,7 +6531,11 @@ fn render_activity_card(
                                         div()
                                             .flex_none()
                                             .font(crate::ui::style::text::num_font())
-                                            .text_color(theme.text_muted)
+                                            .text_color(if !pulse && !tool.failed && !theme.wallpaper.active {
+                                                theme.text_secondary
+                                            } else {
+                                                theme.text_muted
+                                            })
                                             .child(range),
                                     )
                                 }),
@@ -6473,9 +6601,10 @@ fn render_activity_card(
                         theme,
                     ))
                 })
-                // Only the exception is marked: a running spinner or a failure.
-                // A check on every settled call said nothing ten times a turn.
-                .when(tool.failed, |row| {
+                .when(is_command && tool.failed, |row| {
+                    row.child(shell_output::status(tool, key, theme))
+                })
+                .when(error_strip, |row| {
                     row.child(glyph(
                         "icons/stop.svg",
                         IconSize::XSmall.px(&theme),
@@ -6484,17 +6613,27 @@ fn render_activity_card(
                 })
                 // Always drawn, so the row height is stable either way; with no
                 // detail it is simply invisible.
-                .child(disclosure_chevron(
-                    format!("activity-card-caret-{}-{}", key.0, key.1),
-                    has_detail && tool_open,
-                    IconSize::XSmall.px(&theme),
-                    if has_detail {
+                .child({
+                    let id = format!("activity-card-caret-{}-{}", key.0, key.1);
+                    let size = IconSize::XSmall.px(&theme);
+                    let color = if has_detail {
                         theme.text_muted
                     } else {
                         theme.text_muted.opacity(0.)
-                    },
-                    &theme,
-                )),
+                    };
+                    if is_command {
+                        CommandChevron {
+                            id: id.into(),
+                            open: detail_shown,
+                            size,
+                            color,
+                            duration: Motion::Layout.duration(&theme),
+                        }
+                        .into_any_element()
+                    } else {
+                        disclosure_chevron(id, detail_shown, size, color, &theme)
+                    }
+                }),
             has_detail.then(|| {
                 (
                     SharedString::from(format!("tool-toggle-focus-{}-{}", key.0, key.1)),
@@ -6502,9 +6641,8 @@ fn render_activity_card(
                 )
             }),
         ));
-    // A failed run carries its first error line right on the card — the
-    // fact a user scanning the turn needs, without opening the detail.
-    if tool.failed {
+    // Mixed shell output often starts with ordinary stdout, not a diagnostic.
+    if error_strip {
         card = card.child(render_tool_error_strip(tool, !detail_shown, theme));
     }
     if tool_open && has_detail {
@@ -6633,11 +6771,11 @@ fn render_tool_detail(
     let listing = read_listing(tool);
     // A shell command's output is terminal text: one row per line, scrolled
     // sideways rather than wrapped, with grep-style locations dimmed.
-    let command_output = tool_command(tool).is_some();
-    let first = match tool_command(tool) {
+    let command = tool_command(tool);
+    let first = match command {
         Some(command) => Some((
             tr!("transcript.command"),
-            command,
+            command.to_owned(),
             Some(highlight::Lang::Shell),
             true,
         )),
@@ -6673,7 +6811,10 @@ fn render_tool_detail(
         None => output.as_ref().map(|output| {
             (
                 tr!("transcript.output"),
-                display_value_capped(output, OUTPUT_TEXT_CAP),
+                match (command.as_ref(), output) {
+                    (Some(_), Value::String(text)) => text.clone(),
+                    _ => display_value_capped(output, OUTPUT_TEXT_CAP),
+                },
                 section_lang(Some(output)),
                 false,
             )
@@ -6712,36 +6853,28 @@ fn render_tool_detail(
         );
     }
     if has_sections {
-        // One recessed terminal surface holds every section, divided by a
-        // hairline: a command reads top-to-bottom — input, then output — the
-        // way a shell transcript does, instead of two blocks whose only
-        // boundary is a gap. The surface is a code plane (`code_bg`), the
-        // same treatment a markdown code block takes.
-        // On glass the plane takes the card tint instead of covering the
-        // card's frost with an opaque slab; the card already blurs the
-        // backdrop, so it adds no second blur.
-        let mut surface = div()
-            .w_full()
-            .min_w_0()
-            // A recessed well, not a second faint layer of glass: the code
-            // face holds its contrast over any wallpaper or workbench. On the
-            // page glass the column and the card already carry most of that
-            // coverage, so the well tops it up instead of stacking a slab.
-            .bg(transcript_well_fill(theme))
-            .flex()
-            .flex_col()
-            // The surface is always the card's last child, so it carries the
-            // card's bottom radius (gpui clips children to a rectangle).
-            .when(images.is_empty(), |s| s.rounded_b(inspector_inner_radius(&theme)))
-            // Without a diff above it, the surface owns the rule that
-            // separates it from the card header.
-            .when(diff.is_none(), |s| {
-                s.border_t_1().border_color(theme.hairline())
-            });
+        // Shell input gets its own inset well. Output sits directly on the
+        // shared panel; other tools keep their recessed section surface.
+        let mut surface = div().w_full().min_w_0().flex().flex_col();
+        if command.is_some() {
+            surface = surface
+                .px(DynamicSpacing::Base12.px(&theme))
+                .pb(DynamicSpacing::Base08.px(&theme))
+                .gap(DynamicSpacing::Base08.px(&theme));
+        } else {
+            surface = surface
+                .bg(transcript_well_fill(theme))
+                .when(images.is_empty(), |s| {
+                    s.rounded_b(inspector_inner_radius(&theme))
+                })
+                .when(diff.is_none(), |s| {
+                    s.border_t_1().border_color(theme.hairline())
+                });
+        }
         for (section_ix, (section, label, content, lang, prompt)) in
             sections.into_iter().enumerate()
         {
-            if section_ix > 0 {
+            if section_ix > 0 && command.is_none() {
                 surface =
                     surface.child(div().w_full().h(BORDER_WIDTH).flex_none().bg(theme.hairline()));
             }
@@ -6752,7 +6885,7 @@ fn render_tool_detail(
                 content,
                 lang,
                 prompt,
-                command_output && section == 1,
+                command.filter(|_| section == 1),
                 listing.clone().filter(|_| section == 1),
                 copied_sections.clone(),
                 hovered_sections.clone(),
@@ -6887,7 +7020,7 @@ fn render_detail_section(
     content: String,
     lang: Option<highlight::Lang>,
     prompt: bool,
-    command_output: bool,
+    command: Option<&str>,
     listing: Option<Rc<ReadListing>>,
     copied_sections: CopiedSections,
     hovered_sections: HoveredSections,
@@ -6902,7 +7035,8 @@ fn render_detail_section(
     let first_line = listing.as_ref().map(|listing| listing.first_line);
     // The command is bare as well: its `$` prompt already says what it is,
     // so a "Command" label row only spent a line above it.
-    let bare = listing.is_some() || prompt;
+    let shell = prompt || command.is_some();
+    let bare = listing.is_some() || shell;
     let hover = hovered_sections
         .borrow()
         .get(&hover_key)
@@ -6915,9 +7049,30 @@ fn render_detail_section(
     let copy_content = listing
         .as_ref()
         .map_or_else(|| content.clone(), |listing| listing.code.clone());
-    // Tall sections (a test run's log, a big edit's arguments) collapse to a
-    // prefix preview; the toggle remeasures the row. Copy always carries the
-    // full captured text, folded or not.
+    // Keep copy independent of display formatting and local paint limits.
+    let raw = command.is_some()
+        && expanded_sections
+            .borrow()
+            .contains(&(key.0, key.1, shell_output::RAW));
+    let clipped = command.is_some() && content.len() > OUTPUT_TEXT_CAP;
+    let (content, lang) = if let Some(cmd) = command {
+        let text = if clipped {
+            // A build's final diagnostic matters as much as the start of its log.
+            let half = OUTPUT_TEXT_CAP / 2;
+            let start = content.floor_char_boundary(half);
+            let end = content.ceil_char_boundary(content.len() - half);
+            format!("{}\n…\n{}", &content[..start], &content[end..])
+        } else {
+            content
+        };
+        if raw {
+            (text, None)
+        } else {
+            shell_output::presentation(cmd, &text, lang)
+        }
+    } else {
+        (content, lang)
+    };
     let lines: Vec<&str> = content.split('\n').collect();
     let line_count = lines.len();
     let foldable = lines.len() > OUTPUT_COLLAPSE_LINES;
@@ -6925,14 +7080,16 @@ fn render_detail_section(
         && expanded_sections
             .borrow()
             .contains(&(key.0, key.1, section));
-    let visible: &[&str] = if foldable && !expanded {
-        &lines[..OUTPUT_PREVIEW_LINES]
-    } else if lines.len() > OUTPUT_EXPANDED_PAINT_LINES {
-        &lines[..OUTPUT_EXPANDED_PAINT_LINES]
+    let limit = if foldable && !expanded {
+        OUTPUT_PREVIEW_LINES
     } else {
-        &lines
+        OUTPUT_EXPANDED_PAINT_LINES
     };
-    let paint_clipped = expanded && lines.len() > OUTPUT_EXPANDED_PAINT_LINES;
+    let paint_clipped = expanded && line_count > limit && command.is_none();
+    let summary = command
+        .filter(|_| !raw && !clipped)
+        .and_then(|cmd| shell_output::summary(cmd, &lines))
+        .or_else(|| (line_count > 1).then(|| tr!("transcript.line_count", count = line_count)));
 
     // The copy affordance is quiet at rest and brightens while the pointer is
     // over this section. Copy/Copied share a stable seed: a hover generation
@@ -6968,24 +7125,30 @@ fn render_detail_section(
     // and trip its delta assertion, so the animation element is never mounted.
     // The copied confirmation is a swap, not a fade, so it never animates.
     let animate_copy = !copied && !copy_role.duration(&theme).is_zero();
-    let copy_icon = div().flex_none().child(glyph(
-        if copied {
-            "icons/check.svg"
-        } else {
-            "icons/copy.svg"
+    // Crossfade within a fixed icon slot. Shell actions fade at their
+    // focusable parent, never twice via a second inner opacity animation.
+    let size = ButtonSize::Default.icon_size().px(&theme);
+    let copy_icon = crate::motion::state(
+        div().relative().flex_none().size(size),
+        format!("copy-confirm-{}-{}-{section}", key.0, key.1),
+        &theme,
+        Motion::Interaction,
+        if copied { 1. } else { 0. },
+        move |slot, progress| {
+            slot.child(div().absolute().opacity(1. - progress)
+                .child(glyph("icons/copy.svg", size, theme.text_muted)))
+                .child(div().absolute().opacity(progress)
+                    .child(glyph("icons/check.svg", size, theme.success)))
         },
-        ButtonSize::Default.icon_size().px(&theme),
-        if copied {
-            theme.success
-        } else {
-            theme.text_muted
-        },
-    ));
-    let copy_icon: AnyElement = if animate_copy {
+    );
+    let copy_icon = div().flex_none().child(copy_icon);
+    let copy_icon: AnyElement = if shell {
+        copy_icon.into_any_element()
+    } else if animate_copy {
         copy_icon
             .with_animation(
                 ElementId::NamedInteger("copy-section-icon".into(), copy_seed as u64),
-                Animation::new(copy_role.duration(&theme)),
+                Animation::new(copy_role.duration(&theme)).with_easing(copy_role.easing()),
                 move |icon, delta| icon.opacity(icon_from + (icon_to - icon_from) * delta),
             )
             .into_any_element()
@@ -7012,13 +7175,21 @@ fn render_detail_section(
         copy_label
             .with_animation(
                 ElementId::NamedInteger("copy-section-label".into(), copy_seed as u64),
-                Animation::new(copy_role.duration(&theme)),
+                Animation::new(copy_role.duration(&theme)).with_easing(copy_role.easing()),
                 move |label, delta| label.opacity(label_from + (label_to - label_from) * delta),
             )
             .into_any_element()
     } else {
         copy_label.opacity(label_to).into_any_element()
     };
+    let copy_action: ActivityToggleFn = Rc::new(move |cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(copy_content.clone()));
+        copied_sections
+            .borrow_mut()
+            .insert(hover_key, Instant::now());
+        cx.refresh_windows();
+    });
+    let click_copy = copy_action.clone();
     let copied_wash = theme.success.opacity(0.10);
     // Bespoke: the copied acknowledgement owns this button's hover (the
     // success tint holds through it), which `IconButton` does not model.
@@ -7038,13 +7209,7 @@ fn render_detail_section(
     .cursor_pointer()
     .when(copied, |button| button.bg(copied_wash))
     .child(copy_icon)
-    .on_click(move |_, _, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(copy_content.clone()));
-        copied_sections
-            .borrow_mut()
-            .insert((key.0, key.1, section), Instant::now());
-        cx.refresh_windows();
-    });
+    .on_click(move |_, _, cx| click_copy(cx));
     // The acknowledgement wash is the button's own state, so the hover fades
     // the glass in at rest and holds the tint once copied; the press is the
     // shared dim rather than a second fill that would fight the fade.
@@ -7069,8 +7234,30 @@ fn render_detail_section(
         .flex()
         .items_center()
         .gap(DynamicSpacing::Base06.px(&theme))
-        .child(copy_label)
-        .child(copy_button);
+        .when(!shell, |row| row.child(copy_label))
+        .when(command.is_some(), |row| {
+            // The view switch and Copy stay in the reserved right inset.
+            row.child(shell_output::mode_switch(
+                key,
+                raw,
+                expanded_sections.clone(),
+                scroller.clone(),
+                theme,
+                label_to,
+                summary.as_deref(),
+            ))
+        })
+        .child(if shell {
+            let id = SharedString::from(format!("shell-copy-{}-{}-{section}", key.0, key.1));
+            ActivityToggleKeys {
+                row: div().id(id.clone()).child(copy_button),
+                focus_id: id,
+                reveal: Some((theme, label_to)),
+                toggle: copy_action,
+            }.into_any_element()
+        } else {
+            copy_button
+        });
     let hovered_sections_for_event = hovered_sections.clone();
     let mut section_hasher = DefaultHasher::new();
     hover_key.hash(&mut section_hasher);
@@ -7095,6 +7282,18 @@ fn render_detail_section(
         .min_w_0()
         .flex()
         .flex_col()
+        .when(prompt, |card| {
+            card.rounded(Radius::Large.px(&theme))
+                .bg(transcript_well_fill(theme))
+        })
+        .when(clipped, |card| {
+            card.child(
+                div()
+                    .text_color(theme.warning)
+                    .text_size(TextSize::XSmall.px(&theme))
+                    .child(tr!("transcript.truncated")),
+            )
+        })
         .map(|card| {
             if bare {
                 // Floated over the code's top-right corner; the body keeps
@@ -7111,55 +7310,63 @@ fn render_detail_section(
                 // with the copy control pinned right so every section's
                 // action shares one axis.
                 card.child(
-            div()
-                .w_full()
-                .min_w_0()
-                .h(ButtonSize::Default.height(&theme))
-                .px(DynamicSpacing::Base12.px(&theme))
-                .flex()
-                .items_center()
-                .gap(DynamicSpacing::Base08.px(&theme))
-                .child(
                     div()
-                        .debug_selector(move || {
-                            format!("tool-section-label-{}-{}-{section}", key.0, key.1)
-                        })
+                        .w_full()
                         .min_w_0()
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(TextSize::Small.px(&theme))
-                        .line_height(theme.ui_px(15.))
-                        .text_color(theme.text_muted)
-                        .child(label.to_string()),
-                )
-                // How much the section holds, before anyone expands it: the
-                // payload's own line count, in tabular figures.
-                .when(line_count > 1, |row| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .font(crate::ui::style::text::num_font())
-                            .text_size(TextSize::XSmall.px(&theme))
-                            .line_height(theme.ui_px(15.))
-                            .text_color(theme.text_muted)
-                            .child(tr!("transcript.line_count", count = line_count)),
-                    )
-                })
-                .child(div().flex_1().min_w_0())
-                .child(copy_control),
+                        .h(ButtonSize::Default.height(&theme))
+                        .px(DynamicSpacing::Base12.px(&theme))
+                        .flex()
+                        .items_center()
+                        .gap(DynamicSpacing::Base08.px(&theme))
+                        .child(
+                            div()
+                                .debug_selector(move || {
+                                    format!("tool-section-label-{}-{}-{section}", key.0, key.1)
+                                })
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(TextSize::Small.px(&theme))
+                                .line_height(theme.ui_px(15.))
+                                .text_color(theme.text_muted)
+                                .child(label.to_string()),
                         )
+                        // How much the section holds, before anyone expands it: the
+                        // payload's own line count, in tabular figures.
+                        .when_some(summary, |row, summary| {
+                            row.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font(crate::ui::style::text::num_font())
+                                    .text_size(TextSize::XSmall.px(&theme))
+                                    .line_height(theme.ui_px(15.))
+                                    .text_color(theme.text_muted)
+                                    .child(summary),
+                            )
+                        })
+                        .child(div().flex_1().min_w_0())
+                        .child(copy_control),
+                )
             }
         })
         .child(
             div()
                 .w_full()
                 .min_w_0()
-                .px(DynamicSpacing::Base12.px(&theme))
+                .when(command.is_none(), |row| {
+                    row.px(DynamicSpacing::Base12.px(&theme))
+                })
                 .pb(DynamicSpacing::Base08.px(&theme))
                 .when(bare, |row| {
-                    row.pt(DynamicSpacing::Base08.px(&theme)).pr(
-                        ButtonSize::Default.height(&theme) + DynamicSpacing::Base12.px(&theme),
-                    )
+                    let inset =
+                        ButtonSize::Default.height(&theme) + DynamicSpacing::Base12.px(&theme);
+                    row.pt(DynamicSpacing::Base08.px(&theme))
+                        .pr(if command.is_some() {
+                            inset + inset
+                        } else {
+                            inset
+                        })
                 })
                 .flex()
                 .items_start()
@@ -7177,10 +7384,12 @@ fn render_detail_section(
                 })
                 .child(render_detail_body(
                     &content,
-                    visible,
+                    &lines,
+                    limit,
                     lang,
                     first_line,
-                    command_output,
+                    command,
+                    raw,
                     key,
                     section,
                     theme,
@@ -7190,6 +7399,8 @@ fn render_detail_section(
         let total = lines.len();
         let toggle_label = if expanded {
             tr!("transcript.show_less")
+        } else if command.is_some() && total > OUTPUT_EXPANDED_PAINT_LINES {
+            tr!("explorer.expand")
         } else {
             // The key's placeholder is `%{count}` — binding `total` left the
             // literal `%{count}` printed in the fold label.
@@ -7247,42 +7458,28 @@ fn render_detail_section(
     }
 }
 
-/// Highlighted, wrapping tool text: one line per row so a long command or
-/// blob wraps inside the card rather than forcing it wide. `visible` is the
-/// prefix slice actually painted (collapse preview / paint cap); token
-/// ranges index lines absolutely, and a prefix slice keeps them aligned.
+/// Preserve absolute token indices when a shell preview skips the middle.
 #[allow(clippy::too_many_arguments)]
 fn render_detail_body(
     content: &str,
-    visible: &[&str],
+    lines: &[&str],
+    limit: usize,
     lang: Option<highlight::Lang>,
     first_line: Option<usize>,
-    command_output: bool,
+    command: Option<&str>,
+    raw: bool,
     key: (usize, usize),
     section: u8,
     theme: Theme,
 ) -> AnyElement {
-    let tokens = match lang {
-        Some(lang) => Some(highlight::tokenize_cached(lang, content)),
-        // Plain command output: a `path:line:` location (grep, rg, compiler
-        // diagnostics) takes the comment ink, so the matched text leads.
-        None if command_output => Some(Rc::new(
-            visible
-                .iter()
-                .map(|line| {
-                    location_prefix_len(line)
-                        .map(|len| {
-                            vec![Token {
-                                range: 0..len,
-                                class: TokenClass::Comment,
-                            }]
-                        })
-                        .unwrap_or_default()
-                })
-                .collect::<Vec<_>>(),
-        )),
-        None => None,
+    let tokens = lang.map(|lang| highlight::tokenize_cached(lang, content));
+    let hidden = if command.is_some() {
+        lines.len().saturating_sub(limit)
+    } else {
+        0
     };
+    let head = limit / 2;
+    let visible = &lines[..lines.len().min(limit)];
     // A file listing numbers its lines from where the read started. The
     // gutter is as wide as the largest number painted, in the code face so
     // every digit is one width and the numbers right-align.
@@ -7297,7 +7494,17 @@ fn render_detail_body(
         .text_color(theme.code_text)
         .flex()
         .flex_col()
-        .children(visible.iter().enumerate().map(move |(line_ix, line)| {
+        .children((0..visible.len()).map(move |line_ix| {
+            let gap = hidden > 0 && line_ix == head;
+            let source = if line_ix >= head {
+                line_ix + hidden
+            } else {
+                line_ix
+            };
+            let line = lines[source];
+            let marks = command
+                .filter(|_| !raw && tokens.is_none())
+                .map(|cmd| shell_output::line_tokens(cmd, line));
             let line_id = ElementId::NamedInteger(
                 "detail-line".into(),
                 ((key.0 as u64) << 34)
@@ -7309,8 +7516,9 @@ fn render_detail_body(
                 line,
                 tokens
                     .as_deref()
-                    .and_then(|lines| lines.get(line_ix))
-                    .map(Vec::as_slice),
+                    .and_then(|lines| lines.get(source))
+                    .map(Vec::as_slice)
+                    .or(marks.as_deref()),
                 line_id,
                 theme.code_text,
                 theme,
@@ -7332,10 +7540,21 @@ fn render_detail_body(
                             .child((first + line_ix).to_string()),
                     )
                     .child(div().flex_1().min_w_0().child(code)),
-                _ => div().w_full().min_w_0().child(code),
+                _ => div()
+                    .w_full()
+                    .min_w_0()
+                    .when(gap, |row| {
+                        row.child(
+                            div()
+                                .text_color(theme.text_muted)
+                                .text_size(TextSize::XSmall.px(&theme))
+                                .child(tr!("transcript.shell_hidden", count = hidden)),
+                        )
+                    })
+                    .child(code),
             }
         }));
-    if command_output {
+    if command.is_some() {
         // One row per output line, as a terminal prints it: a long line
         // scrolls sideways instead of wrapping into a ragged block where its
         // continuation lost the line's indentation.
@@ -8696,11 +8915,11 @@ fn activity_preview(tool: &ToolCall) -> String {
     }
     // A command tool's pi summary is the raw JSON arguments; show the shell
     // command itself in the header instead of `{"command":"…"}`.
-    let summary = tool_command(tool).unwrap_or_else(|| tool.summary.clone());
+    let summary = tool_command(tool).unwrap_or(&tool.summary);
     // Headers are single-line. A literal newline in a heredoc would make
     // the fixed-height preview paint several clipped lines; full arguments
     // and copy still use the original command.
-    snippet(&summary, HEADER_PREVIEW_CAP)
+    snippet(summary, HEADER_PREVIEW_CAP)
 }
 
 /// Upper bound on a tool header's preview, in graphemes. It only bounds the
@@ -8710,18 +8929,14 @@ const HEADER_PREVIEW_CAP: usize = 400;
 
 /// The shell command a command-running tool was invoked with, when the tool
 /// carries one in its arguments. `None` for edit/read/other tools.
-fn tool_command(tool: &ToolCall) -> Option<String> {
+fn tool_command(tool: &ToolCall) -> Option<&str> {
     if !matches!(
         tool.name.as_str(),
         "bash" | "shell" | "terminal" | "exec" | "run"
     ) {
         return None;
     }
-    tool.args
-        .as_ref()?
-        .get("command")
-        .and_then(Value::as_str)
-        .map(str::to_string)
+    tool.args.as_ref()?.get("command").and_then(Value::as_str)
 }
 
 /// A command's header preview without its boilerplate prelude: a leading
@@ -9094,11 +9309,13 @@ fn inline_runs(
             };
         }
         // Only links take the accent — they are the interactive token. Inline
-        // code keeps the body ink and is marked by the mono face and its wash
+        // code keeps its original ink and is marked by the mono face and its wash
         // instead; tinting it too made a code-heavy answer a field of accent
         // (violating DESIGN.md's One Accent Rule) and blurred it into links.
         let color = if span.link.is_some() {
             theme.accent_text
+        } else if span.code && base_color == theme.assistant_text {
+            theme.code_text
         } else {
             base_color
         };
@@ -11294,6 +11511,9 @@ fn mono_font() -> Font {
 
 /// Shared sizing policy for both the cells and the strip-breakout decision.
 /// Columns follow their content, with a readable baseline and a wrapping cap.
+/// The narrowest a Markdown table column shrinks to before the table scrolls.
+const TABLE_MIN_COLUMN_WIDTH: f32 = 96.;
+
 fn table_column_widths(header: &[String], rows: &[Vec<String>]) -> Vec<f32> {
     let columns = header
         .len()
@@ -11331,6 +11551,10 @@ fn render_table(
         return div().into_any_element();
     }
     let table_width: f32 = widths.iter().sum();
+    // Columns shrink toward this floor (in proportion to their natural
+    // width) so a wide table wraps to fit the pane; only a table whose
+    // floors still overflow scrolls sideways.
+    let min_table_width = TABLE_MIN_COLUMN_WIDTH * columns as f32;
     let make_cell = |text: &str,
                      col: usize,
                      strong: bool,
@@ -11339,9 +11563,10 @@ fn render_table(
                      id_namespace: u64,
                      theme: Theme| {
         div()
-            .flex_none()
-            .w(px(widths[col]))
-            .min_w_0()
+            .flex_grow_0()
+            .flex_shrink(1.)
+            .flex_basis(px(widths[col]))
+            .min_w(px(TABLE_MIN_COLUMN_WIDTH))
             .px(DynamicSpacing::Base12.px(&theme))
             .py(DynamicSpacing::Base08.px(&theme))
             .text_align(align.text_align())
@@ -11371,9 +11596,11 @@ fn render_table(
     let align_at = |col: usize| aligns.get(col).copied().unwrap_or_default();
     let mut inner = div()
         .flex_none()
-        // Keep the actual content extent for horizontal scrolling. Neither
-        // the table nor its last column should grow into unused space.
-        .w(px(table_width))
+        // Fit the pane, never past the natural content width, and never
+        // below the column floors (beyond that it scrolls horizontally).
+        .w_full()
+        .max_w(px(table_width))
+        .min_w(px(min_table_width))
         .flex()
         .flex_col();
     inner = inner.child(
@@ -12097,8 +12324,9 @@ mod tests {
         assert!(!body.contains(".inspector_card("));
         assert!(!body.contains(".bg(theme.overlay)"));
         let start = source.find("fn render_activity_card(").expect("tool card");
-        let card = &source[start..start + 6000];
+        let (card, _) = source[start..].split_once("\nfn ").expect("end of tool card");
         assert!(card.contains("if carded {"));
+        assert!(card.contains("card.inspector_card(&theme, frosted_transcript_fill(theme))"));
     }
 
     /// A code block frosts exactly where the inspector glass does, on the
@@ -13187,7 +13415,7 @@ mod tests {
             facts: Default::default(),
             details: None,
         };
-        assert_eq!(tool_command(&bash).as_deref(), Some("ls -la"));
+        assert_eq!(tool_command(&bash), Some("ls -la"));
         // The header preview shows the command, not the raw JSON summary.
         assert_eq!(activity_preview(&bash), "ls -la");
         // Non-command tools do not fabricate a command.
@@ -13316,7 +13544,7 @@ mod tests {
             activity_preview(&tool),
             "python3 - <<'PY' print('hello') PY"
         );
-        assert_eq!(tool_command(&tool).as_deref(), Some(command));
+        assert_eq!(tool_command(&tool), Some(command));
     }
 
     #[test]
@@ -14044,6 +14272,19 @@ mod tests {
         // The radius never exceeds a capsule.
         assert_eq!(chip.radius(px(16.)), px(4.));
         assert_eq!(chip.radius(px(6.)), px(3.));
+    }
+
+    #[test]
+    fn settled_answer_keeps_inline_code_and_link_ink() {
+        for id in theme::ThemeId::ALL {
+            let base = Theme::for_id(id);
+            let theme = base.for_settled_answer();
+            let spans = parse_inline("Run `cargo` [here](https://pi.dev)");
+            let (_, runs, _, _) = inline_runs(&spans, FontWeight::NORMAL, theme.assistant_text, theme);
+            assert_eq!(runs[0].color, theme.assistant_text);
+            assert_eq!(runs[1].color, base.assistant_text);
+            assert_eq!(runs.last().unwrap().color, base.accent_text);
+        }
     }
 
     #[test]
@@ -16160,15 +16401,32 @@ mod tests {
         }
     }
 
-    /// An open command card says its command once: the header drops its
-    /// truncated preview, the command block has no "Command" label (its `$`
-    /// names it) and keeps one copy control, and the output keeps its label
-    /// and line count. Its long lines scroll sideways instead of wrapping.
+    #[test]
+    fn shell_failure_uses_only_reported_exit_status() {
+        let mut tool = bash_tool("which a b", "/usr/local/bin/a\n\nCommand exited with code 1\n");
+        assert_eq!(shell_output::exit_code(&tool), None);
+        tool.failed = true;
+        assert_eq!(shell_output::exit_code(&tool), Some(1));
+        tool.output = Some(Value::String("/usr/local/bin/a".into()));
+        assert_eq!(shell_output::exit_code(&tool), None);
+        tool.details = Some(serde_json::json!({"exitCode": 127}));
+        assert_eq!(shell_output::exit_code(&tool), Some(127));
+    }
+
+    /// No duplicated command or permanent section labels. Both sections
+    /// keep copy actions and the output scrolls horizontally.
     #[gpui::test]
     fn an_open_command_card_shows_the_command_once(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(theme::Theme::for_id(theme::ThemeId::Orbit));
+            crate::bind_keys(cx);
+        });
         let long = format!("src/app/remote_ui_tests.rs:181:{}", "x".repeat(400));
-        let tool = bash_tool("rg -n workflow_mode src/app", &format!("{long}\nshort.rs:3:ok"));
-        struct Column(ToolCall);
+        let tool = bash_tool(
+            "rg -n workflow_mode src/app",
+            &format!("{long}\nshort.rs:3:ok\n\n"),
+        );
+        struct Column(ToolCall, ExpandedSections);
         impl gpui::Render for Column {
             fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
                 div().w(px(500.)).min_w_0().flex().flex_col().child(render_activity_card(
@@ -16182,7 +16440,7 @@ mod tests {
                     Rc::new(RefCell::new(HashMap::new())),
                     Rc::new(RefCell::new(HashMap::new())),
                     Rc::new(RefCell::new(HashMap::new())),
-                    Rc::new(RefCell::new(HashSet::new())),
+                    self.1.clone(),
                     MessageScrollerState::new(1),
                     None,
                     None,
@@ -16190,7 +16448,8 @@ mod tests {
                 ))
             }
         }
-        let (view, cx) = cx.add_window_view(|_, _| Column(tool));
+        let sections = Rc::new(RefCell::new(HashSet::new()));
+        let (view, cx) = cx.add_window_view(|_, _| Column(tool, sections.clone()));
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(600.), px(600.)),
@@ -16202,17 +16461,183 @@ mod tests {
         );
         assert!(cx.debug_bounds("tool-section-label-0-0-0").is_none(), "no Command label");
         assert!(cx.debug_bounds("tool-section-copy-0-0-0").is_some(), "the command copies");
-        assert!(cx.debug_bounds("tool-section-label-0-0-1").is_some(), "Output keeps its label");
+        assert!(cx.debug_bounds("tool-section-label-0-0-1").is_none(), "bare output");
         // Two output lines are two rows: the 400-character one did not wrap.
         // Inside a 500px column (the transcript's role), the 400-character
         // line scrolls inside its block: neither copy control is pushed out.
         for copy in ["tool-section-copy-0-0-0", "tool-section-copy-0-0-1"] {
             let bounds = cx.debug_bounds(copy).expect("copy control");
-            assert!(bounds.right() <= px(500.), "{copy} at {bounds:?} left the column");
+            assert!(
+                bounds.right() <= px(500.),
+                "{copy} at {bounds:?} left the column"
+            );
         }
+        assert!(cx.debug_bounds("shell-status-0-0").is_none(), "quiet success");
+        let height = cx.debug_bounds("tool-card-0-0").unwrap().size.height;
+        for (name, raw) in [("shell-raw-0-0", true), ("shell-formatted-0-0", false)] {
+            let button = cx.debug_bounds(name).unwrap();
+            cx.simulate_click(button.center(), gpui::Modifiers::none());
+            cx.draw(
+                point(px(0.), px(0.)),
+                gpui::size(px(600.), px(600.)),
+                |_, _| view.clone().into_element(),
+            );
+            assert_eq!(sections.borrow().contains(&(0, 0, shell_output::RAW)), raw);
+            let current = cx.debug_bounds("tool-card-0-0").unwrap().size.height;
+            assert_eq!(
+                current > height,
+                raw,
+                "only Raw preserves trailing blank lines"
+            );
+        }
+        // Header, command copy, output mode.
+        for _ in 0..3 {
+            cx.update(|window, cx| window.focus_next(cx));
+        }
+        cx.simulate_keystrokes("space");
+        assert!(sections.borrow().contains(&(0, 0, shell_output::RAW)));
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("enter");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied, Some(format!("{long}\nshort.rs:3:ok\n\n")));
     }
 
-    /// Folded, the header still previews the command.
+    #[test]
+    fn command_chevron_reverses_without_replaying_on_stream_or_remount() {
+        let mut theme = Theme::dark();
+        theme.ui.motion = theme::MotionPreference::Full;
+        let duration = Motion::Layout.duration(&theme);
+        let mut caret = CommandChevron {
+            id: "test-command".into(),
+            open: false,
+            size: IconSize::XSmall.px(&theme),
+            color: theme.text_muted,
+            duration,
+        };
+        let start = Instant::now();
+        let closed = caret.frame(None, start);
+        assert!(closed.is_done(start));
+        caret.open = true;
+        let opening = caret.frame(Some(closed), start);
+        let mid = start + duration / 2;
+        let streamed = caret.frame(Some(opening), mid);
+        assert_eq!(streamed.generation(), opening.generation());
+        assert!(streamed.is_done(start + duration));
+        let painted = streamed.value_at(mid);
+        assert!(painted > 0. && painted < 1.);
+        caret.open = false;
+        let closing = caret.frame(Some(streamed), mid);
+        assert_eq!(closing.value_at(mid), painted);
+        assert!(!closing.is_done(mid + duration / 2));
+        assert!(closing.is_done(mid + duration));
+        assert_eq!(closing.value_at(mid + duration), 0.);
+        theme.ui.motion = theme::MotionPreference::Reduced;
+        caret.duration = Motion::Layout.duration(&theme);
+        let snapped = caret.frame(Some(closing), mid);
+        assert!(snapped.is_done(mid));
+        assert_eq!(snapped.value_at(mid), 0.);
+        caret.open = true;
+        caret.duration = duration;
+        let remounted = caret.frame(None, mid);
+        assert!(remounted.is_done(mid));
+        assert_eq!(remounted.value_at(mid), 1.);
+    }
+
+    #[gpui::test]
+    fn shell_groups_keep_independent_disclosures_and_break_at_other_work(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Group {
+            steps: Vec<Step>,
+            view: TranscriptView,
+        }
+        impl gpui::Render for Group {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let v = &self.view;
+                render_activity_group(
+                    0,
+                    0..self.steps.len(),
+                    &self.steps,
+                    true,
+                    false,
+                    Theme::dark(),
+                    None,
+                    AgentCallDisplay::Expanded,
+                    v.expanded_activities.clone(),
+                    v.expanded_tools.clone(),
+                    v.open_child_logs.clone(),
+                    v.copied_sections.clone(),
+                    v.hovered_sections.clone(),
+                    v.expanded_sections.clone(),
+                    v.scroller.clone(),
+                    v.thinking_scrolls.clone(),
+                    v.collapsed_thoughts.clone(),
+                    v.thinking_detached.clone(),
+                    None,
+                    None,
+                    None,
+                )
+            }
+        }
+        let mut first = bash_tool("custom-command", "one");
+        first.args.as_mut().unwrap()["description"] = serde_json::json!("Check the release notes");
+        let mut failed = bash_tool("cargo test", "Command exited with code 1");
+        failed.failed = true;
+        let mut other = bash_tool("ignored", "file");
+        other.name = "grep".into();
+        let steps = vec![
+            Step {
+                tools: vec![first],
+                ..Step::default()
+            },
+            Step {
+                tools: vec![failed, other, bash_tool("ls", "a")],
+                ..Step::default()
+            },
+            Step {
+                thinking: "Review".into(),
+                tools: vec![bash_tool("git diff", "b")],
+                ..Step::default()
+            },
+        ];
+        let (view, cx) = cx.add_window_view(|_, _| Group {
+            steps,
+            view: test_view(
+                Rc::new(RefCell::new(TextSelection::new())),
+                test_messages(),
+                MessageScrollerState::new(2),
+            ),
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.draw(
+                point(px(0.), px(0.)),
+                gpui::size(px(600.), px(1400.)),
+                |_, _| view.clone().into_element(),
+            );
+        };
+        draw(cx);
+        for selector in [
+            "shell-group-0-0",
+            "shell-group-0-3",
+            "shell-group-0-4",
+            "shell-status-0-1",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+        }
+        assert!(cx.debug_bounds("shell-group-0-1").is_none());
+        assert!(cx.debug_bounds("shell-group-0-2").is_none());
+        let first = cx.debug_bounds("tool-header-0-0").unwrap();
+        let next = cx.debug_bounds("tool-header-0-1").unwrap();
+        assert!(next.top() > first.bottom());
+        cx.simulate_click(first.center(), gpui::Modifiers::none());
+        draw(cx);
+        assert!(cx.debug_bounds("shell-purpose-0-0").is_some());
+        assert!(cx.debug_bounds("tool-section-copy-0-0-0").is_none());
+        assert!(cx.debug_bounds("tool-section-copy-0-1-0").is_some());
+        assert!(cx.debug_bounds("tool-header-0-1").unwrap().top() < next.top());
+    }
+
+    /// Unrecognized commands retain the actual command preview.
     #[gpui::test]
     fn a_folded_command_card_previews_its_command(cx: &mut gpui::TestAppContext) {
         struct Folded(ToolCall);
@@ -16238,7 +16663,7 @@ mod tests {
             }
         }
         let (view, cx) =
-            cx.add_window_view(|_, _| Folded(bash_tool("cargo test", "ok")));
+            cx.add_window_view(|_, _| Folded(bash_tool("custom-tool --list", "ok")));
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(600.), px(600.)),
@@ -16403,7 +16828,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn table_cells_keep_readable_wrapping_when_the_pane_narrows(cx: &mut gpui::TestAppContext) {
+    fn table_columns_shrink_and_wrap_to_fit_the_pane(cx: &mut gpui::TestAppContext) {
         let cx = cx.add_empty_window();
         let selection = Rc::new(RefCell::new(TextSelection::new()));
         let prose =
@@ -16420,7 +16845,7 @@ mod tests {
             })
         });
         let mut narrow_height = None;
-        for width in [300., 600.] {
+        for width in [600., 300.] {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width), px(1600.)),
@@ -16430,13 +16855,12 @@ mod tests {
             assert_eq!(state.blocks.len(), 6);
             let prose = &state.blocks[2];
             let identifier = &state.blocks[3];
+            // Both columns are capped at 340px; the table shrinks them
+            // equally to fit the pane instead of overflowing it.
+            assert!(identifier.bounds.right() <= px(width));
             for cell in [prose, identifier] {
                 assert!(cell.bounds.left() >= px(0.));
-                assert_eq!(
-                    cell.bounds.size.width,
-                    px(316.),
-                    "340 px column minus padding"
-                );
+                assert_eq!(cell.bounds.size.width, px((width.min(680.) - 2.) / 2. - 24.));
                 assert!(cell.layout.wrapped_text().lines().count() > 1);
                 assert!(cell.bounds.size.height > px(22.));
                 assert!(state.blocks[4].bounds.top() >= cell.bounds.bottom());
@@ -16447,9 +16871,9 @@ mod tests {
                 "wrapping preserves copy text"
             );
             if let Some(height) = narrow_height {
-                assert_eq!(
-                    prose.bounds.size.height, height,
-                    "narrowing the viewport must not squeeze the columns"
+                assert!(
+                    prose.bounds.size.height > height,
+                    "narrower columns wrap to more lines"
                 );
             } else {
                 narrow_height = Some(prose.bounds.size.height);
@@ -16458,7 +16882,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn five_prose_columns_overflow_instead_of_squeezing_into_the_chat(
+    fn five_prose_columns_wrap_to_fit_and_scroll_only_past_their_floor(
         cx: &mut gpui::TestAppContext,
     ) {
         let cx = cx.add_empty_window();
@@ -16470,6 +16894,7 @@ mod tests {
                 selection: selection.clone(),
             })
         });
+        let scale = cx.update(|window, _| window.scale_factor());
         for width in [600., 960.] {
             cx.draw(
                 point(px(0.), px(0.)),
@@ -16478,11 +16903,27 @@ mod tests {
             );
             let state = selection.borrow();
             assert_eq!(state.blocks.len(), 10);
-            for cell in &state.blocks[5..] {
-                assert_eq!(cell.bounds.size.width, px(316.));
+            // 5 × 340px does not fit either pane; columns share the width
+            // equally down to their 96px floor (5 × 96 = 480px).
+            let column = ((width - 2.) / 5.).max(TABLE_MIN_COLUMN_WIDTH);
+            // GPUI snaps absolute edges, not widths. Adjacent columns can
+            // differ by a device pixel while still sharing the pane exactly.
+            let edge = |i: usize| px(((1. + i as f32 * column) * scale).round() / scale);
+            for (i, cell) in state.blocks[5..].iter().enumerate() {
+                assert_eq!(cell.bounds.left(), edge(i) + px(12.));
+                assert_eq!(cell.bounds.right(), edge(i + 1) - px(12.));
             }
-            assert!(state.blocks[9].bounds.right() > px(width));
+            assert!(state.blocks[9].bounds.right() <= px(width));
         }
+        // Below the floor the table keeps 96px columns and scrolls instead.
+        cx.draw(
+            point(px(0.), px(0.)),
+            gpui::size(px(300.), px(800.)),
+            |_, _| view.clone().into_element(),
+        );
+        let state = selection.borrow();
+        assert_eq!(state.blocks[5].bounds.size.width, px(TABLE_MIN_COLUMN_WIDTH - 24.));
+        assert!(state.blocks[9].bounds.right() > px(300.));
     }
 
     #[gpui::test]
@@ -17101,11 +17542,12 @@ mod tests {
                 );
             }
             // Four short columns need 4 × 96px; three prose columns cap at
-            // 3 × 340px. The measured text excludes 12px padding at each end.
+            // 3 × 340px, shrinking to the pane when it is narrower. The
+            // measured text excludes 12px padding at each end.
             assert_eq!(bounds("Four").right() - bounds("One").left(), px(360.));
             assert_eq!(
                 bounds("Reservations").right() - bounds("Skill").left(),
-                px(996.)
+                px(1022f32.min(width - 40.) - 26.)
             );
             if width > CONTENT_MAX_WIDTH + 40. {
                 assert!(bounds("Skill").left() < paragraph.left());

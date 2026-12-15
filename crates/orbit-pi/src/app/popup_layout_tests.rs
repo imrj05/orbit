@@ -5,7 +5,7 @@ use crate::ui::prelude::*;
 // ── settings select popup anchoring ───────────────────────────────────
 
 /// These tests measure where a popup *rests*, and the motion layer's entrance
-/// starts it 8 px toward its anchor. Reduce Motion is the supported way to ask
+/// starts it 6 px toward its anchor. Reduce Motion is the supported way to ask
 /// for the settled frame, so the geometry assertions stay about geometry.
 fn without_motion(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {

@@ -150,8 +150,20 @@ impl<'a> SidebarLayout<'a> {
     }
 
     fn lead_rank(&self, ix: usize, pinned: &HashSet<PathBuf>) -> u8 {
-        self.local_path(ix)
-            .map_or(1, |path| session_lead_rank(path, pinned))
+        match self.local_path(ix) {
+            Some(path) => session_lead_rank(path, pinned),
+            None => {
+                let row = self.remote_at(ix);
+                if pinned.contains(&crate::remote_session_meta::key(
+                    &row.account,
+                    &row.session.path,
+                )) {
+                    0
+                } else {
+                    1
+                }
+            }
+        }
     }
 
     fn by_recency(&self, a: usize, b: usize) -> std::cmp::Ordering {
@@ -638,9 +650,8 @@ pub(crate) fn build_date_sidebar_rows(
     date_sidebar_rows(&SidebarLayout::local(sessions, &None), pinned, now)
 }
 
-/// A day section's label: the bucket name and its count in the same quiet
-/// eyebrow ink as the list's section heading, on a Header-height row so the
-/// sessions under it keep the shared 28px rhythm. Not interactive — the keyboard
+/// A day section pairs its name with a quieter count. Header height keeps
+/// the shared 28px rhythm. Not interactive — the keyboard
 /// cursor may rest on it, but nothing opens.
 fn date_section_row(bucket: DateBucket, count: usize, theme: &Theme) -> AnyElement {
     // Padding, not margin: the virtual list measures each item's border-box.
@@ -657,7 +668,7 @@ fn date_section_row(bucket: DateBucket, count: usize, theme: &Theme) -> AnyEleme
         div()
             .text_size(TextSize::XSmall.px(theme))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.text_muted)
+            .text_color(theme.text_secondary)
             .child(bucket.label()),
     )
     .child(
@@ -2134,12 +2145,31 @@ pub(crate) fn render_side_row(
                 || session_statuses.get(&session.path).copied(),
                 |row| row.status,
             );
-            let pinned = local && pinned_paths.contains(&session.path);
-            let archived = local && archived_paths.contains(&session.path);
+            let pinned = if let Some(row) = remote {
+                pinned_paths.contains(&crate::remote_session_meta::key(
+                    &row.account,
+                    &row.session.path,
+                ))
+            } else {
+                pinned_paths.contains(&session.path)
+            };
+            let archived = if let Some(row) = remote {
+                crate::remote_session_meta::is_archived(&row.account, &row.session.path)
+            } else {
+                archived_paths.contains(&session.path)
+            };
             let this = this.clone();
             let this_for_row = this.clone();
             let this_for_menu = this.clone();
-            let menu = session_menu.filter(|m| local && m.path == session.path);
+            let menu = match remote {
+                Some(row) => session_menu.filter(|m| {
+                    m.remote.as_ref().is_some_and(|remote| {
+                        remote.host.account_key() == row.account
+                            && remote.session.path == row.session.path
+                    })
+                }),
+                None => session_menu.filter(|m| m.remote.is_none() && m.path == session.path),
+            };
             // The row whose context menu is open holds its wash until the
             // menu closes: moving onto the menu is a hover-leave for the row.
             let menu_open = menu.is_some();
@@ -2164,7 +2194,7 @@ pub(crate) fn render_side_row(
             // Keep titles still; the status icon communicates background activity.
             let title = session_title(ix, session.title.clone().into(), theme, false);
             // Indented under its workspace group so the list reads as a
-            // tree. The open session is marked by `surface_selected` alone:
+            // tree. The open session is marked by `session_wash` alone:
             // no border, badge or heavier title repeats what the fill says.
             // That surface is the palette's neutral step under every accent
             // (`appearance::with_accent` never recolours it).
@@ -2288,6 +2318,7 @@ pub(crate) fn render_side_row(
                                     can_move_up,
                                     can_move_down,
                                     controlling: app.controlling(&session.path).is_some(),
+                                    remote: None,
                                     cursor: Default::default(),
                                 };
                                 app.open_session_menu_at(menu, window, cx);
@@ -2374,14 +2405,23 @@ pub(crate) fn render_side_row(
                 .filter(|_| !running);
             // Resolve the glyph and attention label from the same state.
             let lane = status_lane(status, review);
-            let meta_ink = if active {
+            // Only primary text has a 4.5:1 floor over full-window wallpaper.
+            let translucent = theme.wallpaper.active && theme.wallpaper.full_window;
+            let preview_ink = if translucent {
+                theme.text_primary
+            } else {
                 theme.text_secondary
+            };
+            let meta_ink = if active || translucent {
+                preview_ink
             } else {
                 theme.text_muted
             };
             // Keep the status or age visible even while the pointer is over the row.
             let slot_words = if status == Some(SessionStatus::Disconnected) {
                 Some(SessionStatus::Disconnected.label())
+            } else if remote.is_some_and(|row| row.cached) {
+                Some(tr!("remote_sessions.cached"))
             } else {
                 status_lane_words(lane)
             };
@@ -2511,9 +2551,7 @@ pub(crate) fn render_side_row(
                                     .debug_selector(|| "session-preview".into())
                                     .text_size(TextSize::Small.px(&theme))
                                     .line_height(BufferLineHeight::Standard.relative())
-                                    // Muted, like the age: the title is the
-                                    // row's one primary line.
-                                    .text_color(meta_ink)
+                                    .text_color(preview_ink)
                                     .tip(message.clone())
                                     .child(EllipsizedLine::new(message)),
                             ),
@@ -2673,11 +2711,13 @@ pub(crate) fn render_side_row(
                     ),
                 ));
             }
-            row = row.child(crate::motion::hover(
+            row = row.child(crate::ui::tab::NavigationItem::new(
                 card,
                 row_name,
-                &theme,
-                nav_row_fill(&theme, active, cursor || menu_open),
+                theme,
+                nav_row_fill(&theme, false, cursor || menu_open),
+                active,
+                theme.session_wash(),
             ));
             row.into_any_element()
         }
@@ -2820,6 +2860,16 @@ impl RowMenuItem {
 /// A session row's menu, top to bottom, with whether each entry can act now.
 /// Move rows appear only where the list can be rearranged.
 pub(super) fn session_menu_items(menu: &SessionMenu) -> Vec<(RowMenuItem, bool)> {
+    // A remote row can be named, pinned, archived or deleted. Reorder, clone,
+    // app control and copy-path all address this Mac, so they stay out.
+    if menu.remote.is_some() {
+        return vec![
+            (RowMenuItem::Rename, true),
+            (RowMenuItem::Pin, true),
+            (RowMenuItem::Archive, true),
+            (RowMenuItem::Delete, menu.deletable),
+        ];
+    }
     let mut items = Vec::with_capacity(8);
     if menu.reorderable {
         items.push((RowMenuItem::SessionMoveUp, menu.can_move_up));
@@ -4538,6 +4588,10 @@ impl OrbitApp {
         let Some(menu) = self.session_menu.take() else {
             return;
         };
+        if let Some(remote) = menu.remote {
+            self.open_remote_rename(remote, window, cx);
+            return;
+        }
         if self.current_session_path.as_ref() == Some(&menu.path) && self.session_id.is_some() {
             self.begin_session_rename(window, cx);
             cx.notify();
@@ -4597,7 +4651,14 @@ impl OrbitApp {
     /// session file is never touched.
     pub(super) fn on_menu_toggle_pin(&mut self, cx: &mut Context<Self>) {
         if let Some(menu) = self.session_menu.take() {
-            crate::pins::toggle(&menu.path);
+            if let Some(remote) = &menu.remote {
+                crate::remote_session_meta::toggle_pin(
+                    &remote.host.account_key(),
+                    &remote.session.path,
+                );
+            } else {
+                crate::pins::toggle(&menu.path);
+            }
         }
         cx.notify();
     }
@@ -4606,7 +4667,14 @@ impl OrbitApp {
     /// the archived filter so the row appears or leaves per the view choice.
     pub(super) fn on_menu_toggle_archive(&mut self, cx: &mut Context<Self>) {
         if let Some(menu) = self.session_menu.take() {
-            crate::archive::toggle(&menu.path);
+            if let Some(remote) = &menu.remote {
+                crate::remote_session_meta::toggle_archive(
+                    &remote.host.account_key(),
+                    &remote.session.path,
+                );
+            } else {
+                crate::archive::toggle(&menu.path);
+            }
         }
         self.clamp_sidebar_cursor(cx);
         cx.notify();
@@ -4618,6 +4686,27 @@ impl OrbitApp {
         let Some(menu) = self.session_menu.take() else {
             return;
         };
+        if let Some(remote) = menu.remote {
+            if !menu.deletable {
+                self.toast_warning(tr!("remote_sessions.delete_live"));
+                cx.notify();
+                return;
+            }
+            let title = crate::remote_session_meta::name_for(
+                &remote.host.account_key(),
+                &remote.session.path,
+            )
+            .unwrap_or(remote.session.title);
+            self.request_confirm(
+                super::confirm_ui::PendingConfirm::DeleteRemoteSession {
+                    host: remote.host,
+                    path: remote.session.path,
+                    title,
+                },
+                cx,
+            );
+            return;
+        }
         let cwd = self.session_delete_workspace(&menu.path);
         self.request_confirm(
             super::confirm_ui::PendingConfirm::DeleteSession {
@@ -5171,7 +5260,7 @@ impl OrbitApp {
     /// the store (deleted externally, session ended, …).
     pub(super) fn sync_session_menu(&mut self, cx: &mut Context<Self>) {
         if let Some(menu) = &self.session_menu {
-            if !menu.path.exists() {
+            if menu.remote.is_none() && !menu.path.exists() {
                 self.session_menu = None;
                 cx.notify();
             }
@@ -5205,8 +5294,12 @@ impl OrbitApp {
             remote: &[],
             active_path,
         };
-        // Searching still uses the local store. Archived Only cannot show
-        // remote rows, which have no Orbit archive state.
+        // Remote pins live in their own store but share this ordering pass
+        // through a synthetic key that cannot equal a local path.
+        let mut pinned = pinned.clone();
+        pinned.extend(crate::remote_session_meta::pinned_keys());
+        let pinned = &pinned;
+        // Searching still uses the local store.
         if !self.sidebar_query.is_empty() {
             return (flat_sidebar_rows(&layout, pinned), layout.len());
         }
@@ -5246,7 +5339,17 @@ impl OrbitApp {
         let mut mixed = Vec::new();
         let mut servers = Vec::new();
         let mut status_rows = Vec::new();
-        let mut reported_accounts = HashSet::new();
+        let linked = |host: &crate::remote_hosts::RemoteHost| {
+            grouped
+                && host
+                    .local_path()
+                    .is_some_and(|path| self.workspaces.contains(&path))
+        };
+        let mut reported_accounts: HashSet<_> = groups
+            .iter()
+            .filter(|(host, _)| grouped && !linked(host))
+            .map(|(host, _)| host.account_key())
+            .collect();
         let count = sessions.len()
             + groups
                 .iter()
@@ -5254,12 +5357,10 @@ impl OrbitApp {
                 .sum::<usize>();
         for (host, sessions) in groups {
             let account = host.account_key();
-            let linked = grouped
-                && host
-                    .local_path()
-                    .is_some_and(|path| self.workspaces.contains(&path));
-            let group_status_only = !grouped || linked;
+            let group_status_only = !grouped || linked(&host);
             let header = self.remote_host_sidebar_row(&host, sessions.len(), group_status_only);
+            let list_state = self.remote_session_status.get(&account);
+            let cached = list_state.is_some_and(remote_sessions_ui::RemoteListStatus::stale);
             let as_row = |session: crate::remote_sessions::RemoteSession| {
                 let active = self.is_active_remote_session(&host, &session.path);
                 remote_sessions_ui::RemoteSessionRow {
@@ -5267,16 +5368,15 @@ impl OrbitApp {
                     session,
                     account: account.clone(),
                     active,
+                    cached: !active && cached,
                     status: active.then(|| self.execution.status()),
                 }
             };
             if group_status_only {
                 mixed.extend(sessions.into_iter().map(as_row));
-                // The group is mixed into the list, but a failed SSH scan
-                // still has a clickable retry (including password login).
-                if matches!(&header, SideRow::RemoteHost { status, .. } if status.error.is_some() || status.loading)
-                    && reported_accounts.insert(account)
-                {
+                // Keep one connection/refresh row per account when the list
+                // has no host header of its own.
+                if list_state.is_some() && reported_accounts.insert(account) {
                     status_rows.push(header);
                 }
             } else {
@@ -6111,6 +6211,7 @@ impl OrbitApp {
                     can_move_up,
                     can_move_down,
                     controlling: self.controlling(&session.path).is_some(),
+                    remote: None,
                     cursor: Default::default(),
                 };
                 let items = session_menu_items(&menu);
@@ -7261,6 +7362,7 @@ mod tests {
                     can_move_up: false,
                     can_move_down: false,
                     controlling: false,
+                    remote: None,
                     cursor: Default::default(),
                 };
                 app.session_menu = Some(menu.clone());

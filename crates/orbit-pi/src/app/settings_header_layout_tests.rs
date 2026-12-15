@@ -106,12 +106,11 @@ fn a_new_section_starts_at_the_top_of_its_content(cx: &mut gpui::TestAppContext)
         px(0.),
         "a new section must open at its top"
     );
-    let card = cx.debug_bounds("default-model-card").expect("default card");
+    // General has no default-model card. Its padded body must start flush
+    // with the viewport, before the first group and its heading.
+    let body = cx.debug_bounds("settings-body-General").expect("General body");
     let content = cx.debug_bounds("settings-content").expect("content");
-    assert!(
-        card.top() >= content.top(),
-        "the new page's first card must start inside the viewport: card {card:?}, content {content:?}"
-    );
+    assert_eq!(body.top(), content.top(), "the new page must not be clipped");
 }
 
 /// A narrow window still fits the content column: the page's block is capped

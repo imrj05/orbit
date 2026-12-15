@@ -90,6 +90,23 @@ impl Badge {
         }
     }
 
+    /// A highlighted attribute, such as a plan or a recommended choice.
+    pub(crate) fn accent(label: impl Into<SharedString>, theme: &Theme) -> Self {
+        Self::new(
+            label,
+            theme.accent_text,
+            BadgeFill::Solid(theme.accent.opacity(0.12)),
+        )
+    }
+
+    pub(crate) fn error(label: impl Into<SharedString>, theme: &Theme) -> Self {
+        Self::new(
+            label,
+            theme.error,
+            BadgeFill::Solid(theme.error.opacity(0.12)),
+        )
+    }
+
     /// A glyph before the label (a lock on a read-only file), sized
     /// `IconSize::Indicator`.
     pub(crate) fn leading(mut self, leading: impl IntoElement) -> Self {
@@ -845,7 +862,7 @@ mod tests {
             let theme = Theme::for_id(id);
             let chip = || ChipButton::new("c", ChipStyle::Outlined { inset: false });
             let rest = fill_and_edge(chip(), &theme);
-            assert_eq!(rest, (Some(theme.surface_elevated.into()), Some(theme.border)), "{id:?}");
+            assert_eq!(rest, (Some(theme.surface_elevated.into()), Some(theme.hairline())), "{id:?}");
             let open = fill_and_edge(chip().open(true), &theme);
             assert_eq!(open, (Some(theme.surface_active.into()), Some(theme.border_strong)), "{id:?}");
             for on in [chip().selected(true), chip().checked(true)] {
@@ -951,6 +968,22 @@ mod tests {
                 Some(theme.success),
                 "{id:?}"
             );
+        }
+    }
+
+    #[test]
+    fn tinted_badges_keep_full_strength_label_ink_in_every_palette() {
+        for id in ThemeId::ALL {
+            let theme = Theme::for_id(id);
+            for (badge, ink, tint) in [
+                (Badge::accent("Pro", &theme), theme.accent_text, theme.accent),
+                (Badge::error("Missing", &theme), theme.error, theme.error),
+            ] {
+                let mut frame = badge.frame(&theme);
+                let style = frame.style();
+                assert_eq!(style.text.color, Some(ink), "{id:?}");
+                assert_eq!(style.background, Some(tint.opacity(0.12).into()), "{id:?}");
+            }
         }
     }
 

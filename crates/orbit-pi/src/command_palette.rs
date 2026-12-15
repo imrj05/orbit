@@ -33,7 +33,7 @@ use std::time::UNIX_EPOCH;
 use gpui::{
     deferred, div, point, prelude::*, px, App, Context, ElementId, Entity, FocusHandle, Focusable,
     FontWeight, IntoElement, MouseButton, MouseDownEvent, ParentElement, Render, ScrollHandle,
-    SharedString, Styled, Subscription, Window,
+    Styled, Subscription, Window,
 };
 
 use crate::app::SettingsSection;
@@ -42,11 +42,11 @@ use crate::composer::ComposerInput;
 use crate::platform::shortcuts;
 use crate::sessions::SessionInfo;
 use crate::theme::tokens::{
-    context_menu, list, list_item, picker, BufferLineHeight, ButtonSize, DynamicSpacing, Radius,
-    TextSize,
+    context_menu, list, list_item, picker, BufferLineHeight, DynamicSpacing, TextSize,
 };
 use crate::theme::{self, Theme};
 use crate::ui::field::search_field;
+use crate::ui::kbd::chord_keycap;
 use crate::ui::prelude::{
     icon, menu_header, picker_entry, picker_surface, PressedRamp, StatefulControlExt,
 };
@@ -151,6 +151,7 @@ pub struct PaletteSnapshot {
     /// How many shells the terminal panel is holding: new/close/cycle are
     /// meaningless without one.
     pub terminal_tabs: usize,
+    pub remote_session: bool,
     pub project_panel_visible: bool,
     pub can_choose_model: bool,
     pub can_choose_thinking: bool,
@@ -288,6 +289,7 @@ fn command_enabled(id: CommandId, snapshot: &PaletteSnapshot) -> bool {
         // Cycling needs somewhere to go.
         CommandId::NextSession | CommandId::PrevSession => snapshot.sessions.len() > 1,
         // Terminal tabs: closing needs a tab to close, cycling needs two.
+        CommandId::OpenRemoteTerminal => snapshot.remote_session,
         CommandId::CloseTerminalTab => snapshot.terminal_tabs > 0,
         CommandId::NextTerminalTab | CommandId::PrevTerminalTab => snapshot.terminal_tabs > 1,
         _ => true,
@@ -308,20 +310,23 @@ fn fuzzy_score_lower(query: &[char], candidate: &str) -> Option<u32> {
     let mut prev_hit = false;
     let mut prev: Option<char> = None;
     for c in candidate.chars() {
-        if qi < query.len() && c == query[qi] {
+        if c == query[qi] {
             let boundary = match prev {
                 None => true,
                 Some(prev) => !prev.is_alphanumeric(),
             };
             score += 1 + u32::from(boundary) * 6 + u32::from(prev_hit) * 3;
             qi += 1;
+            if qi == query.len() {
+                return Some(score);
+            }
             prev_hit = true;
         } else {
             prev_hit = false;
         }
         prev = Some(c);
     }
-    (qi == query.len()).then_some(score)
+    None
 }
 
 /// [`fuzzy_score_lower`] for callers holding two loose strings.
@@ -1086,20 +1091,8 @@ fn render_row(
         )
         .when_some(shortcut, |row, shortcut| {
             row.child(
-                div()
-                    .ml(context_menu::keybinding_gap(&theme) - list_item::content_gap(&theme))
-                    .h(ButtonSize::Default.height(&theme))
-                    .min_w(px(28.))
-                    .px(DynamicSpacing::Base08.px(&theme))
-                    .rounded(Radius::Large.px(&theme))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(theme.overlay_strong)
-                    .text_size(TextSize::Small.px(&theme))
-                    .text_color(theme.text_muted)
-                    .child(SharedString::from(shortcut)),
+                chord_keycap(shortcut, DynamicSpacing::Base08, &theme)
+                    .ml(context_menu::keybinding_gap(&theme) - list_item::content_gap(&theme)),
             )
         })
 }
@@ -1120,6 +1113,8 @@ mod tests {
     #[test]
     fn fuzzy_subsequence_and_boundaries() {
         assert!(fuzzy_score("ns", "new session").is_some());
+        assert_eq!(fuzzy_score("é", "éclair / workspace / é"), Some(7));
+        assert_eq!(fuzzy_score("abc", "ab"), None);
         assert!(fuzzy_score("sett", "Settings General").is_some());
         assert!(fuzzy_score("absent", "New Session").is_none());
         assert!(fuzzy_score("", "anything").is_some());
@@ -1192,12 +1187,8 @@ mod tests {
     /// highlight instead of the caret.
     #[gpui::test]
     fn arrow_keys_move_the_highlight(cx: &mut gpui::TestAppContext) {
-        bind_picker_arrows(cx);
-        let cx = cx.add_empty_window();
-        let palette = open_test_palette(cx);
-        let _ = cx.draw(point(px(0.), px(0.)), size(px(900.), px(700.)), |_, _| {
-            palette.clone().into_element()
-        });
+        let (palette, cx) =
+            open_keyboard_palette(cx, Default::default(), Default::default(), Default::default());
 
         assert_eq!(cx.update(|_, cx| palette.read(cx).highlighted), 0);
         cx.simulate_keystrokes("down");
@@ -1284,6 +1275,15 @@ mod tests {
         open_test_palette_with(cx, Vec::new())
     }
 
+    #[test]
+    fn remote_terminal_is_only_offered_in_remote_sessions() {
+        let mut snapshot = test_snapshot(Vec::new());
+        assert!(!command_enabled(CommandId::OpenRemoteTerminal, &snapshot));
+        snapshot.remote_session = true;
+        assert!(command_enabled(CommandId::OpenRemoteTerminal, &snapshot));
+        assert!(command_enabled(CommandId::NewTerminalTab, &snapshot));
+    }
+
     /// A snapshot holding nothing but the given MCP servers.
     fn test_snapshot(mcp_servers: Vec<PaletteMcpServer>) -> PaletteSnapshot {
         PaletteSnapshot {
@@ -1297,6 +1297,7 @@ mod tests {
             side_panel_visible: false,
             terminal_visible: false,
             terminal_tabs: 0,
+            remote_session: false,
             project_panel_visible: false,
             can_choose_model: false,
             can_choose_thinking: false,
@@ -1390,31 +1391,29 @@ mod tests {
         });
     }
 
-    /// A palette over an explicit snapshot with counting callbacks, so a test
-    /// can assert how many times a dismissal or a run actually happens.
-    fn open_counting_palette(
-        cx: &mut gpui::VisualTestContext,
-        snapshot: PaletteSnapshot,
+    /// Key dispatch uses the window's rendered root, not a one-off draw.
+    fn open_keyboard_palette(
+        cx: &mut gpui::TestAppContext,
         ran: Rc<Cell<usize>>,
         dismissals: Rc<Cell<usize>>,
         dismissed_by_mouse: Rc<Cell<Option<bool>>>,
-    ) -> Entity<CommandPalette> {
-        cx.update(|window, cx| {
-            let palette = cx.new(|cx| {
-                CommandPalette::new(
-                    snapshot,
-                    Box::new(|_, _, _| {}),
-                    Box::new(move |_, _, _| ran.set(ran.get() + 1)),
-                    Box::new(move |by_mouse, _, _| {
-                        dismissals.set(dismissals.get() + 1);
-                        dismissed_by_mouse.set(Some(by_mouse));
-                    }),
-                    cx,
-                )
-            });
-            window.focus(&palette.read(cx).focus_handle(cx), cx);
-            palette
-        })
+    ) -> (Entity<CommandPalette>, &mut gpui::VisualTestContext) {
+        bind_picker_arrows(cx);
+        let (palette, cx) = cx.add_window_view(|_, cx| {
+            CommandPalette::new(
+                test_snapshot(Vec::new()),
+                Box::new(|_, _, _| {}),
+                Box::new(move |_, _, _| ran.set(ran.get() + 1)),
+                Box::new(move |by_mouse, _, _| {
+                    dismissals.set(dismissals.get() + 1);
+                    dismissed_by_mouse.set(Some(by_mouse));
+                }),
+                cx,
+            )
+        });
+        cx.update(|window, cx| window.focus(&palette.read(cx).focus_handle(cx), cx));
+        cx.run_until_parked();
+        (palette, cx)
     }
 
     /// The palette's command rows are exactly the registry specs the snapshot
@@ -1536,21 +1535,10 @@ mod tests {
     /// dismissal so the caller can skip the mouse-gesture guard.
     #[gpui::test]
     fn escape_dismisses_once_without_running_anything(cx: &mut gpui::TestAppContext) {
-        bind_picker_arrows(cx);
-        let cx = cx.add_empty_window();
         let ran = Rc::new(Cell::new(0usize));
         let dismissals = Rc::new(Cell::new(0usize));
         let by_mouse = Rc::new(Cell::new(None));
-        let palette = open_counting_palette(
-            cx,
-            test_snapshot(Vec::new()),
-            ran.clone(),
-            dismissals.clone(),
-            by_mouse.clone(),
-        );
-        let _ = cx.draw(point(px(0.), px(0.)), size(px(900.), px(700.)), |_, _| {
-            palette.clone().into_element()
-        });
+        let (_, cx) = open_keyboard_palette(cx, ran.clone(), dismissals.clone(), by_mouse.clone());
 
         cx.simulate_keystrokes("escape");
         assert_eq!(dismissals.get(), 1, "escape dismisses the palette once");
@@ -1566,21 +1554,9 @@ mod tests {
     /// execution, however many action layers are watching the keyboard.
     #[gpui::test]
     fn enter_runs_the_highlighted_row_exactly_once(cx: &mut gpui::TestAppContext) {
-        bind_picker_arrows(cx);
-        let cx = cx.add_empty_window();
         let ran = Rc::new(Cell::new(0usize));
         let dismissals = Rc::new(Cell::new(0usize));
-        let by_mouse = Rc::new(Cell::new(None));
-        let palette = open_counting_palette(
-            cx,
-            test_snapshot(Vec::new()),
-            ran.clone(),
-            dismissals.clone(),
-            by_mouse.clone(),
-        );
-        let _ = cx.draw(point(px(0.), px(0.)), size(px(900.), px(700.)), |_, _| {
-            palette.clone().into_element()
-        });
+        let (_, cx) = open_keyboard_palette(cx, ran.clone(), dismissals.clone(), Default::default());
 
         cx.simulate_keystrokes("enter");
         assert_eq!(ran.get(), 1, "one ⏎ runs the row once");

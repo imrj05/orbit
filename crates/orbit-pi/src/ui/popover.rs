@@ -348,7 +348,7 @@ where
     crate::motion::enter(el, id, theme, Motion::Interaction, None)
 }
 
-/// A menu's entrance: the fade above, plus an 8px travel out of the anchor edge
+/// A menu's entrance: the fade above, plus 6px of travel out of the anchor edge
 /// so the card reads as arriving from the control that opened it. Dismissal
 /// stays instant — a menu that lingers after a click is a tax on the next one.
 pub(crate) fn popover_enter_from<E>(

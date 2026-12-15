@@ -27,7 +27,7 @@ pub(crate) struct Travel {
 
 impl Travel {
     /// The menu travel `DESIGN.md` names for popovers and dialogs.
-    pub(crate) const DISTANCE: Pixels = px(8.0);
+    pub(crate) const DISTANCE: Pixels = px(6.0);
 
     pub(crate) fn new(corner: Anchor) -> Self {
         Self {
@@ -38,14 +38,15 @@ impl Travel {
 
     pub(crate) fn offset(&self, progress: f32) -> Point<Pixels> {
         let remaining = 1.0 - progress.clamp(0.0, 1.0);
-        // Vertical only: every menu opens above or below its control, and a
-        // sideways drift reads as sliding rather than arriving.
-        let y = match self.corner {
-            Anchor::TopLeft | Anchor::TopCenter | Anchor::TopRight => -1.0,
-            Anchor::BottomLeft | Anchor::BottomCenter | Anchor::BottomRight => 1.0,
-            Anchor::LeftCenter | Anchor::RightCenter => 0.0,
-        };
-        point(px(0.0), self.distance * remaining * y)
+        // Corner anchors align a dropdown horizontally; only a side-mounted
+        // surface travels horizontally. Never drift along both axes.
+        let distance = self.distance * remaining;
+        match self.corner {
+            Anchor::TopLeft | Anchor::TopCenter | Anchor::TopRight => point(px(0.), -distance),
+            Anchor::BottomLeft | Anchor::BottomCenter | Anchor::BottomRight => point(px(0.), distance),
+            Anchor::LeftCenter => point(-distance, px(0.)),
+            Anchor::RightCenter => point(distance, px(0.)),
+        }
     }
 }
 
@@ -141,14 +142,16 @@ mod tests {
     fn travel_moves_a_card_out_of_its_anchor_and_rests_at_zero() {
         for (corner, direction) in [
             (Anchor::TopLeft, -1.0),
+            (Anchor::TopCenter, -1.0),
             (Anchor::TopRight, -1.0),
             (Anchor::BottomLeft, 1.0),
+            (Anchor::BottomCenter, 1.0),
             (Anchor::BottomRight, 1.0),
         ] {
             let travel = Travel::new(corner);
             assert_eq!(
                 travel.offset(0.0),
-                point(px(0.0), Travel::DISTANCE * direction),
+                point(px(0.0), px(6.0) * direction),
                 "{corner:?} enters from the wrong side of its anchor"
             );
             // Vertical only: a menu does not drift sideways as it arrives.
@@ -159,6 +162,15 @@ mod tests {
                 travel.offset(0.5),
                 point(px(0.0), Travel::DISTANCE * 0.5 * direction)
             );
+        }
+    }
+
+    #[test]
+    fn side_anchors_travel_only_along_the_horizontal_axis() {
+        for (corner, start) in [(Anchor::LeftCenter, -6.), (Anchor::RightCenter, 6.)] {
+            let travel = Travel::new(corner);
+            assert_eq!(travel.offset(0.), point(px(start), px(0.)));
+            assert_eq!(travel.offset(1.), point(px(0.), px(0.)));
         }
     }
 

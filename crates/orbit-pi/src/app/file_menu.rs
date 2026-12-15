@@ -49,7 +49,7 @@ impl OrbitApp {
             };
             match action {
                 FileAction::Open => {
-                    let _ = cx.update(|cx| cx.open_with_system(&path));
+                    cx.update(|cx| cx.open_with_system(&path));
                 }
                 FileAction::Reveal => {
                     let target = path.clone();
