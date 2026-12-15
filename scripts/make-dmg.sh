@@ -194,6 +194,31 @@ hdiutil_create() {
   done
 }
 
+# Detach the writable image at device `$1` (mounted at `$2`): plain first,
+# then forced with a backoff, showing hdiutil's own reason if it never lets go.
+HDIUTIL_DETACH_TRIES="${HDIUTIL_DETACH_TRIES:-6}"
+detach_image() {
+  local dev="$1" mnt="$2" attempt=1 force=""
+  local err_file="$BUILD_ROOT/hdiutil-detach.err"
+  while :; do
+    # shellcheck disable=SC2086 # $force is empty or the single word -force
+    if hdiutil detach $force "$dev" >/dev/null 2>"$err_file"; then
+      rm -f "$err_file"
+      return 0
+    fi
+    if [ "$attempt" -ge "$HDIUTIL_DETACH_TRIES" ]; then
+      cat "$err_file" >&2
+      rm -f "$err_file"
+      die "could not detach $mnt ($dev)"
+    fi
+    warn "detach of $mnt failed (attempt $attempt/$HDIUTIL_DETACH_TRIES): $(tail -n 1 "$err_file") — retrying"
+    force="-force"
+    sync
+    sleep $((attempt * 2))
+    attempt=$((attempt + 1))
+  done
+}
+
 # --- wrap a signed .app into a DMG -----------------------------------------
 make_dmg() {
   local app="$1"
@@ -228,7 +253,13 @@ make_dmg() {
     "$rw" || die "hdiutil create failed for $dmg_stage"
   # A volume of the same name from a previous run would shadow this one.
   if [ -d "$mnt" ]; then hdiutil detach "$mnt" >/dev/null 2>&1 || true; fi
-  hdiutil attach "$rw" -readwrite -noverify -noautoopen >/dev/null
+  # Keep the device node: detaching by device still works while Finder or
+  # Spotlight holds the mount point, and it is the exact image this pass
+  # attached, never a same-named leftover.
+  local dev
+  dev="$(hdiutil attach "$rw" -readwrite -noverify -noautoopen \
+    | awk '/Apple_HFS/ { print $1; exit }')"
+  [ -n "$dev" ] || die "could not attach $rw"
   sleep 1
 
   info "Laying out the DMG window"
@@ -256,6 +287,7 @@ tell application "Finder"
     end try
     update without registering applications
     delay 1
+    close
   end tell
 end tell
 EOF
@@ -269,12 +301,10 @@ EOF
   SetFile -a C "$mnt" || warn "SetFile failed — the DMG header icon stays generic"
   sync
   rm -rf "$mnt/.fseventsd" "$mnt/.Trashes" 2>/dev/null || true
-  # A plain detach can lose the race against Finder still holding the volume;
-  # force it rather than shipping an image built on a half-written volume.
-  if ! hdiutil detach "$mnt" >/dev/null 2>&1; then
-    warn "detach of $mnt needs -force"
-    hdiutil detach -force "$mnt" >/dev/null 2>&1 || die "could not detach $mnt"
-  fi
+  # Finder (its window closed above) and Spotlight can still hold the volume
+  # for a few seconds; on hosted runners one detach, even with -force, loses
+  # that race. Retry with a backoff instead.
+  detach_image "$dev" "$mnt"
   hdiutil convert "$rw" -format UDZO -ov -o "$dmg" >/dev/null
   rm -f "$rw"
 
