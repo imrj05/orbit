@@ -206,7 +206,9 @@ impl OrbitApp {
         };
         let plan = transfer::plan_transfer(local, remote);
         dialog.phase = TransferPhase::Ready;
-        dialog.error = None;
+        // A rebuilt preview keeps the note that says why it was rebuilt.
+        let moved = tr!("transfer.local_moved");
+        dialog.error = dialog.error.take().filter(|error| *error == moved);
         dialog.plan = Some(plan);
         cx.notify();
     }
@@ -251,19 +253,32 @@ impl OrbitApp {
         cx.spawn(async move |this, cx| {
             let payload = cx
                 .background_executor()
-                .spawn(async move { transfer::build_payload(&plan) })
+                .spawn(async move {
+                    let payload = transfer::build_payload(&plan);
+                    let moved = payload.is_err() && transfer::local_moved(&plan);
+                    (payload, moved)
+                })
                 .await;
             let payload = match payload {
-                Ok(payload) => payload,
-                Err(error) => {
+                (Ok(payload), _) => payload,
+                (Err(error), moved) => {
                     let _ = this.update(cx, |app, cx| {
-                        if let Some(dialog) = app
+                        let Some(dialog) = app
                             .server_transfer
                             .as_mut()
                             .filter(|dialog| dialog.generation == generation)
-                        {
+                        else {
+                            return;
+                        };
+                        dialog.error = Some(error);
+                        if moved {
+                            // Read both checkouts again so the preview shows
+                            // what would be sent now; nothing was sent.
+                            dialog.phase = TransferPhase::Inspecting;
+                            dialog.plan = None;
+                            app.start_server_transfer(host.clone(), generation, cx);
+                        } else {
                             dialog.phase = TransferPhase::Ready;
-                            dialog.error = Some(error);
                         }
                         cx.notify();
                     });

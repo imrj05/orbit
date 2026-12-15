@@ -576,22 +576,40 @@ impl OrbitApp {
             open_preview: request.preview,
             log,
         });
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(150))
-                .await;
-            let Ok(keep) = this.update(cx, |app, cx| app.poll_remote_forward(id, cx)) else {
-                break;
-            };
-            if !keep {
-                break;
+        let local_port = request.local_port;
+        cx.spawn(async move |this, cx| {
+            // Whether the local end accepts connections yet. The timed connect
+            // runs off the UI thread; only its answer reaches the poll.
+            let mut listening = false;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                let Ok(keep) =
+                    this.update(cx, |app, cx| app.poll_remote_forward(id, listening, cx))
+                else {
+                    break;
+                };
+                if !keep {
+                    break;
+                }
+                listening = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let addr = SocketAddr::from(([127, 0, 0, 1], local_port));
+                        TcpStream::connect_timeout(&addr, Duration::from_millis(50)).is_ok()
+                    })
+                    .await;
             }
         })
         .detach();
         cx.notify();
     }
 
-    fn poll_remote_forward(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+    /// One poll of a starting or running forward. `listening` is the result
+    /// of the last off-thread connect to its local port; nothing here does
+    /// network I/O. Returns whether to keep polling.
+    fn poll_remote_forward(&mut self, id: u64, listening: bool, cx: &mut Context<Self>) -> bool {
         let Some(index) = self
             .remote_forwards
             .iter()
@@ -650,22 +668,18 @@ impl OrbitApp {
             cx.notify();
             return false;
         }
-        if self.remote_forwards[index].status == RemoteForwardStatus::Starting {
-            let local = self.remote_forwards[index].local_port;
-            let addr = SocketAddr::from(([127, 0, 0, 1], local));
-            if TcpStream::connect_timeout(&addr, Duration::from_millis(50)).is_ok() {
-                self.remote_forwards[index].status = RemoteForwardStatus::Running;
-                if self.remote_forwards[index].open_preview {
-                    self.remote_forwards[index].open_preview = false;
-                    let url = self.remote_forwards[index].url();
-                    if let Err(error) = crate::platform::open_url(&url) {
-                        self.toast_error(error);
-                    } else {
-                        self.toast_success(tr!("remote_ports.preview_opened", url = url));
-                    }
+        if self.remote_forwards[index].status == RemoteForwardStatus::Starting && listening {
+            self.remote_forwards[index].status = RemoteForwardStatus::Running;
+            if self.remote_forwards[index].open_preview {
+                self.remote_forwards[index].open_preview = false;
+                let url = self.remote_forwards[index].url();
+                if let Err(error) = crate::platform::open_url(&url) {
+                    self.toast_error(error);
+                } else {
+                    self.toast_success(tr!("remote_ports.preview_opened", url = url));
                 }
-                cx.notify();
             }
+            cx.notify();
         }
         true
     }

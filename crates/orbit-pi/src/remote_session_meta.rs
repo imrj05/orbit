@@ -130,17 +130,44 @@ fn load() -> Store {
     store
 }
 
+/// Hand the store to the writer thread. Callers run on the UI thread (row
+/// menus, renames), so the file write never happens here: the snapshot is
+/// serialized in memory and written in order off-thread, the newest pending
+/// snapshot replacing any older one still queued.
 fn persist(store: &Store) {
     if cfg!(test) {
         return;
     }
-    let path = persist_path();
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     if let Ok(json) = serde_json::to_string(store) {
-        let _ = crate::mcp::config::write_atomic_secure(&path, &json);
+        let _ = writer().send(json);
     }
+}
+
+fn writer() -> &'static std::sync::mpsc::Sender<String> {
+    static WRITER: std::sync::OnceLock<std::sync::mpsc::Sender<String>> =
+        std::sync::OnceLock::new();
+    WRITER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let spawned = std::thread::Builder::new()
+            .name("orbit-remote-meta".into())
+            .spawn(move || {
+                while let Ok(mut json) = rx.recv() {
+                    // Only the newest snapshot matters.
+                    while let Ok(newer) = rx.try_recv() {
+                        json = newer;
+                    }
+                    let path = persist_path();
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let _ = crate::mcp::config::write_atomic_secure(&path, &json);
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("orbit: cannot start the remote session metadata writer: {error}");
+        }
+        tx
+    })
 }
 
 static STORE: RwLock<Option<Store>> = RwLock::new(None);

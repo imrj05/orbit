@@ -28,7 +28,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{anyhow, bail, Context as _, Result};
 use serde_json::{json, Value};
 
 use crate::types::{CommandBody, Event};
@@ -105,6 +105,26 @@ pub struct PiClient {
     /// Present only for the supervisor envelope transport. Direct pi and
     /// direct SSH clients keep the raw JSONL path and report `None`.
     supervisor_state: Option<Arc<SupervisorTransportState>>,
+    /// The supervised transport's own event sender, kept so a start step that
+    /// runs beside the bridge can fail it ([`StartFailure`]).
+    supervisor_events: Option<Sender<Event>>,
+}
+
+/// Fails a supervised bridge from outside it: a host start step (install,
+/// launch) running in the background while the bridge waits for the
+/// supervisor reports its error as `SupervisorError { code: "start_failed" }`.
+#[derive(Clone)]
+pub struct StartFailure(Sender<Event>);
+
+impl StartFailure {
+    pub const CODE: &'static str = "start_failed";
+
+    pub fn fail(&self, message: String) {
+        let _ = self.0.send(Event::SupervisorError {
+            code: Self::CODE.to_owned(),
+            message,
+        });
+    }
 }
 
 /// Identity and replay cursor for attaching to one durable supervisor run.
@@ -467,6 +487,7 @@ impl PiClient {
             next_id: std::sync::atomic::AtomicU64::new(1),
             writer_alive,
             supervisor_state: Some(state),
+            supervisor_events: Some(events_tx),
         })
     }
 
@@ -606,6 +627,7 @@ impl PiClient {
             next_id: std::sync::atomic::AtomicU64::new(1),
             writer_alive,
             supervisor_state: None,
+            supervisor_events: None,
         })
     }
 
@@ -758,6 +780,46 @@ impl PiClient {
     /// The bridge then closes; this is an intentional stop, not a disconnect.
     pub fn stop_supervised(&self) -> Result<()> {
         self.supervisor_control(json!({ "v": 1, "type": "stop" }))
+    }
+
+    /// The handle a background start step uses to fail this bridge. `None`
+    /// on a direct (non-supervised) transport.
+    pub fn start_failure(&self) -> Option<StartFailure> {
+        self.supervisor_events.clone().map(StartFailure)
+    }
+
+    /// [`Self::stop_supervised`], then wait up to `timeout` for the host's
+    /// own `exit` frame. Only that frame proves the agent ended: a written
+    /// control frame only reached the local SSH process, and an attach the
+    /// supervisor rejected or a bridge that dropped never stops anything.
+    /// Blocking: call it off the UI thread, on a bridge whose events nobody
+    /// else drains.
+    pub fn stop_supervised_and_wait(&self, timeout: std::time::Duration) -> Result<()> {
+        self.stop_supervised()?;
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                bail!("the host did not confirm the agent stopped");
+            }
+            match self.events_rx.recv_timeout(remaining) {
+                // On a supervised bridge only the host's `exit` frame sends this.
+                Ok(Event::ProcessExited) => return Ok(()),
+                Ok(Event::SupervisorDisconnected) => {
+                    bail!("the connection closed before the host confirmed the stop")
+                }
+                Ok(Event::SupervisorError { code, message }) => {
+                    bail!("the host refused the stop: {code} {message}")
+                }
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    bail!("the host did not confirm the agent stopped")
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    bail!("the connection closed before the host confirmed the stop")
+                }
+            }
+        }
     }
 
     /// Queue stop without blocking the UI. Keep draining until ProcessExited.

@@ -902,3 +902,67 @@ fn a_remote_session_shows_the_same_history_and_graph_tabs(cx: &mut gpui::TestApp
         "the GitHub tabs say so instead of showing this Mac's"
     );
 }
+
+/// Two projects on one SSH account: a late reply read for the first folder
+/// must not land after the page moved to the second.
+#[gpui::test]
+fn a_late_git_reply_from_another_folder_on_the_same_account_is_dropped(
+    cx: &mut gpui::TestAppContext,
+) {
+    let app = app_with_hosts(cx);
+    let first = host("api on vps", "/home/deploy/api");
+    let second = host("web on vps", "/home/deploy/web");
+    assert_eq!(first.account_key(), second.account_key());
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.git_panel.update(cx, |panel, cx| {
+                panel.set_remote(Some(first.clone()), None, cx);
+                let started = panel.remote_generation();
+                assert!(panel.accepts_remote_reply(&first, started));
+                panel.set_remote(Some(second.clone()), None, cx);
+                assert!(
+                    !panel.accepts_remote_reply(&first, started),
+                    "the first folder's reply is stale"
+                );
+                assert!(
+                    !panel.accepts_remote_reply(&second, started),
+                    "a reply started before the switch is stale even for the new folder"
+                );
+                assert!(panel.accepts_remote_reply(&second, panel.remote_generation()));
+            });
+        });
+    });
+}
+
+/// Generate reads this Mac's folder, so on a host page it says why it cannot
+/// run, and a blank-message commit asks for a message instead of doing
+/// nothing.
+#[gpui::test]
+fn remote_generate_and_blank_commits_explain_themselves(cx: &mut gpui::TestAppContext) {
+    use crate::remote_hosts::RemoteGitChange;
+    let app = app_with_hosts(cx);
+    let demo = host("demo on vps", "/home/deploy/demo");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.git_panel.update(cx, |panel, cx| {
+                panel.set_remote(Some(demo), None, cx);
+                let row = RemoteGitChange {
+                    path: "src/main.rs".into(),
+                    orig: None,
+                    index: 'M',
+                    worktree: ' ',
+                    staged_additions: 1,
+                    staged_deletions: 0,
+                    unstaged_additions: 0,
+                    unstaged_deletions: 0,
+                }
+                .status_row();
+                panel.set_remote_snapshot(Some("main".into()), None, None, vec![row], cx);
+                panel.generate_for_test(cx);
+                assert!(panel.shows_failure(&tr!("remote_git.generate_unavailable")));
+                panel.commit_for_test(cx);
+                assert!(panel.shows_failure(&tr!("remote_git.message_required")));
+            });
+        });
+    });
+}

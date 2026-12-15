@@ -168,6 +168,11 @@ enum LabelMenuTarget {
     Issue,
 }
 
+/// The seven-character form of a full commit hash, for a status note.
+fn short_hash(sha: &str) -> String {
+    sha.chars().take(7).collect()
+}
+
 /// Which commit-bar action is running, for the button state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GitAction {
@@ -280,6 +285,10 @@ pub struct GitPanel {
     /// branch read: the fence every remote write is checked against.
     remote_head: Option<String>,
     remote_upstream: Option<String>,
+    /// Bumped whenever `remote` (or its password) changes. A host read
+    /// captures it, and its reply lands only while both the generation and
+    /// the full target — folder included — still match.
+    remote_generation: u64,
     /// Provider/model used for one-shot commit-message generation.
     provider: String,
     model: String,
@@ -716,6 +725,7 @@ impl GitPanel {
             remote: None,
             remote_password: None,
             remote_head: None,
+            remote_generation: 0,
             remote_upstream: None,
             provider: String::new(),
             model: String::new(),
@@ -982,12 +992,50 @@ impl GitPanel {
         self.branch = branch;
         self.remote_head = head;
         self.remote_upstream = upstream;
-        self.staged.clear();
-        self.unstaged = unstaged;
+        // Split as the host read does: a row can be staged, unstaged or both.
+        self.staged = unstaged.iter().filter(|row| row.staged()).cloned().collect();
+        self.unstaged = unstaged.into_iter().filter(|row| row.unstaged()).collect();
         self.not_a_repo = false;
         self.install_review_actions(cx);
         self.install_review_section_actions(cx);
         cx.notify();
+    }
+
+    /// The generation a host read started now would carry.
+    #[cfg(test)]
+    pub(crate) fn remote_generation(&self) -> u64 {
+        self.remote_generation
+    }
+
+    /// Whether a host reply from `host`, started at `generation`, would land.
+    #[cfg(test)]
+    pub(crate) fn accepts_remote_reply(
+        &self,
+        host: &crate::remote_hosts::RemoteHost,
+        generation: u64,
+    ) -> bool {
+        self.remote_reply_current(host, generation)
+    }
+
+    /// Whether the failure banner shows what `set_failure(raw)` would.
+    #[cfg(test)]
+    pub(crate) fn shows_failure(&self, raw: &str) -> bool {
+        let expected = ActionError::from_raw(raw);
+        self.failure
+            .as_ref()
+            .is_some_and(|failure| failure.title == expected.title && failure.detail == expected.detail)
+    }
+
+    /// The commit bar's Commit, as the button or Cmd/Ctrl+Enter runs it.
+    #[cfg(test)]
+    pub(crate) fn commit_for_test(&mut self, cx: &mut Context<Self>) {
+        self.on_commit(GitAction::Commit, cx);
+    }
+
+    /// The Generate button's action.
+    #[cfg(test)]
+    pub(crate) fn generate_for_test(&mut self, cx: &mut Context<Self>) {
+        self.generate(cx);
     }
 
     /// The active tab's shortcut index (`0` = Changes … `5` = Pull requests).
@@ -1391,7 +1439,10 @@ impl GitPanel {
         }
         self.remote_password = password;
         self.remote = remote.clone();
+        self.remote_generation = self.remote_generation.wrapping_add(1);
         // A host change invalidates everything the old machine reported.
+        self.remote_head = None;
+        self.remote_upstream = None;
         self.staged.clear();
         self.unstaged.clear();
         self.history.clear();
@@ -1414,6 +1465,17 @@ impl GitPanel {
             self.refresh_all(cx);
         }
         cx.notify();
+    }
+
+    /// Whether a host read started at `generation` for `host` may still land:
+    /// the page must describe the same host account *and* folder, and no
+    /// target change may have happened in between.
+    fn remote_reply_current(
+        &self,
+        host: &crate::remote_hosts::RemoteHost,
+        generation: u64,
+    ) -> bool {
+        self.remote_generation == generation && self.remote.as_ref() == Some(host)
     }
 
     /// Hand the embedded review browser the same target the page describes.
@@ -1570,6 +1632,7 @@ impl GitPanel {
             return;
         }
         let password = self.remote_password.clone();
+        let generation = self.remote_generation;
         cx.spawn(async move |this, cx| {
             let host_for_read = host.clone();
             let secret = password.clone();
@@ -1581,8 +1644,7 @@ impl GitPanel {
                 .await;
             let _ = this.update(cx, |panel, cx| {
                 // A late read for another host must never land here.
-                if panel.remote.as_ref().map(|host| host.account_key()) != Some(host.account_key())
-                {
+                if !panel.remote_reply_current(&host, generation) {
                     return;
                 }
                 panel.changes_loading = false;
@@ -1632,6 +1694,7 @@ impl GitPanel {
             return;
         }
         let password = self.remote_password.clone();
+        let generation = self.remote_generation;
         cx.spawn(async move |this, cx| {
             let host_for_read = host.clone();
             let secret = password.clone();
@@ -1647,8 +1710,7 @@ impl GitPanel {
                 })
                 .await;
             let _ = this.update(cx, |panel, cx| {
-                if panel.remote.as_ref().map(|host| host.account_key()) != Some(host.account_key())
-                {
+                if !panel.remote_reply_current(&host, generation) {
                     return;
                 }
                 let (status, branches, stashes) = result;
@@ -4024,6 +4086,7 @@ impl GitPanel {
                 return;
             }
             let password = self.remote_password.clone();
+            let generation = self.remote_generation;
             cx.spawn(async move |this, cx| {
                 let host_for_read = host.clone();
                 let secret = password.clone();
@@ -4040,9 +4103,7 @@ impl GitPanel {
                     })
                     .await;
                 let _ = this.update(cx, |panel, cx| {
-                    if panel.remote.as_ref().map(|host| host.account_key())
-                        != Some(host.account_key())
-                    {
+                    if !panel.remote_reply_current(&host, generation) {
                         return;
                     }
                     panel.history_loading = false;
@@ -4221,6 +4282,7 @@ impl GitPanel {
                 self.commit_detail_loading = false;
                 return;
             }
+            let generation = self.remote_generation;
             cx.spawn(async move |this, cx| {
                 let host_for_read = host.clone();
                 let secret = password.clone();
@@ -4236,9 +4298,7 @@ impl GitPanel {
                     })
                     .await;
                 let _ = this.update(cx, |panel, cx| {
-                    if panel.remote.as_ref().map(|host| host.account_key())
-                        != Some(host.account_key())
-                    {
+                    if !panel.remote_reply_current(&host, generation) {
                         return;
                     }
                     panel.commit_detail_loading = false;
@@ -4384,6 +4444,7 @@ impl GitPanel {
                 return;
             }
             let password = self.remote_password.clone();
+            let generation = self.remote_generation;
             cx.spawn(async move |this, cx| {
                 let host_for_read = host.clone();
                 let secret = password.clone();
@@ -4399,9 +4460,7 @@ impl GitPanel {
                     })
                     .await;
                 let _ = this.update(cx, |panel, cx| {
-                    if panel.remote.as_ref().map(|host| host.account_key())
-                        != Some(host.account_key())
-                    {
+                    if !panel.remote_reply_current(&host, generation) {
                         return;
                     }
                     panel.graph_loading = false;
@@ -4745,7 +4804,12 @@ impl GitPanel {
             return;
         }
         let message = self.message.read(cx).text();
-        if message.trim().is_empty() {
+        if message.trim().is_empty() && self.remote.is_some() {
+            // Generation reads the diff on this Mac; a host checkout needs a
+            // written message until a host-backed path exists.
+            self.set_failure(tr!("remote_git.message_required"));
+            cx.notify();
+        } else if message.trim().is_empty() {
             self.request_generate(PendingAfterStage::Commit(action), cx);
         } else {
             self.run_git_action(action, Some(message), cx);
@@ -4760,6 +4824,13 @@ impl GitPanel {
     /// Generate a message, first asking to stage unstaged changes when there
     /// are any and the user has not already opted into including them.
     fn request_generate(&mut self, pending: PendingAfterStage, cx: &mut Context<Self>) {
+        // Generation reads and stages through this Mac's folder; on a host
+        // page say so instead of doing nothing.
+        if self.remote.is_some() {
+            self.set_failure(tr!("remote_git.generate_unavailable"));
+            cx.notify();
+            return;
+        }
         if !self.unstaged.is_empty() && !self.include_unstaged {
             self.stage_prompt = Some(pending);
             cx.notify();
@@ -5340,25 +5411,31 @@ impl GitPanel {
         message: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let Some((branch, head, upstream)) = self
-            .branch
-            .clone()
-            .zip(self.remote_head.clone())
-            .map(|(branch, head)| (branch, head, self.remote_upstream.clone()))
-        else {
+        let Some(branch) = self.branch.clone() else {
             self.set_failure(tr!("remote_git.no_branch"));
             cx.notify();
             return;
         };
-        let Some(remote_name) = upstream
+        // `None` is an unborn branch; only a commit can start from there.
+        let head = self.remote_head.clone();
+        let upstream = self.remote_upstream.clone();
+        let pushes = matches!(action, GitAction::Push | GitAction::CommitAndPush);
+        // Commit needs no remote; only the push half checks for one.
+        let remote_name = upstream
             .as_deref()
             .and_then(|upstream| upstream.split_once('/').map(|(name, _)| name.to_string()))
-            .or_else(|| self.has_remote.then(|| "origin".to_string()))
-        else {
+            .or_else(|| self.has_remote.then(|| "origin".to_string()));
+        if pushes && remote_name.is_none() {
             self.set_failure(tr!("remote_git.no_remote"));
             cx.notify();
             return;
-        };
+        }
+        if action == GitAction::Push && head.is_none() {
+            self.set_failure(tr!("remote_git.no_branch"));
+            cx.notify();
+            return;
+        }
+        let remote_name = remote_name.unwrap_or_default();
         let set_upstream = upstream.is_none();
         let password = self.remote_password.clone();
         let include_unstaged = self.include_unstaged;
@@ -5370,12 +5447,13 @@ impl GitPanel {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    // The script's ok is the new full HEAD.
                     let commit = || {
                         crate::remote_hosts::commit_staged(
                             &host,
                             password.as_deref(),
                             &branch,
-                            &head,
+                            head.as_deref(),
                             &message,
                             include_unstaged,
                         )
@@ -5384,13 +5462,15 @@ impl GitPanel {
                         })?
                         .map_err(|failure| failure.text())
                     };
-                    let push = || {
+                    // The push is fenced on the branch and on the HEAD it
+                    // expects: the page's HEAD, or the commit just made.
+                    let push = |expected_head: &str| {
                         crate::remote_hosts::push_branch(
                             &host,
                             password.as_deref(),
                             &branch,
                             &remote_name,
-                            &head,
+                            expected_head,
                             set_upstream,
                         )
                         .map_err(|failure| {
@@ -5399,9 +5479,9 @@ impl GitPanel {
                         .map_err(|failure| failure.text())
                     };
                     match action {
-                        GitAction::Commit => commit(),
-                        GitAction::CommitAndPush => commit().and_then(|_| push()),
-                        GitAction::Push => push(),
+                        GitAction::Commit => commit().map(|sha| short_hash(&sha)),
+                        GitAction::CommitAndPush => commit().and_then(|sha| push(&sha)),
+                        GitAction::Push => push(head.as_deref().unwrap_or_default()),
                         // Not offered while remote: they need a host-side
                         // merge/rebase/force path that does not exist.
                         _ => Err(tr!("remote_git.unsupported_action")),
@@ -7197,8 +7277,18 @@ impl GitPanel {
                                     .items_center()
                                     .gap(DynamicSpacing::Base08.px(&theme))
                                     .child(self.commit_model_controls(theme, cx))
-                                    .child(
-                                        Button::keyed("git-generate", ButtonVariant::Outline)
+                                    .child({
+                                        let generate =
+                                            Button::keyed("git-generate", ButtonVariant::Outline)
+                                                .disabled(self.remote.is_some());
+                                        // Generation reads this Mac's folder; a host page
+                                        // keeps the control, disabled, with the reason.
+                                        let generate = match self.remote.is_some() {
+                                            true => generate
+                                                .tip(tr!("remote_git.generate_unavailable")),
+                                            false => generate,
+                                        };
+                                        generate
                                             .icon("icons/magic-wand.svg")
                                             .label(if self.generating {
                                                 tr!("git_panel.generating_short")
@@ -7211,8 +7301,8 @@ impl GitPanel {
                                                 cx.listener(|this, _: &ClickEvent, _, cx| {
                                                     this.generate(cx)
                                                 }),
-                                            ),
-                                    )
+                                            )
+                                    })
                             }))
                             .children(action),
                     ),

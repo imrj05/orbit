@@ -755,6 +755,13 @@ Linux (or `nohup` where setsid is unavailable), and `bridge` carries SSH
 stdio to its Unix socket. Direct SSH remains the default, and supervisor
 failure never silently falls back to direct transport.
 
+A new run's install and launch run on a background thread over their own SSH
+connections; the window never waits on them. The bridge opens at once and
+waits on the host (up to 90 seconds) for the run's socket. A failed launch
+leaves a `launch-failed` marker in the run folder that ends the waiting bridge
+immediately, and a failure on the Orbit side reaches the window as a
+`start_failed` supervisor error, which forgets the run that never started.
+
 - **Ownership.** A detached, per-run native supervisor owns one guarded
   `pi --mode rpc` child and drains its stdio even without a client. It uses
   the existing guarded launch script and project trust decision. The run
@@ -783,8 +790,12 @@ failure never silently falls back to direct transport.
   a run persisted by an earlier process reads **Unknown** until an attachment
   proves otherwise. **Reattach** reconnects the run, **Disconnect** drops only
   the SSH bridge (the supervisor keeps owning pi), and **Stop** asks the
-  supervisor explicitly. Disconnect never deletes history; Stop never deletes
-  local or host sessions.
+  supervisor explicitly. Stopping a detached run waits for the host's `exit`
+  frame; only that confirmation removes the saved run, so a slow link or a
+  refused attachment leaves it recoverable. Disconnect never deletes history;
+  Stop never deletes local or host sessions. Deleting a remote session is
+  refused while it is open in the window or any run Orbit knows for that file
+  is not seen stopped.
 - **Delivery.** The protocol supports bounded sequence replay. For recovery
   Orbit discards historical events and issues fresh `get_state` and
   `get_messages` reads. The supervisor sends a matching `snapshot` frame

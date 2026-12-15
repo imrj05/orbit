@@ -399,6 +399,32 @@ pub fn build_payload(plan: &TransferPlan) -> Result<String, String> {
     if let Some(blocked) = &plan.blocked {
         return Err(blocked.clone());
     }
+    // The preview compared the host with one local branch and HEAD. A commit
+    // or checkout since then would change what `git diff` and the bundle
+    // send (a committed edit drops out of the diff), so the payload is only
+    // built for the inspected state, and checked again once it is built.
+    if local_moved(plan) {
+        return Err(tr!("transfer.local_moved"));
+    }
+    let payload = build_payload_inner(plan)?;
+    if local_moved(plan) {
+        return Err(tr!("transfer.local_moved"));
+    }
+    Ok(payload)
+}
+
+/// Whether the local checkout is no longer on the branch and HEAD the
+/// preview inspected. Blocking.
+pub fn local_moved(plan: &TransferPlan) -> bool {
+    let root = &plan.local.root;
+    let branch = git_text(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok();
+    let head = git_text(root, &["rev-parse", "--verify", "HEAD"])
+        .ok()
+        .filter(|head| !head.is_empty());
+    branch.as_deref() != Some(plan.local.branch.as_str()) || head != plan.local.head
+}
+
+fn build_payload_inner(plan: &TransferPlan) -> Result<String, String> {
     let root = &plan.local.root;
     let selected: Vec<&TransferFile> = plan
         .local
@@ -414,7 +440,9 @@ pub fn build_payload(plan: &TransferPlan) -> Result<String, String> {
     let patch = if tracked.is_empty() {
         Vec::new()
     } else {
-        let mut args = vec!["diff", "--binary", "HEAD", "--"];
+        // Against the inspected commit, not whatever HEAD is by now.
+        let base = plan.local.head.as_deref().unwrap_or("HEAD");
+        let mut args = vec!["diff", "--binary", base, "--"];
         args.extend(tracked.iter().copied());
         git_output(root, &args)?
     };
@@ -546,6 +574,70 @@ mod tests {
         assert!(is_secret_path("config/.env.production"));
         assert!(is_secret_path("certs/server.key"));
         assert!(!is_secret_path("src/main.rs"));
+    }
+
+    /// A selected edit previewed against a host on the same HEAD, then
+    /// committed locally before confirming, must not "succeed" with an empty
+    /// diff: the payload refuses and the preview is rebuilt.
+    #[cfg(unix)]
+    #[test]
+    fn a_local_commit_after_the_preview_refuses_the_stale_payload() {
+        use std::fs;
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let local = std::env::temp_dir().join(format!(
+            "orbit-transfer-moved-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&local).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(&local)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        fs::write(local.join("a.txt"), "one\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        let base = git_text(&local, &["rev-parse", "HEAD"]).unwrap();
+        fs::write(local.join("a.txt"), "two\n").unwrap();
+        let plan = plan_transfer(
+            inspect_local(&local).unwrap(),
+            RemoteCheckout::Repo {
+                branch: Some("main".into()),
+                head: Some(base),
+                dirty: false,
+            },
+        );
+        assert!(!plan.bundle_needed && plan.blocked.is_none());
+        assert!(!local_moved(&plan));
+        let payload: serde_json::Value = serde_json::from_str(&build_payload(&plan).unwrap()).unwrap();
+        assert!(payload["patch"].is_string(), "the edit is in the patch");
+
+        git(&["commit", "-q", "-am", "commit the previewed edit"]);
+        assert!(local_moved(&plan), "HEAD moved since the preview");
+        assert_eq!(build_payload(&plan), Err(tr!("transfer.local_moved")));
+        // A fresh preview sees the commit and sends it as a bundle.
+        let fresh = plan_transfer(
+            inspect_local(&local).unwrap(),
+            RemoteCheckout::Repo {
+                branch: Some("main".into()),
+                head: plan.local.head.clone(),
+                dirty: false,
+            },
+        );
+        assert!(fresh.bundle_needed);
+        let _ = fs::remove_dir_all(&local);
     }
 
     #[cfg(unix)]
@@ -842,7 +934,11 @@ mod tests {
             ],
         );
         git(&rollback_dest, &["reset", "-q", "--hard", &base]);
+        // The blocker is ignored, so the clean check passes and the failure
+        // comes from the selected-file write, after the patch applied.
+        fs::write(rollback_dest.join(".git/info/exclude"), "blocked\nkeep-ignored.txt\n").unwrap();
         fs::write(rollback_dest.join("blocked"), "not a folder\n").unwrap();
+        fs::write(rollback_dest.join("keep-ignored.txt"), "mine\n").unwrap();
         let script =
             orbit_rpc::remote::transfer_apply_script(&rollback_dest.display().to_string()).unwrap();
         let out = run(&script, &payload);
@@ -852,13 +948,17 @@ mod tests {
             matches!(result, TransferApplyResult::Failed { .. }),
             "{result:?}"
         );
-        // `blocked` is the test's own blocker, created before the transfer.
-        let leftovers: Vec<String> = git_text(&rollback_dest, &["status", "--porcelain", "-z"])
-            .unwrap()
-            .split('\0')
-            .filter(|entry| !entry.is_empty() && !entry.starts_with("?? blocked"))
-            .map(str::to_owned)
-            .collect();
+        assert!(
+            !matches!(&result, TransferApplyResult::Failed { kind, .. } if kind == "dirty"),
+            "the rollback path ran: {result:?}"
+        );
+        let leftovers: Vec<String> =
+            git_text(&rollback_dest, &["status", "--porcelain", "-z", "-uall"])
+                .unwrap()
+                .split('\0')
+                .filter(|entry| !entry.is_empty())
+                .map(str::to_owned)
+                .collect();
         assert!(
             leftovers.is_empty(),
             "the host checkout is clean after rollback: {leftovers:?}"
@@ -868,8 +968,52 @@ mod tests {
             "one\n",
             "the patch was rolled back"
         );
+        assert_eq!(
+            fs::read_to_string(rollback_dest.join("keep-ignored.txt")).unwrap(),
+            "mine\n",
+            "rollback leaves files the transfer did not create"
+        );
         fs::remove_dir_all(local.join("blocked")).unwrap();
         fs::remove_file(rollback_dest.join("blocked")).unwrap();
+
+        // A host that hides untracked files from `git status` still refuses a
+        // checkout with untracked files, and never touches them.
+        let hidden_dest = home.join("hidden-untracked");
+        git(
+            &root,
+            &[
+                "clone",
+                "-q",
+                "-b",
+                "main",
+                &local.display().to_string(),
+                &hidden_dest.display().to_string(),
+            ],
+        );
+        git(&hidden_dest, &["reset", "-q", "--hard", &base]);
+        git(&hidden_dest, &["config", "status.showUntrackedFiles", "no"]);
+        fs::write(hidden_dest.join("precious.txt"), "keep me\n").unwrap();
+        let hidden_plan = plan_transfer(
+            inspect_local(&local).unwrap(),
+            RemoteCheckout::Repo {
+                branch: Some("main".into()),
+                head: Some(base.clone()),
+                dirty: false,
+            },
+        );
+        let payload = build_payload(&hidden_plan).unwrap();
+        let script =
+            orbit_rpc::remote::transfer_apply_script(&hidden_dest.display().to_string()).unwrap();
+        let out = run(&script, &payload);
+        let result = parse_apply(&String::from_utf8_lossy(&out.stdout));
+        assert!(
+            matches!(&result, TransferApplyResult::Failed { kind, .. } if kind == "dirty"),
+            "{result:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(hidden_dest.join("precious.txt")).unwrap(),
+            "keep me\n"
+        );
 
         // A host commit that is not in the local checkout blocks without writes.
         let divergent = plan_transfer(

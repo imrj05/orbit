@@ -1967,23 +1967,32 @@ fn handle_command(shared: &Shared, local: &LocalWriter, value: &Value) -> bool {
             &format!("cannot record command acceptance: {err}"),
         );
     }
-    if answer {
-        state.turn.requests.remove(request_id);
-    }
+    // The answered request leaves the live turn, but is kept here until the
+    // answer reaches pi: a failed write puts it back so a reattach can still
+    // offer it.
+    let answered = match answer {
+        true => state.turn.requests.remove_entry(request_id),
+        false => None,
+    };
     state.accepted_keys.insert(key.to_owned(), hash);
-    if !send_current(&mut state, encode_accepted(key, false)) {
-        return false;
-    }
+    // The acknowledgement can fail when the bridge drops mid-reply. The
+    // command is already journaled as accepted, so it is delivered anyway:
+    // skipping it would leave pi waiting on an answer no reattach can resend.
+    let acknowledged = send_current(&mut state, encode_accepted(key, false));
     drop(state);
 
     if let Err(err) = write_child_line(shared, line) {
-        return send_local_error(
-            local,
-            "child_unavailable",
-            &format!("failed to write to child stdin: {err}"),
-        );
+        if let Some((id, request)) = answered {
+            lock(&shared.state).turn.requests.insert(id, request);
+        }
+        return acknowledged
+            && send_local_error(
+                local,
+                "child_unavailable",
+                &format!("failed to write to child stdin: {err}"),
+            );
     }
-    true
+    acknowledged
 }
 
 fn write_child_line(shared: &Shared, line: &str) -> io::Result<()> {
@@ -2156,6 +2165,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_bridge_waits_for_this_socket_name() {
+        assert!(crate::remote::supervisor_bridge_script("run-1", true)
+            .unwrap()
+            .contains(&format!("$run_dir/{SOCKET_FILE}")));
+    }
+
+    #[test]
     fn frame_reader_caps_and_resynchronizes() {
         let input = b"one\nsecond-line-too-long\nthree\n".to_vec();
         let mut reader = io::BufReader::new(io::Cursor::new(input));
@@ -2190,6 +2206,90 @@ mod tests {
             turn.observe(&json!({"type":boundary}));
             assert!(turn.requests.is_empty());
         }
+    }
+
+    /// The bridge drops between journaling an approval and acknowledging it.
+    /// The answer must still reach pi, or pi waits forever on a request no
+    /// reattach can show again.
+    #[test]
+    fn an_accepted_answer_reaches_pi_even_when_the_acknowledgement_fails() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-sv-ack-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let received = dir.join("child-stdin");
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg("cat > \"$1\"")
+            .arg("sh")
+            .arg(&received)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take();
+        let child_pid = child.id();
+        // The bridge is gone: every frame sent to it fails.
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        let mut state = State::new(None, HashMap::new());
+        state.writer = Some(Attached {
+            conn_id: 1,
+            generation: 1,
+            tx: tx.clone(),
+            alive: Arc::new(AtomicBool::new(true)),
+            min_generation: Arc::new(AtomicU64::new(0)),
+        });
+        state.turn.observe(&json!({
+            "type": "extension_ui_request",
+            "id": "ask",
+            "method": "confirm",
+        }));
+        let shared = Shared {
+            run_dir: dir.clone(),
+            socket_path: dir.join("socket"),
+            metadata_path: dir.join("metadata"),
+            owner_uid: fs::metadata(&dir).unwrap().uid(),
+            socket_id: (0, 0),
+            run_id: "run".into(),
+            workspace: dir.clone(),
+            trust: Trust::Trusted,
+            pid: std::process::id(),
+            child_pid,
+            ring_limit: 1024,
+            stderr_limit: 1024,
+            stderr_line_limit: 256,
+            state: Mutex::new(state),
+            cv: Condvar::new(),
+            metadata_io: Mutex::new(()),
+            stdin: Mutex::new(stdin),
+            child: Mutex::new(child),
+            next_conn_id: AtomicU64::new(2),
+        };
+        let answer = r#"{"type":"extension_ui_response","id":"ask","confirmed":true}"#;
+        let kept = handle_command(
+            &shared,
+            &LocalWriter {
+                conn_id: 1,
+                generation: 1,
+                tx,
+            },
+            &json!({ "key": "k1", "line": answer }),
+        );
+        assert!(!kept, "the dead bridge is closed");
+        assert!(lock(&shared.state).turn.requests.is_empty());
+        drop(lock(&shared.stdin).take());
+        lock(&shared.child).wait().unwrap();
+        assert_eq!(
+            fs::read_to_string(&received).unwrap().trim(),
+            answer,
+            "pi received the answer"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

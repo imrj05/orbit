@@ -1243,6 +1243,31 @@ fn remote_history_actions_stay_on_the_host_and_block_a_live_delete(cx: &mut gpui
                 Some(PendingConfirm::DeleteRemoteSession { .. })
             ));
             app.cancel_confirm(cx);
+
+            // A detached run restored for this file (state Unknown) blocks
+            // Delete even when the row itself looked deletable.
+            let mut detached = saved_run(&saved);
+            detached.path = Some(PathBuf::from(&session.path));
+            app.remote_recovery.runs.push(detached.clone());
+            app.session_menu = Some(menu(true));
+            app.on_menu_delete_request(cx);
+            assert!(app.pending_confirm.is_none(), "an unknown run blocks deletion");
+            assert!(
+                app.remote_session_delete_blocked(&saved, &session.path),
+                "the confirmed delete runs the same check before reaching the host"
+            );
+            // Once seen stopped, it no longer blocks.
+            app.remote_recovery.runs.clear();
+            app.remote_recovery.stopped.push(detached);
+            assert!(!app.remote_session_delete_blocked(&saved, &session.path));
+            app.remote_recovery.stopped.clear();
+
+            // The remote session open in this window cannot be deleted.
+            app.remote = Some(saved.clone());
+            app.current_session_path = Some(PathBuf::from(&session.path));
+            assert!(app.remote_session_delete_blocked(&saved, &session.path));
+            app.remote = None;
+            app.current_session_path = None;
             crate::remote_session_meta::remove(&account, &session.path);
         })
     });
@@ -1311,6 +1336,7 @@ fn machine_inventory() -> crate::remote_machine::RemoteInventory {
             "rules": [{"scope":"any","target":"exec","pattern":"rm *","action":"deny"}]
         })),
         rules_invalid: false,
+        rules_revision: Some("absent".into()),
         skills: vec![crate::remote_machine::RemoteSkill {
             name: "remote-notes".into(),
             path: "/srv/app/.pi/skills/remote-notes".into(),

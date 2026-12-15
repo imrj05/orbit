@@ -339,7 +339,10 @@ fn local_real_pi_answers_over_a_supervisor() {
     let recovered = client.recover_supervised(None, &false.into()).unwrap();
     assert!(recovered.state["sessionId"].is_string());
     assert!(recovered.messages["messages"].is_array());
-    client.stop_supervised().unwrap();
+    // Returns only once the host's exit frame arrived.
+    client
+        .stop_supervised_and_wait(Duration::from_secs(10))
+        .unwrap();
     wait_until(|| !run_dir.join(SOCKET_FILE).exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

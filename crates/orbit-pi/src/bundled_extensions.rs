@@ -504,24 +504,29 @@ impl BundledExtensions {
         if let Some(mode) = workflow {
             env.insert(0, ("ORBIT_WORKFLOW_MODE", mode));
         }
-        if start {
-            let (dir, assets) = remote_assets()?;
-            let launch = RemoteLaunch {
-                guard: &REMOTE_GUARD_FILES,
-                extensions: &remote_extensions(&dir),
-                env: &env,
-                approve_project,
-            };
-            let binary = crate::remote_hosts::supervisor_binary_from_env()
-                .map_err(|err| anyhow::anyhow!(err))?;
-            crate::remote_hosts::install_supervisor(host, password, &binary)
-                .map_err(|failure| anyhow::anyhow!("{failure:?}"))?;
-            let script = orbit_rpc::remote::supervisor_launch_script(target, &launch, run_id)?;
-            let script = with_asset_install(&dir, assets.len(), &script);
-            crate::remote_hosts::run_script_output(target, &script, password, "", Some(&assets))
-                .map_err(|failure| anyhow::anyhow!("{failure:?}"))?;
-        }
-        let script = orbit_rpc::remote::supervisor_bridge_script(run_id)?;
+        // A new run needs the supervisor installed and launched first: two
+        // SSH round trips that may take as long as the host is slow. They run
+        // on a thread of their own, never on the caller's (the UI) thread;
+        // the bridge opens at once and waits on the host for the run's socket.
+        let start_steps = match start {
+            true => {
+                // Fail at once, not from the start thread, when no helper is set.
+                if std::env::var_os("ORBIT_SUPERVISOR_BINARY").is_none() {
+                    anyhow::bail!("ORBIT_SUPERVISOR_BINARY is not set");
+                }
+                let (dir, assets) = remote_assets()?;
+                let launch = RemoteLaunch {
+                    guard: &REMOTE_GUARD_FILES,
+                    extensions: &remote_extensions(&dir),
+                    env: &env,
+                    approve_project,
+                };
+                let script = orbit_rpc::remote::supervisor_launch_script(target, &launch, run_id)?;
+                Some((with_asset_install(&dir, assets.len(), &script), assets))
+            }
+            false => None,
+        };
+        let script = orbit_rpc::remote::supervisor_bridge_script(run_id, start)?;
         let args = orbit_rpc::remote::ssh_args(target, &script, password.is_some());
         let attach = orbit_rpc::client::SupervisorAttach {
             run_id: run_id.to_owned(),
@@ -529,7 +534,44 @@ impl BundledExtensions {
             trust: approve_project,
             last_seq,
         };
-        PiClient::spawn_supervised_with_bin_and_password("ssh", &args, attach, password_for_start)
+        let client =
+            PiClient::spawn_supervised_with_bin_and_password("ssh", &args, attach, password_for_start)?;
+        if let Some((script, assets)) = start_steps {
+            let failure = client
+                .start_failure()
+                .ok_or_else(|| anyhow::anyhow!("not a supervised transport"))?;
+            let host = host.clone();
+            let target = target.clone();
+            let password = password.map(str::to_owned);
+            std::thread::Builder::new()
+                .name("orbit-supervisor-start".into())
+                .spawn(move || {
+                    let outcome = crate::remote_hosts::supervisor_binary_from_env()
+                        .and_then(|binary| {
+                            crate::remote_hosts::install_supervisor(
+                                &host,
+                                password.as_deref(),
+                                &binary,
+                            )
+                            .map_err(|failure| format!("{failure:?}"))
+                        })
+                        .and_then(|()| {
+                            crate::remote_hosts::run_script_output(
+                                &target,
+                                &script,
+                                password.as_deref(),
+                                "",
+                                Some(&assets),
+                            )
+                            .map(drop)
+                            .map_err(|failure| format!("{failure:?}"))
+                        });
+                    if let Err(error) = outcome {
+                        failure.fail(error);
+                    }
+                })?;
+        }
+        Ok(client)
     }
 
     /// The installed bundled extension entry points, in load order.
@@ -1022,7 +1064,7 @@ export default function (pi) {
         let bridge = || {
             PiClient::spawn_supervised_with_bin(
                 "ssh",
-                &args(&remote::supervisor_bridge_script(&run_id).unwrap()),
+                &args(&remote::supervisor_bridge_script(&run_id, false).unwrap()),
                 orbit_rpc::client::SupervisorAttach {
                     run_id: run_id.clone(),
                     workspace: target.dir.clone().into(),

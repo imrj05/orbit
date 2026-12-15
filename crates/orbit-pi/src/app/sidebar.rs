@@ -4687,7 +4687,9 @@ impl OrbitApp {
             return;
         };
         if let Some(remote) = menu.remote {
-            if !menu.deletable {
+            if !menu.deletable
+                || self.remote_session_delete_blocked(&remote.host, &remote.session.path)
+            {
                 self.toast_warning(tr!("remote_sessions.delete_live"));
                 cx.notify();
                 return;

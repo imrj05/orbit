@@ -191,7 +191,13 @@ impl OrbitApp {
         message: &str,
         cx: &mut Context<Self>,
     ) {
-        if matches!(
+        if code == orbit_rpc::client::StartFailure::CODE {
+            // Install or launch failed beside a waiting bridge: no agent ever
+            // started, so there is no run to reattach or recover.
+            self.client = None;
+            self.supervised_run = None;
+            self.on_supervisor_disconnected(cx);
+        } else if matches!(
             code,
             "identity_mismatch" | "protocol_mismatch" | "bad_version" | "bad_hello"
         ) {

@@ -79,6 +79,9 @@ pub(crate) enum PendingConfirm {
     ImportPermissions {
         host: crate::remote_hosts::RemoteHost,
         document: serde_json::Value,
+        /// The host rules file's revision the preview read; the write refuses
+        /// a file that changed since.
+        revision: Option<String>,
         added_rules: Vec<String>,
         added: usize,
         skipped: usize,
@@ -607,9 +610,12 @@ impl OrbitApp {
         };
         match confirm {
             PendingConfirm::TrustHost(trust) => self.approve_host_trust(*trust, cx),
-            PendingConfirm::ImportPermissions { host, document, .. } => {
-                self.write_remote_permissions(host, document, cx)
-            }
+            PendingConfirm::ImportPermissions {
+                host,
+                document,
+                revision,
+                ..
+            } => self.write_remote_permissions(host, document, revision, cx),
             PendingConfirm::UploadRemoteFiles {
                 host,
                 token,
@@ -783,6 +789,7 @@ mod tests {
                     local_dir: None,
                 },
                 document: serde_json::json!({"version":1,"rules":[]}),
+                revision: Some("absent".into()),
                 added_rules: vec!["any · exec → deny".into()],
                 added: 1,
                 skipped: 0,

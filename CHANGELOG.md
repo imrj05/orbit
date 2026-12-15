@@ -61,6 +61,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   builds now use Rust 1.100.1. This update preserves existing UI behavior;
   adoption of new GPUI features is deferred.
 
+### Fixed
+
+- Remote Git: Commit no longer needs a remote and works for the first commit on an unborn branch; Commit and push pushes the commit it just made; a late reply for one project folder no longer lands on another folder on the same SSH account; renamed files use their new path; Discard keeps a name with spaces or glob characters as one path; Generate and blank-message Commit explain that host message generation is not available instead of doing nothing.
+- Transfer local changes refuses a payload when the local branch or HEAD moved since the preview and reads the preview again, a dirty-check no longer depends on the host's `status.showUntrackedFiles`, and a rollback removes only files the transfer created.
+- Importing permissions into a host refuses to overwrite a rules file that changed since the preview, and a malformed host rules file now keeps Import disabled.
+- Deleting a remote session is refused while it is open or a detached or unknown agent still uses it; Stop on a detached agent keeps the run until the host confirms the exit; an approval answered as the SSH bridge drops still reaches pi.
+- Starting a durable remote agent, saving remote session preferences and probing a port forward no longer block the window on SSH or network I/O.
+
 ## [0.2.26] - 2026-12-13
 
 - **Changed images show a preview in Review and the Git page.** A changed

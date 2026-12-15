@@ -523,9 +523,11 @@ uses two fresh reads and a supervisor snapshot ordered after `get_messages`,
 not historical RPC responses that might trigger actions. No local fallback
 or Node daemon. Settings → Remote hosts lists each host's durable runs as
 Running, Disconnected, Stopped or Unknown. Reattach reconnects, Disconnect
-drops only the SSH bridge, and Stop asks the supervisor explicitly; a run
+drops only the SSH bridge, and Stop asks the supervisor explicitly and keeps
+the saved run until the host confirms the exit; a run
 persisted by an earlier Orbit stays Unknown until an attachment proves
-otherwise. A remote session row offers Rename, Pin, Archive and confirmed
+otherwise. A new run's install and launch happen off the UI thread while the
+bridge waits on the host for the run's socket. A remote session row offers Rename, Pin, Archive and confirmed
 Delete. The first three live in Orbit's own `remote-session-meta.json`, keyed by
 ssh account and host path; Delete runs only against a path inside the host's pi
 session store, and a live or unknown run blocks it.

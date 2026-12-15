@@ -178,6 +178,23 @@ impl OrbitApp {
             .collect()
     }
 
+    /// Whether deleting the host session file at `path` could pull history
+    /// from under an agent: it is the session open in this window on that
+    /// account, or a supervised run Orbit knows for it — attached, detached
+    /// after a switch, or restored as `Unknown` — has not been seen to stop.
+    pub(super) fn remote_session_delete_blocked(&self, host: &RemoteHost, path: &str) -> bool {
+        let account = host.account_key();
+        let open = self
+            .remote
+            .as_ref()
+            .is_some_and(|open| open.account_key() == account)
+            && self.current_session_path.as_deref() == Some(Path::new(path));
+        open || self.remote_runs_for(host).iter().any(|run| {
+            run.path.as_deref() == Some(Path::new(path))
+                && self.remote_agent_state(run) != RemoteAgentState::Stopped
+        })
+    }
+
     pub(super) fn remote_agent_state(&self, run: &SupervisedRun) -> RemoteAgentState {
         if self
             .remote_recovery
@@ -245,8 +262,9 @@ impl OrbitApp {
     }
 
     /// Explicitly stop a run. The current attached bridge asks the supervisor
-    /// directly; another run gets a short bridge of its own that only sends
-    /// the stop and then closes.
+    /// directly; another run gets a short bridge of its own that sends the
+    /// stop and waits for the host to confirm the exit before it closes. Only
+    /// a confirmed exit removes the saved run.
     pub(super) fn stop_remote_agent(
         &mut self,
         host: &RemoteHost,
@@ -300,7 +318,10 @@ impl OrbitApp {
                         0,
                         false,
                     )?;
-                    client.stop_supervised()?;
+                    // Wait for the host's exit frame before this bridge is
+                    // dropped and the saved run forgotten: a slow link or a
+                    // refused attach must leave the run recoverable.
+                    client.stop_supervised_and_wait(std::time::Duration::from_secs(15))?;
                     Ok::<_, anyhow::Error>(())
                 })
                 .await;

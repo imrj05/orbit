@@ -1341,7 +1341,7 @@ pub fn commit_staged(
     host: &RemoteHost,
     password: Option<&str>,
     branch: &str,
-    expected_head: &str,
+    expected_head: Option<&str>,
     message: &str,
     include_unstaged: bool,
 ) -> std::result::Result<std::result::Result<String, GitWriteFailure>, ProbeFailure> {

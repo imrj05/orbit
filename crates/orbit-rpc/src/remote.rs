@@ -513,13 +513,16 @@ pub fn prepare_ssh_sharing(target: &RemoteTarget) {
 /// `-T` and `BatchMode=yes` make ssh non-interactive: a host that needs a
 /// password fails fast with its own message instead of hanging the app. The
 /// keepalive lets a dead link surface as an exited process.
-pub fn ssh_args(target: &RemoteTarget, remote_script: &str, password: bool) -> Vec<String> {
+///
+/// `askpass` is whether ssh may ask once for a password through the askpass
+/// helper; it is a mode switch, and no secret ever appears in argv.
+pub fn ssh_args(target: &RemoteTarget, remote_script: &str, askpass: bool) -> Vec<String> {
     let mut args: Vec<String> = [
         "-T",
         "-o",
         // Without a password, never ask: keys and the agent only. With one,
         // ssh may ask once, through the askpass helper (see `apply_password`).
-        if password {
+        if askpass {
             "BatchMode=no"
         } else {
             "BatchMode=yes"
@@ -536,7 +539,7 @@ pub fn ssh_args(target: &RemoteTarget, remote_script: &str, password: bool) -> V
     .collect();
     // An Orbit-managed master must never inherit the askpass secret.
     #[cfg(unix)]
-    if !password {
+    if !askpass {
         if let Some(path) = sharing::path(target) {
             args.extend([
                 "-o".into(),
@@ -549,7 +552,7 @@ pub fn ssh_args(target: &RemoteTarget, remote_script: &str, password: bool) -> V
         }
     }
     strict_host_key(&mut args);
-    if password {
+    if askpass {
         // One try: the helper answers every prompt with the same secret, so a
         // wrong password would otherwise be sent three times.
         args.push("-o".into());
@@ -795,20 +798,54 @@ pub fn supervisor_launch_script(
     } else {
         "untrusted"
     };
+    // A failed launch leaves [`SUPERVISOR_LAUNCH_FAILED`] in the run folder,
+    // so a bridge waiting for this run gives up at once instead of timing out.
     Ok(format!(
-        "exec \"{SUPERVISOR_PATH}\" launch --run-dir \"$HOME/.orbit-pi/runs/{run_id}\" --run-id {run_id} --workspace {dir} --trust {trust} -- sh -c {inner}
+        "\"{SUPERVISOR_PATH}\" launch --run-dir \"$HOME/.orbit-pi/runs/{run_id}\" --run-id {run_id} --workspace {dir} --trust {trust} -- sh -c {inner} || {{ status=$?; mkdir -p \"$HOME/.orbit-pi/runs/{run_id}\" && : > \"$HOME/.orbit-pi/runs/{run_id}/{SUPERVISOR_LAUNCH_FAILED}\"; exit \"$status\"; }}
 ",
         dir = shell_quote(&target.dir),
         inner = shell_quote(&inner),
     ))
 }
 
+/// The run folder's socket name; `supervisor::SOCKET_FILE` on the host. The
+/// supervisor module is Unix-only, while this script is built on any client.
+const SUPERVISOR_SOCKET_FILE: &str = "supervisor.sock";
+
+/// Left in a run folder by [`supervisor_launch_script`] when the launch failed.
+pub const SUPERVISOR_LAUNCH_FAILED: &str = "launch-failed";
+
+/// How long a bridge started beside its launch waits for the supervisor.
+pub const SUPERVISOR_START_WAIT_SECS: u32 = 90;
+
 /// Attach SSH stdio to an existing supervisor. The bridge never starts or
 /// stops pi; losing it only disconnects the transport.
-pub fn supervisor_bridge_script(run_id: &str) -> Result<String> {
+///
+/// With `wait_for_start` the bridge is opened while the install and launch
+/// still run on their own connections (so the app never waits on them): it
+/// waits on the host, up to [`SUPERVISOR_START_WAIT_SECS`], for the run's
+/// socket, and gives up as soon as the launch reports failure.
+pub fn supervisor_bridge_script(run_id: &str, wait_for_start: bool) -> Result<String> {
     validate_run_id(run_id)?;
+    let wait = match wait_for_start {
+        true => format!(
+            r#"run_dir="$HOME/.orbit-pi/runs/{run_id}"
+waited=0
+while [ ! -S "$run_dir/{socket}" ]; do
+  if [ -e "$run_dir/{failed}" ]; then echo 'orbit: the supervisor could not start the agent' >&2; exit 69; fi
+  if [ "$waited" -ge {limit} ]; then echo 'orbit: the supervisor did not start in time' >&2; exit 69; fi
+  sleep 1
+  waited=$((waited + 1))
+done
+"#,
+            socket = SUPERVISOR_SOCKET_FILE,
+            failed = SUPERVISOR_LAUNCH_FAILED,
+            limit = SUPERVISOR_START_WAIT_SECS,
+        ),
+        false => String::new(),
+    };
     Ok(format!(
-        "exec \"{SUPERVISOR_PATH}\" bridge --run-dir \"$HOME/.orbit-pi/runs/{run_id}\"
+        "{wait}exec \"{SUPERVISOR_PATH}\" bridge --run-dir \"$HOME/.orbit-pi/runs/{run_id}\"
 "
     ))
 }
@@ -1262,7 +1299,7 @@ cd "$dest" 2>/dev/null || {{ echo 'state: unreadable'; exit 0; }}
 echo 'state: repo'
 printf 'branch: %s\n' "$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
 printf 'head: %s\n' "$(git rev-parse HEAD 2>/dev/null || true)"
-if [ -n "$(git status --porcelain 2>/dev/null | head -n 1)" ]; then echo 'dirty: yes'; else echo 'dirty: no'; fi
+if [ -n "$(git status --porcelain --untracked-files=all --ignore-submodules=none 2>/dev/null | head -n 1)" ]; then echo 'dirty: yes'; else echo 'dirty: no'; fi
 "#,
         dest = dest,
     ))
@@ -1299,7 +1336,7 @@ const { spawnSync } = require("child_process");
 const dest = process.argv[1];
 const payload = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
 const tempDir = path.join(os.homedir(), ".orbit-pi", "transfers", String(process.pid) + "-" + Date.now());
-const state = { fresh: false, existing: false, repo: dest, preHead: null, written: [], moved: false, tempCheckout: null, finished: false };
+const state = { fresh: false, existing: false, repo: dest, preHead: null, preUntracked: new Set(), patchPaths: [], written: [], moved: false, tempCheckout: null, finished: false };
 
 function runGit(args, cwd) {
   const result = spawnSync("git", args, {
@@ -1319,6 +1356,31 @@ function runGit(args, cwd) {
 function gitOk(args, cwd) {
   try { runGit(args, cwd); return true; } catch { return false; }
 }
+// Untracked paths, listed the same way whatever the user's status config says.
+function untrackedPaths(cwd) {
+  const out = runGit(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=no"], cwd);
+  const paths = new Set();
+  for (const entry of out.split("\0")) {
+    if (entry.startsWith("?? ")) paths.add(entry.slice(3));
+  }
+  return paths;
+}
+// Every path `patchFile` writes, from `git apply --numstat -z`: a record is
+// `added\tdeleted\tpath`, or `added\tdeleted\t` followed by the old and new
+// path as their own fields for a rename.
+function patchPaths(patchFile, cwd) {
+  const fields = runGit(["apply", "--numstat", "-z", patchFile], cwd).split("\0");
+  const paths = [];
+  for (let i = 0; i < fields.length; i++) {
+    const match = /^[-0-9]+\t[-0-9]+\t([\s\S]*)$/.exec(fields[i]);
+    if (!match) continue;
+    if (match[1]) { paths.push(match[1]); continue; }
+    if (fields[i + 1]) paths.push(fields[i + 1]);
+    if (fields[i + 2]) paths.push(fields[i + 2]);
+    i += 2;
+  }
+  return paths;
+}
 function cleanupFiles() {
   for (const rel of state.written) {
     try { fs.rmSync(path.join(state.repo, rel), { force: true }); } catch {}
@@ -1337,15 +1399,17 @@ function rollback() {
     } else if (state.existing && state.preHead) {
       cleanupFiles();
       try { runGit(["reset", "--hard", state.preHead], state.repo); } catch {}
-      // A clean checkout had no untracked paths when the transfer began, so
-      // anything untracked now was added by the patch or a selected file.
-      try {
-        const leftovers = runGit(["status", "--porcelain=v1", "-z", "--untracked-files=all"], state.repo);
-        for (const entry of leftovers.split("\0")) {
-          if (!entry.startsWith("?? ")) continue;
-          try { fs.rmSync(path.join(state.repo, entry.slice(3)), { force: true }); } catch {}
-        }
-      } catch {}
+      // `reset --hard` leaves the files the patch added. Remove only those:
+      // paths the patch writes that are untracked now and were not before.
+      if (state.patchPaths.length) {
+        try {
+          const untracked = untrackedPaths(state.repo);
+          for (const rel of state.patchPaths) {
+            if (!untracked.has(rel) || state.preUntracked.has(rel)) continue;
+            try { fs.rmSync(path.join(state.repo, rel), { force: true }); } catch {}
+          }
+        } catch {}
+      }
     }
   } catch {}
 }
@@ -1419,7 +1483,10 @@ try {
   const hasRepo = fs.existsSync(path.join(dest, ".git"));
   if (hasRepo) {
     state.existing = true;
-    if (runGit(["status", "--porcelain"], dest) !== "") { finishFail("dirty", "host checkout has changes"); process.exit(0); }
+    // Explicit flags, so `status.showUntrackedFiles=no` or ignored submodules
+    // in the host's Git config cannot hide changes.
+    if (runGit(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], dest) !== "") { finishFail("dirty", "host checkout has changes"); process.exit(0); }
+    state.preUntracked = untrackedPaths(dest);
     let branch = "";
     try { branch = runGit(["symbolic-ref", "--quiet", "--short", "HEAD"], dest); } catch {}
     if (branch !== payload.branch) { finishFail("divergent", "host is on " + (branch || "detached HEAD")); process.exit(0); }
@@ -1476,6 +1543,7 @@ try {
     fs.writeFileSync(patchFile, decode(payload.patch), { mode: 0o600 });
     try {
       runGit(["apply", "--check", patchFile], repo);
+      state.patchPaths = patchPaths(patchFile, repo);
       runGit(["apply", patchFile], repo);
     } catch (error) {
       finishFail("conflict", error.message); process.exit(0);
@@ -1711,10 +1779,11 @@ const read = file => {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
 };
 const rulesFile = path.join(process.env.HOME, '.orbit-pi', 'access-rules.json');
-let rules = null, rulesInvalid = false;
+let rules = null, rulesInvalid = false, rulesRevision = 'absent';
 try {
-  const raw = fs.readFileSync(rulesFile, 'utf8');
-  try { rules = JSON.parse(raw); } catch { rulesInvalid = true; }
+  const raw = fs.readFileSync(rulesFile);
+  rulesRevision = require('crypto').createHash('sha256').update(raw).digest('hex');
+  try { rules = JSON.parse(raw.toString('utf8')); } catch { rulesInvalid = true; }
 } catch {}
 const scopes = raw => raw === 'any' || raw === 'session' || (typeof raw === 'string' && raw.startsWith('agent:') && raw.length > 6);
 if (rules !== null) {
@@ -1724,7 +1793,7 @@ if (rules !== null) {
       && ['allow','ask','deny'].includes(rule.action)
       && typeof rule.pattern === 'string' && [...rule.pattern].length <= 200);
 }
-const out = { rules, rulesInvalid, skills: [], packages: [], mcp: [], warnings: [] };
+const out = { rules, rulesInvalid, rulesRevision, skills: [], packages: [], mcp: [], warnings: [] };
 const skillRoots = [
   ['user', path.join(root, 'skills')],
   ['project', path.join(project, '.pi', 'skills')],
@@ -1770,7 +1839,19 @@ process.stdout.write(JSON.stringify(out));
 /// Replace the host's `~/.orbit-pi/access-rules.json` with the JSON supplied on
 /// stdin, after Node validates its shape. Written through a 0600 temp file and
 /// a rename, so a failed import cannot leave the guard a partial policy.
-pub fn write_permissions_script() -> Result<String> {
+///
+/// `expected_revision` is the `rulesRevision` the inventory reported when the
+/// import was previewed (a SHA-256 of the file, or `absent`). When the file on
+/// the host no longer matches it, nothing is written and the script prints
+/// [`PERMISSIONS_CHANGED`], so a rule added elsewhere in the meantime is never
+/// silently dropped. Success prints [`PERMISSIONS_WRITTEN`].
+pub fn write_permissions_script(expected_revision: &str) -> Result<String> {
+    let valid = expected_revision == "absent"
+        || (expected_revision.len() == 64
+            && expected_revision.bytes().all(|b| b.is_ascii_hexdigit()));
+    if !valid {
+        bail!("invalid permission revision");
+    }
     Ok(format!(
         r#"set -eu
 mkdir -p "$HOME/.orbit-pi"
@@ -1779,18 +1860,39 @@ tmp="$path.$$"
 trap 'rm -f "$tmp"' EXIT HUP INT TERM
 cat > "$tmp"
 chmod 600 "$tmp"
-{node}node -e {js} "$tmp"
+status=0
+{node}node -e {js} "$tmp" "$path" {revision} || status=$?
+if [ "$status" -eq 66 ]; then echo '{changed}'; exit 0; fi
+[ "$status" -eq 0 ] || exit "$status"
 mv -f "$tmp" "$path"
 trap - EXIT HUP INT TERM
+echo '{written}'
 "#,
+        changed = PERMISSIONS_CHANGED,
         node = node_on_path(),
         js = shell_quote(MACHINE_RULES_VALIDATE_JS),
+        revision = shell_quote(expected_revision),
+        written = PERMISSIONS_WRITTEN,
     ))
 }
 
+/// Printed by [`write_permissions_script`] after the rename.
+pub const PERMISSIONS_WRITTEN: &str = "orbit-permissions: ok";
+/// Printed by [`write_permissions_script`] when the host file changed since
+/// the preview; the script then exits 0 without writing.
+pub const PERMISSIONS_CHANGED: &str = "orbit-permissions: changed";
+
 const MACHINE_RULES_VALIDATE_JS: &str = r#"
 const fs = require('fs');
-const doc = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+const [tmp, store, expected] = process.argv.slice(1);
+let current = 'absent';
+try {
+  current = require('crypto').createHash('sha256').update(fs.readFileSync(store)).digest('hex');
+} catch (error) {
+  if (!error || error.code !== 'ENOENT') throw error;
+}
+if (current !== expected) process.exit(66);
+const doc = JSON.parse(fs.readFileSync(tmp, 'utf8'));
 const scopes = raw => raw === 'any' || raw === 'session' || (typeof raw === 'string' && raw.startsWith('agent:') && raw.length > 6);
 if (!doc || doc.version !== 1 || !Array.isArray(doc.rules) || doc.rules.length > 200) process.exit(65);
 const ok = doc.rules.every(rule => rule && typeof rule === 'object'
@@ -2044,11 +2146,11 @@ for (let i = 0; i < parts.length; i++) {
   const worktree = entry[1];
   let path = entry.slice(3);
   let orig = null;
+  // With `-z` a rename or copy lists the destination in the entry itself and
+  // the source in the following NUL field.
   if (index === "R" || index === "C" || worktree === "R" || worktree === "C") {
-    orig = entry.slice(3);
-    path = parts[i + 1];
+    orig = parts[i + 1] || null;
     i++;
-    if (!path) continue;
   }
   const staged = stagedStats.get(path) || [0, 0];
   const unstaged = unstagedStats.get(path) || [0, 0];
@@ -2105,16 +2207,26 @@ say 'ok staged'
 pub fn git_commit_script(
     target: &RemoteTarget,
     branch: &str,
-    expected_head: &str,
+    expected_head: Option<&str>,
     include_unstaged: bool,
 ) -> Result<String> {
     target.validate()?;
     if !is_branch_name(branch) {
         bail!("`{branch}` is not a valid branch name");
     }
-    if expected_head.len() < 7 || !expected_head.chars().all(|c| c.is_ascii_hexdigit()) {
-        bail!("`{expected_head}` is not a commit hash");
-    }
+    // `None` is an unborn branch: the first commit. The fence then requires
+    // that HEAD still resolves to nothing.
+    let head_check = match expected_head {
+        Some(head) => {
+            if head.len() < 7 || !head.chars().all(|c| c.is_ascii_hexdigit()) {
+                bail!("`{head}` is not a commit hash");
+            }
+            format!(
+                "head=$(git rev-parse --verify -q HEAD 2>/dev/null)\ncase \"$head\" in {head}*) ;; *) say 'failed head-changed'; exit 0 ;; esac"
+            )
+        }
+        None => "! git rev-parse --verify -q HEAD >/dev/null 2>&1 || { say 'failed head-changed'; exit 0; }".to_string(),
+    };
     Ok(format!(
         r#"set -u
 say() {{ printf '%s%s\n' '{GIT_WRITE_PREFIX}' "$1"; }}
@@ -2125,15 +2237,14 @@ trap 'rm -f "$tmp"' EXIT HUP INT TERM
 cat > "$tmp"
 branch=$(git branch --show-current 2>/dev/null)
 [ "$branch" = {branch} ] || {{ say "failed branch-changed $branch"; exit 0; }}
-head=$(git rev-parse HEAD 2>/dev/null)
-case "$head" in {expected_head}*) ;; *) say 'failed head-changed'; exit 0 ;; esac
+{head_check}
 if [ "{all}" = "" ]; then
   git diff --cached --quiet 2>/dev/null && {{ say 'failed nothing-staged'; exit 0; }}
 else
   [ -n "$(git status --porcelain 2>/dev/null | head -n 1)" ] || {{ say 'failed nothing-staged'; exit 0; }}
 fi
 if out=$(git commit {all}-F "$tmp" 2>&1); then
-  sha=$(git rev-parse --short HEAD 2>/dev/null)
+  sha=$(git rev-parse HEAD 2>/dev/null)
   say "ok $sha"
   exit 0
 fi
@@ -2142,7 +2253,7 @@ say 'failed commit'
 "#,
         dir = shell_quote(&target.dir),
         branch = shell_quote(branch),
-        expected_head = expected_head,
+        head_check = head_check,
         all = if include_unstaged { "-a " } else { "" },
     ))
 }
@@ -2189,13 +2300,16 @@ say 'failed unstage'
 pub fn git_discard_script(target: &RemoteTarget, paths: &[String]) -> Result<String> {
     target.validate()?;
     // Matches the local panel: restore tracked files from the index, then
-    // remove the untracked files the working tree added.
+    // remove the untracked files the working tree added. Tracked paths are
+    // collected in the positional parameters and every expansion is quoted,
+    // so a name with spaces or glob characters stays one path; literal
+    // pathspecs keep `*` or `:` in a name from matching other files.
     let action = match paths.is_empty() {
         true => "git restore --worktree -- . 2>/dev/null || true\ngit clean -fdq".to_string(),
         false => {
             let quoted = quote_repo_paths(paths)?.join(" ");
             format!(
-                "tracked=''\nuntracked=''\nfor p in {quoted}; do\n  if git ls-files --error-unmatch -- \"$p\" >/dev/null 2>&1; then tracked=\"$tracked $p\"; else untracked=\"$untracked $p\"; fi\ndone\n[ -z \"$tracked\" ] || git restore --worktree -- $tracked || exit 1\n[ -z \"$untracked\" ] || rm -f -- $untracked"
+                "set --\nfor p in {quoted}; do\n  if git --literal-pathspecs ls-files --error-unmatch -- \"$p\" >/dev/null 2>&1; then set -- \"$@\" \"$p\"; fi\ndone\n[ \"$#\" -eq 0 ] || git --literal-pathspecs restore --worktree -- \"$@\" || exit 1\nfor p in {quoted}; do\n  git --literal-pathspecs ls-files --error-unmatch -- \"$p\" >/dev/null 2>&1 || rm -f -- \"$p\"\ndone"
             )
         }
     };
@@ -3194,7 +3308,7 @@ mod tests {
         )
         .unwrap();
         let failed = run(
-            &git_commit_script(&target, "main", head.trim(), false).unwrap(),
+            &git_commit_script(&target, "main", Some(head.trim()), false).unwrap(),
             Some("try commit\n"),
         );
         assert!(failed.contains("failed commit"), "{failed}");
@@ -3202,10 +3316,18 @@ mod tests {
         std::fs::remove_file(&hook).unwrap();
         // A message on stdin commits; the script's ok carries the short hash.
         let committed = run(
-            &git_commit_script(&target, "main", head.trim(), false).unwrap(),
+            &git_commit_script(&target, "main", Some(head.trim()), false).unwrap(),
             Some("remote commit\n"),
         );
         assert!(committed.contains("orbit-git-write: ok "), "{committed}");
+        // The ok carries the new full HEAD, the fence a following push needs.
+        let committed_head = committed
+            .lines()
+            .find_map(|line| line.strip_prefix("orbit-git-write: ok "))
+            .unwrap()
+            .trim()
+            .to_string();
+        assert_eq!(committed_head.len(), 40, "{committed}");
         let subject = String::from_utf8(
             std::process::Command::new("git")
                 .args(["log", "-1", "--format=%s"])
@@ -3219,10 +3341,34 @@ mod tests {
 
         // A moved host HEAD refuses before writing.
         let stale = run(
-            &git_commit_script(&target, "main", head.trim(), false).unwrap(),
+            &git_commit_script(&target, "main", Some(head.trim()), false).unwrap(),
             Some("again\n"),
         );
         assert!(stale.contains("failed head-changed"), "{stale}");
+        // A first-commit fence refuses a branch that already has commits.
+        let not_unborn = run(
+            &git_commit_script(&target, "main", None, false).unwrap(),
+            Some("again\n"),
+        );
+        assert!(not_unborn.contains("failed head-changed"), "{not_unborn}");
+
+        // The first commit on an unborn branch, with no remote configured.
+        let fresh = home.join("fresh");
+        std::fs::create_dir_all(&fresh).unwrap();
+        git(&fresh, &["init", "-q", "-b", "main"]);
+        git(&fresh, &["config", "user.name", "t"]);
+        git(&fresh, &["config", "user.email", "t@t"]);
+        std::fs::write(fresh.join("first.txt"), "first\n").unwrap();
+        git(&fresh, &["add", "first.txt"]);
+        let fresh_target = RemoteTarget {
+            dir: fresh.display().to_string(),
+            ..target.clone()
+        };
+        let first = run(
+            &git_commit_script(&fresh_target, "main", None, false).unwrap(),
+            Some("first commit\n"),
+        );
+        assert!(first.contains("orbit-git-write: ok "), "{first}");
 
         // Push to an empty bare remote, then a diverged remote refuses.
         let bare = home.join("origin.git");
@@ -3240,8 +3386,9 @@ mod tests {
                 .stdout,
         )
         .unwrap();
+        assert_eq!(head.trim(), committed_head);
         let pushed = run(
-            &git_push_script(&target, "main", "origin", head.trim(), true).unwrap(),
+            &git_push_script(&target, "main", "origin", &committed_head, true).unwrap(),
             None,
         );
         assert!(pushed.contains("orbit-git-write: ok origin/main"), "{pushed}");
@@ -3293,10 +3440,18 @@ mod tests {
         )
         .unwrap();
         let committed = run(
-            &git_commit_script(&target, "main", head.trim(), true).unwrap(),
+            &git_commit_script(&target, "main", Some(head.trim()), true).unwrap(),
             Some("with everything\n"),
         );
         assert!(committed.contains("orbit-git-write: ok "), "{committed}");
+        // The ok carries the new full HEAD, the fence a following push needs.
+        let committed_head = committed
+            .lines()
+            .find_map(|line| line.strip_prefix("orbit-git-write: ok "))
+            .unwrap()
+            .trim()
+            .to_string();
+        assert_eq!(committed_head.len(), 40, "{committed}");
         let status = String::from_utf8(
             std::process::Command::new("git")
                 .args(["status", "--porcelain"])
@@ -3343,6 +3498,45 @@ mod tests {
             !repo.join("brand-new.txt").exists(),
             "an untracked path is removed, not restored"
         );
+
+        // A selected name with a space or glob is one path, not several words.
+        for name in ["foo", "bar.txt", "foo bar.txt", "*"] {
+            std::fs::write(repo.join(name), "untracked\n").unwrap();
+        }
+        let discarded = run(
+            &git_discard_script(&target, &["foo bar.txt".into(), "*".into()]).unwrap(),
+            None,
+        );
+        assert!(discarded.contains("ok discarded"), "{discarded}");
+        assert!(!repo.join("foo bar.txt").exists() && !repo.join("*").exists());
+        assert!(
+            repo.join("foo").exists() && repo.join("bar.txt").exists(),
+            "unselected neighbours of a spaced name survive"
+        );
+        assert!(repo.join("a.txt").exists() && repo.join("b.txt").exists());
+        std::fs::remove_file(repo.join("foo")).unwrap();
+        std::fs::remove_file(repo.join("bar.txt")).unwrap();
+
+        // A staged rename reports the destination as its path and the source
+        // as `orig` (`-z` lists the destination first).
+        git(&repo, &["mv", "a.txt", "moved.txt"]);
+        let changes = run(&git_changes_script(&target).unwrap(), None);
+        let changes: serde_json::Value = serde_json::from_str(
+            changes
+                .split_once(GIT_CHANGES_STARTED)
+                .map_or(changes.as_str(), |(_, json)| json)
+                .trim(),
+        )
+        .unwrap();
+        let renamed = changes["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|change| change["index"] == "R")
+            .unwrap_or_else(|| panic!("no rename row: {changes}"));
+        assert_eq!(renamed["path"], "moved.txt", "{changes}");
+        assert_eq!(renamed["orig"], "a.txt", "{changes}");
+        git(&repo, &["mv", "moved.txt", "a.txt"]);
 
         // Stashes: push, list, apply, pop and drop on the host.
         std::fs::write(repo.join("a.txt"), "stash me\n").unwrap();
@@ -3944,6 +4138,57 @@ mod tests {
             );
             assert!(!exec.contains(rejected), "{exec}");
         }
+    }
+
+    /// A bridge opened beside its launch waits on the host, and gives up as
+    /// soon as the launch marks failure rather than at the timeout.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_supervisor_launch_ends_the_waiting_bridge() {
+        let home = std::env::temp_dir().join(format!(
+            "orbit-sv-start-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        let sh = |script: &str| {
+            std::process::Command::new("sh")
+                .arg("-c")
+                .arg(script)
+                .env("HOME", &home)
+                .output()
+                .unwrap()
+        };
+        // No supervisor is installed in this HOME, so the launch fails.
+        let launch = supervisor_launch_script(
+            &target("/srv/app"),
+            &RemoteLaunch {
+                guard: &ENTRY,
+                extensions: &[],
+                env: &[],
+                approve_project: false,
+            },
+            "run-start",
+        )
+        .unwrap();
+        assert!(!sh(&launch).status.success());
+        assert!(home
+            .join(".orbit-pi/runs/run-start")
+            .join(SUPERVISOR_LAUNCH_FAILED)
+            .exists());
+        let started = std::time::Instant::now();
+        let bridge = sh(&supervisor_bridge_script("run-start", true).unwrap());
+        assert_eq!(bridge.status.code(), Some(69));
+        assert!(String::from_utf8_lossy(&bridge.stderr).contains("could not start"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // A reattach never waits.
+        assert!(!supervisor_bridge_script("run-start", false)
+            .unwrap()
+            .contains("while"));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -4777,6 +5022,7 @@ printf 'tracked diff=test\n' > .git/info/attributes"#,
         assert!(value["mcp"].as_array().unwrap().iter().any(|m| m["name"] == "docs"));
         assert!(value["mcp"].as_array().unwrap().iter().any(|m| m["name"] == "project"));
         assert_eq!(value["rulesInvalid"], false);
+        assert_eq!(value["rulesRevision"].as_str().unwrap().len(), 64);
         std::fs::write(
             home.join(".orbit-pi/access-rules.json"),
             r#"{"version":1,"rules":[{"scope":"nowhere","target":"exec","pattern":"","action":"deny"}]}"#,
@@ -4802,14 +5048,45 @@ printf 'tracked diff=test\n' > .git/info/attributes"#,
         let store = home.join(".orbit-pi/access-rules.json");
         std::fs::create_dir_all(store.parent().unwrap()).unwrap();
         std::fs::write(&store, r#"{"version":1,"rules":[]}"#).unwrap();
+        // The revision the inventory reports, as a preview would carry it.
+        let revision = || {
+            let out = run_in(
+                &home,
+                &path,
+                &machine_inventory_script(&home.display().to_string()).unwrap(),
+                None,
+            );
+            let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            value["rulesRevision"].as_str().unwrap().to_string()
+        };
         let good = r#"{"version":1,"rules":[{"scope":"any","target":"exec","pattern":"","action":"deny"}]}"#;
-        let out = run_in(&home, &path, &write_permissions_script().unwrap(), Some(good));
+        let previewed = revision();
+        let out = run_in(&home, &path, &write_permissions_script(&previewed).unwrap(), Some(good));
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains(PERMISSIONS_WRITTEN));
         assert!(std::fs::read_to_string(&store).unwrap().contains(r#""action":"deny""#));
+        let current = revision();
         let bad = r#"{"version":1,"rules":[{"scope":"nowhere","target":"exec","pattern":"","action":"deny"}]}"#;
-        let out = run_in(&home, &path, &write_permissions_script().unwrap(), Some(bad));
+        let out = run_in(&home, &path, &write_permissions_script(&current).unwrap(), Some(bad));
         assert!(!out.status.success(), "an invalid policy is refused");
         assert!(std::fs::read_to_string(&store).unwrap().contains(r#""action":"deny""#), "the previous policy survives");
+
+        // A rule added on the host after the preview is never overwritten.
+        let newer = r#"{"version":1,"rules":[{"scope":"any","target":"net","pattern":"","action":"deny"}]}"#;
+        std::fs::write(&store, newer).unwrap();
+        let out = run_in(&home, &path, &write_permissions_script(&current).unwrap(), Some(good));
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains(PERMISSIONS_CHANGED));
+        assert_eq!(std::fs::read_to_string(&store).unwrap(), newer);
+        assert!(
+            std::fs::read_dir(store.parent().unwrap()).unwrap().count() == 1,
+            "the temp file is removed"
+        );
+        // A file that appeared since an `absent` preview is not replaced either.
+        let out = run_in(&home, &path, &write_permissions_script("absent").unwrap(), Some(good));
+        assert!(String::from_utf8_lossy(&out.stdout).contains(PERMISSIONS_CHANGED));
+        assert_eq!(std::fs::read_to_string(&store).unwrap(), newer);
+        assert!(write_permissions_script("not-a-revision").is_err());
         let _ = std::fs::remove_dir_all(&home);
     }
 

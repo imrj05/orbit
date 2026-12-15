@@ -311,7 +311,8 @@ impl OrbitApp {
         else {
             return;
         };
-        let Some(inventory) = &state.inventory else {
+        // A malformed host file stays blocked even if the button were reached.
+        let Some(inventory) = state.inventory.as_ref().filter(|inv| !inv.rules_invalid) else {
             return;
         };
         let local = self.permission_rules.to_json();
@@ -327,6 +328,7 @@ impl OrbitApp {
             PendingConfirm::ImportPermissions {
                 host,
                 document: import.document,
+                revision: inventory.rules_revision.clone(),
                 added_rules: import.added_rules,
                 added: import.added,
                 skipped: import.skipped,
@@ -343,6 +345,7 @@ impl OrbitApp {
         &mut self,
         host: RemoteHost,
         document: serde_json::Value,
+        revision: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let secret = self.remote_secret(&host);
@@ -355,6 +358,7 @@ impl OrbitApp {
                     remote_machine::write_permissions(
                         &host_for_write,
                         &document_for_write,
+                        revision.as_deref(),
                         secret.as_deref(),
                     )
                 })

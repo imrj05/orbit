@@ -526,6 +526,13 @@ impl OrbitApp {
         path: String,
         cx: &mut Context<Self>,
     ) {
+        // Checked again here: an agent may have started or been restored for
+        // this file between the menu, the confirmation and a sign-in prompt.
+        if self.remote_session_delete_blocked(&host, &path) {
+            self.toast_warning(tr!("remote_sessions.delete_live"));
+            cx.notify();
+            return;
+        }
         let account = host.account_key();
         let name = host.name.clone();
         let secret = self.remote_secret(&host);

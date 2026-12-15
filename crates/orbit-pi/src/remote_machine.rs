@@ -39,8 +39,12 @@ pub struct RemoteInventory {
     pub rules: Option<Value>,
     /// The host's rules file exists but is not JSON. Import must not replace it
     /// with a policy built from an empty document.
-    #[serde(default)]
+    #[serde(default, rename = "rulesInvalid")]
     pub rules_invalid: bool,
+    /// SHA-256 of the host's rules file as read, or `absent`. An import
+    /// carries it to the write, which refuses a file that changed since.
+    #[serde(default, rename = "rulesRevision")]
+    pub rules_revision: Option<String>,
     #[serde(default)]
     pub skills: Vec<RemoteSkill>,
     #[serde(default)]
@@ -127,19 +131,38 @@ pub fn merge_permissions(host: Option<&Value>, local: &Value) -> PermissionImpor
 }
 
 /// Write a validated merged policy on the host, after Node has checked it.
+/// `revision` is the inventory's `rulesRevision` the preview was built from;
+/// a host file that changed since is left alone and reported as an error, so
+/// a rule added elsewhere in the meantime is never silently replaced.
 pub fn write_permissions(
     host: &RemoteHost,
     document: &Value,
+    revision: Option<&str>,
     password: Option<&str>,
 ) -> Result<(), ProbeFailure> {
+    let changed = || ProbeFailure::Other(tr!("remote_machine.rules_changed", host = host.name.clone()));
+    let revision = revision.ok_or_else(changed)?;
     let target = host
         .target()
         .map_err(|error| ProbeFailure::Other(format!("{error:#}")))?;
-    let script = orbit_rpc::remote::write_permissions_script()
+    let script = orbit_rpc::remote::write_permissions_script(revision)
         .map_err(|error| ProbeFailure::Other(format!("{error:#}")))?;
     let bytes = serde_json::to_vec_pretty(document)
         .map_err(|error| ProbeFailure::Other(format!("{error}")))?;
-    remote_hosts::run_script_output(&target, &script, password, "", Some(&bytes)).map(|_| ())
+    let output = remote_hosts::run_script_output(&target, &script, password, "", Some(&bytes))?;
+    write_outcome(&output).map_err(|()| changed())
+}
+
+/// `Ok` when the host script reports the rename, `Err` when it found the
+/// rules file changed since the preview (or printed neither).
+fn write_outcome(output: &str) -> Result<(), ()> {
+    let written = output
+        .lines()
+        .any(|line| line.trim() == orbit_rpc::remote::PERMISSIONS_WRITTEN);
+    match written {
+        true => Ok(()),
+        false => Err(()),
+    }
 }
 
 /// A local rule in its stored shape, or `None` when a field is not one the
@@ -187,6 +210,23 @@ fn rule_key(value: &Value) -> Option<(String, String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inventory_reads_the_hosts_camel_case_rule_fields() {
+        let inventory: RemoteInventory = serde_json::from_str(
+            r#"{"rules":null,"rulesInvalid":true,"rulesRevision":"absent","skills":[]}"#,
+        )
+        .unwrap();
+        assert!(inventory.rules_invalid, "a malformed host file keeps Import off");
+        assert_eq!(inventory.rules_revision.as_deref(), Some("absent"));
+    }
+
+    #[test]
+    fn a_changed_host_file_is_not_reported_as_imported() {
+        assert_eq!(write_outcome("orbit-permissions: ok\n"), Ok(()));
+        assert_eq!(write_outcome("orbit-permissions: changed\n"), Err(()));
+        assert_eq!(write_outcome(""), Err(()));
+    }
 
     #[test]
     fn import_preserves_host_rules_and_skips_duplicates() {
