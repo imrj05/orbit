@@ -468,7 +468,7 @@ impl OrbitApp {
         cx: &mut Context<Self>,
     ) {
         self.answer_computer_access(choice == ALLOW, cx);
-        self.input.read(cx).focus(window);
+        self.input.read(cx).focus_handle(cx).focus(window, cx);
     }
 
     // ── keyboard (the `ComputerApproval` key context) ──────────────────
@@ -498,7 +498,7 @@ impl OrbitApp {
         cx: &mut Context<Self>,
     ) {
         if self.confirm_computer_access(Instant::now(), cx) {
-            self.input.read(cx).focus(window);
+            self.input.read(cx).focus_handle(cx).focus(window, cx);
         }
     }
 
@@ -558,9 +558,9 @@ impl OrbitApp {
             if let Some(card) = self.computer_access.as_mut() {
                 card.armed_at = Instant::now();
             }
-            window.focus(&self.computer_access_focus);
+            window.focus(&self.computer_access_focus, cx);
         } else if self.computer_access.is_none() && self.computer_access_focus.is_focused(window) {
-            self.input.read(cx).focus(window);
+            self.input.read(cx).focus_handle(cx).focus(window, cx);
         }
     }
 

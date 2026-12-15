@@ -53,6 +53,7 @@ fn drafts_follow_their_session(cx: &mut gpui::TestAppContext) {
                 path: PathBuf::from("/tmp/notes.md"),
                 name: "notes.md".into(),
                 size: 12,
+                remote: None,
             });
             app.save_composer_draft(cx);
 
@@ -295,6 +296,7 @@ fn github_task_preserves_new_task_drafts_and_starts_only_when_empty(cx: &mut gpu
                 path: "/tmp/a".into(),
                 name: "a".into(),
                 size: 1,
+                remote: None,
             });
             app.start_github_task(workspace.clone(), "github prompt".into(), window, cx);
             assert_eq!(app.files.len(), 1);
@@ -357,6 +359,7 @@ fn the_folded_file_block_reads_back_out_of_the_sent_message(_cx: &mut gpui::Test
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_default(),
         size: 0,
+        remote: None,
     };
     let cwd = PathBuf::from("/work/repo");
     let files = [
@@ -415,6 +418,7 @@ fn file_attachments_fold_into_the_prompt_as_path_mentions(_cx: &mut gpui::TestAp
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_default(),
         size: 0,
+        remote: None,
     };
     let cwd = PathBuf::from("/work/repo");
     let inside = attached("/work/repo/src/main.rs");

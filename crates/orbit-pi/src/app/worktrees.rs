@@ -293,7 +293,7 @@ impl OrbitApp {
             .update(cx, |input, cx| input.clear(cx));
         let url_focus = self.clone_url_input.read(cx).focus_handle(cx);
         self.clone_return_focus.capture(&url_focus, window, cx);
-        window.focus(&url_focus);
+        window.focus(&url_focus, cx);
         self.load_clone_repos(cx);
         cx.notify();
     }
@@ -419,7 +419,7 @@ impl OrbitApp {
             return;
         }
         if self.clone_operation.is_some() {
-            window.focus(&self.clone_cancel_focus);
+            window.focus(&self.clone_cancel_focus, cx);
             return;
         }
         let fields = [
@@ -429,7 +429,7 @@ impl OrbitApp {
             self.clone_confirm_focus.clone(),
             self.clone_cancel_focus.clone(),
         ];
-        crate::ui::dialog::focus_ring(&fields, backwards, window);
+        crate::ui::dialog::focus_ring(&fields, backwards, window, cx);
     }
 
     fn on_clone_next(
@@ -469,7 +469,7 @@ impl OrbitApp {
             }
             self.submit_clone(cx);
             if self.clone_operation.is_some() {
-                window.focus(&self.clone_cancel_focus);
+                window.focus(&self.clone_cancel_focus, cx);
             }
         }
     }
@@ -497,7 +497,9 @@ impl OrbitApp {
             let Some(parent) = paths.into_iter().next() else {
                 return;
             };
-            let _ = this.update_in(cx, |app, _, cx| app.finish_clone_parent(parent, cx));
+            let _ = cx.update(|_, cx| {
+                let _ = this.update(cx, |app, cx| app.finish_clone_parent(parent, cx));
+            });
         })
         .detach();
     }
@@ -615,7 +617,7 @@ impl OrbitApp {
                 .unwrap_or(false);
             if opened {
                 if let Some(window) = clone_window {
-                    let _ = cx.update_window(window, |_, window, _| window.focus(&composer_focus));
+                    let _ = cx.update_window(window, |_, window, cx| window.focus(&composer_focus, cx));
                 }
             }
         })
@@ -1110,8 +1112,8 @@ impl OrbitApp {
             let Some(folder) = folder else {
                 return;
             };
-            let _ = this.update_in(cx, |app, window, cx| {
-                app.adopt_worktree(folder, window, cx);
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |app, cx| app.adopt_worktree(folder, window, cx));
             });
         })
         .detach();
@@ -1830,7 +1832,7 @@ impl OrbitApp {
                         // Bespoke: window-space and unsnapped on purpose — snapping slid it over its own button.
                         anchored()
                             .position_mode(AnchoredPositionMode::Window)
-                            .anchor(Corner::TopRight)
+                            .anchor(Anchor::TopRight)
                             .offset(point(
                                 px(0.),
                                 ButtonSize::Medium.height(&theme) + popover::MENU_OFFSET,
@@ -2509,7 +2511,7 @@ impl OrbitApp {
                             |app, window, cx| {
                                 app.submit_clone(cx);
                                 if app.clone_operation.is_some() {
-                                    window.focus(&app.clone_cancel_focus);
+                                    window.focus(&app.clone_cancel_focus, cx);
                                 }
                             },
                         )),
@@ -3315,7 +3317,7 @@ impl OrbitApp {
         self.work_in_flyout_highlight = crate::ui::menu::MenuState::default();
         self.work_in_flyout_highlight.highlight(active);
         self.work_in_flyout_scroll.set_offset(point(px(0.), px(0.)));
-        self.work_in_worktree_filter.read(cx).focus(window);
+        window.focus(&self.work_in_worktree_filter.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -3333,7 +3335,7 @@ impl OrbitApp {
         self.work_in_flyout_open = false;
         self.work_in_flyout_bounds.set(None);
         if refocus {
-            window.focus(&self.work_in_menu_focus);
+            window.focus(&self.work_in_menu_focus, cx);
         }
         cx.notify();
     }
@@ -3486,7 +3488,7 @@ impl OrbitApp {
         // revision behind; refresh once on open (a background list, not a
         // blocking call).
         self.refresh_worktrees(cx);
-        window.focus(&self.work_in_menu_focus);
+        window.focus(&self.work_in_menu_focus, cx);
         cx.notify();
     }
 
@@ -3502,7 +3504,7 @@ impl OrbitApp {
         self.work_in_flyout_bounds.set(None);
         if self.work_in_menu_open {
             self.work_in_menu_open = false;
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
         }
     }
@@ -3687,7 +3689,7 @@ impl OrbitApp {
         self.worktree_name_input
             .update(cx, |input, cx| input.set_text(suggestion, cx));
         let handle = self.worktree_name_input.read(cx).focus_handle(cx);
-        window.focus(&handle);
+        window.focus(&handle, cx);
         cx.notify();
     }
 
@@ -4352,7 +4354,7 @@ fn worktree_row_menu(
             }
         })
         .child(body);
-    row_menu(menu.at, Corner::TopRight, ButtonSize::Compact.height(&theme) + popover::MENU_OFFSET, popup)
+    row_menu(menu.at, Anchor::TopRight, ButtonSize::Compact.height(&theme) + popover::MENU_OFFSET, popup)
 }
 
 /// The worktree state marker: locked / prunable / main / linked.
@@ -4528,7 +4530,7 @@ where
         .label(label)
         .on_mouse_up(&theme, move |_, window, cx| {
             cx.stop_propagation();
-            window.focus(&focus_target);
+            window.focus(&focus_target, cx);
             this.update(cx, |app, cx| action(app, window, cx));
         })
         .key_context("CloneDialog CloneDialogButton")

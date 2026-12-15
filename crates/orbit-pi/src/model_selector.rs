@@ -36,11 +36,11 @@
 use gpui::{
     div, linear_color_stop, linear_gradient, point, prelude::*, px, AnyElement, App, Context,
     ElementId, Entity, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Render, ScrollHandle, SharedString, Styled, Window,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, Styled, Window,
 };
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::ui::chip::{ChipButton, ChipStyle};
 use crate::app::ModelEntry;
@@ -207,9 +207,8 @@ pub struct ModelSelector {
     highlighted: usize,
     /// Catalog index of the active model (stable match key).
     selected_catalog_ix: Option<usize>,
-    /// Ignore hover-driven highlight briefly so opening under the cursor
-    /// doesn't snap back to row 0.
-    suppress_hover_until: Option<Instant>,
+    /// Window coordinates, independent of which row scrolls under the pointer.
+    pointer_position: Point<Pixels>,
     /// Deferred popovers need a follow-up scroll after layout settles.
     needs_scroll: bool,
     last_filter: String,
@@ -297,7 +296,7 @@ impl ModelSelector {
             list_scroll,
             highlighted,
             selected_catalog_ix,
-            suppress_hover_until: Some(Instant::now() + Duration::from_millis(400)),
+            pointer_position: Point::default(),
             needs_scroll: true,
             last_filter: String::new(),
             on_select_model,
@@ -593,7 +592,6 @@ impl ModelSelector {
         }
         self.scope = scope;
         self.list_scroll.set_offset(point(px(0.), px(0.)));
-        self.block_hover_highlight();
         self.needs_scroll = true;
         cx.notify();
     }
@@ -605,7 +603,6 @@ impl ModelSelector {
         };
         let (provider, id) = (model.provider.clone(), model.id.clone());
         crate::favorites::toggle(&provider, &id);
-        self.block_hover_highlight();
         self.needs_scroll = true;
         cx.notify();
     }
@@ -723,7 +720,7 @@ impl ModelSelector {
         // cue. It grows over the first 28px of travel rather than switching on.
         let (left, right) = rail_shadow_opacities(
             f32::from(self.scope_scroll.offset().x),
-            f32::from(self.scope_scroll.max_offset().width),
+            f32::from(self.scope_scroll.max_offset().x),
         );
         let shadow = |on_left: bool, opacity: f32| {
             let mut el = div()
@@ -763,7 +760,7 @@ impl ModelSelector {
             return;
         };
         let viewport = self.scope_scroll.bounds();
-        let max = f32::from(self.scope_scroll.max_offset().width);
+        let max = f32::from(self.scope_scroll.max_offset().x);
         if viewport.size.width <= px(0.) || max <= 0. {
             return;
         }
@@ -831,13 +828,17 @@ impl ModelSelector {
         list_scroll.set_offset(point(px(0.), px(-offset)));
     }
 
-    fn hover_highlight_blocked(&self) -> bool {
-        self.suppress_hover_until
-            .is_some_and(|until| Instant::now() < until)
-    }
-
-    fn block_hover_highlight(&mut self) {
-        self.suppress_hover_until = Some(Instant::now() + Duration::from_millis(400));
+    fn pointer_highlight(&mut self, ix: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if position == self.pointer_position {
+            return;
+        }
+        // Record movement even within the highlighted row, before another
+        // event or a keyboard scroll can put a different row at this point.
+        self.pointer_position = position;
+        if self.highlighted != ix {
+            self.highlighted = ix;
+            cx.notify();
+        }
     }
 
     /// Live catalog refresh while the popup is open (pi re-reports these
@@ -856,7 +857,7 @@ impl ModelSelector {
         // pi re-reports the catalog on every `get_state`, not only on a real
         // change. Re-pinning the highlight on each one would snap an ↑/↓ back
         // to the active model while the popup is open, so an unchanged sync
-        // must leave the highlight, scroll and hover-block untouched.
+        // must leave the highlight and scroll untouched.
         let unchanged = self.models == models
             && self.levels == levels
             && self.current_model == current_model
@@ -894,7 +895,6 @@ impl ModelSelector {
             let metrics = ListMetrics::new(self.kind, theme::get(cx));
             Self::apply_scroll_to_row(&mut self.list_scroll, &rows, ix, &metrics);
         }
-        self.block_hover_highlight();
         self.needs_scroll = true;
         cx.notify();
     }
@@ -964,7 +964,7 @@ impl ModelSelector {
         for delay in [16_u64, 50, 120, 250] {
             let this = cx.weak_entity();
             cx.spawn(async move |_, cx| {
-                gpui::Timer::after(Duration::from_millis(delay)).await;
+                cx.background_executor().timer(Duration::from_millis(delay)).await;
                 this.update(cx, |selector, cx| {
                     let rows = selector.rows(&selector.last_filter);
                     let ix = selector.highlighted;
@@ -1041,14 +1041,16 @@ impl Focusable for ModelSelector {
 }
 
 impl Render for ModelSelector {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Opening, filtering and keyboard scrolling can all move rows under
+        // a stationary pointer. Only movement from this position takes over.
+        self.pointer_position = window.mouse_position();
         let needle = self.filter.read(cx).text().to_lowercase();
         let rows = self.rows(&needle);
         if needle != self.last_filter {
             self.last_filter = needle.clone();
             self.list_scroll.set_offset(point(px(0.), px(0.)));
             if needle.is_empty() {
-                self.block_hover_highlight();
                 self.needs_scroll = true;
             } else if let Some(ix) = Self::first_selectable(&rows) {
                 self.highlighted = ix;
@@ -1056,9 +1058,7 @@ impl Render for ModelSelector {
         }
 
         // Only a genuine open/refresh re-pins the highlight to the active
-        // model. The hover-block window must NOT: it stays armed for 400ms, so
-        // re-pinning on every render would undo an ↑/↓ pressed right after the
-        // popover opens (or after a scope change / catalog refresh).
+        // model. Re-pinning on every render would undo an immediate ↑/↓.
         let pin_to_selection = self.needs_scroll;
         if pin_to_selection {
             if let Some(ix) = Self::selected_row_index(&rows) {
@@ -1131,7 +1131,7 @@ impl Render for ModelSelector {
             self.scope_rail_measured = true;
             let this = cx.weak_entity();
             cx.spawn(async move |_, cx| {
-                gpui::Timer::after(Duration::from_millis(32)).await;
+                cx.background_executor().timer(Duration::from_millis(32)).await;
                 this.update(cx, |_, cx| cx.notify()).ok();
             })
             .detach();
@@ -1684,15 +1684,9 @@ fn render_row(
         // slides rows under a stationary pointer can't hijack ↑/↓ navigation.
         .on_mouse_move({
             let this = this.clone();
-            move |_, _, cx| {
+            move |event, _, cx| {
                 this.update(cx, |selector, cx| {
-                    if selector.hover_highlight_blocked() {
-                        return;
-                    }
-                    if selector.highlighted != ix {
-                        selector.highlighted = ix;
-                        cx.notify();
-                    }
+                    selector.pointer_highlight(ix, event.position, cx);
                 });
             }
         })
@@ -2333,13 +2327,13 @@ mod tests {
                     cx,
                 )
             });
-            window.focus(&selector.read(cx).focus_handle(cx));
+            window.focus(&selector.read(cx).focus_handle(cx), cx);
             selector
         });
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(360.), px(700.)),
-            |_, _| selector.clone(),
+            |_, _| selector.clone().into_element(),
         );
 
         let theme = Theme::for_id(ThemeId::Orbit);
@@ -2395,7 +2389,8 @@ mod tests {
     fn open_test_selector(cx: &mut gpui::VisualTestContext) -> Entity<ModelSelector> {
         let models = test_models();
         cx.update(|window, cx| {
-            let selector = cx.new(|cx| {
+            // A refresh between draw and key dispatch must keep the picker mounted.
+            let selector = window.replace_root(cx, |_, cx| {
                 ModelSelector::new(
                     PickerKind::Model,
                     models.clone(),
@@ -2411,15 +2406,62 @@ mod tests {
                     cx,
                 )
             });
-            window.focus(&selector.read(cx).focus_handle(cx));
+            window.focus(&selector.read(cx).focus_handle(cx), cx);
             selector
         })
     }
 
+    #[gpui::test]
+    fn pointer_can_take_over_on_the_first_move_after_open(cx: &mut gpui::TestAppContext) {
+        bind_picker_arrows(cx);
+        let cx = cx.add_empty_window();
+        let selector = open_test_selector(cx);
+        let _ = cx.draw(
+            point(px(0.), px(0.)),
+            gpui::size(px(360.), px(700.)),
+            |_, _| selector.clone().into_element(),
+        );
+        cx.update(|window, cx| {
+            let mut position = window.mouse_position();
+            selector.update(cx, |selector, cx| {
+                selector.pointer_highlight(3, position, cx);
+                assert_eq!(selector.highlighted, 1, "opening under the pointer is inert");
+                position.x += px(1.);
+                selector.pointer_highlight(3, position, cx);
+                assert_eq!(selector.highlighted, 3, "no delay on the first move");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn stationary_pointer_cannot_undo_keyboard_navigation(cx: &mut gpui::TestAppContext) {
+        bind_picker_arrows(cx);
+        let cx = cx.add_empty_window();
+        let selector = open_test_selector(cx);
+        let _ = cx.draw(
+            point(px(0.), px(0.)),
+            gpui::size(px(360.), px(700.)),
+            |_, _| selector.clone().into_element(),
+        );
+        cx.simulate_keystrokes("down");
+        cx.update(|window, cx| {
+            let mut position = window.mouse_position();
+            selector.update(cx, |selector, cx| {
+                selector.pointer_highlight(1, position, cx);
+                assert_eq!(selector.highlighted, 2);
+                position.y += px(1.);
+                selector.pointer_highlight(2, position, cx);
+                selector.pointer_highlight(3, position, cx);
+                assert_eq!(selector.highlighted, 2, "rows moved, not the pointer");
+                position.y += px(1.);
+                selector.pointer_highlight(3, position, cx);
+                assert_eq!(selector.highlighted, 3);
+            });
+        });
+    }
+
     /// ↓/↑ pressed right after the picker opens must survive the open-time
-    /// "pin the highlight to the selected model". That pin used to re-run on
-    /// every render for the first 400ms (the hover-suppression window), so a
-    /// ↓ in that window was silently snapped back to the active model.
+    /// pin to the selected model.
     #[gpui::test]
     fn arrow_keys_survive_the_open_pin(cx: &mut gpui::TestAppContext) {
         bind_picker_arrows(cx);
@@ -2430,7 +2472,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(360.), px(700.)),
-                |_, _| selector.clone(),
+                |_, _| selector.clone().into_element(),
             );
         };
         draw(cx);
@@ -2506,13 +2548,13 @@ mod tests {
                     cx,
                 )
             });
-            window.focus(&selector.read(cx).focus_handle(cx));
+            window.focus(&selector.read(cx).focus_handle(cx), cx);
             selector
         });
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(360.), px(700.)),
-            |_, _| selector.clone(),
+            |_, _| selector.clone().into_element(),
         );
 
         let base = 1
@@ -2527,7 +2569,7 @@ mod tests {
                     .bounds_for_item(ix)
                     .expect("the provider chip laid out"),
                 selector.scope_scroll.bounds(),
-                selector.scope_scroll.max_offset().width,
+                selector.scope_scroll.max_offset().x,
             )
         });
         assert!(max > px(0.), "twelve providers overflow a 360px rail");
@@ -2557,7 +2599,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(360.), px(700.)),
-                |_, _| selector.clone(),
+                |_, _| selector.clone().into_element(),
             );
         };
         draw(cx);
@@ -2601,7 +2643,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(360.), px(700.)),
-                |_, _| selector.clone(),
+                |_, _| selector.clone().into_element(),
             );
         };
         draw(cx);
@@ -2624,7 +2666,7 @@ mod tests {
     /// there too, or ↑/↓ move the composer caret and the list never moves.
     #[gpui::test]
     fn arrow_keys_resolve_inside_the_anchored_popup(cx: &mut gpui::TestAppContext) {
-        use gpui::{anchored, deferred, AnchoredPositionMode, Corner};
+        use gpui::{anchored, deferred, Anchor, AnchoredPositionMode};
 
         struct Host(Entity<ModelSelector>);
         impl Render for Host {
@@ -2632,7 +2674,7 @@ mod tests {
                 div().relative().size_full().child(
                     anchored()
                         .position_mode(AnchoredPositionMode::Local)
-                        .anchor(Corner::BottomLeft)
+                        .anchor(Anchor::BottomLeft)
                         .offset(point(px(0.), -px(8.)))
                         .snap_to_window_with_margin(px(8.))
                         .child(deferred(self.0.clone())),
@@ -2648,7 +2690,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(700.)),
-            |_, _| host.clone(),
+            |_, _| host.clone().into_element(),
         );
         assert_eq!(cx.update(|_, cx| selector.read(cx).highlighted), 1);
         cx.simulate_keystrokes("down");
@@ -2681,7 +2723,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(360.), px(700.)),
-            |_, _| selector.clone(),
+            |_, _| selector.clone().into_element(),
         );
         assert_eq!(cx.update(|_, cx| selector.read(cx).highlighted), 1);
         cx.simulate_keystrokes("down");
@@ -2734,7 +2776,7 @@ mod tests {
                 )
             })
         };
-        cx.update(|window, cx| window.focus(&selector.read(cx).focus_handle(cx)));
+        cx.update(|window, cx| window.focus(&selector.read(cx).focus_handle(cx), cx));
         cx.run_until_parked();
 
         cx.simulate_keystrokes("secondary-,");
@@ -2772,7 +2814,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(900.)),
-            |_, _| selector.clone(),
+            |_, _| selector.clone().into_element(),
         );
         assert!(cx.debug_bounds("picker-manage-models").is_none());
     }
@@ -2786,7 +2828,7 @@ mod tests {
             .iter()
             .map(|level| level.to_string())
             .collect::<Vec<_>>();
-            let selector = cx.new(|cx| {
+            let selector = window.replace_root(cx, |_, cx| {
                 ModelSelector::new(
                     PickerKind::Thinking,
                     Vec::new(),
@@ -2802,7 +2844,7 @@ mod tests {
                     cx,
                 )
             });
-            window.focus(&selector.read(cx).focus_handle(cx));
+            window.focus(&selector.read(cx).focus_handle(cx), cx);
             selector
         })
     }
@@ -2836,7 +2878,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(900.)),
-            |_, _| model.clone(),
+            |_, _| model.clone().into_element(),
         );
         let model_surface = cx.debug_bounds("picker-surface").expect("model surface");
         assert_eq!(model_surface.size.width, px(MODEL_POPOVER_W));
@@ -2858,7 +2900,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(900.)),
-            |_, _| thinking.clone(),
+            |_, _| thinking.clone().into_element(),
         );
         let thinking_surface = cx.debug_bounds("picker-surface").expect("thinking surface");
         assert_eq!(thinking_surface.size.width, px(THINKING_POPOVER_W));

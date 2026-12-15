@@ -150,8 +150,20 @@ impl<'a> SidebarLayout<'a> {
     }
 
     fn lead_rank(&self, ix: usize, pinned: &HashSet<PathBuf>) -> u8 {
-        self.local_path(ix)
-            .map_or(1, |path| session_lead_rank(path, pinned))
+        match self.local_path(ix) {
+            Some(path) => session_lead_rank(path, pinned),
+            None => {
+                let row = self.remote_at(ix);
+                if pinned.contains(&crate::remote_session_meta::key(
+                    &row.account,
+                    &row.session.path,
+                )) {
+                    0
+                } else {
+                    1
+                }
+            }
+        }
     }
 
     fn by_recency(&self, a: usize, b: usize) -> std::cmp::Ordering {
@@ -638,9 +650,8 @@ pub(crate) fn build_date_sidebar_rows(
     date_sidebar_rows(&SidebarLayout::local(sessions, &None), pinned, now)
 }
 
-/// A day section's label: the bucket name and its count in the same quiet
-/// eyebrow ink as the list's section heading, on a Header-height row so the
-/// sessions under it keep the shared 28px rhythm. Not interactive — the keyboard
+/// A day section pairs its name with a quieter count. Header height keeps
+/// the shared 28px rhythm. Not interactive — the keyboard
 /// cursor may rest on it, but nothing opens.
 fn date_section_row(bucket: DateBucket, count: usize, theme: &Theme) -> AnyElement {
     // Padding, not margin: the virtual list measures each item's border-box.
@@ -657,7 +668,7 @@ fn date_section_row(bucket: DateBucket, count: usize, theme: &Theme) -> AnyEleme
         div()
             .text_size(TextSize::XSmall.px(theme))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.text_muted)
+            .text_color(theme.text_secondary)
             .child(bucket.label()),
     )
     .child(
@@ -715,7 +726,11 @@ pub(crate) fn empty_search_state(
 /// Number shortcuts are available only with the platform's primary modifier
 /// held on its own, not while composing a different shortcut.
 pub(crate) fn show_session_shortcuts(modifiers: gpui::Modifiers) -> bool {
-    modifiers.secondary() && modifiers.number_of_modifiers() == 1
+    if cfg!(target_os = "macos") {
+        modifiers == gpui::Modifiers::command()
+    } else {
+        modifiers == gpui::Modifiers::control()
+    }
 }
 
 /// Whether a session answers the sidebar's search query.
@@ -2130,12 +2145,31 @@ pub(crate) fn render_side_row(
                 || session_statuses.get(&session.path).copied(),
                 |row| row.status,
             );
-            let pinned = local && pinned_paths.contains(&session.path);
-            let archived = local && archived_paths.contains(&session.path);
+            let pinned = if let Some(row) = remote {
+                pinned_paths.contains(&crate::remote_session_meta::key(
+                    &row.account,
+                    &row.session.path,
+                ))
+            } else {
+                pinned_paths.contains(&session.path)
+            };
+            let archived = if let Some(row) = remote {
+                crate::remote_session_meta::is_archived(&row.account, &row.session.path)
+            } else {
+                archived_paths.contains(&session.path)
+            };
             let this = this.clone();
             let this_for_row = this.clone();
             let this_for_menu = this.clone();
-            let menu = session_menu.filter(|m| local && m.path == session.path);
+            let menu = match remote {
+                Some(row) => session_menu.filter(|m| {
+                    m.remote.as_ref().is_some_and(|remote| {
+                        remote.host.account_key() == row.account
+                            && remote.session.path == row.session.path
+                    })
+                }),
+                None => session_menu.filter(|m| m.remote.is_none() && m.path == session.path),
+            };
             // The row whose context menu is open holds its wash until the
             // menu closes: moving onto the menu is a hover-leave for the row.
             let menu_open = menu.is_some();
@@ -2160,7 +2194,7 @@ pub(crate) fn render_side_row(
             // Keep titles still; the status icon communicates background activity.
             let title = session_title(ix, session.title.clone().into(), theme, false);
             // Indented under its workspace group so the list reads as a
-            // tree. The open session is marked by `surface_selected` alone:
+            // tree. The open session is marked by `session_wash` alone:
             // no border, badge or heavier title repeats what the fill says.
             // That surface is the palette's neutral step under every accent
             // (`appearance::with_accent` never recolours it).
@@ -2256,7 +2290,7 @@ pub(crate) fn render_side_row(
                 // Wheel and click do not synthesize a hover-leave, so the
                 // card (and a timer that has not fired yet) would stay on
                 // the row the pointer has already left.
-                .on_scroll_wheel({
+                .on_scroll({
                     let this = this.clone();
                     move |_, _, cx| {
                         this.update(cx, |app, cx| app.clear_session_card(cx));
@@ -2284,6 +2318,7 @@ pub(crate) fn render_side_row(
                                     can_move_up,
                                     can_move_down,
                                     controlling: app.controlling(&session.path).is_some(),
+                                    remote: None,
                                     cursor: Default::default(),
                                 };
                                 app.open_session_menu_at(menu, window, cx);
@@ -2303,7 +2338,7 @@ pub(crate) fn render_side_row(
                         } else {
                             app.on_open_session(session, cx);
                         }
-                        app.input.read(cx).focus(window);
+                        window.focus(&app.input.read(cx).focus_handle(cx), cx);
                     });
                 });
             // Status sits beside the task. A one-line row is 28px tall, the
@@ -2370,14 +2405,23 @@ pub(crate) fn render_side_row(
                 .filter(|_| !running);
             // Resolve the glyph and attention label from the same state.
             let lane = status_lane(status, review);
-            let meta_ink = if active {
+            // Only primary text has a 4.5:1 floor over full-window wallpaper.
+            let translucent = theme.wallpaper.active && theme.wallpaper.full_window;
+            let preview_ink = if translucent {
+                theme.text_primary
+            } else {
                 theme.text_secondary
+            };
+            let meta_ink = if active || translucent {
+                preview_ink
             } else {
                 theme.text_muted
             };
             // Keep the status or age visible even while the pointer is over the row.
             let slot_words = if status == Some(SessionStatus::Disconnected) {
                 Some(SessionStatus::Disconnected.label())
+            } else if remote.is_some_and(|row| row.cached) {
+                Some(tr!("remote_sessions.cached"))
             } else {
                 status_lane_words(lane)
             };
@@ -2507,9 +2551,7 @@ pub(crate) fn render_side_row(
                                     .debug_selector(|| "session-preview".into())
                                     .text_size(TextSize::Small.px(&theme))
                                     .line_height(BufferLineHeight::Standard.relative())
-                                    // Muted, like the age: the title is the
-                                    // row's one primary line.
-                                    .text_color(meta_ink)
+                                    .text_color(preview_ink)
                                     .tip(message.clone())
                                     .child(EllipsizedLine::new(message)),
                             ),
@@ -2549,7 +2591,7 @@ pub(crate) fn render_side_row(
                                             .max_w(px(110.))
                                             .min_w_0()
                                             .flex()
-                                            .flex_shrink()
+                                            .flex_shrink_1()
                                             .items_center()
                                             .gap(DynamicSpacing::Base04.px(&theme))
                                             .child(project_icon(
@@ -2658,7 +2700,7 @@ pub(crate) fn render_side_row(
                 };
                 card = card.child(div().absolute().top_0().right_0().size(px(0.)).child(
                     anchored_menu(
-                        Corner::TopLeft,
+                        Anchor::TopLeft,
                         point(tooltip::offset_x(&theme), px(0.)),
                         SessionCardPopup {
                             hover,
@@ -2669,11 +2711,13 @@ pub(crate) fn render_side_row(
                     ),
                 ));
             }
-            row = row.child(crate::motion::hover(
+            row = row.child(crate::ui::tab::NavigationItem::new(
                 card,
                 row_name,
-                &theme,
-                nav_row_fill(&theme, active, cursor || menu_open),
+                theme,
+                nav_row_fill(&theme, false, cursor || menu_open),
+                active,
+                theme.session_wash(),
             ));
             row.into_any_element()
         }
@@ -2816,6 +2860,16 @@ impl RowMenuItem {
 /// A session row's menu, top to bottom, with whether each entry can act now.
 /// Move rows appear only where the list can be rearranged.
 pub(super) fn session_menu_items(menu: &SessionMenu) -> Vec<(RowMenuItem, bool)> {
+    // A remote row can be named, pinned, archived or deleted. Reorder, clone,
+    // app control and copy-path all address this Mac, so they stay out.
+    if menu.remote.is_some() {
+        return vec![
+            (RowMenuItem::Rename, true),
+            (RowMenuItem::Pin, true),
+            (RowMenuItem::Archive, true),
+            (RowMenuItem::Delete, menu.deletable),
+        ];
+    }
     let mut items = Vec::with_capacity(8);
     if menu.reorderable {
         items.push((RowMenuItem::SessionMoveUp, menu.can_move_up));
@@ -3056,7 +3110,7 @@ pub(crate) fn session_menu_popup(
     // pickers. `snap_to_window` keeps it inside the window near the edges.
     row_menu(
         menu.at,
-        Corner::TopLeft,
+        Anchor::TopLeft,
         TextSize::Default.px(&theme) + DynamicSpacing::Base06.px(&theme),
         popup,
     )
@@ -3463,7 +3517,7 @@ pub(crate) fn workspace_menu_popup(
 
     row_menu(
         menu.at,
-        Corner::TopLeft,
+        Anchor::TopLeft,
         ButtonSize::Compact.height(&theme) + popover::MENU_OFFSET,
         popup,
     )
@@ -3919,7 +3973,7 @@ fn sidebar_show_popup(
     // again (as anchored_menu does) would paint it apart from its parent.
     anchored()
         .position_mode(AnchoredPositionMode::Local)
-        .anchor(Corner::TopLeft)
+        .anchor(Anchor::TopLeft)
         .offset(point(popover::MENU_OFFSET, px(0.)))
         .snap_to_window_with_margin(popover::WINDOW_MARGIN)
         .child(popup)
@@ -4516,13 +4570,13 @@ impl OrbitApp {
     fn dismiss_transient_popups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_session_card(cx);
         if self.command_palette.take().is_some() {
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
         }
         if self.branch_picker.take().is_some() {
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
         }
         if self.workspace_picker.take().is_some() {
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
         }
         if self.model_selector.is_some() {
             self.close_model_selector(window, cx);
@@ -4534,6 +4588,10 @@ impl OrbitApp {
         let Some(menu) = self.session_menu.take() else {
             return;
         };
+        if let Some(remote) = menu.remote {
+            self.open_remote_rename(remote, window, cx);
+            return;
+        }
         if self.current_session_path.as_ref() == Some(&menu.path) && self.session_id.is_some() {
             self.begin_session_rename(window, cx);
             cx.notify();
@@ -4593,7 +4651,14 @@ impl OrbitApp {
     /// session file is never touched.
     pub(super) fn on_menu_toggle_pin(&mut self, cx: &mut Context<Self>) {
         if let Some(menu) = self.session_menu.take() {
-            crate::pins::toggle(&menu.path);
+            if let Some(remote) = &menu.remote {
+                crate::remote_session_meta::toggle_pin(
+                    &remote.host.account_key(),
+                    &remote.session.path,
+                );
+            } else {
+                crate::pins::toggle(&menu.path);
+            }
         }
         cx.notify();
     }
@@ -4602,7 +4667,14 @@ impl OrbitApp {
     /// the archived filter so the row appears or leaves per the view choice.
     pub(super) fn on_menu_toggle_archive(&mut self, cx: &mut Context<Self>) {
         if let Some(menu) = self.session_menu.take() {
-            crate::archive::toggle(&menu.path);
+            if let Some(remote) = &menu.remote {
+                crate::remote_session_meta::toggle_archive(
+                    &remote.host.account_key(),
+                    &remote.session.path,
+                );
+            } else {
+                crate::archive::toggle(&menu.path);
+            }
         }
         self.clamp_sidebar_cursor(cx);
         cx.notify();
@@ -4614,6 +4686,29 @@ impl OrbitApp {
         let Some(menu) = self.session_menu.take() else {
             return;
         };
+        if let Some(remote) = menu.remote {
+            if !menu.deletable
+                || self.remote_session_delete_blocked(&remote.host, &remote.session.path)
+            {
+                self.toast_warning(tr!("remote_sessions.delete_live"));
+                cx.notify();
+                return;
+            }
+            let title = crate::remote_session_meta::name_for(
+                &remote.host.account_key(),
+                &remote.session.path,
+            )
+            .unwrap_or(remote.session.title);
+            self.request_confirm(
+                super::confirm_ui::PendingConfirm::DeleteRemoteSession {
+                    host: remote.host,
+                    path: remote.session.path,
+                    title,
+                },
+                cx,
+            );
+            return;
+        }
         let cwd = self.session_delete_workspace(&menu.path);
         self.request_confirm(
             super::confirm_ui::PendingConfirm::DeleteSession {
@@ -4765,7 +4860,7 @@ impl OrbitApp {
         self.naming_layout = false;
         // Hand focus back to the composer: the menu is gone, so the caret must
         // not stay in a field nobody can see.
-        self.input.read(cx).focus(window);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -4779,7 +4874,7 @@ impl OrbitApp {
         if crate::layout::save_named(&name) {
             self.layout_name.update(cx, |input, cx| input.clear(cx));
             self.naming_layout = false;
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
         }
     }
@@ -4807,7 +4902,7 @@ impl OrbitApp {
     pub(super) fn focus_session_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_visible = true;
         self.record_arrangement(cx);
-        self.sidebar_search.read(cx).focus(window);
+        window.focus(&self.sidebar_search.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -5167,7 +5262,7 @@ impl OrbitApp {
     /// the store (deleted externally, session ended, …).
     pub(super) fn sync_session_menu(&mut self, cx: &mut Context<Self>) {
         if let Some(menu) = &self.session_menu {
-            if !menu.path.exists() {
+            if menu.remote.is_none() && !menu.path.exists() {
                 self.session_menu = None;
                 cx.notify();
             }
@@ -5201,8 +5296,12 @@ impl OrbitApp {
             remote: &[],
             active_path,
         };
-        // Searching still uses the local store. Archived Only cannot show
-        // remote rows, which have no Orbit archive state.
+        // Remote pins live in their own store but share this ordering pass
+        // through a synthetic key that cannot equal a local path.
+        let mut pinned = pinned.clone();
+        pinned.extend(crate::remote_session_meta::pinned_keys());
+        let pinned = &pinned;
+        // Searching still uses the local store.
         if !self.sidebar_query.is_empty() {
             return (flat_sidebar_rows(&layout, pinned), layout.len());
         }
@@ -5242,7 +5341,17 @@ impl OrbitApp {
         let mut mixed = Vec::new();
         let mut servers = Vec::new();
         let mut status_rows = Vec::new();
-        let mut reported_accounts = HashSet::new();
+        let linked = |host: &crate::remote_hosts::RemoteHost| {
+            grouped
+                && host
+                    .local_path()
+                    .is_some_and(|path| self.workspaces.contains(&path))
+        };
+        let mut reported_accounts: HashSet<_> = groups
+            .iter()
+            .filter(|(host, _)| grouped && !linked(host))
+            .map(|(host, _)| host.account_key())
+            .collect();
         let count = sessions.len()
             + groups
                 .iter()
@@ -5250,12 +5359,10 @@ impl OrbitApp {
                 .sum::<usize>();
         for (host, sessions) in groups {
             let account = host.account_key();
-            let linked = grouped
-                && host
-                    .local_path()
-                    .is_some_and(|path| self.workspaces.contains(&path));
-            let group_status_only = !grouped || linked;
+            let group_status_only = !grouped || linked(&host);
             let header = self.remote_host_sidebar_row(&host, sessions.len(), group_status_only);
+            let list_state = self.remote_session_status.get(&account);
+            let cached = list_state.is_some_and(remote_sessions_ui::RemoteListStatus::stale);
             let as_row = |session: crate::remote_sessions::RemoteSession| {
                 let active = self.is_active_remote_session(&host, &session.path);
                 remote_sessions_ui::RemoteSessionRow {
@@ -5263,16 +5370,15 @@ impl OrbitApp {
                     session,
                     account: account.clone(),
                     active,
+                    cached: !active && cached,
                     status: active.then(|| self.execution.status()),
                 }
             };
             if group_status_only {
                 mixed.extend(sessions.into_iter().map(as_row));
-                // The group is mixed into the list, but a failed SSH scan
-                // still has a clickable retry (including password login).
-                if matches!(&header, SideRow::RemoteHost { status, .. } if status.error.is_some() || status.loading)
-                    && reported_accounts.insert(account)
-                {
+                // Keep one connection/refresh row per account when the list
+                // has no host header of its own.
+                if list_state.is_some() && reported_accounts.insert(account) {
                     status_rows.push(header);
                 }
             } else {
@@ -5796,7 +5902,7 @@ impl OrbitApp {
         let rows = self.sidebar_rows_for_nav();
         self.sidebar_cursor =
             (!rows.is_empty()).then(|| self.active_session_row(&rows).unwrap_or(0));
-        window.focus(&self.sidebar_focus);
+        window.focus(&self.sidebar_focus, cx);
         cx.notify();
     }
 
@@ -5958,7 +6064,7 @@ impl OrbitApp {
             return;
         }
         let handle = &self.session_card_scroll;
-        let max = handle.max_offset().height;
+        let max = handle.max_offset().y;
         if max <= px(0.) {
             return;
         }
@@ -6107,6 +6213,7 @@ impl OrbitApp {
                     can_move_up,
                     can_move_down,
                     controlling: self.controlling(&session.path).is_some(),
+                    remote: None,
                     cursor: Default::default(),
                 };
                 let items = session_menu_items(&menu);
@@ -6173,7 +6280,7 @@ impl OrbitApp {
                 // The row is a destination: hand focus back to the composer
                 // so typing resumes immediately.
                 self.sidebar_cursor = None;
-                self.input.read(cx).focus(window);
+                window.focus(&self.input.read(cx).focus_handle(cx), cx);
             }
             SideRow::Workspace { label, .. } => {
                 let working = self.workspace_label();
@@ -6212,7 +6319,7 @@ impl OrbitApp {
             SideRow::RemoteSession(row) => {
                 self.open_remote_session(row.host.clone(), row.session.clone(), cx);
                 self.sidebar_cursor = None;
-                self.input.read(cx).focus(window);
+                window.focus(&self.input.read(cx).focus_handle(cx), cx);
             }
             // A day label opens nothing; Enter on it is a no-op.
             SideRow::DateSection { .. } => {}
@@ -6238,7 +6345,7 @@ impl OrbitApp {
             return;
         }
         self.sidebar_cursor = None;
-        self.input.read(cx).focus(window);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -6302,7 +6409,7 @@ impl OrbitApp {
             },
             cx,
         );
-        window.focus(&self.sidebar_focus);
+        window.focus(&self.sidebar_focus, cx);
         cx.notify();
     }
 
@@ -6491,7 +6598,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width), px(160.)),
-                |_, _| probe.clone(),
+                |_, _| probe.clone().into_element(),
             );
             let mut bounds = |name| {
                 cx.debug_bounds(name)
@@ -6560,7 +6667,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(248.), px(160.)),
-                |_, _| probe.clone(),
+                |_, _| probe.clone().into_element(),
             );
             assert_eq!(
                 cx.debug_bounds("session-location").is_some(),
@@ -6642,7 +6749,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(248.), px(160.)),
-                |_, _| probe.clone(),
+                |_, _| probe.clone().into_element(),
             );
             let line = cx.debug_bounds("session-computer");
             assert_eq!(line.is_some(), computer.is_some(), "{computer:?}");
@@ -6683,7 +6790,7 @@ mod tests {
                             .top(origin.y)
                             .size(px(0.))
                             .child(anchored_menu(
-                                Corner::TopLeft,
+                                Anchor::TopLeft,
                                 point(tooltip::offset_x(&self.theme), px(0.)),
                                 card,
                             )),
@@ -6863,7 +6970,7 @@ mod tests {
                 };
                 let viewport = gpui::size(px(960.), px(640.));
                 cx.draw(point(px(0.), px(0.)), viewport, |_, cx| {
-                    session_card_probe(&hover, &theme, Some(origin), cx)
+                    session_card_probe(&hover, &theme, Some(origin), cx).into_element()
                 });
                 let bounds = cx
                     .debug_bounds("session-tooltip")
@@ -6986,12 +7093,12 @@ mod tests {
         let scroll = gpui::ScrollHandle::new();
         let draw = |cx: &mut gpui::VisualTestContext, scroll: &gpui::ScrollHandle| {
             cx.draw(point(px(0.), px(0.)), viewport, |_, cx| {
-                session_card_probe_with_scroll(&hover, &theme, None, scroll.clone(), cx)
+                session_card_probe_with_scroll(&hover, &theme, None, scroll.clone(), cx).into_element()
             });
         };
 
         draw(cx, &scroll);
-        let max = scroll.max_offset().height;
+        let max = scroll.max_offset().y;
         assert!(
             max > px(0.),
             "the card tracks the handle and overflows: max {max:?}"
@@ -7046,7 +7153,7 @@ mod tests {
             app.clear_session_card(cx);
         });
         let viewport = cx.update(|window, _| window.viewport_size());
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
 
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
@@ -7081,7 +7188,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(960.), px(640.)),
-                |_, cx| session_card_probe(hover, &theme, None, cx),
+                |_, cx| session_card_probe(hover, &theme, None, cx).into_element(),
             );
             cx.debug_bounds("session-card-summary")
         };
@@ -7118,7 +7225,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(960.), px(640.)),
-                |_, cx| session_card_probe(hover, &theme, None, cx),
+                |_, cx| session_card_probe(hover, &theme, None, cx).into_element(),
             );
             assert!(cx.debug_bounds("session-card-providers").is_some());
             cx.debug_bounds("session-tooltip").unwrap().size.height
@@ -7169,7 +7276,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(960.), px(640.)),
-                |_, cx| session_card_probe(&hover, &theme, None, cx),
+                |_, cx| session_card_probe(&hover, &theme, None, cx).into_element(),
             );
             let card = cx.debug_bounds("session-tooltip").unwrap();
             let location = cx.debug_bounds("session-card-location").unwrap();
@@ -7199,7 +7306,7 @@ mod tests {
             short_cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(960.), px(640.)),
-                |_, cx| session_card_probe(&hover, &theme, None, cx),
+                |_, cx| session_card_probe(&hover, &theme, None, cx).into_element(),
             );
             assert!(
                 providers.size.height
@@ -7219,7 +7326,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(960.), px(640.)),
-                |_, cx| session_card_probe(&hover, &theme, None, cx),
+                |_, cx| session_card_probe(&hover, &theme, None, cx).into_element(),
             );
             assert!(cx.debug_bounds("session-card-branch").is_none());
             assert!(cx.debug_bounds("session-card-providers").is_none());
@@ -7257,6 +7364,7 @@ mod tests {
                     can_move_up: false,
                     can_move_down: false,
                     controlling: false,
+                    remote: None,
                     cursor: Default::default(),
                 };
                 app.session_menu = Some(menu.clone());

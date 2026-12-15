@@ -29,7 +29,7 @@ fn expanding_the_terminal_from_its_own_header_fills_the_page(cx: &mut gpui::Test
                 .update(cx, |panel, cx| panel.new_tab(window, cx));
         });
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     let docked = cx
         .debug_bounds("terminal-panel")
         .expect("the shell is on screen");
@@ -42,7 +42,7 @@ fn expanding_the_terminal_from_its_own_header_fills_the_page(cx: &mut gpui::Test
                 .update(cx, |panel, cx| panel.toggle_full_width(cx));
         });
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     let expanded = cx
         .debug_bounds("terminal-panel")
         .expect("the shell is still on screen");
@@ -67,7 +67,7 @@ fn expanding_the_terminal_from_its_own_header_fills_the_page(cx: &mut gpui::Test
                 .update(cx, |panel, cx| panel.toggle_full_width(cx));
         });
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     let restored = cx
         .debug_bounds("terminal-panel")
         .expect("the shell is still on screen");
@@ -101,7 +101,7 @@ fn closing_the_strip_slides_its_height_away(cx: &mut gpui::TestAppContext) {
                 .update(cx, |panel, cx| panel.new_tab(window, cx));
         });
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     let open = cx
         .debug_bounds(TERMINAL)
         .expect("an open strip mounts its slide");
@@ -127,7 +127,7 @@ fn closing_the_strip_slides_its_height_away(cx: &mut gpui::TestAppContext) {
                 .update(cx, |panel, cx| panel.toggle(window, cx));
         });
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     let sliding = cx
         .debug_bounds(TERMINAL)
         .expect("the strip is still mounted on the first frame after the close");
@@ -146,7 +146,7 @@ fn closing_the_strip_slides_its_height_away(cx: &mut gpui::TestAppContext) {
     // host swapped in, which does not follow a removed element here.
     crate::motion::panel::settle(TERMINAL, false);
     cx.update(|_, cx| app.update(cx, |_, cx| cx.notify()));
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     assert!(
         !cx.update(|_, cx| app.read(cx).terminal_panel.read(cx).is_open()),
         "the strip is closed"

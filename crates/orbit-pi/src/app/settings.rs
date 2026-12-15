@@ -15,6 +15,7 @@ use crate::ui::chip::{Badge, BadgeFill, ChipButton, ChipStyle};
 use crate::ui::feedback::{progress_bar, ProgressSize, ProgressTrack};
 use crate::ui::field::search_field;
 use crate::ui::field::TextField;
+use crate::ui::kbd::chord_keycap;
 use crate::ui::popover::{popover_picker, PopoverExt};
 use crate::ui::prelude::*;
 use crate::ui::style::text::{section_count, section_label};
@@ -22,7 +23,7 @@ use crate::ui::style::surface::SurfaceExt;
 use gpui::{canvas, Bounds, DispatchPhase, Div, Hitbox, HitboxBehavior, MouseMoveEvent, Stateful};
 
 /// The pinned GPUI release (`crates/orbit-pi/Cargo.toml`), shown on About.
-const GPUI_VERSION: &str = "0.2.2";
+const GPUI_VERSION: &str = "0.3.0";
 
 // Font registration completes at startup, before settings can render. Cache the
 // snapshot for this process rather than enumerating platform fonts each frame.
@@ -782,8 +783,9 @@ impl OrbitApp {
                                             | SettingsSection::About
                                             | SettingsSection::ReportBug
                                     );
+                                    let name: SharedString = format!("settings-nav-{label_key}").into();
                                     let row = div()
-                                        .id(ElementId::Name(format!("settings-nav-{label}").into()))
+                                        .id(ElementId::Name(name.clone()))
                                         .w_full()
                                         .h(ButtonSize::Large.height(&theme))
                                         .flex_none()
@@ -797,13 +799,10 @@ impl OrbitApp {
                                         .items_center()
                                         .gap(DynamicSpacing::Base12.px(&theme))
                                         .cursor_pointer()
-                                        .when(selected, |row| {
-                                            row.font_weight(FontWeight::MEDIUM)
-                                                .bg(theme.selected_wash())
-                                        })
+                                        .when(selected, |row| row.font_weight(FontWeight::MEDIUM))
                                         .on_click(move |_, window, cx| {
                                             this.update(cx, |app, cx| {
-                                                window.focus(&app.settings_nav_focus);
+                                                window.focus(&app.settings_nav_focus, cx);
                                                 app.activate_settings_nav_row(index, cx);
                                             });
                                         })
@@ -837,18 +836,14 @@ impl OrbitApp {
                                     // the row's width (Remote hosts read
                                     // "Remote ho:" beside one). The page
                                     // header carries Experimental and its note.
-                                    // The open section holds its wash; the
-                                    // others fade it in under the pointer.
-                                    let row = if selected {
-                                        row.into_any_element()
-                                    } else {
-                                        crate::motion::hover(
-                                            row,
-                                            format!("settings-nav-{label_key}"),
-                                            &theme,
-                                            Hover::wash(&theme),
-                                        )
-                                    };
+                                    let row = crate::ui::tab::NavigationItem::new(
+                                        row,
+                                        name,
+                                        theme,
+                                        Hover::wash(&theme),
+                                        selected,
+                                        theme.selected_wash(),
+                                    );
                                     if group_start {
                                         div()
                                             .flex_none()
@@ -916,7 +911,9 @@ impl OrbitApp {
                         "settings.search",
                         self.settings_search_results(theme, this.clone(), cx),
                     )
-                } else if self.settings_section == SettingsSection::Skills {
+                } else if self.settings_section == SettingsSection::Skills
+                    && self.settings_machine.is_none()
+                {
                     (
                         "settings.skills",
                         self.render_skills_page(theme, this.clone(), cx),
@@ -1014,6 +1011,7 @@ impl OrbitApp {
                     .track_scroll(&self.settings_content_scroll)
                     .child(
                         div()
+                            .debug_selector(|| format!("settings-body-{:?}", self.settings_section))
                             .w_full()
                             .px(DynamicSpacing::Base24.px(&theme))
                             .pt(DynamicSpacing::Base20.px(&theme))
@@ -1405,15 +1403,40 @@ impl OrbitApp {
             SettingsSection::Agent => self.agent_rows(theme, this.clone(), cx),
             SettingsSection::Worktrees => self.worktree_settings_rows(theme, this.clone(), cx),
             SettingsSection::GitAccounts => self.git_accounts_rows(theme, this.clone(), cx),
-            // Rendered by `skills_ui::render_skills_page`, not the card body.
-            SettingsSection::Skills => Vec::new(),
+            // Rendered by `skills_ui::render_skills_page`, not the card body,
+            // unless a host is selected: that page is a read-only inventory.
+            SettingsSection::Skills => match self.settings_machine_host() {
+                Some(host) => self.remote_machine_rows(&host, theme),
+                None => match self.settings_machine.as_deref() {
+                    Some(name) => self.remote_machine_unavailable_rows(name, theme),
+                    None => Vec::new(),
+                },
+            },
             // Rendered by `subagents_ui::render_subagents_page`.
             SettingsSection::Subagents => Vec::new(),
-            SettingsSection::Permissions => self.permissions_rows(theme, this.clone(), cx),
-            SettingsSection::Plugins => self.plugin_rows(theme, this.clone(), cx),
+            SettingsSection::Permissions => match self.settings_machine_host() {
+                Some(host) => self.remote_machine_rows(&host, theme),
+                None => match self.settings_machine.as_deref() {
+                    Some(name) => self.remote_machine_unavailable_rows(name, theme),
+                    None => self.permissions_rows(theme, this.clone(), cx),
+                },
+            },
+            SettingsSection::Plugins => match self.settings_machine_host() {
+                Some(host) => self.remote_machine_rows(&host, theme),
+                None => match self.settings_machine.as_deref() {
+                    Some(name) => self.remote_machine_unavailable_rows(name, theme),
+                    None => self.plugin_rows(theme, this.clone(), cx),
+                },
+            },
             // The MCP page's rows are owned by `mcp_ui`; it needs the cursor
             // and filter state that lives beside the manager.
-            SettingsSection::Mcp => self.mcp_rows(theme, this.clone(), cx),
+            SettingsSection::Mcp => match self.settings_machine_host() {
+                Some(host) => self.remote_machine_rows(&host, theme),
+                None => match self.settings_machine.as_deref() {
+                    Some(name) => self.remote_machine_unavailable_rows(name, theme),
+                    None => self.mcp_rows(theme, this.clone(), cx),
+                },
+            },
             SettingsSection::RemoteHosts => self.remote_hosts_rows(theme, this.clone()),
             SettingsSection::Appearance => self.appearance_rows(theme, this.clone(), cx),
             SettingsSection::Providers => match self.providers_remote_host() {
@@ -1489,8 +1512,25 @@ impl OrbitApp {
                     None => vec![self.provider_toolbar(theme, this, cx)],
                 },
             },
-            SettingsSection::Plugins => vec![self.plugin_toolbar(theme, this, cx)],
-            SettingsSection::Mcp => vec![self.mcp_toolbar(theme, this, cx)],
+            SettingsSection::Permissions
+            | SettingsSection::Skills
+            | SettingsSection::Plugins
+            | SettingsSection::Mcp => {
+                let mut rows = Vec::new();
+                if let Some(selector) = self.settings_machine_selector(theme, this.clone()) {
+                    rows.push(selector);
+                }
+                if let Some(host) = self.settings_machine_host() {
+                    rows.push(self.remote_machine_toolbar(&host, theme, this));
+                } else if self.settings_machine.is_none() {
+                    match self.settings_section {
+                        SettingsSection::Plugins => rows.push(self.plugin_toolbar(theme, this, cx)),
+                        SettingsSection::Mcp => rows.push(self.mcp_toolbar(theme, this, cx)),
+                        _ => {}
+                    }
+                }
+                rows
+            }
             SettingsSection::RemoteHosts => vec![self.remote_hosts_toolbar(theme, this)],
             SettingsSection::GitAccounts => vec![self.git_accounts_toolbar(theme, this)],
             _ => Vec::new(),
@@ -1530,7 +1570,6 @@ impl OrbitApp {
             .size(ButtonSize::Large)
             .faded(&theme, |button| {
                 button
-                    .when(self.models_refreshing, |button| button.opacity(0.6))
                     .on_mouse_up(MouseButton::Left, {
                         let this = this.clone();
                         move |_, _, cx| {
@@ -1824,12 +1863,7 @@ impl OrbitApp {
             ));
         }
         if !package.installed {
-            badges = badges.child(self.provider_badge(
-                &tr!("settings.not_installed"),
-                theme.error,
-                theme.error.opacity(0.12),
-                theme,
-            ));
+            badges = badges.child(Badge::error(tr!("settings.not_installed"), &theme).render(&theme));
         }
         if !package.enabled {
             badges = badges.child(self.provider_badge(
@@ -2260,7 +2294,6 @@ impl OrbitApp {
             .size(ButtonSize::Large)
             .faded(&theme, |button| {
                 button
-                    .when(self.providers_refreshing, |button| button.opacity(0.6))
                     .on_mouse_up(MouseButton::Left, {
                         let this = this.clone();
                         move |_, _, cx| {
@@ -2440,44 +2473,10 @@ impl OrbitApp {
         // ── credential-changed banner ──
         if self.provider_auth_dirty {
             rows.push(
-                div()
-                    .w_full()
-                    .bg(theme.accent.opacity(0.1))
-                    .border_1()
-                    .border_color(theme.accent.opacity(0.35))
-                    .rounded(panel::RADIUS.px(&theme))
-                    .px(DynamicSpacing::Base12.px(&theme))
-                    .py(DynamicSpacing::Base08.px(&theme))
-                    .flex()
-                    .items_center()
-                    .gap(DynamicSpacing::Base08.px(&theme))
-                    .child(icon(
-                        "icons/info.svg",
-                        IconSize::Medium.px(&theme),
-                        theme.accent_text,
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(DynamicSpacing::Base02.px(&theme))
-                            .child(
-                                div()
-                                    .text_size(TextSize::Small.px(&theme))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text_primary)
-                                    .child(tr!("settings.credentials_changed")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(TextSize::Small.px(&theme))
-                                    .text_color(theme.text_secondary)
-                                    .child(tr!("settings.restart_pi_credentials_hint")),
-                            ),
-                    )
-                    .child(self.provider_button(
+                Banner::new(BannerTone::Info)
+                    .title(tr!("settings.credentials_changed"))
+                    .detail(tr!("settings.restart_pi_credentials_hint"))
+                    .action(self.provider_button(
                         "providers-apply".into(),
                         &tr!("settings.restart_pi"),
                         ButtonVariant::Primary,
@@ -2485,7 +2484,7 @@ impl OrbitApp {
                         this.clone(),
                         ProviderAction::Restart,
                     ))
-                    .into_any_element(),
+                    .render_compact(&theme),
             );
         }
 
@@ -2974,12 +2973,7 @@ impl OrbitApp {
                     .child(tr!("settings.usage")),
             );
         if let Some(plan) = &report.plan {
-            head = head.child(self.provider_badge(
-                plan,
-                theme.accent_text,
-                theme.accent.opacity(0.12),
-                theme,
-            ));
+            head = head.child(Badge::accent(plan.clone(), &theme).render(&theme));
         }
 
         let mut body = div()
@@ -3231,12 +3225,7 @@ impl OrbitApp {
             )
             .child(status);
         if view.custom {
-            title = title.child(self.provider_badge(
-                &tr!("settings.provider_custom"),
-                theme.accent_text,
-                theme.accent.opacity(0.12),
-                theme,
-            ));
+            title = title.child(Badge::accent(tr!("settings.provider_custom"), &theme).render(&theme));
         }
 
         // One quiet line: id, catalog size (when no model count states it),
@@ -3671,7 +3660,7 @@ impl OrbitApp {
             .overflow_y_scroll()
             // GPUI's overflow handler does not consume the wheel event; keep
             // it from scrolling the settings page as well, even at the ends.
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(chips);
 
         let ids: Vec<(String, String)> = models
@@ -4735,7 +4724,9 @@ impl OrbitApp {
                     .flex()
                     .items_center()
                     .gap(DynamicSpacing::Base04.px(&theme))
-                    .children(keys.iter().map(|key| keycap(key, theme)))
+                    .children(keys.iter().map(|key| {
+                        chord_keycap(key.to_string(), DynamicSpacing::Base06, &theme)
+                    }))
                     .into_any_element(),
             ),
         )
@@ -8095,7 +8086,7 @@ impl OrbitApp {
                             app.settings_filter
                                 .update(cx, |filter, cx| filter.clear(cx));
                             let handle = app.settings_filter.read(cx).focus_handle(cx);
-                            window.focus(&handle);
+                            window.focus(&handle, cx);
                         }
                         cx.notify();
                     });
@@ -8305,7 +8296,7 @@ impl OrbitApp {
             .w_full()
             .debug_selector(|| "settings-select-list".to_string())
             .h(list_h)
-            .track_scroll(self.settings_select_scroll.clone())
+            .track_scroll(&self.settings_select_scroll)
             .py(list_pad_y)
             .into_any_element()
         };
@@ -8373,7 +8364,7 @@ impl OrbitApp {
                 .right_0()
                 .size(px(0.))
                 .child(anchored_popover_in_window(
-                    Corner::TopRight,
+                    Anchor::TopRight,
                     point(px(0.), size.height(&theme) + popover::MENU_OFFSET),
                     popup,
                     "anchored_popover_in_window-in-11",
@@ -8738,12 +8729,12 @@ impl OrbitApp {
         self.open_settings(cx);
     }
 
-    pub(super) fn focus_settings_back(&mut self, window: &mut Window, cx: &App) {
+    pub(super) fn focus_settings_back(&mut self, window: &mut Window, cx: &mut App) {
         if !self.settings_open {
             self.settings_return_focus
                 .capture(&self.settings_back_focus, window, cx);
         }
-        window.focus(&self.settings_back_focus);
+        window.focus(&self.settings_back_focus, cx);
     }
 
     /// App-menu “About Orbit Pi”: the same surface Settings → About owns, so
@@ -8929,14 +8920,24 @@ impl OrbitApp {
                 self.refresh_auth();
                 self.providers_section_opened(cx);
             }
-            SettingsSection::Skills => self.refresh_skills(cx),
+            SettingsSection::Skills => {
+                self.refresh_skills(cx);
+                self.settings_machine_opened(cx);
+            }
             SettingsSection::Subagents => self.refresh_subagents(cx),
-            SettingsSection::Permissions => self.refresh_permissions(cx),
+            SettingsSection::Permissions => {
+                self.refresh_permissions(cx);
+                self.settings_machine_opened(cx);
+            }
             SettingsSection::Plugins => {
                 self.plugin_result = None;
                 self.refresh_plugins(cx);
+                self.settings_machine_opened(cx);
             }
-            SettingsSection::Mcp => self.mcp_section_opened(cx),
+            SettingsSection::Mcp => {
+                self.mcp_section_opened(cx);
+                self.settings_machine_opened(cx);
+            }
             SettingsSection::RemoteHosts => self.remote_hosts_section_opened(cx),
             _ => {}
         }
@@ -9354,7 +9355,7 @@ impl OrbitApp {
                 .with_placeholder("sk-…")
         });
         let focus = key.read(cx).focus_handle(cx);
-        window.focus(&focus);
+        window.focus(&focus, cx);
         self.provider_key_editor = Some(ProviderKeyEditor {
             provider_id,
             provider_name,
@@ -9603,7 +9604,7 @@ impl OrbitApp {
         } else {
             id_input.read(cx).focus_handle(cx)
         };
-        window.focus(&focus);
+        window.focus(&focus, cx);
         self.provider_editor = Some(ProviderEditor {
             original_id: provider_id,
             in_catalog,
@@ -10077,25 +10078,6 @@ fn apply_wallpaper_slider_at(
     this.update(cx, |app, cx| app.set_wallpaper(settings, cx));
 }
 
-/// A keyboard chord painted as a keycap chip: the same 22px pill the command
-/// palette uses, so a shortcut reads identically wherever Orbit shows one.
-fn keycap(label: &str, theme: Theme) -> AnyElement {
-    div()
-        .h(ButtonSize::Default.height(&theme))
-        .min_w(px(28.))
-        .px(DynamicSpacing::Base06.px(&theme))
-        .rounded(Radius::Large.px(&theme))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(theme.overlay_strong)
-        .text_size(TextSize::Small.px(&theme))
-        .text_color(theme.text_muted)
-        .child(label.to_string())
-        .into_any_element()
-}
-
 /// Whether a catalog model survives the Models page's search, favorites, and
 /// provider filters. Shared by the grid and the toolbar's live count so the
 /// two can never disagree.
@@ -10434,7 +10416,7 @@ mod about_banner_tests {
             })
         });
         let viewport = gpui::size(px(960.), px(640.));
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
 
         let title = cx.debug_bounds("settings-page-title").expect("the name");
         let mark = cx.debug_bounds("about-identity-mark").expect("the mark");
@@ -10485,7 +10467,7 @@ mod about_banner_tests {
             })
         });
         let viewport = cx.update(|window, _| window.viewport_size());
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
 
         assert!(cx.debug_bounds("about-star-banner").is_none());
         assert!(cx.debug_bounds("about-star-toggle").is_some());

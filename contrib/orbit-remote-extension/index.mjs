@@ -1,0 +1,27 @@
+// This entry runs on the host. Never use forwarded local extension paths,
+// credentials, account routes or Settings → Subagents state for delegation.
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import title from './assets/title/index.js';
+import quota from './assets/quota/index.js';
+import subagents from './assets/subagents/index.js';
+
+export default async function activate(pi) {
+  const home = os.homedir();
+  const guardrails = ['remote-guard', 'remote-workflow'].map(dir =>
+    path.join(home, '.orbit-pi', dir, 'index.js'));
+  subagents(pi, {
+    home,
+    entryPath: path.join(home, '.orbit-pi', path.basename(path.dirname(fileURLToPath(import.meta.url))), 'index.js'),
+    userDir: process.env.PI_CODING_AGENT_DIR
+      ? path.join(process.env.PI_CODING_AGENT_DIR, 'agents') : undefined,
+    env: {
+      ...process.env,
+      ORBIT_BUNDLED_EXTENSIONS: JSON.stringify(guardrails),
+      ORBIT_SUBAGENT_STATUS_TOKEN: '',
+    },
+  });
+  title(pi);
+  await quota(pi);
+}

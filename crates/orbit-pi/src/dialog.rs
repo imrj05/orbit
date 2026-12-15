@@ -401,11 +401,11 @@ impl Render for Dialog {
                     let forward = stops.clone();
                     let backward = stops.clone();
                     card = card
-                        .on_action(move |_: &crate::FocusNext, window, _| {
-                            focus_ring(&forward, false, window);
+                        .on_action(move |_: &crate::FocusNext, window, cx| {
+                            focus_ring(&forward, false, window, cx);
                         })
-                        .on_action(move |_: &crate::FocusPrev, window, _| {
-                            focus_ring(&backward, true, window);
+                        .on_action(move |_: &crate::FocusPrev, window, cx| {
+                            focus_ring(&backward, true, window, cx);
                         })
                         .child(self.render_confirm(stops, theme, cx));
                 }
@@ -930,7 +930,7 @@ mod tests {
                 cx,
             )
         });
-        cx.update(|window, cx| window.focus(&dialog.read(cx).focus_handle(cx)));
+        cx.update(|window, cx| window.focus(&dialog.read(cx).focus_handle(cx), cx));
         cx.run_until_parked();
         (cx, answer)
     }
@@ -1042,7 +1042,7 @@ mod tests {
         };
         let _ = cx.draw(point(px(0.), px(0.)), size(px(800.), px(600.)), |_, cx| {
             let on_respond = Box::new(|_: DialogResponse, _: &mut Window, _: &mut App| {});
-            cx.new(|cx| Dialog::new(request, on_respond, cx))
+            cx.new(|cx| Dialog::new(request, on_respond, cx)).into_element()
         });
         let card = cx
             .debug_bounds("dialog-card")

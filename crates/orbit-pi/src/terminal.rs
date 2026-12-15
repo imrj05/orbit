@@ -49,7 +49,7 @@ use gpui::{
     ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Focusable, Font, FontFallbacks,
     FontFeatures, FontStyle, FontWeight, Hsla, IntoElement, Keystroke, MouseButton, MouseDownEvent,
     MouseMoveEvent, ParentElement, Pixels, Point, Render, Rgba, ScrollDelta, ScrollHandle,
-    ScrollWheelEvent, SharedString, StrikethroughStyle, Styled, Task, TextRun, UnderlineStyle,
+    ScrollEvent, SharedString, StrikethroughStyle, Styled, Task, TextRun, UnderlineStyle,
     Window,
 };
 
@@ -399,6 +399,8 @@ impl TerminalSession {
         )));
 
         let mut options = tty::Options {
+            #[cfg(windows)]
+            escape_args: shell == std::path::Path::new("ssh"),
             shell: Some(Shell::new(shell.to_string_lossy().into_owned(), args)),
             working_directory: Some(working_directory.to_path_buf()),
             drain_on_exit: false,
@@ -755,9 +757,6 @@ fn prepare_grid(
             if flags.contains(Flags::DIM) {
                 fg = fg.opacity(0.7);
             }
-            if flags.contains(Flags::HIDDEN) {
-                fg = bg;
-            }
 
             let mut background = (bg != default_bg).then_some(bg);
             if selection
@@ -765,11 +764,16 @@ fn prepare_grid(
                 .is_some_and(|range| cell_selected(range, cell_point))
             {
                 background = Some(theme.selection);
+                fg = theme.selection_fg;
             }
 
             if solid_cursor && cell_point == cursor.point {
                 background = Some(palette.cursor);
                 fg = default_bg;
+            }
+            // Neither selection nor the block cursor should reveal concealed text.
+            if flags.contains(Flags::HIDDEN) {
+                fg = background.unwrap_or(default_bg);
             }
 
             let style = CellStyle {
@@ -1019,6 +1023,14 @@ pub(crate) fn encode_key(keystroke: &Keystroke, mode: TermMode) -> Option<Vec<u8
 
 // ── view ───────────────────────────────────────────────────────────────────
 
+/// Keep SSH argv with the tab: restart must not follow the current chat or
+/// silently replace a disconnected server with a local shell.
+#[derive(Clone)]
+struct RemoteShell {
+    target: orbit_rpc::remote::RemoteTarget,
+    args: Vec<String>,
+}
+
 /// The terminal surface: one shell plus everything needed to draw and drive
 /// it. Owned by [`TerminalPanel`], which keeps it alive while the panel is
 /// closed so the shell's state survives a toggle.
@@ -1027,6 +1039,7 @@ pub struct TerminalView {
     error: Option<String>,
     focus_handle: FocusHandle,
     title: Option<String>,
+    remote: Option<RemoteShell>,
     /// The directory this shell was started in. The tab strip labels the tab
     /// from it, a tooltip shows it, and a restart lands in the same place
     /// rather than wherever the process happens to have `cd`-ed to.
@@ -1054,15 +1067,28 @@ pub struct TerminalView {
 
 impl TerminalView {
     pub fn new(working_directory: PathBuf, cx: &mut Context<Self>) -> Self {
-        Self::with_command(working_directory, None, cx)
+        Self::start(working_directory, default_shell(), None, cx)
     }
 
     /// A tab whose shell runs `command` (`$SHELL -l -c <command>`) instead of
     /// an interactive prompt — e.g. pi's sign-in on a remote host over
     /// `ssh -t`. The tab shows the command's exit like any shell's.
-    pub fn with_command(
+    fn with_command(working_directory: PathBuf, command: String, cx: &mut Context<Self>) -> Self {
+        let (shell, mut args) = default_shell();
+        args.push(if cfg!(windows) { "/K" } else { "-c" }.into());
+        args.push(command);
+        Self::start(working_directory, (shell, args), None, cx)
+    }
+
+    fn ssh(directory: PathBuf, remote: RemoteShell, cx: &mut Context<Self>) -> Self {
+        let program = (PathBuf::from("ssh"), remote.args.clone());
+        Self::start(directory, program, Some(remote), cx)
+    }
+
+    fn start(
         working_directory: PathBuf,
-        command: Option<String>,
+        (shell, args): (PathBuf, Vec<String>),
+        remote: Option<RemoteShell>,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
@@ -1072,19 +1098,6 @@ impl TerminalView {
         let initial_palette = Palette::from_theme(theme::get(cx));
         // Resolved once, here: the tab's mark and the shell the PTY actually
         // runs come from the same answer, so they cannot disagree.
-        let (shell, mut args) = default_shell();
-        if let Some(command) = command {
-            #[cfg(not(windows))]
-            {
-                args.push("-c".to_owned());
-                args.push(command);
-            }
-            #[cfg(windows)]
-            {
-                args.push("/K".to_owned());
-                args.push(command);
-            }
-        }
         let profile = ShellProfile::of(&shell);
 
         // Build the session off the UI thread, then poll it: alacritty's event
@@ -1125,6 +1138,7 @@ impl TerminalView {
             error: None,
             focus_handle,
             title: None,
+            remote,
             directory: working_directory,
             profile,
             active: false,
@@ -1169,11 +1183,19 @@ impl TerminalView {
 
     /// The shell profile mark the tab chip draws before the label.
     pub fn profile_icon(&self) -> &'static str {
+        if self.remote.is_some() {
+            return "icons/server-stack.svg";
+        }
         self.profile.icon()
     }
 
     /// `zsh — ~/Personal/orbit`: what the tab runs, where it started.
     pub fn tooltip(&self) -> String {
+        if let Some(remote) = &self.remote {
+            let target = &remote.target;
+            let port = target.port.map(|p| format!(":{p}")).unwrap_or_default();
+            return format!("SSH {}{port} — {}", target.host, target.dir);
+        }
         format!(
             "{} — {}",
             self.profile.name(),
@@ -1185,6 +1207,9 @@ impl TerminalView {
     /// command, the way every terminal names its tabs), else the folder the
     /// shell runs in. Never empty, so a tab always reads as something.
     pub fn label(&self) -> SharedString {
+        if let Some(remote) = &self.remote {
+            return remote.target.host.clone().into();
+        }
         if let Some(title) = self.title.as_deref().filter(|title| !title.is_empty()) {
             return SharedString::from(title.to_owned());
         }
@@ -1368,7 +1393,7 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         if event.button != MouseButton::Left {
             return;
         }
@@ -1404,7 +1429,7 @@ impl TerminalView {
         self.selecting = false;
     }
 
-    fn on_scroll(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let lines = match event.delta {
             ScrollDelta::Lines(delta) => delta.y,
             ScrollDelta::Pixels(delta) => {
@@ -1447,6 +1472,7 @@ impl TerminalView {
             error: None,
             focus_handle: cx.focus_handle().tab_stop(true),
             title: None,
+            remote: None,
             directory: std::env::temp_dir(),
             profile: ShellProfile::Other,
             active: true,
@@ -1505,7 +1531,7 @@ impl Render for TerminalView {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_scroll_wheel(cx.listener(Self::on_scroll))
+            .on_scroll(cx.listener(Self::on_scroll))
             .child(body)
     }
 }
@@ -1630,8 +1656,10 @@ impl TerminalView {
                         state.origin.x,
                         state.origin.y + state.cell_height * row as f32,
                     );
-                    let _ = line.paint_background(origin, state.cell_height, window, cx);
-                    let _ = line.paint(origin, state.cell_height, window, cx);
+                    let _ = line.paint_background(
+                        origin, state.cell_height, gpui::TextAlign::Left, None, window, cx,
+                    );
+                    let _ = line.paint(origin, state.cell_height, gpui::TextAlign::Left, None, window, cx);
                 }
                 if let Some((paint, rect)) = state.cursor {
                     let thickness = px(2.);
@@ -1920,7 +1948,7 @@ impl TerminalPanel {
                 // the keyboard back in it.
                 Some(terminal) => {
                     self.sync_active(true, cx);
-                    window.focus(&terminal.read(cx).handle());
+                    window.focus(&terminal.read(cx).handle(), cx);
                 }
                 None => self.new_tab(window, cx),
             }
@@ -1939,15 +1967,7 @@ impl TerminalPanel {
     pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let directory = self.spawn_directory();
         let terminal = cx.new(|cx| TerminalView::new(directory, cx));
-        self.tabs.push(terminal.clone());
-        self.active = self.tabs.len() - 1;
-        self.open = true;
-        // The tab that was visible stops asking for frames; its shell keeps
-        // running and keeps draining into its own grid.
-        self.sync_active(true, cx);
-        window.focus(&terminal.read(cx).handle());
-        self.tab_scroll.scroll_to_item(self.active);
-        cx.notify();
+        self.open_tab(terminal, window, cx);
     }
 
     /// Open a tab running `command` (see [`TerminalView::with_command`]) and
@@ -1959,12 +1979,34 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) {
         let directory = self.spawn_directory();
-        let terminal = cx.new(|cx| TerminalView::with_command(directory, Some(command), cx));
+        let terminal = cx.new(|cx| TerminalView::with_command(directory, command, cx));
+        self.open_tab(terminal, window, cx);
+    }
+
+    pub fn new_remote_tab(
+        &mut self,
+        target: orbit_rpc::remote::RemoteTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let args = orbit_rpc::remote::remote_shell_args(&target)?;
+        let directory = home_dir().unwrap_or_else(|| self.spawn_directory());
+        let terminal = cx.new(|cx| TerminalView::ssh(directory, RemoteShell { target, args }, cx));
+        self.open_tab(terminal, window, cx);
+        Ok(())
+    }
+
+    fn open_tab(
+        &mut self,
+        terminal: Entity<TerminalView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.tabs.push(terminal.clone());
         self.active = self.tabs.len() - 1;
         self.open = true;
         self.sync_active(true, cx);
-        window.focus(&terminal.read(cx).handle());
+        window.focus(&terminal.read(cx).handle(), cx);
         self.tab_scroll.scroll_to_item(self.active);
         cx.notify();
     }
@@ -1993,7 +2035,7 @@ impl TerminalPanel {
         self.active = self.active.min(self.tabs.len() - 1);
         self.sync_active(true, cx);
         if let Some(terminal) = self.active_terminal() {
-            window.focus(&terminal.read(cx).handle());
+            window.focus(&terminal.read(cx).handle(), cx);
         }
         self.tab_scroll.scroll_to_item(self.active);
         cx.notify();
@@ -2012,7 +2054,7 @@ impl TerminalPanel {
         self.active = index;
         self.sync_active(true, cx);
         if let Some(terminal) = self.active_terminal() {
-            window.focus(&terminal.read(cx).handle());
+            window.focus(&terminal.read(cx).handle(), cx);
         }
         self.tab_scroll.scroll_to_item(self.active);
         cx.notify();
@@ -2050,7 +2092,11 @@ impl TerminalPanel {
             return;
         };
         let directory = index.read(cx).directory().to_path_buf();
-        let terminal = cx.new(|cx| TerminalView::new(directory, cx));
+        let remote = index.read(cx).remote.clone();
+        let terminal = cx.new(|cx| match remote {
+            Some(remote) => TerminalView::ssh(directory, remote, cx),
+            None => TerminalView::new(directory, cx),
+        });
         self.tabs[self.active] = terminal;
         self.sync_active(true, cx);
         // A short spin on the header button: the fresh shell usually starts in
@@ -2093,7 +2139,7 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) {
         if let Some(terminal) = self.active_terminal() {
-            window.focus(&terminal.read(cx).handle());
+            window.focus(&terminal.read(cx).handle(), cx);
         }
     }
 
@@ -2680,12 +2726,12 @@ mod tests {
 
     #[test]
     fn prepare_grid_paints_the_selection() {
-        let palette = test_palette();
         let theme = Theme::for_id(theme::ThemeId::Orbit);
+        let palette = Palette::from_theme(&theme);
         let font = test_font();
         let mut term = test_term(10, 2);
         let mut processor: Processor = Processor::new();
-        processor.advance(&mut term, b"hello");
+        processor.advance(&mut term, b"\x1b[31;44mhe\x1b[2;7mllo");
 
         // Columns 1..=2 on the first line. The end anchor's `Side` decides
         // whether the cell under the cursor is included: `Left` stops before
@@ -2698,16 +2744,36 @@ mod tests {
 
         let prepared = prepare_grid(&term, &palette, &theme, &font, true, true);
         let row = &prepared.rows[0];
-        let selected = row
-            .runs
-            .iter()
-            .filter(|run| run.background_color == Some(theme.selection))
-            .map(|run| run.len)
-            .sum::<usize>();
-        assert_eq!(
-            selected, 2,
-            "exactly the selected cells take the selection wash"
-        );
+        assert_eq!(row.runs[0].len, 1);
+        assert_eq!(row.runs[0].color, palette.ansi[1]);
+        assert_eq!(row.runs[0].background_color, Some(palette.ansi[4]));
+        let selected = &row.runs[1];
+        assert_eq!(selected.len, 2, "selection spans the ANSI style change");
+        assert_eq!(selected.color, theme.selection_fg);
+        assert_eq!(selected.background_color, Some(theme.selection));
+    }
+
+    #[test]
+    fn prepare_grid_keeps_hidden_text_concealed_under_selection_and_cursor() {
+        let theme = Theme::for_id(theme::ThemeId::Orbit);
+        let palette = Palette::from_theme(&theme);
+        let font = test_font();
+        let mut term = test_term(10, 2);
+        let mut processor: Processor = Processor::new();
+        processor.advance(&mut term, b"\x1b[8;44mabc\x08");
+        let start = TermPoint::new(Line(0), Column(1));
+        let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+        selection.update(TermPoint::new(Line(0), Column(2)), Side::Right);
+        term.selection = Some(selection);
+
+        let prepared = prepare_grid(&term, &palette, &theme, &font, true, true);
+        let runs = &prepared.rows[0].runs;
+        let backgrounds = [palette.ansi[4], theme.selection, palette.cursor];
+        for (run, background) in runs[..3].iter().zip(backgrounds) {
+            assert_eq!(run.len, 1);
+            assert_eq!(run.background_color, Some(background));
+            assert_eq!(run.color, background);
+        }
     }
 
     #[test]
@@ -2904,6 +2970,45 @@ mod tests {
         panic!("shell output never reached the grid; screen was:\n{screen}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires a verified SSH alias with key authentication"]
+    fn live_remote_terminal_starts_in_the_session_directory() {
+        let target = orbit_rpc::remote::RemoteTarget {
+            host: std::env::var("ORBIT_TEST_SSH_HOST").expect("set ORBIT_TEST_SSH_HOST"),
+            port: None,
+            dir: "/tmp".into(),
+        };
+        let mut args = vec![
+            "-oBatchMode=yes".into(),
+            "-oStrictHostKeyChecking=yes".into(),
+            "-oClearAllForwardings=yes".into(),
+        ];
+        args.extend(orbit_rpc::remote::remote_shell_args(&target).unwrap());
+        let session = TerminalSession::with_shell(
+            &std::env::temp_dir(),
+            100,
+            24,
+            test_palette(),
+            std::path::Path::new("ssh"),
+            args,
+        )
+        .expect("spawn SSH in the terminal PTY");
+        session.write(b" printf 'ORBIT:%s\\n' \"$PWD\"\r".to_vec());
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            let screen: String = session.term.lock().renderable_content().display_iter
+                .map(|cell| cell.c)
+                .collect();
+            if screen.contains("ORBIT:/tmp") {
+                session.write(b" exit\r".to_vec());
+                return;
+            }
+        }
+        panic!("remote shell did not report the expected directory");
+    }
+
     /// End-to-end through GPUI: a real grid is shaped and painted into a real
     /// window. This is the only test that runs the canvas prepaint (PTY
     /// resize + `shape_line`) and paint (`paint_background`, `paint`,
@@ -2911,8 +3016,7 @@ mod tests {
     #[cfg(unix)]
     #[gpui::test]
     fn typing_reaches_the_shell(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
-        cx.update(|_, cx| cx.set_global(Theme::for_id(theme::ThemeId::Orbit)));
+        cx.update(|cx| cx.set_global(Theme::for_id(theme::ThemeId::Orbit)));
 
         // `cat` echoes stdin verbatim, so anything that reaches the PTY comes
         // back on the grid — a keystroke that never arrives leaves it empty.
@@ -2926,24 +3030,13 @@ mod tests {
         )
         .expect("spawn cat");
         let term = session.term.clone();
-        let view = cx.new(|cx| TerminalView::with_session(session, cx));
-
-        let element = view.clone();
-        cx.draw(
-            point(px(0.), px(0.)),
-            size(px(400.), px(160.)),
-            move |_, _| element.clone(),
-        );
-        cx.update(|window, cx| view.read(cx).handle().focus(window));
+        let (view, cx) = cx.add_window_view(|_, cx| TerminalView::with_session(session, cx));
+        cx.simulate_resize(size(px(400.), px(160.)));
+        cx.update(|window, cx| view.read(cx).handle().focus(window, cx));
         // A frame must land between focusing and typing: the focus handle is
         // registered while the grid prepaints, and key dispatch resolves it
         // against the rendered frame.
-        let element = view.clone();
-        cx.draw(
-            point(px(0.), px(0.)),
-            size(px(400.), px(160.)),
-            move |_, _| element.clone(),
-        );
+        cx.run_until_parked();
         cx.simulate_keystrokes("o r b i t");
 
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -2965,6 +3058,38 @@ mod tests {
 
     /// The production path: `TerminalPanel::toggle` (what ⌘J calls) creates the
     /// view, focuses it, and the grid receives keystrokes through the panel's
+    #[cfg(unix)]
+    #[gpui::test]
+    fn remote_terminal_keeps_its_target_after_title_change_and_restart(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|_, cx| cx.set_global(Theme::for_id(theme::ThemeId::Orbit)));
+        let panel = cx.new(TerminalPanel::new);
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                let remote = RemoteShell {
+                    target: orbit_rpc::remote::RemoteTarget {
+                        host: "dev@server".into(),
+                        port: Some(2222),
+                        dir: "/srv/project".into(),
+                    },
+                    // Exercise the SSH tab without making a network connection.
+                    args: vec!["-V".into()],
+                };
+                let tab = cx.new(|cx| TerminalView::ssh(std::env::temp_dir(), remote, cx));
+                tab.update(cx, |view, _| view.title = Some("local".into()));
+                panel.open_tab(tab, window, cx);
+                assert_eq!(panel.tabs[0].read(cx).label().as_ref(), "dev@server");
+                panel.set_workspace(Some(std::env::temp_dir()), cx);
+                panel.restart(cx);
+                let view = panel.tabs[0].read(cx);
+                assert_eq!(view.tooltip(), "SSH dev@server:2222 — /srv/project");
+                assert_eq!(view.profile_icon(), "icons/server-stack.svg");
+                panel.close_tab(0, window, cx);
+                assert!(!panel.is_open());
+            })
+        });
+    }
+
     /// A command tab (server sign-in) opens the panel, becomes the active tab
     /// and runs its command, not a bare prompt.
     #[cfg(unix)]
@@ -2991,33 +3116,23 @@ mod tests {
     #[cfg(unix)]
     #[gpui::test]
     fn opening_the_panel_and_typing_reaches_the_shell(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
-        cx.update(|_, cx| cx.set_global(Theme::for_id(theme::ThemeId::Orbit)));
+        cx.update(|cx| cx.set_global(Theme::for_id(theme::ThemeId::Orbit)));
         // The app's real keymap: a global binding that matched typed letters
         // would swallow them here exactly as it does in the running app.
-        cx.update(|_, cx| crate::bind_keys(cx));
+        cx.update(crate::bind_keys);
 
-        let panel = cx.new(TerminalPanel::new);
+        let (panel, cx) = cx.add_window_view(|_, cx| TerminalPanel::new(cx));
+        cx.simulate_resize(size(px(400.), px(200.)));
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 panel.set_workspace(Some(std::env::temp_dir()), cx)
             })
         });
-        let p = panel.clone();
-        cx.draw(
-            point(px(0.), px(0.)),
-            size(px(400.), px(200.)),
-            move |_, _| p.clone(),
-        );
+        cx.run_until_parked();
 
         // Open it the way ⌘J does: create the view and focus it.
         cx.update(|window, cx| panel.update(cx, |panel, cx| panel.toggle(window, cx)));
-        let p = panel.clone();
-        cx.draw(
-            point(px(0.), px(0.)),
-            size(px(400.), px(200.)),
-            move |_, _| p.clone(),
-        );
+        cx.run_until_parked();
 
         // The autostart shell is the login shell; swap in `cat` so the test is
         // deterministic, then type.
@@ -3034,14 +3149,13 @@ mod tests {
         )
         .expect("spawn cat");
         let term = cat.term.clone();
-        cx.update(|_, cx| terminal.update(cx, |view, _| view.session = Some(cat)));
-
-        let p = panel.clone();
-        cx.draw(
-            point(px(0.), px(0.)),
-            size(px(400.), px(200.)),
-            move |_, _| p.clone(),
-        );
+        cx.update(|_, cx| {
+            terminal.update(cx, |view, cx| {
+                view.session = Some(cat);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
         cx.simulate_keystrokes("o r b i t");
 
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -3090,7 +3204,7 @@ mod tests {
                 session.write(b"printf 'GRID%s\\n' -OK\r".to_vec());
                 std::thread::sleep(Duration::from_millis(200));
                 view.update(cx, |view, _| view.session = Some(session));
-                view
+                view.into_element()
             },
         );
 
@@ -3417,6 +3531,7 @@ mod tests {
         assert_eq!(glyph_x(&line, 0), px(0.));
         assert_eq!(glyph_x(&line, 3), cell * 2., "`a` starts after both cells");
         assert_eq!(glyph_x(&line, 4), cell * 3., "`b` follows `a`");
+        assert_eq!(line.width, cell * 4., "the row spans four cells");
     }
 
     #[gpui::test]

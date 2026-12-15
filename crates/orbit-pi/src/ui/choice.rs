@@ -17,7 +17,7 @@ use crate::theme::{
     tokens::{IconSize, Radius, TextSize},
     Theme,
 };
-use crate::ui::chip::{Badge, BadgeFill};
+use crate::ui::chip::Badge;
 use crate::ui::icon::icon;
 use crate::ui::style::control::ControlExt;
 
@@ -141,17 +141,13 @@ impl ChoiceRow {
                     .debug_selector(|| "choice-recommended".to_string())
                     .flex_none()
                     .child(
-                        Badge::new(
-                            tr!("ask.recommended"),
-                            theme.accent_text,
-                            BadgeFill::Solid(theme.accent.opacity(0.14)),
-                        )
-                        .leading(icon(
-                            "icons/star.svg",
-                            IconSize::Indicator.px(theme),
-                            theme.accent_text,
-                        ))
-                        .render(theme),
+                        Badge::accent(tr!("ask.recommended"), theme)
+                            .leading(icon(
+                                "icons/star.svg",
+                                IconSize::Indicator.px(theme),
+                                theme.accent_text,
+                            ))
+                            .render(theme),
                     ),
             );
         }
@@ -293,7 +289,7 @@ mod tests {
             let (view, cx) =
                 cx.add_window_view(|_, _| Probe(label, description, recommended));
             let _ = cx.draw(point(px(0.), px(0.)), gpui::size(px(700.), px(500.)), |_, _| {
-                view.clone()
+                view.clone().into_element()
             });
             let label_bounds = cx.debug_bounds("choice-label").expect("label laid out");
             assert!(

@@ -24,6 +24,7 @@ use super::walk;
 use crate::composer::ComposerInput;
 use crate::git;
 use crate::platform;
+use crate::remote_hosts::RemoteHost;
 use crate::theme::tokens::{
     context_menu, input, popover, ButtonSize, DynamicSpacing, IconSize, TextSize,
 };
@@ -182,6 +183,20 @@ struct DeleteConfirm {
     is_dir: bool,
 }
 
+pub(crate) enum RemoteExplorerRequest {
+    List {
+        host: RemoteHost,
+        generation: u64,
+        show_hidden: bool,
+    },
+    Open {
+        host: RemoteHost,
+        relative: String,
+    },
+}
+
+impl gpui::EventEmitter<RemoteExplorerRequest> for ProjectPanel {}
+
 pub struct ProjectPanel {
     open: bool,
     width: Pixels,
@@ -190,6 +205,9 @@ pub struct ProjectPanel {
     reserve_controls: bool,
     /// The workspace root the panel is showing.
     workspace: Option<PathBuf>,
+    remote: Option<RemoteHost>,
+    remote_mentions: Option<crate::mentions::MentionIndex>,
+    remote_query: Option<(String, Vec<String>)>,
     index: TreeIndex,
     /// Visible rows flattened from `index` + `expanded` + filter.
     rows: Vec<Row>,
@@ -262,6 +280,9 @@ impl ProjectPanel {
                 .clamp(PANEL_MIN_W, PANEL_MAX_W)),
             reserve_controls: false,
             workspace: None,
+            remote: None,
+            remote_mentions: None,
+            remote_query: None,
             index: TreeIndex::default(),
             rows: Vec::new(),
             expanded: HashSet::new(),
@@ -332,12 +353,28 @@ impl ProjectPanel {
         }
     }
 
-    /// The app calls this every render; a changed workspace rebuilds the tree.
+    /// A changed local workspace rebuilds the tree.
     pub fn set_workspace(&mut self, workspace: Option<PathBuf>, cx: &mut Context<Self>) {
-        if self.workspace == workspace {
-            return;
+        if self.remote.is_some() || self.workspace != workspace {
+            self.reset_target(workspace, None, cx);
+        }
+    }
+
+    pub(crate) fn reset_target(
+        &mut self,
+        workspace: Option<PathBuf>,
+        remote: Option<RemoteHost>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.remote != remote {
+            self.loading = false;
         }
         self.workspace = workspace;
+        self.remote = remote;
+        self.remote_mentions = None;
+        self.remote_query = None;
+        self.menu = None;
+        self.header_menu_open = false;
         self.expanded.clear();
         self.index = TreeIndex::default();
         self.rows.clear();
@@ -353,7 +390,9 @@ impl ProjectPanel {
 
     /// The workspace watcher fired (or a run settled): rebuild off-thread.
     pub fn mark_stale(&mut self, cx: &mut Context<Self>) {
-        if self.workspace.is_some() {
+        if self.remote.is_some() {
+            self.reload(cx);
+        } else if self.workspace.is_some() {
             self.stale = true;
             self.ensure_loaded(cx);
         }
@@ -368,7 +407,15 @@ impl ProjectPanel {
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.stale = true;
         self.generation = self.generation.wrapping_add(1);
-        self.ensure_loaded(cx);
+        if self.remote.is_some() {
+            self.loading = false;
+            self.remote_mentions = None;
+            self.remote_query = None;
+        }
+        if self.remote.is_none() || self.open {
+            self.ensure_loaded(cx);
+        }
+        cx.notify();
     }
 
     /// Highlight the file the viewer is showing, and reveal it.
@@ -387,8 +434,77 @@ impl ProjectPanel {
 
     // ── loading ────────────────────────────────────────────────────────
 
+    pub(crate) fn remote_host(&self) -> Option<&RemoteHost> {
+        self.remote.as_ref()
+    }
+
+    /// The tree and composer share a single host listing, even when only
+    /// the composer is visible. Local caches never answer remote queries.
+    pub(crate) fn remote_paths(
+        &mut self,
+        host: &RemoteHost,
+        query: &str,
+        limit: usize,
+        cx: &mut Context<Self>,
+    ) -> Vec<String> {
+        if self.remote.as_ref() != Some(host) {
+            return Vec::new();
+        }
+        self.ensure_loaded(cx);
+        if let Some((previous, hits)) = &self.remote_query {
+            if previous == query {
+                return hits.clone();
+            }
+        }
+        let Some(index) = &self.remote_mentions else {
+            return Vec::new();
+        };
+        let hits = index.query(query, limit);
+        self.remote_query = Some((query.to_owned(), hits.clone()));
+        hits
+    }
+
+    pub(crate) fn finish_remote_list(
+        &mut self,
+        generation: u64,
+        result: Result<(TreeIndex, crate::mentions::MentionIndex), String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.generation != generation || self.remote.is_none() {
+            return;
+        }
+        self.loading = false;
+        self.remote_query = None;
+        match result {
+            Ok((tree, mentions)) => {
+                self.index = tree;
+                self.remote_mentions = Some(mentions);
+                self.error = None;
+            }
+            Err(error) => {
+                self.index = TreeIndex::default();
+                self.remote_mentions = None;
+                self.error = Some(error);
+            }
+        }
+        self.refresh_rows(cx);
+        cx.notify();
+    }
+
     fn ensure_loaded(&mut self, cx: &mut Context<Self>) {
         if !self.stale || self.loading {
+            return;
+        }
+        if let Some(host) = self.remote.clone() {
+            self.stale = false;
+            self.loading = true;
+            self.generation = self.generation.wrapping_add(1);
+            cx.emit(RemoteExplorerRequest::List {
+                host,
+                generation: self.generation,
+                show_hidden: self.show_hidden,
+            });
+            cx.notify();
             return;
         }
         let Some(root) = self.workspace.clone() else {
@@ -423,6 +539,9 @@ impl ProjectPanel {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
+                    if this.remote.is_some() {
+                        return;
+                    }
                     // Superseded while this walk ran. The request that
                     // superseded it could not start — `ensure_loaded` gates on
                     // `loading` — so hand the slot over here.
@@ -492,6 +611,10 @@ impl ProjectPanel {
     }
 
     fn open_file(&mut self, relative: String, cx: &mut Context<Self>) {
+        if let Some(host) = self.remote.clone() {
+            cx.emit(RemoteExplorerRequest::Open { host, relative });
+            return;
+        }
         let Some(root) = self.workspace.clone() else {
             return;
         };
@@ -608,6 +731,9 @@ impl ProjectPanel {
     // ── context menu ───────────────────────────────────────────────────
 
     fn open_menu(&mut self, row: Row, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        if self.remote.is_some() {
+            return;
+        }
         // A right-click anywhere takes focus, so retire any open prompt.
         self.entry = None;
         let is_dir = row.is_dir();
@@ -847,7 +973,7 @@ impl ProjectPanel {
             error: None,
             _sub: sub,
         });
-        input.read(cx).focus(window);
+        input.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
@@ -890,7 +1016,7 @@ impl ProjectPanel {
 
     fn cancel_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.entry.take().is_some() {
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
             cx.notify();
         }
     }
@@ -925,7 +1051,7 @@ impl ProjectPanel {
         self.pending_delete = Some(DeleteConfirm { path, name, is_dir });
         // The prompt opens with the safe choice focused, so a stray Enter
         // cancels instead of deleting.
-        window.focus(&self.delete_cancel_focus);
+        window.focus(&self.delete_cancel_focus, cx);
         cx.notify();
     }
 
@@ -935,7 +1061,7 @@ impl ProjectPanel {
         };
         let handler = self.on_file_op.clone();
         self.notice = None;
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
         handler(
             FileOpRequest::Delete {
@@ -948,7 +1074,7 @@ impl ProjectPanel {
 
     fn cancel_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending_delete.take().is_some() {
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
             cx.notify();
         }
     }
@@ -993,7 +1119,13 @@ impl ProjectPanel {
             .and_then(|path| path.file_name())
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_else(|| tr!("explorer.files"));
-        let subtitle = self.workspace.as_deref().map(crate::skills::display_path);
+        let (title, subtitle) = match &self.remote {
+            Some(host) => (host.name.clone(), Some(host.location())),
+            None => (
+                title,
+                self.workspace.as_deref().map(crate::skills::display_path),
+            ),
+        };
         div()
             .h(px(HEADER_H))
             .flex_none()
@@ -1015,9 +1147,11 @@ impl ProjectPanel {
                     .flex_col()
                     .gap(px(1.))
                     .when_some(
-                        self.workspace
-                            .as_ref()
-                            .map(|path| path.to_string_lossy().into_owned()),
+                        self.remote.as_ref().map(RemoteHost::location).or_else(|| {
+                            self.workspace
+                                .as_ref()
+                                .map(|path| path.to_string_lossy().into_owned())
+                        }),
                         |el, path| el.tip(path),
                     )
                     .child(
@@ -1057,26 +1191,28 @@ impl ProjectPanel {
                         )
                     })),
             )
-            .child(ghost_icon(
-                &theme,
-                "explorer-new-file",
-                "icons/file-plus.svg",
-                theme.text_muted,
-                tr!("explorer.new_file"),
-                cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.start_new_file(window, cx);
-                }),
-            ))
-            .child(ghost_icon(
-                &theme,
-                "explorer-new-folder",
-                "icons/folder-plus.svg",
-                theme.text_muted,
-                tr!("explorer.new_folder"),
-                cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.start_new_folder(window, cx);
-                }),
-            ))
+            .when(self.remote.is_none(), |row| {
+                row.child(ghost_icon(
+                    &theme,
+                    "explorer-new-file",
+                    "icons/file-plus.svg",
+                    theme.text_muted,
+                    tr!("explorer.new_file"),
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.start_new_file(window, cx);
+                    }),
+                ))
+                .child(ghost_icon(
+                    &theme,
+                    "explorer-new-folder",
+                    "icons/folder-plus.svg",
+                    theme.text_muted,
+                    tr!("explorer.new_folder"),
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.start_new_folder(window, cx);
+                    }),
+                ))
+            })
             .child(self.header_menu(theme, cx))
             .child(ghost_icon(
                 &theme,
@@ -1471,7 +1607,7 @@ impl ProjectPanel {
                         this.cancel_entry(window, cx);
                         return;
                     }
-                    window.focus(&this.focus);
+                    window.focus(&this.focus, cx);
                     this.cursor = Some(index);
                     this.activate(index, cx);
                 }))
@@ -1480,7 +1616,7 @@ impl ProjectPanel {
                     cx.listener({
                         let row = row.clone();
                         move |this, event: &MouseDownEvent, window, cx| {
-                            window.focus(&this.focus);
+                            window.focus(&this.focus, cx);
                             this.cursor = Some(index);
                             this.open_menu(row.clone(), event.position, cx);
                         }
@@ -1762,6 +1898,58 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    #[gpui::test]
+    fn remote_index_is_shared_and_late_replies_cannot_replace_it(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|_, app| theme::init(app));
+        let panel = cx.new(|cx| {
+            ProjectPanel::new(
+                Rc::new(|_, _, _| panic!("local open")),
+                Rc::new(|_, _| panic!("local write")),
+                Rc::new(|_| {}),
+                cx,
+            )
+        });
+        let mut host = RemoteHost {
+            name: "vps".into(),
+            ssh: "vps.example".into(),
+            user: None,
+            port: None,
+            dir: "/srv".into(),
+            enabled: true,
+            local_dir: None,
+        };
+        panel.update(cx, |panel, cx| {
+            panel.reset_target(None, Some(host.clone()), cx);
+            assert!(panel.remote_paths(&host, "", 10, cx).is_empty());
+            let previous = panel.generation;
+            panel.toggle(cx);
+            assert_eq!(panel.generation, previous, "reuse the pending @ request");
+            host.dir.push_str("/nested");
+            panel.reset_target(None, Some(host.clone()), cx);
+            let current = panel.generation;
+            panel.finish_remote_list(previous, Err("stale".into()), cx);
+            assert!(panel.loading && panel.error.is_none());
+            let snapshot = walk::Snapshot {
+                dirs: vec![],
+                files: vec!["host.rs".into()],
+                truncated: false,
+            };
+            let mentions = crate::mentions::MentionIndex::build(&[], &snapshot.files);
+            let tree = TreeIndex::build(snapshot, HashMap::new());
+            panel.finish_remote_list(current, Ok((tree, mentions)), cx);
+            assert_eq!(panel.rows[0].path, "host.rs");
+            assert_eq!(panel.remote_paths(&host, "host", 10, cx), ["host.rs"]);
+            assert_eq!(panel.generation, current);
+            panel.activate(0, cx);
+            panel.mark_stale(cx);
+            assert!(panel.remote_paths(&host, "host", 10, cx).is_empty());
+            panel.finish_remote_list(panel.generation, Err("offline".into()), cx);
+            assert!(panel.rows.is_empty());
+            assert_eq!(panel.error.as_deref(), Some("offline"));
+        });
+    }
+
     /// The header's "…" menu toggles, closes with the panel, and the click
     /// that dismissed it from outside cannot reopen it on mouse-up.
     #[gpui::test]
@@ -1897,7 +2085,7 @@ mod tests {
         });
         let drawn = panel.clone();
         cx.draw(gpui::point(px(0.), px(0.)), gpui::size(px(800.), px(600.)), move |_, _| {
-            drawn.clone()
+            drawn.clone().into_element()
         });
         let bounds = cx.debug_bounds("project-panel").expect("the dock");
         assert!(
@@ -1942,7 +2130,7 @@ mod tests {
         });
         let drawn = panel.clone();
         cx.draw(gpui::point(px(0.), px(0.)), gpui::size(px(280.), px(600.)), move |_, _| {
-            drawn.clone()
+            drawn.clone().into_element()
         });
         assert!(cx.debug_bounds("explorer-no-matches").is_some());
         let _ = std::fs::remove_dir_all(root);
@@ -1987,7 +2175,7 @@ mod tests {
             gpui::size(px(280.), px(600.)),
             {
                 let drawn = drawn.clone();
-                move |_, _| drawn.clone()
+                move |_, _| drawn.clone().into_element()
             },
         );
         assert_prompt_has_width(cx, "rename");
@@ -2001,7 +2189,7 @@ mod tests {
             gpui::size(px(280.), px(600.)),
             {
                 let drawn = drawn.clone();
-                move |_, _| drawn.clone()
+                move |_, _| drawn.clone().into_element()
             },
         );
         assert_prompt_has_width(cx, "new file");
@@ -2048,7 +2236,7 @@ mod tests {
                     panel.cursor = panel.rows.iter().position(|row| row.path == cursor_path);
                     assert!(panel.cursor.is_some());
                     if focused {
-                        window.focus(&panel.focus);
+                        window.focus(&panel.focus, cx);
                     }
                     cx.notify();
                 });
@@ -2057,7 +2245,7 @@ mod tests {
             visual.draw(
                 gpui::point(px(0.), px(0.)),
                 gpui::size(px(280.), px(600.)),
-                move |_, _| drawn.clone(),
+                move |_, _| drawn.clone().into_element(),
             );
             assert_eq!(
                 visual.debug_bounds("tree-row-focus-ring").is_some(),

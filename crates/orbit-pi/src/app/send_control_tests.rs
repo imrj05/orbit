@@ -60,7 +60,7 @@ fn send_morph_tracks_payload_in_both_directions(cx: &mut gpui::TestAppContext) {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             size(px(1000.), px(800.)),
-            move |_, _| app,
+            move |_, _| app.into_element(),
         );
     };
     let key = ElementId::NamedInteger("send-btn".into(), u64::MAX);
@@ -131,6 +131,7 @@ fn an_attachment_alone_makes_the_send_control_live(cx: &mut gpui::TestAppContext
                 path: PathBuf::from("/tmp/notes.md"),
                 name: "notes.md".into(),
                 size: 12,
+                remote: None,
             });
             assert!(app.send_has_payload(cx));
         });
@@ -284,7 +285,7 @@ fn the_alternate_send_shows_only_mid_run_with_a_payload(cx: &mut gpui::TestAppCo
         let _ = cx.draw(
             gpui::point(gpui::px(0.), gpui::px(0.)),
             gpui::size(gpui::px(1200.), gpui::px(820.)),
-            move |_, _| app,
+            move |_, _| app.into_element(),
         );
     };
 
@@ -344,7 +345,7 @@ fn send_and_stop_share_one_height_and_centre(cx: &mut gpui::TestAppContext) {
     let _ = window.draw(
         gpui::point(gpui::px(0.), gpui::px(0.)),
         gpui::size(gpui::px(1200.), gpui::px(820.)),
-        move |_, _| draw,
+        move |_, _| draw.into_element(),
     );
     let send = window.debug_bounds("send-btn").expect("send");
     let stop = window.debug_bounds("stop-btn").expect("stop");

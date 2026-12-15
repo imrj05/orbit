@@ -77,6 +77,7 @@ pub enum CommandId {
     ToggleSidePanel,
     ToggleTerminal,
     NewTerminalTab,
+    OpenRemoteTerminal,
     CloseTerminalTab,
     NextTerminalTab,
     PrevTerminalTab,
@@ -615,6 +616,13 @@ pub static COMMANDS: &[CommandSpec] = &[
             shortcuts::TERMINAL,
         ),
         "command_palette.hide_terminal",
+    ),
+    command(
+        CommandId::OpenRemoteTerminal,
+        Panels,
+        "icons/server-stack.svg",
+        "terminal.open_remote",
+        "ssh remote shell server terminal tab vps",
     ),
     with_chord(
         command(
@@ -1250,7 +1258,8 @@ pub fn tooltip(id: CommandId, alternate: bool) -> String {
 }
 
 /// The typed gpui binding for one row, or `None` for palette-only commands.
-fn action_binding(binding: &Binding) -> Option<KeyBinding> {
+fn action_binding(cx: &gpui::App, binding: &Binding) -> Option<KeyBinding> {
+    use crate::key_binding;
     use crate::{
         AbortRun, CheckForUpdates, CloseTerminalTab, CopyLastResponse, FocusSessionSearch,
         OpenSelectionMenu,
@@ -1266,11 +1275,11 @@ fn action_binding(binding: &Binding) -> Option<KeyBinding> {
     let chord = binding.chord;
     let context = binding.context;
     Some(match binding.id {
-        CommandId::Quit => KeyBinding::new(chord, Quit, context),
-        CommandId::AbortRun => KeyBinding::new(chord, AbortRun, context),
-        CommandId::NewSession => KeyBinding::new(chord, NewSession, context),
-        CommandId::RefreshSessions => KeyBinding::new(chord, RefreshSessions, context),
-        CommandId::FocusSessions => KeyBinding::new(chord, FocusSessions, context),
+        CommandId::Quit => key_binding(cx, chord, Quit, context),
+        CommandId::AbortRun => key_binding(cx, chord, AbortRun, context),
+        CommandId::NewSession => key_binding(cx, chord, NewSession, context),
+        CommandId::RefreshSessions => key_binding(cx, chord, RefreshSessions, context),
+        CommandId::FocusSessions => key_binding(cx, chord, FocusSessions, context),
         CommandId::OpenSessionSlot => {
             // The slot rides the chord (⌘1…⌘9) — the only payload command.
             let slot = chord
@@ -1278,50 +1287,51 @@ fn action_binding(binding: &Binding) -> Option<KeyBinding> {
                 .next()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(1);
-            KeyBinding::new(chord, OpenSessionSlot { slot }, context)
+            key_binding(cx, chord, OpenSessionSlot { slot }, context)
         }
-        CommandId::NextSession => KeyBinding::new(chord, NextSession, context),
-        CommandId::PrevSession => KeyBinding::new(chord, PrevSession, context),
-        CommandId::OpenSettings => KeyBinding::new(chord, OpenSettings, context),
-        CommandId::ToggleUsage => KeyBinding::new(chord, ToggleUsage, context),
-        CommandId::ChooseModel => KeyBinding::new(chord, ToggleModelMenu, context),
-        CommandId::ChooseThinking => KeyBinding::new(chord, ToggleThinkingMenu, context),
-        CommandId::ReviewChanges => KeyBinding::new(chord, ReviewChanges, context),
-        CommandId::OpenGit => KeyBinding::new(chord, OpenGit, context),
-        CommandId::OpenShortcutHelp => KeyBinding::new(chord, OpenShortcutHelp, context),
-        CommandId::ToggleCommandPalette => KeyBinding::new(chord, ToggleCommandPalette, context),
-        CommandId::ToggleSearch => KeyBinding::new(chord, ToggleSearch, context),
-        CommandId::FocusSessionSearch => KeyBinding::new(chord, FocusSessionSearch, context),
-        CommandId::PrevTurn => KeyBinding::new(chord, PrevTurn, context),
-        CommandId::NextTurn => KeyBinding::new(chord, NextTurn, context),
-        CommandId::CopyLastResponse => KeyBinding::new(chord, CopyLastResponse, context),
-        CommandId::OpenSelectionMenu => KeyBinding::new(chord, OpenSelectionMenu, context),
-        CommandId::CheckForUpdates => KeyBinding::new(chord, CheckForUpdates, context),
-        CommandId::ToggleTerminal => KeyBinding::new(chord, ToggleTerminal, context),
-        CommandId::NewTerminalTab => KeyBinding::new(chord, NewTerminalTab, context),
-        CommandId::CloseTerminalTab => KeyBinding::new(chord, CloseTerminalTab, context),
-        CommandId::NextTerminalTab => KeyBinding::new(chord, NextTerminalTab, context),
-        CommandId::PrevTerminalTab => KeyBinding::new(chord, PrevTerminalTab, context),
-        CommandId::ToggleSidebar => KeyBinding::new(chord, ToggleSidebar, context),
-        CommandId::ToggleProjectPanel => KeyBinding::new(chord, ToggleProjectPanel, context),
-        CommandId::GitTabChanges => KeyBinding::new(chord, GitTabChanges, context),
-        CommandId::GitTabHistory => KeyBinding::new(chord, GitTabHistory, context),
-        CommandId::GitTabGraph => KeyBinding::new(chord, GitTabGraph, context),
-        CommandId::GitTabIssues => KeyBinding::new(chord, GitTabIssues, context),
-        CommandId::GitTabPulls => KeyBinding::new(chord, GitTabPulls, context),
-        CommandId::GitTabStashes => KeyBinding::new(chord, GitTabStashes, context),
-        CommandId::ReviewTreeNext => KeyBinding::new(chord, ReviewTreeNext, context),
-        CommandId::ReviewTreePrev => KeyBinding::new(chord, ReviewTreePrev, context),
-        CommandId::ReviewTreeToggle => KeyBinding::new(chord, ReviewTreeToggle, context),
-        CommandId::ReviewFileNext => KeyBinding::new(chord, ReviewFileNext, context),
-        CommandId::ReviewFilePrev => KeyBinding::new(chord, ReviewFilePrev, context),
-        CommandId::ReviewHunkNext => KeyBinding::new(chord, ReviewHunkNext, context),
-        CommandId::ReviewHunkPrev => KeyBinding::new(chord, ReviewHunkPrev, context),
-        CommandId::ReviewExpandAll => KeyBinding::new(chord, ReviewExpandAll, context),
-        CommandId::ReviewCollapseAll => KeyBinding::new(chord, ReviewCollapseAll, context),
-        CommandId::ReviewClose => KeyBinding::new(chord, ReviewClose, context),
+        CommandId::NextSession => key_binding(cx, chord, NextSession, context),
+        CommandId::PrevSession => key_binding(cx, chord, PrevSession, context),
+        CommandId::OpenSettings => key_binding(cx, chord, OpenSettings, context),
+        CommandId::ToggleUsage => key_binding(cx, chord, ToggleUsage, context),
+        CommandId::ChooseModel => key_binding(cx, chord, ToggleModelMenu, context),
+        CommandId::ChooseThinking => key_binding(cx, chord, ToggleThinkingMenu, context),
+        CommandId::ReviewChanges => key_binding(cx, chord, ReviewChanges, context),
+        CommandId::OpenGit => key_binding(cx, chord, OpenGit, context),
+        CommandId::OpenShortcutHelp => key_binding(cx, chord, OpenShortcutHelp, context),
+        CommandId::ToggleCommandPalette => key_binding(cx, chord, ToggleCommandPalette, context),
+        CommandId::ToggleSearch => key_binding(cx, chord, ToggleSearch, context),
+        CommandId::FocusSessionSearch => key_binding(cx, chord, FocusSessionSearch, context),
+        CommandId::PrevTurn => key_binding(cx, chord, PrevTurn, context),
+        CommandId::NextTurn => key_binding(cx, chord, NextTurn, context),
+        CommandId::CopyLastResponse => key_binding(cx, chord, CopyLastResponse, context),
+        CommandId::OpenSelectionMenu => key_binding(cx, chord, OpenSelectionMenu, context),
+        CommandId::CheckForUpdates => key_binding(cx, chord, CheckForUpdates, context),
+        CommandId::ToggleTerminal => key_binding(cx, chord, ToggleTerminal, context),
+        CommandId::NewTerminalTab => key_binding(cx, chord, NewTerminalTab, context),
+        CommandId::CloseTerminalTab => key_binding(cx, chord, CloseTerminalTab, context),
+        CommandId::NextTerminalTab => key_binding(cx, chord, NextTerminalTab, context),
+        CommandId::PrevTerminalTab => key_binding(cx, chord, PrevTerminalTab, context),
+        CommandId::ToggleSidebar => key_binding(cx, chord, ToggleSidebar, context),
+        CommandId::ToggleProjectPanel => key_binding(cx, chord, ToggleProjectPanel, context),
+        CommandId::GitTabChanges => key_binding(cx, chord, GitTabChanges, context),
+        CommandId::GitTabHistory => key_binding(cx, chord, GitTabHistory, context),
+        CommandId::GitTabGraph => key_binding(cx, chord, GitTabGraph, context),
+        CommandId::GitTabIssues => key_binding(cx, chord, GitTabIssues, context),
+        CommandId::GitTabPulls => key_binding(cx, chord, GitTabPulls, context),
+        CommandId::GitTabStashes => key_binding(cx, chord, GitTabStashes, context),
+        CommandId::ReviewTreeNext => key_binding(cx, chord, ReviewTreeNext, context),
+        CommandId::ReviewTreePrev => key_binding(cx, chord, ReviewTreePrev, context),
+        CommandId::ReviewTreeToggle => key_binding(cx, chord, ReviewTreeToggle, context),
+        CommandId::ReviewFileNext => key_binding(cx, chord, ReviewFileNext, context),
+        CommandId::ReviewFilePrev => key_binding(cx, chord, ReviewFilePrev, context),
+        CommandId::ReviewHunkNext => key_binding(cx, chord, ReviewHunkNext, context),
+        CommandId::ReviewHunkPrev => key_binding(cx, chord, ReviewHunkPrev, context),
+        CommandId::ReviewExpandAll => key_binding(cx, chord, ReviewExpandAll, context),
+        CommandId::ReviewCollapseAll => key_binding(cx, chord, ReviewCollapseAll, context),
+        CommandId::ReviewClose => key_binding(cx, chord, ReviewClose, context),
         // Palette-only commands have no keymap row.
-        CommandId::RenameSession
+        CommandId::OpenRemoteTerminal
+        | CommandId::RenameSession
         | CommandId::NewProject
         | CommandId::PinSession
         | CommandId::CloneSession
@@ -1347,8 +1357,8 @@ fn action_binding(binding: &Binding) -> Option<KeyBinding> {
 }
 
 /// The keymap rows for every command in [`BINDINGS`].
-pub fn key_bindings() -> Vec<KeyBinding> {
-    BINDINGS.iter().filter_map(action_binding).collect()
+pub fn key_bindings(cx: &gpui::App) -> Vec<KeyBinding> {
+    BINDINGS.iter().filter_map(|row| action_binding(cx, row)).collect()
 }
 
 #[cfg(test)]
@@ -1401,11 +1411,12 @@ mod tests {
     /// Every chord the app advertises must be one gpui can parse. A typo here
     /// is a shortcut that silently never fires — the failure mode is invisible
     /// in the app and only shows up as "that key does nothing".
-    #[test]
-    fn every_binding_chord_parses() {
+    #[gpui::test]
+    fn every_binding_chord_parses(cx: &mut gpui::TestAppContext) {
+        let os = cx.update(|cx| cx.platform_info().os);
         for binding in BINDINGS {
             assert!(
-                gpui::Keystroke::parse(binding.chord).is_ok(),
+                gpui::Keystroke::parse_with_os(binding.chord, os).is_ok(),
                 "{:?}: unparseable chord {:?}",
                 binding.id,
                 binding.chord
@@ -1414,7 +1425,7 @@ mod tests {
         for spec in COMMANDS {
             for chord in spec.chord.into_iter().chain(spec.alt_chord) {
                 assert!(
-                    gpui::Keystroke::parse(chord).is_ok(),
+                    gpui::Keystroke::parse_with_os(chord, os).is_ok(),
                     "{:?}: unparseable advertised chord {chord:?}",
                     spec.id
                 );
@@ -1424,12 +1435,13 @@ mod tests {
 
     /// Two bindings on the same chord in the same context is a shadowed
     /// command: one of them can never run, and nothing says which.
-    #[test]
-    fn no_two_bindings_share_a_chord_in_one_context() {
+    #[gpui::test]
+    fn no_two_bindings_share_a_chord_in_one_context(cx: &mut gpui::TestAppContext) {
+        let os = cx.update(|cx| cx.platform_info().os);
         let mut seen: Vec<(String, Option<&str>, CommandId)> = Vec::new();
         for binding in BINDINGS {
-            let keystroke = gpui::Keystroke::parse(binding.chord).expect("parsed above");
-            let key = keystroke.unparse();
+            let keystroke = gpui::Keystroke::parse_with_os(binding.chord, os).expect("valid chord");
+            let key = keystroke.unparse(os);
             if let Some((_, _, other)) = seen
                 .iter()
                 .find(|(chord, context, _)| *chord == key && *context == binding.context)
@@ -1457,19 +1469,19 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_binding_builds_a_typed_binding() {
-        // `KeyBinding::new` also parses the chord and panics on a typo, so
-        // this is the registry's syntax guard as well as its wiring guard.
-        for binding in BINDINGS {
-            assert!(
-                action_binding(binding).is_some(),
-                "{:?} ({}) has a keymap row but no action",
-                binding.id,
-                binding.chord
-            );
-        }
-        assert_eq!(key_bindings().len(), BINDINGS.len());
+    #[gpui::test]
+    fn every_binding_builds_a_typed_binding(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            for binding in BINDINGS {
+                assert!(
+                    action_binding(cx, binding).is_some(),
+                    "{:?} ({}) has a keymap row but no action",
+                    binding.id,
+                    binding.chord
+                );
+            }
+            assert_eq!(key_bindings(cx).len(), BINDINGS.len());
+        });
     }
 
     #[test]

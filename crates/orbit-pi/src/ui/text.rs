@@ -17,7 +17,7 @@
 
 use gpui::{
     px, size, App, Bounds, ContentMask, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, ShapedLine, SharedString, Window,
+    LayoutId, Pixels, ShapedLine, SharedString, Window,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -46,13 +46,6 @@ impl EllipsizedLine {
     }
 }
 
-impl IntoElement for EllipsizedLine {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 impl Element for EllipsizedLine {
     type RequestLayoutState = ();
@@ -110,11 +103,11 @@ impl Element for EllipsizedLine {
     ) -> Self::PrepaintState {
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let mut runs = vec![style.to_run(self.text.len())];
-        let display = window
+        let runs = [style.to_run(self.text.len())];
+        let (display, runs) = window
             .text_system()
             .line_wrapper(style.font(), font_size)
-            .truncate_line(self.text.clone(), bounds.size.width, ELLIPSIS, &mut runs);
+            .truncate_line(self.text.clone(), bounds.size.width, ELLIPSIS, &runs, gpui::TruncateFrom::End);
         *self.painted.borrow_mut() = display.clone();
         Some(
             window
@@ -136,7 +129,7 @@ impl Element for EllipsizedLine {
         let Some(line) = line else { return };
         let line_height = window.line_height();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            line.paint(bounds.origin, line_height, window, cx).ok();
+            line.paint(bounds.origin, line_height, gpui::TextAlign::Left, None, window, cx).ok();
         });
     }
 }
@@ -145,7 +138,7 @@ impl Element for EllipsizedLine {
 mod tests {
     use super::*;
     use gpui::{
-        div, point, AppContext, Context, InteractiveElement, ParentElement, Render, Styled,
+        div, point, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
         TestAppContext,
     };
 
@@ -201,7 +194,7 @@ mod tests {
                         .max_w(px(110.))
                         .min_w_0()
                         .flex()
-                        .flex_shrink()
+                        .flex_shrink_1()
                         .items_center()
                         .gap(px(4.))
                         .child(div().flex_none().size(px(12.)))
@@ -225,7 +218,7 @@ mod tests {
             })
         });
         cx.draw(point(px(0.), px(0.)), size(px(200.), px(60.)), |_, _| {
-            probe.clone()
+            probe.clone().into_element()
         });
         let painted = probe.update(cx, |probe, _| probe.painted.borrow().clone());
         (

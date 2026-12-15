@@ -1,7 +1,6 @@
 use super::*;
 use crate::pi_install::{self, InstallOutcome, UnsupportedReason, UpdatePlan};
 use crate::pi_update;
-use gpui::Timer;
 
 /// How long the launch check waits before touching the network, so the
 /// session's own startup traffic (state, catalogs, quota) goes first.
@@ -71,7 +70,7 @@ impl OrbitApp {
         }
 
         cx.spawn(async move |this, cx| {
-            Timer::after(PI_CHECK_DELAY).await;
+            cx.background_executor().timer(PI_CHECK_DELAY).await;
             // Read after the delay: the launch version probe runs off-thread
             // (`load_dependency_versions`) and has landed by now.
             let Ok(before) =
@@ -136,7 +135,7 @@ impl OrbitApp {
                 if Instant::now() >= deadline {
                     break;
                 }
-                Timer::after(PI_QUIET_POLL).await;
+                cx.background_executor().timer(PI_QUIET_POLL).await;
             }
             if !quiet {
                 let _ = this.update(cx, |app, cx| {

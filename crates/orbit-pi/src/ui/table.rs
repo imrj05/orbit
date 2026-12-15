@@ -652,7 +652,7 @@ mod tests {
         assert_eq!(columns_width(&columns), 160.);
         let mut inner = table_row(&columns, false, &theme);
         let mut last = table_row(&columns, true, &theme);
-        assert_eq!(inner.style().border_color, Some(theme.border_subtle));
+        assert_eq!(inner.style().border_color, Some(theme.hairline_subtle()));
         assert!(last.style().border_color.is_none());
     }
 }

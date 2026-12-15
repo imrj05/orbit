@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/imrj05/orbit/actions/workflows/ci.yml/badge.svg)](https://github.com/imrj05/orbit/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.94%2B-orange.svg)](https://rustup.rs/)
+[![Rust](https://img.shields.io/badge/rust-1.100.1-orange.svg)](https://rustup.rs/)
 
 ![Orbit's banner: the headline "A native workbench for the pi coding agent", the tagline "Chat, review, and commit in one window — the same sessions as the terminal", and macOS, Windows, and Linux listed, beside a screenshot of Orbit's New task page with its projects sidebar, an orbit workspace picker, and the composer set to Build, deepseek-v4.1-flash:1017, and High thinking.](marketing/public/app-preview.webp)
 
@@ -42,6 +42,10 @@ slots; catalog additions/removals can reassign them):
 
 **Chat and transcript**
 
+- Command disclosures and contextual controls animate without moving log text. Reduce Motion switches directly to the final state.
+
+- **Shell commands** share a panel. Expand a purpose row to see the command and its output. Orbit uses the agent’s description when available, otherwise a local summary or the command itself. Hover or Tab to switch between formatted and raw output or copy the original text.
+
 - [Computer use on macOS](docs/computer-use.md) is bundled with Orbit and off by default: enable it in **Settings → Permissions → Computer use**, grant the macOS permissions it needs, then choose **+ → Start a computer-use task…** in a local chat to review a window, inspect or press a labeled button, or save a short silent recording. You choose the target each time. An opt-in **App control** switch in the same place lets the agent screenshot, click, type, press keys, scroll, drag and use menus in an app you approve for the chat (browsers view-only, terminals click-only), in the background, while a live band above the composer shows the agent's window, with Enlarge, Open app and Stop. Two more opt-in switches add **full-screen control** (the agent uses your real mouse and keyboard on the whole display, with an always-visible badge, Stop, Esc Esc and pause when you move the mouse) and **clipboard** text access; only one chat can hold an app or the screen at a time. **Active grants** on the same page lists what every chat holds, with Revoke and Stop all, and switching a capability off ends its grants in every chat.
 
 - Chat-style agent sessions — composer with model selection, thinking effort, follow-up queueing, mid-run steering, cancel, and streaming replies
@@ -59,7 +63,7 @@ slots; catalog additions/removals can reassign them):
 - **Workflow modes** — scope a session to **Plan**, **Build**, or **Ask**: Plan and Ask are read-only (write tools disabled, bash gated), so you can explore and plan before switching to Build
 - GPU-rendered transcript — virtualized so cost is independent of message count, with stick-to-latest streaming and coalesced commits
 - GFM markdown and syntax-highlighted code; highlighting is paint-only so streaming code blocks never reflow. Markdown images (issue and PR bodies, agent replies) load inline over HTTPS at their own size, scaled to the column; an image that cannot load shows its alt text and an **Open** action for the browser
-- **Wide transcript tables** pan sideways with Shift+wheel; a plain wheel scrolls the conversation
+- **Wide transcript tables** wrap to fit the chat; past their minimum column width they pan sideways with Shift+wheel; a plain wheel scrolls the conversation
 - **Mermaid flowcharts drawn natively** — a `flowchart`/`graph` fence paints as a real diagram
   (GPUI paths and text, no webview), `subgraph` groups included, with the copyable source one
   click away; every other Mermaid diagram type keeps the honest source block instead of a fake
@@ -77,9 +81,16 @@ slots; catalog additions/removals can reassign them):
 **Sessions**
 
 - Grouped by project, persistent, reopenable, and cross-workspace — or listed **By date** (Pinned, Today, Yesterday, This week, This month, Older) from the sidebar view menu
-- **Agent on a VPS over SSH** (*Experimental*, tagged so in Settings and the Work in picker) — add a server in Settings → Remote hosts (SSH host or `~/.ssh/config` alias, optional user and port, remote directory, and a **Test connection** that checks ssh, the directory and `pi` without changing anything), then pick it in the new-task page's **Work in** picker (its **Remote** section; **Add remote host…** there opens the same form) and pi runs there — or use **Add this project to a server…** to clone the current project there with the server's own git and copy its `.env` files, its RPC carried over ssh's stdio. Agent only: Files, Git, Review and the Explorer stay off for a remote session, the access guard is installed on the host, and the host's mode is pinned to Supervised. Tries SSH keys first and asks for the password in a masked dialog when the server wants one (kept in memory only; macOS and Linux). Needs `pi` on the host's login PATH
+- **Agent on a VPS over SSH** (*Experimental*, tagged so in Settings and the Work in picker) — add a server in Settings → Remote hosts (SSH host or `~/.ssh/config` alias, optional user and port, remote directory, and a read-only **Test connection** that checks SSH, pi’s RPC and trust flags, Git, directory permissions and free space), then pick it in the new-task page's **Work in** picker (its **Remote** section; **Add remote host…** there opens the same form) and pi runs there — or use **Add this project to a server…** to clone the current project there with the server's own git and copy its `.env` files, its RPC carried over ssh's stdio. The access guard runs on the host. Tries SSH keys first and asks for the password in a masked dialog when the server wants one (kept in memory only; macOS, Linux and Windows). On Windows the native askpass is Orbit re-entered by ssh, so no helper script is written. A new host's SHA256 fingerprint is shown for approval, and Cancel leaves `known_hosts` unchanged. Needs `pi` on the host's login PATH
+- **Remote session history** — see cached titles after a restart, even while a host is offline. The sidebar shows the last SSH refresh time in milliseconds or why the list is unavailable. Refresh to retry; reopening a session still requires the host.
+- **Remote Explorer and `@` mentions** — browse files in the SSH session’s folder and open read-only previews. Type `@` to search the same host index. It refreshes after turns and branch switches; use **Explorer → … → Refresh** after external changes.
+- **Remote Review** — open Review (⌘⇧R) to inspect staged and unstaged changes on the host, including untracked files. Refresh reloads the repository over SSH without staging or writing files.
+- **Remote terminal** — click the host name below the composer or run **Open Remote Terminal** from the command palette. The SSH tab starts in the session folder and keeps its host label. **+** still opens a local shell.
+- **Durable remote agent (experimental)** — opt in with `ORBIT_SUPERVISED_REMOTE=1` and `ORBIT_SUPERVISOR_BINARY` pointing at a matching `orbit-supervisor` binary. If SSH drops, Orbit tries to reconnect up to four times. Choose **Cancel** or press Esc to stop retrying without stopping pi. After restarting Orbit, reopen the session in the sidebar to recover its conversation, live turn, queue and pending decisions. Direct SSH remains the default; the helper isn’t bundled yet.
+- On macOS and Linux, remote sessions and helper commands can reuse the same key-authenticated SSH connection. Orbit keeps it open for 60 seconds after the last channel closes. Password prompts and interactive sign-in use the existing SSH flow.
 - SSH sessions use the same sidebar rows as local sessions. In **By project**, a linked server’s sessions sort inside that project; unlinked servers keep their own groups. **One list**, **Recent**, and **By date** sort local and SSH sessions together.
 - Search sidebar sessions with **⌘⇧F** (**Ctrl+Shift+F**); the empty input also shows the command palette shortcut **⌘P** (**Ctrl+P**)
+- Session titles lead, with optional prompt previews more prominent than idle ages and branches. Header icons brighten when their panels open.
 - Session rows keep titles, prompt previews, age/status, and branches; the open session's row adds `↑n`/`↓n` against upstream, and every row's hover card carries the folder, branch, divergence and provider/model marks. Tinted project marks, semantic status badges, a monochrome branch glyph, one title weight, and a neutral selection fill with a distinct focus outline make the list easier to scan; flat and date lists name each row's workspace and branch, a grouped row adds that line only when its folder differs from the header's, and the section label shows how many sessions it lists
 - Session hover and keyboard preview cards use viewport-bounded, scrollable layouts with aligned metadata columns; full paths, branches and all provider/model labels wrap without truncation. A short pointer handoff grace keeps the card open while moving from its row to scroll the details
 - **Show first message** in the sidebar view menu toggles prompt previews in grouped and flat lists; off by default and remembered across restarts, without hiding other session metadata
@@ -158,7 +169,7 @@ Settings → **Git Accounts** inspects local Git author settings, generic and ho
 - It files the issue against the project with your build details attached (Orbit version, app ID, OS and architecture, install kind, pi CLI, and `gh` account): through the `gh` CLI when it is signed in, or as a prefilled GitHub new-issue page otherwise
 - Screenshots attach too. They upload with `gh issue create --attach` when permitted; otherwise, if the CLI cannot upload them before creating an issue, the web form and saved screenshot folder open so you can drag them in
 - **Privacy** — Settings → Privacy archives or deletes idle `pi` sessions on a schedule you choose. Nothing is uploaded
-- **Star from About** — with the GitHub CLI signed in, Settings → About stars (or unstars) Orbit's repository with your own `gh` account on click; without it, the same Star button opens the repository in the browser
+- **Star from About** — with the GitHub CLI signed in, Settings → About stars Orbit's repository in one click. A filled star means Starred, and removing it requires confirmation. Without a signed-in GitHub CLI, the Star button opens the repository in the browser
 - Appearance — **Light / Dark / System** as a segmented control, one design system whose fourteen palettes (the Orbit family including the neutral **Orbit Carbon**, Flexoki, Onyx and the near-black, lime-accented **Operational** pair) are picked from compact **Dark theme** and **Light theme** dropdowns (each option previewed by a small swatch in your accent) with one remembered choice each, an **Accent color** dropdown with colour dots, **built-in backgrounds** (gradients, a nature photo, anime-style illustrations and Hokusai / Hiroshige woodblock prints, one click each), **your backgrounds** (the pictures in your own `~/.orbit-pi/wallpapers/library/` folder, listed beside them and never bundled or uploaded), a customizable background (hero or full-window, with artwork effects, effect-intensity and pixel-size controls, and translucent surfaces), bundled interface fonts (including Onest), code fonts, sizes, spacing density, and **interface language** (English, 简体中文, 日本語, 한국어, Español, Français, Deutsch, Português do Brasil, Русский, Italiano, or the system language)
 - The workbench uses softly rounded shared controls and cards, with frosted floating surfaces where supported and opaque fallbacks for accessibility and platform preferences.
 - **Desktop background** — a frosted-glass window: the system blurs your desktop behind Orbit (macOS vibrancy, Windows Acrylic) with contrast-floored translucent panes on top; dark palettes only
@@ -167,6 +178,11 @@ Settings → **Git Accounts** inspects local Git author settings, generic and ho
 - In dark palettes on macOS, floating surfaces (menus, pickers, popovers, tooltips, notifications, modals) are frosted glass over the workbench even with no wallpaper; Reduce Transparency or Increase Contrast restores solid cards
 - With a full-window wallpaper, every page (Git, Usage, Files, Worktrees, the expanded terminal) and the Review / Explorer / session-details docks are frosted glass cards over the picture, with sticky diff headers frosting the code beneath them
 - Tool-call, thought and delegation cards, code blocks and Mermaid diagrams in answers, and the Review / Explorer / session-details docks share one **inspector glass** material: frosted over a wallpaper, and in dark palettes over the bare workbench too, with a contrast-floored tint, no outline, a recessed code well and a quiet lift on an open tool or delegation card (light palettes, Reduce Transparency and Increase Contrast keep opaque cards)
+- Sidebar dates stand out from session counts. Expanded thoughts and tool cards have stronger headings than folded rows. Without wallpaper, completed replies use softer body text in dark themes, and expanded activity summaries and file read ranges stand out more clearly.
+- Selected sidebar rows keep their highlight with reduced motion. Disabled skill names and oversized file paths remain readable.
+- Settings and the command palette share shortcut keycaps. Settings uses compact notices for credential changes.
+- Text fields, the file editor and terminal use theme selection colors. Selected editor tokens keep their syntax color when it remains readable.
+- Dividers adapt to their surface, with opaque edges retained in Orbit Contrast without wallpaper. Selected rows use an OKLCH lightness midpoint between hover and press. On opaque dark surfaces, the open session is a step brighter and the composer has a stronger border. Custom accents keep their base color, and menus and dialogs use soft, two-layer shadows.
 - System follows OS appearance changes live; new installations use System, while existing theme choices are preserved. A palette changes colour, never geometry
 - With no wallpaper set, the new-task page shows a static ordered-dither field by default. Choose **Full** in the motion settings to animate the field while Orbit is in the foreground.
 - No telemetry: no analytics client, no identifier, and no queue (see [PRIVACY.md](PRIVACY.md))
@@ -186,6 +202,10 @@ Extract the release tarball into its own `orbit-pi` or `orbit-pi-*` directory an
 
 ## Structure
 
+Source builds use Rust **1.100.1** (`rust-toolchain.toml`). Orbit pins GPUI core
+and `gpui_platform` to **0.3.0**. The platform crate selects native font and
+shader support on macOS and Wayland and X11 on Linux.
+
 ```
 ┌───────────────────────────────────────────┐
 │  Orbit (Rust) — GPUI, Metal-rendered UI   │
@@ -204,7 +224,7 @@ Extract the release tarball into its own `orbit-pi` or `orbit-pi-*` directory an
 └───────────────────────────────────────────┘
 ```
 
-Orbit spawns the `pi` CLI as a child process per open session and speaks its RPC protocol: JSON requests on stdin, JSON-line events on stdout (text/thinking deltas, tool calls, question dialogs, settle signals). Everything user-facing is painted by GPUI on Metal — no DOM, no CSS, no browser engine. The agent runtime stays `pi` itself, so the model catalog, thinking levels, and persistence remain pi's own.
+Orbit spawns the `pi` CLI as a child process per open session and speaks its RPC protocol: JSON requests on stdin, JSON-line events on stdout (text/thinking deltas, tool calls, question dialogs, settle signals). Everything user-facing is painted by GPUI (Metal on macOS) — no DOM, no CSS, no browser engine. The agent runtime stays `pi` itself, so the model catalog, thinking levels, and persistence remain pi's own.
 
 ### Project layout
 
@@ -247,7 +267,9 @@ issue before starting.
 | Terminal tabs | Terminal | Run several shells in the bottom panel without losing the ones in the background. | Shipped — ⌘T / ⌘W / ⌘⇧] / ⌘⇧[, each tab holding its own PTY | — |
 | Git worktrees | Workbench | List, create, open, move, lock, repair, and prune worktrees, and work in one as the active workspace. | Shipped — Worktrees page, this-device / remote-host **Work in** on the status bar and the new-task page, plus an optional per-repository setup script. Clone from URL is implemented (Worktrees page), with the Windows job-object cancellation path covered on the Windows CI leg; manual GUI verification remains. | — |
 | Session retention | Workbench | Keep pi's session store from growing without bound. | Shipped — Settings → Privacy archives or deletes idle sessions on a schedule, alongside Orbit and pi scratch-file cleanup | — |
-| Remote agent over SSH | Sessions | Run the agent on a VPS while Orbit stays local. | Shipped (agent only) — host picker, guarded launch, remote-aware chrome, Plan/Build/Ask and the default model on the host; each server's sessions in the sidebar (inside the local project's group when the host entry is linked to it), resumed on the server; remote file/Git views and the quota/title/subagent extensions on the host remain open. GUI and real-VPS verification remain | — |
+| Remote agent over SSH | Sessions | Run the agent on a VPS while Orbit stays local. | Experimental — host picker, guarded launch, remote-aware chrome, Plan/Build/Ask and the default model on the host; each server's sessions in the sidebar with offline metadata, refresh timing and reconnect refresh (inside the local project's group when linked), resumed on the server; read-only Explorer, file previews, `@` mentions, Git status and Review, interactive SSH terminals, auto-title, quota meters and host-defined subagents on the server, in-app host-key fingerprint verification, remote pin/rename/archive/delete history, detached-agent states with reattach, disconnect and stop, per-machine Permissions/Skills/Plugins/MCP pages with a previewed, host-preserving permission import, confirmed bounded remote file attachments uploaded into a private session directory, previewed commit/working-change transfers to fresh or existing host checkouts with safe rollback and secret/ignored files excluded by default, one Git page for local and remote sessions (the same changes list, commit bar, diff, History, Graph and stashes, sourced from the host) with staging/commit/fast-forward push and a visible write target, and per-host loopback port forwards with conflict reporting, Close, and confirmed previews for detected ports (no URL from command output is auto-opened). Remote file editing and merge/rebase/force-push remain open. Manual GUI verification remains | — |
+| Private-tunnel and container targets | Sessions | Reach remote agents through Tailscale, ZeroTier, Cloudflare Tunnel or a container's own sshd, and document what each needs. | Documented — private tunnels work today through `~/.ssh/config`; containers with `sshd` and WSL via `sshd` are documented targets, native WSL transport is open; see [the comparison](docs/plans/remote-targets.md) (OPI-77) | — |
+| Remote turn notifications | Sessions | Get a turn-finished, waiting or failed notice on another device while the agent runs on a server or in a long local run. | Designed — opt-in relay, generic content by default, per-device pairing and revocation; see [the design](docs/plans/remote-turn-notifications.md) (OPI-76) | — |
 | Parallel sessions | Sessions | Run multiple agents / sessions side by side. | Planned | — |
 | Explorer gaps | Explorer | Quick-open, sticky scroll, and directory folding in the file tree. | Planned — expand/collapse, filter, hidden toggle, and git badges ship today | — |
 | Markdown export | Transcript | Save the visible transcript or an individual response as Markdown. | In progress — response footer and transcript palette actions are implemented; GUI verification remains | — |
@@ -263,6 +285,8 @@ issue before starting.
 - [ ] **Suggested follow-ups** — context-grounded next prompts ([#10](https://github.com/imrj05/orbit/issues/10))
 - [ ] **GitHub client** — remote commits view (issues and PRs ship today)
 - [ ] **Pi extension support** — a dedicated extensions surface; Plugins manages packages today ([#7](https://github.com/imrj05/orbit/issues/7))
+- [ ] **Remote turn notifications** — opt-in, content-blind delivery to a paired device ([design](docs/plans/remote-turn-notifications.md))
+- [ ] **Native WSL transport** — a local Linux-environment target, not a remote host ([comparison](docs/plans/remote-targets.md))
 - [x] **Global default model** — set the default model and thinking level for new sessions ([#9](https://github.com/imrj05/orbit/issues/9))
 - [ ] **Voice dictation** — dictate prompts into the composer
 - [x] **Diff review and terminal** — inline review plus an integrated terminal

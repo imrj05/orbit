@@ -15,7 +15,7 @@ use crate::ui::menu::menu_hint;
 use crate::ui::popover::{popover_list, PopoverExt};
 use crate::ui::resize::{resize_handle, ResizeAxis, ResizeLook};
 use crate::ui::row::option_row;
-use crate::ui::status_bar::{status_button, status_item, status_message, StatusBar};
+use crate::ui::status_bar::{status_button, status_message, StatusBar};
 use gpui::StyledText;
 
 use crate::theme::tokens::{
@@ -277,7 +277,9 @@ impl Render for OrbitApp {
         );
         // A pinned session leads its project group; the sidebar sorts and
         // marks pinned rows from this snapshot (Orbit-owned state).
-        let pinned: Rc<HashSet<PathBuf>> = Rc::new(crate::pins::all().paths());
+        let mut pinned_set = crate::pins::all().paths();
+        pinned_set.extend(crate::remote_session_meta::pinned_keys());
+        let pinned: Rc<HashSet<PathBuf>> = Rc::new(pinned_set);
         // Archived sessions, from the Orbit-owned set — rows in "show
         // archived" mode wear a small archive glyph.
         let archived_paths: Rc<HashSet<PathBuf>> = Rc::new(archived_set);
@@ -452,27 +454,25 @@ impl Render for OrbitApp {
         });
 
         let workspace_label = self.workspace_label();
-        let review_workspace = self
-            .current_workspace
-            .clone()
-            .or_else(|| std::env::current_dir().ok());
+        let review_workspace = self.remote.as_ref().map_or_else(
+            || self.current_workspace.clone().or_else(|| std::env::current_dir().ok()),
+            |host| Some(PathBuf::from(&host.dir)),
+        );
         // The rail gates on the main area's width (872px transcript
         // container), which excludes the sessions sidebar when visible.
         let viewport = window.viewport_size();
         // The right side pane is hidden while settings/onboarding own the
         // main area (same rule as the sessions sidebar).
         let pane_open = self.sidepane.read(cx).is_open();
-        // A remote session has no local worktree to review or browse.
         let pane_visible = pane_open
             && !self.settings_open
             && !self.usage_open
-            && self.dependencies_ready()
-            && self.remote.is_none();
+            && self.dependencies_ready();
         // Feature pages (Files / Git / Usage / Worktrees) own the main column, so a
         // full-page Review pane yields to the one that just opened rather than
         // covering it. `OrbitApp::chat_column_covered` (events.rs) answers the
         // same question for the review-mark bookkeeping — keep them in step.
-        let viewer_open = self.file_viewer.read(cx).is_open();
+        let viewer_open = self.active_viewer().read(cx).is_open();
         let feature_open = viewer_open || self.git_open || self.usage_open || self.worktrees_open;
         // A page that opens under a full-page Review pane gets the window
         // back; one that was already open does not block maximizing over it.
@@ -543,10 +543,8 @@ impl Render for OrbitApp {
         // a change rebuilds the tree off-thread. The Explorer and the Review
         // pane are mutually exclusive right docks: while Review is open the
         // tree stays closed.
-        let explorer_visible = self.project_panel.read(cx).is_open()
-            && !self.settings_open
-            && !pane_open
-            && self.remote.is_none();
+        let explorer_visible =
+            self.project_panel.read(cx).is_open() && !self.settings_open && !pane_open;
         let explorer_width = if explorer_visible {
             self.project_panel.read(cx).width()
         } else {
@@ -687,7 +685,7 @@ impl Render for OrbitApp {
                 self.dialog_focus_pending = false;
                 let focus = dialog.read(cx).focus_handle(cx);
                 self.dialog_return_focus.capture(&focus, window, cx);
-                window.focus(&focus);
+                window.focus(&focus, cx);
             }
         }
         // A custom-UI surface owns the keyboard while it is open; the newest
@@ -696,8 +694,8 @@ impl Render for OrbitApp {
         if self.custom_ui_focus_pending {
             self.custom_ui_focus_pending = false;
             match self.custom_ui.last() {
-                Some(ui) => window.focus(&ui.read(cx).focus_handle(cx)),
-                None => self.input.read(cx).focus(window),
+                Some(ui) => window.focus(&ui.read(cx).focus_handle(cx), cx),
+                None => window.focus(&self.input.read(cx).focus_handle(cx), cx),
             }
         }
         // The inline approval bar owns the keyboard the same way.
@@ -705,7 +703,7 @@ impl Render for OrbitApp {
             self.approval_focus_pending = false;
             self.approval_return_focus
                 .capture(&self.approval_focus, window, cx);
-            window.focus(&self.approval_focus);
+            window.focus(&self.approval_focus, cx);
         }
         // The app-control card owns the keyboard the same way.
         #[cfg(target_os = "macos")]
@@ -722,7 +720,7 @@ impl Render for OrbitApp {
             ) {
                 let field = self.worktree_field_input.read(cx).focus_handle(cx);
                 self.worktree_return_focus.capture(&field, window, cx);
-                window.focus(&field);
+                window.focus(&field, cx);
             }
         } else if self.worktree_dialog.is_none() {
             if let Some(opener) = self.worktree_return_focus.take() {
@@ -734,13 +732,13 @@ impl Render for OrbitApp {
             self.updater_dialog_focus_pending = false;
             self.updater_return_focus
                 .capture(&self.updater_dialog_focus, window, cx);
-            window.focus(&self.updater_dialog_focus);
+            window.focus(&self.updater_dialog_focus, cx);
         }
         // The inline ask panel owns the keyboard while it is open.
         if self.ask_focus_pending {
             self.ask_focus_pending = false;
             let focus = self.ask_focus.clone();
-            window.focus(&focus);
+            window.focus(&focus, cx);
         }
         // The SSH password dialog takes the keyboard when it opens, and a
         // remote task started from a background check hands it to the
@@ -792,14 +790,14 @@ impl Render for OrbitApp {
             && self.project_trust_prompt.is_none()
         {
             self.composer_focus_pending = false;
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
         }
         // Settings → MCP hands the keyboard to the server list so ↑/↓ walk
         // the rows without a mouse.
         if self.mcp_focus_pending {
             self.mcp_focus_pending = false;
             if self.settings_open && self.settings_section == SettingsSection::Mcp {
-                window.focus(&self.mcp_list_focus);
+                window.focus(&self.mcp_list_focus, cx);
             }
         }
 
@@ -1033,7 +1031,7 @@ impl Render for OrbitApp {
                                     } else {
                                         div()
                                             .id("sidebar-sessions")
-                                            .on_scroll_wheel(cx.listener(|app, _, _, cx| {
+                                            .on_scroll(cx.listener(|app, _, _, cx| {
                                                 app.clear_session_card(cx);
                                             }))
                                             .flex_1()
@@ -1139,7 +1137,7 @@ impl Render for OrbitApp {
                                         div()
                                             .id("sidebar-runtime-status")
                                             .flex()
-                                            .flex_shrink()
+                                            .flex_shrink_1()
                                             .min_w_0()
                                             .h(px(28.))
                                             .items_center()
@@ -1316,7 +1314,7 @@ impl Render for OrbitApp {
                                             ))
                                             .child(
                                                 div()
-                                                    .flex_shrink()
+                                                    .flex_shrink_1()
                                                     .min_w_0()
                                                     .max_w(px(200.))
                                                     .truncate()
@@ -1358,20 +1356,15 @@ impl Render for OrbitApp {
                     // The expanded Review pane owns the page; the chat is not
                     // just covered, it is skipped — same as a feature page.
                     div().into_any_element()
-                } else if self.git_open && self.remote.is_some() {
-                    // The host's own Git facts for the session's folder; the
-                    // local Git page would describe this machine instead.
-                    self.render_remote_git_page(theme, cx)
-                } else if let (Some(host), true) =
-                    (self.remote_host_name(), viewer_open || self.worktrees_open)
-                {
-                    // These pages read the local disk; on a remote session
-                    // they would describe the wrong machine.
+                } else if self.git_open {
+                    // One Git page: on a remote session it reads and writes the
+                    // host checkout through the same panel.
+                    self.git_panel.clone().into_any_element()
+                } else if let (Some(host), true) = (self.remote_host_name(), self.worktrees_open) {
+                    // Worktrees still reads the local disk.
                     remote_unavailable(theme, host)
                 } else if viewer_open {
-                    self.file_viewer.clone().into_any_element()
-                } else if self.git_open {
-                    self.git_panel.clone().into_any_element()
+                    self.active_viewer().clone().into_any_element()
                 } else if self.usage_open {
                     self.usage.clone().into_any_element()
                 } else if self.worktrees_open {
@@ -1568,25 +1561,10 @@ impl Render for OrbitApp {
                                         // Composer and its context share one surface.
                                         // Picker popups remain anchored to their chips.
                                         .child(
-                                            div()
-                                                .id("composer-box")
-                                                .debug_selector(|| "composer-box".to_string())
-                                                .w_full()
-                                                .relative()
-                                                .bg(composer_theme.composer_fill())
-                                                .rounded(input::composer_radius(&theme))
-                                                .frosted_floating_card(
-                                                    &composer_theme,
-                                                    Self::composer_border_color(
-                                                        &theme,
-                                                        self.file_drag_hovered,
-                                                    ),
-                                                    input::composer_radius(&theme),
-                                                )
-                                                .shadow(theme.composer_shadow())
-                                                .text_size(TextSize::Default.px(&theme))
-                                                .flex()
-                                                .flex_col()
+                                            Self::composer_frame(
+                                                &composer_theme,
+                                                self.file_drag_hovered,
+                                            )
                                                 .on_drag_move(cx.listener(Self::on_file_drag_move))
                                                 .children((empty || settling).then(|| {
                                                     self.new_task_folder_row(
@@ -1864,10 +1842,6 @@ impl Render for OrbitApp {
                     .iter()
                     .map(|ui| crate::custom_ui::layer(ui.clone()).into_any_element()),
             )
-            // ── the confirm prompt — one blocking question above Settings
-            // and the pages; armed by a delete/remove/discard that cannot be
-            // undone, and the only place one is asked.
-            .children(self.confirm_layer(theme, window, cx))
             // ── worktrees dialog — create / rename / move / remove,
             // opened from the page and its row menus.
             .children(self.worktree_dialog_layer(theme, cx.entity(), cx))
@@ -1876,9 +1850,14 @@ impl Render for OrbitApp {
             // ── Add to a server — the clone dialog; under the password prompt
             // its connection check may raise.
             .children(self.server_clone_layer(theme, cx.entity(), cx))
+            // A server clone can itself raise the host trust prompt.
+            .children(self.confirm_layer(theme, window, cx))
             // ── project and session rename dialogs.
             .children(self.project_rename_layer(theme, cx))
             .children(self.session_rename_layer(theme, cx))
+            .children(self.remote_rename_layer(theme, cx))
+            .children(self.remote_forward_layer(theme, cx.entity(), cx))
+            .children(self.server_transfer_layer(theme, cx.entity(), cx))
             .children(self.remote_password_layer(theme, cx.entity(), cx))
             // ── workspace trust — Orbit's own decision before pi loads
             // project-local code, settings, skills or MCP servers.
@@ -2284,7 +2263,7 @@ impl OrbitApp {
 
     pub(super) fn dismiss_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_follow_up_suggestions();
-        self.input.read(cx).focus(window);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -2301,7 +2280,7 @@ impl OrbitApp {
         {
             self.input.update(cx, |input, cx| input.set_text(text, cx));
             self.clear_follow_up_suggestions();
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
         }
     }
@@ -2643,7 +2622,7 @@ impl OrbitApp {
                         // Match the adjacent footer controls without adding click behavior.
                         // Bespoke: inert — the send hints borrow a button frame only to align with the footer controls; nothing here is pressable.
                         button_frame(div(), &theme, ButtonSize::Default)
-                            .flex_shrink()
+                            .flex_shrink_1()
                             .min_w_0()
                             .child(
                                 div()
@@ -3026,10 +3005,35 @@ impl OrbitApp {
         crate::backdrop::layer(theme, 0., false)
     }
 
+    pub(super) fn composer_frame(
+        theme: &Theme,
+        file_drag_hovered: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        let radius = input::composer_radius(theme);
+        div()
+            .id("composer-box")
+            .debug_selector(|| "composer-box".to_string())
+            .w_full()
+            .relative()
+            .bg(theme.composer_fill())
+            .rounded(radius)
+            .frosted_floating_card(
+                theme,
+                Self::composer_border_color(theme, file_drag_hovered),
+                radius,
+            )
+            .shadow(theme.composer_shadow())
+            .text_size(TextSize::Default.px(theme))
+            .flex()
+            .flex_col()
+    }
+
     /// Keep the composer's hairline steady on focus; file drags use the accent.
     pub(super) fn composer_border_color(theme: &Theme, file_drag_hovered: bool) -> Hsla {
         if file_drag_hovered {
             theme.accent
+        } else if theme.mode == ThemeMode::Dark && !theme.wallpaper.active {
+            theme.border_strong
         } else {
             theme.hairline()
         }
@@ -3042,17 +3046,13 @@ impl OrbitApp {
     pub(super) fn main_area_width(&self, window: &Window, cx: &App) -> Pixels {
         let viewport = window.viewport_size();
         let pane_open = self.sidepane.read(cx).is_open();
-        // A remote session has no local worktree to review or browse.
         let pane_visible = pane_open
             && !self.settings_open
             && !self.usage_open
-            && self.dependencies_ready()
-            && self.remote.is_none();
+            && self.dependencies_ready();
         let sidebar_shown = sidebar_shows(self.sidebar_visible, self.settings_open, viewport.width);
-        let explorer_visible = self.project_panel.read(cx).is_open()
-            && !self.settings_open
-            && !pane_open
-            && self.remote.is_none();
+        let explorer_visible =
+            self.project_panel.read(cx).is_open() && !self.settings_open && !pane_open;
         let explorer_width = if explorer_visible {
             self.project_panel.read(cx).width()
         } else {
@@ -3165,15 +3165,12 @@ impl OrbitApp {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let pane_open = self.sidepane.read(cx).is_open();
-        let explorer_visible = self.project_panel.read(cx).is_open()
-            && !self.settings_open
-            && !pane_open
-            && self.remote.is_none();
+        let explorer_visible =
+            self.project_panel.read(cx).is_open() && !self.settings_open && !pane_open;
         let pane_visible = pane_open
             && !self.settings_open
             && !self.usage_open
-            && self.dependencies_ready()
-            && self.remote.is_none();
+            && self.dependencies_ready();
         let details_visible = self.session_details_visible(cx);
         let subagents_visible = self.subagent_dock_visible(cx);
         let open = explorer_visible || pane_visible || details_visible || subagents_visible;
@@ -3860,19 +3857,22 @@ impl OrbitApp {
         // lasts through the dock transition; this row takes over only after the
         // folder row has gone, so the two never appear together mid-settle.
         // A remote session runs on its host: the local folder, Work-in and
-        // branch controls would name the wrong machine, so one static chip
-        // names the host instead (its tooltip carries `ssh:dir`).
+        // branch controls would name the wrong machine, so the host chip
+        // opens an SSH shell where the remote session runs.
         let remote = self.remote.as_ref();
         let local_location = !folder_row_owns_location && remote.is_none();
         let remote_chip = remote.filter(|_| !folder_row_owns_location).map(|host| {
-            status_item(
+            status_button(
                 "status-remote-host",
                 "icons/server-stack.svg",
                 tr!("remote.status_chip", host = host.name.clone()),
-                host.location(),
                 &theme,
             )
+            .tip(format!("{} — {}", tr!("terminal.open_remote"), host.location()))
             .debug_selector(|| "status-remote-host".to_string())
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_remote_terminal(window, cx);
+            }))
         });
         let work_in = local_location.then(|| self.work_in_chip(cx)).flatten();
         let folder_chip = (work_in.is_none() && local_location).then(|| {
@@ -3890,6 +3890,7 @@ impl OrbitApp {
                 folder_row_owns_location && theme.wallpaper.active && !theme.wallpaper.full_window,
             )
             .leading(remote_chip)
+            .leading(self.remote_detected_port_chip(theme, cx))
             .leading(
                 remote
                     .filter(|_| !folder_row_owns_location)
@@ -4247,7 +4248,10 @@ impl OrbitApp {
     ) -> impl IntoElement + use<> {
         // The counts stay off while the pane or the Git page already shows the
         // same diff, matching the standalone chip's old visibility rule.
-        let dirty = (self.added > 0 || self.removed > 0) && !pane_visible && !self.git_open;
+        let dirty = self.remote.is_none()
+            && (self.added > 0 || self.removed > 0)
+            && !pane_visible
+            && !self.git_open;
         let chip = press(header_chip(
             div()
                 .id("toggle-side-pane")
@@ -4273,11 +4277,7 @@ impl OrbitApp {
             icon(
                 "icons/sidebar-toggle-right.svg",
                 ButtonSize::Medium.icon_size().px(&theme),
-                if pane_visible {
-                    theme.text_primary
-                } else {
-                    theme.text_secondary
-                },
+                theme.header_toggle_ink(pane_visible),
             )
         }))
         .children(dirty.then(|| {
@@ -4338,11 +4338,7 @@ impl OrbitApp {
             icon(
                 "icons/terminal.svg",
                 ButtonSize::Medium.icon_size().px(&theme),
-                if terminal_visible {
-                    theme.text_primary
-                } else {
-                    theme.text_secondary
-                },
+                theme.header_toggle_ink(terminal_visible),
             ),
         )
         .tip(commands::tooltip(
@@ -4373,11 +4369,7 @@ impl OrbitApp {
                 icon(
                     "icons/session-details.svg",
                     ButtonSize::Medium.icon_size().px(&theme),
-                    if open {
-                        theme.text_primary
-                    } else {
-                        theme.text_secondary
-                    },
+                    theme.header_toggle_ink(open),
                 ),
             )
             .tip(tr!("session.session_details"))
@@ -4404,11 +4396,7 @@ impl OrbitApp {
             icon(
                 "icons/folder.svg",
                 ButtonSize::Medium.icon_size().px(&theme),
-                if explorer_visible {
-                    theme.text_primary
-                } else {
-                    theme.text_secondary
-                },
+                theme.header_toggle_ink(explorer_visible),
             ),
         )
         .debug_selector(|| "header-explorer".into())
@@ -4635,7 +4623,7 @@ impl OrbitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.input.read(cx).focus(window);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -4653,7 +4641,7 @@ impl OrbitApp {
         if self.focus_traversal_blocked() {
             return;
         }
-        window.focus_next();
+        window.focus_next(cx);
         cx.notify();
     }
 
@@ -4670,7 +4658,7 @@ impl OrbitApp {
         if self.focus_traversal_blocked() {
             return;
         }
-        window.focus_prev();
+        window.focus_prev(cx);
         cx.notify();
     }
 
@@ -4791,7 +4779,7 @@ impl OrbitApp {
             {
                 stops.push(self.rename_close_focus.clone());
             }
-            crate::ui::dialog::focus_ring(&stops, backwards, window);
+            crate::ui::dialog::focus_ring(&stops, backwards, window, cx);
             cx.notify();
         }
         true
@@ -5268,7 +5256,7 @@ impl OrbitApp {
                     .flex_none()
                     .text_size(TextSize::Small.px(&theme))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text_secondary)
+                    .text_color(theme.text_primary)
                     .child(tr!("ask.decision_needed")),
             );
         if !question.header.trim().is_empty() {
@@ -6094,9 +6082,16 @@ impl OrbitApp {
     pub(super) fn error_banner(&self, theme: Theme, cx: &Context<Self>) -> Option<AnyElement> {
         let message = self.error.clone()?;
         let copy_text = message.clone();
-        let reconnect = self.runtime.exited;
+        let reconnect = self.runtime.exited || self.remote_detached();
         let mut actions = div().flex().flex_none().items_center().gap_1();
-        if reconnect {
+        if self.remote_recovery.retrying() {
+            actions = actions.child(
+                Button::new("cancel-remote-reconnect", ButtonVariant::Glass)
+                    .size(ButtonSize::Default)
+                    .label(tr!("view.cancel"))
+                    .on_mouse_up(&theme, cx.listener(|this, _, _, cx| this.cancel_remote_reconnect(cx))),
+            );
+        } else if reconnect {
             actions = actions.child(
                 Button::new("reconnect-runtime", ButtonVariant::Glass)
                     .size(ButtonSize::Default)

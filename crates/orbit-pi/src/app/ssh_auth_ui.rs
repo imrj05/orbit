@@ -49,6 +49,40 @@ pub(crate) enum AuthThen {
     SessionList(String),
     /// Opening a remote session from the sidebar (its path on the host).
     ResumeSession(String),
+    /// Deleting a remote session's history file after confirmation.
+    RemoteDelete(String),
+    /// Reading the selected machine's Permissions/Skills/Plugins/MCP state.
+    MachineInventory,
+    /// Starting a loopback forward after its connection check.
+    Forward(super::remote_forwards_ui::ForwardRequest),
+    /// Uploading confirmed remote attachments after its connection check.
+    Upload(super::remote_attachments_ui::UploadRequest),
+    /// Opening the transfer preview for this dialog generation.
+    ServerTransfer(u64),
+}
+
+#[derive(Clone)]
+pub(crate) struct HostTrust {
+    pub host: RemoteHost,
+    pub key: orbit_rpc::remote::HostKeyFingerprint,
+    then: AuthThen,
+    attempt: u8,
+}
+
+impl HostTrust {
+    pub(super) fn new(
+        host: RemoteHost,
+        key: orbit_rpc::remote::HostKeyFingerprint,
+        then: AuthThen,
+        attempt: u8,
+    ) -> Self {
+        Self {
+            host,
+            key,
+            then,
+            attempt,
+        }
+    }
 }
 
 /// Where an install was started, and so where its result and the check
@@ -198,7 +232,7 @@ impl OrbitApp {
                     }
                     ProbeFailure::LoginRefused { message, .. } => message,
                     ProbeFailure::PiMissing => tr!("remote_hosts.pi_missing"),
-                    ProbeFailure::Other(message) => {
+                    ProbeFailure::Transport(message) | ProbeFailure::Other(message) => {
                         tr!("remote_hosts.install_failed", error = message)
                     }
                 };
@@ -252,20 +286,119 @@ impl OrbitApp {
             AuthThen::ResumeSession(_) => {
                 self.set_status(tr!("remote.connecting", host = host.name.clone()));
             }
+            AuthThen::RemoteDelete(_) => {
+                self.set_status(tr!("remote_sessions.deleting", host = host.name.clone()));
+            }
+            AuthThen::MachineInventory => {
+                self.set_status(tr!("remote_machine.loading", host = host.name.clone()));
+            }
+            AuthThen::Forward(request) => {
+                self.set_status(tr!(
+                    "remote_ports.starting_host",
+                    host = request.host.name.clone()
+                ));
+            }
+            AuthThen::Upload(request) => {
+                self.set_status(tr!(
+                    "remote_attachments.checking_host",
+                    host = request.host.name.clone()
+                ));
+            }
+            AuthThen::ServerTransfer(_) => {
+                self.set_status(tr!("transfer.connecting", host = host.name.clone()));
+            }
             // The dialog's own button says it is connecting; a list is
             // redirected above.
             AuthThen::AddToServer(_) | AuthThen::SessionList(_) => {}
         }
         cx.notify();
         let secret = self.remote_secret(&host);
+        let diagnostics = matches!(then, AuthThen::EditorTest(_) | AuthThen::RowTest(_));
         cx.spawn(async move |this, cx| {
             let probe_host = host.clone();
-            let outcome = cx
+            let (outcome, key) = cx
                 .background_executor()
-                .spawn(async move { remote_hosts::probe(&probe_host, secret.as_deref()) })
+                .spawn(async move {
+                    let outcome = if diagnostics {
+                        remote_hosts::diagnose(&probe_host, secret.as_deref())
+                    } else {
+                        remote_hosts::probe(&probe_host, secret.as_deref())
+                    };
+                    let key =
+                        if matches!(outcome, Err(ProbeFailure::HostKey(HostKeyProblem::Unknown))) {
+                            probe_host
+                                .target()
+                                .and_then(|target| orbit_rpc::remote::inspect_host_key(&target))
+                                .ok()
+                        } else {
+                            None
+                        };
+                    (outcome, key)
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                if let Some(key) = key {
+                    if app.pending_confirm.is_none() && app.remote_password_prompt.is_none() {
+                        let trust = HostTrust::new(host, key, then, attempt);
+                        if app.trust_target_alive(&trust, cx) {
+                            app.request_confirm(
+                                super::confirm_ui::PendingConfirm::TrustHost(Box::new(trust)),
+                                cx,
+                            );
+                        } else {
+                            app.cancel_host_trust(&trust, cx);
+                        }
+                        return;
+                    }
+                }
                 app.finish_remote_probe(host, then, attempt, outcome, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn trust_target_alive(&self, trust: &HostTrust, cx: &App) -> bool {
+        self.probe_target_alive(&trust.then)
+            && match trust.then {
+                AuthThen::EditorTest(_) => {
+                    self.remote_host_editor_host(cx)
+                        .and_then(Result::ok)
+                        .as_ref()
+                        == Some(&trust.host)
+                }
+                AuthThen::AddToServer(_) => true,
+                _ => self.remote_hosts.iter().any(|saved| {
+                    saved.name == trust.host.name && saved.account_key() == trust.host.account_key()
+                }),
+            }
+    }
+
+    pub(super) fn cancel_host_trust(&mut self, trust: &HostTrust, cx: &mut Context<Self>) {
+        if self.probe_target_alive(&trust.then) {
+            self.remote_probe_failed(&trust.then, tr!("status.cancelled"), cx);
+        }
+    }
+
+    pub(super) fn approve_host_trust(&mut self, trust: HostTrust, cx: &mut Context<Self>) {
+        if !self.trust_target_alive(&trust, cx) {
+            self.cancel_host_trust(&trust, cx);
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let target = trust.host.target();
+            let key = trust.key.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { orbit_rpc::remote::approve_host_key(&target?, &key) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if !app.trust_target_alive(&trust, cx) {
+                    app.cancel_host_trust(&trust, cx);
+                } else if result.is_ok() {
+                    app.run_remote_probe(trust.host, trust.then, trust.attempt, cx);
+                } else {
+                    app.remote_probe_failed(&trust.then, tr!("remote_hosts.verify_failed"), cx);
+                }
             });
         })
         .detach();
@@ -275,6 +408,7 @@ impl OrbitApp {
     /// have closed or moved on, the row may have been removed.
     fn probe_target_alive(&self, then: &AuthThen) -> bool {
         match then {
+            AuthThen::ServerTransfer(generation) => self.server_transfer_alive(*generation),
             AuthThen::EditorTest(generation) => self
                 .remote_host_editor
                 .as_ref()
@@ -283,7 +417,12 @@ impl OrbitApp {
             AuthThen::StartTask => true,
             AuthThen::ProviderList(name) => self.remote_model_lists.contains_key(name),
             AuthThen::AddToServer(generation) => self.server_clone_waiting(*generation),
-            AuthThen::SessionList(_) | AuthThen::ResumeSession(_) => true,
+            AuthThen::SessionList(_)
+            | AuthThen::ResumeSession(_)
+            | AuthThen::RemoteDelete(_)
+            | AuthThen::MachineInventory
+            | AuthThen::Forward(_)
+            | AuthThen::Upload(_) => true,
         }
     }
 
@@ -297,6 +436,17 @@ impl OrbitApp {
     ) {
         if !self.probe_target_alive(&then) {
             return;
+        }
+        if matches!(
+            then,
+            AuthThen::RowTest(_) | AuthThen::StartTask | AuthThen::ResumeSession(_)
+        ) {
+            if let Err(ProbeFailure::Transport(message)) = &outcome {
+                self.remote_session_status.insert(
+                    host.account_key(),
+                    super::remote_sessions_ui::RemoteListStatus::Offline(message.clone()),
+                );
+            }
         }
         match outcome {
             Ok(version) => self.remote_probe_succeeded(host, then, version, cx),
@@ -379,17 +529,48 @@ impl OrbitApp {
                         name,
                         tr!("remote_hosts.pi_missing_with_command", command = command),
                     ),
-                    AuthThen::ResumeSession(_) => {
+                    AuthThen::ResumeSession(_) | AuthThen::RemoteDelete(_) => {
                         self.set_status(String::new());
                         self.toast_error(tr!(
                             "remote.connect_failed",
                             error = tr!("remote_hosts.pi_missing_with_command", command = command)
                         ));
                     }
+                    AuthThen::MachineInventory => {
+                        let message =
+                            tr!("remote_hosts.pi_missing_with_command", command = command);
+                        self.set_status(String::new());
+                        self.settings_machine_failed(message.clone());
+                        self.toast_error(tr!("remote.connect_failed", error = message));
+                    }
+                    AuthThen::Forward(request) => {
+                        let message =
+                            tr!("remote_hosts.pi_missing_with_command", command = command);
+                        self.set_status(String::new());
+                        self.toast_error(tr!(
+                            "remote_ports.failed_message",
+                            host = request.host.name.clone(),
+                            error = message
+                        ));
+                    }
+                    AuthThen::Upload(request) => {
+                        let message =
+                            tr!("remote_hosts.pi_missing_with_command", command = command);
+                        self.set_status(String::new());
+                        self.fail_remote_uploads(request, message, cx);
+                    }
+                    AuthThen::ServerTransfer(generation) => {
+                        let message =
+                            tr!("remote_hosts.pi_missing_with_command", command = command);
+                        self.set_status(String::new());
+                        self.fail_server_transfer(*generation, message, cx);
+                    }
                 }
                 cx.notify();
             }
-            Err(ProbeFailure::Other(message)) => self.remote_probe_failed(&then, message, cx),
+            Err(ProbeFailure::Transport(message) | ProbeFailure::Other(message)) => {
+                self.remote_probe_failed(&then, message, cx)
+            }
         }
     }
 
@@ -409,6 +590,7 @@ impl OrbitApp {
             AuthThen::RowTest(name) => {
                 self.remote_host_checks
                     .insert(name, HostCheck::Reachable(version));
+                self.refresh_reconnected_host(host, cx);
             }
             AuthThen::StartTask => {
                 self.start_task_at(TaskPlace::Remote(host), cx);
@@ -418,6 +600,13 @@ impl OrbitApp {
             AuthThen::ProviderList(_) => {}
             AuthThen::AddToServer(generation) => self.server_clone_connected(generation, cx),
             AuthThen::ResumeSession(path) => self.resume_remote_session_on(host, path, cx),
+            AuthThen::RemoteDelete(path) => self.delete_remote_session(host, path, cx),
+            AuthThen::MachineInventory => self.load_remote_machine(host, cx),
+            AuthThen::Forward(request) => self.start_remote_forward(request, cx),
+            AuthThen::Upload(request) => self.start_remote_upload_batch(request, cx),
+            AuthThen::ServerTransfer(generation) => {
+                self.start_server_transfer(host, generation, cx)
+            }
             // A list finishes in `finish_remote_sessions`, never here.
             AuthThen::SessionList(_) => {}
         }
@@ -453,9 +642,30 @@ impl OrbitApp {
             }
             AuthThen::AddToServer(generation) => self.server_clone_failed(*generation, message),
             AuthThen::SessionList(name) => self.remote_sessions_failed(name, message),
-            AuthThen::ResumeSession(_) => {
+            AuthThen::ResumeSession(_) | AuthThen::RemoteDelete(_) => {
                 self.set_status(String::new());
                 self.toast_error(tr!("remote.connect_failed", error = message));
+            }
+            AuthThen::MachineInventory => {
+                self.set_status(String::new());
+                self.settings_machine_failed(message.clone());
+                self.toast_error(tr!("remote.connect_failed", error = message));
+            }
+            AuthThen::Forward(request) => {
+                self.set_status(String::new());
+                self.toast_error(tr!(
+                    "remote_ports.failed_message",
+                    host = request.host.name.clone(),
+                    error = message
+                ));
+            }
+            AuthThen::Upload(request) => {
+                self.set_status(String::new());
+                self.fail_remote_uploads(request, message, cx);
+            }
+            AuthThen::ServerTransfer(generation) => {
+                self.set_status(String::new());
+                self.fail_server_transfer(*generation, message.clone(), cx);
             }
         }
         cx.notify();
@@ -482,9 +692,30 @@ impl OrbitApp {
             }
             AuthThen::AddToServer(generation) => self.server_clone_failed(*generation, message),
             AuthThen::SessionList(name) => self.remote_sessions_failed(name, message),
-            AuthThen::ResumeSession(_) => {
+            AuthThen::ResumeSession(_) | AuthThen::RemoteDelete(_) => {
                 self.set_status(String::new());
                 self.toast_error(tr!("remote.connect_failed", error = message));
+            }
+            AuthThen::MachineInventory => {
+                self.set_status(String::new());
+                self.settings_machine_failed(message.clone());
+                self.toast_error(tr!("remote.connect_failed", error = message));
+            }
+            AuthThen::Forward(request) => {
+                self.set_status(String::new());
+                self.toast_error(tr!(
+                    "remote_ports.failed_message",
+                    host = request.host.name.clone(),
+                    error = message
+                ));
+            }
+            AuthThen::Upload(request) => {
+                self.set_status(String::new());
+                self.fail_remote_uploads(request, message, cx);
+            }
+            AuthThen::ServerTransfer(generation) => {
+                self.set_status(String::new());
+                self.fail_server_transfer(*generation, message.clone(), cx);
             }
         }
         cx.notify();

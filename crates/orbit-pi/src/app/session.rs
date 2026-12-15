@@ -29,9 +29,10 @@ fn relative_display(root: &std::path::Path, path: &std::path::Path) -> String {
 /// machines), absolute otherwise. Whitespace makes it a code span rather than
 /// an `@` token, which would end at the first space and split the path.
 fn attached_file_mention(file: &AttachedFile, cwd: Option<&Path>) -> String {
+    let path = file.agent_path();
     let shown = match cwd {
-        Some(cwd) => relative_display(cwd, &file.path),
-        None => file.path.to_string_lossy().replace('\\', "/"),
+        Some(cwd) => relative_display(cwd, &path),
+        None => path.to_string_lossy().replace('\\', "/"),
     };
     if shown.chars().any(char::is_whitespace) {
         format!("`{shown}`")
@@ -235,6 +236,10 @@ impl OrbitApp {
     }
 
     pub(super) fn submit_as(&mut self, text: String, mode: SendMode, cx: &mut Context<Self>) {
+        if self.remote_detached() {
+            self.toast_warning(tr!("remote.transport_disconnected"));
+            return;
+        }
         if self.rewind_transition_pending(cx) {
             return;
         }
@@ -252,15 +257,21 @@ impl OrbitApp {
         let text = Self::fold_annotations(&text, &annotations, cx);
         // Files are folded as `@path` mentions, so a message may be nothing
         // but attachments.
-        // A tray filled before the session went remote (a parked draft) is
-        // held back the same way `push_file` refuses new files.
-        if self.refuse_files_for_remote(self.files.len()) {
+        // Remote files must be complete host paths for this exact host; no
+        // unfinished upload or local path can be folded into a prompt.
+        if let Some(message) = self.remote_files_block_reason() {
+            self.toast_warning(message);
             self.annotations = annotations;
             cx.notify();
             return;
         }
         let files = std::mem::take(&mut self.files);
-        let text = Self::fold_attached_files(&text, &files, self.current_workspace.as_deref());
+        let fold_cwd = if self.remote.is_some() {
+            None
+        } else {
+            self.current_workspace.as_deref()
+        };
+        let text = Self::fold_attached_files(&text, &files, fold_cwd);
         if text.trim().is_empty() {
             // Nothing to send. A file on its own would have folded into its
             // mention above, so the tray was empty too — put it back anyway,
@@ -373,6 +384,9 @@ impl OrbitApp {
             return false;
         }
         self.push_turn_records(cx);
+        if self.remote.is_some() {
+            return true;
+        }
         let Some(session) = self.session_id.clone() else {
             return true;
         };
@@ -427,8 +441,8 @@ impl OrbitApp {
         capture: bool,
         cx: &mut Context<Self>,
     ) {
-        // Reconstructed turn ordinals can coincide with unrelated Git refs.
-        if !self.turns.live.contains(&turn) {
+        // Remote turns have no local checkpoint refs.
+        if self.remote.is_some() || !self.turns.live.contains(&turn) {
             return;
         }
         let Some(session) = self.session_id.clone() else {
@@ -673,7 +687,7 @@ impl OrbitApp {
             input: input.clone(),
             _sub: sub,
         });
-        input.read(cx).focus(window);
+        window.focus(&input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -707,14 +721,14 @@ impl OrbitApp {
         }
         *slot = text;
         self.replace_queue(queue);
-        self.input.read(cx).focus(window);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
     /// Close the inline editor, leaving the queued message as it was.
     pub(super) fn cancel_queue_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.queue_edit.take().is_some() {
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
         }
     }
@@ -769,14 +783,20 @@ impl OrbitApp {
     /// kill — a live run on the next switch (issue #46).
     pub(super) fn park_active_session(&mut self) {
         self.account_clone_pending = false;
-        // A remote session is not in the sidebar (pi keeps its file on the
-        // host), so a parked remote process could never be resumed: stop it
-        // and say so rather than leave it running out of reach.
+        // The remote supervisor, not the outgoing SSH bridge, owns this run.
+        if self.supervised_run.is_some() {
+            self.drop_client();
+            self.supervised_run = None;
+            self.remote = None;
+            return;
+        }
+        // A direct SSH session cannot be parked.
         if let Some(host) = self.remote.take() {
             if self.client.is_some() {
                 self.drop_client();
                 self.toast_info(tr!("remote.session_stopped", host = host.name));
             }
+            self.supervised_run = None;
             return;
         }
         let Some(client) = self.client.take() else {
@@ -855,6 +875,9 @@ impl OrbitApp {
     /// Last Turn itself comes from the conversation, so this does not write
     /// `turns.latest` and does not refresh the Review pane.
     pub(super) fn recover_latest_turn(&mut self, cx: &mut Context<Self>) {
+        if self.remote.is_some() {
+            return;
+        }
         let Some(session) = self.session_id.clone() else {
             return;
         };
@@ -916,7 +939,7 @@ impl OrbitApp {
             let search = self.settings_search.read(cx);
             if search.focus_handle(cx).is_focused(window) {
                 if !search.is_composing() {
-                    window.focus(&self.settings_nav_focus);
+                    window.focus(&self.settings_nav_focus, cx);
                 }
                 return;
             }
@@ -937,7 +960,7 @@ impl OrbitApp {
         // closed, Tab is the workbench's focus-traversal key and must not be
         // swallowed by this binding.
         if !self.commit_autocomplete_if_open(CompletionIntent::Accept, cx) {
-            window.focus_next();
+            window.focus_next(cx);
         }
     }
 
@@ -1014,12 +1037,12 @@ impl OrbitApp {
             return;
         }
         if self.command_palette.take().is_some() {
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
             return;
         }
         if self.workspace_picker.take().is_some() {
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
             return;
         }
@@ -1029,8 +1052,12 @@ impl OrbitApp {
             let clone = matches!(self.worktree_dialog, Some(WorktreeDialog::Clone));
             self.cancel_worktree_dialog(cx);
             if clone {
-                self.input.read(cx).focus(window);
+                window.focus(&self.input.read(cx).focus_handle(cx), cx);
             }
+            return;
+        }
+        if self.remote_recovery.retrying() {
+            self.cancel_remote_reconnect(cx);
             return;
         }
         // A pending access-guard approval is answered first: escape denies it.
@@ -1138,6 +1165,10 @@ impl OrbitApp {
     /// like a dead button — [`Self::check_stalled_stop`] turns a stop pi never
     /// answered into an action Orbit takes itself.
     pub(super) fn request_abort(&mut self, cx: &mut Context<Self>) {
+        if self.remote_detached() {
+            self.cancel_remote_reconnect(cx);
+            return;
+        }
         // A second press is the user saying "now" — once it reads as a second
         // press. Stop and Esc share this path and a double-tapped Esc is common,
         // so inside the retry window the first request stands: a healthy pi is
@@ -1204,6 +1235,10 @@ impl OrbitApp {
     /// never clear it at all.
     pub(super) fn force_stop_run(&mut self, cx: &mut Context<Self>) {
         self.abort_sent_at = None;
+        if self.supervised_run.is_some() {
+            self.runtime_stop(cx);
+            return;
+        }
         // Nothing pi never acknowledged can still be delivered, so hand the
         // queued text back before the drop resets the queue: a stop must not eat
         // what the user typed while they waited.
@@ -1278,7 +1313,7 @@ impl OrbitApp {
         if self.usage_open {
             self.close_usage(cx);
         }
-        if self.file_viewer.read(cx).is_open() {
+        if self.active_viewer().read(cx).is_open() {
             self.close_files(cx);
         }
         self.sidepane.update(cx, |pane, cx| pane.close(cx));
@@ -1320,7 +1355,7 @@ impl OrbitApp {
         self.swap_to_new_task_draft(cx);
         self.current_session_path = None;
         self.send(CommandBody::NewSession, "new_session");
-        self.input.read(cx).focus(window);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -1416,7 +1451,7 @@ impl OrbitApp {
             self.swap_to_new_task_draft(cx);
             self.current_session_path = None;
             self.send(CommandBody::NewSession, "new_session");
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
             return;
         }
@@ -1475,6 +1510,8 @@ impl OrbitApp {
         self.session_id = None;
         self.workflow_pending = None;
         self.workflow_mode = WorkflowMode::default();
+        self.remote = None;
+        self.supervised_run = None;
         self.add_workspace(cwd.clone(), cx);
         self.set_current_workspace(cwd.clone(), cx);
         // The New Task page has no file — its draft lives in its own slot.
@@ -1482,7 +1519,6 @@ impl OrbitApp {
 
         // A new task from ⌘N is local: remote tasks start from a host row in
         // the folder picker.
-        self.remote = None;
         let spawned = self.spawn_pi(&cwd, true);
         match spawned {
             Ok(client) => {
@@ -1501,7 +1537,7 @@ impl OrbitApp {
                 self.set_error_from("account_profiles", message);
             }
         }
-        self.input.read(cx).focus(window);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -1546,8 +1582,8 @@ impl OrbitApp {
             let Some(folder) = folder else {
                 return;
             };
-            let _ = this.update_in(cx, |app, window, cx| {
-                app.start_task_in_folder(folder, window, cx);
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |app, cx| app.start_task_in_folder(folder, window, cx));
             });
         })
         .detach();
@@ -1582,12 +1618,13 @@ impl OrbitApp {
             // Name it while the folder is still the thing on screen: the
             // dialog is seeded with the folder's own name, so accepting it
             // unchanged keeps today's behaviour (#173).
-            this.update_in(cx, |app, window, cx| {
-                let label = sessions::workspace_label(&folder);
-                app.add_project(folder.clone(), cx);
-                app.open_project_rename(folder, label, window, cx);
-            })
-            .ok();
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |app, cx| {
+                    let label = sessions::workspace_label(&folder);
+                    app.add_project(folder.clone(), cx);
+                    app.open_project_rename(folder, label, window, cx);
+                });
+            });
         })
         .detach();
     }
@@ -1763,7 +1800,11 @@ impl OrbitApp {
             // the process channel streams in from the next tick on.
             self.adopt_client(parked.client);
             #[cfg(target_os = "macos")]
-            self.adopt_computer_host(parked.computer, parked.computer_access, parked.computer_dock);
+            self.adopt_computer_host(
+                parked.computer,
+                parked.computer_access,
+                parked.computer_dock,
+            );
             self.transcript = parked.transcript;
             self.turns = parked.turns;
             self.push_turn_records(cx);
@@ -1822,6 +1863,7 @@ impl OrbitApp {
             // workspace and point it at the session file. Every listed
             // session is a local file, so it runs locally.
             self.remote = None;
+            self.supervised_run = None;
             let spawned = self.spawn_pi(&session.cwd, false);
             match spawned {
                 Ok(client) => {
@@ -2106,7 +2148,7 @@ impl OrbitApp {
     pub(super) fn generate_title_in_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generate_session_title(cx);
         // The wand becomes a spinner while the command runs.
-        self.session_name_input.read(cx).focus(window);
+        window.focus(&self.session_name_input.read(cx).focus_handle(cx), cx);
     }
 
     /// Mirror a generated title only in the draft that requested it and only
@@ -2194,10 +2236,7 @@ impl OrbitApp {
 
     /// Open Review (⌘⇧R and the palette), replacing the Git page.
     pub(super) fn open_review(&mut self, cx: &mut Context<Self>) {
-        if self.block_local_surface_for_remote() {
-            cx.notify();
-            return;
-        }
+        self.sync_review_target(cx);
         self.close_git_for_review(cx);
         // One right dock at a time.
         self.session_details_open = false;
@@ -3190,10 +3229,12 @@ impl OrbitApp {
                 crate::motion::arrive(cards, body_id, &theme, Motion::Layout)
             }
             QuotaPopupTab::Mcp => crate::motion::arrive(
-                div()
-                    .w_full()
-                    .min_h_0()
-                    .child(self.mcp_popup_panel(theme, body_max_h, this.clone(), cx)),
+                div().w_full().min_h_0().child(self.mcp_popup_panel(
+                    theme,
+                    body_max_h,
+                    this.clone(),
+                    cx,
+                )),
                 body_id,
                 &theme,
                 Motion::Layout,
@@ -3384,22 +3425,20 @@ impl OrbitApp {
             // contrast floor, and those are what a hidden provider is still
             // worth reading for.
             group = group.children(reports.iter().map(|report| {
-                div()
-                    .w_full()
-                    .child(super::menubar_ui::usage_card(
-                        self,
-                        report,
-                        self.menubar_prefs.alert_threshold,
-                        chrono::Local::now().timestamp_millis(),
+                div().w_full().child(super::menubar_ui::usage_card(
+                    self,
+                    report,
+                    self.menubar_prefs.alert_threshold,
+                    chrono::Local::now().timestamp_millis(),
+                    true,
+                    Some(self.quota_visibility_button(
+                        canonical_provider(&report.provider),
                         true,
-                        Some(self.quota_visibility_button(
-                            canonical_provider(&report.provider),
-                            true,
-                            cx,
-                        )),
-                        false,
-                        theme,
-                    ))
+                        cx,
+                    )),
+                    false,
+                    theme,
+                ))
             }));
         }
         group.into_any_element()
@@ -3762,7 +3801,7 @@ impl OrbitApp {
         if !self.sidebar_visible {
             self.sidebar_cursor = None;
             if had_focus {
-                self.input.read(cx).focus(window);
+                window.focus(&self.input.read(cx).focus_handle(cx), cx);
             }
         }
         self.record_arrangement(cx);
@@ -3783,10 +3822,7 @@ impl OrbitApp {
     /// Split from the click handler so it can be called without synthesizing
     /// an event.
     pub(super) fn toggle_side_pane(&mut self, cx: &mut Context<Self>) {
-        if self.block_local_surface_for_remote() {
-            cx.notify();
-            return;
-        }
+        self.sync_review_target(cx);
         let pane_open = self.sidepane.read(cx).is_open();
         if !pane_open {
             // Opening Review replaces the Git page, which shares the window.
@@ -3871,7 +3907,7 @@ impl OrbitApp {
             // A tab with a keyboard list takes focus, so ↑/↓ and Enter work
             // straight after the shortcut.
             if let Some(list) = self.git_panel.read(cx).list_focus_handle() {
-                window.focus(&list);
+                window.focus(&list, cx);
             }
         }
     }
@@ -3887,10 +3923,7 @@ impl OrbitApp {
     }
 
     pub(super) fn toggle_project_panel(&mut self, cx: &mut Context<Self>) {
-        if self.block_local_surface_for_remote() {
-            cx.notify();
-            return;
-        }
+        self.sync_explorer_target(cx);
         let opening = !self.project_panel.read(cx).is_open();
         self.project_panel.update(cx, |panel, cx| panel.toggle(cx));
         if opening {
@@ -3915,6 +3948,10 @@ impl OrbitApp {
         display: String,
         cx: &mut Context<Self>,
     ) {
+        if self.block_local_surface_for_remote() {
+            cx.notify();
+            return;
+        }
         if self.guard_subagent_navigation(
             subagents_ui::SubagentAction::OpenFile(path.clone(), display.clone()),
             cx,
@@ -3941,6 +3978,10 @@ impl OrbitApp {
         cx: &mut Context<Self>,
     ) {
         use crate::explorer::{ops, walk, FileOpRequest};
+
+        if self.remote.is_some() {
+            return;
+        }
 
         let Some(root) = self
             .current_workspace
@@ -4100,7 +4141,8 @@ impl OrbitApp {
 
     /// Leave the Files surface and return to the chat.
     pub(super) fn close_files(&mut self, cx: &mut Context<Self>) {
-        self.file_viewer.update(cx, |viewer, cx| viewer.hide(cx));
+        self.active_viewer()
+            .update(cx, |viewer, cx| viewer.hide(cx));
         self.sync_terminal_active(cx);
         cx.notify();
     }
@@ -4125,6 +4167,10 @@ impl OrbitApp {
         Rc::new(move |turn, _window, cx| {
             // Resolve the selected card, never the latest turn at click time.
             let _ = app.update(cx, |app, cx| {
+                if app.remote.is_some() {
+                    app.open_review(cx);
+                    return;
+                }
                 app.push_turn_records(cx);
                 app.close_git_for_review(cx);
                 // The open latest turn's own checkpoint read lands when it
@@ -4182,7 +4228,7 @@ impl OrbitApp {
         if self.composer_popup_open() {
             return;
         }
-        self.input.read(cx).focus(window);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
     }
 
     pub(super) fn on_refresh(
@@ -4434,7 +4480,9 @@ pub(super) fn quota_provider_card(
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(hidden, |mark| mark.opacity(super::menubar_ui::HIDDEN_CARD_DIM))
+                .when(hidden, |mark| {
+                    mark.opacity(super::menubar_ui::HIDDEN_CARD_DIM)
+                })
                 .child(icon_dyn(
                     provider_icon(&report.provider),
                     IconSize::Small.px(&theme),

@@ -1453,7 +1453,7 @@ mod tests {
         let _ = cx.draw(
             gpui::point(px(0.), px(0.)),
             gpui::size(px(800.), px(400.)),
-            |_, cx| cx.new(|_| Probe),
+            |_, cx| cx.new(|_| Probe).into_element(),
         );
         let card = cx
             .debug_bounds("probe-version-card")
@@ -1487,7 +1487,7 @@ mod tests {
         let _ = cx.draw(
             gpui::point(px(0.), px(0.)),
             gpui::size(px(800.), px(400.)),
-            |_, cx| cx.new(|_| Probe),
+            |_, cx| cx.new(|_| Probe).into_element(),
         );
         assert!(
             cx.debug_bounds("update-version-row").is_some(),
@@ -1538,7 +1538,7 @@ mod tests {
         let _ = cx.draw(
             gpui::point(px(0.), px(0.)),
             gpui::size(px(800.), px(400.)),
-            |_, cx| cx.new(|_| Probe),
+            |_, cx| cx.new(|_| Probe).into_element(),
         );
         let card = cx.debug_bounds("probe-update-card").expect("card laid out");
         let copy = cx.debug_bounds("probe-update-copy").expect("copy laid out");
@@ -1620,7 +1620,7 @@ mod tests {
         let _ = cx.draw(
             gpui::point(px(0.), px(0.)),
             gpui::size(px(800.), px(600.)),
-            |_, cx| cx.new(|_| Probe),
+            |_, cx| cx.new(|_| Probe).into_element(),
         );
         let card = cx.debug_bounds("probe-update-card").expect("card laid out");
         let footer = cx

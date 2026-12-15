@@ -649,7 +649,7 @@ mod tests {
         });
         let viewport = cx.update(|window, _| window.viewport_size());
         let draw = |cx: &mut gpui::VisualTestContext| {
-            let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| entity.clone());
+            let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| entity.clone().into_element());
         };
         draw(cx); // The picker first appears while pi is loading.
         let points = (0..17)
@@ -693,7 +693,7 @@ mod tests {
         let viewport = cx.update(|window, _| window.viewport_size());
         let entity = cx.update(|_, cx| cx.new(|cx| picker(points(), cx)));
         let opened = entity.clone();
-        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| opened);
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| opened.into_element());
         assert!(
             cx.debug_bounds("rewind-card").is_some(),
             "the card draws inside the scrim"

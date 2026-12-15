@@ -202,7 +202,9 @@ fn pointer_from_transcript_to_picker_forks_the_clicked_user_turn(cx: &mut gpui::
     });
     let viewport = cx.update(|window, _| window.viewport_size());
     let draw = |cx: &mut gpui::VisualTestContext| {
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| {
+            app.clone().into_element()
+        });
     };
     draw(cx);
     draw(cx);
@@ -321,6 +323,7 @@ fn process_exit_during_fork_keeps_source_and_draft_on_reconnect(cx: &mut gpui::T
                 path: "/tmp/notes.md".into(),
                 name: "notes.md".into(),
                 size: 1,
+                remote: None,
             });
             app.open_rewind_picker(window, cx);
         })
@@ -446,6 +449,7 @@ fn delayed_fork_exit_respawns_child(cx: &mut gpui::TestAppContext) {
                 path: "/tmp/notes.md".into(),
                 name: "notes.md".into(),
                 size: 1,
+                remote: None,
             });
             app.open_rewind_picker(window, cx);
         })
@@ -460,6 +464,9 @@ fn delayed_fork_exit_respawns_child(cx: &mut gpui::TestAppContext) {
             assert_eq!(app.current_session_path.as_ref(), Some(&source));
         })
     });
+    // Arm and fire GPUI's simulated restart timer before waiting for real RPC I/O.
+    cx.run_until_parked();
+    cx.executor().advance_clock(AUTO_RESTART_DELAY);
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         cx.run_until_parked();
@@ -598,20 +605,22 @@ fn stale_fork_message_replies_do_not_update_current_picker(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
-fn direct_rewind_restores_focus_after_lookup(cx: &mut gpui::TestAppContext) {
+async fn direct_rewind_restores_focus_after_lookup(cx: &mut gpui::TestAppContext) {
     let fake = FakePi::start();
     let app = test_app(cx);
     // The app is the window's root, as in the running app: the lookup's
     // reply restores focus in the main window, never in another of Orbit's.
+    let root = app.clone();
     let window = cx
-        .update(|cx| cx.open_window(Default::default(), |_, _| app.clone()))
+        .update(|cx| cx.open_window(Default::default(), move |_, _| root))
+        .await
         .expect("the main window");
     let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             adopt_fake_pi(app, &fake);
             app.transcript.load_from(&conversation());
-            window.focus(&app.input.read(cx).focus_handle(cx));
+            window.focus(&app.input.read(cx).focus_handle(cx), cx);
             app.rewind_to_turn(2, window, cx);
         });
     });
@@ -902,6 +911,7 @@ fn successful_fork_parks_original_draft_and_attachments(cx: &mut gpui::TestAppCo
                 path: PathBuf::from("/tmp/notes.md"),
                 name: "notes.md".into(),
                 size: 12,
+                remote: None,
             });
             app.pasted_texts.push(PastedText::new("long paste".into()));
             // A paste may still be held by the input when the fork response
@@ -952,6 +962,7 @@ fn successful_fork_without_known_original_path_keeps_the_draft_in_place(
                 path: "/tmp/a".into(),
                 name: "a".into(),
                 size: 1,
+                remote: None,
             });
             app.on_fork_response(
                 Some(&serde_json::json!({"text":"old prompt", "cancelled":false})),
@@ -978,6 +989,7 @@ fn cancelled_fork_keeps_the_original_draft_and_attachments(cx: &mut gpui::TestAp
                 path: "/tmp/a".into(),
                 name: "a".into(),
                 size: 1,
+                remote: None,
             });
             app.on_fork_response(Some(&serde_json::json!({"cancelled":true})), &mut false, cx);
             assert_eq!(app.current_session_path.as_ref(), Some(&original));
@@ -1380,6 +1392,7 @@ fn a_regenerate_keeps_an_unsaved_draft_and_sends_nothing(cx: &mut gpui::TestAppC
                 path: PathBuf::from("/tmp/notes.md"),
                 name: "notes.md".into(),
                 size: 12,
+                remote: None,
             });
             let mut refresh = false;
             app.on_fork_response(

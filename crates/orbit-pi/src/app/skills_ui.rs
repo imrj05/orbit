@@ -202,7 +202,6 @@ impl OrbitApp {
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.selected_wash()))
             .when(!selected, |row| row.hover_state(&theme))
-            .when(!skill.enabled, |row| row.opacity(0.55))
             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
                 this.update(cx, |app, cx| app.select_skill(file.clone(), cx));
             })
@@ -220,8 +219,10 @@ impl OrbitApp {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if selected {
                                 theme.selection_fg
-                            } else {
+                            } else if skill.enabled {
                                 theme.text_primary
+                            } else {
+                                theme.text_secondary
                             })
                             .truncate()
                             .child(skill.name.clone()),
@@ -240,12 +241,12 @@ impl OrbitApp {
     }
 
     fn skill_tile(&self, skill: &Skill, selected: bool, theme: Theme) -> AnyElement {
-        let color = if selected {
-            theme.text_primary
-        } else if skill.enabled {
-            theme.text_secondary
-        } else {
+        let color = if !skill.enabled {
             theme.text_disabled
+        } else if selected {
+            theme.text_primary
+        } else {
+            theme.text_secondary
         };
         div()
             .size(px(26.))

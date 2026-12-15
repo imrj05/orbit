@@ -168,17 +168,19 @@ impl OrbitApp {
         if workspace_dirty {
             // Last Turn is the conversation's edit/write calls. A file save
             // must not rebuild it or throw away the reader's scroll position.
-            self.sidepane
-                .update(cx, |pane, cx| pane.mark_git_review_stale(cx));
+            if self.remote.is_none() {
+                self.sidepane
+                    .update(cx, |pane, cx| pane.mark_git_review_stale(cx));
+            }
             self.git_panel.update(cx, |panel, cx| panel.refresh(cx));
-            self.project_panel
-                .update(cx, |panel, cx| panel.mark_stale(cx));
-            // `@` ranks the same tree: a file that appeared or vanished must
-            // not stay in the menu. Throttled, so a save burst walks once.
-            self.invalidate_index(false, cx);
-            if let Some(path) = self.file_viewer.read(cx).active_path() {
-                self.file_viewer
-                    .update(cx, |viewer, cx| viewer.reload(&path, cx));
+            if self.remote.is_none() {
+                self.project_panel
+                    .update(cx, |panel, cx| panel.mark_stale(cx));
+                self.invalidate_index(false, cx);
+                if let Some(path) = self.file_viewer.read(cx).active_path() {
+                    self.file_viewer
+                        .update(cx, |viewer, cx| viewer.reload(&path, cx));
+                }
             }
             self.refresh_branch_status(cx);
             // External `git worktree add`/`remove` lands as a workspace
@@ -231,6 +233,7 @@ impl OrbitApp {
             cx.notify();
         }
         if events.is_empty() {
+            self.show_recovered_request(cx);
             // Keep the live "Working for…" clock moving while a turn is open
             // (once a second behind another app).
             if (self.busy || self.transcript.is_streaming() || copy_pending)
@@ -245,6 +248,7 @@ impl OrbitApp {
         for event in &events {
             self.execution.apply_event(event);
             if matches!(event, Event::TurnStart | Event::AgentSettled { .. }) {
+                self.remote_recovery.requests.clear();
                 self.dialog = None;
                 self.dialog_focus_pending = false;
                 self.approval = None;
@@ -374,6 +378,8 @@ impl OrbitApp {
                     // header's remote branch chip reads the host again.
                     if self.remote.is_some() {
                         self.refresh_remote_git(cx);
+                        self.project_panel
+                            .update(cx, |panel, cx| panel.mark_stale(cx));
                     }
                     self.abort_requested = false;
                     self.abort_sent_at = None;
@@ -450,6 +456,15 @@ impl OrbitApp {
                     // refresh so the meter can show an empty/unknown state.
                     self.refresh_context_stats();
                 }
+                Event::SupervisorConnected { .. } => {
+                    self.on_supervisor_connected(cx);
+                }
+                Event::SupervisorDisconnected => {
+                    self.on_supervisor_disconnected(cx);
+                }
+                Event::SupervisorError { code, message } => {
+                    self.on_supervisor_error(code, message, cx);
+                }
                 Event::ProcessExited => {
                     let fork_interrupted = self.take_pending_fork();
                     self.pending_session_rename = None;
@@ -489,9 +504,14 @@ impl OrbitApp {
                     self.abort_requested = false;
                     self.abort_sent_at = None;
                     self.auth.on_disconnect();
+                    self.remote_session_disconnected();
+                    let supervised = self.supervised_run.is_some();
+                    self.forget_exited_run(cx);
                     // An exit the app can recover from on its own is a restart,
                     // not a failure to leave on screen — see `on_process_exited`.
-                    self.on_process_exited(cx);
+                    if !supervised {
+                        self.on_process_exited(cx);
+                    }
                     if fork_interrupted {
                         self.set_error_from(
                             REWIND_INTERRUPTED_ERROR_SOURCE,
@@ -552,6 +572,9 @@ impl OrbitApp {
                 }
                 Event::ToolExecutionEnd { value } => {
                     self.on_ask_tool_end(value, cx);
+                    if self.remote.is_some() {
+                        self.observe_remote_tool_end(value, cx);
+                    }
                 }
                 _ => {}
             }
@@ -559,6 +582,7 @@ impl OrbitApp {
                 cx.notify();
             }
         }
+        self.show_recovered_request(cx);
         self.busy = self.execution.status().is_in_progress();
         if let Some(path) = self
             .current_session_path
@@ -1280,6 +1304,9 @@ impl OrbitApp {
         let Some(data) = data else { return };
         match command {
             "get_state" => {
+                if std::mem::take(&mut self.remote_refresh_on_ready) {
+                    self.refresh_active_remote_sessions(cx);
+                }
                 if let Some(model) = data.get("model") {
                     if let Some(name) = model.get("name").and_then(serde_json::Value::as_str) {
                         self.model_label = name.to_string();
@@ -1317,6 +1344,7 @@ impl OrbitApp {
                 }
                 // Agent control surface: streaming/compaction state, queue
                 // modes, auto-compaction, and the session display name.
+                self.remember_remote_run(data, cx);
                 let state = SessionState::from_value(data);
                 self.execution.reconcile(&state);
                 self.busy = state.is_streaming
@@ -1802,7 +1830,7 @@ impl OrbitApp {
         // the page once its dependencies are ready and no page already has it.
         let review_covers_chat =
             pane.is_open() && pane.is_full_width() && self.dependencies_ready();
-        self.file_viewer.read(cx).is_open()
+        self.active_viewer().read(cx).is_open()
             || self.git_open
             || self.usage_open
             || self.worktrees_open
@@ -1937,9 +1965,7 @@ mod tests {
     /// lets it nap again. With no parked sessions the background half is
     /// idle, so the on-screen run alone decides.
     #[gpui::test]
-    fn a_heartbeat_holds_the_run_activity_only_while_a_run_is_live(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn a_heartbeat_holds_the_run_activity_only_while_a_run_is_live(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             cx.set_global(crate::theme::Theme::for_id(crate::theme::ThemeId::Orbit));
             let app = cx.new(OrbitApp::new);

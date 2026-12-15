@@ -26,7 +26,7 @@ fn the_git_button_marks_activity_and_says_why(cx: &mut gpui::TestAppContext) {
     let (app, cx) = test_app(cx);
     let viewport = cx.update(|window, _| window.viewport_size());
     let draw = |cx: &mut gpui::VisualTestContext| {
-        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     };
 
     cx.update(|_, cx| app.update(cx, |app, _| app.git_activity = Activity::default()));

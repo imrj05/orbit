@@ -73,7 +73,7 @@ impl OrbitApp {
                 .with_max_lines(1)
         });
         if let Some(window) = window {
-            comment.read(cx).focus(window);
+            comment.read(cx).focus_handle(cx).focus(window, cx);
         }
         self.annotations.push(Annotation {
             quote,
@@ -97,7 +97,7 @@ impl OrbitApp {
         }
         self.annotations.remove(ix);
         if let Some(window) = window {
-            self.input.read(cx).focus(window);
+            self.input.read(cx).focus_handle(cx).focus(window, cx);
         }
         cx.notify();
     }
@@ -138,7 +138,7 @@ impl OrbitApp {
             return;
         }
         annotation.saved_comment = annotation.comment.read(cx).text().trim().to_string();
-        self.input.read(cx).focus(window);
+        self.input.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -152,7 +152,7 @@ impl OrbitApp {
         annotation
             .comment
             .update(cx, |input, cx| input.set_text(saved, cx));
-        self.input.read(cx).focus(window);
+        self.input.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 

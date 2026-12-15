@@ -27,10 +27,6 @@ use gpui::{
     Stateful, Subscription, Window,
 };
 
-use crate::ui::chip::{ChipButton, ChipStyle};
-use crate::ui::diff::{DiffGutter, DiffRow, DiffTone};
-use crate::ui::tab::Tab;
-use crate::ui::button::{Button, ButtonVariant};
 use crate::app::ModelEntry;
 use crate::commit_message;
 use crate::commit_model::{CommitModel, CommitModelConfig};
@@ -50,11 +46,15 @@ use crate::theme::tokens::{
 use crate::theme::{self, Theme, ThemeMode};
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::button::IconButton;
+use crate::ui::button::{Button, ButtonVariant};
+use crate::ui::chip::{ChipButton, ChipStyle};
 use crate::ui::confirm::ConfirmPrompt;
+use crate::ui::diff::{DiffGutter, DiffRow, DiffTone};
 use crate::ui::feedback::{empty_state_with_action, EmptyFill};
 use crate::ui::field::TextField;
 use crate::ui::popover::{dropdown_above, dropdown_below, DropdownAlign};
 use crate::ui::popover::{popover_list, popover_picker, PopoverExt};
+use crate::ui::prelude::TipExt;
 use crate::ui::prelude::{
     button_frame, context_menu_separator, icon, icon_button_frame, icon_dyn, menu_header,
     menu_section_header, nerd_font_family, picker_entry, picker_header, picker_surface, press,
@@ -63,7 +63,7 @@ use crate::ui::prelude::{
 };
 use crate::ui::resize::{resize_handle, ResizeAxis, ResizeLook};
 use crate::ui::row::{list_row, RowState};
-use crate::ui::prelude::TipExt;
+use crate::ui::tab::Tab;
 use crate::ui::tooltip::Tooltip;
 
 mod failure;
@@ -168,6 +168,11 @@ enum LabelMenuTarget {
     Issue,
 }
 
+/// The seven-character form of a full commit hash, for a status note.
+fn short_hash(sha: &str) -> String {
+    sha.chars().take(7).collect()
+}
+
 /// Which commit-bar action is running, for the button state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GitAction {
@@ -269,6 +274,21 @@ pub struct GitPanel {
     open: bool,
     tab: GitTab,
     workspace: Option<PathBuf>,
+    /// The host this page describes while the session runs remotely. `None` is
+    /// this Mac. The page is the same one either way; only the source of the
+    /// facts and the place writes land differ.
+    remote: Option<crate::remote_hosts::RemoteHost>,
+    /// The SSH password this app already holds for `remote`, if any. Memory
+    /// only, pushed by the app; it never reaches disk.
+    remote_password: Option<String>,
+    /// The host checkout's full HEAD and upstream name from the last remote
+    /// branch read: the fence every remote write is checked against.
+    remote_head: Option<String>,
+    remote_upstream: Option<String>,
+    /// Bumped whenever `remote` (or its password) changes. A host read
+    /// captures it, and its reply lands only while both the generation and
+    /// the full target — folder included — still match.
+    remote_generation: u64,
     /// Provider/model used for one-shot commit-message generation.
     provider: String,
     model: String,
@@ -702,6 +722,11 @@ impl GitPanel {
             open: false,
             tab: GitTab::Changes,
             workspace: None,
+            remote: None,
+            remote_password: None,
+            remote_head: None,
+            remote_generation: 0,
+            remote_upstream: None,
             provider: String::new(),
             model: String::new(),
             context_window: None,
@@ -937,6 +962,80 @@ impl GitPanel {
             self.staged.iter().map(|row| row.path.as_str()).collect();
         paths.extend(self.unstaged.iter().map(|row| row.path.as_str()));
         paths.len()
+    }
+
+    /// Seed History/Graph from a host read, for tests that never reach one.
+    #[cfg(test)]
+    pub(crate) fn set_remote_history(
+        &mut self,
+        commits: Vec<git::CommitEntry>,
+        graph: Vec<git::GraphRow>,
+    ) {
+        self.history = commits;
+        self.graph = graph;
+        self.history_loading = false;
+        self.graph_loading = false;
+        self.history_error = None;
+        self.graph_error = None;
+    }
+
+    /// Seed the host source from a read, for tests that never reach a host.
+    #[cfg(test)]
+    pub(crate) fn set_remote_snapshot(
+        &mut self,
+        branch: Option<String>,
+        head: Option<String>,
+        upstream: Option<String>,
+        unstaged: Vec<git::StatusRow>,
+        cx: &mut Context<Self>,
+    ) {
+        self.branch = branch;
+        self.remote_head = head;
+        self.remote_upstream = upstream;
+        // Split as the host read does: a row can be staged, unstaged or both.
+        self.staged = unstaged.iter().filter(|row| row.staged()).cloned().collect();
+        self.unstaged = unstaged.into_iter().filter(|row| row.unstaged()).collect();
+        self.not_a_repo = false;
+        self.install_review_actions(cx);
+        self.install_review_section_actions(cx);
+        cx.notify();
+    }
+
+    /// The generation a host read started now would carry.
+    #[cfg(test)]
+    pub(crate) fn remote_generation(&self) -> u64 {
+        self.remote_generation
+    }
+
+    /// Whether a host reply from `host`, started at `generation`, would land.
+    #[cfg(test)]
+    pub(crate) fn accepts_remote_reply(
+        &self,
+        host: &crate::remote_hosts::RemoteHost,
+        generation: u64,
+    ) -> bool {
+        self.remote_reply_current(host, generation)
+    }
+
+    /// Whether the failure banner shows what `set_failure(raw)` would.
+    #[cfg(test)]
+    pub(crate) fn shows_failure(&self, raw: &str) -> bool {
+        let expected = ActionError::from_raw(raw);
+        self.failure
+            .as_ref()
+            .is_some_and(|failure| failure.title == expected.title && failure.detail == expected.detail)
+    }
+
+    /// The commit bar's Commit, as the button or Cmd/Ctrl+Enter runs it.
+    #[cfg(test)]
+    pub(crate) fn commit_for_test(&mut self, cx: &mut Context<Self>) {
+        self.on_commit(GitAction::Commit, cx);
+    }
+
+    /// The Generate button's action.
+    #[cfg(test)]
+    pub(crate) fn generate_for_test(&mut self, cx: &mut Context<Self>) {
+        self.generate(cx);
     }
 
     /// The active tab's shortcut index (`0` = Changes … `5` = Pull requests).
@@ -1306,9 +1405,88 @@ impl GitPanel {
     }
 
     fn cwd(&self) -> Option<PathBuf> {
+        // A remote page has no local folder: every local command here would
+        // read or write the wrong machine.
+        if self.remote.is_some() {
+            return None;
+        }
         self.workspace
             .clone()
             .or_else(|| std::env::current_dir().ok())
+    }
+
+    /// The folder the page names, whichever machine it is on.
+    pub fn folder_label(&self) -> String {
+        match &self.remote {
+            Some(host) => host.dir.clone(),
+            None => self
+                .cwd()
+                .map(|cwd| cwd.display().to_string())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Point the page at a host, or back at this Mac. The embedded Review
+    /// browser follows, so its diff comes from the same machine.
+    pub fn set_remote(
+        &mut self,
+        remote: Option<crate::remote_hosts::RemoteHost>,
+        password: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if remote == self.remote && password == self.remote_password {
+            return;
+        }
+        self.remote_password = password;
+        self.remote = remote.clone();
+        self.remote_generation = self.remote_generation.wrapping_add(1);
+        // A host change invalidates everything the old machine reported.
+        self.remote_head = None;
+        self.remote_upstream = None;
+        self.staged.clear();
+        self.unstaged.clear();
+        self.history.clear();
+        self.graph.clear();
+        self.stashes.clear();
+        self.branches.clear();
+        self.refs.clear();
+        self.branch = None;
+        self.ahead_behind = None;
+        self.remote_web = None;
+        self.repo_info = None;
+        self.status = None;
+        self.selected_commit = None;
+        self.commit_detail = None;
+        self.not_a_repo = false;
+        self.changes_error = None;
+        self.failure = None;
+        self.review_workspace(remote, cx);
+        if self.open {
+            self.refresh_all(cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether a host read started at `generation` for `host` may still land:
+    /// the page must describe the same host account *and* folder, and no
+    /// target change may have happened in between.
+    fn remote_reply_current(
+        &self,
+        host: &crate::remote_hosts::RemoteHost,
+        generation: u64,
+    ) -> bool {
+        self.remote_generation == generation && self.remote.as_ref() == Some(host)
+    }
+
+    /// Hand the embedded review browser the same target the page describes.
+    fn review_workspace(
+        &mut self,
+        remote: Option<crate::remote_hosts::RemoteHost>,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = remote.is_none().then(|| self.workspace.clone()).flatten();
+        self.review
+            .update(cx, |pane, cx| pane.set_review_target(workspace, remote, cx));
     }
 
     // ── data loading ───────────────────────────────────────────────────
@@ -1367,6 +1545,10 @@ impl GitPanel {
     }
 
     fn refresh_status(&mut self, cx: &mut Context<Self>) {
+        if let Some(host) = self.remote.clone() {
+            self.refresh_status_remote(host, cx);
+            return;
+        }
         let Some(cwd) = self.cwd() else {
             return;
         };
@@ -1433,7 +1615,139 @@ impl GitPanel {
         );
     }
 
+    /// The host checkout's changed paths, with git's own per-file stats.
+    fn refresh_status_remote(
+        &mut self,
+        host: crate::remote_hosts::RemoteHost,
+        cx: &mut Context<Self>,
+    ) {
+        self.changes_loading = true;
+        self.changes_error = None;
+        if self.tab == GitTab::Changes {
+            self.review
+                .update(cx, |pane, cx| pane.mark_review_stale(cx));
+        }
+        // Tests build the page without a host.
+        if cfg!(test) {
+            return;
+        }
+        let password = self.remote_password.clone();
+        let generation = self.remote_generation;
+        cx.spawn(async move |this, cx| {
+            let host_for_read = host.clone();
+            let secret = password.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::remote_hosts::git_changes(&host_for_read, secret.as_deref())
+                })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                // A late read for another host must never land here.
+                if !panel.remote_reply_current(&host, generation) {
+                    return;
+                }
+                panel.changes_loading = false;
+                match result {
+                    Ok(changes) => {
+                        let rows: Vec<StatusRow> =
+                            changes.iter().map(|change| change.status_row()).collect();
+                        let staged: Vec<StatusRow> =
+                            rows.iter().filter(|row| row.staged()).cloned().collect();
+                        let unstaged: Vec<StatusRow> =
+                            rows.iter().filter(|row| row.unstaged()).cloned().collect();
+                        if staged != panel.staged || unstaged != panel.unstaged {
+                            panel.generate_attempt = 0;
+                            panel.last_generated = None;
+                        }
+                        panel.staged = staged;
+                        panel.unstaged = unstaged;
+                        panel.not_a_repo = false;
+                        panel.git_operation = None;
+                        panel.conflicts.clear();
+                        panel.install_review_actions(cx);
+                        panel.install_review_section_actions(cx);
+                    }
+                    Err(failure) => {
+                        panel.changes_error = Some(match failure {
+                            crate::remote_hosts::ProbeFailure::NeedsPassword { .. }
+                            | crate::remote_hosts::ProbeFailure::WrongPassword => {
+                                tr!("remote_sessions.needs_login")
+                            }
+                            other => crate::app::remote_providers_ui::failure_text(other, &host),
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The host checkout's branch, upstream and branch list.
+    fn refresh_branch_remote(
+        &mut self,
+        host: crate::remote_hosts::RemoteHost,
+        cx: &mut Context<Self>,
+    ) {
+        if cfg!(test) {
+            return;
+        }
+        let password = self.remote_password.clone();
+        let generation = self.remote_generation;
+        cx.spawn(async move |this, cx| {
+            let host_for_read = host.clone();
+            let secret = password.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let status = crate::remote_hosts::git_status(&host_for_read, secret.as_deref());
+                    let branches =
+                        crate::remote_hosts::list_branches(&host_for_read, secret.as_deref());
+                    let stashes =
+                        crate::remote_hosts::list_stashes(&host_for_read, secret.as_deref());
+                    (status, branches, stashes)
+                })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                if !panel.remote_reply_current(&host, generation) {
+                    return;
+                }
+                let (status, branches, stashes) = result;
+                panel.stashes = stashes.unwrap_or_default();
+                panel.remote_head = None;
+                panel.remote_upstream = None;
+                if let Ok(crate::remote_hosts::RemoteGit::Repository(repo)) = status {
+                    panel.remote_head = repo.head_sha.clone();
+                    panel.remote_upstream = repo.upstream.clone();
+                    let snapshot = crate::remote_hosts::RemoteBranch::from_status(
+                        &repo,
+                        branches.unwrap_or_default(),
+                    );
+                    panel.branch = snapshot.branch;
+                    panel.ahead_behind = snapshot
+                        .ahead_behind
+                        .map(|(ahead, behind)| (ahead as usize, behind as usize));
+                    panel.branches = snapshot.branches;
+                    panel.has_commits = snapshot.has_commits;
+                    panel.has_remote = snapshot.has_remote;
+                    panel.not_a_repo = false;
+                } else if matches!(status, Ok(crate::remote_hosts::RemoteGit::NotARepository)) {
+                    panel.not_a_repo = true;
+                    panel.staged.clear();
+                    panel.unstaged.clear();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn refresh_branch(&mut self, cx: &mut Context<Self>) {
+        if let Some(host) = self.remote.clone() {
+            self.refresh_branch_remote(host, cx);
+            return;
+        }
         let Some(cwd) = self.cwd() else {
             return;
         };
@@ -1530,9 +1844,10 @@ impl GitPanel {
             self.branch_pull = None;
             return;
         }
-        let fresh = self.github_meta_at.as_ref().is_some_and(|(at, branch)| {
-            at.elapsed() < GITHUB_META_TTL && *branch == self.branch
-        });
+        let fresh = self
+            .github_meta_at
+            .as_ref()
+            .is_some_and(|(at, branch)| at.elapsed() < GITHUB_META_TTL && *branch == self.branch);
         if fresh && !force {
             return;
         }
@@ -1562,8 +1877,12 @@ impl GitPanel {
         if self.repo_star_busy {
             return;
         }
-        let Some(repo) = self.repo_info.as_ref() else { return };
-        let Some((owner, name)) = repo.slug() else { return };
+        let Some(repo) = self.repo_info.as_ref() else {
+            return;
+        };
+        let Some((owner, name)) = repo.slug() else {
+            return;
+        };
         let target = !repo.starred;
         self.repo_star_busy = true;
         cx.notify();
@@ -1624,7 +1943,9 @@ impl GitPanel {
     }
 
     fn toggle_auto_merge(&mut self, cx: &mut Context<Self>) {
-        let Some(pull) = self.pr_detail.as_ref() else { return };
+        let Some(pull) = self.pr_detail.as_ref() else {
+            return;
+        };
         let number = pull.number;
         let method = pull.auto_merge.is_none().then_some(self.pr_merge_method);
         let Some(cwd) = self.cwd() else { return };
@@ -1644,7 +1965,9 @@ impl GitPanel {
     /// Re-run the failed jobs of every failed GitHub Actions run on the
     /// open pull request.
     fn rerun_failed_checks(&mut self, cx: &mut Context<Self>) {
-        let Some(pull) = self.pr_detail.as_ref() else { return };
+        let Some(pull) = self.pr_detail.as_ref() else {
+            return;
+        };
         let mut runs: Vec<u64> = failed_actions(pull)
             .into_iter()
             .map(|(_, run, _)| run)
@@ -1670,8 +1993,12 @@ impl GitPanel {
     /// failed jobs' logs. Only offered while the pull request's branch is
     /// checked out, so the agent edits the right branch.
     fn fix_checks_with_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pull) = self.pr_detail.as_ref() else { return };
-        let Some(start) = self.on_start_github_task.clone() else { return };
+        let Some(pull) = self.pr_detail.as_ref() else {
+            return;
+        };
+        let Some(start) = self.on_start_github_task.clone() else {
+            return;
+        };
         let Some(workspace) = self.workspace.clone() else {
             self.set_status(tr!("git_panel.status_no_workspace"));
             cx.notify();
@@ -1705,7 +2032,7 @@ impl GitPanel {
                 })
                 .await;
             let prompt = fix_checks_prompt(&url, &head, &logs, &others);
-            let _ = this.update_in(cx, |panel, window, cx| {
+            Self::update_in_origin(this, cx, |panel, window, cx| {
                 panel.pr_busy = false;
                 cx.notify();
                 // Deferred: starting a task updates the app, which owns
@@ -1714,6 +2041,18 @@ impl GitPanel {
             });
         })
         .detach();
+    }
+
+    // WeakEntity::update_in looks up the panel's current window, which may
+    // be absent if the user switched pages while the GitHub job ran.
+    fn update_in_origin(
+        this: gpui::WeakEntity<Self>,
+        cx: &mut gpui::AsyncWindowContext,
+        update: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        let _ = cx.update(|window, cx| {
+            let _ = this.update(cx, |panel, cx| update(panel, window, cx));
+        });
     }
 
     // ── GitHub dropdowns: Agent menus and "for me" filters ─────────────
@@ -1922,7 +2261,9 @@ impl GitPanel {
                 .open(open)
                 .on_click(
                     &theme,
-                    cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_github_menu(menu, cx)),
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.toggle_github_menu(menu, cx)
+                    }),
                 ),
             )
             .children(self.github_menu_popup(menu, rows, floating, cx))
@@ -1965,7 +2306,9 @@ impl GitPanel {
 
     /// Fix the open issue on the branch that is checked out now.
     fn fix_issue_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(issue) = self.issue_detail.as_ref() else { return };
+        let Some(issue) = self.issue_detail.as_ref() else {
+            return;
+        };
         let prompt = issue_prompt(issue, None);
         self.launch_agent(prompt, window, cx);
     }
@@ -1975,7 +2318,9 @@ impl GitPanel {
     /// start the agent there. Refused with uncommitted work, like checkout.
     fn work_on_issue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.github_menu = None;
-        let Some(issue) = self.issue_detail.clone() else { return };
+        let Some(issue) = self.issue_detail.clone() else {
+            return;
+        };
         if self.git_operation.is_some() || !self.staged.is_empty() || !self.unstaged.is_empty() {
             self.set_failure(tr!("git_panel.work_on_issue_dirty"));
             cx.notify();
@@ -1994,12 +2339,15 @@ impl GitPanel {
                     Ok::<String, String>(branch)
                 })
                 .await;
-            let _ = this.update_in(cx, |panel, window, cx| {
+            Self::update_in_origin(this, cx, |panel, window, cx| {
                 panel.operation_busy = false;
                 match result {
                     Ok(branch) => {
                         panel.clear_failure();
-                        panel.set_status(tr!("git_panel.issue_branch_created", name = branch.clone()));
+                        panel.set_status(tr!(
+                            "git_panel.issue_branch_created",
+                            name = branch.clone()
+                        ));
                         panel.refresh_all(cx);
                         panel.launch_agent(issue_prompt(&issue, Some(&branch)), window, cx);
                     }
@@ -2020,7 +2368,9 @@ impl GitPanel {
     }
 
     fn summarize_pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pull) = self.pr_detail.as_ref() else { return };
+        let Some(pull) = self.pr_detail.as_ref() else {
+            return;
+        };
         let prompt = summarize_pull_prompt(pull);
         self.launch_agent(prompt, window, cx);
     }
@@ -2029,13 +2379,17 @@ impl GitPanel {
     /// fixing checks, it needs the pull request's branch checked out.
     fn address_review_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.github_menu = None;
-        let Some(pull) = self.pr_detail.as_ref() else { return };
+        let Some(pull) = self.pr_detail.as_ref() else {
+            return;
+        };
         if self.branch.as_deref() != Some(pull.head_ref.as_str()) {
             self.set_failure(tr!("git_panel.checks_fix_needs_branch"));
             cx.notify();
             return;
         }
-        let Some((owner, name)) = gh::url_repo_slug(&pull.url) else { return };
+        let Some((owner, name)) = gh::url_repo_slug(&pull.url) else {
+            return;
+        };
         let (number, url, head) = (pull.number, pull.url.clone(), pull.head_ref.clone());
         self.pr_busy = true;
         cx.notify();
@@ -2044,7 +2398,7 @@ impl GitPanel {
                 .background_executor()
                 .spawn(async move { gh::review_threads(&owner, &name, number) })
                 .await;
-            let _ = this.update_in(cx, |panel, window, cx| {
+            Self::update_in_origin(this, cx, |panel, window, cx| {
                 panel.pr_busy = false;
                 match result {
                     Ok(threads) if threads.is_empty() => {
@@ -2135,7 +2489,9 @@ impl GitPanel {
     /// another read finishes — so a read for one pull request that was in
     /// flight while the reader moved to another never strands the second.
     fn ensure_pr_diff(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.shown_pr_diff_key() else { return };
+        let Some(key) = self.shown_pr_diff_key() else {
+            return;
+        };
         if !pr_diff_needs_read(
             &key,
             !self.pr_diff_open.is_empty(),
@@ -2194,7 +2550,11 @@ impl GitPanel {
             .as_ref()
             .filter(|(key, _)| key.0 == number && Some(key) == shown.as_ref())
         {
-            None => return frame.child(note(tr!("git_panel.diff_loading"))).into_any_element(),
+            None => {
+                return frame
+                    .child(note(tr!("git_panel.diff_loading")))
+                    .into_any_element()
+            }
             Some((_, Err(err))) => return frame.child(note(err.clone())).into_any_element(),
             Some((_, Ok(files))) => files,
         };
@@ -2239,20 +2599,26 @@ impl GitPanel {
                 .or(line.old_line)
                 .map(|n| n.to_string())
                 .unwrap_or_default();
-            let body = div().pl(DynamicSpacing::Base06.px(&theme)).child(if line.text.is_empty() {
-                " ".to_string()
-            } else {
-                line.text.clone()
-            });
+            let body = div()
+                .pl(DynamicSpacing::Base06.px(&theme))
+                .child(if line.text.is_empty() {
+                    " ".to_string()
+                } else {
+                    line.text.clone()
+                });
             let mut row = div()
                 .id(gpui::ElementId::Name(format!("pr-line-{path}-{ix}").into()))
                 .relative()
                 .group("pr-diff-line")
                 .child(
-                    DiffRow::new(tone, div().text_color(tone.ink(&theme)).child(number_text), body)
-                        .gutter(gutter)
-                        .min_h(px(18.))
-                        .render(&theme),
+                    DiffRow::new(
+                        tone,
+                        div().text_color(tone.ink(&theme)).child(number_text),
+                        body,
+                    )
+                    .gutter(gutter)
+                    .min_h(px(18.))
+                    .render(&theme),
                 );
             if let Some((anchor, side)) = gh::comment_anchor(line) {
                 let path = path.to_string();
@@ -2844,7 +3210,9 @@ impl GitPanel {
                 } else {
                     format!("{line}\n\n{body}")
                 };
-                panel.pr_new_body.update(cx, |input, cx| input.set_text(text, cx));
+                panel
+                    .pr_new_body
+                    .update(cx, |input, cx| input.set_text(text, cx));
                 cx.notify();
             },
         );
@@ -3157,7 +3525,7 @@ impl GitPanel {
                     };
                     if opening {
                         this.clear_branch_filter(cx);
-                        window.focus(&this.branch_filter.read(cx).focus_handle(cx));
+                        window.focus(&this.branch_filter.read(cx).focus_handle(cx), cx);
                     }
                     cx.notify();
                 }),
@@ -3212,8 +3580,7 @@ impl GitPanel {
                     picker_entry(div().id(id), &theme)
                         .cursor_pointer()
                         .when(selected, |row| {
-                            row.bg(theme.selected_wash())
-                                .text_color(theme.selection_fg)
+                            row.bg(theme.selected_wash()).text_color(theme.selection_fg)
                         })
                         .when(!selected, |row| {
                             row.text_color(theme.text_secondary).hover_state(&theme)
@@ -3709,13 +4076,51 @@ impl GitPanel {
     }
 
     fn refresh_history(&mut self, cx: &mut Context<Self>) {
-        let Some(cwd) = self.cwd() else {
-            return;
-        };
         self.history_loading = true;
         self.history_error = None;
         let limit = self.history.len().max(HISTORY_PAGE) + HISTORY_PAGE;
         let filter = self.history_filter.clone();
+        if let Some(host) = self.remote.clone() {
+            if cfg!(test) {
+                self.history_loading = false;
+                return;
+            }
+            let password = self.remote_password.clone();
+            let generation = self.remote_generation;
+            cx.spawn(async move |this, cx| {
+                let host_for_read = host.clone();
+                let secret = password.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::remote_hosts::git_history(
+                            &host_for_read,
+                            secret.as_deref(),
+                            &filter,
+                            limit,
+                            0,
+                        )
+                    })
+                    .await;
+                let _ = this.update(cx, |panel, cx| {
+                    if !panel.remote_reply_current(&host, generation) {
+                        return;
+                    }
+                    panel.history_loading = false;
+                    match result {
+                        Ok(commits) => panel.history = commits,
+                        Err(err) => panel.history_error = Some(err),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
+        let Some(cwd) = self.cwd() else {
+            return;
+        };
         self.spawn_data(
             cx,
             move || git::history_filtered(&cwd, &filter, limit, 0),
@@ -3741,8 +4146,8 @@ impl GitPanel {
             .track_scroll(&self.list_scroll)
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, _| {
-                    window.focus(&this.list_focus);
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    window.focus(&this.list_focus, cx);
                 }),
             )
             .on_action(cx.listener(|this, _: &crate::GitListPrev, _, cx| {
@@ -3871,6 +4276,42 @@ impl GitPanel {
         self.commit_detail_loading = true;
         self.file_menu = None;
         cx.notify();
+        if let Some(host) = self.remote.clone() {
+            let password = self.remote_password.clone();
+            if cfg!(test) {
+                self.commit_detail_loading = false;
+                return;
+            }
+            let generation = self.remote_generation;
+            cx.spawn(async move |this, cx| {
+                let host_for_read = host.clone();
+                let secret = password.clone();
+                let rev = hash.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::remote_hosts::git_commit_detail(
+                            &host_for_read,
+                            secret.as_deref(),
+                            &rev,
+                        )
+                    })
+                    .await;
+                let _ = this.update(cx, |panel, cx| {
+                    if !panel.remote_reply_current(&host, generation) {
+                        return;
+                    }
+                    panel.commit_detail_loading = false;
+                    match result {
+                        Ok(detail) => panel.commit_detail = Some(detail),
+                        Err(err) => panel.set_failure(err),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
         let Some(cwd) = self.cwd() else { return };
         self.load_commit_github(hash.clone(), cwd.clone(), cx);
         self.spawn_data(
@@ -3993,13 +4434,50 @@ impl GitPanel {
     /// Fetch the all-branches graph. Grows the window by a page each call, the
     /// same way History does, so "Load more" deepens the graph.
     fn refresh_graph(&mut self, cx: &mut Context<Self>) {
-        let Some(cwd) = self.cwd() else {
-            return;
-        };
         self.graph_loading = true;
         self.graph_error = None;
         let limit = self.graph.len().max(HISTORY_PAGE) + HISTORY_PAGE;
         let all_refs = self.graph_all_refs;
+        if let Some(host) = self.remote.clone() {
+            if cfg!(test) {
+                self.graph_loading = false;
+                return;
+            }
+            let password = self.remote_password.clone();
+            let generation = self.remote_generation;
+            cx.spawn(async move |this, cx| {
+                let host_for_read = host.clone();
+                let secret = password.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::remote_hosts::git_graph(
+                            &host_for_read,
+                            secret.as_deref(),
+                            limit,
+                            all_refs,
+                        )
+                    })
+                    .await;
+                let _ = this.update(cx, |panel, cx| {
+                    if !panel.remote_reply_current(&host, generation) {
+                        return;
+                    }
+                    panel.graph_loading = false;
+                    match result {
+                        Ok(rows) => panel.graph = rows,
+                        Err(err) => panel.graph_error = Some(err),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
+        let Some(cwd) = self.cwd() else {
+            return;
+        };
         self.spawn_data(
             cx,
             move || {
@@ -4034,6 +4512,23 @@ impl GitPanel {
     // ── staging actions ────────────────────────────────────────────────
 
     fn stage(&mut self, path: String, cx: &mut Context<Self>) {
+        if let Some(host) = self.remote.clone() {
+            let paths = vec![path];
+            let password = self.remote_password.clone();
+            self.spawn_data(
+                cx,
+                move || {
+                    crate::remote_hosts::stage_paths(&host, password.as_deref(), &paths, true)
+                        .map_err(|failure| {
+                            crate::app::remote_providers_ui::failure_text(failure, &host)
+                        })?
+                        .map(|_| ())
+                        .map_err(|failure| failure.text())
+                },
+                |panel, result, cx| panel.after_git(result, &tr!("git_panel.staged"), cx),
+            );
+            return;
+        }
         let Some(cwd) = self.cwd() else { return };
         self.spawn_data(
             cx,
@@ -4043,6 +4538,23 @@ impl GitPanel {
     }
 
     fn unstage(&mut self, path: String, cx: &mut Context<Self>) {
+        if let Some(host) = self.remote.clone() {
+            let paths = vec![path];
+            let password = self.remote_password.clone();
+            self.spawn_data(
+                cx,
+                move || {
+                    crate::remote_hosts::stage_paths(&host, password.as_deref(), &paths, false)
+                        .map_err(|failure| {
+                            crate::app::remote_providers_ui::failure_text(failure, &host)
+                        })?
+                        .map(|_| ())
+                        .map_err(|failure| failure.text())
+                },
+                |panel, result, cx| panel.after_git(result, &tr!("git_panel.unstaged"), cx),
+            );
+            return;
+        }
         let Some(cwd) = self.cwd() else { return };
         self.spawn_data(
             cx,
@@ -4052,6 +4564,22 @@ impl GitPanel {
     }
 
     fn stage_all(&mut self, cx: &mut Context<Self>) {
+        if let Some(host) = self.remote.clone() {
+            let password = self.remote_password.clone();
+            self.spawn_data(
+                cx,
+                move || {
+                    crate::remote_hosts::stage_all(&host, password.as_deref(), true)
+                        .map_err(|failure| {
+                            crate::app::remote_providers_ui::failure_text(failure, &host)
+                        })?
+                        .map(|_| ())
+                        .map_err(|failure| failure.text())
+                },
+                |panel, result, cx| panel.after_git(result, &tr!("git_panel.staged_all"), cx),
+            );
+            return;
+        }
         let Some(cwd) = self.cwd() else { return };
         self.spawn_data(
             cx,
@@ -4061,6 +4589,22 @@ impl GitPanel {
     }
 
     fn unstage_all(&mut self, cx: &mut Context<Self>) {
+        if let Some(host) = self.remote.clone() {
+            let password = self.remote_password.clone();
+            self.spawn_data(
+                cx,
+                move || {
+                    crate::remote_hosts::stage_all(&host, password.as_deref(), false)
+                        .map_err(|failure| {
+                            crate::app::remote_providers_ui::failure_text(failure, &host)
+                        })?
+                        .map(|_| ())
+                        .map_err(|failure| failure.text())
+                },
+                |panel, result, cx| panel.after_git(result, &tr!("git_panel.unstaged_all"), cx),
+            );
+            return;
+        }
         let Some(cwd) = self.cwd() else { return };
         self.spawn_data(
             cx,
@@ -4070,6 +4614,26 @@ impl GitPanel {
     }
 
     fn discard(&mut self, path: String, cx: &mut Context<Self>) {
+        if let Some(host) = self.remote.clone() {
+            let paths = vec![path];
+            let password = self.remote_password.clone();
+            self.pending_discard = None;
+            self.spawn_data(
+                cx,
+                move || {
+                    crate::remote_hosts::discard_paths(&host, password.as_deref(), &paths)
+                        .map_err(|failure| {
+                            crate::app::remote_providers_ui::failure_text(failure, &host)
+                        })?
+                        .map(|_| ())
+                        .map_err(|failure| failure.text())
+                },
+                |panel, result, cx| {
+                    panel.after_git(result, &tr!("git_panel.discarded_changes"), cx)
+                },
+            );
+            return;
+        }
         let Some(cwd) = self.cwd() else { return };
         self.pending_discard = None;
         self.spawn_data(
@@ -4082,6 +4646,25 @@ impl GitPanel {
     /// Discard every unstaged change in the working tree; staged changes stay.
     fn discard_all_changes(&mut self, cx: &mut Context<Self>) {
         if self.pending.is_some() || self.operation_busy {
+            return;
+        }
+        if let Some(host) = self.remote.clone() {
+            let password = self.remote_password.clone();
+            self.pending_discard = None;
+            self.spawn_data(
+                cx,
+                move || {
+                    crate::remote_hosts::discard_paths(&host, password.as_deref(), &[])
+                        .map_err(|failure| {
+                            crate::app::remote_providers_ui::failure_text(failure, &host)
+                        })?
+                        .map(|_| ())
+                        .map_err(|failure| failure.text())
+                },
+                |panel, result, cx| {
+                    panel.after_git(result, &tr!("git_panel.discarded_changes"), cx)
+                },
+            );
             return;
         }
         let Some(cwd) = self.cwd() else { return };
@@ -4117,32 +4700,56 @@ impl GitPanel {
     /// The page body outside a repository: what is wrong and the one action
     /// that fixes it.
     fn not_a_repo_state(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let folder = self
-            .cwd()
-            .map(|cwd| cwd.display().to_string())
-            .unwrap_or_default();
+        let folder = self.folder_label();
         let detail = tr!("git_panel.not_a_repo_detail", folder = folder);
-        let init = Button::new("git-init-repository", ButtonVariant::Primary)
-            .label(if self.init_busy {
-                tr!("git_panel.initializing")
-            } else {
-                tr!("git_panel.init_repo")
-            })
-            .icon("icons/git-commit.svg")
-            .disabled(self.init_busy)
-            .on_click(
-                &theme,
-                cx.listener(|this, _: &ClickEvent, _, cx| this.init_repository(cx)),
-            )
-            .into_any_element();
+        // Initializing a repository is a local action: offer it only when this
+        // page describes this Mac.
+        let init = (self.remote.is_none()).then(|| {
+            Button::new("git-init-repository", ButtonVariant::Primary)
+                .label(if self.init_busy {
+                    tr!("git_panel.initializing")
+                } else {
+                    tr!("git_panel.init_repo")
+                })
+                .icon("icons/git-commit.svg")
+                .disabled(self.init_busy)
+                .on_click(
+                    &theme,
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.init_repository(cx)),
+                )
+                .into_any_element()
+        });
         empty_state_with_action(
             theme,
             "icons/sidebar-git.svg",
             &tr!("git_panel.fail_not_a_repo"),
             Some(&detail),
             EmptyFill::Grow,
-            Some(init),
+            init,
         )
+    }
+
+    /// A tab that is not host-backed yet, said plainly rather than filled with
+    /// this Mac's data while the session runs on a host.
+    fn host_tab_unavailable(&self, theme: Theme) -> AnyElement {
+        let host = self
+            .remote
+            .as_ref()
+            .map(|host| host.name.clone())
+            .unwrap_or_default();
+        div()
+            .debug_selector(|| "git-host-tab-unavailable".to_string())
+            .flex_1()
+            .min_h_0()
+            .child(empty_state_with_action(
+                theme,
+                "icons/server-stack.svg",
+                &tr!("git_panel.host_tab_title"),
+                Some(&tr!("git_panel.host_tab_detail", host = host)),
+                EmptyFill::Grow,
+                None,
+            ))
+            .into_any_element()
     }
 
     fn after_git(&mut self, result: Result<(), String>, success: &str, cx: &mut Context<Self>) {
@@ -4197,7 +4804,12 @@ impl GitPanel {
             return;
         }
         let message = self.message.read(cx).text();
-        if message.trim().is_empty() {
+        if message.trim().is_empty() && self.remote.is_some() {
+            // Generation reads the diff on this Mac; a host checkout needs a
+            // written message until a host-backed path exists.
+            self.set_failure(tr!("remote_git.message_required"));
+            cx.notify();
+        } else if message.trim().is_empty() {
             self.request_generate(PendingAfterStage::Commit(action), cx);
         } else {
             self.run_git_action(action, Some(message), cx);
@@ -4212,6 +4824,13 @@ impl GitPanel {
     /// Generate a message, first asking to stage unstaged changes when there
     /// are any and the user has not already opted into including them.
     fn request_generate(&mut self, pending: PendingAfterStage, cx: &mut Context<Self>) {
+        // Generation reads and stages through this Mac's folder; on a host
+        // page say so instead of doing nothing.
+        if self.remote.is_some() {
+            self.set_failure(tr!("remote_git.generate_unavailable"));
+            cx.notify();
+            return;
+        }
         if !self.unstaged.is_empty() && !self.include_unstaged {
             self.stage_prompt = Some(pending);
             cx.notify();
@@ -4436,16 +5055,19 @@ impl GitPanel {
                     .label(model_label.clone())
                     .label_max_w(px(150.))
                     .tip(tr!("git_panel.commit_model_tip", name = model_label))
-                    .on_click(&theme, cx.listener(|this, _: &ClickEvent, window, cx| {
-                        // The commit box's own mouse-up refocuses the message
-                        // editor; keep it from stealing the popup's search
-                        // field.
-                        cx.stop_propagation();
-                        if this.generating {
-                            return;
-                        }
-                        this.toggle_commit_model_menu(window, cx);
-                    }))
+                    .on_click(
+                        &theme,
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            // The commit box's own mouse-up refocuses the message
+                            // editor; keep it from stealing the popup's search
+                            // field.
+                            cx.stop_propagation();
+                            if this.generating {
+                                return;
+                            }
+                            this.toggle_commit_model_menu(window, cx);
+                        }),
+                    )
             })
             .into_any_element()
     }
@@ -4493,12 +5115,12 @@ impl GitPanel {
             // The click that dismissed the menu was this chip: the editor held
             // focus before the popup opened, so give it back instead of leaving
             // it on the now-hidden search field.
-            self.message.read(cx).focus_handle(cx).focus(window);
+            self.message.read(cx).focus_handle(cx).focus(window, cx);
             return;
         }
         if self.commit_model_menu_open {
             self.close_commit_model_menu(cx);
-            self.message.read(cx).focus_handle(cx).focus(window);
+            self.message.read(cx).focus_handle(cx).focus(window, cx);
             return;
         }
         self.commit_model_menu_open = true;
@@ -4509,7 +5131,7 @@ impl GitPanel {
         self.commit_model_highlight = self.commit_model_selected_row(&rows).unwrap_or(0);
         self.commit_model_scroll
             .scroll_to_item(self.commit_model_highlight);
-        window.focus(&self.commit_model_filter.read(cx).focus_handle(cx));
+        window.focus(&self.commit_model_filter.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -4562,7 +5184,7 @@ impl GitPanel {
             });
         self.commit_model.persist();
         self.commit_model_menu_open = false;
-        self.message.read(cx).focus_handle(cx).focus(window);
+        self.message.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -4612,7 +5234,7 @@ impl GitPanel {
             .on_mouse_up(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_action(cx.listener(|this, _: &crate::PickerCancel, window, cx| {
                 this.close_commit_model_menu(cx);
-                this.message.read(cx).focus_handle(cx).focus(window);
+                this.message.read(cx).focus_handle(cx).focus(window, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::PickerConfirm, window, cx| {
                 this.confirm_commit_model(window, cx)
@@ -4685,8 +5307,7 @@ impl GitPanel {
                 .flex_none()
                 .cursor_pointer()
                 .when(selected || highlighted, |row| {
-                    row.bg(theme.selected_wash())
-                        .text_color(theme.text_primary)
+                    row.bg(theme.selected_wash()).text_color(theme.text_primary)
                 })
                 .when(!selected && !highlighted, |row| {
                     row.text_color(theme.text_secondary).hover_state(&theme)
@@ -4725,6 +5346,10 @@ impl GitPanel {
         message: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(host) = self.remote.clone() {
+            self.run_remote_git_action(host, action, message, cx);
+            return;
+        }
         let Some(cwd) = self.cwd() else { return };
         self.pending = Some(action);
         // Remember the attempt so the failure banner's Retry can repeat it.
@@ -4768,6 +5393,112 @@ impl GitPanel {
                             panel.fetch_remote(cx);
                         }
                     }
+                }
+                panel.refresh_all(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Commit, commit-and-push and push on the host. The host scripts fence on
+    /// the branch and HEAD the page showed, never force, and report git's own
+    /// rejection text; pull/merge/rebase/force are not offered remotely.
+    fn run_remote_git_action(
+        &mut self,
+        host: crate::remote_hosts::RemoteHost,
+        action: GitAction,
+        message: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(branch) = self.branch.clone() else {
+            self.set_failure(tr!("remote_git.no_branch"));
+            cx.notify();
+            return;
+        };
+        // `None` is an unborn branch; only a commit can start from there.
+        let head = self.remote_head.clone();
+        let upstream = self.remote_upstream.clone();
+        let pushes = matches!(action, GitAction::Push | GitAction::CommitAndPush);
+        // Commit needs no remote; only the push half checks for one.
+        let remote_name = upstream
+            .as_deref()
+            .and_then(|upstream| upstream.split_once('/').map(|(name, _)| name.to_string()))
+            .or_else(|| self.has_remote.then(|| "origin".to_string()));
+        if pushes && remote_name.is_none() {
+            self.set_failure(tr!("remote_git.no_remote"));
+            cx.notify();
+            return;
+        }
+        if action == GitAction::Push && head.is_none() {
+            self.set_failure(tr!("remote_git.no_branch"));
+            cx.notify();
+            return;
+        }
+        let remote_name = remote_name.unwrap_or_default();
+        let set_upstream = upstream.is_none();
+        let password = self.remote_password.clone();
+        let include_unstaged = self.include_unstaged;
+        let message = message.unwrap_or_default();
+        self.pending = Some(action);
+        self.last_action = Some((action, Some(message.clone())));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    // The script's ok is the new full HEAD.
+                    let commit = || {
+                        crate::remote_hosts::commit_staged(
+                            &host,
+                            password.as_deref(),
+                            &branch,
+                            head.as_deref(),
+                            &message,
+                            include_unstaged,
+                        )
+                        .map_err(|failure| {
+                            crate::app::remote_providers_ui::failure_text(failure, &host)
+                        })?
+                        .map_err(|failure| failure.text())
+                    };
+                    // The push is fenced on the branch and on the HEAD it
+                    // expects: the page's HEAD, or the commit just made.
+                    let push = |expected_head: &str| {
+                        crate::remote_hosts::push_branch(
+                            &host,
+                            password.as_deref(),
+                            &branch,
+                            &remote_name,
+                            expected_head,
+                            set_upstream,
+                        )
+                        .map_err(|failure| {
+                            crate::app::remote_providers_ui::failure_text(failure, &host)
+                        })?
+                        .map_err(|failure| failure.text())
+                    };
+                    match action {
+                        GitAction::Commit => commit().map(|sha| short_hash(&sha)),
+                        GitAction::CommitAndPush => commit().and_then(|sha| push(&sha)),
+                        GitAction::Push => push(head.as_deref().unwrap_or_default()),
+                        // Not offered while remote: they need a host-side
+                        // merge/rebase/force path that does not exist.
+                        _ => Err(tr!("remote_git.unsupported_action")),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                panel.pending = None;
+                match result {
+                    Ok(note) => {
+                        panel.clear_failure();
+                        panel.set_status(note);
+                        if matches!(action, GitAction::Commit | GitAction::CommitAndPush) {
+                            panel.message.update(cx, |input, cx| input.clear(cx));
+                        }
+                    }
+                    Err(err) => panel.set_failure(err),
                 }
                 panel.refresh_all(cx);
                 cx.notify();
@@ -5000,7 +5731,7 @@ impl GitPanel {
         self.branch_more_open = false;
         self.menu_dismissed_at.arm();
         let focus = self.branch_input.read(cx).focus_handle(cx);
-        window.focus(&focus);
+        window.focus(&focus, cx);
         cx.notify();
     }
 
@@ -5066,7 +5797,9 @@ impl GitPanel {
                 let body = name;
                 self.run_pr_op(
                     move || {
-                        gh::add_line_comment(&owner, &repo, number, &commit, &path, line, side, &body)
+                        gh::add_line_comment(
+                            &owner, &repo, number, &commit, &path, line, side, &body,
+                        )
                     },
                     cx,
                 );
@@ -5121,19 +5854,79 @@ impl GitPanel {
 
     fn stash_push(&mut self, cx: &mut Context<Self>) {
         // Stash everything, new files included, so a rebase/checkout can start.
+        if self.remote.is_some() {
+            self.run_remote_operation("push", 0, tr!("git_panel.stashed"), cx);
+            return;
+        }
         self.run_operation(move |cwd| git_ops::stash_push(cwd, None, true), cx);
     }
 
     fn stash_pop(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.remote.is_some() {
+            self.run_remote_operation("pop", index, tr!("git_panel.stash_popped"), cx);
+            return;
+        }
         self.run_operation(move |cwd| git_ops::stash_pop(cwd, index), cx);
     }
 
     fn stash_apply(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.remote.is_some() {
+            self.run_remote_operation("apply", index, tr!("git_panel.stash_applied"), cx);
+            return;
+        }
         self.run_operation(move |cwd| git_ops::stash_apply(cwd, index), cx);
     }
 
     fn stash_drop(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.remote.is_some() {
+            self.run_remote_operation("drop", index, tr!("git_panel.stash_dropped"), cx);
+            return;
+        }
         self.run_operation(move |cwd| git_ops::stash_drop(cwd, index), cx);
+    }
+
+    /// Run one stash action on the host, then reload the page like the local
+    /// `run_operation` does.
+    fn run_remote_operation(
+        &mut self,
+        action: &'static str,
+        index: usize,
+        success: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self.remote.clone() else {
+            return;
+        };
+        if cfg!(test) {
+            return;
+        }
+        let password = self.remote_password.clone();
+        self.operation_busy = true;
+        self.clear_failure();
+        cx.notify();
+        self.spawn_data(
+            cx,
+            move || {
+                crate::remote_hosts::stash_action(&host.clone(), password.as_deref(), action, index)
+                    .map_err(|failure| {
+                        crate::app::remote_providers_ui::failure_text(failure, &host)
+                    })?
+                    .map(|_| success.clone())
+                    .map_err(|failure| failure.text())
+            },
+            |panel, result, cx| {
+                panel.operation_busy = false;
+                match result {
+                    Ok(note) => {
+                        panel.clear_failure();
+                        panel.set_status(note);
+                    }
+                    Err(err) => panel.set_failure(err),
+                }
+                panel.refresh_all(cx);
+                cx.notify();
+            },
+        );
     }
 
     fn toggle_branch_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -5151,7 +5944,7 @@ impl GitPanel {
         }
         self.branch_menu_open = opening;
         if opening {
-            window.focus(&self.branch_filter.read(cx).focus_handle(cx));
+            window.focus(&self.branch_filter.read(cx).focus_handle(cx), cx);
         }
         cx.notify();
     }
@@ -5238,28 +6031,28 @@ impl GitPanel {
             .gap(DynamicSpacing::Base08.px(&theme))
             .child(
                 Button::keyed("git-back", ButtonVariant::Ghost)
-.size(ButtonSize::Medium)
-.render(&theme)
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    // Close the panel here (we already hold it), then tell
-                    // the app to leave the Git page. Calling back into the
-                    // panel from that callback would double-borrow it.
-                    this.open = false;
-                    cx.notify();
-                    if let Some(on_close) = this.on_close.clone() {
-                        on_close(window, cx);
-                    }
-                }))
-                .child(icon(
-                    "icons/arrow-left.svg",
-                    ButtonSize::Medium.icon_size().px(&theme),
-                    theme.text_secondary,
-                ))
-                .child(
-                    div()
-                        .text_color(theme.text_secondary)
-                        .child(tr!("git_panel.back")),
-                ),
+                    .size(ButtonSize::Medium)
+                    .render(&theme)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        // Close the panel here (we already hold it), then tell
+                        // the app to leave the Git page. Calling back into the
+                        // panel from that callback would double-borrow it.
+                        this.open = false;
+                        cx.notify();
+                        if let Some(on_close) = this.on_close.clone() {
+                            on_close(window, cx);
+                        }
+                    }))
+                    .child(icon(
+                        "icons/arrow-left.svg",
+                        ButtonSize::Medium.icon_size().px(&theme),
+                        theme.text_secondary,
+                    ))
+                    .child(
+                        div()
+                            .text_color(theme.text_secondary)
+                            .child(tr!("git_panel.back")),
+                    ),
             )
             .child(
                 div()
@@ -5277,7 +6070,21 @@ impl GitPanel {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_primary)
                             .child(tr!("git_panel.title")),
-                    ),
+                    )
+                    // The page names the machine it describes, so a host's
+                    // repository never reads as this Mac's.
+                    .children(self.remote.as_ref().map(|host| {
+                        div()
+                            .debug_selector(|| "git-remote-host".to_string())
+                            .flex_none()
+                            .px(DynamicSpacing::Base06.px(&theme))
+                            .rounded(crate::theme::tokens::Radius::Small.px(&theme))
+                            .bg(theme.overlay)
+                            .text_size(TextSize::Small.px(&theme))
+                            .text_color(theme.text_secondary)
+                            .tip(tr!("remote_git.title", host = host.name.clone()))
+                            .child(host.name.clone())
+                    })),
             )
             .into_any_element()
     }
@@ -5302,9 +6109,12 @@ impl GitPanel {
                         .label(branch)
                         .label_max_w(px(180.))
                         .open(self.branch_menu_open)
-                        .on_click(&theme, cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.toggle_branch_menu(window, cx);
-                        })),
+                        .on_click(
+                            &theme,
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.toggle_branch_menu(window, cx);
+                            }),
+                        ),
                 ),
             )
             .children(self.ahead_behind.and_then(|(ahead, behind)| {
@@ -5404,7 +6214,11 @@ impl GitPanel {
                 "icons/git-pull-request.svg",
                 "git_panel.tab_pulls",
             ));
-            tabs.push((GitTab::Actions, "icons/rocket-01.svg", "git_panel.tab_actions"));
+            tabs.push((
+                GitTab::Actions,
+                "icons/rocket-01.svg",
+                "git_panel.tab_actions",
+            ));
         }
         let changed = self.changed_file_count();
         // The page's first row sits under the card's rounded corner: 48px
@@ -5431,7 +6245,9 @@ impl GitPanel {
                     _ => 0,
                 };
                 Tab::new(
-                    gpui::ElementId::Name(format!("git-tab-{}", key.rsplit('.').next().unwrap_or(key)).into()),
+                    gpui::ElementId::Name(
+                        format!("git-tab-{}", key.rsplit('.').next().unwrap_or(key)).into(),
+                    ),
                     tr!(key).to_string(),
                 )
                 .size(ButtonSize::Medium)
@@ -5571,16 +6387,19 @@ impl GitPanel {
             Some(pull) => {
                 let number = pull.number;
                 let (state_glyph, state_color) = pull_state_mark(pull, theme);
-                let checks = pull.checks_summary().map(|bucket| check_status_parts(bucket, theme));
+                let checks = pull
+                    .checks_summary()
+                    .map(|bucket| check_status_parts(bucket, theme));
                 let mut tip = vec![pull.title.clone()];
                 tip.extend(checks.as_ref().map(|(label, _, _)| label.clone()));
                 tip.extend(review_decision_label(pull.review_decision.as_deref()));
-                let mut chip = ChipButton::new("git-branch-pull", ChipStyle::Outlined { inset: false })
-                    // Opens the pull request, not a menu: no dropdown caret.
-                    .caret(false)
-                    .leading(icon(state_glyph, glyph, state_color))
-                    .label(format!("#{number}"))
-                    .tip(tip.join(" · "));
+                let mut chip =
+                    ChipButton::new("git-branch-pull", ChipStyle::Outlined { inset: false })
+                        // Opens the pull request, not a menu: no dropdown caret.
+                        .caret(false)
+                        .leading(icon(state_glyph, glyph, state_color))
+                        .label(format!("#{number}"))
+                        .tip(tip.join(" · "));
                 if let Some((_, color, check_glyph)) = checks {
                     chip = chip.trailing(icon(check_glyph, glyph, color));
                 }
@@ -6050,11 +6869,12 @@ impl GitPanel {
                 .gap(DynamicSpacing::Base06.px(&theme))
                 .children(self.conflicts.iter().take(8).map(|path| {
                     let target = path.clone();
-                    Button::keyed(gpui::ElementId::Name(
-                            format!("git-conflict-{path}").into(),
-                        ), ButtonVariant::Secondary)
-.size(ButtonSize::Default)
-.render(&theme)
+                    Button::keyed(
+                        gpui::ElementId::Name(format!("git-conflict-{path}").into()),
+                        ButtonVariant::Secondary,
+                    )
+                    .size(ButtonSize::Default)
+                    .render(&theme)
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.open_path(target.clone(), window, cx)
                     }))
@@ -6117,6 +6937,17 @@ impl GitPanel {
             behind,
             self.has_remote,
         );
+        // A remote checkout offers only what the host scripts can do: no pull,
+        // merge, rebase or force, and no GitHub-repository creation from here.
+        let actions = if self.remote.is_some() {
+            match actions {
+                BarActions::Pull { .. } | BarActions::Merge { .. } => BarActions::UpToDate,
+                BarActions::PublishGithub => BarActions::Push { publish: true },
+                other => other,
+            }
+        } else {
+            actions
+        };
         let commit_and_push_label = tr!("git_panel.commit_and_push");
         let commit_label = if self.generating {
             tr!("git_panel.generating_short")
@@ -6368,7 +7199,7 @@ impl GitPanel {
                     .on_mouse_up(
                         gpui::MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
-                            this.message.read(cx).focus_handle(cx).focus(window);
+                            this.message.read(cx).focus_handle(cx).focus(window, cx);
                         }),
                     )
                     .on_action(cx.listener(|this, _: &crate::GitCommitSubmit, _, cx| {
@@ -6446,8 +7277,18 @@ impl GitPanel {
                                     .items_center()
                                     .gap(DynamicSpacing::Base08.px(&theme))
                                     .child(self.commit_model_controls(theme, cx))
-                                    .child(
-                                        Button::keyed("git-generate", ButtonVariant::Outline)
+                                    .child({
+                                        let generate =
+                                            Button::keyed("git-generate", ButtonVariant::Outline)
+                                                .disabled(self.remote.is_some());
+                                        // Generation reads this Mac's folder; a host page
+                                        // keeps the control, disabled, with the reason.
+                                        let generate = match self.remote.is_some() {
+                                            true => generate
+                                                .tip(tr!("remote_git.generate_unavailable")),
+                                            false => generate,
+                                        };
+                                        generate
                                             .icon("icons/magic-wand.svg")
                                             .label(if self.generating {
                                                 tr!("git_panel.generating_short")
@@ -6455,12 +7296,15 @@ impl GitPanel {
                                                 tr!("git_panel.generate")
                                             })
                                             .loading(self.generating)
-                                            .on_click(&theme, cx.listener(|this, _: &ClickEvent, _, cx| {
-                                                this.generate(cx)
-                                            })),
-                                    )
+                                            .on_click(
+                                                &theme,
+                                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                    this.generate(cx)
+                                                }),
+                                            )
+                                    })
                             }))
-                            .children(action)
+                            .children(action),
                     ),
             )
             .into_any_element()
@@ -6499,9 +7343,12 @@ impl GitPanel {
                     .size(ButtonSize::Default)
                     .icon("icons/archive.svg")
                     .label(tr!("git_panel.stash_changes"))
-                    .on_click(&theme, cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.stash_push(cx);
-                    })),
+                    .on_click(
+                        &theme,
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.stash_push(cx);
+                        }),
+                    ),
             );
         }
         let body = if self.stashes.is_empty() {
@@ -6611,10 +7458,9 @@ impl GitPanel {
                 });
                 // The open card carries its own outline; a rule against it
                 // would draw a second edge.
-                let next_open = self
-                    .history
-                    .get(ix + 1)
-                    .is_some_and(|next| self.selected_commit.as_deref() == Some(next.hash.as_str()));
+                let next_open = self.history.get(ix + 1).is_some_and(|next| {
+                    self.selected_commit.as_deref() == Some(next.hash.as_str())
+                });
                 if ix + 1 < total && !selected && !next_open {
                     entry = entry.child(commit_separator(theme));
                 }
@@ -6716,7 +7562,11 @@ impl GitPanel {
         theme: Theme,
         cx: &Context<Self>,
     ) -> AnyElement {
-        match self.commit_detail.as_ref().filter(|detail| detail.hash == hash) {
+        match self
+            .commit_detail
+            .as_ref()
+            .filter(|detail| detail.hash == hash)
+        {
             Some(detail) => self.commit_detail_body(detail, url, theme, cx),
             None => detail_pending(
                 theme,
@@ -6767,10 +7617,18 @@ impl GitPanel {
         }
 
         // ── facts ──
-        let mut facts = div().flex().flex_col().gap(DynamicSpacing::Base02.px(&theme));
+        let mut facts = div()
+            .flex()
+            .flex_col()
+            .gap(DynamicSpacing::Base02.px(&theme));
         facts = facts.child(detail_fact(
             &tr!("git_panel.detail_author"),
-            person_line(&detail.author, &detail.author_email, &detail.author_date, theme),
+            person_line(
+                &detail.author,
+                &detail.author_email,
+                &detail.author_date,
+                theme,
+            ),
             theme,
         ));
         if detail.committer != detail.author {
@@ -6809,7 +7667,11 @@ impl GitPanel {
                 move |_, _, cx| cx.open_url(&url),
             ));
         }
-        facts = facts.child(detail_fact(&tr!("git_panel.detail_commit"), commit_line, theme));
+        facts = facts.child(detail_fact(
+            &tr!("git_panel.detail_commit"),
+            commit_line,
+            theme,
+        ));
         if !detail.parents.is_empty() {
             facts = facts.child(detail_fact(
                 &tr!("git_panel.detail_parents"),
@@ -6838,10 +7700,9 @@ impl GitPanel {
         }
 
         // ── files ──
-        let (additions, deletions) = detail
-            .files
-            .iter()
-            .fold((0, 0), |(a, d), file| (a + file.additions, d + file.deletions));
+        let (additions, deletions) = detail.files.iter().fold((0, 0), |(a, d), file| {
+            (a + file.additions, d + file.deletions)
+        });
         column = column.child(detail_rule(theme)).child(
             div()
                 .flex()
@@ -6953,7 +7814,10 @@ impl GitPanel {
                 );
             }
         };
-        let mut section = div().flex().flex_col().gap(DynamicSpacing::Base02.px(&theme));
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(DynamicSpacing::Base02.px(&theme));
 
         // Pull requests.
         if info.pulls.is_empty() {
@@ -6992,9 +7856,12 @@ impl GitPanel {
                         title,
                     )
                     .grow()
-                    .on_click(&theme, cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.open_commit_pull(number, cx)
-                    })),
+                    .on_click(
+                        &theme,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.open_commit_pull(number, cx)
+                        }),
+                    ),
                 )
                 .when(!people.is_empty(), |line| {
                     line.child(
@@ -7751,7 +8618,14 @@ impl GitPanel {
                         cx,
                     )),
             )
-            .children(self.assign_me_button("git-issue-assign", "issue", issue.number, &issue.assignees, theme, cx))
+            .children(self.assign_me_button(
+                "git-issue-assign",
+                "issue",
+                issue.number,
+                &issue.assignees,
+                theme,
+                cx,
+            ))
             .children((!issue.url.is_empty()).then(|| {
                 let url = issue.url.clone();
                 action_button(
@@ -8472,7 +9346,14 @@ impl GitPanel {
                     }),
                 )
             }))
-            .children(self.assign_me_button("git-pr-assign", "pr", pull.number, &pull.assignees, theme, cx))
+            .children(self.assign_me_button(
+                "git-pr-assign",
+                "pr",
+                pull.number,
+                &pull.assignees,
+                theme,
+                cx,
+            ))
             .children((!pull.url.is_empty()).then(|| {
                 let url = pull.url.clone();
                 action_button(
@@ -8740,7 +9621,9 @@ impl GitPanel {
                 let expanded = self.pr_diff_open.contains(&path);
                 files = files.child(
                     div()
-                        .id(gpui::ElementId::Name(format!("git-pr-file-row-{path}").into()))
+                        .id(gpui::ElementId::Name(
+                            format!("git-pr-file-row-{path}").into(),
+                        ))
                         .group("git-row")
                         .cursor_pointer()
                         .px(DynamicSpacing::Base12.px(&theme))
@@ -9162,7 +10045,9 @@ impl GitPanel {
                 .child(action_button(
                     "git-checks-fix",
                     &tr!("git_panel.checks_fix_with_agent"),
-                    Some(icon("icons/magic-wand.svg", size, theme.text_secondary).into_any_element()),
+                    Some(
+                        icon("icons/magic-wand.svg", size, theme.text_secondary).into_any_element(),
+                    ),
                     false,
                     self.pr_busy || !can_fix,
                     theme,
@@ -9381,9 +10266,13 @@ impl GitPanel {
         // A dirty worktree can block a switch, so say so before the list.
         if !self.staged.is_empty() || !self.unstaged.is_empty() {
             list = list.child(
-                Banner::note(BannerTone::Warning, tr!("git_panel.dirty_switch_warning"), &theme)
-                    .mx(DynamicSpacing::Base04.px(&theme))
-                    .mb(DynamicSpacing::Base04.px(&theme)),
+                Banner::note(
+                    BannerTone::Warning,
+                    tr!("git_panel.dirty_switch_warning"),
+                    &theme,
+                )
+                .mx(DynamicSpacing::Base04.px(&theme))
+                .mb(DynamicSpacing::Base04.px(&theme)),
             );
         }
 
@@ -9532,8 +10421,7 @@ impl GitPanel {
         let mut row = picker_entry(div().id(id).group("git-branch-row"), &theme)
             .cursor_pointer()
             .when(selected, |row| {
-                row.bg(theme.selected_wash())
-                    .text_color(theme.selection_fg)
+                row.bg(theme.selected_wash()).text_color(theme.selection_fg)
             })
             .when(!selected, |row| row.text_color(theme.text_secondary))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -9654,17 +10542,17 @@ impl GitPanel {
                         .into_iter()
                         .map(|(mode, key)| {
                             let selected = self.merge_mode == mode;
-                            ChipButton::new(
-                                format!("git-merge-mode-{key}"),
-                                ChipStyle::Quiet,
-                            )
-                            .size(ButtonSize::Medium)
-                            .selected(selected)
-                            .label(tr!(key).to_string())
-                            .on_click(&theme, cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.merge_mode = mode;
-                                cx.notify();
-                            }))
+                            ChipButton::new(format!("git-merge-mode-{key}"), ChipStyle::Quiet)
+                                .size(ButtonSize::Medium)
+                                .selected(selected)
+                                .label(tr!(key).to_string())
+                                .on_click(
+                                    &theme,
+                                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.merge_mode = mode;
+                                        cx.notify();
+                                    }),
+                                )
                         }),
                     ),
             );
@@ -9746,11 +10634,18 @@ impl GitPanel {
                 tr!("git_panel.request_review"),
             ),
             BranchPrompt::LineComment { path, line, .. } => (
-                tr!("git_panel.line_comment_title", path = path.clone(), line = *line),
+                tr!(
+                    "git_panel.line_comment_title",
+                    path = path.clone(),
+                    line = *line
+                ),
                 tr!("git_panel.comment"),
             ),
             BranchPrompt::Release => (
-                tr!("git_panel.release_title", branch = self.branch.clone().unwrap_or_default()),
+                tr!(
+                    "git_panel.release_title",
+                    branch = self.branch.clone().unwrap_or_default()
+                ),
                 tr!("git_panel.release_create"),
             ),
         };
@@ -9963,9 +10858,9 @@ impl GitPanel {
         if showing != self.confirm_showing {
             self.confirm_showing = showing;
             if showing {
-                window.focus(&self.confirm_cancel_focus);
+                window.focus(&self.confirm_cancel_focus, cx);
             } else {
-                window.focus(&self.list_focus);
+                window.focus(&self.list_focus, cx);
             }
         }
         if !showing {
@@ -10021,9 +10916,7 @@ impl GitPanel {
                 .cancel_label(tr!("git_panel.cancel"))
                 .width(px(420.))
                 .focus(&self.confirm_cancel_focus, &self.confirm_ok_focus)
-                .on_confirm(move |_, cx| {
-                    this.update(cx, |panel, cx| panel.confirm_pending(cx))
-                })
+                .on_confirm(move |_, cx| this.update(cx, |panel, cx| panel.confirm_pending(cx)))
                 .on_cancel(move |_, cx| cancel.update(cx, |panel, cx| panel.dismiss_modal(cx)))
                 .layer(&theme)
                 .into_any_element(),
@@ -10055,17 +10948,30 @@ impl Render for GitPanel {
                 .child(self.not_a_repo_state(theme, cx))
                 .into_any_element();
         }
-        let content = match self.tab {
-            GitTab::Changes => self.changes_tab(theme, cx),
-            GitTab::History => self.history_tab(theme, cx),
-            GitTab::Graph => self.graph_tab(theme, cx),
-            GitTab::Stashes => self.stashes_tab(theme, cx),
-            GitTab::Issues => self.issues_tab(theme, cx),
-            GitTab::Pulls => self.pulls_tab(theme, cx),
-            GitTab::Actions => self.actions_tab(theme, cx),
+        // Changes is the same page on either machine. The tabs that still read
+        // only this Mac's disk (history, graph, stashes and the GitHub panels)
+        // say so on a host session instead of showing another machine's data.
+        let host_only = self.remote.is_some()
+            && !matches!(
+                self.tab,
+                GitTab::Changes | GitTab::History | GitTab::Graph | GitTab::Stashes
+            );
+        let content = if host_only {
+            self.host_tab_unavailable(theme)
+        } else {
+            match self.tab {
+                GitTab::Changes => self.changes_tab(theme, cx),
+                GitTab::History => self.history_tab(theme, cx),
+                GitTab::Graph => self.graph_tab(theme, cx),
+                GitTab::Stashes => self.stashes_tab(theme, cx),
+                GitTab::Issues => self.issues_tab(theme, cx),
+                GitTab::Pulls => self.pulls_tab(theme, cx),
+                GitTab::Actions => self.actions_tab(theme, cx),
+            }
         };
         div()
             .id("git-page")
+            .debug_selector(|| "git-page".to_string())
             .relative()
             .flex_1()
             .min_w_0()
@@ -10250,7 +11156,10 @@ mod pr_diff_key_tests {
     fn another_pull_requests_read_does_not_block_this_one() {
         let b = key(2, "bbb");
         assert!(pr_diff_needs_read(&b, true, None, Some(&key(1, "aaa"))));
-        assert!(!pr_diff_needs_read(&b, true, None, Some(&b)), "B's own read is in flight");
+        assert!(
+            !pr_diff_needs_read(&b, true, None, Some(&b)),
+            "B's own read is in flight"
+        );
     }
 
     /// New commits move the head: the diff cached at the old head is stale,
@@ -10259,8 +11168,14 @@ mod pr_diff_key_tests {
     fn a_new_head_makes_the_cached_diff_stale() {
         let old = key(7, "old");
         let new = key(7, "new");
-        assert!(!pr_diff_needs_read(&old, true, Some(&old), None), "cached at this head");
-        assert!(pr_diff_needs_read(&new, true, Some(&old), None), "same number, new head");
+        assert!(
+            !pr_diff_needs_read(&old, true, Some(&old), None),
+            "cached at this head"
+        );
+        assert!(
+            pr_diff_needs_read(&new, true, Some(&old), None),
+            "same number, new head"
+        );
     }
 
     #[test]
@@ -10464,9 +11379,11 @@ fn recovery_button(action: RecoveryAction, theme: Theme, cx: &Context<GitPanel>)
         RecoveryAction::Reauthenticate => ("git-recover-reauth", "git_panel.recover_reauth", false),
         RecoveryAction::Retry => ("git-recover-retry", "git_panel.recover_retry", true),
         RecoveryAction::PublishBranch => ("git-recover-publish", "git_panel.recover_publish", true),
-        RecoveryAction::PublishToGithub => {
-            ("git-recover-publish-github", "git_panel.publish_github", true)
-        }
+        RecoveryAction::PublishToGithub => (
+            "git-recover-publish-github",
+            "git_panel.publish_github",
+            true,
+        ),
         RecoveryAction::ForkAndPush => ("git-recover-fork", "git_panel.fork_and_push", true),
     };
     action_button(
@@ -10771,8 +11688,8 @@ fn filter_chip(
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     Button::keyed(id, ButtonVariant::Secondary)
-.size(ButtonSize::Medium)
-.render(&theme)
+        .size(ButtonSize::Medium)
+        .render(&theme)
         .on_click(listener)
         .child(label.to_string())
         .child(icon(
@@ -11722,10 +12639,16 @@ fn pull_people_line(pull: &gh::GhPull, theme: Theme) -> Option<AnyElement> {
         .collect();
     let mut parts = Vec::new();
     if !reviewers.is_empty() {
-        parts.push(tr!("git_panel.people_reviewers", names = reviewers.join(", ")));
+        parts.push(tr!(
+            "git_panel.people_reviewers",
+            names = reviewers.join(", ")
+        ));
     }
     if !assignees.is_empty() {
-        parts.push(tr!("git_panel.people_assignees", names = assignees.join(", ")));
+        parts.push(tr!(
+            "git_panel.people_assignees",
+            names = assignees.join(", ")
+        ));
     }
     if parts.is_empty() {
         return None;
@@ -11751,7 +12674,11 @@ fn clip(text: &str, max: usize) -> String {
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}\n\n[… cut: {} more bytes]", &text[..end], text.len() - end)
+    format!(
+        "{}\n\n[… cut: {} more bytes]",
+        &text[..end],
+        text.len() - end
+    )
 }
 
 const ISSUE_BODY_BYTES: usize = 8 * 1024;
@@ -11803,7 +12730,10 @@ fn address_comments_prompt(url: &str, branch: &str, threads: &[gh::ReviewThread]
         };
         prompt.push_str(&format!("\n## {}. {place}\n", ix + 1));
         for (author, body) in &thread.comments {
-            prompt.push_str(&format!("\n@{author}: {}\n", clip(body.trim(), THREAD_BODY_BYTES)));
+            prompt.push_str(&format!(
+                "\n@{author}: {}\n",
+                clip(body.trim(), THREAD_BODY_BYTES)
+            ));
         }
     }
     if threads.len() > MAX_THREADS {
@@ -11851,10 +12781,18 @@ fn repo_summary_tip(repo: &gh::GhRepo) -> String {
     }
     facts.push(tr!("git_panel.repo_forks", count = repo.forks));
     if let Some(branch) = repo.default_branch.as_ref().filter(|b| !b.name.is_empty()) {
-        facts.push(tr!("git_panel.repo_default_branch", name = branch.name.clone()));
+        facts.push(tr!(
+            "git_panel.repo_default_branch",
+            name = branch.name.clone()
+        ));
     }
     let line = facts.join(" · ");
-    match repo.description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+    match repo
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
         Some(description) => format!("{description}\n{line}"),
         None => line,
     }
@@ -11909,7 +12847,6 @@ fn list_section_label(theme: Theme, label: &str) -> AnyElement {
         .into_any_element()
 }
 
-
 // ── Commit card pieces ─────────────────────────────────────────────────────
 
 /// Checks listed by name under the tally; the rest are counted.
@@ -11950,7 +12887,11 @@ fn detail_fact(label: &str, value: impl IntoElement, theme: Theme) -> AnyElement
 
 /// The hairline between the commit card's sections.
 fn detail_rule(theme: Theme) -> AnyElement {
-    div().h(px(1.)).w_full().bg(theme.hairline()).into_any_element()
+    div()
+        .h(px(1.))
+        .w_full()
+        .bg(theme.hairline())
+        .into_any_element()
 }
 
 /// `avatar  Name · 3 days ago`, with the exact local time on hover.
@@ -11970,7 +12911,9 @@ fn person_line(name: &str, email: &str, iso: &str, theme: Theme) -> AnyElement {
         )
         .child(
             div()
-                .id(gpui::SharedString::from(format!("git-detail-when-{name}-{iso}")))
+                .id(gpui::SharedString::from(format!(
+                    "git-detail-when-{name}-{iso}"
+                )))
                 .min_w_0()
                 .truncate()
                 .text_color(theme.text_muted)
@@ -11996,13 +12939,29 @@ fn absolute_time(iso: &str) -> String {
 /// Pull requests tab.
 fn commit_pull_state(pull: &gh::CommitPull, theme: Theme) -> (String, Hsla, &'static str) {
     if pull.is_merged() {
-        (tr!("git_panel.pr_merged"), theme.accent_text, "icons/git-merge.svg")
+        (
+            tr!("git_panel.pr_merged"),
+            theme.accent_text,
+            "icons/git-merge.svg",
+        )
     } else if pull.is_open() && pull.is_draft {
-        (tr!("git_panel.pr_draft"), theme.text_muted, "icons/git-pull-request.svg")
+        (
+            tr!("git_panel.pr_draft"),
+            theme.text_muted,
+            "icons/git-pull-request.svg",
+        )
     } else if pull.is_open() {
-        (tr!("git_panel.issue_open"), theme.success, "icons/git-pull-request.svg")
+        (
+            tr!("git_panel.issue_open"),
+            theme.success,
+            "icons/git-pull-request.svg",
+        )
     } else {
-        (tr!("git_panel.issue_closed"), theme.error, "icons/circle-x.svg")
+        (
+            tr!("git_panel.issue_closed"),
+            theme.error,
+            "icons/circle-x.svg",
+        )
     }
 }
 
@@ -12361,7 +13320,7 @@ fn graph_line(
     from: gpui::Point<Pixels>,
     to: gpui::Point<Pixels>,
     stroke: Pixels,
-) -> anyhow::Result<gpui::Path<Pixels>> {
+) -> anyhow::Result<gpui::Path> {
     let mut builder = PathBuilder::stroke(stroke);
     builder.move_to(from);
     builder.line_to(to);
@@ -12696,7 +13655,7 @@ mod tests {
         cx.draw(
             gpui::point(px(0.), px(0.)),
             gpui::size(px(900.), px(400.)),
-            |_, _| probe.clone(),
+            |_, _| probe.clone().into_element(),
         );
         let row_h = cx.update(|_, cx| DynamicSpacing::Base48.px(theme::get(cx)));
         (
@@ -12857,7 +13816,7 @@ mod tests {
             panel
         });
         cx.run_until_parked();
-        cx.update(|window, cx| window.focus(&panel.read(cx).list_focus));
+        cx.update(|window, cx| window.focus(&panel.read(cx).list_focus.clone(), cx));
         cx.run_until_parked();
 
         let cursor =
@@ -12888,14 +13847,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn switching_comment_drafts_clears_undo_history(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
-        let panel = cx.update(|_, cx| {
+    async fn switching_comment_drafts_clears_undo_history(cx: &mut gpui::TestAppContext) {
+        let panel = cx.update(|cx| {
             cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit));
             cx.new(GitPanel::new)
         });
-        let input = cx.update(|_, cx| panel.read(cx).issue_comment.clone());
-        cx.update(|_, cx| {
+        let input = cx.update(|cx| panel.read(cx).issue_comment.clone());
+        cx.update(|cx| {
             panel.update(cx, |panel, cx| {
                 switch_comment_draft(
                     &panel.issue_comment,
@@ -12914,17 +13872,15 @@ mod tests {
                 );
             });
         });
-        cx.draw(
-            gpui::point(px(0.), px(0.)),
-            gpui::size(px(500.), px(400.)),
-            |_, _| input.clone(),
-        );
-        cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window));
-        cx.draw(
-            gpui::point(px(0.), px(0.)),
-            gpui::size(px(500.), px(400.)),
-            |_, _| input.clone(),
-        );
+        let root = input.clone();
+        let window = cx
+            .update(|cx| cx.open_window(Default::default(), move |_, _| root))
+            .await
+            .expect("the comment window");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(gpui::size(px(500.), px(400.)));
+        cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window, cx));
+        cx.run_until_parked();
         cx.update(|_, cx| input.update(cx, |input, cx| input.replace_range(0..0, "new", cx)));
         cx.dispatch_action(crate::Undo);
         assert_eq!(cx.update(|_, cx| input.read(cx).text()), "");
@@ -13008,9 +13964,9 @@ mod tests {
 
     impl Render for ConfirmPopupProbe {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let popup = self
-                .0
-                .update(cx, |panel, cx| panel.confirm_popup(*theme::get(cx), window, cx));
+            let popup = self.0.update(cx, |panel, cx| {
+                panel.confirm_popup(*theme::get(cx), window, cx)
+            });
             div().size_full().relative().children(popup)
         }
     }
@@ -13045,7 +14001,7 @@ mod tests {
                 });
             });
             let _ = cx.draw(point(px(0.), px(0.)), size(px(width), px(600.)), |_, cx| {
-                cx.new(|_| ConfirmPopupProbe(panel.clone()))
+                cx.new(|_| ConfirmPopupProbe(panel.clone())).into_element()
             });
             let card = cx.debug_bounds("git-confirm-card").unwrap();
             // The question and the consequence share the header, so the
@@ -13108,7 +14064,7 @@ mod tests {
         let cx = cx.add_empty_window();
         for width in [208., 240., 320.] {
             cx.draw(point(px(0.), px(0.)), size(px(width), px(400.)), |_, cx| {
-                cx.new(|_| GithubHeaderProbe)
+                cx.new(|_| GithubHeaderProbe).into_element()
             });
             let header = cx.debug_bounds("github-row-header").unwrap();
             let state = cx.debug_bounds("github-row-state").unwrap();
@@ -13216,7 +14172,7 @@ mod tests {
             let mut title_widths = Vec::new();
             for pathological in [false, true] {
                 cx.draw(point(px(0.), px(0.)), size(px(width), px(600.)), |_, cx| {
-                    cx.new(|_| RowProbe(pathological))
+                    cx.new(|_| RowProbe(pathological)).into_element()
                 });
                 let row = cx.debug_bounds("github-row").unwrap();
                 let header = cx.debug_bounds("github-row-header").unwrap();
@@ -13295,6 +14251,7 @@ mod tests {
                     cx.new(|_| RowLinesProbe {
                         title: title.clone(),
                     })
+                    .into_element()
                 });
                 let row = cx.debug_bounds("github-row").unwrap();
                 let header = cx.debug_bounds("github-row-header").unwrap();
@@ -13368,15 +14325,18 @@ mod tests {
         cx.update(|cx| cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit)));
         let cx = cx.add_empty_window();
         let _ = cx.draw(point(px(0.), px(0.)), size(px(320.), px(600.)), |_, cx| {
-            cx.new(|_| RowListProbe { count: 1 })
+            cx.new(|_| RowListProbe { count: 1 }).into_element()
         });
         let natural = cx.debug_bounds("github-row").unwrap().size.height;
         let _ = cx.draw(point(px(0.), px(0.)), size(px(320.), px(600.)), |_, cx| {
-            cx.new(|_| RowListProbe { count: 40 })
+            cx.new(|_| RowListProbe { count: 40 }).into_element()
         });
         let row = cx.debug_bounds("github-row").unwrap();
         let title = cx.debug_bounds("github-row-title").unwrap();
-        assert_eq!(row.size.height, natural, "an overflowing list shrank its rows");
+        assert_eq!(
+            row.size.height, natural,
+            "an overflowing list shrank its rows"
+        );
         assert!(title.bottom() <= row.bottom(), "{title:?} {row:?}");
     }
 
@@ -13435,6 +14395,7 @@ mod tests {
                         panel: panel.clone(),
                         kind,
                     })
+                    .into_element()
                 });
                 let bar = cx.debug_bounds("github-filter-bar").unwrap();
                 let states = cx.debug_bounds("github-filter-states").unwrap();
@@ -13673,7 +14634,7 @@ mod tests {
                 );
                 let comment = cx.debug_bounds("github-comment").unwrap();
                 assert!(comment.right() <= scroll.right(), "{comment:?} {scroll:?}");
-                cx.simulate_event(gpui::ScrollWheelEvent {
+                cx.simulate_event(gpui::ScrollEvent {
                     position: point(
                         scroll.left() + scroll.size.width / 2.,
                         scroll.top() + px(30.),
@@ -13686,7 +14647,7 @@ mod tests {
                 let eyebrow_after = cx.debug_bounds("github-detail-eyebrow").unwrap();
                 assert_eq!(pinned.top(), pinned_after.top());
                 assert!(eyebrow_after.top() < eyebrow.top(), "document must scroll at {width}x{height}, pr={is_pr}: {eyebrow:?} -> {eyebrow_after:?}");
-                cx.simulate_event(gpui::ScrollWheelEvent {
+                cx.simulate_event(gpui::ScrollEvent {
                     position: point(
                         scroll.left() + scroll.size.width / 2.,
                         scroll.top() + px(30.),
@@ -13850,7 +14811,7 @@ mod tests {
                         let kept = painted.strip_suffix('\u{2026}').expect(&context);
                         assert!(kept.len() > 20 && title.starts_with(kept), "{context}");
                     }
-                    cx.simulate_event(gpui::ScrollWheelEvent {
+                    cx.simulate_event(gpui::ScrollEvent {
                         position: point(
                             scroll.left() + scroll.size.width / 2.,
                             scroll.top() + px(30.),
@@ -13871,7 +14832,7 @@ mod tests {
                     );
                     assert_eq!(painted_title(), painted, "{context}");
                     // Returning to the top leaves the same title in place.
-                    cx.simulate_event(gpui::ScrollWheelEvent {
+                    cx.simulate_event(gpui::ScrollEvent {
                         position: point(
                             scroll.left() + scroll.size.width / 2.,
                             scroll.top() + px(30.),
@@ -13946,7 +14907,7 @@ mod tests {
         });
         let cx = cx.add_empty_window();
         let _ = cx.draw(point(px(0.), px(0.)), size(px(1000.), px(640.)), |_, cx| {
-            cx.new(|_| PullsPageProbe(panel.clone()))
+            cx.new(|_| PullsPageProbe(panel.clone())).into_element()
         });
         assert!(cx.debug_bounds("github-detail-pinned-title").is_some());
         assert!(cx.debug_bounds("github-pr-summary").is_some());
@@ -13987,7 +14948,7 @@ mod tests {
         });
         let cx = cx.add_empty_window();
         let _ = cx.draw(point(px(0.), px(0.)), size(px(1000.), px(600.)), |_, cx| {
-            cx.new(|_| GithubSplitProbe(panel.clone()))
+            cx.new(|_| GithubSplitProbe(panel.clone())).into_element()
         });
         let list = cx.debug_bounds("github-split-list").unwrap();
         let handle = cx.debug_bounds("github-split-handle").unwrap();
@@ -14100,7 +15061,10 @@ mod tests {
             title: "Crash on start".into(),
             url: "https://github.com/o/r/issues/12".into(),
             body: "x".repeat(super::ISSUE_BODY_BYTES + 10),
-            ..serde_json::from_str(r#"{"number":12,"title":"","state":"OPEN","author":{"login":"a"}}"#).unwrap()
+            ..serde_json::from_str(
+                r#"{"number":12,"title":"","state":"OPEN","author":{"login":"a"}}"#,
+            )
+            .unwrap()
         };
         let prompt = super::issue_prompt(&issue, Some("12-crash-on-start"));
         assert!(prompt.starts_with("Work on GitHub issue #12: Crash on start"));
@@ -14116,7 +15080,8 @@ mod tests {
             line: Some(4),
             comments: vec![("rev".into(), "Rename this".into())],
         }];
-        let prompt = super::address_comments_prompt("https://github.com/o/r/pull/3", "feat", &threads);
+        let prompt =
+            super::address_comments_prompt("https://github.com/o/r/pull/3", "feat", &threads);
         assert!(prompt.contains("## 1. src/a.rs:4"));
         assert!(prompt.contains("@rev: Rename this"));
         assert!(prompt.contains("`feat`"));
@@ -14146,8 +15111,12 @@ mod tests {
             description: Some("  A workbench  ".into()),
             visibility: "PRIVATE".into(),
             forks: 2,
-            language: Some(gh::GhNamed { name: "Rust".into() }),
-            default_branch: Some(gh::GhNamed { name: "main".into() }),
+            language: Some(gh::GhNamed {
+                name: "Rust".into(),
+            }),
+            default_branch: Some(gh::GhNamed {
+                name: "main".into(),
+            }),
             ..Default::default()
         };
         let tip = super::repo_summary_tip(&repo);
@@ -14174,8 +15143,14 @@ mod tests {
     #[test]
     fn bar_actions_follow_git_state() {
         // Uncommitted changes → commit actions (regardless of unpushed commits).
-        assert_eq!(bar_actions(true, 0, true, true, 0, true), BarActions::Commit);
-        assert_eq!(bar_actions(true, 3, true, true, 0, true), BarActions::Commit);
+        assert_eq!(
+            bar_actions(true, 0, true, true, 0, true),
+            BarActions::Commit
+        );
+        assert_eq!(
+            bar_actions(true, 3, true, true, 0, true),
+            BarActions::Commit
+        );
         // Clean with unpushed commits → Push.
         assert_eq!(
             bar_actions(false, 2, true, true, 0, true),
@@ -14187,7 +15162,10 @@ mod tests {
             BarActions::Push { publish: true }
         );
         // Clean, in sync → up to date.
-        assert_eq!(bar_actions(false, 0, true, true, 0, true), BarActions::UpToDate);
+        assert_eq!(
+            bar_actions(false, 0, true, true, 0, true),
+            BarActions::UpToDate
+        );
         // Clean, behind → Pull with the behind count.
         assert_eq!(
             bar_actions(false, 0, true, true, 4, true),
@@ -14199,7 +15177,10 @@ mod tests {
             BarActions::Merge { behind: 3 }
         );
         // Empty repo (no commits, no upstream) is not a publish.
-        assert_eq!(bar_actions(false, 0, false, false, 0, true), BarActions::UpToDate);
+        assert_eq!(
+            bar_actions(false, 0, false, false, 0, true),
+            BarActions::UpToDate
+        );
         // Clean with commits but no remote at all → Publish to GitHub, never a
         // push to an `origin` that does not exist.
         assert_eq!(
@@ -14208,7 +15189,10 @@ mod tests {
         );
         // Uncommitted changes still lead with Commit; an empty repository with
         // no remote has nothing to publish yet.
-        assert_eq!(bar_actions(true, 0, false, true, 0, false), BarActions::Commit);
+        assert_eq!(
+            bar_actions(true, 0, false, true, 0, false),
+            BarActions::Commit
+        );
         assert_eq!(
             bar_actions(false, 0, false, false, 0, false),
             BarActions::UpToDate
@@ -14260,7 +15244,12 @@ mod tests {
         ];
         assert_eq!(
             check_tally(&checks),
-            CheckTally { passed: 2, failed: 1, pending: 2, skipped: 1 }
+            CheckTally {
+                passed: 2,
+                failed: 1,
+                pending: 2,
+                skipped: 1
+            }
         );
         assert_eq!(check_tally(&[]), CheckTally::default());
     }

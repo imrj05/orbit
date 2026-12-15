@@ -2,9 +2,8 @@
 //! truncating label, an optional unsaved dot and a close button.
 //!
 //! The tab owns its look in both states — the active fill and primary ink,
-//! the resting muted ink and quiet hover (faded through `motion::fade`, so a
-//! strip of tabs reads like every other control under the pointer), the
-//! press — and its density, which
+//! the resting muted ink and quiet hover (retargeted together with the active
+//! wash through `motion::control`), the press — and its density, which
 //! follows its [`ButtonSize`]. The caller owns what the tab is (glyph, label,
 //! localized close tooltip), what selecting it does (`on_click` on the returned
 //! element) and what closing it does. [`tab_strip`] owns the row: one line,
@@ -17,12 +16,12 @@ use gpui::{
 };
 
 use crate::theme::{
-    tokens::{button, ButtonSize, DynamicSpacing, TextSize},
+    tokens::{button, ButtonSize, DynamicSpacing, Motion, TextSize},
     Theme,
 };
 use crate::ui::button::IconButton;
 use crate::ui::chip::{Badge, BadgeFill};
-use crate::motion::{Hover, Hovered};
+use crate::motion::Hover;
 use crate::ui::style::control::press;
 
 type CloseHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -39,6 +38,83 @@ fn density(size: ButtonSize, theme: &Theme) -> (Pixels, Pixels) {
             DynamicSpacing::Base06.px(theme),
             DynamicSpacing::Base04.px(theme),
         ),
+    }
+}
+
+/// Tabs and vertical navigation share one selection treatment. Only the wash
+/// follows the destination; handlers, type weight and the new content switch
+/// immediately. No page subtree or list geometry is part of this animation.
+pub(crate) struct NavigationItem {
+    row: Stateful<gpui::Div>,
+    name: SharedString,
+    theme: Theme,
+    hover: Hover,
+    selected: bool,
+    wash: gpui::Hsla,
+}
+
+impl NavigationItem {
+    pub(crate) fn new(
+        row: Stateful<gpui::Div>,
+        name: impl Into<SharedString>,
+        theme: Theme,
+        hover: Hover,
+        selected: bool,
+        wash: gpui::Hsla,
+    ) -> Self {
+        Self {
+            row,
+            name: name.into(),
+            theme,
+            hover,
+            selected,
+            wash,
+        }
+    }
+}
+
+// As with Hovered, keep the caller's handlers on the actual hit target.
+impl InteractiveElement for NavigationItem {
+    fn interactivity(&mut self) -> &mut gpui::Interactivity {
+        self.row.interactivity()
+    }
+}
+
+impl StatefulInteractiveElement for NavigationItem {}
+
+impl Styled for NavigationItem {
+    fn style(&mut self) -> &mut gpui::StyleRefinement {
+        self.row.style()
+    }
+}
+
+impl IntoElement for NavigationItem {
+    type Element = AnyElement;
+
+    fn into_element(self) -> AnyElement {
+        let wash = self.wash;
+        let hover = self.hover;
+        crate::motion::control(
+            self.row,
+            self.name,
+            &self.theme,
+            Motion::Interaction,
+            Motion::Layout,
+            if self.selected { 1. } else { 0. },
+            move |row, pointer, selected| {
+                let (fill, ink) = hover.at(pointer);
+                let row = match ink {
+                    Some(ink) => row.text_color(ink),
+                    None => row,
+                };
+                if selected >= 1. {
+                    row.bg(wash)
+                } else {
+                    let base = fill.unwrap_or_else(|| wash.opacity(0.));
+                    row.bg(crate::motion::blend(base, wash, selected))
+                }
+            },
+        )
     }
 }
 
@@ -131,9 +207,8 @@ impl Tab {
 
     /// The tab; the caller attaches `on_click` (select) and any tooltip.
     ///
-    /// The returned [`Hovered`] still takes every handler and style call a
-    /// plain `Stateful<Div>` would, so callers chain after it unchanged.
-    pub(crate) fn render(self, theme: &Theme) -> Hovered<Stateful<gpui::Div>> {
+    /// The returned [`NavigationItem`] forwards handlers to the tab itself.
+    pub(crate) fn render(self, theme: &Theme) -> NavigationItem {
         let active = self.active;
         // The fade's key: stable per tab and namespaced, so a strip's tab
         // ids cannot collide with another surface's transition names.
@@ -144,7 +219,7 @@ impl Tab {
         } else {
             theme.text_muted
         };
-        let mut el = div()
+        let el = div()
             .id(self.id)
             .h(self.size.height(theme))
             .max_w(self.max_w)
@@ -157,18 +232,9 @@ impl Tab {
             .gap(gap)
             .rounded(button::RADIUS.px(theme))
             .cursor_pointer()
-            .text_size(TextSize::Small.px(theme));
-        // The open tab is already lit, so it has nothing to fade to; a
-        // resting one fades in the quiet hover — the wash, and its inherited
-        // ink lifting from muted to secondary.
-        let hover = if active {
-            el = el.bg(theme.pressed_wash());
-            Hover::none()
-        } else {
-            el = el.text_color(theme.text_muted);
-            Hover::wash(theme).with_ink(theme.text_muted, theme.text_secondary)
-        };
-        let el = crate::motion::fade(press(el), fade_name, theme, hover)
+            .text_size(TextSize::Small.px(theme))
+            .text_color(ink);
+        let el = press(el)
             .children(self.glyph)
             .child(
                 div()
@@ -179,7 +245,6 @@ impl Tab {
                     } else {
                         FontWeight::NORMAL
                     })
-                    .text_color(ink)
                     .child(self.label),
             )
             .children((self.count > 0).then(|| {
@@ -203,7 +268,7 @@ impl Tab {
                     .rounded_full()
                     .bg(theme.accent)
             }));
-        match self.close {
+        let el = match self.close {
             Some((id, tip, on_close)) => el.child(
                 IconButton::new(id, "icons/x.svg")
                     .size(ButtonSize::None)
@@ -215,7 +280,13 @@ impl Tab {
                     }),
             ),
             None => el,
-        }
+        };
+        let hover = if active {
+            Hover::wash(theme)
+        } else {
+            Hover::wash(theme).with_ink(theme.text_muted, theme.text_secondary)
+        };
+        NavigationItem::new(el, fade_name, *theme, hover, active, theme.pressed_wash())
     }
 }
 
@@ -257,16 +328,13 @@ mod tests {
     fn active_tabs_fill_and_resting_tabs_stay_quiet() {
         for id in ThemeId::ALL {
             let theme = Theme::for_id(id);
-            let mut active = Tab::new("a", "main.rs").active(true).render(&theme);
+            let active = Tab::new("a", "main.rs").active(true).render(&theme);
             let mut resting = Tab::new("b", "lib.rs").render(&theme);
-            assert_eq!(
-                active.style().background,
-                Some(theme.surface_active.into()),
-                "{id:?}"
-            );
+            assert!(active.selected && !resting.selected, "{id:?}");
+            assert_eq!(active.wash, theme.surface_active, "{id:?}");
             assert!(resting.style().background.is_none(), "{id:?}");
             assert_eq!(
-                resting.style().text.as_ref().and_then(|text| text.color),
+                resting.style().text.color,
                 Some(theme.text_muted),
                 "{id:?}"
             );
@@ -299,16 +367,54 @@ mod tests {
         }
 
         let (_probe, cx) = cx.add_window_view(|_, _| Probe(Theme::dark()));
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         let tab = cx.debug_bounds("tab-probe").expect("the tab lays out");
         cx.simulate_mouse_move(tab.center(), None, Modifiers::none());
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         let hovered = Transitions::get("tab:tab-probe").expect("the hover is tracked");
         assert_eq!(hovered.to(), 1.0);
 
         cx.simulate_mouse_move(point(px(600.0), px(10.0)), None, Modifiers::none());
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(Transitions::get("tab:tab-probe").map(|t| t.to()), Some(0.0));
+    }
+
+    #[gpui::test]
+    fn tab_selection_retargets_but_content_updates_do_not_replay(cx: &mut gpui::TestAppContext) {
+        use crate::motion::registry::Transitions;
+
+        struct Probe(bool, usize);
+        impl gpui::Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Tab::new("nav-probe", "Changes")
+                    .active(self.0)
+                    .count(self.1)
+                    .render(&Theme::dark())
+            }
+        }
+
+        let (probe, cx) = cx.add_window_view(|_, _| Probe(false, 0));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let selection = || {
+            Transitions::get(ElementId::NamedInteger("tab:nav-probe".into(), u64::MAX)).unwrap()
+        };
+        assert_eq!(selection().to(), 0.);
+        let mut show = |active, count| {
+            cx.update(|window, cx| {
+                probe.update(cx, |probe, cx| {
+                    *probe = Probe(active, count);
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            selection()
+        };
+        let selected = show(true, 1);
+        assert_eq!(selected.to(), 1.);
+        assert_eq!(show(true, 2).generation(), selected.generation());
+        let reversed = show(false, 2);
+        assert_eq!(reversed.to(), 0.);
+        assert!(reversed.generation() > selected.generation());
     }
 
     #[test]

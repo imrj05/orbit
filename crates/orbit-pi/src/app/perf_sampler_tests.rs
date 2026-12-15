@@ -68,7 +68,8 @@ impl Render for Probe {
 #[gpui::test]
 fn the_chord_reaches_a_root_action_handler(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
-        cx.bind_keys([gpui::KeyBinding::new(
+        cx.bind_keys([crate::key_binding(
+            cx,
             "secondary-alt-p",
             crate::RecordFrameTimes,
             None,
@@ -80,7 +81,7 @@ fn the_chord_reaches_a_root_action_handler(cx: &mut gpui::TestAppContext) {
     });
     cx.update(|window, cx| {
         let handle = probe.read(cx).focus.clone();
-        window.focus(&handle);
+        window.focus(&handle, cx);
     });
     cx.simulate_keystrokes("secondary-alt-p");
     let hits = cx.update(|_, cx| probe.read(cx).hits);

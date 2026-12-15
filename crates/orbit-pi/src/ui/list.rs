@@ -60,7 +60,7 @@ mod tests {
         let state = ListState::new(100, ListAlignment::Top, px(0.));
         let view = cx.update(|_, cx| cx.new(|_| Host(state.clone())));
         let _ = cx.draw(point(px(0.), px(0.)), size(px(300.), px(400.)), |_, _| {
-            view.clone()
+            view.clone().into_element()
         });
         assert_eq!(state.viewport_bounds().size.height, px(400.));
         // 400px of 20px rows: the last visible row painted, the next one not.

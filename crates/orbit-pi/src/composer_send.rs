@@ -168,8 +168,8 @@ mod tests {
         }
     }
 
-    fn bound_action(cx: &gpui::App, key: &str, context: &str) -> Option<Box<dyn gpui::Action>> {
-        bound_keystroke(cx, gpui::Keystroke::parse(key).unwrap(), context)
+    fn bound_action(cx: &gpui::App, key: &'static str, context: &str) -> Option<Box<dyn gpui::Action>> {
+        bound_keystroke(cx, gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap(), context)
     }
 
     /// Resolve a binding against the exact keystroke a backend delivers, so a
@@ -192,8 +192,8 @@ mod tests {
     /// The keystroke a backend actually delivers for `chord`. Both the macOS
     /// and Linux backends report shifted punctuation as the shifted symbol and
     /// clear `shift`, so ⇧] arrives as `}` — a `shift-]` binding never fires.
-    fn delivered(chord: &str) -> gpui::Keystroke {
-        let mut keystroke = gpui::Keystroke::parse(chord).unwrap();
+    fn delivered(cx: &gpui::App, chord: &'static str) -> gpui::Keystroke {
+        let mut keystroke = gpui::Keystroke::parse_with_os(chord, cx.platform_info().os).unwrap();
         if keystroke.modifiers.shift {
             let shifted = match keystroke.key.as_str() {
                 "]" => Some("}"),
@@ -280,13 +280,13 @@ mod tests {
                     .is::<crate::CloseTerminalTab>());
             } else {
                 assert!(
-                    bound_keystroke(cx, delivered("secondary-shift-t"), "Terminal")
+                    bound_keystroke(cx, delivered(cx, "secondary-shift-t"), "Terminal")
                         .unwrap()
                         .as_any()
                         .is::<crate::NewTerminalTab>()
                 );
                 assert!(
-                    bound_keystroke(cx, delivered("secondary-shift-w"), "Terminal")
+                    bound_keystroke(cx, delivered(cx, "secondary-shift-w"), "Terminal")
                         .unwrap()
                         .as_any()
                         .is::<crate::CloseTerminalTab>()
@@ -302,13 +302,13 @@ mod tests {
             // Cycling fires on the keystroke the backend actually delivers for
             // ⇧] / ⇧[, which is `}` / `{` with `shift` cleared, not `shift-]`.
             assert!(
-                bound_keystroke(cx, delivered("secondary-shift-]"), "Terminal")
+                bound_keystroke(cx, delivered(cx, "secondary-shift-]"), "Terminal")
                     .unwrap()
                     .as_any()
                     .is::<crate::NextTerminalTab>()
             );
             assert!(
-                bound_keystroke(cx, delivered("secondary-shift-["), "Terminal")
+                bound_keystroke(cx, delivered(cx, "secondary-shift-["), "Terminal")
                     .unwrap()
                     .as_any()
                     .is::<crate::PrevTerminalTab>()

@@ -801,9 +801,6 @@ struct Palette {
     hover: u32,
     active: u32,
     selection: u32,
-    /// Selected navigation/list row wash: a **neutral** step of the palette's
-    /// own surface ramp (between `hover` and `active`), never an accent tint.
-    selected_surface: u32,
     selection_fg: u32,
     border: u32,
     border_subtle: u32,
@@ -859,7 +856,6 @@ const ORBIT: Palette = Palette {
     hover: 0x242427,
     active: 0x2D2D31,
     selection: 0x3F3029,
-    selected_surface: 0x28282C,
     selection_fg: 0xF5F5F6,
     border: 0x2A2A2E,
     border_subtle: 0x252528,
@@ -903,14 +899,13 @@ const ORBIT_DARKER: Palette = Palette {
     background: 0x121110,
     surface: 0x0D0C0C,
     surface_secondary: 0x191817,
-    elevated: 0x1A1918,
-    hover: 0x201F1D,
+    elevated: 0x1D1C1B,
+    hover: 0x232220,
     active: 0x292826,
     selection: 0x46342B,
-    selected_surface: 0x242321,
     selection_fg: 0xEFEDEA,
     border: 0x2A2826,
-    border_subtle: 0x222120,
+    border_subtle: 0x252423,
     text: 0xE9E7E4,
     text_secondary: 0xADAAA6,
     text_muted: 0x93908C,
@@ -954,15 +949,14 @@ const ORBIT_CARBON: Palette = Palette {
     background: 0x0E0E0E,
     surface: 0x0A0A0A,
     surface_secondary: 0x171717,
-    elevated: 0x181818,
-    hover: 0x1E1E1E,
+    elevated: 0x1B1B1B,
+    hover: 0x212121,
     active: 0x272727,
     // Text selection is a cyan-tinted wash, distinct from every row step.
     selection: 0x203B41,
-    selected_surface: 0x222222,
     selection_fg: 0xF8F8F8,
     border: 0x242424,
-    border_subtle: 0x1E1E1E,
+    border_subtle: 0x212121,
     text: 0xF8F8F8,
     text_secondary: 0xCCCCCC,
     text_muted: 0x999999,
@@ -1005,14 +999,13 @@ const ORBIT_COBALT: Palette = Palette {
     background: 0x17181A,
     surface: 0x121315,
     surface_secondary: 0x1D1E21,
-    elevated: 0x1E1F22,
-    hover: 0x242528,
+    elevated: 0x212225,
+    hover: 0x27282B,
     active: 0x2E3034,
     selection: 0x293D59,
-    selected_surface: 0x292A2E,
     selection_fg: 0xEEEFF2,
     border: 0x2E3034,
-    border_subtle: 0x26272B,
+    border_subtle: 0x292A2E,
     text: 0xEEEFF2,
     text_secondary: 0xB0B2B8,
     text_muted: 0x989BA2,
@@ -1064,7 +1057,6 @@ const ORBIT_AZURE: Palette = Palette {
     active: 0x323438,
     // Text selection remains a subtle blue wash, separate from row surfaces.
     selection: 0x303C4F,
-    selected_surface: 0x2E3034,
     selection_fg: 0xE6E7EA,
     border: 0x2C2E32,
     // One step above `elevated`, so a rule inside a card or menu still shows.
@@ -1115,7 +1107,6 @@ const ORBIT_AZURE_LIGHT: Palette = Palette {
     hover: 0xEBEBEB,
     active: 0xE2E2E2,
     selection: 0xDBE4F7,
-    selected_surface: 0xE6E6E6,
     selection_fg: 0x171717,
     border: 0xE5E5E5,
     border_subtle: 0xE8E8E8,
@@ -1166,7 +1157,6 @@ const ORBIT_LIGHT: Palette = Palette {
     hover: 0xE6E6E9,
     active: 0xDFDFE2,
     selection: 0xF4DBD2,
-    selected_surface: 0xE3E3E6,
     selection_fg: 0x111113,
     border: 0xDCDCE0,
     border_subtle: 0xE4E4E7,
@@ -1213,12 +1203,11 @@ const ORBIT_PAPER: Palette = Palette {
     hover: 0xE3E3E7,
     active: 0xDBDBE0,
     selection: 0xC5D5FA,
-    selected_surface: 0xDFDFE3,
     selection_fg: 0x232327,
     border: 0xE0E0E4,
     border_subtle: 0xE2E2E5,
     text: 0x232327,
-    text_secondary: 0x5A5A62,
+    text_secondary: 0x4B4B53,
     text_muted: 0x606068,
     text_disabled: 0xA0A0A8,
     success: 0x277644,
@@ -1260,7 +1249,6 @@ const ORBIT_CONTRAST: Palette = Palette {
     hover: 0xE6E6E6,
     active: 0xDBDBDB,
     selection: 0xBBCCF2,
-    selected_surface: 0xE0E0E0,
     selection_fg: 0x0F0F0F,
     border: 0xC9C9C9,
     border_subtle: 0xE2E2E2,
@@ -1306,12 +1294,11 @@ const FLEXOKI_LIGHT: Palette = Palette {
     hover: 0xDAD8CE,
     active: 0xCECDC3,
     selection: 0xD2CCB2,
-    selected_surface: 0xD4D2C8,
     selection_fg: 0x282726,
     border: 0xDAD8CE,
     border_subtle: 0xDEDCD1,
     text: 0x282726,
-    text_secondary: 0x575653,
+    text_secondary: 0x454441,
     text_muted: 0x595752,
     text_disabled: 0xA09E98,
     success: 0x566C09,
@@ -1358,7 +1345,6 @@ const FLEXOKI: Palette = Palette {
     hover: 0x2B2928,
     active: 0x343331,
     selection: 0x3B3844,
-    selected_surface: 0x302E2E,
     selection_fg: 0xCECDC3,
     border: 0x2D2C2A,
     border_subtle: 0x2B2827,
@@ -1411,12 +1397,11 @@ const OPERATIONAL: Palette = Palette {
     hover: 0x1D1F22,
     active: 0x232629,
     selection: 0x303A4B,
-    selected_surface: 0x202225,
     selection_fg: 0xE6E7E8,
     border: 0x25272A,
     border_subtle: 0x1F2124,
     text: 0xE6E7E8,
-    text_secondary: 0xA2A4A7,
+    text_secondary: 0xA4A6A9,
     text_muted: 0x8A8C90,
     text_disabled: 0x5C5F63,
     success: 0x3FC07D,
@@ -1460,7 +1445,6 @@ const OPERATIONAL_LIGHT: Palette = Palette {
     hover: 0xEEEEEA,
     active: 0xE4E5DF,
     selection: 0xD2DEBA,
-    selected_surface: 0xE9E9E4,
     selection_fg: 0x24291C,
     border: 0xE1E2DC,
     border_subtle: 0xECEDE7,
@@ -1509,7 +1493,6 @@ const ORBIT_ONYX: Palette = Palette {
     hover: 0x202126,
     active: 0x282A2E,
     selection: 0x2B2E49,
-    selected_surface: 0x24262A,
     selection_fg: 0xF7F8F8,
     border: 0x23252A,
     border_subtle: 0x212227,
@@ -1548,6 +1531,21 @@ const ORBIT_ONYX: Palette = Palette {
     syn_operator: 0xD0D6E0,
 };
 
+impl Palette {
+    /// Split the perceptual lightness gap while keeping the hover undertone.
+    fn selected_surface(&self) -> u32 {
+        let lch = |rgb: u32| {
+            let [_, r, g, b] = rgb.to_be_bytes();
+            csscolorparser::Color::from_rgba8(r, g, b, 255).to_oklcha()
+        };
+        let [hover, c, h, _] = lch(self.hover);
+        let active = lch(self.active)[0];
+        let [r, g, b, _] =
+            csscolorparser::Color::from_oklcha((hover + active) * 0.5, c, h, 1.).to_rgba8();
+        u32::from_be_bytes([0, r, g, b])
+    }
+}
+
 fn palette(id: ThemeId) -> Palette {
     match id {
         ThemeId::Orbit => ORBIT,
@@ -1568,6 +1566,23 @@ fn palette(id: ThemeId) -> Palette {
 }
 
 impl Theme {
+    // Read through to resolved roles so accent overrides stay live.
+    pub fn foreground(&self) -> Hsla {
+        self.text_primary
+    }
+
+    pub fn popover(&self) -> Hsla {
+        self.surface_elevated
+    }
+
+    pub fn primary(&self) -> Hsla {
+        self.action
+    }
+
+    pub fn primary_foreground(&self) -> Hsla {
+        self.action_fg
+    }
+
     pub fn for_id(id: ThemeId) -> Self {
         Self::build(id.appearance(), UiPrefs::default(), id, palette(id))
     }
@@ -1607,6 +1622,15 @@ impl Theme {
         } else {
             base
         }
+    }
+
+    /// On a bare dark canvas, settle long answers below heading ink without
+    /// making the glyphs translucent or changing the palette's code colors.
+    pub fn for_settled_answer(mut self) -> Self {
+        if self.mode == ThemeMode::Dark && !self.wallpaper.active {
+            self.assistant_text = self.assistant_text.blend(self.text_secondary.opacity(1. / 3.));
+        }
+        self
     }
 
     /// Scope the composer's material to wallpaper actually behind the chat:
@@ -1845,27 +1869,22 @@ impl Theme {
 
     /// The region seam (`border`) for an edge that may sit over the wallpaper.
     ///
-    /// [`Self::hover_wash`]'s rule, for edges: `border` is an opaque palette
-    /// step, so on a translucent chip, pane or frosted popover it prints as a
-    /// near-black outline over a light picture. Over the wallpaper the seam is
-    /// ink at alpha instead — `overlay_strong`, which on the dark canvas reads
-    /// as the same weight `border` does — so it takes the colour of whatever
-    /// is behind it. With no wallpaper this is exactly `border`.
+    /// Let the local surface show through the seam. Preserve the stronger
+    /// opaque edges of Orbit Contrast and the existing wallpaper treatment.
     pub fn hairline(self) -> Hsla {
-        if self.wallpaper.active {
-            self.overlay_strong
-        } else {
+        if self.theme_id == ThemeId::OrbitContrast && !self.wallpaper.active {
             self.border
+        } else {
+            self.overlay_strong
         }
     }
 
-    /// [`Self::hairline`] for the quiet internal rule (`border_subtle`):
-    /// `overlay` over the wallpaper, `border_subtle` without one.
+    /// Internal dividers sit one alpha step below region seams.
     pub fn hairline_subtle(self) -> Hsla {
-        if self.wallpaper.active {
-            self.overlay
-        } else {
+        if self.theme_id == ThemeId::OrbitContrast && !self.wallpaper.active {
             self.border_subtle
+        } else {
+            self.overlay
         }
     }
 
@@ -1901,6 +1920,16 @@ impl Theme {
                 .opacity((self.overlay_strong.a * 1.25).min(0.25))
         } else {
             self.surface_selected
+        }
+    }
+
+    /// The open session relies on fill alone. On dark, opaque sidebars move
+    /// one third of the remaining neutral step toward press.
+    pub(crate) fn session_wash(self) -> Hsla {
+        if self.mode == ThemeMode::Dark && !self.controls_on_glass() {
+            self.surface_selected.blend(self.surface_active.opacity(1. / 3.))
+        } else {
+            self.selected_wash()
         }
     }
 
@@ -2042,6 +2071,17 @@ impl Theme {
             self.wallpaper.page.unwrap_or(self.background)
         } else {
             self.background
+        }
+    }
+
+    /// Full-window wallpaper guarantees 3:1 for secondary ink, not muted ink.
+    pub fn header_toggle_ink(self, open: bool) -> Hsla {
+        if open {
+            self.text_primary
+        } else if self.wallpaper.active && self.wallpaper.full_window {
+            self.text_secondary
+        } else {
+            self.text_muted
         }
     }
 
@@ -2189,7 +2229,7 @@ impl Theme {
             accent_pressed: hex(p.accent_pressed),
             accent_fg: hex(p.accent_fg),
             accent_text: hex(p.accent_text),
-            surface_selected: hex(p.selected_surface),
+            surface_selected: hex(p.selected_surface()),
             selection: hex(p.selection),
             selection_fg: hex(p.selection_fg),
             focus_ring: hex(p.focus_ring),
@@ -2231,6 +2271,7 @@ impl Theme {
     /// border under a broad shadow reads as a ghost card).
     pub fn composer_shadow(self) -> Vec<BoxShadow> {
         vec![BoxShadow {
+            inset: false,
             color: self.shadow_contact,
             offset: point(px(0.), px(2.)),
             blur_radius: px(10.),
@@ -2690,6 +2731,58 @@ mod tests {
     }
 
     #[test]
+    fn settled_answer_ink_keeps_the_reading_hierarchy() {
+        for id in ThemeId::ALL {
+            let t = Theme::for_id(id);
+            let ink = t.for_settled_answer().assistant_text;
+            let contrast = |color| theme_contrast(color, t.background);
+            assert!(contrast(ink) >= 7.0 && contrast(ink) > contrast(t.text_secondary), "{id:?}");
+            if t.mode == ThemeMode::Dark {
+                assert!(contrast(ink) < contrast(t.assistant_text), "{id:?}");
+            } else {
+                assert_eq!(ink, t.assistant_text);
+            }
+            let glass = t.with_wallpaper(SurfaceTreatment {
+                active: true,
+                ..SurfaceTreatment::OPAQUE
+            });
+            assert_eq!(glass.for_settled_answer().assistant_text, t.assistant_text);
+        }
+    }
+
+    #[test]
+    fn resolved_text_hierarchy_survives_row_states() {
+        for id in ThemeId::ALL {
+            let t = Theme::for_id(id);
+            for face in [
+                t.background, t.surface, t.surface_secondary, t.surface_elevated,
+                t.surface_hover, t.surface_selected, t.surface_active,
+            ] {
+                let primary = theme_contrast(t.foreground(), face);
+                let secondary = theme_contrast(t.text_secondary, face);
+                let muted = theme_contrast(t.text_muted, face);
+                assert!(primary > secondary && secondary > muted, "{id:?}: ink order");
+                assert!(secondary >= 6.0 && muted >= 4.5, "{id:?}: {secondary} / {muted}");
+            }
+        }
+    }
+
+    #[test]
+    fn dark_cards_and_popovers_have_distinct_perceptual_steps() {
+        let lightness = |color: Hsla| {
+            let rgb = gpui::Rgba::from(color);
+            csscolorparser::Color::new(rgb.r, rgb.g, rgb.b, 1.).to_oklcha()[0]
+        };
+        for id in ThemeId::ALL {
+            let t = Theme::for_id(id);
+            if t.mode == ThemeMode::Dark {
+                let gap = lightness(t.popover()) - lightness(t.surface_secondary);
+                assert!(gap >= 0.01, "{id:?}: OKLCH lightness gap {gap}");
+            }
+        }
+    }
+
+    #[test]
     fn categorical_data_colors_are_distinct_and_visible_in_every_theme() {
         for id in ThemeId::ALL {
             let theme = Theme::for_id(id);
@@ -3060,7 +3153,7 @@ mod tests {
             let c = |a, b| contrast(a, b);
             for (label, wash) in [
                 ("selection", p.selection),
-                ("selected row", p.selected_surface),
+                ("selected row", p.selected_surface()),
             ] {
                 assert!(
                     c(p.text_secondary, wash) >= 4.5,
@@ -3089,8 +3182,13 @@ mod tests {
             for (label, wash) in [
                 ("hover", p.hover),
                 ("active", p.active),
-                ("selected row", p.selected_surface),
+                ("selected row", p.selected_surface()),
+                ("sidebar", p.surface),
             ] {
+                assert!(
+                    c(p.text_secondary, wash) >= 4.5,
+                    "{id:?}: prompt preview on the {label} row"
+                );
                 assert!(
                     c(p.text_muted, wash) >= 4.5,
                     "{id:?}: muted metadata on the {label} row"
@@ -3179,7 +3277,7 @@ mod tests {
             // that gives both the same fill erases the difference between
             // "under the pointer" and "this is the thing".
             assert_ne!(
-                p.hover, p.selected_surface,
+                p.hover, p.selected_surface(),
                 "{id:?}: hover and selected row share a fill"
             );
         }
@@ -3308,7 +3406,7 @@ mod tests {
         for id in ThemeId::ALL {
             let p = palette(id);
             let l = |v: u32| rel_lum(v);
-            let selected = p.selected_surface;
+            let selected = p.selected_surface();
             assert!(
                 contrast(selected, p.surface) >= 1.13
                     && contrast(selected, p.surface) > contrast(p.surface_secondary, p.surface),
@@ -3586,6 +3684,26 @@ mod tests {
     }
 
     #[test]
+    fn header_toggles_keep_open_and_wallpaper_ink() {
+        let theme = Theme::dark();
+        assert_eq!(theme.header_toggle_ink(false), theme.text_muted);
+        for full_window in [false, true] {
+            let panel = theme.with_wallpaper(SurfaceTreatment {
+                active: true,
+                full_window,
+                ..SurfaceTreatment::OPAQUE
+            });
+            assert_eq!(panel.header_toggle_ink(true), theme.text_primary);
+            let idle = if full_window {
+                theme.text_secondary
+            } else {
+                theme.text_muted
+            };
+            assert_eq!(panel.header_toggle_ink(false), idle);
+        }
+    }
+
+    #[test]
     fn pages_are_glass_only_over_a_full_window_wallpaper() {
         let theme = Theme::dark();
         let base = theme.surface_elevated;
@@ -3651,12 +3769,20 @@ mod tests {
     }
 
     #[test]
-    fn hairlines_are_the_palette_edge_until_a_wallpaper_shows_through() {
+    fn adaptive_hairlines_keep_their_order_after_compositing() {
         for id in ThemeId::ALL {
             let theme = Theme::for_id(id);
-            // No wallpaper: exactly the palette's own opaque steps.
-            assert_eq!(theme.hairline(), theme.border, "{id:?}");
-            assert_eq!(theme.hairline_subtle(), theme.border_subtle, "{id:?}");
+            if id == ThemeId::OrbitContrast {
+                assert_eq!(theme.hairline(), theme.border);
+                assert_eq!(theme.hairline_subtle(), theme.border_subtle);
+            } else {
+                assert!(theme.hairline().a < 1.);
+                for face in [theme.background, theme.surface, theme.surface_secondary, theme.popover()] {
+                    let subtle = theme_contrast(face.blend(theme.hairline_subtle()), face);
+                    let seam = theme_contrast(face.blend(theme.hairline()), face);
+                    assert!(subtle >= 1.06 && seam > subtle, "{id:?}: {subtle} / {seam}");
+                }
+            }
             // Over the wallpaper: ink at alpha, so the edge takes the colour of
             // the picture behind it instead of printing an opaque outline.
             let glass = theme.with_wallpaper(SurfaceTreatment {
@@ -4040,6 +4166,23 @@ mod tests {
     /// pressed: the palette's own step on an opaque surface, a translucent
     /// ink wash one clear step above hover on glass.
     #[test]
+    fn session_selection_stays_between_hover_and_press() {
+        for id in ThemeId::ALL {
+            let theme = Theme::for_id(id);
+            let session = theme.session_wash();
+            let separation = |fill| theme_contrast(fill, theme.surface);
+            if theme.mode == ThemeMode::Dark {
+                assert!(separation(session) > separation(theme.selected_wash()), "{id:?}");
+            } else {
+                assert_eq!(session, theme.selected_wash(), "{id:?}");
+            }
+            assert!(separation(session) > separation(theme.hover_wash()), "{id:?}");
+            assert!(separation(session) < separation(theme.pressed_wash()), "{id:?}");
+            assert!(theme_contrast(theme.text_muted, session) >= 4.5, "{id:?}");
+        }
+    }
+
+    #[test]
     fn the_selected_wash_follows_the_surface_under_it() {
         for base in [Theme::dark(), Theme::light()] {
             assert_eq!(base.selected_wash(), base.surface_selected);
@@ -4048,6 +4191,7 @@ mod tests {
                 ..SurfaceTreatment::OPAQUE
             });
             let selected = glass.selected_wash();
+            assert_eq!(glass.session_wash(), selected);
             assert_eq!(selected.h, glass.text_primary.h, "an ink wash");
             assert!(
                 selected.a > glass.hover_wash().a,

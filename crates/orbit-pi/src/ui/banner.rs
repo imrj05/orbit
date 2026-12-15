@@ -1,5 +1,5 @@
 //! Banners: an inline notice with a glyph, a title, supporting lines and an
-//! optional action, in a warning or an error tone.
+//! optional action.
 //!
 //! Every in-page notice — a failed operation, an inactive extension, a
 //! configuration problem — has the same anatomy (DESIGN.md: what happened →
@@ -217,6 +217,21 @@ impl Banner {
     }
 
     pub(crate) fn render(self, theme: &Theme) -> AnyElement {
+        self.render_card(theme, false)
+    }
+
+    /// A notice among settings rows, with its glyph and action centred on
+    /// the shorter text stack.
+    pub(crate) fn render_compact(self, theme: &Theme) -> AnyElement {
+        self.render_card(theme, true)
+    }
+
+    fn render_card(self, theme: &Theme, compact: bool) -> AnyElement {
+        let (padding, gap, title_size) = if compact {
+            (DynamicSpacing::Base08, DynamicSpacing::Base02, TextSize::Small)
+        } else {
+            (DynamicSpacing::Base12, DynamicSpacing::Base04, TextSize::Default)
+        };
         let theme = *theme;
         let (fill, border, glyph_ink) = self.tone.colors(&theme);
         let column = div()
@@ -224,10 +239,10 @@ impl Banner {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(DynamicSpacing::Base04.px(&theme))
+            .gap(gap.px(&theme))
             .children(self.title.map(|title| {
                 div()
-                    .text_size(TextSize::Default.px(&theme))
+                    .text_size(title_size.px(&theme))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text_primary)
                     .child(title)
@@ -241,9 +256,14 @@ impl Banner {
             .border_color(border)
             .rounded(panel::RADIUS.px(&theme))
             .px(DynamicSpacing::Base12.px(&theme))
-            .py(DynamicSpacing::Base12.px(&theme))
-            .flex()
-            .items_start()
+            .py(padding.px(&theme))
+            .flex();
+        let card = if compact {
+            card.items_center()
+        } else {
+            card.items_start()
+        };
+        let card = card
             .gap(DynamicSpacing::Base08.px(&theme))
             .child(self.glyph.unwrap_or_else(|| {
                 icon(self.tone.glyph(), IconSize::Medium.px(&theme), glyph_ink).into_any_element()
@@ -332,7 +352,7 @@ mod tests {
         let mut strip = Banner::strip(BannerTone::Error, "Could not rename", &theme);
         let style = strip.style();
         assert_eq!(
-            style.text.as_ref().and_then(|text| text.color),
+            style.text.color,
             Some(theme.error)
         );
         assert_eq!(style.background, Some(theme.error.opacity(0.12).into()));
@@ -349,7 +369,7 @@ mod tests {
                 assert_eq!(note.style().background, Some(tone.colors(&theme).0.into()));
             }
             let mut error = Banner::note(BannerTone::Error, "x", &theme);
-            assert_eq!(error.style().text.as_ref().and_then(|t| t.color), Some(theme.error));
+            assert_eq!(error.style().text.color, Some(theme.error));
         }
     }
 

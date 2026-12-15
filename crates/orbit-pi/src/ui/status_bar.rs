@@ -4,7 +4,7 @@
 //!
 //! The bar owns the row — its rhythm, the Small muted type every item
 //! inherits, the split between leading and trailing items, and the opaque
-//! fill that protects the ink over a bright hero wallpaper — and the three
+//! fill that protects the ink over a bright hero wallpaper — and the two
 //! item shapes it carries. The surface owns what each item says and does.
 
 use gpui::{
@@ -13,12 +13,12 @@ use gpui::{
 };
 
 use crate::theme::{
-    tokens::{ButtonSize, DynamicSpacing, TextSize},
+    tokens::{ButtonSize, TextSize},
     Theme,
 };
 use crate::ui::button::button_frame;
 use crate::ui::icon::icon;
-use crate::ui::style::control::{ControlExt, PressedRamp, StatefulControlExt, TipExt};
+use crate::ui::style::control::{ControlExt, PressedRamp, StatefulControlExt};
 
 /// The bar. Items keep their insertion order within each side.
 #[derive(Default)]
@@ -73,29 +73,6 @@ impl StatusBar {
     }
 }
 
-/// A static item: a muted glyph and a label, with the detail in its tooltip
-/// (a remote host, whose `ssh:dir` would not fit the line).
-pub(crate) fn status_item(
-    id: impl Into<ElementId>,
-    glyph: &'static str,
-    label: impl Into<SharedString>,
-    tip: impl Into<SharedString>,
-    theme: &Theme,
-) -> Stateful<gpui::Div> {
-    div()
-        .id(id.into())
-        .flex()
-        .items_center()
-        .gap(DynamicSpacing::Base04.px(theme))
-        .tip(tip.into())
-        .child(icon(
-            glyph,
-            ButtonSize::Default.icon_size().px(theme),
-            theme.text_muted,
-        ))
-        .child(label.into())
-}
-
 /// A quiet control on the bar (the workspace folder): a Default button frame
 /// with no face until the pointer reaches it. The caller attaches the click.
 pub(crate) fn status_button(
@@ -148,7 +125,7 @@ mod tests {
         assert_eq!(protected_leading.style().background, fill);
         assert_eq!(protected_trailing.style().background, fill);
         assert_eq!(
-            plain.style().text.as_ref().and_then(|text| text.color),
+            plain.style().text.color,
             Some(theme.text_muted)
         );
     }

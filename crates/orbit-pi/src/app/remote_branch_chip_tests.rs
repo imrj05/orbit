@@ -47,7 +47,7 @@ fn draw(cx: &mut gpui::TestAppContext, app: &Entity<OrbitApp>) -> gpui::VisualTe
     let _ = cx.draw(
         gpui::point(px(0.), px(0.)),
         gpui::size(px(1280.), px(860.)),
-        |_, _| app.clone(),
+        |_, _| app.clone().into_element(),
     );
     cx
 }

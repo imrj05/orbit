@@ -56,7 +56,7 @@ impl Theme {
     }
 }
 
-// ── Corner radius + borders (`gpui_macros/src/styles.rs`) ───────────────
+// ── Anchor radius + borders (`gpui_macros/src/styles.rs`) ───────────────
 
 /// Orbit's corner scale, in pixels. Fixed: there is no user rounding setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -845,23 +845,18 @@ impl ElevationIndex {
     /// Soft separation for floating glass and opaque fallback surfaces.
     /// Structural chrome is not an elevation and casts nothing.
     pub fn shadow(self, theme: &Theme) -> Vec<BoxShadow> {
-        match self {
-            Self::ElevatedSurface => vec![drop_shadow(8., 20., 0.12)],
-            Self::ModalSurface => vec![drop_shadow(
-                20.,
-                40.,
-                if theme.mode == crate::theme::ThemeMode::Light {
-                    0.12
-                } else {
-                    0.24
-                },
-            )],
-        }
+        let dark = theme.mode == crate::theme::ThemeMode::Dark;
+        let ambient = match self {
+            Self::ElevatedSurface => drop_shadow(8., 20., 0.10),
+            Self::ModalSurface => drop_shadow(20., 40., if dark { 0.20 } else { 0.10 }),
+        };
+        vec![ambient, drop_shadow(1., 3., if dark { 0.12 } else { 0.06 })]
     }
 }
 
 fn drop_shadow(offset_y: f32, blur: f32, alpha: f32) -> BoxShadow {
     BoxShadow {
+        inset: false,
         color: hsla(0., 0., 0., alpha),
         offset: point(px(0.), px(offset_y)),
         blur_radius: px(blur),
@@ -982,7 +977,7 @@ impl InteractionState {
     pub fn control_ink(self, theme: &Theme) -> Hsla {
         match self {
             Self::Disabled => theme.text_disabled,
-            _ => theme.text_primary,
+            _ => theme.foreground(),
         }
     }
 
@@ -1005,7 +1000,7 @@ fn elevated<E: Styled + ParentElement>(
     // Every elevation floats, and floating layers frost over a wallpaper and,
     // in dark palettes, over the workbench itself (`floating_glass_sigma`).
     // Zed's `elevated_surface_background` is Orbit's `surface_elevated`.
-    let fill = theme.floating_fill(theme.surface_elevated);
+    let fill = theme.floating_fill(theme.popover());
     let el = el.bg(fill).rounded(radius).shadow(index.shadow(theme));
     if let Some(sigma) = theme.floating_glass_sigma() {
         let el = el.border_color(gpui::backdrop_blur_marker(sigma));
@@ -1071,15 +1066,15 @@ impl From<AnimationDuration> for Duration {
 ///
 /// | Role | Duration | Band | Used for |
 /// | -- | --: | -- | -- |
-/// | `Interaction` | 150 ms | 120–160 | Hover, selection, menu appearance |
-/// | `Layout` | 200 ms | 160–220 | Panel open/close, disclosure |
+/// | `Instant` | 50 ms | 0–80 | Press feedback |
+/// | `Interaction` | 150 ms | 120–160 | Hover in, selection, menu appearance |
+/// | `Layout` | 200 ms | 160–220 | Hover out, panel open/close, disclosure |
 /// | `Travel` | 260 ms | 220–320 | A card moving as a whole: popover travel, dialog entrance, send morph |
 ///
 /// `Interaction` is Zed's own value ([`AnimationDuration::Fast`]). `Layout` and `Travel` are
 /// Orbit's: Zed's `Slow` is 300 ms, which reads as hesitation on a workbench
 /// panel, and a card crossing 200 px in 150 ms reads as a teleport rather than
-/// travel. `Travel` moves a card, never a row — hover, press, focus and
-/// selection stay inside `Interaction`.
+/// travel. `Travel` moves a card, never a row.
 ///
 /// **Reduce Motion is a property of the role, not of each call site.**
 /// [`Motion::duration`] returns zero when the setting is on, so a transition
@@ -1089,6 +1084,8 @@ impl From<AnimationDuration> for Duration {
 /// their glyph while dropping the motion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Motion {
+    /// 50 ms: linear press feedback, independent of the hover fade.
+    Instant,
     /// 150 ms: the pointer or keyboard moved; the surface follows immediately.
     Interaction,
     /// 200 ms: a region of the layout changed size or presence.
@@ -1100,11 +1097,12 @@ pub enum Motion {
 
 impl Motion {
     #[cfg(test)]
-    pub const ALL: [Self; 3] = [Self::Interaction, Self::Layout, Self::Travel];
+    pub const ALL: [Self; 4] = [Self::Instant, Self::Interaction, Self::Layout, Self::Travel];
 
     /// The role's duration before Reduce Motion is considered.
     pub const fn nominal(self) -> Duration {
         match self {
+            Self::Instant => AnimationDuration::Instant.duration(),
             Self::Interaction => AnimationDuration::Fast.duration(),
             Self::Layout => Duration::from_millis(200),
             Self::Travel => Duration::from_millis(260),
@@ -1121,10 +1119,12 @@ impl Motion {
         }
     }
 
-    /// The role's easing. Orbit does not bounce: every role decelerates out of
-    /// the transition, through the motion layer's one curve.
+    /// Press feedback is linear; longer transitions share one deceleration.
     pub fn easing(self) -> fn(f32) -> f32 {
-        crate::motion::ease::ease_out_quint
+        match self {
+            Self::Instant => crate::motion::ease::linear,
+            Self::Interaction | Self::Layout | Self::Travel => crate::motion::ease::ease_out_quint,
+        }
     }
 }
 
@@ -1392,13 +1392,13 @@ mod tests {
             assert!(close(TextSize::XSmall.px(&theme), 11.), "{id:?}");
             assert_eq!(
                 ElevationIndex::ElevatedSurface.shadow(&theme).len(),
-                1,
-                "{id:?}: one restrained popover layer"
+                2,
+                "{id:?}: ambient and contact popover shadows"
             );
             assert_eq!(
                 ElevationIndex::ModalSurface.shadow(&theme).len(),
-                1,
-                "{id:?}: one restrained modal layer"
+                2,
+                "{id:?}: ambient and contact modal shadows"
             );
         }
     }
@@ -1449,15 +1449,19 @@ mod tests {
         let light = Theme::light();
         for theme in [dark, light] {
             let elevated = ElevationIndex::ElevatedSurface.shadow(&theme);
-            assert_eq!(elevated.len(), 1);
+            assert_eq!(elevated.len(), 2);
             assert_eq!(elevated[0].offset, point(px(0.), px(8.)));
             assert_eq!(elevated[0].blur_radius, px(20.));
 
             let modal = ElevationIndex::ModalSurface.shadow(&theme);
-            assert_eq!(modal.len(), 1);
+            assert_eq!(modal.len(), 2);
             assert_eq!(modal[0].offset, point(px(0.), px(20.)));
             assert_eq!(modal[0].blur_radius, px(40.));
 
+            for layers in [&elevated, &modal] {
+                assert!(layers[1].blur_radius < layers[0].blur_radius);
+                assert!(layers[1].offset.y < layers[0].offset.y);
+            }
             for shadow in elevated.iter().chain(&modal) {
                 assert_eq!(shadow.spread_radius, px(0.));
                 assert_eq!(shadow.offset.x, px(0.));
@@ -1490,6 +1494,8 @@ mod tests {
         let ms = |motion: Motion| motion.nominal().as_millis() as u64;
         // DESIGN.md §Motion System: interaction 120–160, layout 160–220,
         // travel 220–320. The bands are a contract, not a suggestion.
+        assert_eq!(ms(Motion::Instant), 50);
+        assert_eq!(Motion::Instant.easing()(0.5), 0.5);
         assert!((120..=160).contains(&ms(Motion::Interaction)));
         assert!((160..=220).contains(&ms(Motion::Layout)));
         assert!((220..=320).contains(&ms(Motion::Travel)));
@@ -1588,7 +1594,7 @@ mod tests {
         let theme = Theme::dark();
         assert_eq!(
             InteractionState::Disabled.border(&theme),
-            Some(theme.border_subtle)
+            Some(theme.hairline_subtle())
         );
         for state in [InteractionState::Hover, InteractionState::Pressed] {
             assert_eq!(state.border(&theme), None, "{state:?} draws no frame");

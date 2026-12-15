@@ -405,7 +405,7 @@ impl RenderOnce for AuthPromptView {
             if let Some(prompt) = cx.global_mut::<AuthPromptUi>().prompt.as_mut() {
                 prompt.focus_pending = false;
             }
-            window.focus(&input.read(cx).focus_handle(cx));
+            window.focus(&input.read(cx).focus_handle(cx), cx);
         }
         let confirm = self.app.clone();
         let request = self.request_id.clone();

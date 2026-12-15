@@ -184,7 +184,7 @@ fn the_panel_draws_on_the_right_edge(cx: &mut gpui::TestAppContext) {
             app.open_session_details(cx);
         });
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     let bounds = cx
         .debug_bounds("session-details-panel")
         .expect("the details panel is on screen");
@@ -201,7 +201,7 @@ fn the_panel_draws_on_the_right_edge(cx: &mut gpui::TestAppContext) {
     );
 
     cx.update(|_, cx| app.update(cx, |app, cx| app.close_session_details(cx)));
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     assert!(
         cx.debug_bounds("session-details-panel").is_some(),
         "the dock slides out on `Motion::Layout`, so it is still mounted on the \
@@ -278,7 +278,7 @@ fn the_changes_section_offers_commit_only_when_dirty(cx: &mut gpui::TestAppConte
             app.open_session_details(cx);
         });
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     assert!(
         cx.debug_bounds("sess-review").is_some(),
         "Review is always offered"
@@ -295,7 +295,7 @@ fn the_changes_section_offers_commit_only_when_dirty(cx: &mut gpui::TestAppConte
             cx.notify();
         });
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     assert!(
         cx.debug_bounds("sess-commit").is_some(),
         "a dirty tree offers Commit"
@@ -319,7 +319,7 @@ fn session_rename_dialog_preserves_the_details_and_the_draft(cx: &mut gpui::Test
             app.open_session_details(cx);
         });
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     assert!(
         cx.debug_bounds("sess-title").is_some(),
         "at rest: the title as text"
@@ -336,7 +336,7 @@ fn session_rename_dialog_preserves_the_details_and_the_draft(cx: &mut gpui::Test
     cx.update(|window, cx| {
         app.update(cx, |app, cx| app.begin_session_rename(window, cx));
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     assert!(cx.update(|_, cx| app.read(cx).session_name_editing));
     assert!(cx.debug_bounds("session-rename-card").is_some());
     assert!(cx.debug_bounds("session-rename-field").is_some());
@@ -377,7 +377,7 @@ fn palette_rename_focusses_the_dialog_without_opening_the_dock(cx: &mut gpui::Te
     });
     cx.run_until_parked();
     app.update_in(cx, |app, window, cx| {
-        app.input.read(cx).focus(window);
+        window.focus(&app.input.read(cx).focus_handle(cx), cx);
         app.begin_session_rename(window, cx);
     });
     cx.run_until_parked();
@@ -488,7 +488,7 @@ fn project_rename_dialog_ends_at_its_footer(cx: &mut gpui::TestAppContext) {
         let _ = cx.draw(
             gpui::point(px(0.), px(0.)),
             gpui::size(px(916.), px(632.)),
-            |_, _| app.clone(),
+            |_, _| app.clone().into_element(),
         );
         let card = cx.debug_bounds("project-rename-card").unwrap();
         let footer = cx.debug_bounds("project-rename-actions").unwrap();
@@ -529,7 +529,7 @@ fn project_rename_dialog_fits_a_long_folder_name_at_max_ui_size(cx: &mut gpui::T
     let _ = cx.draw(
         gpui::point(px(0.), px(0.)),
         gpui::size(px(960.), px(640.)),
-        |_, _| app.clone(),
+        |_, _| app.clone().into_element(),
     );
     let card = cx.debug_bounds("project-rename-card").unwrap();
     let header = cx.debug_bounds("project-rename-header").unwrap();
@@ -572,7 +572,7 @@ fn a_new_task_hides_the_details_until_the_first_message(cx: &mut gpui::TestAppCo
         "the new-task page keeps the dock empty"
     );
     let before = cx.update(|window, cx| app.read(cx).main_area_width(window, cx));
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     assert!(
         cx.debug_bounds("session-details-panel").is_none(),
         "no panel on the new-task page"
@@ -605,7 +605,7 @@ fn the_explorer_has_its_own_top_bar_button(cx: &mut gpui::TestAppContext) {
             }
         });
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     assert!(
         cx.debug_bounds("header-explorer").is_some(),
         "the Explorer button sits in the top bar"
@@ -652,7 +652,7 @@ fn many_open_files_keep_the_explorer_inside_the_window(cx: &mut gpui::TestAppCon
     cx.run_until_parked();
     assert!(cx.update(|_, cx| app.read(cx).file_viewer.read(cx).is_open()));
 
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     let panel = cx
         .debug_bounds("project-panel")
         .expect("the Explorer is on screen");
@@ -678,7 +678,7 @@ fn open_drawn(app: &Entity<OrbitApp>, cx: &mut gpui::VisualTestContext) {
         });
     });
     let app = app.clone();
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, move |_, _| app);
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, move |_, _| app.into_element());
 }
 
 /// Activity counts what the transcript holds, and Usage shows pi's own

@@ -7,6 +7,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Settings → About now shows a filled star when Orbit is starred and asks before removing it.
+
+### Added
+
+- Remote sessions now load Orbit's auto-title, quota and subagent extensions on the server. A versioned bundle crosses SSH on stdin before the first RPC request, so the launch script stays within its size budget, and the subagent tool uses the host's own agent definitions.
+- A remote session now opens the same Git panel as a local one: identical Changes tab, per-file staged/unstaged rows with git's counts, file actions, discard, commit bar and Review diff, all sourced from the host with the host named in the header. History, graph, stashes and the GitHub tabs say they are not on the host checkout yet instead of showing this Mac's repository. History with its filters and commit detail, the Graph, and stash list/push/apply/pop/drop are host-backed as well. The GitHub tabs say they are not on the host checkout yet. The remote Git card is gone.
+- The remote Git page can now stage selected paths, commit with the message on stdin, and push the host branch fast-forward-only. It names the target branch and remote before writing, refuses a moved branch/HEAD, nothing staged or a missing remote, reports failing hooks and rejected pushes, refreshes after success, and never runs a local Git command. Merge, rebase and force-push are not offered.
+- Remote host cards now offer **Transfer local changes…**: a preview of the branch, local-only commits and selected working files (secret-looking and ignored files excluded by default), then a git bundle + binary patch + selected-file transfer over ssh stdin. Dirty, wrong-branch or diverged host checkouts are refused; failed patches/copies roll back to the pre-transfer HEAD, and fresh checkouts only move into place after success.
+- Non-image attachments on a remote session now open a destination/size confirmation, then upload over SSH stdin into a private per-session directory with collision-safe names and bounded size. Chips show upload state, cancel/removal kills the transfer and cleans up completed host files, and prompts include only completed host paths. Image attachments are unchanged.
+- Windows now supports the same key-first SSH password flow as macOS and Linux. Orbit re-enters its own executable as the native ssh-askpass helper, reading the one-shot secret from the ssh child's environment only; the helper refuses host-trust and key-passphrase prompts so passwords and host trust stay separate.
+- Remote hosts can manage loopback SSH port forwards in Settings: add a remote/local port pair, see conflicts and failures, open the local preview and close a forward explicitly. Forwards are dedicated SSH processes and stop on Close or host removal.
+- When remote shell output reports a loopback dev-server port, Orbit offers a Preview chip and row without starting anything. Only an explicit confirmation starts the forward and opens Orbit's own `http://127.0.0.1:<local>/` URL; arbitrary printed URLs are never opened.
+- Settings → Permissions, Skills, Plugins and MCP now name the machine they describe. A host page shows that host's own rules, skills, packages and MCP servers read-only over SSH, and never substitutes local state.
+- Permissions can import this Mac's rules into a host. A preview shows what would be added, existing host rules are preserved, the write is validated on the host and read back, and Cancel changes nothing.
+- Remote session rows now offer Pin, Rename, Archive and confirmed Delete. Preferences stay in Orbit's own per-account history file; deletion targets only the host's session store and is refused while the session has a live or unknown agent.
+- Settings → Remote hosts lists a host's detached agents as Running, Disconnected, Stopped or Unknown, with Reattach, Disconnect and an explicit Stop. Disconnecting drops only the SSH bridge; a persisted run Orbit cannot probe stays Unknown.
+- Trust a new SSH host from Orbit: the fingerprint (algorithm and SHA256 hash) is shown in a confirmation card, and only explicit approval saves the key. Changed keys remain blocked with distinct recovery guidance, and Cancel leaves `known_hosts` unchanged.
+
+- Experimental durable remote agents: an owner-only Unix-socket supervisor can keep a guarded pi process alive when SSH drops, with bounded replay, command deduplication and explicit stop. This is opt-in via `ORBIT_SUPERVISED_REMOTE=1` and `ORBIT_SUPERVISOR_BINARY`.
+- Supervised SSH sessions now retry dropped connections with a visible attempt count and a Cancel button. Reopening a known session after restarting Orbit restores the live turn, queue and outstanding approvals without resending prompts or answering on your behalf.
+- Test connection now checks pi compatibility, Git, folder permissions and available space over SSH. It suggests fixes without displaying raw command output.
+- Keep remote session titles in the sidebar across restarts. Cached rows stay marked while offline, and reconnecting refreshes them. Host headers show the last successful SSH refresh duration or a connection problem.
+- Browse an SSH session’s files in Explorer, preview them read-only and use `@` to mention paths from the same remote folder.
+- Review remote changes over SSH. Staged and unstaged changes appear separately, with untracked files, binary markers and a partial indicator for large diffs.
+- Open an SSH terminal in the active remote session’s directory from the host chip or command palette. Restart reconnects to that tab’s original host and folder.
+
+### Changed
+
+- Remote sessions and Git, model and sidebar refreshes now reuse eligible key-authenticated SSH connections on macOS and Linux, avoiding repeated handshakes.
+
+- Refined press, hover, navigation, popup and command feedback. The model picker responds to deliberate pointer movement immediately, and stationary toasts no longer request continuous animation frames.
+
+- Restored the sidebar selection highlight with reduced motion and improved visibility of disabled skills, oversized file paths and transcript navigation marks.
+
+- Wide Markdown tables in the transcript now wrap their cells to fit the chat instead of running off the side; a table only scrolls sideways once its columns reach their minimum width.
+
+- Unified shortcut keycaps in Settings and command search, refreshed credential notices and standardized badge colors.
+
+- Improved text selection in search, settings, the file editor and terminal. Links keep their readable color on hover, and editor line numbers and menu descriptions use theme text colors.
+
+- Sidebar prompt previews stand out from idle session metadata, and closed panel icons are quieter in the header.
+
+- Softened completed replies in dark themes and made expanded activity summaries and file read ranges easier to scan, without changing wallpaper views.
+- Made decision prompts in the composer, sidebar dates, expanded thought labels and tool card headings easier to distinguish from nearby details.
+- Strengthened the composer outline and open-session highlight on opaque dark surfaces without changing light or wallpaper treatments.
+- Made dividers adapt to their surface, strengthened secondary text in Paper, Flexoki Light and Operational, and separated cards from popovers in Darker, Carbon and Cobalt.
+- Balanced selected rows between hover and press across themes, softened custom accent transitions between button states, and added a fine contact shadow under menus and dialogs.
+
+- Consecutive shell commands now share a panel with purpose captions. Expand a row to see the command and formatted output. Hover or Tab for raw output and copy actions. Long logs show both ends and failed commands no longer flag ordinary output as an error.
+
+- Migrated Orbit to GPUI 0.3.0 and its separate platform crate (#219). Source
+  builds now use Rust 1.100.1. This update preserves existing UI behavior;
+  adoption of new GPUI features is deferred.
+
+### Fixed
+
+- Remote Git: Commit no longer needs a remote and works for the first commit on an unborn branch; Commit and push pushes the commit it just made; a late reply for one project folder no longer lands on another folder on the same SSH account; renamed files use their new path; Discard keeps a name with spaces or glob characters as one path; Generate and blank-message Commit explain that host message generation is not available instead of doing nothing.
+- Transfer local changes refuses a payload when the local branch or HEAD moved since the preview and reads the preview again, a dirty-check no longer depends on the host's `status.showUntrackedFiles`, and a rollback removes only files the transfer created.
+- Importing permissions into a host refuses to overwrite a rules file that changed since the preview, and a malformed host rules file now keeps Import disabled.
+- Deleting a remote session is refused while it is open or a detached or unknown agent still uses it; Stop on a detached agent keeps the run until the host confirms the exit; an approval answered as the SSH bridge drops still reaches pi.
+- Starting a durable remote agent, saving remote session preferences and probing a port forward no longer block the window on SSH or network I/O.
+
 ## [0.2.26] - 2026-12-13
 
 - **Changed images show a preview in Review and the Git page.** A changed
