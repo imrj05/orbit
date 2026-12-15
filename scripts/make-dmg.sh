@@ -326,6 +326,49 @@ EOF
 # still succeeds and prints what is missing.
 notary_enabled() { [[ -n "${NOTARY_PROFILE:-}" ]]; }
 
+# Submit `$1` and wait for Apple's verdict. `notarytool submit --wait` treats
+# one dropped connection while polling (a TLS error from the notary service on
+# a hosted runner, say) as a failure, although the submission keeps going on
+# Apple's side. So upload once (retried only if the upload itself fails),
+# then poll that submission id, riding out network errors, and decide only
+# on the status Apple reports. A rejection prints Apple's log.
+NOTARY_SUBMIT_TRIES="${NOTARY_SUBMIT_TRIES:-3}"
+NOTARY_POLL_TRIES="${NOTARY_POLL_TRIES:-12}"
+notary_field() { plutil -extract "$1" raw -o - - 2>/dev/null; }
+notarize_file() {
+  local file="$1" attempt=1 out id status
+  while :; do
+    if out="$(xcrun notarytool submit "$file" --keychain-profile "$NOTARY_PROFILE" \
+      --output-format json)" && id="$(notary_field id <<<"$out")" && [ -n "$id" ]; then
+      break
+    fi
+    [ "$attempt" -lt "$NOTARY_SUBMIT_TRIES" ] || die "notarytool could not submit $file"
+    warn "notarytool submit failed (attempt $attempt/$NOTARY_SUBMIT_TRIES) — retrying"
+    sleep $((attempt * 10))
+    attempt=$((attempt + 1))
+  done
+  info "Notary submission $id"
+  attempt=1
+  while :; do
+    # `wait` may end early on a network error; `info` says where it stands.
+    xcrun notarytool wait "$id" --keychain-profile "$NOTARY_PROFILE" --timeout 30m \
+      >/dev/null 2>&1 || true
+    status="$(xcrun notarytool info "$id" --keychain-profile "$NOTARY_PROFILE" \
+      --output-format json 2>/dev/null | notary_field status || true)"
+    case "$status" in
+      Accepted) return 0 ;;
+      Invalid | Rejected)
+        xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" >&2 || true
+        die "Apple rejected $file (submission $id: $status)" ;;
+    esac
+    [ "$attempt" -lt "$NOTARY_POLL_TRIES" ] \
+      || die "no notary verdict for $file (submission $id, last status: ${status:-unknown})"
+    warn "notary submission $id: ${status:-no answer} (check $attempt/$NOTARY_POLL_TRIES) — waiting"
+    sleep 20
+    attempt=$((attempt + 1))
+  done
+}
+
 notarize_app() {
   local app="$1"
   if ! notary_enabled; then
@@ -336,7 +379,7 @@ notarize_app() {
   info "Notarizing .app (this can take a few minutes)…"
   rm -f "$zip"
   ditto -c -k --keepParent "$app" "$zip"
-  xcrun notarytool submit "$zip" --keychain-profile "$NOTARY_PROFILE" --wait
+  notarize_file "$zip"
   info "Stapling .app…"
   xcrun stapler staple "$app"
 }
@@ -345,7 +388,7 @@ notarize_dmg() {
   local dmg="$1"
   notary_enabled || return 0
   info "Notarizing DMG…"
-  xcrun notarytool submit "$dmg" --keychain-profile "$NOTARY_PROFILE" --wait
+  notarize_file "$dmg"
   info "Stapling DMG…"
   xcrun stapler staple "$dmg"
 }
