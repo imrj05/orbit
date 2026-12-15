@@ -70,18 +70,25 @@ pub fn init_repository(cwd: &Path) -> Result<(), String> {
 /// The issue a branch was made for by **Work on issue**, from
 /// `branch.<name>.orbitIssue` in the repository's own config.
 pub fn branch_issue(cwd: &Path, branch: &str) -> Option<u64> {
-    run_git(cwd, &["config", "--get", &format!("branch.{branch}.orbitIssue")])
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
+    run_git(
+        cwd,
+        &["config", "--get", &format!("branch.{branch}.orbitIssue")],
+    )
+    .ok()?
+    .trim()
+    .parse()
+    .ok()
 }
 
 /// Remember that `branch` was made for issue `number`.
 pub fn set_branch_issue(cwd: &Path, branch: &str, number: u64) -> Result<(), String> {
     run_git(
         cwd,
-        &["config", &format!("branch.{branch}.orbitIssue"), &number.to_string()],
+        &[
+            "config",
+            &format!("branch.{branch}.orbitIssue"),
+            &number.to_string(),
+        ],
     )
     .map(|_| ())
 }
@@ -90,7 +97,9 @@ pub fn set_branch_issue(cwd: &Path, branch: &str, number: u64) -> Result<(), Str
 /// The flag says whether that commit is on a remote yet: until it is
 /// pushed, the link will not open.
 pub fn permalink(file: &Path, line: Option<usize>) -> Result<(String, bool), String> {
-    let dir = file.parent().ok_or_else(|| tr!("git_panel.link_unavailable"))?;
+    let dir = file
+        .parent()
+        .ok_or_else(|| tr!("git_panel.link_unavailable"))?;
     let root = PathBuf::from(run_git(dir, &["rev-parse", "--show-toplevel"])?);
     let head = run_git(&root, &["rev-parse", "HEAD"])?;
     let web = remote_web(&root).ok_or_else(|| tr!("git_panel.link_unavailable"))?;
@@ -939,7 +948,7 @@ pub fn history(cwd: &Path, limit: usize, skip: usize) -> Result<Vec<CommitEntry>
     Ok(parse_history(&out))
 }
 
-fn parse_history(out: &str) -> Vec<CommitEntry> {
+pub(crate) fn parse_history(out: &str) -> Vec<CommitEntry> {
     out.lines()
         .filter_map(|line| {
             let mut fields = line.split('\u{1f}');
@@ -1035,18 +1044,19 @@ pub struct CommitDetail {
     pub files: Vec<CommitFile>,
 }
 
-/// Full metadata plus the changed-file list for one commit.
-pub fn commit_detail(cwd: &Path, rev: &str) -> Result<CommitDetail, String> {
-    let format =
-        // One field per `CommitDetail` value, in read order: an extra field
-        // (the committer's email used to sit here) shifts every value after
-        // it — the committer's date into `parents`, the refs into `body`.
-        "%H\u{1f}%h\u{1f}%s\u{1f}%an\u{1f}%ae\u{1f}%aI\u{1f}%cn\u{1f}%cI\u{1f}%P\u{1f}%D\u{1f}%b";
-    let out = run_git(cwd, &["show", "-s", &format!("--format={format}"), rev])?;
-    let mut fields = out.splitn(11, '\u{1f}');
+/// Build a commit detail from the three git outputs (metadata line, name-status
+/// and numstat) plus the body. Shared by the local reader and the host reader
+/// so both produce identical fields.
+pub(crate) fn commit_detail_from_parts(
+    meta: &str,
+    name_status: &str,
+    numstat: &str,
+    body: &str,
+) -> Option<CommitDetail> {
+    let mut fields = meta.splitn(10, '\u{1f}');
     let hash = fields.next().unwrap_or_default().to_string();
     if hash.is_empty() {
-        return Err(tr!("git_panel.commit_unavailable"));
+        return None;
     }
     let detail = CommitDetail {
         short: fields.next().unwrap_or_default().to_string(),
@@ -1063,39 +1073,14 @@ pub fn commit_detail(cwd: &Path, rev: &str) -> Result<CommitDetail, String> {
             .map(str::to_string)
             .collect(),
         refs: parse_refs(fields.next().unwrap_or("")),
-        body: fields.next().unwrap_or("").trim().to_string(),
-        files: commit_files(cwd, &hash)?,
+        body: body.trim().to_string(),
+        files: parse_commit_files(name_status, numstat),
         hash,
     };
-    Ok(detail)
+    Some(detail)
 }
 
-/// The changed files of a commit with numstat counts, in Git's order.
-fn commit_files(cwd: &Path, rev: &str) -> Result<Vec<CommitFile>, String> {
-    let name_status = run_git(
-        cwd,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "show",
-            "--name-status",
-            "--format=",
-            "--no-renames",
-            rev,
-        ],
-    )?;
-    let numstat = run_git(
-        cwd,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "show",
-            "--numstat",
-            "--format=",
-            "--no-renames",
-            rev,
-        ],
-    )?;
+fn parse_commit_files(name_status: &str, numstat: &str) -> Vec<CommitFile> {
     let mut stats: HashMap<String, (u64, u64)> = HashMap::new();
     for line in numstat.lines() {
         let mut columns = line.splitn(3, '\t');
@@ -1122,7 +1107,44 @@ fn commit_files(cwd: &Path, rev: &str) -> Result<Vec<CommitFile>, String> {
             deletions,
         });
     }
-    Ok(files)
+    files
+}
+
+/// Full metadata plus the changed-file list for one commit.
+pub fn commit_detail(cwd: &Path, rev: &str) -> Result<CommitDetail, String> {
+    let format =
+        // One field per `CommitDetail` value, in read order: an extra field
+        // (the committer's email used to sit here) shifts every value after
+        // it — the committer's date into `parents`, the refs into `body`.
+        "%H\u{1f}%h\u{1f}%s\u{1f}%an\u{1f}%ae\u{1f}%aI\u{1f}%cn\u{1f}%cI\u{1f}%P\u{1f}%D";
+    let meta = run_git(cwd, &["show", "-s", &format!("--format={format}"), rev])?;
+    let name_status = run_git(
+        cwd,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "show",
+            "--name-status",
+            "--format=",
+            "--no-renames",
+            rev,
+        ],
+    )?;
+    let numstat = run_git(
+        cwd,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "show",
+            "--numstat",
+            "--format=",
+            "--no-renames",
+            rev,
+        ],
+    )?;
+    let body = run_git(cwd, &["show", "-s", "--format=%b", rev])?;
+    commit_detail_from_parts(&meta, &name_status, &numstat, &body)
+        .ok_or_else(|| tr!("git_panel.commit_unavailable"))
 }
 
 /// Filters the History tab applies before `git log` runs.
@@ -1256,7 +1278,7 @@ pub fn graph_history(cwd: &Path, limit: usize, all_refs: bool) -> Result<Vec<Gra
     Ok(out.lines().filter_map(parse_graph_commit).collect())
 }
 
-fn parse_graph_commit(line: &str) -> Option<GraphCommit> {
+pub(crate) fn parse_graph_commit(line: &str) -> Option<GraphCommit> {
     let mut fields = line.split('\u{1f}');
     let hash = fields.next()?.to_string();
     if hash.is_empty() {
@@ -1564,7 +1586,10 @@ mod tests {
 
         fs::write(root.join("a.txt"), "b\n").unwrap();
         git_ok(&root, &["commit", "-qam", "second"]);
-        assert!(pushed_head(&root).is_err(), "a local commit ahead of the remote");
+        assert!(
+            pushed_head(&root).is_err(),
+            "a local commit ahead of the remote"
+        );
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&remote);
     }
@@ -1605,10 +1630,16 @@ mod tests {
 
         // No remote yet: no link, and the reason is said.
         assert!(permalink(&root.join("src/lib.rs"), Some(1)).is_err());
-        git_ok(&root, &["remote", "add", "origin", "git@github.com:o/r.git"]);
+        git_ok(
+            &root,
+            &["remote", "add", "origin", "git@github.com:o/r.git"],
+        );
         let head = run_git(&root, &["rev-parse", "HEAD"]).unwrap();
         let (url, pushed) = permalink(&root.join("src/lib.rs"), Some(1)).unwrap();
-        assert_eq!(url, format!("https://github.com/o/r/blob/{head}/src/lib.rs#L1"));
+        assert_eq!(
+            url,
+            format!("https://github.com/o/r/blob/{head}/src/lib.rs#L1")
+        );
         assert!(!pushed, "the commit is on no remote branch yet");
         let _ = fs::remove_dir_all(&root);
     }
@@ -2416,12 +2447,20 @@ mod tests {
         // Every field lands in its own slot: the root commit has no parents,
         // the dates are ISO-8601, the body carries no ref decoration.
         assert!(detail.parents.is_empty(), "{:?}", detail.parents);
-        assert!(detail.committer_date.contains('T'), "{}", detail.committer_date);
+        assert!(
+            detail.committer_date.contains('T'),
+            "{}",
+            detail.committer_date
+        );
         assert!(detail.author_date.contains('T'), "{}", detail.author_date);
         assert!(detail.body.is_empty(), "{:?}", detail.body);
         fs::write(root.join("second.txt"), "x\n").unwrap();
         run_git(&root, &["add", "second.txt"]).unwrap();
-        run_git(&root, &["commit", "--quiet", "-m", "second", "-m", "why it changed"]).unwrap();
+        run_git(
+            &root,
+            &["commit", "--quiet", "-m", "second", "-m", "why it changed"],
+        )
+        .unwrap();
         let child = commit_detail(&root, "HEAD").unwrap();
         assert_eq!(child.parents, vec![head.clone()]);
         assert_eq!(child.body, "why it changed");

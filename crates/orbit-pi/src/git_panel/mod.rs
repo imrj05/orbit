@@ -954,6 +954,21 @@ impl GitPanel {
         paths.len()
     }
 
+    /// Seed History/Graph from a host read, for tests that never reach one.
+    #[cfg(test)]
+    pub(crate) fn set_remote_history(
+        &mut self,
+        commits: Vec<git::CommitEntry>,
+        graph: Vec<git::GraphRow>,
+    ) {
+        self.history = commits;
+        self.graph = graph;
+        self.history_loading = false;
+        self.graph_loading = false;
+        self.history_error = None;
+        self.graph_error = None;
+    }
+
     /// Seed the host source from a read, for tests that never reach a host.
     #[cfg(test)]
     pub(crate) fn set_remote_snapshot(
@@ -1626,7 +1641,9 @@ impl GitPanel {
                     let status = crate::remote_hosts::git_status(&host_for_read, secret.as_deref());
                     let branches =
                         crate::remote_hosts::list_branches(&host_for_read, secret.as_deref());
-                    (status, branches)
+                    let stashes =
+                        crate::remote_hosts::list_stashes(&host_for_read, secret.as_deref());
+                    (status, branches, stashes)
                 })
                 .await;
             let _ = this.update(cx, |panel, cx| {
@@ -1634,7 +1651,8 @@ impl GitPanel {
                 {
                     return;
                 }
-                let (status, branches) = result;
+                let (status, branches, stashes) = result;
+                panel.stashes = stashes.unwrap_or_default();
                 panel.remote_head = None;
                 panel.remote_upstream = None;
                 if let Ok(crate::remote_hosts::RemoteGit::Repository(repo)) = status {
@@ -3996,13 +4014,52 @@ impl GitPanel {
     }
 
     fn refresh_history(&mut self, cx: &mut Context<Self>) {
-        let Some(cwd) = self.cwd() else {
-            return;
-        };
         self.history_loading = true;
         self.history_error = None;
         let limit = self.history.len().max(HISTORY_PAGE) + HISTORY_PAGE;
         let filter = self.history_filter.clone();
+        if let Some(host) = self.remote.clone() {
+            if cfg!(test) {
+                self.history_loading = false;
+                return;
+            }
+            let password = self.remote_password.clone();
+            cx.spawn(async move |this, cx| {
+                let host_for_read = host.clone();
+                let secret = password.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::remote_hosts::git_history(
+                            &host_for_read,
+                            secret.as_deref(),
+                            &filter,
+                            limit,
+                            0,
+                        )
+                    })
+                    .await;
+                let _ = this.update(cx, |panel, cx| {
+                    if panel.remote.as_ref().map(|host| host.account_key())
+                        != Some(host.account_key())
+                    {
+                        return;
+                    }
+                    panel.history_loading = false;
+                    match result {
+                        Ok(commits) => panel.history = commits,
+                        Err(err) => panel.history_error = Some(err),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
+        let Some(cwd) = self.cwd() else {
+            return;
+        };
         self.spawn_data(
             cx,
             move || git::history_filtered(&cwd, &filter, limit, 0),
@@ -4158,6 +4215,43 @@ impl GitPanel {
         self.commit_detail_loading = true;
         self.file_menu = None;
         cx.notify();
+        if let Some(host) = self.remote.clone() {
+            let password = self.remote_password.clone();
+            if cfg!(test) {
+                self.commit_detail_loading = false;
+                return;
+            }
+            cx.spawn(async move |this, cx| {
+                let host_for_read = host.clone();
+                let secret = password.clone();
+                let rev = hash.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::remote_hosts::git_commit_detail(
+                            &host_for_read,
+                            secret.as_deref(),
+                            &rev,
+                        )
+                    })
+                    .await;
+                let _ = this.update(cx, |panel, cx| {
+                    if panel.remote.as_ref().map(|host| host.account_key())
+                        != Some(host.account_key())
+                    {
+                        return;
+                    }
+                    panel.commit_detail_loading = false;
+                    match result {
+                        Ok(detail) => panel.commit_detail = Some(detail),
+                        Err(err) => panel.set_failure(err),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
         let Some(cwd) = self.cwd() else { return };
         self.load_commit_github(hash.clone(), cwd.clone(), cx);
         self.spawn_data(
@@ -4280,13 +4374,51 @@ impl GitPanel {
     /// Fetch the all-branches graph. Grows the window by a page each call, the
     /// same way History does, so "Load more" deepens the graph.
     fn refresh_graph(&mut self, cx: &mut Context<Self>) {
-        let Some(cwd) = self.cwd() else {
-            return;
-        };
         self.graph_loading = true;
         self.graph_error = None;
         let limit = self.graph.len().max(HISTORY_PAGE) + HISTORY_PAGE;
         let all_refs = self.graph_all_refs;
+        if let Some(host) = self.remote.clone() {
+            if cfg!(test) {
+                self.graph_loading = false;
+                return;
+            }
+            let password = self.remote_password.clone();
+            cx.spawn(async move |this, cx| {
+                let host_for_read = host.clone();
+                let secret = password.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::remote_hosts::git_graph(
+                            &host_for_read,
+                            secret.as_deref(),
+                            limit,
+                            all_refs,
+                        )
+                    })
+                    .await;
+                let _ = this.update(cx, |panel, cx| {
+                    if panel.remote.as_ref().map(|host| host.account_key())
+                        != Some(host.account_key())
+                    {
+                        return;
+                    }
+                    panel.graph_loading = false;
+                    match result {
+                        Ok(rows) => panel.graph = rows,
+                        Err(err) => panel.graph_error = Some(err),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
+        let Some(cwd) = self.cwd() else {
+            return;
+        };
         self.spawn_data(
             cx,
             move || {
@@ -4546,14 +4678,19 @@ impl GitPanel {
             .as_ref()
             .map(|host| host.name.clone())
             .unwrap_or_default();
-        empty_state_with_action(
-            theme,
-            "icons/server-stack.svg",
-            &tr!("git_panel.host_tab_title"),
-            Some(&tr!("git_panel.host_tab_detail", host = host)),
-            EmptyFill::Grow,
-            None,
-        )
+        div()
+            .debug_selector(|| "git-host-tab-unavailable".to_string())
+            .flex_1()
+            .min_h_0()
+            .child(empty_state_with_action(
+                theme,
+                "icons/server-stack.svg",
+                &tr!("git_panel.host_tab_title"),
+                Some(&tr!("git_panel.host_tab_detail", host = host)),
+                EmptyFill::Grow,
+                None,
+            ))
+            .into_any_element()
     }
 
     fn after_git(&mut self, result: Result<(), String>, success: &str, cx: &mut Context<Self>) {
@@ -5637,19 +5774,79 @@ impl GitPanel {
 
     fn stash_push(&mut self, cx: &mut Context<Self>) {
         // Stash everything, new files included, so a rebase/checkout can start.
+        if self.remote.is_some() {
+            self.run_remote_operation("push", 0, tr!("git_panel.stashed"), cx);
+            return;
+        }
         self.run_operation(move |cwd| git_ops::stash_push(cwd, None, true), cx);
     }
 
     fn stash_pop(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.remote.is_some() {
+            self.run_remote_operation("pop", index, tr!("git_panel.stash_popped"), cx);
+            return;
+        }
         self.run_operation(move |cwd| git_ops::stash_pop(cwd, index), cx);
     }
 
     fn stash_apply(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.remote.is_some() {
+            self.run_remote_operation("apply", index, tr!("git_panel.stash_applied"), cx);
+            return;
+        }
         self.run_operation(move |cwd| git_ops::stash_apply(cwd, index), cx);
     }
 
     fn stash_drop(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.remote.is_some() {
+            self.run_remote_operation("drop", index, tr!("git_panel.stash_dropped"), cx);
+            return;
+        }
         self.run_operation(move |cwd| git_ops::stash_drop(cwd, index), cx);
+    }
+
+    /// Run one stash action on the host, then reload the page like the local
+    /// `run_operation` does.
+    fn run_remote_operation(
+        &mut self,
+        action: &'static str,
+        index: usize,
+        success: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self.remote.clone() else {
+            return;
+        };
+        if cfg!(test) {
+            return;
+        }
+        let password = self.remote_password.clone();
+        self.operation_busy = true;
+        self.clear_failure();
+        cx.notify();
+        self.spawn_data(
+            cx,
+            move || {
+                crate::remote_hosts::stash_action(&host.clone(), password.as_deref(), action, index)
+                    .map_err(|failure| {
+                        crate::app::remote_providers_ui::failure_text(failure, &host)
+                    })?
+                    .map(|_| success.clone())
+                    .map_err(|failure| failure.text())
+            },
+            |panel, result, cx| {
+                panel.operation_busy = false;
+                match result {
+                    Ok(note) => {
+                        panel.clear_failure();
+                        panel.set_status(note);
+                    }
+                    Err(err) => panel.set_failure(err),
+                }
+                panel.refresh_all(cx);
+                cx.notify();
+            },
+        );
     }
 
     fn toggle_branch_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -10664,7 +10861,11 @@ impl Render for GitPanel {
         // Changes is the same page on either machine. The tabs that still read
         // only this Mac's disk (history, graph, stashes and the GitHub panels)
         // say so on a host session instead of showing another machine's data.
-        let host_only = self.remote.is_some() && self.tab != GitTab::Changes;
+        let host_only = self.remote.is_some()
+            && !matches!(
+                self.tab,
+                GitTab::Changes | GitTab::History | GitTab::Graph | GitTab::Stashes
+            );
         let content = if host_only {
             self.host_tab_unavailable(theme)
         } else {

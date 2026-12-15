@@ -478,7 +478,7 @@ behind it is not installed on the host (only the access guard is).
 | Subagents (tool, Settings page) | subagents extension from the remote bundle, the host's agent files | **Done**: the tool delegates on the host; Settings → Subagents still describes this Mac | Per-host agent editing and Settings view |
 | Quota / usage meters | quota extension from the remote bundle + the host's `get_entries` | **Done**: meters report the host's configured providers | — |
 | Usage page | local session files | Local history only | Read the host's sessions over ssh |
-| Git page | **the same `GitPanel`**, sourced from the host: `git_status_script` + `git_changes_script` reads, `git_stage_script`/`git_stage_all_script`/`git_unstage_all_script`/`git_discard_script`/`git_commit_script`/`git_push_script` writes | **Done for Changes**: the identical page, commit bar and Review diff view, with the host named in the header and per-file status/stats from the host; staging, discard, commit (message on stdin, `-a` when include-unstaged) and fast-forward-only push are fenced to the branch/HEAD the page showed | History, graph, stashes and the GitHub tabs (they say so on a host rather than showing this Mac's data); merge/rebase/force-push |
+| Git page | **the same `GitPanel`**, sourced from the host: `git_status_script` + `git_changes_script` reads, `git_stage_script`/`git_stage_all_script`/`git_unstage_all_script`/`git_discard_script`/`git_commit_script`/`git_push_script` writes | **Done for Changes, History, Graph and Stashes**: the identical page, commit bar, Review diff, History list with its filters and commit detail, Graph lanes, and stash list/push/pop/apply/drop, with the host named in the header and all data read from and written to the host; staging, discard, commit (message on stdin, `-a` when include-unstaged) and fast-forward-only push are fenced to the branch/HEAD the page showed | The GitHub tabs (they say so on a host rather than showing this Mac's data); merge/rebase/force-push |
 | Transfer local commits and working changes | previewed bundle + binary patch + selected files over ssh stdin (`transfer_apply_script`) | **Done**: fresh checkout or clean matching existing checkout; dirty/diverged/conflicts refuse or roll back, secrets and ignored files excluded by default | — |
 | Sidebar sessions, resume | the host's own store, listed over ssh (`list_sessions_script`) | **Done**: a group per host entry; a click resumes on the host | — |
 | Settings → Skills, Plugins, MCP | local files; the host's skill folders, `settings.json` packages and `mcp.json` names on its pages | **Done (read-only)**: the machine selector names the host and the page shows its inventory, never this Mac's | Editing a host's skills, packages or MCP servers |
@@ -577,11 +577,18 @@ generation). Writes run the host scripts: `git add -A --`, `git restore
 `HEAD:refs/heads/<branch>` to the branch's upstream remote (setting it when the
 branch has none).
 
-The tabs that still read only this Mac — History, Graph, Stashes, Issues, Pull
-requests, Actions — say **“Not on the host checkout yet”** on a host session
-instead of showing another machine's repository, and the bar never offers Pull,
-Merge, Rebase or a GitHub-repository publish there, because no host script
-performs them.
+History and Graph are host-backed too: the History list uses the host `git log`
+with the same filters (all branches, author, message, path/follow) and the
+commit detail card is built from the host's own metadata, name-status and
+numstat through the shared parser; the Graph lists the host's local branches
+(or all refs) and lays out its lanes with the same local layout code. Stashes
+are host-backed as well: the list is `git stash list` on the host, and Push,
+Apply, Pop and Drop run the host's own `git stash` (`push --include-untracked`),
+with the same confirmations and refresh. The tabs that still read only this Mac
+— Issues, Pull requests and Actions — say **“Not on the host checkout yet”** on
+a host session instead of showing another machine's repository, and the bar
+never offers Pull, Merge, Rebase or a GitHub-repository publish there, because
+no host script performs them.
 
 Every write is fenced to what the page showed: the script refuses when the host
 branch changed, when HEAD moved since the read, when nothing is staged, or when

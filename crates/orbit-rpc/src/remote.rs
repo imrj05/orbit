@@ -2272,6 +2272,177 @@ esac
     ))
 }
 
+/// What [`git_stash_list_script`] prints before the stash lines.
+pub const GIT_STASH_STARTED: &str = "orbit-git-stash: started";
+
+fn validate_stash_index(index: usize) -> Result<()> {
+    if index >= 1000 {
+        bail!("invalid stash index");
+    }
+    Ok(())
+}
+
+/// The host checkout's stash stack, one `stash@{n}\x1f<message>` line each.
+pub fn git_stash_list_script(target: &RemoteTarget) -> Result<String> {
+    target.validate()?;
+    Ok(format!(
+        "set -u\nprintf '%s\\n' '{GIT_STASH_STARTED}'\ncd -- {dir} 2>/dev/null || exit 0\ncommand -v git >/dev/null 2>&1 || exit 0\n[ \"$(git rev-parse --is-inside-work-tree 2>/dev/null)\" = true ] || exit 0\nexport GIT_OPTIONAL_LOCKS=0\ngit stash list --format='%gd%x1f%gs' 2>/dev/null\n",
+        dir = shell_quote(&target.dir),
+    ))
+}
+
+/// Push every change (untracked files included) onto the host stash stack.
+pub fn git_stash_push_script(target: &RemoteTarget) -> Result<String> {
+    target.validate()?;
+    Ok(format!(
+        r#"set -u
+say() {{ printf '%s%s\n' '{GIT_WRITE_PREFIX}' "$1"; }}
+cd -- {dir} 2>/dev/null || {{ say 'failed dir-missing'; exit 0; }}
+command -v git >/dev/null 2>&1 || {{ say 'failed git-missing'; exit 0; }}
+if out=$(git stash push --include-untracked 2>&1); then say 'ok stashed'; exit 0; fi
+printf '%s\n' "$out" | tail -n 4 | while IFS= read -r line; do say "detail $line"; done
+say 'failed stash'
+"#,
+        dir = shell_quote(&target.dir),
+    ))
+}
+
+/// Pop, apply or drop one host stash entry by index.
+pub fn git_stash_script(
+    target: &RemoteTarget,
+    action: &str,
+    index: usize,
+) -> Result<String> {
+    target.validate()?;
+    if !matches!(action, "pop" | "apply" | "drop") {
+        bail!("`{action}` is not a stash action");
+    }
+    validate_stash_index(index)?;
+    let rev = shell_quote(&format!("stash@{{{index}}}"));
+    Ok(format!(
+        r#"set -u
+say() {{ printf '%s%s\n' '{GIT_WRITE_PREFIX}' "$1"; }}
+cd -- {dir} 2>/dev/null || {{ say 'failed dir-missing'; exit 0; }}
+command -v git >/dev/null 2>&1 || {{ say 'failed git-missing'; exit 0; }}
+if out=$(git stash {action} {rev} 2>&1); then say 'ok {action}'; exit 0; fi
+printf '%s\n' "$out" | tail -n 4 | while IFS= read -r line; do say "detail $line"; done
+say 'failed stash'
+"#,
+        dir = shell_quote(&target.dir),
+        action = action,
+        rev = rev,
+    ))
+}
+
+/// What [`git_history_script`] prints before the commit lines.
+pub const GIT_LOG_STARTED: &str = "orbit-git-log: started";
+
+fn validate_log_text(value: &str, what: &str) -> Result<()> {
+    if value.len() > 200 || value.chars().any(char::is_control) || value.starts_with('-') {
+        bail!("`{value}` is not a valid {what}");
+    }
+    Ok(())
+}
+
+/// The host checkout's History list, with the same `git log` format and
+/// filters as the local panel. Read-only.
+#[allow(clippy::too_many_arguments)]
+pub fn git_history_script(
+    target: &RemoteTarget,
+    all_branches: bool,
+    author: Option<&str>,
+    path: Option<&str>,
+    follow: bool,
+    grep: Option<&str>,
+    limit: usize,
+    skip: usize,
+) -> Result<String> {
+    target.validate()?;
+    let mut args = String::from(
+        "-c core.quotePath=false log --date-order",
+    );
+    if all_branches {
+        args.push_str(" --all");
+    }
+    if let Some(author) = author.filter(|value| !value.trim().is_empty()) {
+        validate_log_text(author, "author filter")?;
+        args.push_str(&format!(" --author={}", shell_quote(author)));
+    }
+    if let Some(grep) = grep.filter(|value| !value.trim().is_empty()) {
+        validate_log_text(grep, "message filter")?;
+        args.push_str(&format!(" -i --grep={}", shell_quote(grep)));
+    }
+    args.push_str(&format!(" --max-count={limit} --skip={skip}"));
+    args.push_str(" --format='%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%D'");
+    if let Some(path) = path.filter(|value| !value.trim().is_empty()) {
+        if !is_repo_path(path) {
+            bail!("`{path}` is not a repository-relative path");
+        }
+        if follow {
+            args.push_str(" --follow");
+        }
+        args.push_str(&format!(" -- {}", shell_quote(path)));
+    }
+    Ok(format!(
+        "set -u\nprintf '%s\\n' '{GIT_LOG_STARTED}'\ncd -- {dir} 2>/dev/null || exit 0\ncommand -v git >/dev/null 2>&1 || exit 0\n[ \"$(git rev-parse --is-inside-work-tree 2>/dev/null)\" = true ] || exit 0\nexport GIT_OPTIONAL_LOCKS=0\ngit {args} 2>/dev/null\n",
+        dir = shell_quote(&target.dir),
+    ))
+}
+
+/// What [`git_graph_script`] prints before the commit lines.
+pub const GIT_GRAPH_STARTED: &str = "orbit-git-graph: started";
+
+/// All local branches' commits with parents and refs, for the Graph tab.
+pub fn git_graph_script(target: &RemoteTarget, limit: usize, all_refs: bool) -> Result<String> {
+    target.validate()?;
+    let refs = if all_refs { " --remotes --tags" } else { "" };
+    Ok(format!(
+        "set -u\nprintf '%s\\n' '{GIT_GRAPH_STARTED}'\ncd -- {dir} 2>/dev/null || exit 0\ncommand -v git >/dev/null 2>&1 || exit 0\n[ \"$(git rev-parse --is-inside-work-tree 2>/dev/null)\" = true ] || exit 0\nexport GIT_OPTIONAL_LOCKS=0\ngit -c core.quotePath=false log --branches HEAD{refs} --date-order --max-count={limit} --format='%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%P%x1f%D' 2>/dev/null\n",
+        dir = shell_quote(&target.dir),
+        refs = refs,
+    ))
+}
+
+/// Section markers for [`git_commit_detail_script`].
+pub const GIT_DETAIL_STARTED: &str = "orbit-git-detail: started";
+pub const GIT_DETAIL_META: &str = "orbit-git-detail: meta";
+pub const GIT_DETAIL_FILES: &str = "orbit-git-detail: files";
+pub const GIT_DETAIL_NUMSTAT: &str = "orbit-git-detail: numstat";
+pub const GIT_DETAIL_BODY: &str = "orbit-git-detail: body";
+
+/// One commit's metadata, changed files, stats and body, in the same shapes
+/// the local History detail panel reads.
+pub fn git_commit_detail_script(target: &RemoteTarget, rev: &str) -> Result<String> {
+    target.validate()?;
+    if rev.is_empty()
+        || rev.len() > 64
+        || !rev.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        bail!("`{rev}` is not a commit hash");
+    }
+    let dir = shell_quote(&target.dir);
+    let rev = shell_quote(rev);
+    Ok(format!(
+        r#"set -u
+printf '%s\n' '{GIT_DETAIL_STARTED}'
+cd -- {dir} 2>/dev/null || exit 0
+command -v git >/dev/null 2>&1 || exit 0
+[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || exit 0
+export GIT_OPTIONAL_LOCKS=0
+printf '%s\n' '{GIT_DETAIL_META}'
+git -c core.quotePath=false show -s --format='%H%x1f%h%x1f%s%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%cI%x1f%P%x1f%D' {rev} 2>/dev/null
+printf '%s\n' '{GIT_DETAIL_FILES}'
+git -c core.quotePath=false show --name-status --format= --no-renames {rev} 2>/dev/null
+printf '%s\n' '{GIT_DETAIL_NUMSTAT}'
+git -c core.quotePath=false show --numstat --format= --no-renames {rev} 2>/dev/null
+printf '%s\n' '{GIT_DETAIL_BODY}'
+git -c core.quotePath=false show -s --format='%b' {rev} 2>/dev/null
+"#,
+        dir = dir,
+        rev = rev,
+    ))
+}
+
 /// What [`list_files_script`] prints before its single JSON result line.
 pub const FILES_STARTED: &str = "orbit-files: started";
 
@@ -3173,11 +3344,128 @@ mod tests {
             "an untracked path is removed, not restored"
         );
 
+        // Stashes: push, list, apply, pop and drop on the host.
+        std::fs::write(repo.join("a.txt"), "stash me\n").unwrap();
+        std::fs::write(repo.join("untracked.txt"), "also me\n").unwrap();
+        let pushed = run(&git_stash_push_script(&target).unwrap(), None);
+        assert!(pushed.contains("orbit-git-write: ok stashed"), "{pushed}");
+        let stashes = run(&git_stash_list_script(&target).unwrap(), None);
+        assert!(stashes.contains(GIT_STASH_STARTED));
+        assert!(stashes.contains("stash@{0}\u{1f}"), "{stashes}");
+        assert!(!repo.join("untracked.txt").exists(), "untracked files are stashed too");
+        let applied = run(&git_stash_script(&target, "apply", 0).unwrap(), None);
+        assert!(applied.contains("ok apply"), "{applied}");
+        assert!(repo.join("untracked.txt").exists());
+        let dropped = run(&git_stash_script(&target, "drop", 0).unwrap(), None);
+        assert!(dropped.contains("ok drop"), "{dropped}");
+        let stashes = run(&git_stash_list_script(&target).unwrap(), None);
+        assert_eq!(stashes.lines().filter(|line| line.starts_with("stash@")).count(), 0);
+        assert!(git_stash_script(&target, "pop", 0).is_ok());
+        assert!(git_stash_script(&target, "explode", 0).is_err());
+        assert!(git_stash_script(&target, "pop", 9999).is_err());
+
         // Path and remote validation refuses option-like values.
         assert!(git_stage_script(&target, &["-A".into()], true).is_err());
         assert!(git_stage_script(&target, &["../escape".into()], true).is_err());
         assert!(git_stage_script(&target, &[], true).is_err());
         assert!(git_push_script(&target, "main", "--force", head.trim(), false).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_history_graph_and_commit_detail_match_the_local_shapes() {
+        let Some((home, path)) = script_sandbox("git-history") else {
+            return;
+        };
+        let repo = home.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("HOME", &home)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "user.email", "t@t"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first commit\n\nbody line"]);
+        std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+        git(&["commit", "-qam", "second commit"]);
+        git(&["checkout", "-q", "-b", "feature"]);
+        std::fs::write(repo.join("b.txt"), "b\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "feature work"]);
+        git(&["checkout", "-q", "main"]);
+        let hash = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["rev-list", "--max-parents=0", "HEAD"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let hash = hash.trim();
+        let target = RemoteTarget {
+            host: "vps".into(),
+            port: None,
+            dir: repo.display().to_string(),
+        };
+        let run = |script: &str| {
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(script)
+                .env("HOME", &home)
+                .env("PATH", &path)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let history = run(
+            &git_history_script(&target, false, None, None, false, None, 10, 0).unwrap(),
+        );
+        assert!(history.contains(GIT_LOG_STARTED));
+        assert!(history.contains("first commit"));
+        assert!(history.contains("second commit"));
+        assert!(!history.contains("feature work"), "current branch only");
+        let all = run(
+            &git_history_script(&target, true, Some("t"), None, false, Some("feature"), 10, 0)
+                .unwrap(),
+        );
+        assert!(all.contains("feature work"));
+        assert!(!all.contains("second commit"));
+
+        let graph = run(&git_graph_script(&target, 10, false).unwrap());
+        assert!(graph.contains(GIT_GRAPH_STARTED));
+        assert!(graph.contains("feature work"), "all local branches");
+        let graph_all = run(&git_graph_script(&target, 10, true).unwrap());
+        assert_eq!(graph.lines().count(), graph_all.lines().count());
+
+        let detail = run(&git_commit_detail_script(&target, hash).unwrap());
+        assert!(detail.contains(GIT_DETAIL_META));
+        assert!(detail.contains("a.txt"));
+        assert!(detail.contains("body line"));
+
+        assert!(git_history_script(&target, true, Some("-evil"), None, false, None, 10, 0).is_err());
+        assert!(git_history_script(&target, true, None, Some("../x"), false, None, 10, 0).is_err());
+        assert!(git_commit_detail_script(&target, "../main").is_err());
         let _ = std::fs::remove_dir_all(&home);
     }
 

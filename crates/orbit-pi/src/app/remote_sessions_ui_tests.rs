@@ -813,3 +813,92 @@ fn a_remote_session_renders_the_same_git_panel_with_the_host_named(cx: &mut gpui
         "the page names the host it describes"
     );
 }
+
+#[gpui::test]
+fn a_remote_session_shows_the_same_history_and_graph_tabs(cx: &mut gpui::TestAppContext) {
+    let app = app_with_hosts(cx);
+    let demo = host("demo on vps", "/home/deploy/demo");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.remote = Some(demo.clone());
+            app.git_open = true;
+            app.sync_review_context(cx);
+            app.git_panel.update(cx, |panel, cx| {
+                panel.set_remote(Some(demo), None, cx);
+                let commits = vec![crate::git::CommitEntry {
+                    hash: "abc".into(),
+                    short: "abc".into(),
+                    author: "me".into(),
+                    author_email: "me@x".into(),
+                    relative: "2 minutes ago".into(),
+                    subject: "host commit".into(),
+                    refs: vec![crate::git::RefLabel {
+                        name: "main".into(),
+                        kind: crate::git::RefKind::Head,
+                    }],
+                }];
+                let graph = crate::git::layout_graph(&[crate::git::GraphCommit {
+                    hash: "abc".into(),
+                    short: "abc".into(),
+                    author: "me".into(),
+                    author_email: "me@x".into(),
+                    relative: "2 minutes ago".into(),
+                    subject: "host commit".into(),
+                    parents: Vec::new(),
+                    refs: Vec::new(),
+                }]);
+                panel.set_remote_history(commits, graph);
+                panel.show(cx);
+                panel.set_tab(1, cx);
+            });
+        });
+    });
+    let cx = cx.add_empty_window();
+    let _ = cx.draw(
+        gpui::point(px(0.), px(0.)),
+        gpui::size(px(1280.), px(900.)),
+        |_, _| app.clone().into_element(),
+    );
+    assert!(
+        cx.debug_bounds("git-host-tab-unavailable").is_none(),
+        "History is host-backed"
+    );
+    // Graph is host-backed too; Stashes is not yet.
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.git_panel.update(cx, |panel, cx| panel.set_tab(2, cx));
+        })
+    });
+    let _ = cx.draw(
+        gpui::point(px(0.), px(0.)),
+        gpui::size(px(1280.), px(900.)),
+        |_, _| app.clone().into_element(),
+    );
+    assert!(cx.debug_bounds("git-host-tab-unavailable").is_none());
+    // Stashes is host-backed too; the GitHub tabs are not yet.
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.git_panel.update(cx, |panel, cx| panel.set_tab(3, cx));
+        })
+    });
+    let _ = cx.draw(
+        gpui::point(px(0.), px(0.)),
+        gpui::size(px(1280.), px(900.)),
+        |_, _| app.clone().into_element(),
+    );
+    assert!(cx.debug_bounds("git-host-tab-unavailable").is_none());
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.git_panel.update(cx, |panel, cx| panel.set_tab(4, cx));
+        })
+    });
+    let _ = cx.draw(
+        gpui::point(px(0.), px(0.)),
+        gpui::size(px(1280.), px(900.)),
+        |_, _| app.clone().into_element(),
+    );
+    assert!(
+        cx.debug_bounds("git-host-tab-unavailable").is_some(),
+        "the GitHub tabs say so instead of showing this Mac's"
+    );
+}

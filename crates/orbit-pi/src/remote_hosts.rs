@@ -990,7 +990,225 @@ impl RemoteBranch {
     }
 }
 
-/// Stage or unstage every change on the host.
+fn remote_git_error(host: &RemoteHost, failure: ProbeFailure) -> String {
+    match failure {
+        ProbeFailure::NeedsPassword { .. } | ProbeFailure::WrongPassword => {
+            tr!("remote_sessions.needs_login")
+        }
+        other => crate::app::remote_providers_ui::failure_text(other, host),
+    }
+}
+
+/// The host checkout's stash stack, newest first.
+pub fn list_stashes(
+    host: &RemoteHost,
+    password: Option<&str>,
+) -> std::result::Result<Vec<crate::git_ops::StashEntry>, String> {
+    let other = |err: anyhow::Error| format!("{err:#}");
+    let target = host.target().map_err(other)?;
+    let script = orbit_rpc::remote::git_stash_list_script(&target).map_err(other)?;
+    let stdout = run_script_output(
+        &target,
+        &script,
+        password,
+        orbit_rpc::remote::GIT_STASH_STARTED,
+        None,
+    )
+    .map_err(|failure| remote_git_error(host, failure))?;
+    Ok(parse_stash_lines(&stdout))
+}
+
+pub fn parse_stash_lines(stdout: &str) -> Vec<crate::git_ops::StashEntry> {
+    stdout
+        .lines()
+        .filter(|line| !line.starts_with("orbit-git-"))
+        .filter_map(|line| {
+            let (rev, message) = line.split_once('\u{1f}')?;
+            let index = rev
+                .strip_prefix("stash@{")?
+                .strip_suffix('}')?
+                .parse()
+                .ok()?;
+            Some(crate::git_ops::StashEntry {
+                index,
+                message: message.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Run one stash action on the host: `push`, `pop`, `apply` or `drop`.
+pub fn stash_action(
+    host: &RemoteHost,
+    password: Option<&str>,
+    action: &str,
+    index: usize,
+) -> std::result::Result<std::result::Result<String, GitWriteFailure>, ProbeFailure> {
+    let other = |err: anyhow::Error| ProbeFailure::Other(format!("{err:#}"));
+    let target = host.target().map_err(other)?;
+    let script = if action == "push" {
+        orbit_rpc::remote::git_stash_push_script(&target)
+    } else {
+        orbit_rpc::remote::git_stash_script(&target, action, index)
+    }
+    .map_err(other)?;
+    let stdout = run_script_output(
+        &target,
+        &script,
+        password,
+        orbit_rpc::remote::GIT_WRITE_PREFIX,
+        None,
+    )?;
+    Ok(parse_git_write(&stdout))
+}
+
+/// The host checkout's History list. Blocking; call off the UI thread.
+pub fn git_history(
+    host: &RemoteHost,
+    password: Option<&str>,
+    filter: &crate::git::HistoryFilter,
+    limit: usize,
+    skip: usize,
+) -> std::result::Result<Vec<crate::git::CommitEntry>, String> {
+    let other = |err: anyhow::Error| format!("{err:#}");
+    let target = host.target().map_err(other)?;
+    let script = orbit_rpc::remote::git_history_script(
+        &target,
+        filter.all_branches,
+        filter.author.as_deref(),
+        filter.path.as_deref(),
+        filter.follow,
+        filter.grep.as_deref(),
+        limit,
+        skip,
+    )
+    .map_err(other)?;
+    let stdout = run_script_output(
+        &target,
+        &script,
+        password,
+        orbit_rpc::remote::GIT_LOG_STARTED,
+        None,
+    )
+    .map_err(|failure| remote_git_error(host, failure))?;
+    Ok(crate::git::parse_history(&stdout))
+}
+
+/// What [`orbit_rpc::remote::git_graph_script`] prints before the commit lines.
+pub fn parse_graph_rows(stdout: &str, all_refs: bool) -> Vec<crate::git::GraphRow> {
+    let _ = all_refs;
+    let commits: Vec<crate::git::GraphCommit> = stdout
+        .lines()
+        .filter(|line| !line.starts_with("orbit-git-"))
+        .filter_map(crate::git::parse_graph_commit)
+        .collect();
+    crate::git::layout_graph(&commits)
+}
+
+/// The host checkout's Graph rows, laid out locally from the host commits.
+pub fn git_graph(
+    host: &RemoteHost,
+    password: Option<&str>,
+    limit: usize,
+    all_refs: bool,
+) -> std::result::Result<Vec<crate::git::GraphRow>, String> {
+    let other = |err: anyhow::Error| format!("{err:#}");
+    let target = host.target().map_err(other)?;
+    let script = orbit_rpc::remote::git_graph_script(&target, limit, all_refs).map_err(other)?;
+    let stdout = run_script_output(
+        &target,
+        &script,
+        password,
+        orbit_rpc::remote::GIT_GRAPH_STARTED,
+        None,
+    )
+    .map_err(|failure| remote_git_error(host, failure))?;
+    Ok(parse_graph_rows(&stdout, all_refs))
+}
+
+/// Split [`orbit_rpc::remote::git_commit_detail_script`]'s output into the
+/// metadata line, name-status, numstat and body sections.
+pub fn parse_detail_sections(stdout: &str) -> Option<(String, String, String, String)> {
+    use orbit_rpc::remote::{
+        GIT_DETAIL_BODY, GIT_DETAIL_FILES, GIT_DETAIL_META, GIT_DETAIL_NUMSTAT, GIT_DETAIL_STARTED,
+    };
+    let mut lines = stdout.lines();
+    // Skip to the start marker, then each named section.
+    let mut started = false;
+    let (mut meta, mut files, mut numstat, mut body) =
+        (String::new(), String::new(), String::new(), String::new());
+    let mut section = "";
+    for line in lines.by_ref() {
+        if line == GIT_DETAIL_STARTED {
+            started = true;
+            break;
+        }
+    }
+    if !started {
+        return None;
+    }
+    for line in lines {
+        if line == GIT_DETAIL_META {
+            section = "meta";
+            continue;
+        }
+        if line == GIT_DETAIL_FILES {
+            section = "files";
+            continue;
+        }
+        if line == GIT_DETAIL_NUMSTAT {
+            section = "numstat";
+            continue;
+        }
+        if line == GIT_DETAIL_BODY {
+            section = "body";
+            continue;
+        }
+        match section {
+            "meta" if meta.is_empty() => meta = line.to_string(),
+            "files" => {
+                files.push_str(line);
+                files.push('\n');
+            }
+            "numstat" => {
+                numstat.push_str(line);
+                numstat.push('\n');
+            }
+            "body" => {
+                body.push_str(line);
+                body.push('\n');
+            }
+            _ => {}
+        }
+    }
+    (!meta.is_empty()).then_some((meta, files, numstat, body))
+}
+
+/// One commit's full detail from the host.
+pub fn git_commit_detail(
+    host: &RemoteHost,
+    password: Option<&str>,
+    rev: &str,
+) -> std::result::Result<crate::git::CommitDetail, String> {
+    let other = |err: anyhow::Error| format!("{err:#}");
+    let target = host.target().map_err(other)?;
+    let script = orbit_rpc::remote::git_commit_detail_script(&target, rev).map_err(other)?;
+    let stdout = run_script_output(
+        &target,
+        &script,
+        password,
+        orbit_rpc::remote::GIT_DETAIL_STARTED,
+        None,
+    )
+    .map_err(|failure| remote_git_error(host, failure))?;
+    let Some((meta, files, numstat, body)) = parse_detail_sections(&stdout) else {
+        return Err(tr!("git_panel.commit_unavailable"));
+    };
+    crate::git::commit_detail_from_parts(&meta, &files, &numstat, &body)
+        .ok_or_else(|| tr!("git_panel.commit_unavailable"))
+}
+
+/// Stage or unstage every change on the host./// Stage or unstage every change on the host.
 pub fn stage_all(
     host: &RemoteHost,
     password: Option<&str>,
@@ -1733,6 +1951,42 @@ mod tests {
             enabled: true,
             local_dir: None,
         }
+    }
+
+    #[test]
+    fn host_stash_lines_parse_newest_first() {
+        let stashes = parse_stash_lines(
+            "orbit-git-stash: started\nstash@{0}\u{1f}WIP on main: abc one\nstash@{1}\u{1f}my message\n",
+        );
+        assert_eq!(stashes.len(), 2);
+        assert_eq!(stashes[0].index, 0);
+        assert!(stashes[0].message.starts_with("WIP on main"));
+        assert_eq!(stashes[1].message, "my message");
+    }
+
+    #[test]
+    fn host_history_graph_and_detail_sections_parse_without_guessing() {
+        let graph = parse_graph_rows(
+            "orbit-git-graph: started\naaa\u{1f}a\u{1f}T\u{1f}t@t\u{1f}now\u{1f}one\u{1f}\u{1f}HEAD -> main\n\
+             bbb\u{1f}b\u{1f}T\u{1f}t@t\u{1f}now\u{1f}two\u{1f}aaa\u{1f}\n",
+            false,
+        );
+        assert_eq!(graph.len(), 2);
+        assert_eq!(graph[0].commit.subject, "one");
+
+        let sections = parse_detail_sections(
+            "orbit-git-detail: started\norbit-git-detail: meta\n\
+             abc\u{1f}abc\u{1f}subject\u{1f}me\u{1f}me@x\u{1f}2026\u{1f}me\u{1f}2026\u{1f}\u{1f}HEAD\n\
+             orbit-git-detail: files\nM\ta.txt\n\
+             orbit-git-detail: numstat\n3\t1\ta.txt\n\
+             orbit-git-detail: body\nbody line\n",
+        )
+        .unwrap();
+        assert_eq!(sections.0.split('\u{1f}').count(), 10);
+        assert!(sections.1.contains("M\ta.txt"));
+        assert_eq!(sections.2.trim(), "3\t1\ta.txt");
+        assert_eq!(sections.3.trim(), "body line");
+        assert!(parse_detail_sections("nothing").is_none());
     }
 
     #[test]

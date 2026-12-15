@@ -841,11 +841,13 @@ so it cannot be slipped in as configuration.
 
 Git writes on a host follow the same rule, and the page itself is the same one:
 a remote session renders the shared `GitPanel` with a host source, so the
-Changes tab, per-file rows, file actions, commit bar and Review diff are
-identical to a local session, with the host named in the header. It stages
-selected paths, commits with the message on stdin (`-a` when include-unstaged),
-discards worktree changes, and pushes fast-forward-only, with
-the branch and remote named before the action. Each script refuses a changed
+Changes tab, per-file rows, file actions, commit bar, Review diff, History list
+with filters and commit detail, and Graph lanes are identical to a local
+session, with the host named in the header. It stages selected paths, commits
+with the message on stdin (`-a` when include-unstaged), discards worktree
+changes, pushes fast-forward-only, and lists/pushes/pops/applies/drops stashes,
+with the branch and remote named before the action. The GitHub tabs still read
+this Mac and say so on a host instead of showing another machine's repository. Each script refuses a changed
 branch or HEAD, nothing staged, or a missing remote; failed hooks and rejected
 pushes are surfaced rather than retried, and no local Git command runs while a
 remote session is active. Merge, rebase and force-push are not offered.
