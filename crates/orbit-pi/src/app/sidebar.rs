@@ -4638,7 +4638,7 @@ impl OrbitApp {
         };
         match sessions::clone_session_file(&menu.path) {
             Ok(_) => {
-                self.sessions = sessions::load_sessions();
+                self.reload_session_list_now();
                 self.prune_workflow_store();
             }
             Err(err) => self.toast_error(tr!("sidebar.clone_failed", error = err)),
@@ -4793,7 +4793,7 @@ impl OrbitApp {
             self.awaiting_review.remove(&path);
             self.session_outcomes.remove(&path);
         }
-        self.sessions = sessions::load_sessions();
+        self.reload_session_list_now();
         self.prune_workflow_store();
         cx.notify();
     }

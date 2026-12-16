@@ -6299,6 +6299,9 @@ impl OrbitApp {
         if let Some(path) = &self.current_session_path {
             if let Some(session) = self.sessions.iter_mut().find(|s| &s.path == path) {
                 session.title = name;
+                if let Some(watcher) = &mut self.session_watcher {
+                    watcher.invalidate();
+                }
             }
         }
         // Flash a check beside the updated title in the details dock. Only

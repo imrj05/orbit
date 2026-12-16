@@ -1860,7 +1860,13 @@ earliest delivery point short of aborting the run; the leading steer therefore o
 Send now, since it is already next. The mirror is updated optimistically and the
 `clear_queue` echo is skipped for that one rebuild, so the bar never blinks through the
 empty state; `queue_update` stays authoritative and re-anchors or closes an open field
-(`app/session.rs`, `app/view.rs`).
+(`app/session.rs`, `app/view.rs`). If any queued message may carry an image, Orbit
+blocks both rebuild actions rather than silently replaying text alone. This also covers
+a nonempty queue recovered from a remote agent, whose attachment state is unknown.
+
+Turn completion requests a sidebar session scan from the watcher worker. The current
+list stays visible until the snapshot arrives; a newer refresh or optimistic rename
+invalidates an older scan result.
 
 Compaction and branch summaries are visible in the transcript: pi's
 `compactionSummary` / `branchSummary` context messages now render as boundary

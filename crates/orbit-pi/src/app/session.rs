@@ -304,6 +304,9 @@ impl OrbitApp {
         // Sent, so the prompt joins the ↑/↓ recall log.
         self.prompt_history.borrow_mut().record(&text);
         if running {
+            if !attachments.is_empty() {
+                self.queue_images.in_flight.insert(id);
+            }
             // Show it immediately; the next `queue_update` reconciles the list.
             match mode {
                 SendMode::Steer => self.queue.steering.push(text),
@@ -606,6 +609,7 @@ impl OrbitApp {
     /// session/process. The next `queue_update`/`get_state` re-establishes it.
     pub(super) fn reset_queue(&mut self) {
         self.queue = PendingQueue::default();
+        self.queue_images = QueueImageGuard::default();
         self.restore_queue_on_clear = false;
         self.queue_replaced = false;
         self.queue_edit = None;
@@ -630,6 +634,10 @@ impl OrbitApp {
     /// so pi applies the swap as a single step; the mirror is set here so the
     /// bar never blinks through the empty state.
     fn replace_queue(&mut self, queue: PendingQueue) {
+        if self.queue_images.blocks_rebuild() {
+            self.toast_warning(tr!("view.queue_images_protected"));
+            return;
+        }
         // Escape's restore-to-composer behavior belongs to Escape only.
         self.restore_queue_on_clear = false;
         self.queue_edit = None;
@@ -668,6 +676,11 @@ impl OrbitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.queue_images.blocks_rebuild() {
+            self.toast_warning(tr!("view.queue_images_protected"));
+            cx.notify();
+            return;
+        }
         let Some(text) = self.queued_message(target).map(str::to_owned) else {
             return;
         };
@@ -721,7 +734,9 @@ impl OrbitApp {
         }
         *slot = text;
         self.replace_queue(queue);
-        window.focus(&self.input.read(cx).focus_handle(cx), cx);
+        if self.queue_edit.is_none() {
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
+        }
         cx.notify();
     }
 
@@ -862,6 +877,7 @@ impl OrbitApp {
             mcp_stamp: self.mcp_stamp,
             widgets,
             queue: self.queue.clone(),
+            queue_images: std::mem::take(&mut self.queue_images),
             parked_at: Instant::now(),
             turns: std::mem::take(&mut self.turns),
         };
@@ -1842,6 +1858,7 @@ impl OrbitApp {
             // pi re-emits `queue_update` only on a change, so a warm resume
             // restores the pending bar from the drained mirror instead.
             self.queue = parked.queue;
+            self.queue_images = parked.queue_images;
             self.send(CommandBody::GetState, "get_state");
             self.refresh_context_stats();
             // A warm process already reported capabilities; a cheap refresh
@@ -2303,7 +2320,7 @@ impl OrbitApp {
     pub(super) fn open_session_by_id(&mut self, id: &str, _: &mut Window, cx: &mut Context<Self>) {
         let mut target = self.sessions.iter().find(|s| s.id == id).cloned();
         if target.is_none() {
-            self.sessions = sessions::load_sessions();
+            self.reload_session_list_now();
             target = self.sessions.iter().find(|s| s.id == id).cloned();
         }
         if let Some(session) = target {
@@ -2324,7 +2341,7 @@ impl OrbitApp {
         self.activate_window_pending = true;
         let mut target = self.sessions.iter().find(|s| s.path == path).cloned();
         if target.is_none() {
-            self.sessions = sessions::load_sessions();
+            self.reload_session_list_now();
             target = self.sessions.iter().find(|s| s.path == path).cloned();
         }
         if let Some(session) = target {
@@ -4239,7 +4256,7 @@ impl OrbitApp {
     ) {
         // Sessions first: the CLI or another Orbit window may have written
         // since the list was last read.
-        self.sessions = sessions::load_sessions();
+        self.reload_session_list_now();
         self.sync_session_menu(cx);
         self.refresh_remote_sessions(false, cx);
         // The status bar's branch chip and every sidebar row's branch line.

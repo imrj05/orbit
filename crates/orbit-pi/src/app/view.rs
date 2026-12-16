@@ -5841,6 +5841,7 @@ impl OrbitApp {
         // Only one row is edited at a time, and its siblings' actions would
         // re-index under it, so they stay out of the way until it closes.
         let actions_inert = edit.is_some();
+        let protected = self.queue_images.blocks_rebuild();
         // Steering is already delivered before the next model call, so the
         // row that leads that lane is as early as the protocol can get.
         let can_promote = !(steer && target.index == 0);
@@ -5872,7 +5873,7 @@ impl OrbitApp {
         let body: AnyElement = match edit {
             Some(edit) if edit.target == target => {
                 let draft = edit.input.read(cx).text();
-                let save_live = !draft.trim().is_empty();
+                let save_live = !protected && !draft.trim().is_empty();
                 div()
                     .flex_1()
                     .min_w_0()
@@ -5894,7 +5895,9 @@ impl OrbitApp {
                         .size(ButtonSize::Compact)
                         .ink(theme.accent_text)
                         .disabled(!save_live);
-                        let save = if save_live {
+                        let save = if protected {
+                            save.tip(tr!("view.queue_images_protected"))
+                        } else if save_live {
                             save.tip(tr!("view.queue_save"))
                         } else {
                             save
@@ -5950,16 +5953,19 @@ impl OrbitApp {
                                     "icons/pencil.svg",
                                 )
                                 .size(ButtonSize::Compact)
-                                .tip(tr!("view.queue_edit"))
-                                .faded(&theme, |el| {
-                                    el.debug_selector(move || format!("queue-row-{slot}-edit"))
-                                        .on_mouse_up(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.begin_queue_edit(target, window, cx);
-                                            }),
-                                        )
-                                }),
+                                .disabled(protected)
+                                .tip(if protected {
+                                    tr!("view.queue_images_protected")
+                                } else {
+                                    tr!("view.queue_edit")
+                                })
+                                .on_mouse_up(
+                                    &theme,
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.begin_queue_edit(target, window, cx);
+                                    }),
+                                )
+                                .debug_selector(move || format!("queue-row-{slot}-edit")),
                             )
                             .when(can_promote, |actions| {
                                 actions.child(
@@ -5968,7 +5974,12 @@ impl OrbitApp {
                                         "icons/arrow-up-right.svg",
                                     )
                                     .size(ButtonSize::Compact)
-                                    .tip(tr!("view.queue_send_now"))
+                                    .disabled(protected)
+                                    .tip(if protected {
+                                        tr!("view.queue_images_protected")
+                                    } else {
+                                        tr!("view.queue_send_now")
+                                    })
                                     .on_mouse_up(
                                         &theme,
                                         cx.listener(move |this, _, _, cx| {

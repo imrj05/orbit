@@ -231,6 +231,7 @@ struct ParkedSession {
     /// otherwise show nothing — and a stale restore would show messages pi
     /// already delivered. Drain keeps it current while parked.
     queue: PendingQueue,
+    queue_images: QueueImageGuard,
     /// When this session was last parked; drives idle TTL reaping.
     parked_at: Instant,
 }
@@ -264,6 +265,40 @@ struct RetryDetail {
 pub(crate) struct QueuedMessage {
     pub(crate) lane: QueueLane,
     pub(crate) index: usize,
+}
+
+/// pi's queue snapshots contain text, not images or message IDs. A rebuild
+/// cannot be lossless until pi drains the queue after accepting image sends.
+#[derive(Default)]
+struct QueueImageGuard {
+    in_flight: HashSet<String>,
+    may_have_images: bool,
+}
+
+impl QueueImageGuard {
+    fn blocks_rebuild(&self) -> bool {
+        self.may_have_images || !self.in_flight.is_empty()
+    }
+
+    fn observe(&mut self, event: &Event) {
+        match event {
+            Event::Response { id, success, .. } if self.in_flight.remove(id) => {
+                self.may_have_images |= *success;
+            }
+            // Earlier empty snapshots (and even settle) may cross a newer
+            // submit. They retire acknowledged images, never in-flight IDs.
+            Event::QueueUpdate { value }
+                if ["steering", "followUp"]
+                    .iter()
+                    .all(|lane| value[*lane].as_array().is_some_and(Vec::is_empty)) =>
+            {
+                self.may_have_images = false;
+            }
+            Event::AgentSettled { .. } => self.may_have_images = false,
+            Event::ProcessExited => *self = Self::default(),
+            _ => {}
+        }
+    }
 }
 
 /// The queued message currently open in the queue bar's inline editor, with
@@ -504,6 +539,7 @@ pub struct OrbitApp {
     /// (and echoed by `clear_queue`). While the agent runs, messages sent from
     /// the composer are queued as follow-ups and shown here until delivered.
     queue: PendingQueue,
+    queue_images: QueueImageGuard,
     /// A `clear_queue` was sent as part of Escape; restore the returned text
     /// into the composer when the response arrives (docs' interactive-Esc).
     restore_queue_on_clear: bool,
@@ -2761,6 +2797,7 @@ impl OrbitApp {
             thinking_label: "…".into(),
             busy: false,
             queue: PendingQueue::default(),
+            queue_images: QueueImageGuard::default(),
             restore_queue_on_clear: false,
             queue_replaced: false,
             queue_edit: None,

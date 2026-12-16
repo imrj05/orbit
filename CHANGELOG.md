@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Editing or promoting a queued message no longer silently drops screenshots from other messages. Orbit leaves the queue untouched when it cannot safely replay attachments.
+- Finishing a turn no longer scans the session directory on the UI thread. The sidebar keeps its existing list while the background refresh runs.
+
 ## [0.2.27] - 2026-12-15
 
 - Settings → About now shows a filled star when Orbit is starred and asks before removing it.
