@@ -866,6 +866,10 @@ pub struct OrbitApp {
     /// opens): the activation observer that gates notifications, and the
     /// window-closed observer that clears that gate.
     _window_watchers: Vec<Subscription>,
+    /// Debug builds only: keeps the keystroke interceptor that stamps input
+    /// latency for the frame recorder (`perf.rs`).
+    #[cfg(debug_assertions)]
+    _perf_input: Subscription,
     /// The main window's last *settled* frame (#131): one that held still for
     /// the debounce. It is what `window.json` holds, and the only frame a
     /// zoom may take as its restore frame. `None` until a window registers.
@@ -2108,6 +2112,12 @@ impl OrbitApp {
             mentions::AutocompleteState::default(),
         ));
         let prompt_history = crate::composer::PromptHistory::shared();
+        // Debug builds only: the frame recorder measures keystroke-to-paint, so
+        // it needs the moment a key arrived. An app-level interceptor is the one
+        // hook that sees every keystroke before dispatch resolves it; the
+        // recorder ignores the stamp unless a capture is running.
+        #[cfg(debug_assertions)]
+        let perf_input = cx.intercept_keystrokes(|_, _, _| crate::perf::note_input());
         let input = cx.new(|cx| {
             ComposerInput::new(cx)
                 .with_placeholder_key("composer.placeholder")
@@ -2935,6 +2945,8 @@ impl OrbitApp {
             awaiting_review: HashMap::new(),
             activate_window_pending: false,
             _window_watchers: Vec::new(),
+            #[cfg(debug_assertions)]
+            _perf_input: perf_input,
             window_state: None,
             window_state_pending: None,
             window_state_save: None,
