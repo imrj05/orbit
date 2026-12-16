@@ -819,6 +819,9 @@ pub struct OrbitApp {
     /// context.
     sidebar_search: Entity<ComposerInput>,
     sidebar_query: String,
+    /// The attention queue narrowing the session list, if any (`attention.rs`).
+    /// A transient view like the search, never persisted.
+    sidebar_attention: Option<attention::AttentionQueue>,
     /// Show numbered session shortcuts while the platform modifier is held.
     sidebar_shortcut_hints: bool,
     _sidebar_search_sub: Subscription,
@@ -2917,6 +2920,7 @@ impl OrbitApp {
             _settings_search_sub: settings_search_sub,
             sidebar_search: sidebar_search.clone(),
             sidebar_query: String::new(),
+            sidebar_attention: None,
             sidebar_shortcut_hints: false,
             _sidebar_search_sub: sidebar_search_sub,
             layout_name,
@@ -5135,6 +5139,7 @@ enum SettingsSelect {
 // wiring. Rendering and feature-specific logic live in child modules; they
 // are descendants of `app`, so they reach private fields/methods directly.
 mod annotations;
+mod attention;
 mod ask;
 mod auth_prompt;
 mod bug_report_ui;
@@ -5293,6 +5298,8 @@ mod sidebar_placeholder_tests;
 mod sidebar_remove_tests;
 #[cfg(test)]
 mod sidebar_review_tests;
+#[cfg(test)]
+mod sidebar_attention_tests;
 #[cfg(test)]
 mod sidebar_search_tests;
 #[cfg(test)]

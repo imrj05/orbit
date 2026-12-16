@@ -687,6 +687,7 @@ impl OrbitApp {
             CommandId::FocusSessionSearch => {
                 self.focus_session_search(window, cx);
             }
+            CommandId::CycleAttention => self.cycle_sidebar_attention(cx),
             CommandId::ToggleSidebar => {
                 self.toggle_sidebar(window, cx);
                 cx.notify();

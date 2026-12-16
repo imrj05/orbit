@@ -62,6 +62,9 @@ pub enum CommandId {
     ToggleCommandPalette,
     ToggleSearch,
     FocusSessionSearch,
+    /// Step the sidebar's attention filter through the non-empty queues, then
+    /// back to the full list. Palette-only: the rows are the pointer route.
+    CycleAttention,
     PrevTurn,
     NextTurn,
     CopyLastResponse,
@@ -502,6 +505,13 @@ pub static COMMANDS: &[CommandSpec] = &[
             "search sessions sidebar filter find",
         ),
         shortcuts::SESSION_SEARCH,
+    ),
+    command(
+        CommandId::CycleAttention,
+        Navigation,
+        "icons/eye.svg",
+        "command_palette.cycle_attention",
+        "attention needs me waiting approval question failed review unread running sessions filter queue",
     ),
     with_chord(
         command(
@@ -1345,6 +1355,7 @@ fn action_binding(cx: &gpui::App, binding: &Binding) -> Option<KeyBinding> {
         | CommandId::ChooseAccess
         | CommandId::ChooseWorkflowMode
         | CommandId::TrustWorkspace
+        | CommandId::CycleAttention
         | CommandId::ToggleSidePanel
         | CommandId::OpenMcpSettings
         | CommandId::OpenWorktrees

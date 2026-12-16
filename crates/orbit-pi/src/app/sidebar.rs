@@ -5,6 +5,7 @@ use crate::ui::menu::MenuKey;
 use crate::ui::popover::anchored_menu;
 use crate::ui::popover::row_menu;
 use crate::ui::prelude::*;
+use crate::ui::style::text::{section_count, section_label};
 use crate::ui::text::EllipsizedLine;
 
 use gpui::{point, Div, Hsla, Pixels};
@@ -717,6 +718,37 @@ pub(crate) fn empty_search_state(
                 .faded(theme, move |button| {
                     button.on_mouse_up(MouseButton::Left, move |_, _, cx| {
                         input.update(cx, |input, cx| input.clear(cx));
+                    })
+                }),
+        )
+        .into_any_element()
+}
+
+/// An attention queue that has emptied with no open session to keep in it:
+/// say so, and offer the way back to the full list.
+pub(crate) fn empty_attention_state(theme: &Theme, this: Entity<OrbitApp>) -> AnyElement {
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(DynamicSpacing::Base06.px(theme))
+        .px(DynamicSpacing::Base16.px(theme))
+        .child(
+            div()
+                .text_size(TextSize::Small.px(theme))
+                .text_color(theme.text_muted)
+                .text_align(TextAlign::Center)
+                .child(tr!("sidebar.attention_empty")),
+        )
+        .child(
+            Button::new("sidebar-attention-empty-clear", ButtonVariant::Secondary)
+                .size(ButtonSize::Compact)
+                .label(tr!("sidebar.attention_show_all"))
+                .faded(theme, move |button| {
+                    button.on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                        this.update(cx, |app, cx| app.set_sidebar_attention(None, cx));
                     })
                 }),
         )
@@ -5301,8 +5333,8 @@ impl OrbitApp {
         let mut pinned = pinned.clone();
         pinned.extend(crate::remote_session_meta::pinned_keys());
         let pinned = &pinned;
-        // Searching still uses the local store.
-        if !self.sidebar_query.is_empty() {
+        // Searching and an attention queue still use the local store.
+        if self.sidebar_flat() {
             return (flat_sidebar_rows(&layout, pinned), layout.len());
         }
         let grouped = self.sidebar_group_by == SidebarGroupBy::Workspace;
@@ -5437,12 +5469,198 @@ impl OrbitApp {
 
     /// The same filtered session snapshot used by rendering and navigation.
     pub(super) fn sidebar_sessions_filtered(&self) -> Vec<SessionInfo> {
-        filter_sidebar_sessions(
+        let mut sessions = filter_sidebar_sessions(
             self.sidebar_sessions(),
             self.sidebar_archived_filter,
             &crate::archive::all().paths(),
             &self.sidebar_query,
+        );
+        self.retain_sidebar_attention(&mut sessions);
+        sessions
+    }
+
+    /// Narrow an already-filtered session list to the active attention queue.
+    /// The render path and keyboard navigation both call this, so the rows on
+    /// screen and the rows the cursor walks are the same list.
+    pub(super) fn retain_sidebar_attention(&self, sessions: &mut Vec<SessionInfo>) {
+        if let Some(queue) = self.sidebar_attention {
+            let lanes = self.sidebar_lanes(sessions);
+            attention::retain_queue(
+                sessions,
+                |session| session.path.as_path(),
+                &lanes,
+                queue,
+                self.open_local_session(),
+            );
+        }
+    }
+
+    /// Whether the list is one flat run of sessions: a search result or an
+    /// attention queue has no project block for a row to sit in.
+    pub(super) fn sidebar_flat(&self) -> bool {
+        !self.sidebar_query.is_empty() || self.sidebar_attention.is_some()
+    }
+
+    /// The session open in this window, when it is a local one.
+    fn open_local_session(&self) -> Option<&Path> {
+        self.current_session_path
+            .as_deref()
+            .filter(|_| self.remote.is_none())
+    }
+
+    /// Each listed session's status lane, by the rule its row paints with.
+    pub(super) fn sidebar_lanes(&self, sessions: &[SessionInfo]) -> HashMap<PathBuf, StatusLane> {
+        let running: HashSet<PathBuf> = self
+            .lives
+            .iter()
+            .filter(|(_, parked)| parked.busy)
+            .map(|(path, _)| path.clone())
+            .collect();
+        attention::lanes_for(
+            sessions.iter().map(|session| session.path.as_path()),
+            self.open_local_session(),
+            self.busy || self.transcript.is_streaming(),
+            &running,
+            &self.sidebar_session_statuses(),
+            &self.awaiting_review,
         )
+    }
+
+    /// How many sessions sit in each attention queue. Counted before the
+    /// search and the attention filter narrow the list, so a count is the
+    /// same whatever the reader is looking at; archived sessions follow the
+    /// list's archived filter, as every row does.
+    pub(super) fn attention_counts(&self) -> attention::AttentionCounts {
+        let sessions = filter_archived(
+            self.sidebar_sessions(),
+            self.sidebar_archived_filter,
+            &crate::archive::all().paths(),
+        );
+        attention::AttentionCounts::tally(self.sidebar_lanes(&sessions).into_values())
+    }
+
+    /// Narrow the list to `queue`, or give the full list back with `None`.
+    pub(super) fn set_sidebar_attention(
+        &mut self,
+        queue: Option<attention::AttentionQueue>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar_attention == queue {
+            return;
+        }
+        self.sidebar_attention = queue;
+        self.close_sidebar_options();
+        self.clear_session_card(cx);
+        // A new list starts at its top; the old scroll offset belonged to rows
+        // that are no longer there.
+        self.sidebar_list.scroll_to(gpui::ListOffset::default());
+        self.clamp_sidebar_cursor(cx);
+        cx.notify();
+    }
+
+    /// The attention section, docked between the session list and the footer:
+    /// one row per non-empty queue, in urgency order, each with its lane glyph,
+    /// its name and its count. Below the list, not above it, so its arrival
+    /// never moves a session row (`sidebar_attention_tests`). Clicking a row narrows the list to that queue;
+    /// clicking it again, or Escape, gives the full list back. `None` when
+    /// nothing needs the reader and no queue is active — the steady state
+    /// earns no pixels.
+    pub(super) fn sidebar_attention_section(
+        &self,
+        counts: attention::AttentionCounts,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let active = self.sidebar_attention;
+        let queues = attention::visible_queues(counts, active);
+        if queues.is_empty() {
+            return None;
+        }
+        let rows = queues.into_iter().map(|queue| {
+            let selected = active == Some(queue);
+            let lane = queue.lane();
+            let id = format!("sidebar-attention-{}", queue.as_str());
+            let row = nav_row(
+                div().id(ElementId::Name(id.clone().into())),
+                &theme,
+                NavRowHeight::Item,
+            )
+            .debug_selector({
+                let id = id.clone();
+                move || id
+            })
+            .px(DynamicSpacing::Base08.px(&theme))
+            .gap(DynamicSpacing::Base06.px(&theme))
+            .cursor_pointer()
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |app, _: &MouseUpEvent, _, cx| {
+                    let next = attention::toggle_filter(app.sidebar_attention, queue);
+                    app.set_sidebar_attention(next, cx);
+                }),
+            )
+            // The lane's own glyph and ink, still: the section names the
+            // state, and only a session row's spinner moves.
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(SIDEBAR_STATUS_LANE))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(status_lane_icon(lane).map(|path| {
+                        icon(
+                            path,
+                            IconSize::XSmall.px(&theme),
+                            status_lane_ink(lane, &theme),
+                        )
+                    })),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(TextSize::Small.px(&theme))
+                    .text_color(if selected {
+                        theme.text_primary
+                    } else {
+                        theme.text_secondary
+                    })
+                    .child(tr!(queue.label_key())),
+            )
+            .child(section_count(counts.get(queue), &theme));
+            crate::motion::hover(row, id, &theme, nav_row_fill(&theme, selected, false))
+        });
+        Some(
+            div()
+                .debug_selector(|| "sidebar-attention".into())
+                .flex_none()
+                .px_2()
+                .pt(DynamicSpacing::Base08.px(&theme))
+                .pb(DynamicSpacing::Base06.px(&theme))
+                // A quiet rule parts it from the list it sits under, the way
+                // the footer's hairline parts the footer.
+                .border_t_1()
+                .border_color(theme.hairline_subtle())
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px(DynamicSpacing::Base08.px(&theme))
+                        .pb(DynamicSpacing::Base04.px(&theme))
+                        .child(section_label(tr!("sidebar.attention"), &theme)),
+                )
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
+    /// The palette's route through the queues: the next non-empty one in
+    /// urgency order, then the full list again.
+    pub(super) fn cycle_sidebar_attention(&mut self, cx: &mut Context<Self>) {
+        let next = attention::next_filter(self.sidebar_attention, self.attention_counts());
+        self.set_sidebar_attention(next, cx);
     }
 
     /// The sidebar rows with the pinned snapshot read fresh — the same
@@ -5461,7 +5679,7 @@ impl OrbitApp {
     /// sort mode produced that order.
     pub(super) fn project_group_order(&self) -> Vec<String> {
         let sessions = self.sidebar_sessions_filtered();
-        if self.sidebar_group_by == SidebarGroupBy::Workspace && self.sidebar_query.is_empty() {
+        if self.sidebar_group_by == SidebarGroupBy::Workspace && !self.sidebar_flat() {
             return self
                 .sidebar_rows(&sessions, &crate::pins::all().paths())
                 .into_iter()
@@ -5609,7 +5827,7 @@ impl OrbitApp {
     /// grouped list, where every row sits in a project block. A flat, Recent
     /// or search list orders by recency and offers no session drag or move.
     pub(super) fn sessions_reorderable(&self) -> bool {
-        self.sidebar_group_by == SidebarGroupBy::Workspace && self.sidebar_query.is_empty()
+        self.sidebar_group_by == SidebarGroupBy::Workspace && !self.sidebar_flat()
     }
 
     /// Whether the session row has a neighbour above / below inside its
@@ -6342,6 +6560,12 @@ impl OrbitApp {
         {
             self.close_sidebar_options();
             cx.notify();
+            return;
+        }
+        // An attention queue is the next thing Escape undoes: the full list
+        // comes back before focus leaves the sidebar.
+        if self.sidebar_attention.is_some() {
+            self.set_sidebar_attention(None, cx);
             return;
         }
         self.sidebar_cursor = None;

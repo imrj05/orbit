@@ -1027,8 +1027,24 @@ one primary action. It does not repeat what the workspace already shows.
 
 **Attention belongs to the left.** Cross-session state (blocked, needs review,
 failed, running) is read from the status lane, never from a separate store. A
-view that gathers it, such as an attention filter, groups rows the sidebar
-already has; it does not invent counts.
+view that gathers it groups rows the sidebar already has; it does not invent
+counts. The shipped view is the sidebar's **Needs you** section (`attention.rs`):
+four queues in the urgency order a collapsed header uses — Waiting on you,
+Failed (unread), Needs review, Running — each a navigation row with its lane
+glyph (still, never the spinner), name and `section_count`. A queue with
+nothing in it is not drawn, and the section is absent when all are empty; the
+active queue keeps its row at zero so the way back never vanishes. A queue is
+a filter, not a mode: it flattens the list like search, keeps the open session
+in it, and clears on a second click or Escape. It is local-only.
+
+It docks **below** the session list, above the footer, never above the list.
+A section that appears and disappears with live state must not move content the
+reader is about to click: above a top-anchored list it shifted every session
+row by its own height, so a row could slide under the pointer between a look
+and a click and open the wrong session. Below the list, only the list's bottom
+edge moves. The rule generalises: **live-state chrome goes where its arrival
+moves nothing consequential**, and misclicking what does move (a queue row is a
+reversible filter) must be harmless.
 
 ### Yield Order
 

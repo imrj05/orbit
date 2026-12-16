@@ -264,17 +264,19 @@ impl Render for OrbitApp {
         // the duration of this frame.
         crate::mermaid::install(window);
         // Sessions the sidebar lists, plus a placeholder for the open one
-        // when its file is not on disk yet. Apply both filters before building
-        // rows so their indices match the sessions rendered and navigated;
+        // when its file is not on disk yet. Apply every filter (archived,
+        // search, attention queue) before building rows so their indices
+        // match the sessions rendered and navigated;
         // unfiltered sessions still drive the workspace status glyphs.
         let all_sessions = self.sidebar_sessions();
         let archived_set: HashSet<PathBuf> = crate::archive::all().paths();
-        let sidebar_sessions = filter_sidebar_sessions(
+        let mut sidebar_sessions = filter_sidebar_sessions(
             all_sessions.clone(),
             self.sidebar_archived_filter,
             &archived_set,
             &self.sidebar_query,
         );
+        self.retain_sidebar_attention(&mut sidebar_sessions);
         // A pinned session leads its project group; the sidebar sorts and
         // marks pinned rows from this snapshot (Orbit-owned state).
         let mut pinned_set = crate::pins::all().paths();
@@ -285,7 +287,7 @@ impl Render for OrbitApp {
         let archived_paths: Rc<HashSet<PathBuf>> = Rc::new(archived_set);
         // Flat lists, including search results, name each row's workspace.
         let show_workspace =
-            self.sidebar_group_by == SidebarGroupBy::OneList || !self.sidebar_query.is_empty();
+            self.sidebar_group_by == SidebarGroupBy::OneList || self.sidebar_flat();
         let show_first_message = self.sidebar_show_first_message;
         let show_updated = self.sidebar_show_updated;
         let show_shortcuts = self.sidebar_shortcut_hints;
@@ -401,6 +403,7 @@ impl Render for OrbitApp {
         let review_marks: Rc<HashMap<PathBuf, crate::app::ReviewMark>> =
             Rc::new(self.awaiting_review.clone());
         let session_statuses = Rc::new(self.sidebar_session_statuses());
+        let attention_counts = self.attention_counts();
         let computer_marks = Rc::new(self.sidebar_computer_marks());
         // Pinned header for the expanded workspace group currently at the top
         // of the session list: it stays there while that group's own sessions
@@ -983,7 +986,11 @@ impl Render for OrbitApp {
                                             .items_center()
                                             .gap(DynamicSpacing::Base08.px(&theme))
                                             .child(section_label(
-                                                match self.sidebar_group_by {
+                                                // A queue names the list it narrowed.
+                                                if let Some(queue) = self.sidebar_attention {
+                                                    tr!(queue.label_key())
+                                                } else {
+                                                    match self.sidebar_group_by {
                                                         SidebarGroupBy::OneList => {
                                                             tr!("sidebar.all_sessions")
                                                         }
@@ -996,7 +1003,8 @@ impl Render for OrbitApp {
                                                         SidebarGroupBy::Workspace => {
                                                             tr!("sidebar.projects")
                                                         }
-                                                    },
+                                                    }
+                                                },
                                                 &theme,
                                             ))
                                             // How many sessions the list holds,
@@ -1018,7 +1026,9 @@ impl Render for OrbitApp {
                                             ),
                                     )
                                     .child(if side_rows.is_empty() {
-                                        if self.sidebar_query.is_empty() {
+                                        if self.sidebar_attention.is_some() {
+                                            empty_attention_state(&theme, cx.entity())
+                                        } else if self.sidebar_query.is_empty() {
                                             empty_sessions_state(theme, cx.entity())
                                                 .into_any_element()
                                         } else {
@@ -1111,6 +1121,13 @@ impl Render for OrbitApp {
                                             .into_any_element()
                                     }),
                             )
+                            // What needs the reader, across every project
+                            // (`attention.rs`); absent while nothing does. It
+                            // docks under the list, never above it: the list is
+                            // top-anchored, so the section coming and going
+                            // moves only the list's bottom edge, never a
+                            // session row under the pointer.
+                            .children(self.sidebar_attention_section(attention_counts, theme, cx))
                             // Connection status and global actions share a quiet footer.
                             .child(
                                 div()

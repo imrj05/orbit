@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The sidebar has a **Needs you** section, above its footer, listing sessions waiting on you, failed or finished runs you haven't opened, and running sessions across every project, each with a count. Clicking one lists just those sessions; clicking it again or pressing Esc gives the full list back. **Show Next Attention Queue** in the command palette steps through them from the keyboard. Counts come from the same status the session rows show.
 - Keyboard focus is now visible. A control that holds keyboard focus paints its reserved edge in `focus_ring` at 2px, through GPUI's `focus_visible`, so a pointer press paints nothing and geometry does not change. Buttons, icon buttons and the switch are covered; the ring is near-white (18:1 on the canvas) and clears WCAG 1.4.11's 3:1.
 
 ### Changed
