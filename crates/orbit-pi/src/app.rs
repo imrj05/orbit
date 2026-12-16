@@ -2115,7 +2115,9 @@ impl OrbitApp {
         // Debug builds only: the frame recorder measures keystroke-to-paint, so
         // it needs the moment a key arrived. An app-level interceptor is the one
         // hook that sees every keystroke before dispatch resolves it; the
-        // recorder ignores the stamp unless a capture is running.
+        // recorder ignores the stamp unless a capture is running. `gpui` keeps
+        // the subscription by the `true` its wrapper returns — returning false
+        // would unregister the interceptor, not consume the keystroke.
         #[cfg(debug_assertions)]
         let perf_input = cx.intercept_keystrokes(|_, _, _| crate::perf::note_input());
         let input = cx.new(|cx| {
