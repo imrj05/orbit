@@ -518,7 +518,8 @@ exact forms in tooltips and detail tables (`18,421,842`).
 ## Layout
 
 A three-part shell: a fixed sidebar column (200–320px, default 248px), the content
-plane, and an optional right pane. The content plane is full-bleed with a centered
+plane, and an optional right dock, with an optional bottom panel under the
+content plane (see §Zones). The content plane is full-bleed with a centered
 inner column (960px for reading surfaces, 1180px for data surfaces) and 20px gutters.
 
 Vertical rhythm: 44px header rows with a bottom hairline, 20px between sections, 12px
@@ -994,6 +995,65 @@ The canonical Orbit shell is:
 
 The workspace owns the visual hierarchy. Navigation and context should not compete with it.
 
+### Zones
+
+Each edge of the window answers one question. A new surface goes in the zone
+whose question it answers; if it answers none, it is a page, a popover or a
+dialog, not a panel.
+
+| Zone | Answers | Holds today | Never holds |
+| -- | -- | -- | -- |
+| **Left** — sidebar | *Where is my work, and what needs me?* | Sessions grouped by project, flat or recent, with the status lane; the Search row (command palette) | Details of one session, process output, anything that changes with the transcript's selection |
+| **Centre** — workspace | *What am I doing now?* | The transcript and composer, or a full page (Files, Git, Usage, Worktrees, Settings) | Dashboards around the conversation: KPI strips and charts live on Usage |
+| **Right** — context dock | *Tell me more about what I am looking at.* | One occupant of a shared slot: Explorer, Review, Subagents or session details | Navigation between sessions; a second, simultaneous dock |
+| **Bottom** — process panel | *What is running underneath?* | The terminal (⌘J), tabbed, one PTY per tab | Conversation, review, or anything the agent says to the reader |
+
+**The right dock is one slot.** Its occupants are mutually exclusive and share
+one slide, one edge and one width family: Subagents borrows Review's docked
+width, so trading the two never moves the chat's edge. When more than one is
+open in state, the slot shows the first of **Explorer → Review → Subagents →
+Details** (`right_dock_slide`). Contract, not yet built: the slot names its
+occupant and lists the others that have content, so opening one never hides
+another without a visible way back.
+
+**The bottom panel spans the chat column, not the window.** The docks keep
+their place beside it. Expanded, the terminal becomes a page of the column, like
+Git or Usage. Full-window pages (Settings, Git, Usage, Worktrees) and a
+full-page Review hide it.
+
+**Context follows selection.** A right-dock occupant describes what the reader
+selected — a file, a diff, a delegated child, the session — and carries at most
+one primary action. It does not repeat what the workspace already shows.
+
+**Attention belongs to the left.** Cross-session state (blocked, needs review,
+failed, running) is read from the status lane, never from a separate store. A
+view that gathers it, such as an attention filter, groups rows the sidebar
+already has; it does not invent counts.
+
+### Yield Order
+
+As the window narrows, zones give way in a fixed order so the workspace keeps
+its reading width. The 960×640 minimum window at maximum UI size is the test.
+
+1. **Bottom panel** shortens to its minimum height, then closes.
+2. **Right dock** keeps its width and the workspace narrows, down to the
+   workspace's floor; past it the dock floats over the workspace rather than
+   squeezing it.
+3. **Sidebar** hides whatever its toggle says. ⌘⇧B brings it back.
+
+Shipped today: only a version of step 3, and it barely engages. The sidebar
+hides below 880px (`SIDEBAR_MIN_WINDOW_W`), but the main window's minimum is
+960×640 (`main_window.rs`), so at that floor the rule does not fire.
+`main_area_width` subtracts every visible dock and floors the result at zero,
+so sidebar plus a wide right dock at 960px can squeeze the chat column. Steps 1
+and 2, the workspace floor, and a step-3 threshold that the minimum window can
+actually reach are the contract for the layout work that follows; record the
+floor's value here when it is built.
+
+A full-page Review pane is the one deliberate exception to "the sidebar yields":
+expanding Review opens the sidebar (settled, not slid), so switching sessions
+stays one click away while the review owns the page.
+
 ### Sidebar
 
 The sidebar is quiet infrastructure.
@@ -1144,7 +1204,8 @@ alone. Eight at most — past that the menu stops being a menu.
 
 **The window has a floor.** Below 880px the sidebar yields whatever the toggle
 says, because a cramped column beside a cramped transcript is worse than a
-transcript with ⌘⇧B to bring the list back.
+transcript with ⌘⇧B to bring the list back. The window's own minimum is 960px,
+so this rarely engages; see §Yield Order for the full sequence and what ships.
 
 Sizes, open panels, sidebar visibility and collapsed workspace groups all land in
 the same store a drag writes to, so a preset — and a hand-built layout — survive a
