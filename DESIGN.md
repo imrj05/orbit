@@ -100,7 +100,7 @@ typography:
 rounded:
   sm: "4px"
   md: "6px"
-  lg: "9px"
+  lg: "8px"
   xl: "12px"
   full: "9999px"
 spacing:
@@ -226,7 +226,7 @@ does today, so this section never describes a surface that has not shipped.
 | Surfaces are neutral, not tinted | `background` → `surface` → `surface_elevated` differ by a few lightness points only | Shipped |
 | Separation is a hairline, not a shadow | 1px `hairline()` between regions; `hairline_subtle()` inside one. Both use foreground overlays except on opaque Orbit Contrast surfaces | Shipped |
 | Shadows are restrained and primarily for floating overlays | `elevation_2` / `elevation_3` for floating surfaces; existing contact-shadow exceptions are documented below | Shipped |
-| Rounded controls and cards | `Radius::Large` 9px, `panel::RADIUS` 12px, for every palette | Shipped |
+| Rounded controls and cards | `Radius::Large` 8px, `panel::RADIUS` 12px, for every palette | Shipped |
 | Density over air: 28px rows, 13–14px body | `ButtonSize::Medium` 28px, `list_item` rows, `TextSize::Default` | Shipped |
 | Accent and action are separate roles | `accent` marks identity; primary fills read `action`, which a palette may key to the accent | Shipped |
 | Restrained UI type, 400–600 | `TextSize` 11–16 at default settings; a separate monospace family serves code | Shipped |
@@ -386,7 +386,9 @@ Orbit Carbon, Orbit Cobalt, Orbit Azure, Flexoki, Orbit Onyx, Operational) and s
 Orbit Azure Light, Orbit Paper, Orbit Contrast, Flexoki Light, Operational Light), all in
 one design system. The blue design is **Orbit Azure** (dark) and **Orbit Azure Light**; the
 original ember palette is simply **Orbit** / **Orbit Light**; Orbit dark is a near-black
-canvas (`#060606`) with panels raised above it (`#141316`) and white primary buttons. **Orbit Carbon** is the
+canvas (`#0A0A0B`) that its panels (`#0D0D0F`) sit a hairline above, cards one quiet step
+up at `#121215`, a near-white primary ink against a distinctly dimmer secondary, and white
+primary buttons. **Orbit Carbon** is the
 neutral one: untinted carbon greys with the sidebar a step below the canvas, bright
 two-level ink, and a cyan accent. **Orbit Light** keeps the ember on a cool near-white
 canvas with white panels, two clearly separate ink levels and a blue `info`. Settings → Appearance →
@@ -566,13 +568,22 @@ list-board rows (`settings_group`, the MCP server rows).
 ## Shapes
 
 Corners are soft but restrained and fixed. List
-items and compact button frames use 6px, standard buttons and inputs use 9px,
+items and compact button frames use 6px, standard buttons and inputs use 8px,
 panels and popovers use 12px, and modal cards use 16px. The chat composer is fixed at 12px. `full` is
 reserved for circular or pill-shaped elements such as status dots, avatar
 monograms, the send button, and the toggle-switch track.
 
-Borders are 1px at `theme.border`; `border_strong` (ink at ~14% alpha) is reserved for
-focus and hover emphasis. Charts and graphs draw with 1.5px strokes; grid lines are 1px
+Region seams, pane edges and dividers are 1px at `theme.border` or the `hairline`
+in overlay. A frame — a card, button, input or the composer — paints at
+`FRAME_WIDTH` (0.2px), which is 0.4 device pixels at 2×. Upstream GPUI clamps any
+non-zero stroke up to a whole device pixel, so this needs Orbit's gpui patch
+(`vendor/gpui/src/window.rs`, `snap_border_widths`); both quad shaders already
+antialias a border's inner edge, so the stroke paints as partial coverage. Layout
+still snaps to device pixels, so only the painted ring is sub-pixel. The colour
+still comes from `hairline` / `border_strong`, which is reserved for focus and
+hover emphasis. Cards carry the
+[`card_shadow`](crate::theme::Theme::card_shadow) contact shadow. Charts and
+graphs draw with 1.5px strokes; grid lines are 1px
 at low-opacity hairline. No drop-shadowed text or decorative gradients; raised-button
 fills are flat (see Buttons).
 
@@ -692,7 +703,7 @@ Every component below has **one owner** in `crates/orbit-pi/src/ui/`
 | Toast card, avatar, lightbox, keycaps, switch, tooltip | `ui/toast.rs`, `ui/avatar.rs`, `ui/lightbox.rs`, `ui/kbd.rs`, `ui/switch.rs`, `ui/tooltip.rs` |
 
 ### Buttons
-- **Shape:** `button::radius(size)` — 6px on compact frames, 9px on the standard scale;
+- **Shape:** `button::radius(size)` — 6px on compact frames, 8px on the standard scale;
   32px (`Large`), 28px (`Medium`), 22px (`Default`), 18px (`Compact`), 16px (`None`).
 - **Primary:** `surface_elevated` + 1px `border`, hover steps to `surface_hover` with a
   `border_strong` edge. One per screen region. A palette may instead key its primary
@@ -743,7 +754,7 @@ Every component below has **one owner** in `crates/orbit-pi/src/ui/`
 
 ### Inputs / Fields
 - **Style:** 1px hairline, fixed 12px radius on the chat composer
-  (`input::composer_radius`), 9px before preferences on inline fields (`input::RADIUS`).
+  (`input::composer_radius`), 8px before preferences on inline fields (`input::RADIUS`).
   The composer uses `surface_secondary`, with contrast-adjusted glass when available.
 - **Focus:** no field draws a focus ring; every field, the composer included, keeps its
   resting hairline when focused, and the caret indicates text focus.
@@ -832,15 +843,23 @@ Do not give two competing actions the same visual weight.
 
 ### Focus
 
-**Orbit paints no focus ring** (a product decision). Keyboard focus still moves —
-Tab, arrows, Enter and Space work everywhere they did — but no control, row or
-field draws a ring, a border change or a fill for it.
+**Orbit paints a focus ring on keyboard focus** (`focus_visible`, the
+`:focus-visible` rule). Keyboard focus has always moved — Tab, arrows, Enter and
+Space work everywhere they did — and it is now visible: a control that holds
+keyboard focus paints its reserved edge in `focus_ring` at 2px, and a pointer
+press never paints it.
 
 - Pointer hover fills `surface_hover`.
-- Controls that used to show a ring keep their 1px edge reserved and transparent
-  (`focus_ring_reserved`), so geometry is identical focused or not.
-- The `focus_ring` palette role remains defined (and contrast-tested) but no component
-  paints it. Reintroducing a ring is a deliberate design change, not a fix.
+- Controls keep a 1px edge reserved and transparent at rest
+  (`focus_ring_reserved`), so geometry is identical focused or not, and the ring
+  steps that edge to 2px — the area WCAG 2.4.11 asks for. A centred label does
+  not move, because the border is symmetric.
+- `focus_ring` is near-white in every dark palette (18:1 on the canvas), so the
+  indicator clears 1.4.11's 3:1. A palette that keys it to an accent ink must
+  keep it ≥3:1 on the canvas and on raised surfaces — `theme.rs` asserts this.
+- The ring reaches the controls that attach a `FocusHandle` — buttons, icon
+  buttons and the switch. A surface that adds keyboard focus to a new control
+  must give it `focus_ring_reserved`, or focus will move there invisibly.
 - Selection still shows through its own fill (`surface_selected` / `selected_wash`).
 - After dismissing a popover or modal, restore focus to the control that opened it.
 - Opening a contextual panel must not unexpectedly steal focus from the active editor
@@ -1593,8 +1612,8 @@ The file tree is a navigation instrument.
 - Prefer indentation and whitespace over nested cards.
 - A file open in the viewer uses `surface_selected`; during inline rename the
   row uses `surface_active` for editing. An unselected keyboard-cursor row uses
-  `overlay`, and an unselected, non-cursor row gets hover treatment. No focus ring
-  is drawn on the tree.
+  `overlay`, and an unselected, non-cursor row gets hover treatment. The tree's
+  rows track focus but do not reserve a ring edge yet.
 - Git status uses semantic indicators plus text/icon where necessary.
 - Hidden files remain controlled by an explicit setting.
 - Directory expansion should be keyboard accessible.
@@ -1736,7 +1755,7 @@ accounts for:
 
 - default (`Rest`)
 - hover (`Hover`)
-- focus — not painted: Orbit draws no focus ring
+- focus — a 2px `focus_ring` edge on keyboard focus only
 - active/pressed (`Pressed`)
 - selected (`Selected`)
 - disabled (`Disabled` — non-interactive, not faded)
@@ -1892,8 +1911,8 @@ them.
 
 | Role | Value | Token |
 | -- | -- | -- |
-| Control radius | 6px compact / 9px standard | `button::radius(size)` |
-| Input radius | 9px | `input::RADIUS` |
+| Control radius | 6px compact / 8px standard | `button::radius(size)` |
+| Input radius | 8px | `input::RADIUS` |
 | Chat composer radius | fixed 12px | `input::composer_radius` |
 | Panel radius | 12px | `panel::RADIUS` |
 | Modal radius | 16px | `modal::radius` |

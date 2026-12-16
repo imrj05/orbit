@@ -11,7 +11,7 @@
 use crate::theme::tokens::InteractionState;
 use crate::theme::Theme;
 use crate::ui::tooltip::Tooltip;
-use gpui::{AppContext, Hsla, InteractiveElement, SharedString, Styled};
+use gpui::{AppContext, Hsla, InteractiveElement, SharedString, Styled, px};
 
 /// Opacity of an action button while the pointer is down.
 ///
@@ -215,13 +215,28 @@ pub(crate) trait ControlExt: InteractiveElement + Styled + Sized {
         self.hover(|style| style.opacity(0.9))
     }
 
-    /// The 1px edge a focusable control keeps at rest, transparent. Orbit
-    /// draws no focus ring (keyboard focus still moves, it is just not
-    /// painted), but the edge stays reserved so every control keeps the size
-    /// it was laid out at. A caller that draws its own hairline sets its
-    /// colour after this.
-    fn focus_ring_reserved(self, _theme: &Theme) -> Self {
-        self.border_1().border_color(gpui::transparent_black())
+    /// The focus indicator, painted on keyboard focus only.
+    ///
+    /// A control reserves a 1px edge at rest, so nothing moves when the ring
+    /// appears, and paints it in `focus_ring` — near-white, 18:1 on the canvas
+    /// — while the keyboard is the input device (GPUI's `focus_visible` is the
+    /// `:focus-visible` rule). The ring steps the edge to 2px, which is the
+    /// area WCAG 2.4.11 asks for; a centred label does not move because the
+    /// border is symmetric. A pointer press never paints it.
+    fn focus_ring_reserved(self, theme: &Theme) -> Self {
+        let ring = theme.focus_ring;
+        self.border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(move |mut style| {
+                style.border_color = Some(ring);
+                style.border_widths = gpui::EdgesRefinement {
+                    top: Some(px(2.).into()),
+                    right: Some(px(2.).into()),
+                    bottom: Some(px(2.).into()),
+                    left: Some(px(2.).into()),
+                };
+                style
+            })
     }
 }
 

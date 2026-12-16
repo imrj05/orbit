@@ -6,7 +6,7 @@
 //! only what surrounds it.
 
 use crate::theme::{
-    tokens::{input, picker, DynamicSpacing, TextSize},
+    tokens::{input, picker, DynamicSpacing, FrameExt, TextSize},
     Theme,
 };
 use crate::ui::icon::icon;
@@ -31,8 +31,7 @@ pub(crate) fn input_field_frame<E: Styled>(el: E, theme: &Theme) -> E {
         .items_center()
         .gap(input::gap(theme))
         .rounded(input::RADIUS.px(theme))
-        .border_1()
-        .border_color(theme.hairline())
+        .frame_half(theme.hairline())
         .text_size(TextSize::Default.px(theme))
 }
 

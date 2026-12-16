@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    div, px, size, AppContext, Context, Entity, HeadlessAppContext, Hsla, InteractiveElement,
-    IntoElement, NoopTextSystem, ParentElement, Render, Rgba, Styled, Window,
+    div, px, rgb, size, AppContext, Context, Entity, HeadlessAppContext, Hsla, InteractiveElement,
+    IntoElement, NoopTextSystem, ParentElement, Pixels, Render, Rgba, Styled, Window,
 };
 
 use crate::ui::{
@@ -45,12 +45,66 @@ impl Render for Controls {
     }
 }
 
+/// Readback of one headless render, at 2x device resolution.
+struct Probe {
+    theme: Theme,
+    image: image::RgbaImage,
+}
+
+impl Probe {
+    /// Every device pixel of a logical pixel is exactly `color`.
+    fn at(&self, x: u32, y: u32, color: Hsla) {
+        let expected = u32::from(Rgba::from(color)).to_be_bytes();
+        for dx in 0..2 {
+            for dy in 0..2 {
+                let actual = self.image.get_pixel(x * 2 + dx, y * 2 + dy).0;
+                assert!(
+                    actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1),
+                    "{:?} {:?} at ({x}, {y}): expected {expected:?}, got {actual:?}",
+                    self.theme.theme_id, self.theme.ui.motion
+                );
+            }
+        }
+    }
+
+    /// The outermost device column of a logical pixel is lighter than `edge` and
+    /// darker than `face`: the signature of a frame narrower than one device
+    /// pixel, which paints as partial coverage. A whole-pixel frame would equal
+    /// `edge` here, and no frame at all would equal `face`.
+    fn sub_pixel_edge(&self, x: u32, y: u32, edge: Hsla, face: Hsla) {
+        let edge = u32::from(Rgba::from(edge)).to_be_bytes();
+        let face = u32::from(Rgba::from(face)).to_be_bytes();
+        let between = |got: [u8; 4]| {
+            got.iter().zip(edge).zip(face).take(3).any(|((&got, a), b)| {
+                let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+                got > lo && got < hi
+            })
+        };
+        // A sub-pixel frame may land in the first or the last device column of
+        // the logical pixel, so search the neighbourhood rather than assume.
+        let row = y * 2;
+        let width = self.image.width();
+        let mut seen = Vec::new();
+        let found = ((x * 2).saturating_sub(3)..=(x * 2 + 3).min(width - 1)).any(|column| {
+            let pixel = *self.image.get_pixel(column, row);
+            seen.push((column, pixel.0));
+            between(pixel.0)
+        });
+        assert!(
+            found,
+            "{:?} {:?} near ({x}, {y}): no device column is between the border \
+             {edge:?} and the face {face:?}; columns {seen:?}",
+            self.theme.theme_id, self.theme.ui.motion
+        );
+    }
+}
+
 fn capture<V: Render + 'static>(
     theme: Theme,
     width: u32,
     height: u32,
     build: impl FnOnce(Theme, &mut gpui::App) -> V,
-) -> impl Fn(u32, u32, Hsla) {
+) -> Probe {
     let mut cx = HeadlessAppContext::with_platform(
         Arc::new(NoopTextSystem::new()),
         Arc::new(crate::assets::Assets),
@@ -70,35 +124,23 @@ fn capture<V: Render + 'static>(
     // GPUI's test window is 2x. Check all four samples per logical pixel,
     // allowing one channel step for float conversion and GPU rounding.
     assert_eq!(image.dimensions(), (width * 2, height * 2));
-    move |x: u32, y: u32, color: Hsla| {
-        let expected = u32::from(Rgba::from(color)).to_be_bytes();
-        for dx in 0..2 {
-            for dy in 0..2 {
-                let actual = image.get_pixel(x * 2 + dx, y * 2 + dy).0;
-                assert!(
-                    actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1),
-                    "{:?} {:?} at ({x}, {y}): expected {expected:?}, got {actual:?}",
-                    theme.theme_id, theme.ui.motion
-                );
-            }
-        }
-    }
+    Probe { theme, image }
 }
 
 fn check_controls(mut theme: Theme) {
     theme.ui.motion = MotionPreference::Reduced;
     let probe = capture(theme, 166, 48, |theme, _| Controls(theme));
     // The 64×32 action has rounded corners and a clear gap before the switches.
-    probe(8, 8, theme.background);
-    probe(40, 9, theme.action);
-    probe(40, 38, theme.action);
-    probe(40, 40, theme.background);
-    probe(75, 24, theme.background);
+    probe.at(8, 8, theme.background);
+    probe.at(40, 9, theme.action);
+    probe.at(40, 38, theme.action);
+    probe.at(40, 40, theme.background);
+    probe.at(75, 24, theme.background);
     // Each 35×20 track must expose its own fill opposite the knob.
-    probe(90, 24, theme.toggle_knob);
-    probe(105, 24, theme.text_disabled);
-    probe(133, 24, theme.success);
-    probe(148, 24, theme.toggle_knob);
+    probe.at(90, 24, theme.toggle_knob);
+    probe.at(105, 24, theme.text_disabled);
+    probe.at(133, 24, theme.success);
+    probe.at(148, 24, theme.toggle_knob);
 }
 
 #[test]
@@ -172,23 +214,23 @@ fn sidebar_navigation_transcript_bubble_and_composer_in_every_palette() {
             input: cx.new(|cx| ComposerInput::new(cx).with_text("Add a test")),
         });
         // 28px sidebar items, clear corners, 4px gaps, and a flush pane seam.
-        probe(8, 8, theme.surface);
-        probe(80, 10, theme.session_wash());
-        probe(80, 34, theme.session_wash());
-        probe(80, 37, theme.surface);
-        probe(80, 54, theme.hover_wash());
-        probe(80, 86, theme.surface);
-        probe(159, 22, theme.surface);
-        probe(160, 22, theme.background);
+        probe.at(8, 8, theme.surface);
+        probe.at(80, 10, theme.session_wash());
+        probe.at(80, 34, theme.session_wash());
+        probe.at(80, 37, theme.surface);
+        probe.at(80, 54, theme.hover_wash());
+        probe.at(80, 86, theme.surface);
+        probe.at(159, 22, theme.surface);
+        probe.at(160, 22, theme.background);
         // The sent bubble is right-aligned, rounded and has no outline.
         let bubble = theme
             .background
             .blend(theme.inspector_fill(theme.surface_elevated));
-        probe(200, 30, theme.background);
-        probe(463, 16, theme.background);
-        probe(420, 16, bubble);
-        probe(460, 34, bubble);
-        probe(464, 34, theme.background);
+        probe.at(200, 30, theme.background);
+        probe.at(463, 16, theme.background);
+        probe.at(420, 16, bubble);
+        probe.at(460, 34, bubble);
+        probe.at(464, 34, theme.background);
         // The composer spans the column and keeps its quiet hairline.
         let edge = match theme.mode {
             ThemeMode::Dark => theme.border_strong,
@@ -200,11 +242,14 @@ fn sidebar_navigation_transcript_bubble_and_composer_in_every_palette() {
         // On glass the outer border carries the blur marker; the hairline
         // is an inset child. An opaque composer paints its border directly.
         let inset = u32::from(theme.floating_glass_sigma().is_some());
-        probe(176 + inset, 100, face.blend(edge));
-        probe(320, 82 + inset, face);
-        probe(320, 100, face);
-        probe(320, 122, face);
-        probe(463 - inset, 100, face.blend(edge));
+        // The composer's frame is 0.2px, i.e. 0.4 device pixels, so its outer
+        // column is partial coverage rather than the border colour. The
+        // dedicated frame test measures that coverage; here it only has to be
+        // present and between the border and the face.
+        probe.sub_pixel_edge(176 + inset, 100, edge, face);
+        probe.at(320, 100, face);
+        probe.at(320, 122, face);
+        probe.sub_pixel_edge(463 - inset, 100, edge, face);
     }
 }
 
@@ -230,9 +275,9 @@ fn confirmation_scrim_card_and_destructive_action_in_every_palette() {
         theme.ui.motion = MotionPreference::Reduced;
         let probe = capture(theme, 520, 300, |theme, _| Confirmation(theme));
         let scrim = theme.background.blend(theme.scrim_modal());
-        probe(4, 4, scrim);
-        probe(515, 295, scrim);
-        probe(
+        probe.at(4, 4, scrim);
+        probe.at(515, 295, scrim);
+        probe.at(
             260,
             120,
             scrim.blend(theme.inspector_fill(theme.surface_elevated)),
@@ -242,7 +287,109 @@ fn confirmation_scrim_card_and_destructive_action_in_every_palette() {
             ThemeMode::Light => 0.10,
         };
         let destructive = theme.surface_elevated.blend(theme.error.opacity(alpha));
-        probe(280, 190, destructive);
-        probe(390, 190, destructive);
+        probe.at(280, 190, destructive);
+        probe.at(390, 190, destructive);
     }
+}
+
+/// A frame narrower than one device pixel paints as partial coverage, and a
+/// frame at one device pixel paints solid.
+///
+/// This is the guard for Orbit's `vendor/gpui` patch (`snap_border_widths`).
+/// Upstream clamps every non-zero stroke up to one device pixel, so 0.2px and
+/// 0.5px drew the same solid line; with the patch the shader's inner-edge
+/// antialias turns 0.4 device pixels into 40 % coverage instead. The test
+/// window is 2x, so 0.2px is 0.4 dp and 0.5px is 1.0 dp — the exact comparison
+/// `FrameExt::frame_half` relies on.
+#[test]
+fn a_sub_pixel_frame_covers_less_than_a_half_pixel_frame() {
+    struct Frames;
+    impl Render for Frames {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let square = |width: Pixels, ink: Rgba| {
+                div()
+                    .w(px(12.))
+                    .h(px(12.))
+                    .bg(rgb(0x000000))
+                    .border(width)
+                    .border_color(ink)
+            };
+            // Opaque borders take GPUI's "plain border" strip decomposition; a
+            // translucent border takes the shaped path. Orbit's frames are
+            // translucent, so both paths need to cover a sub-pixel width.
+            let translucent = Rgba {
+                r: 1.,
+                g: 1.,
+                b: 1.,
+                a: 0.5,
+            };
+            div()
+                .size_full()
+                .bg(rgb(0x202020))
+                .p(px(4.))
+                .flex()
+                .gap(px(4.))
+                .child(square(px(0.2), rgb(0xffffff)))
+                .child(square(px(0.5), rgb(0xffffff)))
+                .child(square(px(0.2), translucent))
+        }
+    }
+
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(NoopTextSystem::new()),
+        Arc::new(crate::assets::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    let window = cx
+        .open_window(size(px(56.), px(20.)), |_, cx| {
+            cx.set_global(Theme::for_id(ThemeId::Orbit));
+            cx.new(|_| Frames)
+        })
+        .expect("open headless fixture");
+    let image = cx
+        .capture_screenshot(window.into())
+        .expect("Metal readback");
+    assert_eq!(image.dimensions(), (112, 40), "the test window is 2x");
+
+    // The squares start at 4, 20 and 36pt with a 12pt side, so their left edges
+    // are the device columns at x = 8, 40 and 72. Read the outer column, then
+    // the column just inside it, on the vertical middle.
+    let outer_thin = image.get_pixel(8, 20).0[0];
+    let inner_thin = image.get_pixel(9, 20).0[0];
+    let outer_thick = image.get_pixel(40, 20).0[0];
+    let inner_thick = image.get_pixel(41, 20).0[0];
+    let outer_translucent = image.get_pixel(72, 20).0[0];
+
+    // 1.0 device pixel of white on black is a solid column.
+    assert!(
+        outer_thick >= 250,
+        "a 0.5px frame should fill its device pixel, got {outer_thick}"
+    );
+    // 0.4 device pixels is 40 % coverage: one column at ~102, and nothing spilling
+    // into the next. Without the gpui patch this is 255, identical to 0.5px.
+    assert!(
+        (90..=115).contains(&outer_thin),
+        "a 0.2px frame should paint ~40 % of one device pixel, got {outer_thin}"
+    );
+    assert!(
+        outer_thin < outer_thick,
+        "the sub-pixel frame must be lighter than the half-pixel frame"
+    );
+    assert!(
+        inner_thin <= 4 && inner_thick <= 4,
+        "the frame must not spill inward: thin {inner_thin}, thick {inner_thick}"
+    );
+    // A translucent border takes the shaped path instead of the plain-border
+    // strips; 40 % coverage of a 50 % ink is ~51 of 255.
+    assert!(
+        (44..=58).contains(&outer_translucent),
+        "a translucent 0.2px frame should paint ~20 % of one device pixel, got {outer_translucent}"
+    );
+    // The ratio is what `FRAME_INK` used to approximate, now produced by the
+    // shader: a 0.2px frame is 40 % of a 0.5px frame, not an equal twin.
+    let ratio = f32::from(outer_thin) / f32::from(outer_thick);
+    assert!(
+        (0.35..=0.45).contains(&ratio),
+        "0.2px against 0.5px should be ~0.40 coverage, got {ratio:.3}"
+    );
 }

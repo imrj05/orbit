@@ -2,7 +2,10 @@
 
 use gpui::{Hsla, IntoElement, ParentElement, Pixels, Styled};
 
-use crate::theme::{tokens::frosted_edge, Theme};
+use crate::theme::{
+    tokens::{frosted_edge, FrameExt},
+    Theme,
+};
 
 pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
     /// Preserve a card's hairline while its border channel requests frost.
@@ -11,12 +14,12 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
     /// panel-frosted while menus and dialogs are floating-frosted.
     #[allow(dead_code)]
     fn frosted_card(self, theme: &Theme, border: Hsla, radius: Pixels) -> Self {
-        let el = self.border_1();
-        if let Some(sigma) = theme.glass_sigma() {
-            el.border_color(gpui::backdrop_blur_marker(sigma))
-                .child(frosted_edge(border, radius))
-        } else {
-            el.border_color(border)
+        match theme.glass_sigma() {
+            Some(sigma) => self
+                .border_1()
+                .border_color(gpui::backdrop_blur_marker(sigma))
+                .child(frosted_edge(border, radius)),
+            None => self.frame_half(border),
         }
     }
 
@@ -24,12 +27,12 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
     /// with its own radius): frosts under the floating rule, so it also frosts
     /// the workbench in dark palettes with no wallpaper.
     fn frosted_floating_card(self, theme: &Theme, border: Hsla, radius: Pixels) -> Self {
-        let el = self.border_1();
-        if let Some(sigma) = theme.floating_glass_sigma() {
-            el.border_color(gpui::backdrop_blur_marker(sigma))
-                .child(frosted_edge(border, radius))
-        } else {
-            el.border_color(border)
+        match theme.floating_glass_sigma() {
+            Some(sigma) => self
+                .border_1()
+                .border_color(gpui::backdrop_blur_marker(sigma))
+                .child(frosted_edge(border, radius)),
+            None => self.frame_half(border),
         }
     }
 
@@ -43,6 +46,7 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
         self.rounded(radius)
             .frosted_card(theme, edge, radius)
             .bg(fill)
+            .shadow(theme.card_shadow())
     }
 
     /// A floating card with a caller-owned semantic edge and base surface.

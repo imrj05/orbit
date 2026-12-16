@@ -20,7 +20,7 @@ use gpui::{
 use crate::motion::interactive::Press;
 use crate::motion::{Hover, Hovered};
 use crate::theme::{
-    tokens::{button, ButtonSize, RaisedExt},
+    tokens::{button, ButtonSize, FrameExt, RaisedExt},
     Theme,
 };
 use crate::ui::feedback::spinner;
@@ -119,39 +119,32 @@ fn variant_treatment<E: Styled + StatefulInteractiveElement>(
     };
     match variant {
         ButtonVariant::Primary => el
-            .border_1()
-            .border_color(gpui::transparent_black())
+            .frame_half(gpui::transparent_black())
             .raised(theme.primary(), theme)
             .text_color(theme.primary_foreground()),
         ButtonVariant::Secondary => el
-            .border_1()
-            .border_color(theme.hairline())
+            .frame_half(theme.hairline())
             .raised(theme.control_face(theme.surface_elevated), theme)
             .text_color(theme.text_secondary),
         ButtonVariant::Outline => el
-            .border_1()
-            .border_color(theme.hairline())
+            .frame_half(theme.hairline())
             .raised(theme.control_face(theme.surface_elevated), theme)
             .text_color(theme.text_primary),
         ButtonVariant::Tinted => el
-            .border_1()
-            .border_color(theme.accent.opacity(0.5))
+            .frame_half(theme.accent.opacity(0.5))
             .raised(theme.accent.opacity(0.14), theme)
             .text_color(theme.accent_text),
         ButtonVariant::Danger => el
-            .border_1()
-            .border_color(theme.hairline())
+            .frame_half(theme.hairline())
             .raised(theme.control_face(theme.surface_elevated), theme)
             .text_color(theme.error),
         ButtonVariant::Ghost => el.text_color(theme.text_secondary),
         ButtonVariant::Destructive => el
-            .border_1()
-            .border_color(gpui::transparent_black())
+            .frame_half(gpui::transparent_black())
             .raised(destructive_face(theme, false), theme)
             .text_color(destructive_ink(theme)),
         ButtonVariant::Glass => el
-            .border_1()
-            .border_color(gpui::transparent_black())
+            .frame_half(gpui::transparent_black())
             .raised(theme.overlay, theme)
             .text_color(theme.text_secondary),
     }

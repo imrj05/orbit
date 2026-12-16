@@ -838,32 +838,35 @@ struct Palette {
     syn_operator: u32,
 }
 
-/// Orbit dark: a near-black canvas with panels, the sidebar and the composer
-/// raised a clear step above it, menus and chips a step above those, and
-/// hover → selected → pressed in even neutral steps (a faint cool cast, no
-/// tint you can name). Ink is near-white with a light grey secondary and a
-/// muted level kept for metadata. The ember interaction accent stays, text
-/// selection is an ember-tinted wash, error leans rose so it never reads as
-/// the accent, and primary buttons are white with dark ink. Orbit Azure
-/// carries the blue design.
+/// Orbit dark: a near-black canvas with the sidebar, panels and the composer
+/// separated by a hairline rather than by a fill step, cards one quiet step
+/// above the canvas, and menus and chips a step above those. Hover → pressed
+/// run in even neutral steps a pointer can see (a faint cool cast, no tint you
+/// can name). Ink is near-white with a distinctly dimmer secondary and a muted
+/// level kept for metadata, so hierarchy comes from ink weight rather than
+/// hue. The ember interaction accent stays, rationed to selection, focus, the
+/// caret, links and the active series; text selection is an ember-tinted wash,
+/// success is a muted workbench green that never outshouts the accent, error
+/// leans rose so it never reads as the accent, and primary buttons are white
+/// with dark ink. Orbit Azure carries the blue design.
 const ORBIT: Palette = Palette {
-    background: 0x060606,
-    surface: 0x141316,
-    surface_secondary: 0x19191B,
-    elevated: 0x1E1E21,
+    background: 0x0A0A0B,
+    surface: 0x0D0D0F,
+    surface_secondary: 0x121215,
+    elevated: 0x151518,
     // Hover and pressed are a full step apart from the raised plane and from
     // each other: one level of charcoal is not a state a pointer can see.
-    hover: 0x242427,
-    active: 0x2D2D31,
+    hover: 0x1A1A1E,
+    active: 0x202025,
     selection: 0x3F3029,
     selection_fg: 0xF5F5F6,
-    border: 0x2A2A2E,
-    border_subtle: 0x252528,
+    border: 0x222226,
+    border_subtle: 0x1C1C1F,
     text: 0xF5F5F6,
-    text_secondary: 0xBFBFC2,
-    text_muted: 0x9A9A9F,
-    text_disabled: 0x5A5A5F,
-    success: 0x62C987,
+    text_secondary: 0xA6A6AC,
+    text_muted: 0x8E8E94,
+    text_disabled: 0x55555A,
+    success: 0x4FA97A,
     error: 0xE46C82,
     error_hover: 0xEC8296,
     error_fg: 0x17181C,
@@ -878,11 +881,11 @@ const ORBIT: Palette = Palette {
     action_pressed: 0xE0E0E3,
     action_fg: 0x0E0E10,
     warning: 0xE0B36A,
-    info: 0x7EA6F5,
+    info: 0x6E9AE0,
     assistant_text: 0xEDEDEF,
-    code_bg: 0x0E0E10,
+    code_bg: 0x09090B,
     code_text: 0xEDEDEF,
-    syn_string: 0x62C987,
+    syn_string: 0x4FA97A,
     syn_number: 0xE0B36A,
     syn_function: 0xF5F5F6,
     syn_type: 0xF5F5F6,
@@ -2203,6 +2206,10 @@ impl Theme {
     fn build(mode: ThemeMode, ui: UiPrefs, id: ThemeId, p: Palette) -> Self {
         let text = hex(p.text);
         let accent = hex(p.accent);
+        // Ink washes for painted edges. A control's frame now paints at
+        // `FRAME_WIDTH` (half a pixel), so the alpha carries its weight: the
+        // 1px `overlay_strong` seam and the half-pixel frame on a card read as
+        // the same line, but the frame is one crisp device pixel at 2x.
         let (wash, wash_strong, border_strong, contact) = match mode {
             ThemeMode::Dark => (0.05, 0.09, 0.14, 0.32),
             ThemeMode::Light => (0.06, 0.10, 0.16, 0.10),
@@ -2269,6 +2276,25 @@ impl Theme {
     /// Soft lift for the floating composer: one tight contact layer. The
     /// hairline border carries definition, so no wide ambient here (a
     /// border under a broad shadow reads as a ghost card).
+    /// The soft contact shadow that lifts a card off the page.
+    ///
+    /// Two layers: a tight contact under the edge and a wide ambient falloff.
+    /// On a near-black canvas a shadow only reads as a darkening of the page,
+    /// so the contact layer carries the weight while the ambient one stays wide
+    /// and weak — it deepens the page beside the card instead of outlining it.
+    pub fn card_shadow(self) -> Vec<BoxShadow> {
+        match self.mode {
+            ThemeMode::Dark => vec![
+                crate::theme::tokens::drop_shadow(1., 3., 0.55),
+                crate::theme::tokens::drop_shadow(10., 26., 0.30),
+            ],
+            ThemeMode::Light => vec![
+                crate::theme::tokens::drop_shadow(1., 3., 0.06),
+                crate::theme::tokens::drop_shadow(10., 26., 0.05),
+            ],
+        }
+    }
+
     pub fn composer_shadow(self) -> Vec<BoxShadow> {
         vec![BoxShadow {
             inset: false,

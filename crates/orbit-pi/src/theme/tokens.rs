@@ -65,7 +65,7 @@ pub enum Radius {
     Small,
     /// 6px — compact buttons and list items.
     Medium,
-    /// 9px — standard buttons and input fields.
+    /// 8px — standard buttons and input fields.
     Large,
     /// 12px — panels and elevated surfaces.
     XLarge,
@@ -82,7 +82,7 @@ impl Radius {
             Self::Full => px(9999.),
             Self::Small => px(4.),
             Self::Medium => px(6.),
-            Self::Large => px(9.),
+            Self::Large => px(8.),
             Self::XLarge => px(12.),
         }
     }
@@ -854,7 +854,9 @@ impl ElevationIndex {
     }
 }
 
-fn drop_shadow(offset_y: f32, blur: f32, alpha: f32) -> BoxShadow {
+/// One soft black layer: the shape every elevation and the card's contact
+/// shadow are built from.
+pub(crate) fn drop_shadow(offset_y: f32, blur: f32, alpha: f32) -> BoxShadow {
     BoxShadow {
         inset: false,
         color: hsla(0., 0., 0., alpha),
@@ -1022,13 +1024,37 @@ fn elevated<E: Styled + ParentElement>(
 /// as a ring on top of that fill: the quad's border channel is carrying the
 /// blur request, so its border colour is spoken for.
 pub(crate) fn frosted_edge(color: Hsla, radius: Pixels) -> impl IntoElement {
+    // The visible frame of a frosted surface — the composer, a popover, a
+    // dialog — is the same sub-pixel line as a plain card's: `FRAME_WIDTH`.
     div()
         .absolute()
         .inset_0()
         .rounded(radius)
-        .border_1()
+        .border(FRAME_WIDTH)
         .border_color(color)
 }
+
+/// The frame width of a card, button, input or composer, in logical pixels.
+///
+/// A fifth of a pixel is 0.4 device pixels at 2× — below one physical pixel, so
+/// the quad shader paints it as partial coverage rather than a whole-pixel line.
+/// That needs Orbit's gpui patch in `vendor/gpui/src/window.rs`
+/// (`snap_border_widths`): upstream clamps every non-zero stroke up to one
+/// device pixel, which is why 0.2pt and 0.5pt used to draw the same line. Layout
+/// still snaps to device pixels, so only the painted ring goes sub-pixel.
+/// [`BORDER_WIDTH`] keeps the 1px channel that region seams, pane edges and blur
+/// requests use.
+pub const FRAME_WIDTH: Pixels = px(0.2);
+
+/// A sub-pixel frame at the ink the caller gives it. A symmetric border, so a
+/// centred label does not move.
+pub(crate) trait FrameExt: Styled + Sized {
+    fn frame_half(self, color: Hsla) -> Self {
+        self.border(FRAME_WIDTH).border_color(color)
+    }
+}
+
+impl<E: Styled> FrameExt for E {}
 
 // ── Motion (`ui/src/styles/animation.rs`) ───────────────────────────────
 
@@ -1223,7 +1249,7 @@ mod tests {
         for theme in [Theme::dark(), theme_with(20., 120)] {
             assert_eq!(Radius::Small.px(&theme), px(4.));
             assert_eq!(Radius::Medium.px(&theme), px(6.));
-            assert_eq!(Radius::Large.px(&theme), px(9.));
+            assert_eq!(Radius::Large.px(&theme), px(8.));
             assert_eq!(Radius::XLarge.px(&theme), px(12.));
             assert_eq!(Radius::Full.px(&theme), px(9999.));
         }
@@ -1277,7 +1303,7 @@ mod tests {
         assert!(close(ButtonSize::Default.height(&theme), 22.));
         assert!(close(ButtonSize::Medium.height(&theme), 28.));
         assert!(close(Radius::Small.px(&theme), 4.));
-        assert!(close(Radius::Large.px(&theme), 9.));
+        assert!(close(Radius::Large.px(&theme), 8.));
         assert!(close(tooltip::max_width(&theme), 288.));
         assert!(close(HeadlineSize::Small.px(&theme), 16.));
     }
@@ -1335,7 +1361,7 @@ mod tests {
         let theme = default_theme();
         assert!(close(panel::RADIUS.px(&theme), 12.));
         assert!(close(modal::radius(&theme), 16.));
-        assert!(close(input::RADIUS.px(&theme), 9.));
+        assert!(close(input::RADIUS.px(&theme), 8.));
         assert_eq!(input::composer_radius(&theme), px(12.));
         assert_eq!(list_item::RADIUS, Radius::Medium);
     }
@@ -1387,7 +1413,7 @@ mod tests {
             let theme = Theme::for_id(id);
             assert!(close(Radius::Small.px(&theme), 4.), "{id:?}");
             assert!(close(Radius::Medium.px(&theme), 6.), "{id:?}");
-            assert!(close(Radius::Large.px(&theme), 9.), "{id:?}");
+            assert!(close(Radius::Large.px(&theme), 8.), "{id:?}");
             assert!(close(Radius::XLarge.px(&theme), 12.), "{id:?}");
             assert!(close(TextSize::XSmall.px(&theme), 11.), "{id:?}");
             assert_eq!(

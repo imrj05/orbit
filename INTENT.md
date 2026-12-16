@@ -1116,7 +1116,7 @@ Shared Settings and Usage boards use the page-scoped floating material: dark
 boards can frost the workbench without wallpaper, while full-window wallpaper
 and accessibility preferences continue to control the fallback.
 
-The shared workbench geometry uses 6px compact controls and rows, 9px standard
+The shared workbench geometry uses 6px compact controls and rows, 8px standard
 controls, 12px cards and 16px dialogs (fixed; the Corner rounding setting was removed in #166). Floating surfaces use
 soft shadows alongside their existing contrast-controlled frost and opaque
 fallbacks; the semantic palette roles remain unchanged.
@@ -2033,7 +2033,7 @@ the product; the per-item detail lives in AGENTS.md.
 | P2 | Data layer: serde models, sessions/catalog/workbench clients | ✅ Shipped |
 | P3 | Core chat: transcript, streaming, markdown, composer, tools, diff | ✅ Shipped (stream veil + explicit ≤8.3 Hz pipeline open) |
 | P4 | Workbench pages + settings persistence | ✅ Shipped (plus Explorer/Files, terminal, Git/GitHub, localization, updater) |
-| P5 | Mermaid + a11y | ◐ Native flowchart rendering + code-block fallback for the rest + reduce-motion shipped; other diagram types, screen-reader labeling open; focus rings are deliberately not painted (keyboard focus still moves) |
+| P5 | Mermaid + a11y | ◐ Native flowchart rendering + code-block fallback for the rest + reduce-motion shipped; other diagram types and screen-reader labeling open; keyboard focus now paints a 2px `focus_ring` edge on buttons and switches (WCAG 2.4.11), tree rows still unpainted |
 | P6 | Tests, perf harness, packaging/notarization, CI | ◐ Unit/live tests, 10k perf test, signed `.app`/DMG, CI shipped; on-device scroll benchmark + streaming edge coverage open |
 
 Transcript Markdown export is available from each settled response's footer and,

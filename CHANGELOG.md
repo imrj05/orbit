@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Keyboard focus is now visible. A control that holds keyboard focus paints its reserved edge in `focus_ring` at 2px, through GPUI's `focus_visible`, so a pointer press paints nothing and geometry does not change. Buttons, icon buttons and the switch are covered; the ring is near-white (18:1 on the canvas) and clears WCAG 1.4.11's 3:1.
+
+### Changed
+
+- Standard buttons and input fields now take an 8px corner, so the control ramp sits on one 4px grid (4 / 6 / 8 / 12 / 16). `Radius::Large` was 9px. Nothing else re-keys: panels (12px), dialogs (16px) and the chat composer (12px) each resolve from their own token.
+- The default dark palette, **Orbit**, was retuned toward a quieter ramp: the canvas lifts to `#0A0A0B` and its panels sit a hairline above it (`#0D0D0F`) instead of a fill step, cards drop to `#121215`, and the surface ramp spans nine lightness points instead of seventeen. Secondary ink dims from `#BFBFC2` to `#A6A6AC` and muted ink from `#9A9A9F` to `#8E8E94`, so hierarchy comes from ink weight rather than colour. Hover and pressed keep a visible step off the raised plane, and every palette contrast floor still holds. The status green dims from `#62C987` to `#4FA97A` (and code strings with it) and `info` from `#7EA6F5` to `#6E9AE0`, so a near-monochrome workbench is no longer outshouted by its own success colour.
+- Cards, buttons, inputs and the composer now paint a 0.2px frame (`FRAME_WIDTH`), while region seams, pane edges and dividers stay 1px and cards gain a soft contact shadow (`Theme::card_shadow`), two layers, so a card lifts off the near-black page. 0.2px is below one device pixel at 2x, so it needs a vendored gpui patch: upstream clamps every non-zero stroke up to a whole device pixel, which made 0.2px and 0.5px the same line. `snap_border_widths` now keeps the fractional width and both quad shaders paint it as partial coverage; layout still snaps, so only the painted ring is sub-pixel. Light palettes are unchanged.
+
 ### Fixed
 
 - Editing or promoting a queued message no longer silently drops screenshots from other messages. Orbit leaves the queue untouched when it cannot safely replay attachments.
