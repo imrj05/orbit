@@ -224,8 +224,9 @@ existing components before creating a new primitive.
 
 ## Icon policy
 
-- Orbit's UI icons are primarily embedded **HugeIcons free stroke-rounded SVGs**
-  in `crates/orbit-pi/assets/icons/` (MIT). The directory's `LICENSE.md` also
+- Orbit's UI icons are primarily embedded **Tabler Icons outline SVGs, redrawn
+  at a 1.5px stroke** (Tabler's default is 2px) in `crates/orbit-pi/assets/icons/`
+  (MIT). New icons from the set must take the same 1.5 stroke. The directory's `LICENSE.md` also
   identifies `zsh.svg`, `bash.svg` and `fish.svg` as Simple Icons (CC0).
   Check each asset's provenance, license and attribution requirements rather than
   assuming one license covers the directory. `crates/orbit-pi/src/assets.rs`
@@ -234,7 +235,7 @@ existing components before creating a new primitive.
 - File glyphs use a bundled Nerd Fonts symbols face; provider and tool assets
   live in icon subdirectories. Keep brand marks faithful instead of forcing them
   into the generic UI icon style.
-- Prefer a consistent stroke-rounded visual weight, optical alignment and
+- Prefer a consistent 1.5px round-cap stroke weight, optical alignment and
   semantic theme colors. Use `IconSize` or `ButtonSize::icon_size` rather than
   choosing an unrelated size; validate legibility at actual rendered sizes.
 - Icon-only actions require an accessible name and keyboard behavior; record

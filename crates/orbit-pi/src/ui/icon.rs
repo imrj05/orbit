@@ -25,7 +25,7 @@ fn icon_hover_ink(color: Hsla) -> Hsla {
     }
 }
 
-/// Render an embedded HugeIcons SVG tinted with the given color.
+/// Render an embedded Tabler Icons SVG tinted with the given color.
 ///
 /// `flex_none` is load-bearing: an SVG defaults to `flex-shrink: 1`, so in a
 /// flex row beside wide text it collapses to zero width (the "icons render

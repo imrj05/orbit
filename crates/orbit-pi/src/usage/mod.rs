@@ -17,8 +17,8 @@
 //!
 //! The data tables and the timeline plot are drawn with GPUI's own elements —
 //! `div`, `canvas` and the app's theme — so they read exactly like the rest of
-//! the surface. The page is one continuous read: Summary, Usage over time,
-//! Breakdown, Records, Daily activity.
+//! the surface. The page is one continuous read: spend and trends, records,
+//! detailed metrics, model spotlight, breakdown and daily activity.
 
 pub mod aggregate;
 pub mod chart;
@@ -29,6 +29,7 @@ pub mod heatmap;
 pub mod model;
 pub mod page;
 pub mod sparkline;
+mod spend;
 pub mod table;
 pub mod view;
 

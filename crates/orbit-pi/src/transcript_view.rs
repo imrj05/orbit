@@ -11981,7 +11981,7 @@ fn toggle_index(set: &Rc<RefCell<HashSet<usize>>>, ix: usize) {
     }
 }
 
-/// The leading glyph for a tool card — a HugeIcons stroke-rounded SVG from
+/// The leading glyph for a tool card — a Tabler Icons outline SVG from
 /// `assets/icons/tools/`. Tools are grouped by the kind of work so a turn
 /// scans by shape: explore (read/search/find/list), mutate (edit/write),
 /// execute (bash), delegate (task/skill/mcp/web), and a wrench fallback so

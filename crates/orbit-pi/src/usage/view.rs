@@ -85,7 +85,7 @@ use crate::ui::tooltip::Tooltip;
 
 /// Inner column width for a data surface (§58): wide enough for a full table,
 /// narrow enough that the eye does not have to travel a metre.
-pub(super) const CONTENT_MAX_W: f32 = 1180.;
+pub(super) const CONTENT_MAX_W: f32 = 1300.;
 /// The spotlight's figure column, beside its bars.
 const SPOTLIGHT_FIGURES_W: f32 = 248.;
 /// How many other models the spotlight offers one click away.
@@ -812,21 +812,19 @@ impl UsagePage {
 
         let skip_list = std::env::var("ORBIT_USAGE_SKIP").unwrap_or_default();
         let skip = |name: &str| skip_list.split(',').any(|n| n == name);
-        // One continuous read: the board, the trend, the audit, then the long
-        // view — the section selectors inside each card do the narrowing the
-        // old page tabs used to. The year calendar closes the page: it reads a
-        // fixed twelve months, so it would contradict the range chip if it led.
+        // Keep the record explorer close to the chart it explains.
         div()
             .w_full()
             .flex()
             .flex_col()
             .gap(DynamicSpacing::Base20.px(&theme))
             // DEBUG-PERF (temporary): drop sections named in ORBIT_USAGE_SKIP.
-            .when(!skip("summary"), |d| d.child(self.summary_card(snapshot, theme, kpi_cols, cx)))
             .when(!skip("activity"), |d| d.child(self.activity_section(snapshot, theme, cx)))
+            .when(!skip("summary"), |d| d.child(self.overview_stats(snapshot, theme)))
+            .when(!skip("details"), |d| d.child(self.details_section(snapshot, theme, window, cx)))
+            .when(!skip("summary"), |d| d.child(self.summary_card(snapshot, theme, kpi_cols, cx)))
             .when(!skip("spotlight"), |d| d.children(self.spotlight_section(theme, kpi_cols < 4, cx)))
             .when(!skip("breakdown"), |d| d.child(self.breakdown_section(snapshot, theme, if kpi_cols >= 4 { 4 } else { 2 }, cx)))
-            .when(!skip("details"), |d| d.child(self.details_section(snapshot, theme, window, cx)))
             .when(!skip("daily"), |d| d.child(self.daily_section(snapshot, theme, cx)))
             .into_any_element()
     }
@@ -920,43 +918,128 @@ impl UsagePage {
         .into_any_element()
     }
 
-    /// Usage over time as one card: the trend chart and its data table.
     fn activity_section(
         &self,
         snapshot: &UsageSnapshot,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let metric = self.metric();
-        let latency_metric = self.latency_metric();
-        let by = snapshot.series.granularity.label();
-        let meta = match metric {
-            ChartMetric::Cost => tr!(
-                "usage.total_by",
-                value = format::cost(metric.total(&snapshot.summary.totals)),
-                by = by
-            ),
-            ChartMetric::Latency => tr!(
-                "usage.per_bucket",
-                value = latency_metric.label().to_lowercase(),
-                by = by
-            ),
-            _ => tr!(
-                "usage.total_by",
-                value = format::compact(metric.total(&snapshot.summary.totals) as u64),
-                by = by
-            ),
-        };
+        use crate::ui::style::surface::SurfaceExt;
+        let wide = px(self.main_width()) >= theme.ui_px(1080.);
+        div()
+            .w_full()
+            .flex()
+            .when(!wide, |row| row.flex_col())
+            .gap(DynamicSpacing::Base16.px(&theme))
+            .child(
+                div()
+                    .id("usage-activity")
+                    .debug_selector(|| "usage-activity".into())
+                    .min_w_0()
+                    .when(wide, |plot| plot.flex_1())
+                    .board_surface(&theme, theme.surface_elevated)
+                    .p(DynamicSpacing::Base20.px(&theme))
+                    .child(self.trend_body(snapshot, theme, cx)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .when(wide, |panel| panel.w(theme.ui_px(420.)))
+                    .child(super::spend::card(self, snapshot, theme, cx)),
+            )
+            .into_any_element()
+    }
 
-        section(
-            "usage-activity",
-            &tr!("usage.over_time"),
-            None,
-            Some(meta),
-            None,
-            self.trend_body(snapshot, theme, cx),
-            theme,
-        )
+    fn overview_stats(&self, snapshot: &UsageSnapshot, theme: Theme) -> AnyElement {
+        use crate::ui::style::surface::SurfaceExt;
+        let summary = &snapshot.summary;
+        let totals = &summary.totals;
+        let latency = &snapshot.latency;
+        let stats = [
+            (
+                tr!("usage.metric_total_tokens"),
+                format::compact(totals.tokens.total),
+                totals.tokens_per_request().map(|avg| {
+                    tr!(
+                        "usage.sub_avg_per_request",
+                        value = format::compact(avg as u64)
+                    )
+                }),
+            ),
+            (
+                tr!("usage.metric_requests"),
+                format::count(totals.requests),
+                Some(format!(
+                    "{}: {}",
+                    tr!("usage.stat_failed"),
+                    format::count(totals.errors)
+                )),
+            ),
+            (
+                tr!("usage.metric_cache_hit_rate"),
+                snapshot
+                    .cache
+                    .hit_rate
+                    .map(format::percent)
+                    .unwrap_or_else(|| "—".into()),
+                snapshot
+                    .previous
+                    .as_ref()
+                    .and_then(|p| p.totals.cache_hit_rate())
+                    .map(|rate| {
+                        format!(
+                            "{}: {}",
+                            tr!("usage.previous_period"),
+                            format::percent(rate)
+                        )
+                    }),
+            ),
+            (
+                tr!("usage.metric_avg_response"),
+                totals
+                    .avg_duration_ms()
+                    .map(format::duration_ms)
+                    .unwrap_or_else(|| "—".into()),
+                latency.has_percentiles().then(|| {
+                    format!(
+                        "{}: {}",
+                        tr!("usage.stat_p95_response"),
+                        format::duration_ms(latency.p95_ms as f64)
+                    )
+                }),
+            ),
+            (
+                tr!("usage.stat_sessions"),
+                format::count(summary.sessions),
+                Some(format!(
+                    "{}: {}",
+                    tr!("usage.tab_workspaces"),
+                    format::count(summary.workspaces)
+                )),
+            ),
+        ];
+        div()
+            .w_full()
+            .board_surface(&theme, theme.surface_elevated)
+            .flex()
+            .flex_wrap()
+            .children(
+                stats
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (label, value, detail))| {
+                        div()
+                            .flex_1()
+                            .min_w(theme.ui_px(166.))
+                            .p(DynamicSpacing::Base16.px(&theme))
+                            .when(i > 0, |cell| {
+                                cell.border_l_1().border_color(theme.hairline())
+                            })
+                            .child(stat_tile(label, value, detail, &theme))
+                    }),
+            )
+            .into_any_element()
     }
 
     /// One model read on its own: the range's top model unless the user
@@ -1968,9 +2051,7 @@ impl UsagePage {
 
     // ── trend ──────────────────────────────────────────────────────────────
 
-    /// The trend: one area chart across several measures, with the metric
-    /// switcher and the chart's data table in its own body. The Usage over
-    /// time card supplies the frame.
+    /// Keep the primary metrics visible and disclose comparison and style controls together.
     fn trend_body(
         &self,
         snapshot: &UsageSnapshot,
@@ -1988,22 +2069,107 @@ impl UsagePage {
             .filter(|option| !option.available(&snapshot.summary))
             .map(|option| option.as_str())
             .collect();
-        let tabs = segmented(
-            "usage-metric",
-            &ChartMetric::ALL,
-            metric,
-            |option| option.label(),
-            |option| option.as_str(),
-            |option| option.available(&snapshot.summary),
-            true,
-            theme,
-            {
-                let entity = cx.entity();
-                move |option, _, cx| {
-                    entity.update(cx, |page, cx| page.set_metric(option, cx));
-                }
-            },
-        );
+        let page = cx.entity();
+        let metric_tabs = |prefix, choices: &[ChartMetric]| {
+            segmented(
+                prefix,
+                choices,
+                metric,
+                |option| option.label(),
+                |option| option.as_str(),
+                |option| option.available(&snapshot.summary),
+                true,
+                theme,
+                {
+                    let entity = page.clone();
+                    move |option, _, cx| {
+                        entity.update(cx, |page, cx| page.set_metric(option, cx));
+                    }
+                },
+            )
+        };
+        let entity = cx.entity();
+        let header = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(DynamicSpacing::Base08.px(&theme))
+            .child(
+                div()
+                    .text_size(TextSize::Large.px(&theme))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(metric.label()),
+            )
+            .child(div().ml_auto().child(metric_tabs(
+                "usage-metric",
+                &[
+                    ChartMetric::Cost,
+                    ChartMetric::Tokens,
+                    ChartMetric::Requests,
+                ],
+            )))
+            .child(
+                Button::keyed("usage-chart-options", ButtonVariant::Ghost)
+                    .label(tr!("worktree.page.advanced"))
+                    .on_click(&theme, move |_, _, cx| {
+                        entity.update(cx, |page, cx| {
+                            page.chart_options_open = !page.chart_options_open;
+                            cx.notify();
+                        });
+                    }),
+            );
+
+        let totals = &snapshot.summary.totals;
+        let value = match metric {
+            ChartMetric::Cost => format::cost(totals.cost_usd),
+            ChartMetric::Latency => format::duration_ms(snapshot.latency.avg_ms),
+            _ => format::compact(metric.total(totals) as u64),
+        };
+        let partial = metric == ChartMetric::Cost && totals.priced_requests < totals.requests;
+        let comparison = if partial {
+            Some(format!(
+                "{} {}/{}",
+                tr!("usage.priced"),
+                totals.priced_requests,
+                totals.requests
+            ))
+        } else {
+            snapshot
+                .previous
+                .as_ref()
+                .filter(|p| {
+                    metric != ChartMetric::Cost || p.totals.priced_requests == p.totals.requests
+                })
+                .and_then(|_| snapshot.delta(metric).pct)
+                .map(|pct| tr!("usage.delta_vs_previous", delta = format::delta(Some(pct))))
+        };
+        let mut headline = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(DynamicSpacing::Base12.px(&theme))
+            .text_color(theme.text_muted)
+            .text_size(TextSize::Small.px(&theme))
+            .child(
+                div()
+                    .text_color(theme.text_primary)
+                    .text_size(theme.ui_px(36.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(value),
+            )
+            .children(comparison);
+        if let Some(avg) = chart::cost_average(&snapshot.series)
+            .filter(|_| metric == ChartMetric::Cost && self.chart_style() == ChartStyle::Bars)
+        {
+            headline = headline.child(div().ml_auto().child(format!(
+                "{}: {} / {}",
+                tr!("usage.latency_average"),
+                format::cost(avg),
+                snapshot.series.granularity.label()
+            )));
+        }
 
         // Latency register selector (§20): only offered when the window has
         // enough observations for percentiles to be meaningful.
@@ -2026,45 +2192,51 @@ impl UsagePage {
             )
         });
 
-        // The metric switcher sits in the body, above the plot: a row of
-        // selectors under a heading reads as controls, and no eight-way
-        // switcher can overflow a 42px header on a narrow column.
-        let selectors = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(DynamicSpacing::Base08.px(&theme))
-            .flex_wrap()
-            .child(tabs)
-            .children(latency_selector)
-            .child(
-                // Trailing group: the two ways to read the line against
-                // something — one slice against the total, or the window
-                // before.
-                div()
-                    .ml_auto()
-                    .flex()
-                    .items_center()
-                    .gap(DynamicSpacing::Base08.px(&theme))
-                    .children(self.compare_control(snapshot, theme, cx))
-                    .children(self.highlight_control(snapshot, theme, cx))
-                    .child(segmented(
-                        "usage-chart-style",
-                        &ChartStyle::ALL,
-                        self.chart_style(),
-                        |style| style.label(),
-                        |style| style.as_str(),
-                        |_| true,
-                        true,
-                        theme,
-                        {
-                            let entity = cx.entity();
-                            move |style, _, cx| {
-                                entity.update(cx, |page, cx| page.set_chart_style(style, cx));
-                            }
-                        },
-                    )),
-            );
+        let selectors = self.chart_options_open.then(|| {
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .flex_wrap()
+                .child(metric_tabs(
+                    "usage-volume",
+                    &[ChartMetric::Input, ChartMetric::Output, ChartMetric::Cache],
+                ))
+                .child(metric_tabs(
+                    "usage-reliability",
+                    &[ChartMetric::Latency, ChartMetric::Errors],
+                ))
+                .children(latency_selector)
+                .child(
+                    // Trailing group: the two ways to read the line against
+                    // something — one slice against the total, or the window
+                    // before.
+                    div()
+                        .ml_auto()
+                        .flex()
+                        .items_center()
+                        .gap(DynamicSpacing::Base08.px(&theme))
+                        .children(self.compare_control(snapshot, theme, cx))
+                        .children(self.highlight_control(snapshot, theme, cx))
+                        .child(segmented(
+                            "usage-chart-style",
+                            &ChartStyle::ALL,
+                            self.chart_style(),
+                            |style| style.label(),
+                            |style| style.as_str(),
+                            |_| true,
+                            true,
+                            theme,
+                            {
+                                let entity = cx.entity();
+                                move |style, _, cx| {
+                                    entity.update(cx, |page, cx| page.set_chart_style(style, cx));
+                                }
+                            },
+                        )),
+                )
+        });
 
         let hover = self.hover_bucket();
         let entity = cx.entity();
@@ -2113,7 +2285,9 @@ impl UsagePage {
             .flex()
             .flex_col()
             .gap(DynamicSpacing::Base12.px(&theme))
-            .child(selectors)
+            .child(header)
+            .child(headline)
+            .children(selectors)
             .children(self.chart_legend(snapshot, theme))
             .child(chart::timeline(
                 "usage-timeline",
@@ -2139,11 +2313,11 @@ impl UsagePage {
                 on_hover,
                 on_select,
             ));
-        if snapshot.latency.samples > 0 {
+        if metric == ChartMetric::Latency && snapshot.latency.samples > 0 {
             content = content.child(self.latency_line(snapshot, theme));
         }
         let reason = unavailable_reason(&unavailable);
-        if !reason.is_empty() {
+        if self.chart_options_open && !reason.is_empty() {
             content = content.child(
                 div()
                     .text_size(TextSize::Small.px(&theme))
@@ -3344,47 +3518,59 @@ impl UsagePage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tab = self.detail_tab();
-        // Each tab says how many rows it holds, so the choice is informed
-        // before it is made.
-        let counts = [
-            snapshot.sessions.len(),
-            snapshot.buckets.rows.len(),
-            snapshot.errors.rows.len(),
-        ];
-        let tabs = segmented(
-            "usage-detail-tab",
-            &DetailTab::ALL,
-            tab,
-            |choice| {
+        let tabs = div()
+            .flex()
+            .flex_wrap()
+            .gap(DynamicSpacing::Base08.px(&theme))
+            .children(DetailTab::ALL.into_iter().map(|choice| {
+                let active = choice == tab;
                 let count = match choice {
-                    DetailTab::Sessions => counts[0],
-                    DetailTab::Daily => counts[1],
-                    DetailTab::Failures => counts[2],
+                    DetailTab::Sessions => Some(snapshot.sessions.len()),
+                    DetailTab::Daily => None,
+                    DetailTab::Failures => Some(snapshot.errors.rows.len()),
                 };
-                div()
+                let label = div()
                     .flex()
                     .items_center()
                     .gap(DynamicSpacing::Base06.px(&theme))
+                    .text_size(TextSize::Default.px(&theme))
+                    .text_color(if active {
+                        theme.text_primary
+                    } else {
+                        theme.text_secondary
+                    })
+                    .when(active, |label| label.font_weight(FontWeight::MEDIUM))
                     .child(choice.label())
-                    .child(
+                    .children(count.map(|count| {
                         div()
                             .font(num_font())
                             .text_size(TextSize::Small.px(&theme))
                             .text_color(theme.text_muted)
-                            .child(format::count(count as u64)),
-                    )
-            },
-            |choice| choice.as_str(),
-            |_| true,
-            true,
-            theme,
-            {
+                            .child(format::count(count as u64))
+                    }));
                 let entity = cx.entity();
-                move |choice, _, cx| {
-                    entity.update(cx, |page, cx| page.set_detail_tab(choice, cx));
-                }
-            },
-        );
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(DynamicSpacing::Base04.px(&theme))
+                    .child(
+                        Button::new(
+                            format!("usage-detail-tab-{}", choice.as_str()),
+                            ButtonVariant::Ghost,
+                        )
+                        .leading(label)
+                        .on_click(&theme, move |_, _, cx| {
+                            entity.update(cx, |page, cx| page.set_detail_tab(choice, cx));
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(2.))
+                            .when(active, |line| line.bg(theme.text_primary)),
+                    )
+            }));
         // Tabs lead and the table's own controls trail, on one row — the
         // reference layout for a filterable list.
         let tabs_row = |search: AnyElement, columns: AnyElement| {
@@ -3401,7 +3587,8 @@ impl UsagePage {
                         .flex()
                         .items_center()
                         .gap(DynamicSpacing::Base08.px(&theme))
-                        .child(div().w(px(240.)).flex().child(search))
+                        .min_w_0()
+                        .child(div().w(px(205.)).min_w_0().flex().child(search))
                         .child(columns),
                 )
         };
@@ -3511,15 +3698,24 @@ impl UsagePage {
             }
         };
 
-        section(
-            "usage-details",
-            &tr!("usage.records"),
-            None,
-            Some(meta),
-            None,
-            content,
-            theme,
-        )
+        use crate::ui::style::surface::SurfaceExt;
+        div()
+            .id("usage-details")
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .board_surface(&theme, theme.surface_elevated)
+            .p(DynamicSpacing::Base12.px(&theme))
+            .gap(DynamicSpacing::Base08.px(&theme))
+            .child(content)
+            .child(
+                div()
+                    .text_size(TextSize::Small.px(&theme))
+                    .text_color(theme.text_muted)
+                    .child(format!("{} · {meta}", tr!("usage.records"))),
+            )
+            .into_any_element()
     }
 
     /// The sessions search field, as it appears in the details header.
@@ -3541,7 +3737,7 @@ impl UsagePage {
         // table — is the scroller. Pagination already caps how many rows land
         // here.
         let visible_rows = result.rows.len().max(3) as f32;
-        let table_h = ROW_H * visible_rows + HEADER_H;
+        let table_h = Self::SESSION_ROW_H * visible_rows + HEADER_H;
         let footer = self.pagination_footer(result, theme, cx);
 
         let (columns, keys) = self.session_columns();
@@ -3659,15 +3855,17 @@ impl UsagePage {
 
     // ── column plans ───────────────────────────────────────────────────────
 
-    /// Session columns plus their sort keys (the trailing affordance is not
-    /// sortable). Widths come from the plan, overridden by any divider drag.
+    const SESSION_ROW_H: f32 = 44.;
+
+    /// Cost and Open are display-only; the other columns retain their sort keys.
     fn session_columns(&self) -> (Vec<Column>, Vec<Option<SessionSort>>) {
         // Room the table steals for its scrollbar, hairlines and cell padding.
         const CHROME: f32 = 48.;
         const GAPS: f32 = 12.;
         const TITLE_MIN: f32 = 180.;
         const OPEN_W: f32 = 38.;
-        let budget = (self.table_width() - CHROME).max(360.);
+        let cost_w = self.col_width(TableKind::Sessions, "cost", 96.);
+        let budget = (self.table_width() - CHROME - cost_w).max(360.);
         let hidden = self.hidden_columns();
         let (sort, desc) = self.session_sort_state();
 
@@ -3675,17 +3873,17 @@ impl UsagePage {
         // hidden by the user on request).
         let plan: [(SessionSort, f32, bool); 12] = [
             (SessionSort::Title, 0., false),
-            (SessionSort::Workspace, 110., false),
+            (SessionSort::Workspace, 136., false),
             (SessionSort::Provider, 110., false),
-            (SessionSort::Model, 156., false),
+            (SessionSort::Model, 184., false),
+            (SessionSort::Duration, 104., false),
+            (SessionSort::Requests, 92., true),
+            (SessionSort::Errors, 82., true),
             (SessionSort::Started, 88., true),
-            (SessionSort::Duration, 92., false),
-            (SessionSort::Requests, 92., false),
             (SessionSort::Input, 70., true),
             (SessionSort::Output, 76., true),
             (SessionSort::Cache, 72., true),
-            (SessionSort::Tokens, 82., false),
-            (SessionSort::Errors, 82., false),
+            (SessionSort::Tokens, 96., false),
         ];
         let keep: Vec<(SessionSort, f32, bool)> = plan
             .into_iter()
@@ -3713,8 +3911,8 @@ impl UsagePage {
         let title_default = (budget - running - OPEN_W - GAPS).clamp(TITLE_MIN, 460.);
         // `CHROME` already leaves this table its slack; the title fills it.
 
-        let mut columns = Vec::with_capacity(keep.len() + 1);
-        let mut keys = Vec::with_capacity(keep.len() + 1);
+        let mut columns = Vec::with_capacity(keep.len() + 2);
+        let mut keys = Vec::with_capacity(keep.len() + 2);
         for (key, default, optional) in keep {
             if optional && !keep_optional.contains(&key) {
                 continue;
@@ -3743,6 +3941,12 @@ impl UsagePage {
             columns.push(column);
             keys.push(Some(key));
         }
+        columns.push(
+            Column::new("cost", tr!("usage.metric_cost"))
+                .width(cost_w)
+                .numeric(),
+        );
+        keys.push(None);
         // The trailing affordance: no header label, no sorting, fixed width.
         columns.push(Column::new("open", "").width(OPEN_W));
         keys.push(None);
@@ -3934,8 +4138,8 @@ impl UsagePage {
         for (ix, row) in rows.iter().enumerate() {
             let last = ix + 1 == rows.len();
             let mut line = table_row(columns, last, &theme)
+                .h(px(Self::SESSION_ROW_H))
                 .id(("usage-session-row", ix))
-                .group("usage-row")
                 .when(selected == Some(row.session), |line| {
                     line.bg(theme.selected_wash())
                 })
@@ -3958,16 +4162,22 @@ impl UsagePage {
                 });
             for (col_ix, column) in columns.iter().enumerate() {
                 let cell = match keys.get(col_ix).copied().flatten() {
-                    // The title carries its context on a second line, so the
-                    // workspace and provider need no columns of their own.
                     Some(SessionSort::Title) => two_line_cell(
                         column,
                         None,
                         row.title.clone(),
-                        Some(session_context(row)),
+                        session_context(row, keys),
                         theme,
                     ),
                     Some(key) => session_cell(row, key, theme, column),
+                    None if column.id == "cost" => {
+                        let (cost, ink) = if row.totals.priced_requests > 0 {
+                            (format::cost(row.totals.cost_usd), theme.text_primary)
+                        } else {
+                            ("—".to_owned(), theme.text_muted)
+                        };
+                        text_cell(column, cost, ink, theme)
+                    }
                     None => open_session_cell(row.session, entity.clone(), theme, column),
                 };
                 line = line.child(cell);
@@ -4301,7 +4511,17 @@ fn session_cell(row: &SessionRow, key: SessionSort, theme: Theme, column: &Colum
         SessionSort::Title => (row.title.clone(), theme.text_primary),
         SessionSort::Workspace => (row.workspace.clone(), theme.text_secondary),
         SessionSort::Provider => (row.provider.clone(), theme.text_secondary),
-        SessionSort::Model => (row.top_model.clone(), theme.text_secondary),
+        SessionSort::Model => {
+            let mark = (!row.provider.is_empty()).then(|| {
+                icon_dyn(
+                    provider_icon(&row.provider),
+                    IconSize::Medium.px(&theme),
+                    provider_mark_color(&row.provider, &theme, theme.text_secondary),
+                )
+                .into_any_element()
+            });
+            return two_line_cell(column, mark, row.top_model.clone(), None, theme);
+        }
         SessionSort::Started => (
             super::model::bucket_label(row.ended_ms, Granularity::Day),
             theme.text_muted,
@@ -4339,17 +4559,20 @@ fn session_cell(row: &SessionRow, key: SessionSort, theme: Theme, column: &Colum
     text_cell(column, text, color, theme)
 }
 
-/// A session's context line: where it ran and on whose models.
-fn session_context(row: &SessionRow) -> String {
-    [row.workspace.as_str(), row.provider.as_str()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ")
+/// Keep hidden workspace/provider details under the title without repeating visible cells.
+fn session_context(row: &SessionRow, keys: &[Option<SessionSort>]) -> Option<String> {
+    let context = [
+        (SessionSort::Workspace, row.workspace.as_str()),
+        (SessionSort::Provider, row.provider.as_str()),
+    ]
+    .into_iter()
+    .filter_map(|(key, label)| (!label.is_empty() && !keys.contains(&Some(key))).then_some(label))
+    .collect::<Vec<_>>()
+    .join(" · ");
+    (!context.is_empty()).then_some(context)
 }
 
-/// The trailing affordance: open this session in the chat surface. Hidden
-/// until its row is hovered, so thirteen rows do not ship thirteen arrows.
+/// The trailing affordance opens this session in the chat surface.
 fn open_session_cell(
     session: u16,
     page: Entity<UsagePage>,
@@ -4366,19 +4589,17 @@ fn open_session_cell(
         .child(
             IconButton::new(
                 SharedString::from(format!("usage-open-{session}")),
-                "icons/arrow-up-right.svg",
+                "icons/chevron-right.svg",
             )
-            .variant(IconButtonVariant::Glass)
+            .variant(IconButtonVariant::Ghost)
+            .ink(theme.text_muted)
             .tip(tr!("usage.ctx_open_session"))
             .on_mouse_down(&theme, move |_, window, cx| {
                 // Do not let the row's own click handler also fire: this
                 // is a jump to another surface, not a scope change.
                 cx.stop_propagation();
                 page.update(cx, |page, cx| page.open_session(window, cx, session));
-            })
-            // Revealed on row hover.
-            .opacity(0.)
-            .group_hover("usage-row", |style| style.opacity(1.)),
+            }),
         )
         .into_any_element()
 }

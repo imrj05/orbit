@@ -516,6 +516,7 @@ impl OrbitApp {
                     self.title_generation = None;
                     self.runtime.alive = false;
                     self.runtime.exited = true;
+                    self.new_task_request = None;
                     self.abort_requested = false;
                     self.abort_sent_at = None;
                     self.auth.on_disconnect();
@@ -1088,6 +1089,45 @@ impl OrbitApp {
         refresh_sessions: &mut bool,
         cx: &mut Context<Self>,
     ) {
+        // An earlier session's state or history must not refill the blank page.
+        if self.new_task_request.is_some()
+            && matches!(command, "get_state" | "get_messages" | "switch_session")
+        {
+            return;
+        }
+        if command == "new_session" {
+            if self.new_task_request.as_deref() != Some(id) {
+                return;
+            }
+            self.new_task_request = None;
+            let cancelled = data.and_then(|d| d.get("cancelled")).and_then(Value::as_bool)
+                == Some(true);
+            if !success || cancelled {
+                // pi may still be on the previous session. Keep the draft,
+                // but disconnect rather than letting a retry send there.
+                self.drop_client();
+                if cancelled {
+                    self.toast_info(tr!("status.cancelled"));
+                } else {
+                    self.on_command_failure(command, error, cx);
+                }
+                cx.notify();
+                return;
+            }
+            self.clear_error_from(command);
+            *refresh_sessions = true;
+            self.default_model_armed = true;
+            if let Some(file) = data
+                .and_then(|d| d.get("sessionFile"))
+                .and_then(Value::as_str)
+            {
+                self.adopt_session_file(PathBuf::from(file));
+            }
+            self.send(CommandBody::GetState, "get_state");
+            self.refresh_catalogs();
+            cx.notify();
+            return;
+        }
         // Provider-auth commands are handled here so success/failure and the
         // no-payload replies (`auth.cancel`) never fall through the
         // data-required branch below.
@@ -1559,34 +1599,6 @@ impl OrbitApp {
                     self.refresh_catalogs();
                     self.probe_auth();
                 }
-            }
-            "new_session" => {
-                if !self.busy {
-                    self.execution = SessionExecution::default();
-                }
-                self.transcript.clear();
-                self.current_title = None;
-                self.reset_session_name(cx);
-                self.current_session_path = None;
-                self.added = 0;
-                self.removed = 0;
-                self.context = None;
-                self.session_usage = None;
-                // Widgets belong to the process that sent them.
-                self.extension_widgets.clear();
-                self.reset_turns(cx);
-                self.reset_queue();
-                self.sync_review_context(cx);
-                *refresh_sessions = true;
-                // A fresh session is born on the default model; `set_model`
-                // is pushed once `get_state` reports the new id (see
-                // `apply_default_model`).
-                self.default_model_armed = true;
-                if let Some(file) = data.get("sessionFile").and_then(Value::as_str) {
-                    self.adopt_session_file(PathBuf::from(file));
-                }
-                self.send(CommandBody::GetState, "get_state");
-                self.refresh_catalogs();
             }
             // `clear_queue` echoes the text it dropped so Escape can put it
             // back in the composer (docs' interactive-Esc behavior).

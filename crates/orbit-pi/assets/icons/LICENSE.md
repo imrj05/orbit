@@ -1,6 +1,15 @@
-UI icons from HugeIcons (https://hugeicons.com) — free stroke-rounded set.
-License: MIT (https://github.com/hugeicons/hugeicons/blob/main/LICENSE.md).
-Unlimited personal and commercial use; no attribution required.
+UI icons (this directory and `tools/`) from Tabler Icons 3.59.0
+(https://tabler.io/icons), outline set, redrawn at a 1.5px stroke instead of
+Tabler's default 2px. `star-filled.svg` is from the filled set.
+License: MIT (https://github.com/tabler/tabler-icons/blob/main/LICENSE),
+Copyright (c) 2020-2026 Paweł Kuna.
+
+`expand-all.svg` is Tabler's `fold` with its arrows reversed, so it mirrors
+`collapse-all.svg`. `stop-run.svg` composes Tabler's circle and rounded-square
+primitives (an outlined stop inside a ring). Both are Orbit's own derivatives,
+same license as the rest of Orbit. The `thinking-*.svg` level meter (four
+bars with faint unlit tracks, and a spark for Max and Auto) is drawn by Orbit
+in the same stroke style, same license.
 
 `zsh.svg`, `bash.svg`, and `fish.svg` are the shell marks from Simple Icons
 (https://simpleicons.org), recolored to `currentColor` so they tint like every
@@ -9,5 +18,5 @@ The PowerShell and Windows marks are absent from Simple Icons (withdrawn under
 its trademark policy), so those shells fall back to `terminal.svg`.
 
 `stop-square.svg` is Orbit's own: a plain filled rounded square for the
-composer's Stop control (the HugeIcons free set has only the outlined square,
-which Orbit uses to mean *failed*). Same license as the rest of Orbit.
+composer's Stop control (`stop.svg`, the outlined rounded square, means
+*failed*). Same license as the rest of Orbit.

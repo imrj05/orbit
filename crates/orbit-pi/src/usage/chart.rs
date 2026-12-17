@@ -39,6 +39,29 @@ type HoverFn = Rc<dyn Fn(Option<usize>, &mut Window, &mut App)>;
 /// The page's select callback: the bucket that was clicked (§9).
 type SelectFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
+/// Idle buckets count as zero, but cannot establish pricing on their own.
+fn bucket_cost(totals: &super::aggregate::Totals) -> Option<f64> {
+    if totals.requests == 0 {
+        Some(0.)
+    } else {
+        (totals.priced_requests > 0 && totals.cost_usd.is_finite()).then_some(totals.cost_usd)
+    }
+}
+
+pub(super) fn cost_average(series: &TimeSeries) -> Option<f64> {
+    let mut sum = 0.;
+    let mut count = 0;
+    let mut priced = false;
+    for point in &series.points {
+        if let Some(cost) = bucket_cost(&point.totals) {
+            priced |= point.totals.priced_requests > 0;
+            sum += cost;
+            count += 1;
+        }
+    }
+    priced.then(|| sum / count as f64)
+}
+
 /// The plotted value of one bucket. Latency is the only metric whose register
 /// is user-switchable (§20); everything else reads straight off the totals.
 pub fn point_value(
@@ -46,7 +69,11 @@ pub fn point_value(
     latency_metric: LatencyMetric,
     point: &super::aggregate::SeriesPoint,
 ) -> f64 {
-    if metric == ChartMetric::Latency {
+    if metric == ChartMetric::Cost {
+        // format::cost renders a missing measurement as a dash, including
+        // in the slice and previous-period rows.
+        bucket_cost(&point.totals).unwrap_or(f64::NAN)
+    } else if metric == ChartMetric::Latency {
         latency_metric
             .value(&point.latency)
             .or_else(|| point.totals.avg_duration_ms())
@@ -141,8 +168,19 @@ pub fn timeline(
         .map(|slice| plotted(slice.series, metric, latency_metric));
     // The previous window on the same bucket positions, as a dashed line.
     let previous = previous.filter(|earlier| earlier.points.len() == values.len());
-    let earlier: Option<Vec<f64>> =
-        previous.map(|earlier| plotted(earlier, metric, latency_metric));
+    let spend = metric == ChartMetric::Cost && style == ChartStyle::Bars;
+    let earlier: Option<Vec<f64>> = previous.map(|earlier| {
+        if spend {
+            // Keep gaps in the comparison stroke instead of dipping to zero.
+            earlier
+                .points
+                .iter()
+                .map(|point| point_value(metric, latency_metric, point))
+                .collect()
+        } else {
+            plotted(earlier, metric, latency_metric)
+        }
+    });
     // The percentile envelope describes the total; with a slice on top it
     // would read as the slice's, so it steps aside.
     let band: Vec<Option<(f64, f64)>> = series
@@ -169,9 +207,14 @@ pub fn timeline(
     let hover = hover.filter(|ix| *ix < values.len());
     let selected = selected.filter(|ix| *ix < values.len());
     let count = values.len();
-    let accent = highlight
-        .as_ref()
-        .map_or(theme.text_secondary, |slice| slice.color);
+    let accent = highlight.as_ref().map_or(
+        if spend {
+            theme.accent
+        } else {
+            theme.text_secondary
+        },
+        |slice| slice.color,
+    );
 
     // X labels: one every `tick_margin` buckets, so names never collide.
     let tick_margin = if count <= MAX_X_LABELS {
@@ -276,6 +319,8 @@ pub fn timeline(
             // A bar lights up under the pointer (or while it is the selected
             // scope) instead of carrying a marker dot.
             hover.or(selected),
+            if spend { cost_average(series) } else { None },
+            theme.accent_text,
             accent,
             theme.text_muted,
             theme.hairline(),
@@ -341,6 +386,8 @@ fn plot_canvas(
     max: f64,
     style: ChartStyle,
     emphasis: Option<usize>,
+    average: Option<f64>,
+    peak_color: Hsla,
     accent: Hsla,
     ink: Hsla,
     grid: Hsla,
@@ -387,8 +434,14 @@ fn plot_canvas(
             // Horizontal control tangents keep each segment within its endpoints,
             // including at peaks and valleys, without inventing extra extrema.
             let trace = |path: &mut PathBuilder, values: &[f64]| {
-                path.move_to(at(x_at(0), y_at(values[0])));
-                for i in 1..n {
+                for i in 0..n {
+                    if !values[i].is_finite() {
+                        continue;
+                    }
+                    if i == 0 || !values[i - 1].is_finite() {
+                        path.move_to(at(x_at(i), y_at(values[i])));
+                        continue;
+                    }
                     let x0 = x_at(i - 1);
                     let x1 = x_at(i);
                     let (a, b) = curve_controls(x0, y_at(values[i - 1]), x1, y_at(values[i]));
@@ -441,7 +494,14 @@ fn plot_canvas(
                     // the bucket under the pointer at full strength. The
                     // previous window stays a dashed line over the bars.
                     let slot = width / n as f32;
-                    let bars = bar_geometry(slot);
+                    let mut bars = bar_geometry(slot);
+                    let peak = if average.is_some() {
+                        bars.radius = (bars.width / 2.).min(6.);
+                        let highest = values.iter().copied().fold(0., f64::max);
+                        values.iter().position(|v| *v == highest)
+                    } else {
+                        None
+                    };
                     let has_overlay = overlay.as_ref().is_some_and(|o| o.len() == n);
                     for (i, value) in values.iter().enumerate() {
                         let lit = emphasis == Some(i);
@@ -449,6 +509,8 @@ fn plot_canvas(
                             (true, true) => ink.opacity(0.55),
                             (true, false) => ink.opacity(0.32),
                             (false, true) => accent,
+                            (false, false) if peak == Some(i) => peak_color,
+                            (false, false) if average.is_some() => accent.opacity(0.88),
                             (false, false) => accent.opacity(0.62),
                         };
                         paint_bar(window, at, x_at(i), bars, y_at(*value), plot_h, color);
@@ -461,6 +523,14 @@ fn plot_canvas(
                                 accent.opacity(0.78)
                             };
                             paint_bar(window, at, x_at(i), bars, y_at(*value), plot_h, color);
+                        }
+                    }
+                    if let Some(average) = average {
+                        let mut rule = PathBuilder::stroke(px(1.)).dash_array(&[px(7.), px(4.)]);
+                        rule.move_to(at(0., y_at(average)));
+                        rule.line_to(at(width, y_at(average)));
+                        if let Ok(path) = rule.build() {
+                            window.paint_path(path, ink);
                         }
                     }
                     if let Some(Ok(path)) = earlier_line.map(|path| path.build()) {
@@ -1025,7 +1095,10 @@ fn readout(
             ));
         }
         ChartMetric::Cost => {
-            rows.push((tr!("usage.stat_cost"), format::cost(totals.cost_usd)));
+            rows.push((
+                tr!("usage.stat_cost"),
+                format::cost(point_value(metric, latency_metric, bucket)),
+            ));
             rows.push((tr!("usage.metric_requests"), format::exact(totals.requests)));
             rows.push((tr!("usage.priced"), format::exact(totals.priced_requests)));
         }
@@ -1181,6 +1254,39 @@ fn readout_row(label: &str, value: &str, theme: Theme) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spend_counts_idle_and_free_buckets_but_not_unpriced_activity() {
+        use crate::usage::{
+            aggregate::{SeriesPoint, Totals},
+            model::Granularity,
+        };
+
+        let bucket = |requests, priced_requests, cost_usd| SeriesPoint {
+            start_ms: 0,
+            label: String::new(),
+            stamp: String::new(),
+            totals: Totals {
+                requests,
+                priced_requests,
+                cost_usd,
+                ..Default::default()
+            },
+            latency: Default::default(),
+        };
+        let mut series = TimeSeries {
+            granularity: Granularity::Day,
+            points: vec![bucket(1, 0, 0.), bucket(0, 0, 0.)],
+        };
+        assert_eq!(cost_average(&series), None);
+        let cost = |i| point_value(ChartMetric::Cost, LatencyMetric::Average, &series.points[i]);
+        assert_eq!(format::cost(cost(0)), "—");
+        assert_eq!(format::cost(cost(1)), "$0.00");
+        series.points.push(bucket(1, 1, 0.));
+        assert_eq!(cost_average(&series), Some(0.));
+        series.points.push(bucket(2, 1, 12.));
+        assert_eq!(cost_average(&series), Some(4.));
+    }
 
     #[test]
     fn band_runs_do_not_bridge_missing_buckets() {

@@ -196,6 +196,8 @@ impl OrbitApp {
     /// `get_state`) *before* [`probe_auth`](Self::probe_auth), so the slow
     /// provider-auth/quota probes never queue in front of the session load.
     pub(super) fn adopt_client(&mut self, client: PiClient) {
+        self.new_task_spawn = None;
+        self.new_task_request = None;
         self.clear_error_from("account_profiles");
         self.runtime = RuntimeStatus {
             started_at: Some(Instant::now()),
@@ -218,6 +220,8 @@ impl OrbitApp {
 
     /// Tear down the active pi process (dropping `PiClient` kills the child).
     pub(super) fn drop_client(&mut self) {
+        self.new_task_spawn = None;
+        self.new_task_request = None;
         self.leave_remote_recovery();
         self.account_clone_pending = false;
         if self.execution.status().is_in_progress() {
@@ -639,7 +643,7 @@ impl OrbitApp {
             self.reconnect_remote(cx);
             return;
         }
-        if self.client.is_some() {
+        if self.client.is_some() || self.new_task_spawn.is_some() {
             return;
         }
         let cwd = self
@@ -683,7 +687,7 @@ impl OrbitApp {
         if self.rewind_transition_pending(cx) {
             return;
         }
-        if self.client.is_none() {
+        if self.client.is_none() && self.new_task_spawn.is_none() {
             return;
         }
         self.drop_client();

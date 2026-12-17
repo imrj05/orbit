@@ -384,6 +384,9 @@ pub(crate) use crate::ui::dialog::{ModalFocus, ReturnFocus};
 
 pub struct OrbitApp {
     client: Option<PiClient>,
+    // New Session opens the editor before the process and RPC are ready.
+    new_task_spawn: Option<gpui::Task<()>>,
+    new_task_request: Option<String>,
     /// The app-control relay host paired with `client`: created with a local
     /// pi, moved with it into and out of `ParkedSession`, and dropped (which
     /// revokes every grant) whenever the client is dropped or replaced.
@@ -2769,6 +2772,8 @@ impl OrbitApp {
         });
         let mut app = Self {
             client,
+            new_task_spawn: None,
+            new_task_request: None,
             #[cfg(target_os = "macos")]
             computer,
             #[cfg(target_os = "macos")]

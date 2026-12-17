@@ -16,8 +16,11 @@ A live session — streaming transcript, tool rows, and the composer:
 
 ![A completed Orbit session: the agent's summary of the open-in options change and a Changed 3 files card with per-file line counts, above the composer.](marketing/public/screens/session.png)
 
-Usage — requests, tokens, cost, and cache, read from your own sessions; point at any
-summary sparkline to read that day across the whole row. Usage over time draws bars (or an
+Usage opens with a trend and a cost breakdown by model, provider or workspace.
+The dashed line on cost bars shows average spend per bucket. The session table
+shows cost alongside tokens. Choose **Advanced** for more metrics, comparisons
+and chart styles. Below the records, point at any summary sparkline to read
+that bucket across the whole row. Usage over time draws bars (or an
 area), a **Model spotlight** card reads your top model on its own, and Breakdown ranks models,
 workspaces, providers and tools as tiles with their change against the previous period.
 Models share vivid, distinct colors across breakdown bars, table swatches, the spotlight
@@ -41,6 +44,8 @@ slots; catalog additions/removals can reassign them):
 ## Features
 
 **Chat and transcript**
+
+- **New session** (⌘N) opens the composer immediately. Type while pi starts; Send becomes available when pi confirms the new session.
 
 - Command disclosures and contextual controls animate without moving log text. Reduce Motion switches directly to the final state.
 
@@ -329,7 +334,7 @@ Orbit leans on a lot of other people's work. The full license texts ship in
 
 **Icons**
 
-- [HugeIcons](https://hugeicons.com) (MIT): the interface icon set.
+- [Tabler Icons](https://tabler.io/icons) (MIT): the interface icon set.
 - [Simple Icons](https://simpleicons.org) (CC0-1.0): the zsh, bash, and fish
   marks on terminal tabs.
 - [Nerd Fonts Symbols Only](https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/NerdFontsSymbolsOnly)

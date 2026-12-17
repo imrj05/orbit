@@ -217,15 +217,15 @@ and modals read `DynamicSpacing` / `TextSize` / `Radius` / `ButtonSize`, and it 
 gpui spacing utility left; only bespoke geometry remains (avatar / dot / toggle sizes, fixed
 panel and modal widths). The Usage page and its `chart` / `heatmap` / `table` / `filters` /
 `tooltip` / `sparkline` modules are likewise on the token scales for spacing, type, and radius;
-only their chart / table geometry is bespoke. The page itself is one continuous read — Daily
-activity (the trailing-year calendar), Summary, Usage over time, Model spotlight, Breakdown, Records — with each
+only their chart / table geometry is bespoke. The page itself is one continuous read — trend
+and spend shares, metrics, Records, Summary, Model spotlight, Breakdown, Daily activity — with each
 section's selector inside its card rather than a page-level Simple | Details switch. The
 Summary board is a row of KPI cards with a 40px line each (the bklit KPI-sparkline recipe):
 the four figures read the range at rest, and pointing at any line points the whole row at that
 bucket — figure, date, change, and secondary line — with the line drawn in on first paint,
 morphed when the range changes, and highlighted (no hover animation) where the pointer reads. Usage over time draws **Bars** (the
 default) or **Area** (`ChartStyle`, persisted as `chart_style` in `~/.orbit-pi/usage.json`): bars
-use neutral ink for totals, a highlighted slice is drawn from
+use the accent for cost and neutral ink for other totals, a highlighted slice is drawn from
 the same baseline inside the total's quiet-ink bars, and the previous window stays a dashed line.
 The **Model spotlight** card (`aggregate::model_spotlight`, one pass over the requests) reads the
 range's top model — or one picked from its "Also used" links, kept for the session only — as a
@@ -978,6 +978,10 @@ legacy app today:
     as keyboard/mouse surfaces (⌘P palette, shortcuts), not only through menus.
 
 ### Implementation status (living)
+
+- **Usage spend overview.** The trend and cost ring share the filtered snapshot and stack on narrow panes. Cost is the first-run metric; unavailable selections fall back to tokens or requests without overwriting preferences. Cost bars mark the peak and average (idle buckets count, unpriced activity does not). The ring ranks known costs independently of token rank, combining the tail as Other. Session rows show known cost, with a dash for unavailable pricing. Advanced reveals the remaining metrics, comparison, highlight and style controls.
+
+- **New session responsiveness.** The sidebar button, workspace + and ⌘N reset the view before pi replies. Idle local sessions reuse pi; a running session stays parked while the replacement process launches on the background executor. Navigation cancels adoption. Send stays disabled until the matching `new_session` succeeds, and cancellation or failure keeps the draft separate from the old process.
 
 - **Sidebar attention section.** Docked between the session list and the footer, a **Needs you** section lists four queues in urgency order — *Waiting on you* (approval or question), *Failed* (unread), *Needs review* (unread result) and *Running* — each with its status-lane glyph and a count. Counts are read from each session's `StatusLane` by the rule its row paints with (`app/attention.rs`), so they never disagree with the glyphs; they are taken before search or the filter narrows the list, and follow the archived filter. Only non-empty queues show; with nothing waiting the section is absent. Clicking a queue turns the list into a flat list of that queue's sessions (the same flat path search uses; reordering is off), plus the open session, so a row opened from the queue — which clears its unread mark — does not vanish under the pointer. Clicking the queue again, Escape in the sidebar, or the empty state's **Show all sessions** gives the full list back. **Show Next Attention Queue** in the command palette steps through the non-empty queues, then back to all. The filter is transient and never persisted. Local sessions only: an SSH host's rows carry status only for its active session, so they are not counted. Covered by `attention::` tests and `sidebar_attention_tests`, which draws the real view and checks the painted list and keyboard navigation narrow together (the first build filtered navigation but painted every session). The section docks *below* the list, not above it: it comes and goes as runs start and settle, and above the list that moved every session row by its height — the first live test opened the wrong session three times. The list is top-anchored, so below it the section moves only the list's bottom edge; `the_section_appearing_does_not_move_the_session_list` pins the list head's position.
 - **Sidebar footer spend line.** Under the attention section the footer reads **Today $7.71 · 26.4M** — today's cost and tokens folded from the usage index (`menubar::spend_summary`, pi's own per-request records), cached on the index's scan time and the local day so a frame never walks the requests twice. A cost that missed some requests' prices is shown as a floor (`≥`), and a day with no priced request shows tokens alone rather than `$0.00` (`spend_figures`, unit-tested). The line opens Usage, replacing the footer's Usage icon; Git (with its activity dot) and Settings stay on the right, with no divider. Trusting pi's truth: before the first scan lands, and whenever pi is offline or reconnecting, the left side is the runtime status instead. To feed it, the usage index scans once at launch on its scanner thread and is re-marked stale on session-store writes while the sidebar is open (the page's existing rate limit), not only while Usage is open.

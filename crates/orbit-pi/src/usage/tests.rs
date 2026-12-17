@@ -16,6 +16,19 @@ use super::page::{
 use super::table::{FailureRow, FailureSort};
 
 #[test]
+fn spend_selection_falls_back_only_while_prices_are_missing() {
+    let mut summary = super::aggregate::UsageSummary::default();
+    summary.totals.requests = 2;
+    let selected = ChartMetric::Cost;
+    assert_eq!(selected.for_summary(&summary), ChartMetric::Requests);
+    summary.totals.tokens.total = 100;
+    assert_eq!(selected.for_summary(&summary), ChartMetric::Tokens);
+    summary.totals.priced_requests = 1;
+    assert_eq!(selected.for_summary(&summary), ChartMetric::Cost);
+    assert_eq!(ChartMetric::Tokens.for_summary(&summary), ChartMetric::Tokens);
+}
+
+#[test]
 fn model_colors_follow_provider_and_raw_id_not_scan_order_or_display_label() {
     let identities = [
         ("z-provider", "shared"),
@@ -279,6 +292,56 @@ fn day_start(ms: i64) -> i64 {
 
 fn scope(index: &UsageIndex, range: DateRange) -> UsageSnapshot {
     UsageSnapshot::compute(index, &UsageFilter::new(range))
+}
+
+#[gpui::test]
+fn spend_overview_stacks_only_in_narrow_panes(cx: &mut gpui::TestAppContext) {
+    use super::page::UsagePage;
+    use crate::theme::{Theme, ThemeId};
+    use gpui::{point, prelude::*, px, size};
+
+    let now = anchor();
+    let mut fixture = Fixture::default();
+    let session = fixture.session("/tmp/orbit", "Usage", now - 3600000, vec![]);
+    fixture.request_full(
+        session,
+        ("anthropic", "sonnet"),
+        now - 60000,
+        100,
+        50,
+        0,
+        0,
+        Some(2.),
+        Some(1000),
+        Outcome::Stop,
+    );
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    let (page, cx) = cx.add_window_view(|_, cx| {
+        let mut page = UsagePage::new(cx);
+        page.load_fixture(
+            fixture.build(),
+            DateRange::for_preset(RangePreset::Last7, now),
+        );
+        page
+    });
+    for width in [1300., 760.] {
+        cx.update(|_, cx| page.update(cx, |page, cx| page.set_main_width(width, cx)));
+        let _ = cx.draw(point(px(0.), px(0.)), size(px(width), px(1200.)), |_, _| {
+            page.clone().into_element()
+        });
+        let plot = cx.debug_bounds("usage-activity").unwrap();
+        let ring = cx.debug_bounds("usage-spend").unwrap();
+        // The test window centers the content column. Check its span, not
+        // absolute screen coordinates.
+        assert_eq!(ring.right() - plot.left(), px(width - super::view::PAGE_PAD));
+        if width > 1000. {
+            assert!(plot.right() < ring.left());
+            assert_eq!(plot.top(), ring.top());
+        } else {
+            assert!(plot.bottom() < ring.top());
+            assert_eq!(plot.left(), ring.left());
+        }
+    }
 }
 
 #[test]

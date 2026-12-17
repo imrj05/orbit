@@ -4866,7 +4866,7 @@ impl OrbitApp {
         let running = self.is_running();
         // The same rule `submit_as` uses: text, images, or a collapsed paste
         // all make a sendable message.
-        let has_payload = self.send_has_payload(cx);
+        let has_payload = !self.new_task_pending() && self.send_has_payload(cx);
         let mut row = div()
             .flex()
             .items_center()

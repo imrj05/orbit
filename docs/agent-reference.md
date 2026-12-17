@@ -133,7 +133,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         ~/.orbit-pi/wallpapers/library/ (read-only, never bundled), cached
                         240×150 thumbnails, and the debounced folder watch
   src/workspace_logo.rs workspace logo lookup for the new-task folder field (conventional paths, `.orbit-pi/icon.*` override, folder glyph fallback)
-  src/workspace_mark.rs per-workspace sidebar mark: curated HugeIcons + semantic tints, persisted in workspaces.json
+  src/workspace_mark.rs per-workspace sidebar mark: curated Tabler icons + semantic tints, persisted in workspaces.json
   src/worktree.rs       Git worktree lifecycle: `WorktreeManager` (list/create/remove/move/lock/unlock/prune/repair), porcelain parsing, name validation, worktree root + `.orbit/worktree.json`
   src/worktree_setup.rs optional worktree setup script: resolution, `ORBIT_ROOT_PATH`/`ORBIT_WORKTREE_PATH`, captured stdout/stderr/exit code (async host in app/worktrees.rs)
   src/right_dock.rs     the Subagents dock's entry model (no Review entry), per session on the
@@ -235,7 +235,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/subagent.rs       the delegation card's pure half: parses the `subagent/1` details payload leniently and exposes the run's facts (live activity, counts, usage, elapsed); unknown shapes degrade to the generic activity card
   src/bundled_extensions.rs  materializes the bundled pi extensions (quota bridge + access guard + auto-title + workflow + subagents) under `~/.orbit-pi/`, spawns every session with `--extension`, and exports the entry points as `ORBIT_BUNDLED_EXTENSIONS` for child sessions
   src/commit_message.rs one-shot, tool-free `pi -p` conventional-commit generation
-  assets/icons/         HugeIcons SVGs (MIT) + provider brand marks
+  assets/icons/         Tabler Icons SVGs (MIT, 1.5px stroke) + provider brand marks
   assets/fonts/         SymbolsNerdFont-Regular.ttf
   assets/wallpapers/    bundled built-in backgrounds (2560 px JPEGs) + thumbs/ (240 px) + CREDITS.md
   assets/app-icon.png   512px app mark (from assets/icons/logo-icon.png)

@@ -236,6 +236,10 @@ impl OrbitApp {
     }
 
     pub(super) fn submit_as(&mut self, text: String, mode: SendMode, cx: &mut Context<Self>) {
+        // Keep the entire draft intact until pi confirms the new session.
+        if self.new_task_pending() {
+            return;
+        }
         if self.remote_detached() {
             self.toast_warning(tr!("remote.transport_disconnected"));
             return;
@@ -797,6 +801,8 @@ impl OrbitApp {
     /// leaving it active would let the incoming `adopt_client` overwrite — and
     /// kill — a live run on the next switch (issue #46).
     pub(super) fn park_active_session(&mut self) {
+        self.new_task_spawn = None;
+        self.new_task_request = None;
         self.account_clone_pending = false;
         // The remote supervisor, not the outgoing SSH bridge, owns this run.
         if self.supervised_run.is_some() {
@@ -1367,12 +1373,7 @@ impl OrbitApp {
             self.begin_new_task(cwd, window, cx);
             return;
         }
-        self.close_surfaces_for_new_task(cx);
-        self.swap_to_new_task_draft(cx);
-        self.current_session_path = None;
-        self.send(CommandBody::NewSession, "new_session");
-        window.focus(&self.input.read(cx).focus_handle(cx), cx);
-        cx.notify();
+        self.reuse_for_new_task(window, cx);
     }
 
     /// Start a GitHub task without sending it or discarding either draft.
@@ -1431,7 +1432,7 @@ impl OrbitApp {
         if self.rewind_transition_pending(cx) {
             return;
         }
-        if self.account_clone_pending {
+        if self.account_clone_pending || self.new_task_pending() {
             return;
         }
         if self.send(CommandBody::CloneSession, "clone") {
@@ -1463,12 +1464,7 @@ impl OrbitApp {
         // in flight is parked instead, so `new_session` never aborts it; a
         // dead process (or a different workspace) always needs its own.
         if self.current_workspace.as_ref() == Some(&cwd) && self.can_reuse_session() {
-            self.close_surfaces_for_new_task(cx);
-            self.swap_to_new_task_draft(cx);
-            self.current_session_path = None;
-            self.send(CommandBody::NewSession, "new_session");
-            window.focus(&self.input.read(cx).focus_handle(cx), cx);
-            cx.notify();
+            self.reuse_for_new_task(window, cx);
             return;
         }
         self.begin_new_task(cwd, window, cx);
@@ -1509,6 +1505,90 @@ impl OrbitApp {
             self.drop_client();
         }
 
+        self.reset_new_task(cx);
+        if !self.workspaces.contains(&cwd) {
+            self.add_workspace(cwd.clone(), cx);
+        }
+        if self.current_workspace.as_ref() == Some(&cwd) {
+            self.sync_review_context(cx);
+        } else {
+            self.set_current_workspace(cwd.clone(), cx);
+        }
+        self.restore_composer_draft(None, cx);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
+        cx.notify();
+
+        let cwd = self.current_workspace.clone().unwrap_or(cwd);
+        let decision = self.project_trust_for(&cwd);
+        self.prompt_for_unknown_trust(&cwd, decision);
+        let approved = decision.is_trusted();
+        let launch = self.prepare_local_pi(&cwd, true, approved);
+        // Dropping the foreground task on navigation cancels adoption, even
+        // when the next task starts in the very same directory.
+        self.new_task_spawn = Some(cx.spawn(async move |this, cx| {
+            let spawned = cx
+                .background_executor()
+                .spawn(async move { launch.and_then(|launch| launch()) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.new_task_spawn = None;
+                if app.current_workspace.as_ref() != Some(&cwd)
+                    || app.remote.is_some()
+                    || app.client.is_some()
+                    || app.account_switching
+                    || app.project_trust_for(&cwd).is_trusted() != approved
+                {
+                    cx.notify();
+                    return;
+                }
+                match spawned {
+                    Ok(local) => {
+                        let client = local.install(app);
+                        app.adopt_client(client);
+                        app.mcp_stamp = app.mcp.fingerprint_for(Some(&cwd));
+                        app.request_new_task();
+                        if app.client.is_some() {
+                            app.refresh_catalogs();
+                            app.probe_auth();
+                            app.set_status(tr!("session.new_session"));
+                        }
+                    }
+                    Err(err) => {
+                        let message = tr!("runtime.pi_spawn_failed", error = err);
+                        app.runtime.error = Some(message.clone());
+                        app.set_error_from("account_profiles", message);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn new_task_pending(&self) -> bool {
+        self.new_task_spawn.is_some() || self.new_task_request.is_some()
+    }
+
+    fn reuse_for_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_surfaces_for_new_task(cx);
+        if self.new_task_request.is_none() {
+            self.swap_to_new_task_draft(cx);
+            self.reset_new_task(cx);
+            self.sync_review_context(cx);
+            self.request_new_task();
+        }
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn request_new_task(&mut self) {
+        self.new_task_request = self.send_tracked(CommandBody::NewSession, "new_session");
+        if self.new_task_request.is_none() {
+            // Never allow the blank composer to send into the previous chat.
+            self.drop_client();
+        }
+    }
+
+    fn reset_new_task(&mut self, cx: &mut Context<Self>) {
         self.execution = SessionExecution::default();
         self.busy = false;
         self.transcript.clear();
@@ -1518,6 +1598,8 @@ impl OrbitApp {
         self.added = 0;
         self.removed = 0;
         self.context = None;
+        self.session_usage = None;
+        self.extension_widgets.clear();
         self.reset_turns(cx);
         self.reset_queue();
         // A brand-new task starts unscoped (Build) and waits for its own id:
@@ -1528,33 +1610,6 @@ impl OrbitApp {
         self.workflow_mode = WorkflowMode::default();
         self.remote = None;
         self.supervised_run = None;
-        self.add_workspace(cwd.clone(), cx);
-        self.set_current_workspace(cwd.clone(), cx);
-        // The New Task page has no file — its draft lives in its own slot.
-        self.restore_composer_draft(None, cx);
-
-        // A new task from ⌘N is local: remote tasks start from a host row in
-        // the folder picker.
-        let spawned = self.spawn_pi(&cwd, true);
-        match spawned {
-            Ok(client) => {
-                self.adopt_client(client);
-                self.mcp_stamp = self.mcp.fingerprint_for(Some(&cwd));
-                self.send(CommandBody::NewSession, "new_session");
-                self.refresh_catalogs();
-                // Capability probes queue after the new-session request.
-                self.probe_auth();
-                self.set_status(tr!("session.new_session"));
-            }
-            Err(err) => {
-                let message = tr!("runtime.pi_spawn_failed", error = err);
-                self.client = None;
-                self.runtime.error = Some(message.clone());
-                self.set_error_from("account_profiles", message);
-            }
-        }
-        window.focus(&self.input.read(cx).focus_handle(cx), cx);
-        cx.notify();
     }
 
     /// Open the OS folder picker and start (or restart) the task in the

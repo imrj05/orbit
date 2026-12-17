@@ -3582,7 +3582,7 @@ fn workspace_picker_width(theme: &Theme) -> Pixels {
 }
 
 /// The icon-and-color picker shown in place of the workspace menu: a row of
-/// semantic tint dots over a grid of curated HugeIcons. Picking either writes
+/// semantic tint dots over a grid of curated Tabler icons. Picking either writes
 /// the mark and persists it; `Reset` clears both back to the folder default.
 fn workspace_appearance_picker(
     menu: &WorkspaceMenu,

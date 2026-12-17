@@ -1200,10 +1200,12 @@ impl Render for ModelSelector {
     }
 }
 
-/// Icon + tint for a pi thinking level (HugeIcons stroke set in
-/// `assets/icons/`). Mapping: idea-01 (off/none), idea (low/minimal), brain
-/// (medium), brain-02 (high), ai-brain-02 (xhigh/ultra), ai-brain-03 (max),
-/// sparkles (auto). Unknown levels fall back to the plain spark.
+/// Icon + tint for a pi thinking level: Orbit's own four-bar meter in
+/// `assets/icons/thinking-*.svg`. Unlit bars stay as faint tracks, so every
+/// level keeps the same silhouette: none lit (off/none), one to four lit
+/// (low/minimal, medium, high, xhigh/ultra), three lit with a spark in place
+/// of the fourth (max), and three faint bars with the spark (auto). Unknown
+/// levels fall back to the plain spark.
 /// The tallest the popup may be: the room between its trigger's top edge and
 /// the window's, less the menu's gap and the window margin.
 ///
