@@ -2995,22 +2995,22 @@ impl OrbitApp {
         None
     }
 
-    /// The active chat's backdrop: a static, ambient wash where
-    /// [`Self::new_task_backdrop`] leaves a flat slab — no field, no motion,
-    /// nothing behind the words the eye could track. A whisper of the accent
-    /// colour fades down from the top edge to lift the chrome; a barely
-    /// denser neutral band grounds the page under the composer. Both stay in
-    /// the low single digits of alpha — legible only as "not a flat slab",
-    /// never as texture — and neither animates, so reading the transcript is
-    /// exactly as quiet as before.
+    /// The active chat's backdrop: a static, ambient wash — no field, no
+    /// motion, nothing behind the words the eye could track. Only a barely
+    /// denser neutral band grounds the page under the composer, in the low
+    /// single digits of alpha. The top of the page carries no gradient: the
+    /// top bar and the transcript sit on the card's plain fill, one surface
+    /// (the accent halo that used to fade down from the top edge is gone).
+    /// A wallpaper and its artwork effect are painted elsewhere and are
+    /// untouched by this.
     pub(super) fn chat_backdrop(&self, theme: Theme, empty: bool) -> Option<AnyElement> {
         if empty {
-            // The new-task page shows its own living backdrop.
+            // The new-task page draws its own backdrop (or none).
             return None;
         }
-        // Full-window wallpaper is the page's backdrop; the accent wash would
-        // only add a second tint over it. Hero-only never reaches the chat
-        // column, so the existing wash stays.
+        // Full-window wallpaper (and its artwork effect) is the page's
+        // backdrop; the wash would only add a second tint over it. Hero-only
+        // never reaches the chat column, so the wash stays.
         if theme.wallpaper.full_window {
             return None;
         }
@@ -3023,21 +3023,6 @@ impl OrbitApp {
                 .left_0()
                 .right_0()
                 .bottom_0()
-                .child(
-                    // Accent halo, strongest at the top edge and gone by the
-                    // middle of the column.
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(relative(0.45))
-                        .bg(linear_gradient(
-                            180.,
-                            linear_color_stop(theme.accent_text.opacity(0.05), 0.),
-                            linear_color_stop(theme.accent_text.opacity(0.), 1.),
-                        )),
-                )
                 .child(
                     // Neutral lift under the composer, so the bottom of the
                     // page reads grounded rather than ending on the slab.
