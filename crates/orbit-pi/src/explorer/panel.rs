@@ -1355,7 +1355,8 @@ impl ProjectPanel {
                     .border_1()
                     .border_color(theme.hairline_subtle())
                     .overflow_hidden()
-                    .text_size(TextSize::Small.px(&theme))
+                    // The filter matches the names it filters.
+                    .text_size(TextSize::Default.px(&theme))
                     .child(icon(
                         "icons/search.svg",
                         IconSize::Small.px(&theme),

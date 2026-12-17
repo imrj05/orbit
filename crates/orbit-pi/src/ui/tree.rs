@@ -214,7 +214,9 @@ impl TreeRow {
                         .min_w_0()
                         .flex_1()
                         .truncate()
-                        .text_size(TextSize::Small.px(theme))
+                        // Body size, like the sidebar's session titles and
+                        // the transcript: a tree is read, not glanced at.
+                        .text_size(TextSize::Default.px(theme))
                         .when_dir(directory, |el| el.font_weight(FontWeight::MEDIUM))
                         .text_color(name_ink)
                         .child(self.label),

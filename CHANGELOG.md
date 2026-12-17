@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- File and folder names in the Explorer (and the side pane's file tree, which shares its rows) are now 14px, the same as the sidebar's session titles and the transcript, instead of 12px; the Explorer's filter box matches. Secondary details (folder prefixes, git status letters, the header path and the file count) stay small.
 - The composer no longer has a drop shadow or a stronger dark-mode outline: its edge is the workspace card's own hairline, lit with the accent only during a file drag. The Git panel's commit box, which mirrors the composer, loses its shadow too.
 - Session pages no longer paint any background shading: the accent gradient at the top and the neutral lift under the composer are both gone, so the top bar, the transcript and the scroll fade above the composer all sit on one plain card fill. Wallpapers and their artwork effects are unchanged.
 - Scrolling a chat no longer shows a lighter band, like a drop shadow, above the composer. The transcript's bottom fade (and the rail's edge fades) ended on the window background instead of the workspace card's fill; they now end on the card's own colour, with or without a wallpaper.
