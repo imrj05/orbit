@@ -2744,6 +2744,24 @@ mod tests {
     /// below use the raw hex `Palette`; a color *derived* at build time (the
     /// sidebar's accent-leaning project ink) can only be checked on the resolved
     /// `Theme`.
+    /// Quiet chrome (D32): a settings board's edge is the quiet divider
+    /// (`hairline_subtle`), not the seam. Its tonal step alone is too faint
+    /// to part it from the card in most palettes (1.02–1.10), so the edge
+    /// must stay readable — at least the divider floor, 1.06 — over both the
+    /// board and the card, in every palette.
+    #[test]
+    fn a_board_edge_reads_at_the_quiet_divider_strength() {
+        for id in ThemeId::ALL {
+            let theme = Theme::for_id(id).for_page();
+            let card = theme.panel_fill(theme.surface);
+            let board = card.blend(theme.inspector_fill(theme.surface_secondary));
+            for face in [card, board] {
+                let edge = theme_contrast(face.blend(theme.hairline_subtle()), face);
+                assert!(edge >= 1.06, "{id:?}: board edge {edge:.3}");
+            }
+        }
+    }
+
     fn theme_contrast(ink: Hsla, surface: Hsla) -> f64 {
         let lum = |color: Hsla| {
             let to_lin = |v: f32| -> f64 {

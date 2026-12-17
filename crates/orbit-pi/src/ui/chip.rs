@@ -53,22 +53,18 @@ pub(crate) fn experimental_badge(theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// The quiet "Experimental" tag for a dense list row (a remote host in the
-/// Work in picker): muted ink on the faint overlay face, so a list of places does not
-/// read as a list of warnings. Settings, where the word explains a feature,
-/// keeps the warning-toned [`experimental_badge`].
+/// The quiet "Experimental" tag for a dense list (the Work in picker's Remote
+/// section label): muted XSmall text with no face (quiet chrome, D32), so a
+/// list of places does not read as a list of warnings or a row of pills.
+/// Settings, where the word explains a feature, keeps the warning-toned
+/// [`experimental_badge`].
 pub(crate) fn experimental_tag(theme: &Theme) -> AnyElement {
     gpui::div()
         .flex_none()
         .debug_selector(|| "experimental-tag".to_string())
-        .child(
-            Badge::new(
-                tr!("common.experimental"),
-                theme.text_muted,
-                BadgeFill::Solid(theme.overlay),
-            )
-            .render(theme),
-        )
+        .text_size(TextSize::XSmall.px(theme))
+        .text_color(theme.text_muted)
+        .child(tr!("common.experimental"))
         .into_any_element()
 }
 

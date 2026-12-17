@@ -99,8 +99,17 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
         } else {
             page.inspector_fill(base)
         };
+        // Quiet chrome (D32): on a flat palette the board's edge is the
+        // quiet divider, not the seam — its tonal step alone is too faint to
+        // part it from the card (1.02–1.10). Over a wallpaper (where the
+        // picture behind varies) the seam stays.
+        let edge = if page.wallpaper.active {
+            page.hairline()
+        } else {
+            page.hairline_subtle()
+        };
         self.rounded(radius)
-            .frosted_floating_card(&page, page.hairline(), radius)
+            .frosted_floating_card(&page, edge, radius)
             .bg(fill)
     }
 

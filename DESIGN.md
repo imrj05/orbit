@@ -565,8 +565,13 @@ Region seams are a whisper (`hairline`, the strong wash at 0.78 of its alpha
 on opaque palettes: 7% dark, 8% light), still a step above `hairline_subtle`.
 Navigation and creation controls are ghosts with no resting fill or frame
 (the sidebar's New session and New project); key caps take the lighter
-`overlay` wash. A filled control at rest needs a reason: a primary action or
-a selected state.
+`overlay` wash, and a list's "Experimental" tag is plain muted text. Inside a
+group, the board's outline and the rules between rows are `hairline_subtle`
+(the Settings boards): the tonal step alone is too faint to part a board
+from the card, so the outline stays, quietly. A picker opened from a labelled
+chip has no title of its own; its rows sit at Normal weight, Medium only for
+the place in force and the highlight. A filled control at rest needs a
+reason: a primary action or a selected state.
 
 **The Rectangle-Clip Rule.** gpui 0.2.2 clips `overflow_hidden` to a rectangle,
 not the border radius (`Style::overflow_mask` builds a `ContentMask` from

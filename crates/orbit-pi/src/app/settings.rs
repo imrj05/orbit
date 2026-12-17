@@ -868,9 +868,9 @@ impl OrbitApp {
                     )
                     // Footer: the build identity, pinned bottom-left in the
                     // same tertiary register the About page uses — a quiet
-                    // closer for the column. A hairline caps the scrollable
-                    // area above it, and the left inset keeps the icon
-                    // column's 16px edge.
+                    // closer for the column. No rule above it (quiet chrome,
+                    // D32): `mt_auto` already parts it from the nav, and the
+                    // left inset keeps the icon column's 16px edge.
                     .child(
                         div()
                             .mt_auto()
@@ -878,8 +878,6 @@ impl OrbitApp {
                             // at the text margin, not the edge of a box.
                             .mx(DynamicSpacing::Base16.px(&theme))
                             .py(DynamicSpacing::Base12.px(&theme))
-                            .border_t_1()
-                            .border_color(theme.hairline())
                             .flex()
                             .items_center()
                             .gap(DynamicSpacing::Base06.px(&theme))
@@ -4570,7 +4568,8 @@ impl OrbitApp {
                         .h(BORDER_WIDTH)
                         .flex_none()
                         .mx(DynamicSpacing::Base16.px(&theme))
-                        .bg(theme.hairline()),
+                        // An internal divider: the quiet strength (D32).
+                        .bg(theme.hairline_subtle()),
                 );
             }
         }

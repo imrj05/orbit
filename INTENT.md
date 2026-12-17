@@ -924,7 +924,18 @@ each applied in a shared token or component so every surface follows it:
    ghosts: no fill or frame until hovered. The sidebar's New session row
    (left-aligned like the rows below it) and New project button are ghosts, so
    the sidebar's only resting fill is the open session's selection.
-4. **Hints are footnotes.** Key caps take the lighter wash (`overlay`).
+4. **Hints are footnotes.** Key caps take the lighter wash (`overlay`), and
+   the Work in picker's "Experimental" tag is plain muted text, not a pill.
+5. **Dividers inside a group are quiet.** A settings board's outline and the
+   rules between its rows use `hairline_subtle`, not the seam. A board's tonal
+   step alone is too faint to part it from the card (1.02–1.10 across the
+   palettes), so the outline stays, at the quiet strength; over a wallpaper it
+   keeps the seam. `a_board_edge_reads_at_the_quiet_divider_strength` pins its
+   floor in every palette.
+6. **One heading per level, weight for state.** A picker opened from a labelled
+   chip has no title of its own (the Work in picker starts at "This device"),
+   and its rows sit at Normal weight with Medium reserved for the place in
+   force and the highlight — the folder picker's ramp.
 
 Earlier quiet-chrome steps already follow these rules: the plain new-task page,
 no backdrop on session pages, and the composer's shadow-free hairline edge.

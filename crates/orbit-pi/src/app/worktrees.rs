@@ -3834,7 +3834,10 @@ impl OrbitApp {
                 app.menu_dismissed_at.arm();
                 app.close_work_in_menu(window, cx);
             }))
-            .child(picker_header(tr!("working_folder.title"), &theme))
+            // No "Work in" title (quiet chrome, D32): the chip that opened
+            // the picker already says it, and "This device" — the first
+            // section label — starts the list. Two stacked headings read
+            // as chrome before the first choice.
             .child(list);
         // No "starts a new task there" note: in a session the picker lists
         // only the place the task runs in, and on the new-task page there is
@@ -4169,7 +4172,14 @@ impl OrbitApp {
                         },
                     )
                     .icon(icon_path, theme.text_muted)
-                    .weight(FontWeight::MEDIUM);
+                    // Normal weight at rest, Medium for the place in force
+                    // and the highlight — the folder picker's ramp. Every
+                    // row at Medium read as a wall of headings.
+                    .weight(if selected || highlighted {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    });
                     if let Some(detail) = detail {
                         body = body.detail(detail);
                         if mono {

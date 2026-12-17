@@ -415,8 +415,11 @@ stands on `surface` with a 1px `hairline` outline.
 earned. Draw one cue per boundary — no rule under a search head, a section
 label or the composer's context row. Seams use `hairline` (the strong wash at
 `SEAM_SHARE` 0.78 on opaque palettes) and internal dividers `hairline_subtle`;
-never add a third strength. Navigation and creation rows are ghost controls
-with no resting fill or frame; key caps take `overlay`. Reach for a filled
+never add a third strength. A board's outline and the rules between its rows
+are internal: `hairline_subtle`. Navigation and creation rows are ghost
+controls with no resting fill or frame; key caps take `overlay`. A picker
+opened from a labelled chip gets no title; its rows are Normal weight, Medium
+only for the place in force and the highlight. Reach for a filled
 control at rest only for a primary action or a selected state.
 Inside the card the panes stay separated by one hairline on the side where a
 pane meets its neighbour (`PaneEdge::Top` for a page or the terminal strip,
