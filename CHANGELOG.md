@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Scrolling a chat no longer shows a lighter band, like a drop shadow, above the composer. The transcript's bottom fade (and the rail's edge fades) ended on the window background instead of the workspace card's fill; they now end on the card's own colour, with or without a wallpaper.
 - The new-task page is plain when no wallpaper is set: the dot field and the OP monogram are gone, and nothing animates behind the composer. The field remains only as a picture's artwork effect, and the empty wallpaper preview in Settings is plain to match.
 - The new-task page's dot field now paints on the workspace card's own fill instead of the window canvas, so the top bar and the page below it read as one surface rather than two bands of different grey.
 - Editing or promoting a queued message no longer silently drops screenshots from other messages. Orbit leaves the queue untouched when it cannot safely replay attachments.

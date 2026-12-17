@@ -2065,17 +2065,19 @@ impl Theme {
         }
     }
 
-    /// What the page behind the transcript reads as: the palette canvas, or —
-    /// over a wallpaper — that canvas composited with the picture.
+    /// What the page behind the transcript reads as: the workspace card's
+    /// fill (`surface`, D31), or — over a wallpaper — that fill composited
+    /// with the picture.
     ///
     /// Edge fades end here. A fade has to hide the content it covers, so it
-    /// cannot be translucent; ending it on `background` printed a band of bare
-    /// canvas across the picture wherever the page carried any of it.
+    /// cannot be translucent, and it has to end on exactly what is beside it:
+    /// ending on the window canvas (`background`) printed a band, a step off
+    /// the card, above the composer whenever the transcript scrolled.
     pub fn page_appearance(self) -> Hsla {
         if self.wallpaper.active {
-            self.wallpaper.page.unwrap_or(self.background)
+            self.wallpaper.page.unwrap_or(self.surface)
         } else {
-            self.background
+            self.surface
         }
     }
 

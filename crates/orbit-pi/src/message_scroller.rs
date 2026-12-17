@@ -572,8 +572,8 @@ mod tests {
         let (clear, end) = fade_stops(plain);
         assert_eq!(clear.a, 0., "the near stop is fully cleared");
         assert_eq!(
-            end, plain.background,
-            "no wallpaper: the canvas is the page"
+            end, plain.surface,
+            "no wallpaper: the workspace card's fill is the page, not the window canvas"
         );
 
         let page: gpui::Hsla = gpui::Rgba {
