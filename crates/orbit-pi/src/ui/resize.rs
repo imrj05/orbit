@@ -28,8 +28,9 @@ pub(crate) enum ResizeLook {
     /// The whole strip takes the strong accent wash — a docked card's edge,
     /// where the strip sits over the card's own border.
     Wash,
-    /// A 1px seam at the strip's trailing edge, lighting to accent — a pane
-    /// edge with no card border of its own (the sidebar).
+    /// A 1px seam at the strip's trailing edge, invisible at rest and lit to
+    /// accent under the pointer. The sidebar's strip rides the gutter so the
+    /// seam lies on the workspace card's left outline (D31).
     Seam,
     /// The strip carries the leading hairline itself, which strengthens — a
     /// divider between two halves of one surface.
@@ -71,7 +72,6 @@ pub(crate) fn resize_handle(
                     .bottom_0()
                     .right_0()
                     .w(BORDER_WIDTH)
-                    .bg(theme.hairline())
                     .group_hover(id, move |style| style.bg(lit)),
             )
         }

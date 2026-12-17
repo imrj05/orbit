@@ -3019,6 +3019,8 @@ pub(crate) fn dock_shell(
                 .overflow_hidden()
                 .flex()
                 .flex_col()
+                // A dock runs the card's full height: it owns the bottom-right.
+                .round_card_corners(&theme, crate::ui::style::surface::corners::dock())
                 .dock_card(&theme, crate::ui::style::surface::PaneEdge::Leading, body),
         )
 }

@@ -675,6 +675,11 @@ impl OrbitApp {
         }
         let this = cx.entity();
         let theme = *theme::get(cx);
+        // The shell's layout (D31): the nav is a bare rail on the canvas and
+        // the section sits in one rounded card beside it, inset by the same
+        // gutter as the workspace card.
+        let card_gap = DynamicSpacing::Base08.px(&theme);
+        let wallpaper_rail = theme.wallpaper.active && theme.wallpaper.full_window;
 
         div()
             .flex_1()
@@ -682,7 +687,7 @@ impl OrbitApp {
             .min_h_0()
             .flex()
             .relative()
-            .bg(theme.panel_fill(theme.background))
+            // The root paints the canvas behind the rail and the card.
             .font_family(theme::ui_font_family())
             // ── nav column ──
             .child(
@@ -690,12 +695,13 @@ impl OrbitApp {
                     .w(px(256.))
                     .h_full()
                     .flex_shrink_0()
-                    .bg(theme.panel_fill(theme.surface))
-                    // Settings' nav is the session sidebar's twin: over a
-                    // full-window wallpaper it frosts the picture the same way.
-                    .frosted_pane(&theme.for_page())
-                    .border_r_1()
-                    .border_color(theme.hairline())
+                    // Settings' nav is the session sidebar's twin: not a box,
+                    // no fill and no edge on a flat canvas; over a full-window
+                    // wallpaper it keeps the same legibility scrim.
+                    .when(wallpaper_rail, |nav| {
+                        nav.bg(theme.panel_fill(theme.surface))
+                            .frosted_pane(&theme.for_page())
+                    })
                     .flex()
                     .flex_col()
                     // Window drag strip — same height as the session
@@ -868,8 +874,9 @@ impl OrbitApp {
                     .child(
                         div()
                             .mt_auto()
-                            .w_full()
-                            .px(DynamicSpacing::Base16.px(&theme))
+                            // Inset like the session sidebar's footer: a rule
+                            // at the text margin, not the edge of a box.
+                            .mx(DynamicSpacing::Base16.px(&theme))
                             .py(DynamicSpacing::Base12.px(&theme))
                             .border_t_1()
                             .border_color(theme.hairline())
@@ -929,18 +936,34 @@ impl OrbitApp {
                         self.settings_body(theme, this.clone(), cx),
                     )
                 };
-                crate::motion::arrive(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .child(body),
-                    page,
-                    &theme,
-                    Motion::Layout,
-                )
+                // The section's card: rounded, outlined and inset from the
+                // window and the nav like the workspace card. It clips to a
+                // rectangle, so nothing inside may paint a full-bleed fill at
+                // its corners; the arrival fades the body inside it.
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .m(card_gap)
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .rounded(panel::RADIUS.px(&theme))
+                    .border_1()
+                    .border_color(theme.hairline())
+                    .bg(theme.panel_fill(theme.surface))
+                    .child(crate::motion::arrive(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(body),
+                        page,
+                        &theme,
+                        Motion::Layout,
+                    ))
             })
             // ── provider editor modals (models.json + API key) ──
             .children(self.provider_editor_layer(theme, this.clone(), cx))

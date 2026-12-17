@@ -2910,6 +2910,9 @@ impl OrbitApp {
                     .w_full()
                     .bg(theme.surface)
                     .overflow_hidden()
+                    // A dock runs the card's full height: it owns the
+                    // bottom-right corner (D31).
+                    .round_card_corners(&theme, crate::ui::style::surface::corners::dock())
                     .dock_card(
                         &theme,
                         crate::ui::style::surface::PaneEdge::Leading,

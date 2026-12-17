@@ -216,6 +216,25 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
         }
     }
 
+    /// Round the workspace card's bottom corners this pane owns (D31), to the
+    /// card's radius less its 1px outline so the curves run concentric. Put
+    /// it on every element of the pane that paints a full-bleed background:
+    /// GPUI clips children to a rectangle, so a square fill under the curve
+    /// would poke out past the card's corner.
+    fn round_card_corners(self, theme: &Theme, corners: corners::CardCorners) -> Self {
+        let radius = inspector_inner_radius(theme);
+        let el = if corners.bottom_left {
+            self.rounded_bl(radius)
+        } else {
+            self
+        };
+        if corners.bottom_right {
+            el.rounded_br(radius)
+        } else {
+            el
+        }
+    }
+
     /// Frost an edge-less structural pane without adding a border or hairline.
     fn frosted_pane(self, theme: &Theme) -> Self {
         if let Some(sigma) = theme.glass_sigma() {
@@ -243,6 +262,129 @@ fn pane_edge(edge: PaneEdge, color: Hsla) -> gpui::Div {
     match edge {
         PaneEdge::Top => line.w_full().h(crate::theme::tokens::BORDER_WIDTH),
         PaneEdge::Leading => line.h_full().w(crate::theme::tokens::BORDER_WIDTH),
+    }
+}
+
+/// Which pane rounds each bottom corner of the workspace card (D31).
+///
+/// The shared top bar spans the card's whole top edge and paints nothing, so
+/// the card's own fill rounds the two top corners and no pane reaches them.
+/// Below the bar the panes do: whichever one touches a bottom corner paints
+/// its background there, and GPUI clips to a rectangle, not a curve, so that
+/// pane rounds its own background ([`SurfaceExt::round_card_corners`]).
+pub(crate) mod corners {
+    /// A pane inside the workspace card, under the top bar.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum CardPane {
+        /// The chat column, or the page showing in it.
+        Main,
+        /// The open right dock.
+        Dock,
+        /// The docked terminal strip. An expanded terminal is a page of the
+        /// column, so it counts as `Main`.
+        Terminal,
+    }
+
+    /// The bottom corners one pane rounds.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct CardCorners {
+        pub bottom_left: bool,
+        pub bottom_right: bool,
+    }
+
+    /// Who owns each bottom corner, from what is open. The right dock runs the
+    /// card's full height beside the chat column, so while it is open it owns
+    /// the bottom-right; the docked terminal is the last row of the chat
+    /// column, so it owns the bottom-left, and the bottom-right too when no
+    /// dock is beside it; the chat or page owns whatever is left. Opening or
+    /// closing a pane moves a hairline inside the card, never its outline.
+    pub(crate) fn card_corners(pane: CardPane, dock: bool, terminal: bool) -> CardCorners {
+        let bottom_right = if dock {
+            CardPane::Dock
+        } else if terminal {
+            CardPane::Terminal
+        } else {
+            CardPane::Main
+        };
+        let bottom_left = if terminal {
+            CardPane::Terminal
+        } else {
+            CardPane::Main
+        };
+        CardCorners {
+            bottom_left: pane == bottom_left,
+            bottom_right: pane == bottom_right,
+        }
+    }
+
+    /// The corners an open right dock rounds, whatever else is open.
+    pub(crate) fn dock() -> CardCorners {
+        card_corners(CardPane::Dock, true, false)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const PANES: [CardPane; 3] = [CardPane::Main, CardPane::Dock, CardPane::Terminal];
+
+        /// Exactly one owner per bottom corner, in every combination: no two
+        /// panes round the same corner, and none is left square.
+        #[test]
+        fn every_bottom_corner_has_exactly_one_owner() {
+            for dock in [false, true] {
+                for terminal in [false, true] {
+                    let owners = |pick: fn(CardCorners) -> bool| {
+                        PANES
+                            .iter()
+                            .filter(|pane| pick(card_corners(**pane, dock, terminal)))
+                            .count()
+                    };
+                    assert_eq!(owners(|c| c.bottom_left), 1, "dock={dock} terminal={terminal}");
+                    assert_eq!(owners(|c| c.bottom_right), 1, "dock={dock} terminal={terminal}");
+                }
+            }
+        }
+
+        #[test]
+        fn the_chat_owns_both_corners_with_nothing_else_open() {
+            assert_eq!(
+                card_corners(CardPane::Main, false, false),
+                CardCorners { bottom_left: true, bottom_right: true }
+            );
+        }
+
+        #[test]
+        fn the_strip_takes_both_corners_when_no_dock_is_open() {
+            assert_eq!(
+                card_corners(CardPane::Terminal, false, true),
+                CardCorners { bottom_left: true, bottom_right: true }
+            );
+            assert_eq!(card_corners(CardPane::Main, false, true), CardCorners::default());
+        }
+
+        /// A dock opened over an open terminal takes the bottom-right back,
+        /// and the strip keeps only the bottom-left.
+        #[test]
+        fn opening_a_dock_over_the_strip_takes_the_bottom_right() {
+            assert_eq!(
+                card_corners(CardPane::Terminal, true, true),
+                CardCorners { bottom_left: true, bottom_right: false }
+            );
+            assert_eq!(dock(), CardCorners { bottom_left: false, bottom_right: true });
+            assert_eq!(
+                card_corners(CardPane::Main, true, false),
+                CardCorners { bottom_left: true, bottom_right: false }
+            );
+        }
+
+        /// The dock never reaches the left edge, whatever is open.
+        #[test]
+        fn the_dock_never_owns_the_bottom_left() {
+            for terminal in [false, true] {
+                assert!(!card_corners(CardPane::Dock, true, terminal).bottom_left);
+            }
+        }
     }
 }
 

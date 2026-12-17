@@ -250,7 +250,7 @@ Four things Orbit deliberately does **not** take from Linear:
 
 ## Colors
 
-The Orbit family is a near-black to charcoal canvas whose accent is the palette's own — ember in Orbit,
+The Orbit family is a graphite to near-black canvas whose accent is the palette's own — ember in Orbit,
 blue in Orbit Azure, and so on; light mode is a near-white canvas with white panels lifting off it
 (Orbit Light: `#F2F2F4` canvas, `#FFFFFF` panels, near-black primary buttons). Operational
 is a near-black neutral canvas with a lime interaction accent. Every palette keeps its own
@@ -385,10 +385,13 @@ Flexoki, Orbit Onyx, and the two Operational palettes — eight dark (Orbit, Orb
 Orbit Carbon, Orbit Cobalt, Orbit Azure, Flexoki, Orbit Onyx, Operational) and six light (Orbit Light,
 Orbit Azure Light, Orbit Paper, Orbit Contrast, Flexoki Light, Operational Light), all in
 one design system. The blue design is **Orbit Azure** (dark) and **Orbit Azure Light**; the
-original ember palette is simply **Orbit** / **Orbit Light**; Orbit dark is a near-black
-canvas (`#0A0A0B`) that its panels (`#0D0D0F`) sit a hairline above, cards one quiet step
-up at `#121215`, a near-white primary ink against a distinctly dimmer secondary, and white
-primary buttons. **Orbit Carbon** is the
+original ember palette is simply **Orbit** / **Orbit Light**; Orbit dark is a mid-graphite
+canvas (`#232325`) that the bare sidebar sits on, with the workspace card set *darker* into it
+(`#18181A`, eleven levels apart) so the card reads as a recessed well, nested wells and the
+composer between the two (`#1D1D1F`), a card outline a hair lighter than both, quiet ink
+(`#EDEDEF` body, `#C2C1C6` secondary, `#A5A4A9` muted, the dimmest that still clears 4.5:1 on
+every row wash), the ember accent `#E2795B` with link ink lifted to `#EE9A83` so it reads on the
+selection wash, and white primary buttons. **Orbit Carbon** is the
 neutral one: untinted carbon greys with the sidebar a step below the canvas, bright
 two-level ink, and a cyan accent. **Orbit Light** keeps the ember on a cool near-white
 canvas with white panels, two clearly separate ink levels and a blue `info`. Settings → Appearance →
@@ -466,7 +469,7 @@ names a palette family, not a shape language.
 header chips; `input::RADIUS` for text fields; `panel::RADIUS` for cards, panels,
 popovers, menus, and dialogs; `list_item::RADIUS` for navigation/list rows; and
 `Radius::Small` for badges and checkboxes. The chat composer uses its own fixed
-12px `input::composer_radius`. Fully round
+16px `input::composer_radius`, a step rounder than the 12px panel it floats in. Fully round
 `Radius::Full` is reserved for genuinely circular or pill-shaped controls (send/stop
 actions, toggles, avatars, status dots, meters) and is not mixed into the rectangular
 card/field/button family.
@@ -754,7 +757,7 @@ Every component below has **one owner** in `crates/orbit-pi/src/ui/`
   Spacing density.
 
 ### Inputs / Fields
-- **Style:** 1px hairline, fixed 12px radius on the chat composer
+- **Style:** 1px hairline, fixed 16px radius on the chat composer
   (`input::composer_radius`), 8px before preferences on inline fields (`input::RADIUS`).
   The composer uses `surface_secondary`, with contrast-adjusted glass when available.
 - **Focus:** no field draws a focus ring; every field, the composer included, keeps its
@@ -995,6 +998,45 @@ The canonical Orbit shell is:
 
 The workspace owns the visual hierarchy. Navigation and context should not compete with it.
 
+**The workspace is one card on the canvas** (D31, 2026-12-16). The top bar is
+the card's header; the chat or page, the docked terminal and the right dock are
+panes inside it, split by the same 1px hairlines as before. The card is
+`panel::RADIUS` (12px) and inset 8px from the window's top, right and bottom
+edges and 8px to the right of the sidebar. The sidebar is not a box: it sits on
+the window background with no corner, no hairline against the card and no
+surface of its own — over a full-window wallpaper it keeps only its legibility
+scrim. Its 6px resize handle rides the gap.
+
+The window canvas is `background`; the card stands on `surface` with a 1px
+`hairline` outline, so the card reads as one object even where the two fills
+are a single step apart. The sidebar's resize handle rides the gutter and its
+seam lies on the card's left outline, between the corners: invisible at rest,
+it lights the card's own edge under the pointer instead of drawing a second
+line beside the rail.
+
+The shared top bar spans the card's top edge and paints nothing, so the card's
+own fill rounds its two top corners. Each bottom corner belongs to whichever
+pane touches it, so the outline never changes shape when a pane opens or
+closes:
+
+| Corner | Pane that rounds it |
+| -- | -- |
+| top-left, top-right | the card itself, behind the top bar |
+| bottom-right | the right dock when open, otherwise the docked terminal, otherwise the chat or page |
+| bottom-left | the docked terminal when open, otherwise the chat or page |
+
+GPUI clips to a rectangle, not to a corner, so a pane that owns a corner rounds
+every full-bleed background it paints there (`SurfaceExt::round_card_corners`,
+to `inspector_inner_radius`) and keeps its content clear of the curve. Sidebar hidden, the card keeps its gap on the left
+too; Git, Usage, Worktrees and a full-width Review fill the card.
+
+Settings repeats the shell's shape with its own nav in place of the session
+sidebar: the nav column is bare on the canvas (no fill, no edge; the wallpaper
+scrim only over a full-window wallpaper; its footer rule inset to the text
+margin), and the section sits in a card of the same radius, outline, `surface`
+fill and 8px gutter. That card clips to a rectangle, so a section never paints
+a full-bleed fill at its corners.
+
 ### Zones
 
 Each edge of the window answers one question. A new surface goes in the zone
@@ -1003,7 +1045,7 @@ dialog, not a panel.
 
 | Zone | Answers | Holds today | Never holds |
 | -- | -- | -- | -- |
-| **Left** — sidebar | *Where is my work, and what needs me?* | Sessions grouped by project, flat or recent, with the status lane; the Search row (command palette) | Details of one session, process output, anything that changes with the transcript's selection |
+| **Left** — sidebar | *Where is my work, and what needs me?* | Sessions grouped by project, flat or recent, with the status lane; the Search row (command palette); the Needs you queues, docked under the list | Details of one session, process output, anything that changes with the transcript's selection |
 | **Centre** — workspace | *What am I doing now?* | The transcript and composer, or a full page (Files, Git, Usage, Worktrees, Settings) | Dashboards around the conversation: KPI strips and charts live on Usage |
 | **Right** — context dock | *Tell me more about what I am looking at.* | One occupant of a shared slot: Explorer, Review, Subagents or session details | Navigation between sessions; a second, simultaneous dock |
 | **Bottom** — process panel | *What is running underneath?* | The terminal (⌘J), tabbed, one PTY per tab | Conversation, review, or anything the agent says to the reader |
@@ -1038,6 +1080,14 @@ a filter, not a mode: it flattens the list like search, keeps the open session
 in it, and clears on a second click or Escape. It is local-only.
 
 It docks **below** the session list, above the footer, never above the list.
+
+The footer under it is two quiet pieces of text and icons, no divider: on the
+left, **Today** and the day's spend from pi's own per-request records
+(`$7.71 · 26.4M` — cost, then tokens; `≥` when some requests carried no price,
+tokens alone when none did), which opens Usage; on the right, Git (with its
+activity dot) and Settings. Until the first usage scan lands, and whenever pi is
+offline or reconnecting, the left side is the runtime status instead, so a
+stopped pi is never hidden behind a spend figure.
 A section that appears and disappears with live state must not move content the
 reader is about to click: above a top-anchored list it shifted every session
 row by its own height, so a row could slide under the pointer between a look
@@ -1601,7 +1651,7 @@ Long transcripts must remain scanable.
 
 The composer is a primary work surface.
 
-- Use `input::composer_radius` (fixed 12px) and the composer surface; frost it
+- Use `input::composer_radius` (fixed 16px) and the composer surface; frost it
   under the floating-glass rule, falling back to opaque when unavailable.
 - Keep the input visually distinct from the transcript without making it look like a
   floating SaaS widget.
@@ -1990,7 +2040,7 @@ them.
 | -- | -- | -- |
 | Control radius | 6px compact / 8px standard | `button::radius(size)` |
 | Input radius | 8px | `input::RADIUS` |
-| Chat composer radius | fixed 12px | `input::composer_radius` |
+| Chat composer radius | fixed 16px | `input::composer_radius` |
 | Panel radius | 12px | `panel::RADIUS` |
 | Modal radius | 16px | `modal::radius` |
 | Row / menu-entry radius | 6px | `list_item::RADIUS` |

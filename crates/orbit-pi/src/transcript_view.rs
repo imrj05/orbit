@@ -11086,6 +11086,8 @@ fn render_code_block(
             .w_full()
             .h(px(30.))
             .px(DynamicSpacing::Base12.px(&theme))
+            // The card ends here; a rectangle clip squares its lower corners.
+            .rounded_b(inspector_inner_radius(&theme))
             .border_t_1()
             .border_color(theme.hairline())
             .flex()
@@ -11323,6 +11325,8 @@ fn render_mermaid_block(
         .min_w_0()
         .h(px(30.))
         .px(DynamicSpacing::Base12.px(&theme))
+        // The card ends here; a rectangle clip squares its lower corners.
+        .rounded_b(inspector_inner_radius(&theme))
         .border_t_1()
         .border_color(theme.hairline())
         .flex()
@@ -11918,6 +11922,9 @@ pub(crate) fn render_changed_files(
                 "changed-files-toggle".into(),
                 message_ix as u64,
             ))
+            // The card ends here, and GPUI clips to a rectangle: without the
+            // inner radius the hover wash squares off the card's lower corners.
+            .rounded_b(inspector_inner_radius(&theme))
             .h(px(34.))
             .px(px(14.))
             .flex()

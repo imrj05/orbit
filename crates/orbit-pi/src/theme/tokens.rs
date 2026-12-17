@@ -824,9 +824,11 @@ pub mod input {
     pub const LABEL: TextSize = TextSize::Small;
     pub const ICON: IconSize = IconSize::Small;
 
-    /// The chat composer has its own fixed corner, independent of UI rounding.
+    /// The chat composer has its own fixed corner, independent of UI rounding:
+    /// 16px, a step rounder than the 12px panel it floats in, so the field
+    /// reads as the softest object in the card rather than another panel.
     pub fn composer_radius(_theme: &Theme) -> Pixels {
-        px(12.)
+        px(16.)
     }
 }
 
@@ -1362,7 +1364,7 @@ mod tests {
         assert!(close(panel::RADIUS.px(&theme), 12.));
         assert!(close(modal::radius(&theme), 16.));
         assert!(close(input::RADIUS.px(&theme), 8.));
-        assert_eq!(input::composer_radius(&theme), px(12.));
+        assert_eq!(input::composer_radius(&theme), px(16.));
         assert_eq!(list_item::RADIUS, Radius::Medium);
     }
 

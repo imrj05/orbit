@@ -1354,6 +1354,9 @@ pub struct OrbitApp {
     usage_open: bool,
     /// The Usage page: analytics over pi's own session store.
     usage: Entity<UsagePage>,
+    /// Today's spend for the sidebar footer, keyed on the usage index's scan
+    /// time and the local day it was folded on.
+    sidebar_spend: Option<((i64, i64), crate::menubar::Spend)>,
     /// Custom providers read from `~/.pi/agent/models.json` (cached; reloaded
     /// when the Providers page opens, on Refresh, and after a save/remove).
     custom_providers: Vec<CustomProvider>,
@@ -2535,6 +2538,13 @@ impl OrbitApp {
         let git_panel = cx.new(GitPanel::new);
         // Usage analytics over pi's own session store.
         let usage = cx.new(UsagePage::new);
+        // The sidebar footer shows today's spend from the usage index, so
+        // the first scan runs at launch on the scanner's own thread instead
+        // of waiting for the Usage page. Tests build the app constantly and
+        // must not read the real session store.
+        if !cfg!(test) {
+            usage.update(cx, |page, cx| page.mark_stale(cx));
+        }
         // Right dock — the workspace file tree. A row click routes to the app,
         // which opens the Files surface; the panel stays viewer-agnostic.
         let app_weak = cx.entity().downgrade();
@@ -3153,6 +3163,7 @@ impl OrbitApp {
             git_panel: git_panel.clone(),
             usage_open: false,
             usage: usage.clone(),
+            sidebar_spend: None,
             custom_providers: Vec::new(),
             custom_providers_error: None,
             provider_auth: HashMap::new(),

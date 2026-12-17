@@ -856,6 +856,55 @@ remote session is active. Merge, rebase and force-push are not offered.
 
 See [the target comparison](docs/plans/remote-targets.md).
 
+### D31 — The workspace is one card on the canvas; the sidebar is not a box
+
+**Choice:** the workspace — top bar, chat or full page, the docked terminal and
+the right dock — is **one card**: `panel::RADIUS` (12px), inset 8px from the
+window's top, right and bottom edges and 8px to the right of the sidebar. The
+sidebar is **not a box**: no corner, no hairline against the card, no surface
+of its own; it sits on the `background` canvas, the card on `surface` with a
+1px hairline outline, and its resize handle rides the gutter with its seam on
+the card's left outline, invisible until hovered. The top bar spans the card's top edge and paints
+nothing, so the card rounds its own top corners; each bottom corner belongs to
+whichever pane touches it, resolved in one place from what is open, so the outline never changes shape — opening the dock, the terminal or
+a page moves inner hairlines only. This replaces the flat-pane treatment for
+panels (2026-11-30); pages and docks keep their one hairline where they meet
+each other, and take the card's outline where they meet the window.
+
+**Rationale:** the 2026-11-30 rule solved a real problem — a page or dock added
+a second tint over a column that had already tinted the wallpaper, so a page
+beside the sidebar read as a stacked slab. It solved it by making every pane
+edge-to-edge and square, which also removed the workspace's shape: the top bar,
+transcript, page, dock and terminal became one grid flush to the frame. One
+card keeps the single-layer rule — exactly one frosted slab, with the rail bare
+beside it — and restores a single object for the eye to land on. Because the
+outline has one owner, a panel slide animates a hairline inside a shape that
+does not move, and no corner animates.
+
+**Consequences:**
+- GPUI clips to a rectangle, not to a corner: every full-bleed background a
+  pane paints at a bottom corner it owns rounds to `inspector_inner_radius`
+  (the card's radius less its 1px border, the transcript's existing rule)
+  through `SurfaceExt::round_card_corners`, and keeps its content clear of the
+  curve. Each pane rounds only the corners it owns: a full page both unless a
+  dock is open, a dock the bottom-right, the docked strip the bottom-left and
+  the bottom-right while no dock is beside it (the app tells the strip each
+  frame, `TerminalPanel::set_dock_beside`).
+- Corner ownership is a pure function of what is open — the right dock and the
+  docked terminal (`ui/style/surface.rs` › `corners`) — unit-tested for every
+  combination, so a dock opened over an open terminal cannot lose a corner.
+  Resize drags measure from inside the card's outline (gutter + 1px). An
+  expanded terminal, a page and a hidden sidebar do not change ownership: the
+  first two are the main pane, and the third moves the gap, not the corners.
+- Settings takes the same shape around its own nav: a bare nav column on the
+  canvas and the section in one rounded, outlined `surface` card with the same
+  8px gutter (`render_settings`).
+- Over a full-window wallpaper the sidebar keeps `panel_fill` +
+  `frosted_pane` as a legibility scrim — it is bare only on a flat canvas — and
+  the 8px gutter shows the picture between that scrim and the card.
+- One blur pass covers the card; the rail's scrim is the existing one and adds
+  none. Measure frame time on device after landing.
+
 ## The feature parity contract
 
 Everything below must behave identically in the GPUI app (against the pi CLI) as it does in the
@@ -881,6 +930,7 @@ legacy app today:
 ### Implementation status (living)
 
 - **Sidebar attention section.** Docked between the session list and the footer, a **Needs you** section lists four queues in urgency order — *Waiting on you* (approval or question), *Failed* (unread), *Needs review* (unread result) and *Running* — each with its status-lane glyph and a count. Counts are read from each session's `StatusLane` by the rule its row paints with (`app/attention.rs`), so they never disagree with the glyphs; they are taken before search or the filter narrows the list, and follow the archived filter. Only non-empty queues show; with nothing waiting the section is absent. Clicking a queue turns the list into a flat list of that queue's sessions (the same flat path search uses; reordering is off), plus the open session, so a row opened from the queue — which clears its unread mark — does not vanish under the pointer. Clicking the queue again, Escape in the sidebar, or the empty state's **Show all sessions** gives the full list back. **Show Next Attention Queue** in the command palette steps through the non-empty queues, then back to all. The filter is transient and never persisted. Local sessions only: an SSH host's rows carry status only for its active session, so they are not counted. Covered by `attention::` tests and `sidebar_attention_tests`, which draws the real view and checks the painted list and keyboard navigation narrow together (the first build filtered navigation but painted every session). The section docks *below* the list, not above it: it comes and goes as runs start and settle, and above the list that moved every session row by its height — the first live test opened the wrong session three times. The list is top-anchored, so below it the section moves only the list's bottom edge; `the_section_appearing_does_not_move_the_session_list` pins the list head's position.
+- **Sidebar footer spend line.** Under the attention section the footer reads **Today $7.71 · 26.4M** — today's cost and tokens folded from the usage index (`menubar::spend_summary`, pi's own per-request records), cached on the index's scan time and the local day so a frame never walks the requests twice. A cost that missed some requests' prices is shown as a floor (`≥`), and a day with no priced request shows tokens alone rather than `$0.00` (`spend_figures`, unit-tested). The line opens Usage, replacing the footer's Usage icon; Git (with its activity dot) and Settings stay on the right, with no divider. Trusting pi's truth: before the first scan lands, and whenever pi is offline or reconnecting, the left side is the runtime status instead. To feed it, the usage index scans once at launch on its scanner thread and is re-marked stale on session-store writes while the sidebar is open (the page's existing rate limit), not only while Usage is open.
 
 - **Motion feedback.** Shared animated presses use the 50ms Instant role. Navigation selection, shell actions and command carets retarget without delaying input. Toasts schedule fade wakeups instead of animating through their stationary lifetime. Model-picker hover follows pointer movement rather than a timer.
 
@@ -917,7 +967,10 @@ legacy app today:
   Review, session details, the docked terminal) are flat panes like the
   sidebar: square, flush with the window and each other, one hairline where a
   pane meets its neighbour (`SurfaceExt::page_card` / `dock_card` with a
-  `PaneEdge`), no corner radius and no inset gutter. The terminal strip frosts
+  `PaneEdge`), no corner radius and no inset gutter. **Revised 2026-12-16:** the
+  panes keep the hairlines and the single glass layer, but they now sit in one
+  rounded card inset 8px from the window, with the sidebar bare on the canvas
+  beside it — see D31. The terminal strip frosts
   like the docks (shell plane clear under glass) instead of painting an opaque
   `code_bg` over the wallpaper, docked or expanded. Page and dock frames top up to their contrast floor over
   the main column's tint (`on_page_glass_fill`) rather than stacking a second

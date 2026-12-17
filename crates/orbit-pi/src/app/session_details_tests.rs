@@ -191,9 +191,14 @@ fn the_panel_draws_on_the_right_edge(cx: &mut gpui::TestAppContext) {
 
     let dock = px(super::session::SESSION_DETAILS_W);
     assert_eq!(bounds.size.width, dock, "card plus gutter: {bounds:?}");
+    // The dock is flush with the inside of the card's 1px outline, and the
+    // card sits its own gutter inside the window (D31).
+    let gap = cx.update(|_, cx| {
+        crate::theme::tokens::DynamicSpacing::Base08.px(crate::theme::get(cx))
+    }) + crate::theme::tokens::BORDER_WIDTH;
     assert!(
-        (bounds.origin.x + bounds.size.width - viewport.width).abs() < px(1.),
-        "docked flush with the right edge: {bounds:?} in {viewport:?}"
+        (bounds.origin.x + bounds.size.width - (viewport.width - gap)).abs() < px(1.),
+        "docked flush with the card's right edge: {bounds:?} in {viewport:?}"
     );
     assert!(
         bounds.size.height > viewport.height * 0.5,

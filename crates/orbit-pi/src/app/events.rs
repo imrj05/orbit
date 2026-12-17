@@ -141,8 +141,10 @@ impl OrbitApp {
                 self.prune_workflow_store();
                 self.sync_session_menu(cx);
                 // The usage index is built from the same files; a write means
-                // the analytics are stale (rate-limited inside the page).
-                if self.usage_open {
+                // the analytics are stale (rate-limited inside the page). The
+                // sidebar footer reads today's spend from it too, so it stays
+                // fresh while the sidebar is up.
+                if self.usage_open || self.sidebar_visible {
                     self.usage.update(cx, |page, cx| page.mark_stale(cx));
                 }
                 cx.notify();

@@ -1802,6 +1802,10 @@ pub struct TerminalPanel {
     /// pane's "full width", for the shell. The app reads it to mount the panel
     /// as the column instead of a strip in it; closing the panel docks it again.
     full_width: bool,
+    /// Whether a right dock sits beside the chat column, so the docked strip
+    /// gives the workspace card's bottom-right corner to it (D31). The app
+    /// sets it every frame before the strip renders.
+    dock_beside: bool,
 }
 
 impl TerminalPanel {
@@ -1817,7 +1821,15 @@ impl TerminalPanel {
             tab_scroll: ScrollHandle::new(),
             restart_spin_until: None,
             full_width: false,
+            dock_beside: false,
         }
+    }
+
+    /// Tell the docked strip whether a right dock is open beside the chat
+    /// column. Read at paint time only, so it needs no notify: the app sets
+    /// it in the same frame it renders the strip.
+    pub fn set_dock_beside(&mut self, dock_beside: bool) {
+        self.dock_beside = dock_beside;
     }
 
     /// Tear down every shell by dropping its tab. Used by an app-wide reload
@@ -2447,6 +2459,17 @@ impl Render for TerminalPanel {
                     .flex_col()
                     .bg(theme.code_bg)
                     .overflow_hidden()
+                    // The strip is the last row of the chat column: it owns
+                    // the card's bottom-left, and its bottom-right unless a
+                    // dock runs down beside it.
+                    .round_card_corners(
+                        &theme,
+                        crate::ui::style::surface::corners::card_corners(
+                            crate::ui::style::surface::corners::CardPane::Terminal,
+                            self.dock_beside,
+                            true,
+                        ),
+                    )
                     .dock_card(
                         &theme,
                         crate::ui::style::surface::PaneEdge::Top,

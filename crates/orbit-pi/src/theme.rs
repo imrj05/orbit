@@ -838,61 +838,63 @@ struct Palette {
     syn_operator: u32,
 }
 
-/// Orbit dark: a near-black canvas with the sidebar, panels and the composer
-/// separated by a hairline rather than by a fill step, cards one quiet step
-/// above the canvas, and menus and chips a step above those. Hover → pressed
-/// run in even neutral steps a pointer can see (a faint cool cast, no tint you
-/// can name). Ink is near-white with a distinctly dimmer secondary and a muted
-/// level kept for metadata, so hierarchy comes from ink weight rather than
-/// hue. The ember interaction accent stays, rationed to selection, focus, the
-/// caret, links and the active series; text selection is an ember-tinted wash,
-/// success is a muted workbench green that never outshouts the accent, error
-/// leans rose so it never reads as the accent, and primary buttons are white
-/// with dark ink. Orbit Azure carries the blue design.
+/// Orbit dark: a mid-graphite window with the workspace card set darker into
+/// it. The canvas and the bare sidebar are `#232325` and the card is
+/// `#18181A`, eleven levels apart, so the card reads as a recessed well rather
+/// than a slab on black; the composer and nested wells sit between the two
+/// (`#1D1D1F`), and the card's outline is a hair lighter than both. Ink is
+/// quieter than near-white so the chrome recedes and the work leads: body
+/// `#EDEDEF`, a dimmer secondary for the sidebar, a muted level for metadata.
+/// The ember interaction accent stays, rationed to selection, focus, the
+/// caret, links and the active series (still `#E2795B`, 5.3:1 on the new
+/// canvas); text selection is an ember-tinted wash, success a
+/// muted workbench green, error leans rose so it never reads as the accent,
+/// and primary buttons are white with dark ink. Orbit Azure carries the blue
+/// design.
 const ORBIT: Palette = Palette {
-    background: 0x0A0A0B,
-    surface: 0x0D0D0F,
-    surface_secondary: 0x121215,
-    elevated: 0x151518,
-    // Hover and pressed are a full step apart from the raised plane and from
-    // each other: one level of charcoal is not a state a pointer can see.
-    hover: 0x1A1A1E,
-    active: 0x202025,
-    selection: 0x3F3029,
-    selection_fg: 0xF5F5F6,
-    border: 0x222226,
-    border_subtle: 0x1C1C1F,
-    text: 0xF5F5F6,
-    text_secondary: 0xA6A6AC,
-    text_muted: 0x8E8E94,
-    text_disabled: 0x55555A,
-    success: 0x4FA97A,
-    error: 0xE46C82,
-    error_hover: 0xEC8296,
+    background: 0x232325,
+    surface: 0x18181A,
+    surface_secondary: 0x1D1D1F,
+    elevated: 0x262628,
+    hover: 0x2D2D30,
+    active: 0x353538,
+    selection: 0x523E35,
+    selection_fg: 0xF2F2F3,
+    border: 0x303033,
+    border_subtle: 0x2C2C2F,
+    text: 0xEDEDEF,
+    text_secondary: 0xC2C1C6,
+    text_muted: 0xA5A4A9,
+    text_disabled: 0x5E5E63,
+    success: 0x5BB585,
+    error: 0xEC7B8F,
+    error_hover: 0xF290A2,
     error_fg: 0x17181C,
     accent: 0xE2795B,
     accent_hover: 0xEC8B72,
     accent_pressed: 0xD9634A,
     accent_fg: 0x17181C,
-    accent_text: 0xE5836A,
+    // Lifted from the accent so links still read 4.5:1 on the selection
+    // wash, which itself has to clear 1.55:1 on the lighter canvas.
+    accent_text: 0xEE9A83,
     focus_ring: 0xF5F5F6,
     action: 0xF2F2F3,
     action_hover: 0xFFFFFF,
     action_pressed: 0xE0E0E3,
     action_fg: 0x0E0E10,
-    warning: 0xE0B36A,
-    info: 0x6E9AE0,
-    assistant_text: 0xEDEDEF,
-    code_bg: 0x09090B,
-    code_text: 0xEDEDEF,
-    syn_string: 0x4FA97A,
-    syn_number: 0xE0B36A,
-    syn_function: 0xF5F5F6,
-    syn_type: 0xF5F5F6,
-    syn_comment: 0xBFBFC2,
+    warning: 0xE4BA74,
+    info: 0x7CA5E6,
+    assistant_text: 0xE6E6E8,
+    code_bg: 0x141416,
+    code_text: 0xE6E6E8,
+    syn_string: 0x5BB585,
+    syn_number: 0xE4BA74,
+    syn_function: 0xF2F2F3,
+    syn_type: 0xF2F2F3,
+    syn_comment: 0xA8A7AC,
     syn_literal: 0xE2795B,
-    syn_meta: 0xE46C82,
-    syn_operator: 0x8E8E93,
+    syn_meta: 0xEC7B8F,
+    syn_operator: 0x98979C,
 };
 
 /// Orbit Darker ("Premium Graphite"): a deeper cut of Orbit — near-black

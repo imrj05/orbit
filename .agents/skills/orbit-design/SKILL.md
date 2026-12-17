@@ -91,7 +91,7 @@ All pixel values here are base values before user preferences, unless noted.
 | Headings and leading | Use `TextSize::Large` for page titles and `HeadlineSize` for modal headlines. Buffer line-height roles are 1.3 (`Standard`) and 1.618 (`Comfortable`); select per context and respect custom settings. Do not apply global tracking. |
 | Density | `DynamicSpacing` resolves the listed 14-step scale at compact 80%, default 100%, and comfortable 120%, interpolating between anchors before UI font scaling. Use semantic gaps and insets consistently. |
 | Corners | `Small` 4, `Medium` 6, `Large` 8, `XLarge` 12, `Full` 9999px. Fixed: no preference, density or font size scales them. |
-| Component corners | Compact/none buttons and list entries use `Medium` 6px; default/medium/large buttons and inputs use `Large` 8px; the chat composer has a fixed 12px radius independent of preferences; panels use `XLarge` 12px; modal cards use 16px; badges are fully rounded. Resolve through component tokens. |
+| Component corners | Compact/none buttons and list entries use `Medium` 6px; default/medium/large buttons and inputs use `Large` 8px; the chat composer has a fixed 16px radius independent of preferences, a step rounder than the 12px panel it floats in; panels use `XLarge` 12px; modal cards use 16px; badges are fully rounded. Resolve through component tokens. |
 | Controls | Button heights are `None` 16, `Compact` 18, `Default` 22, `Medium` 28 and `Large` 32px before UI scaling. Match the icon to the button's `icon_size`; the icon scale is 10, 12, 14, 16 and 48px, plus custom. Visual size is not proof of usable hit area. |
 | Edges and depth | Seams are 1px, frames 0.5px, and the focus ring is a 2px `focus_ring` edge on keyboard focus. Keep structural regions calm; floating surfaces combine frosted or opaque fills with a fine edge and a soft shadow. |
 | Motion | Interaction 150ms, layout 200ms and travel 260ms, all decelerating; instant (50ms, linear) is specified but not built — add it to `Motion` with its first caller. Hover, press, focus and selection do not use travel; a control changing size and meaning may. No bounce by default. Reduced motion resolves to the end state. |
@@ -402,17 +402,31 @@ backdrop pass per visible card (the transcript is virtualized); measure frame
 time on device before widening it further.
 
 Pages and docks are glass over a **full-window** wallpaper (approved
-2026-11-18). They are **flat panes** (2026-11-30): square, flush with the
-window's edges and with each other like the sidebar — no corner radius, no
-inset gutter — separated by one hairline on the side where a pane meets its
-neighbour (`PaneEdge::Top` for a page or the terminal strip, `PaneEdge::Leading`
-for a right dock). Frame a page or dock with `SurfaceExt::page_card`, paint the page
+2026-11-18). They sit in **one card** (D31, 2026-12-16): the workspace — top
+bar, chat or page, docked terminal, right dock — is a single rounded card
+(`panel::RADIUS`, 12px) inset 8px from the window's top, right and bottom
+edges and 8px to the right of the sidebar. The sidebar is not a box: no
+corner, no hairline against the card, no surface of its own (over a wallpaper
+it keeps only its legibility scrim), and its resize handle rides the gap with
+its seam on the card's left outline, invisible until hovered. The rail sits on `background`; the card
+stands on `surface` with a 1px `hairline` outline.
+Inside the card the panes stay separated by one hairline on the side where a
+pane meets its neighbour (`PaneEdge::Top` for a page or the terminal strip,
+`PaneEdge::Leading` for a right dock), so opening or closing a pane moves a
+hairline, never the outline. The top bar spans the card's top edge and paints nothing, so the card rounds
+its own top corners. Each bottom corner belongs to whichever pane touches it —
+the right dock owns the bottom-right while it is open, the docked terminal the
+bottom-left (and the bottom-right with no dock beside it), the chat or page
+whatever is left — and that pane rounds every full-bleed background it paints
+there with `SurfaceExt::round_card_corners` and keeps content clear of the
+curve (`inspector_inner_radius`: a rectangle clip does not follow a corner). Frame a
+page or dock with `SurfaceExt::page_card`, paint the page
 root with `Theme::page_canvas`, raised surfaces inside it with
 `Theme::page_fill`, and give a sticky band over scrolling rows
 `page_sticky_frost`. The frame sits on the main column, which has already
 tinted the picture, so under page glass it tops up to its contrast floor
 through `Theme::on_page_glass_fill` (the composer's rule) instead of painting a
-second full tint (2026-11-30). The docked terminal is a flat strip across the
+second full tint (2026-11-30). The docked terminal is a strip across the
 chat column, framed with `dock_card` and `PaneEdge::Top`, its shell plane clear
 under glass (`dock_glass` docked, `page_glass` expanded) and `code_bg`
 otherwise. Do not nest another blur inside a page beyond the shared

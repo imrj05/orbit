@@ -132,7 +132,12 @@ pub(super) fn titlebar_controls_left(sidebar_visible: bool, sidebar_width: f32) 
 /// expanded terminal. `page` names the destination for the entrance's identity
 /// (`motion::arrive`) — two different pages must never share one animation
 /// clock, or the second would inherit the first's finished fade.
-fn feature_card(theme: Theme, body: AnyElement, page: &'static str) -> AnyElement {
+fn feature_card(
+    theme: Theme,
+    body: AnyElement,
+    page: &'static str,
+    corners: crate::ui::style::surface::corners::CardCorners,
+) -> AnyElement {
     div()
         .flex_1()
         .min_h_0()
@@ -152,6 +157,7 @@ fn feature_card(theme: Theme, body: AnyElement, page: &'static str) -> AnyElemen
                 .flex()
                 .flex_col()
                 .overflow_hidden()
+                .round_card_corners(&theme, corners)
                 .page_card(
                     &theme,
                     crate::ui::style::surface::PaneEdge::Top,
@@ -165,6 +171,7 @@ fn feature_card(theme: Theme, body: AnyElement, page: &'static str) -> AnyElemen
                             .flex()
                             .flex_col()
                             .bg(theme.page_canvas())
+                            .round_card_corners(&theme, corners)
                             .child(body),
                         page,
                         &theme,
@@ -815,6 +822,28 @@ impl Render for OrbitApp {
             && !(feature_open || pane_full);
         let field_live = new_task_showing && self.window_active;
 
+        // The workspace card's gutter (D31). Every drag that measures from a
+        // window edge measures from inside the card's outline instead, so it
+        // subtracts `card_inset`.
+        let card_gap = DynamicSpacing::Base08.px(&theme);
+        // Today's spend for the sidebar footer, folded once per usage scan
+        // and local day.
+        let today_spend = self.sidebar_today_spend(cx);
+        // Where the card's panes start: the gutter plus its 1px outline.
+        let card_inset = card_gap + crate::theme::tokens::BORDER_WIDTH;
+        // Which bottom corners of the card a page rounds: a page replaces the
+        // chat column, terminal strip included, so only a dock beside it
+        // takes a corner away. The strip learns the same fact before it
+        // renders, since it is its own view.
+        let dock_open = self.right_dock_open(cx);
+        let page_corners = crate::ui::style::surface::corners::card_corners(
+            crate::ui::style::surface::corners::CardPane::Main,
+            dock_open,
+            false,
+        );
+        self.terminal_panel
+            .update(cx, |panel, _| panel.set_dock_beside(dock_open));
+
         div()
             .size_full()
             .flex()
@@ -822,10 +851,10 @@ impl Render for OrbitApp {
             // Over the Desktop background the root paints nothing: the OS
             // frost behind the window is the canvas, and every pane above it
             // takes its contrast-floored translucent fill.
+            // Otherwise it is the canvas the bare sidebar sits on and the
+            // workspace card floats over (D31).
             .bg(if theme.wallpaper.desktop {
                 gpui::transparent_black()
-            } else if sidebar_shown {
-                theme.surface
             } else {
                 theme.background
             })
@@ -868,11 +897,21 @@ impl Render for OrbitApp {
                     .flex_none()
                     .h_full()
                     .overflow_hidden()
-                    .bg(theme.panel_fill(theme.surface))
-                    // The rail is the one structural pane that frosts: the
-                    // wallpaper stays sharp beside it, so the image reads as
-                    // something the rail is laid over rather than painted on.
-                    .frosted_pane(&theme)
+                    // The rail is not a box (D31): square and flush with the
+                    // window, painted by the root behind it, so on a flat
+                    // canvas it needs no fill of its own. Over a full-window
+                    // wallpaper it keeps its scrim — the one layer a page or
+                    // dock beside it must not stack a second of — and the
+                    // picture stays sharp in the card's gutter.
+                    .bg(if theme.wallpaper.active && theme.wallpaper.full_window {
+                        theme.panel_fill(theme.surface)
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .when(
+                        theme.wallpaper.active && theme.wallpaper.full_window,
+                        |panel| panel.frosted_pane(&theme),
+                    )
                     .child(
                         div()
                             .id("sidebar")
@@ -918,25 +957,6 @@ impl Render for OrbitApp {
                                         ))
                                 }),
                             ))
-                            // Resize handle: drag the sidebar's right edge to
-                            // adjust its width. Kept fully inside the panel so
-                            // the slide wrapper's clip doesn't halve its hit
-                            // area. The drag-move listener lives on the root so
-                            // the drag keeps tracking beyond the handle.
-                            .child(
-                                resize_handle(
-                                    "sidebar-resize-handle",
-                                    &theme,
-                                    ResizeAxis::Horizontal,
-                                    ResizeLook::Seam,
-                                )
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .right_0()
-                                .w(px(6.))
-                                .on_drag(SidebarResize, |_, _, _, cx| cx.new(|_| DragGhost)),
-                            )
                             // Search and the list's view options; the creation
                             // actions get their own row just below (#166).
                             .child(
@@ -1128,84 +1148,94 @@ impl Render for OrbitApp {
                             // moves only the list's bottom edge, never a
                             // session row under the pointer.
                             .children(self.sidebar_attention_section(attention_counts, theme, cx))
-                            // Connection status and global actions share a quiet footer.
+                            // Today's spend and the global actions share a quiet
+                            // footer. Flat on the canvas like the rest of the rail
+                            // (D31): no fill, no divider — two lines of text and
+                            // icons, so no slab ends beside the card's rounded
+                            // corner. While pi is live and the usage index has
+                            // landed, the left side is today's spend from pi's
+                            // own request records; otherwise it is the runtime's
+                            // status, so an offline pi is never hidden.
                             .child(
                                 div()
                                     .id("sidebar-footer")
                                     .debug_selector(|| "sidebar-footer".to_string())
                                     .h(px(48.))
                                     .flex_none()
-                                    .px(px(12.))
-                                    .bg(theme.panel_fill(theme.surface_secondary))
-                                    .border_t_1()
-                                    .border_color(theme.hairline())
+                                    .mx(px(12.))
                                     .flex()
                                     .items_center()
-                                    .child({
-                                        let live = self.runtime_is_live();
-                                        let retrying = self.sidebar_runtime_retrying();
-                                        let (label, dot) = if live {
-                                            (tr!("status.connected"), theme.success)
-                                        } else if retrying {
-                                            (tr!("sidebar.status_retrying"), theme.warning)
-                                        } else {
-                                            (tr!("status.offline"), theme.error)
-                                        };
-                                        div()
-                                            .id("sidebar-runtime-status")
-                                            .flex()
-                                            .flex_shrink_1()
-                                            .min_w_0()
-                                            .h(px(28.))
-                                            .items_center()
-                                            .gap(DynamicSpacing::Base06.px(&theme))
-                                            .when(!live && !retrying, |status| {
-                                                status
-                                                    .px(px(4.))
-                                                    .rounded(button::RADIUS.px(&theme))
-                                                    .cursor_pointer()
-                                                    .tip(tr!("view.reconnect"))
-                                                    .hover_state(&theme)
-                                                    .pressed_state(&theme, PressedRamp::Wash)
-                                                    .on_mouse_up(
-                                                        MouseButton::Left,
-                                                        cx.listener(
-                                                            |this, _: &MouseUpEvent, _, cx| {
-                                                                this.runtime_restart(cx)
+                                    .child(match today_spend.filter(|_| self.runtime_is_live()) {
+                                        Some(spend) => self
+                                            .sidebar_spend_line(spend, theme, cx)
+                                            .into_any_element(),
+                                        None => {
+                                            let live = self.runtime_is_live();
+                                            let retrying = self.sidebar_runtime_retrying();
+                                            let (label, dot) = if live {
+                                                (tr!("status.connected"), theme.success)
+                                            } else if retrying {
+                                                (tr!("sidebar.status_retrying"), theme.warning)
+                                            } else {
+                                                (tr!("status.offline"), theme.error)
+                                            };
+                                            div()
+                                                .id("sidebar-runtime-status")
+                                                .flex()
+                                                .flex_shrink_1()
+                                                .min_w_0()
+                                                .h(px(28.))
+                                                .items_center()
+                                                .gap(DynamicSpacing::Base06.px(&theme))
+                                                .when(!live && !retrying, |status| {
+                                                    status
+                                                        .px(px(4.))
+                                                        .rounded(button::RADIUS.px(&theme))
+                                                        .cursor_pointer()
+                                                        .tip(tr!("view.reconnect"))
+                                                        .hover_state(&theme)
+                                                        .pressed_state(&theme, PressedRamp::Wash)
+                                                        .on_mouse_up(
+                                                            MouseButton::Left,
+                                                            cx.listener(
+                                                                |this, _: &MouseUpEvent, _, cx| {
+                                                                    this.runtime_restart(cx)
+                                                                },
+                                                            ),
+                                                        )
+                                                })
+                                                .text_color(theme.text_secondary)
+                                                .child({
+                                                    let dot = div()
+                                                        .flex_none()
+                                                        .size(px(6.))
+                                                        .rounded_full()
+                                                        .bg(dot);
+                                                    if retrying && !theme::loops_paused(cx) {
+                                                        dot.with_animation(
+                                                            "sidebar-runtime-retrying",
+                                                            Animation::new(looping::SPIN).repeat(),
+                                                            |dot, phase| {
+                                                                let pulse = (phase
+                                                                    * std::f32::consts::TAU)
+                                                                    .cos();
+                                                                dot.opacity(0.7 + 0.3 * pulse)
                                                             },
-                                                        ),
-                                                    )
-                                            })
-                                            .text_color(theme.text_secondary)
-                                            .child({
-                                                let dot = div()
-                                                    .flex_none()
-                                                    .size(px(6.))
-                                                    .rounded_full()
-                                                    .bg(dot);
-                                                if retrying && !theme::loops_paused(cx) {
-                                                    dot.with_animation(
-                                                        "sidebar-runtime-retrying",
-                                                        Animation::new(looping::SPIN).repeat(),
-                                                        |dot, phase| {
-                                                            let pulse = (phase
-                                                                * std::f32::consts::TAU)
-                                                                .cos();
-                                                            dot.opacity(0.7 + 0.3 * pulse)
-                                                        },
-                                                    )
-                                                    .into_any_element()
-                                                } else {
-                                                    dot.into_any_element()
-                                                }
-                                            })
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_size(TextSize::Small.px(&theme))
-                                                    .child(label),
-                                            )
+                                                        )
+                                                        .into_any_element()
+                                                    } else {
+                                                        dot.into_any_element()
+                                                    }
+                                                })
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_size(TextSize::Small.px(&theme))
+                                                        .child(label),
+                                                )
+                                                .into_any_element()
+                                        }
                                     })
                                     .child(div().flex_1())
                                     .when_some(
@@ -1705,20 +1735,55 @@ impl Render for OrbitApp {
                         ))
                         .into_any_element()
                 };
-                // The top bar stays put; a feature page opens as a card below
-                // it, the chat fills the column itself.
+                // ── the workspace card ── the top bar, the chat or page, the
+                // docked terminal and the right dock share one rounded card,
+                // inset 8px from the window so it floats on the canvas beside
+                // the bare rail (D31). No `h_full`: the card stretches between
+                // the row's edges and its margins are the gap. Opening a pane
+                // moves a hairline inside the card, never this outline.
                 div()
                     .flex_1()
-                    .h_full()
+                    .m(card_gap)
                     .flex()
                     .flex_col()
                     .min_w_0()
                     .min_h_0()
                     .relative()
-                    // Full-window wallpaper shows through the main column; in
-                    // every other mode this resolves to the same opaque
-                    // background the window already paints.
-                    .bg(theme.panel_fill(theme.background))
+                    .rounded(panel::RADIUS.px(&theme))
+                    // The outline is the card's only edge against the canvas;
+                    // a pane under the top bar rounds the bottom corner it
+                    // reaches (`round_card_corners`), the top two are this
+                    // fill's own.
+                    .border_1()
+                    .border_color(theme.hairline())
+                    // The card stands on `surface`, a step off the canvas the
+                    // rail sits on. Under a full-window wallpaper this is the
+                    // column's translucent tint.
+                    .bg(theme.panel_fill(theme.surface))
+                    // The sidebar's resize handle rides the gutter and its
+                    // seam lies on the card's own left outline, so hovering
+                    // lights the card's edge rather than drawing a second line
+                    // beside the rail (D31). It stops short of the corners: a
+                    // straight seam would cut across the curves. The
+                    // drag-move listener lives on the root so the drag keeps
+                    // tracking beyond the handle.
+                    .when(sidebar_shown, |card| {
+                        let radius = panel::RADIUS.px(&theme);
+                        card.child(
+                            resize_handle(
+                                "sidebar-resize-handle",
+                                &theme,
+                                ResizeAxis::Horizontal,
+                                ResizeLook::Seam,
+                            )
+                            .absolute()
+                            .top(radius)
+                            .bottom(radius)
+                            .left(-card_gap)
+                            .w(card_inset)
+                            .on_drag(SidebarResize, |_, _, _, cx| cx.new(|_| DragGhost)),
+                        )
+                    })
                     .children(if feature_open || pane_full {
                         None
                     } else {
@@ -1760,7 +1825,7 @@ impl Render for OrbitApp {
                                 } else {
                                     "page-worktrees"
                                 };
-                                feature_card(theme, body, page)
+                                feature_card(theme, body, page, page_corners)
                             } else if terminal_full {
                                 // The expanded shell owns the page the way Git
                                 // and Usage do: the chat is skipped and the
@@ -1769,6 +1834,7 @@ impl Render for OrbitApp {
                                     theme,
                                     self.terminal_panel.clone().into_any_element(),
                                     "page-terminal",
+                                    page_corners,
                                 )
                             } else {
                                 body
@@ -1919,15 +1985,15 @@ impl Render for OrbitApp {
             // Sidebar resize: fires for every mouse move while the handle
             // drag is active, wherever the pointer travels.
             .on_drag_move(cx.listener(
-                |app: &mut Self,
+                move |app: &mut Self,
                  event: &DragMoveEvent<SidebarResize>,
                  _: &mut Window,
                  cx: &mut Context<Self>| {
                     let max = event.bounds.size.width - px(400.);
-                    let width = event
-                        .event
-                        .position
-                        .x
+                    // The seam is the card's left outline, a gutter past the
+                    // rail's edge: the rail ends one gutter left of the
+                    // pointer, so the card's edge stays under it.
+                    let width = (event.event.position.x - card_gap)
                         .clamp(px(SIDEBAR_MIN_W), max.max(px(SIDEBAR_MIN_W)));
                     if width != app.sidebar_width {
                         app.sidebar_width = width;
@@ -1936,8 +2002,7 @@ impl Render for OrbitApp {
                     }
                 },
             ))
-            .on_drag_move(cx.listener(
-                |app: &mut Self,
+            .on_drag_move(cx.listener(move |app: &mut Self,
                  event: &DragMoveEvent<crate::explorer::ExplorerResize>,
                  _: &mut Window,
                  cx: &mut Context<Self>| {
@@ -1953,36 +2018,35 @@ impl Render for OrbitApp {
                     } else {
                         px(0.)
                     };
-                    let width = event.bounds.size.width - pane - event.event.position.x;
+                    let width = event.bounds.size.width - card_inset - pane - event.event.position.x;
                     app.project_panel
                         .update(cx, |panel, cx| panel.set_width(width, cx));
                 },
             ))
-            .on_drag_move(cx.listener(
-                |app: &mut Self,
+            .on_drag_move(cx.listener(move |app: &mut Self,
                  event: &DragMoveEvent<SidePaneResize>,
                  _: &mut Window,
                  cx: &mut Context<Self>| {
-                    // The pane hugs the window's right edge, so its width is
-                    // the distance from the pointer to that edge.
-                    let width = event.bounds.size.width - event.event.position.x;
+                    // The pane hugs the card's right edge, so its width is the
+                    // distance from the pointer to that edge.
+                    let width = event.bounds.size.width - card_inset - event.event.position.x;
                     let max = event.bounds.size.width - px(PANE_MAX_RESERVE);
                     app.sidepane.update(cx, |pane, cx| {
                         pane.set_width(width.min(max), cx);
                     });
                 },
             ))
-            .on_drag_move(cx.listener(
-                |app: &mut Self,
+            .on_drag_move(cx.listener(move |app: &mut Self,
                  event: &DragMoveEvent<TerminalResize>,
                  _: &mut Window,
                  cx: &mut Context<Self>| {
-                    // The panel hugs the window's bottom edge, so its height is
+                    // The panel hugs the card's bottom edge, so its height is
                     // the distance from the pointer to that edge, capped so the
                     // transcript above it keeps a usable height.
                     let max = (event.bounds.size.height - px(TERMINAL_MAIN_RESERVE))
                         .max(px(TERMINAL_MAIN_RESERVE));
-                    let height = (event.bounds.size.height - event.event.position.y).min(max);
+                    let height =
+                        (event.bounds.size.height - card_inset - event.event.position.y).min(max);
                     app.terminal_panel
                         .update(cx, |panel, cx| panel.set_height(height, cx));
                 },
@@ -3159,6 +3223,28 @@ impl OrbitApp {
         }
     }
 
+    /// Which right-dock occupants would show now: Explorer, Review, session
+    /// details, Subagents. At most one wins the slot (`right_dock_slide`).
+    fn right_dock_visibility(&self, cx: &Context<Self>) -> (bool, bool, bool, bool) {
+        let pane_open = self.sidepane.read(cx).is_open();
+        let explorer_visible =
+            self.project_panel.read(cx).is_open() && !self.settings_open && !pane_open;
+        let pane_visible = pane_open
+            && !self.settings_open
+            && !self.usage_open
+            && self.dependencies_ready();
+        let details_visible = self.session_details_visible(cx);
+        let subagents_visible = self.subagent_dock_visible(cx);
+        (explorer_visible, pane_visible, details_visible, subagents_visible)
+    }
+
+    /// Whether a right dock is open beside the chat column, and so owns the
+    /// workspace card's bottom-right corner (D31).
+    pub(super) fn right_dock_open(&self, cx: &Context<Self>) -> bool {
+        let (explorer, review, details, subagents) = self.right_dock_visibility(cx);
+        explorer || review || details || subagents
+    }
+
     /// The right dock's slot, sliding.
     ///
     /// Review, the Subagents dock, the Explorer and session details all live in
@@ -3181,15 +3267,8 @@ impl OrbitApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let pane_open = self.sidepane.read(cx).is_open();
-        let explorer_visible =
-            self.project_panel.read(cx).is_open() && !self.settings_open && !pane_open;
-        let pane_visible = pane_open
-            && !self.settings_open
-            && !self.usage_open
-            && self.dependencies_ready();
-        let details_visible = self.session_details_visible(cx);
-        let subagents_visible = self.subagent_dock_visible(cx);
+        let (explorer_visible, pane_visible, details_visible, subagents_visible) =
+            self.right_dock_visibility(cx);
         let open = explorer_visible || pane_visible || details_visible || subagents_visible;
 
         let slot = if explorer_visible {
@@ -4479,7 +4558,69 @@ impl OrbitApp {
             .child(new_session)
     }
 
-    /// The sidebar footer's utility icons: Git, Usage and Settings. Icon-only —
+    /// Today's spend from the usage index, or `None` before the first scan
+    /// lands. Folding walks every request, so the result is cached on the
+    /// index's scan time and the local day, like the menu-bar panel's.
+    pub(super) fn sidebar_today_spend(&mut self, cx: &App) -> Option<crate::menubar::Spend> {
+        let index = self.usage.read(cx).index()?.clone();
+        let now = chrono::Local::now().timestamp_millis();
+        let key = (index.scanned_at_ms, crate::usage::model::local_day_start(now));
+        if let Some((cached, spend)) = self.sidebar_spend {
+            if cached == key {
+                return Some(spend);
+            }
+        }
+        let spend = crate::menubar::spend_summary(&index.requests, now).today;
+        self.sidebar_spend = Some((key, spend));
+        Some(spend)
+    }
+
+    /// The footer's spend line: `Today $7.71 · 26.4M`, label muted and the
+    /// figures in the numeral face. Opens Usage (⌘U). A cost pi could not
+    /// price for every request is a floor and says so (`≥`); a day with no
+    /// priced request shows tokens alone rather than a false `$0.00`.
+    fn sidebar_spend_line(
+        &self,
+        spend: crate::menubar::Spend,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let figures = spend_figures(&spend);
+        div()
+            .id("sidebar-today-spend")
+            .debug_selector(|| "sidebar-today-spend".into())
+            .flex()
+            .flex_shrink_1()
+            .min_w_0()
+            .h(px(28.))
+            .px(px(4.))
+            .ml(px(-4.))
+            .items_center()
+            .gap(DynamicSpacing::Base06.px(&theme))
+            .rounded(button::RADIUS.px(&theme))
+            .cursor_pointer()
+            .tip(commands::tooltip(CommandId::ToggleUsage, false))
+            .hover_state(&theme)
+            .pressed_state(&theme, PressedRamp::Wash)
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_usage_nav_click))
+            .text_size(TextSize::Small.px(&theme))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(theme.text_muted)
+                    .child(tr!("usage.range_today")),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font(crate::usage::view::num_font())
+                    .text_color(theme.text_secondary)
+                    .child(figures),
+            )
+    }
+
+    /// The sidebar footer's utility icons: Git and Settings. Icon-only —
     /// each glyph is labelled by its tooltip, which
     /// also names its chord — so the column keeps labels for the primary
     /// action and the session list alone.
@@ -4530,24 +4671,7 @@ impl OrbitApp {
                 .rounded_full()
                 .bg(theme.accent)
         }));
-        // Usage — opens (or leaves) the Usage page (⌘U).
-        let usage = navigation_icon_button(
-            div().id("sidebar-usage"),
-            &theme,
-            ButtonSize::Medium,
-            self.usage_open,
-        )
-        .tip(commands::tooltip(CommandId::ToggleUsage, false))
-        .on_mouse_up(MouseButton::Left, cx.listener(Self::on_usage_nav_click))
-        .child(icon(
-            "icons/chart-analysis.svg",
-            ButtonSize::Medium.icon_size().px(&theme),
-            if self.usage_open {
-                theme.text_primary
-            } else {
-                theme.text_secondary
-            },
-        ));
+        // Usage has no icon here: the spend line beside it opens the page.
         // Settings — toggles the Settings surface (⌘,).
         let settings = navigation_icon_button(
             div().id("settings"),
@@ -4571,7 +4695,6 @@ impl OrbitApp {
             .items_center()
             .gap(DynamicSpacing::Base06.px(&theme))
             .child(git)
-            .child(usage)
             .child(settings)
     }
 
@@ -6247,5 +6370,50 @@ mod widget_material_tests {
                 }
             }
         }
+    }
+}
+
+/// The figures after `Today` in the sidebar footer: `$7.71 · 26.4M`. A cost
+/// pi could not price for every request is a floor (`≥$7.71`); a day whose
+/// requests carried no price at all shows tokens alone, never a false `$0.00`.
+pub(super) fn spend_figures(spend: &crate::menubar::Spend) -> String {
+    use crate::usage::format;
+    let tokens = format::compact(spend.tokens);
+    if spend.requests > 0 && spend.priced == 0 {
+        tokens
+    } else if spend.partial() {
+        format!("≥{} · {tokens}", format::cost(spend.cost_usd))
+    } else {
+        format!("{} · {tokens}", format::cost(spend.cost_usd))
+    }
+}
+
+#[cfg(test)]
+mod spend_figures_tests {
+    use super::spend_figures;
+    use crate::menubar::Spend;
+
+    fn spend(requests: u64, priced: u64, tokens: u64, cost_usd: f64) -> Spend {
+        Spend { requests, tokens, cost_usd, priced }
+    }
+
+    #[test]
+    fn a_fully_priced_day_shows_cost_and_tokens() {
+        assert_eq!(spend_figures(&spend(4, 4, 26_400_000, 7.71)), "$7.71 · 26.4M");
+    }
+
+    #[test]
+    fn a_partly_priced_day_marks_its_cost_as_a_floor() {
+        assert_eq!(spend_figures(&spend(4, 3, 1_200, 0.5)), "≥$0.50 · 1.2K");
+    }
+
+    #[test]
+    fn an_unpriced_day_shows_tokens_without_a_false_zero_cost() {
+        assert_eq!(spend_figures(&spend(2, 0, 980, 0.0)), "980");
+    }
+
+    #[test]
+    fn a_quiet_day_reads_zero() {
+        assert_eq!(spend_figures(&spend(0, 0, 0, 0.0)), "$0.00 · 0");
     }
 }
