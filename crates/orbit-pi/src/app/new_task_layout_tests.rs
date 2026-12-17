@@ -694,12 +694,13 @@ fn the_folder_picker_width_excludes_visible_docks(cx: &mut gpui::TestAppContext)
     );
 }
 
-/// Focus leaves the composer's hairline unchanged; a file drag still gets an accent.
+/// The composer's edge is the card's hairline (no stronger dark-mode border),
+/// unchanged by focus; a file drag still gets an accent.
 #[test]
 fn the_composer_border_only_changes_for_file_drag() {
     let theme = Theme::for_id(ThemeId::Orbit);
     let border = OrbitApp::composer_border_color;
-    assert_eq!(border(&theme, false), theme.border_strong);
+    assert_eq!(border(&theme, false), theme.hairline());
     assert_eq!(border(&theme, true), theme.accent);
     let mut glass = theme;
     glass.wallpaper.active = true;

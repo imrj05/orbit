@@ -12,7 +12,7 @@
 use std::path::PathBuf;
 use std::sync::RwLock;
 
-use gpui::{hsla, point, px, rgb, App, BoxShadow, Global, Hsla, Pixels, SharedString};
+use gpui::{hsla, px, rgb, App, BoxShadow, Global, Hsla, Pixels, SharedString};
 use serde_json::Value;
 
 use crate::highlight::TokenClass;
@@ -2277,9 +2277,6 @@ impl Theme {
         }
     }
 
-    /// Soft lift for the floating composer: one tight contact layer. The
-    /// hairline border carries definition, so no wide ambient here (a
-    /// border under a broad shadow reads as a ghost card).
     /// The soft contact shadow that lifts a card off the page.
     ///
     /// Two layers: a tight contact under the edge and a wide ambient falloff.
@@ -2297,16 +2294,6 @@ impl Theme {
                 crate::theme::tokens::drop_shadow(10., 26., 0.05),
             ],
         }
-    }
-
-    pub fn composer_shadow(self) -> Vec<BoxShadow> {
-        vec![BoxShadow {
-            inset: false,
-            color: self.shadow_contact,
-            offset: point(px(0.), px(2.)),
-            blur_radius: px(10.),
-            spread_radius: px(-3.),
-        }]
     }
 
     /// Backdrop dim under a floating search surface (command palette):

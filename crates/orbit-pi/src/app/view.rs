@@ -3007,18 +3007,18 @@ impl OrbitApp {
                 Self::composer_border_color(theme, file_drag_hovered),
                 radius,
             )
-            .shadow(theme.composer_shadow())
             .text_size(TextSize::Default.px(theme))
             .flex()
             .flex_col()
     }
 
-    /// Keep the composer's hairline steady on focus; file drags use the accent.
+    /// The composer's edge is the workspace card's own hairline, steady on
+    /// focus; only a file drag lights it with the accent. It carries no drop
+    /// shadow and no stronger dark-mode border: it sits on the card as part
+    /// of the same flat surface, set apart by its fill alone.
     pub(super) fn composer_border_color(theme: &Theme, file_drag_hovered: bool) -> Hsla {
         if file_drag_hovered {
             theme.accent
-        } else if theme.mode == ThemeMode::Dark && !theme.wallpaper.active {
-            theme.border_strong
         } else {
             theme.hairline()
         }

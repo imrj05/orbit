@@ -7192,7 +7192,6 @@ impl GitPanel {
                     .border_1()
                     .border_color(theme.hairline())
                     .bg(theme.page_fill(theme.surface_secondary))
-                    .shadow(theme.composer_shadow())
                     .text_size(TextSize::Default.px(&theme))
                     // Clicking the box's padding focuses the editor, the way
                     // the chat composer does.
