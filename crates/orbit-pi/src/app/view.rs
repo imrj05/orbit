@@ -1794,11 +1794,6 @@ impl Render for OrbitApp {
                             theme::reduce_motion(cx),
                         )
                     })
-                    .children(if feature_open || pane_full {
-                        None
-                    } else {
-                        self.chat_backdrop(theme, empty)
-                    })
                     .child(main_top_bar)
                     // The top bar spans the whole main area; the docks and
                     // the chat/feature sit side by side below it.
@@ -2945,9 +2940,9 @@ impl OrbitApp {
     /// It lives here rather than inside the empty state because the empty
     /// state is only the `flex_1` slot above the composer: a backdrop scoped
     /// to it ended at the composer's top edge and left the bottom of the
-    /// window on a flat slab. The active chat paints the quiet
-    /// [`Self::chat_backdrop`] wash instead — the living field is the
-    /// new-task page's own.
+    /// window on a flat slab. An active chat paints no backdrop at all: it
+    /// sits on the workspace card's flat fill, so the transcript's scroll
+    /// fade (which ends on that fill) never shows a band.
     pub(super) fn new_task_backdrop(
         &mut self,
         theme: Theme,
@@ -2993,53 +2988,6 @@ impl OrbitApp {
         // field's clock never starts.
         self.backdrop_live = false;
         None
-    }
-
-    /// The active chat's backdrop: a static, ambient wash — no field, no
-    /// motion, nothing behind the words the eye could track. Only a barely
-    /// denser neutral band grounds the page under the composer, in the low
-    /// single digits of alpha. The top of the page carries no gradient: the
-    /// top bar and the transcript sit on the card's plain fill, one surface
-    /// (the accent halo that used to fade down from the top edge is gone).
-    /// A wallpaper and its artwork effect are painted elsewhere and are
-    /// untouched by this.
-    pub(super) fn chat_backdrop(&self, theme: Theme, empty: bool) -> Option<AnyElement> {
-        if empty {
-            // The new-task page draws its own backdrop (or none).
-            return None;
-        }
-        // Full-window wallpaper (and its artwork effect) is the page's
-        // backdrop; the wash would only add a second tint over it. Hero-only
-        // never reaches the chat column, so the wash stays.
-        if theme.wallpaper.full_window {
-            return None;
-        }
-        Some(
-            div()
-                .id("chat-backdrop")
-                .debug_selector(|| "chat-backdrop".to_string())
-                .absolute()
-                .top(px(TOP_BAR_H))
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .child(
-                    // Neutral lift under the composer, so the bottom of the
-                    // page reads grounded rather than ending on the slab.
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .h(relative(0.30))
-                        .bg(linear_gradient(
-                            180.,
-                            linear_color_stop(theme.text_primary.opacity(0.), 0.),
-                            linear_color_stop(theme.text_primary.opacity(0.02), 1.),
-                        )),
-                )
-                .into_any_element(),
-        )
     }
 
     pub(super) fn composer_frame(
