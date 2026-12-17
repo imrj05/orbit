@@ -593,14 +593,16 @@ fills are flat (see Buttons).
 
 ### New-task backdrop
 
-The new-task page is the one surface with a background treatment, and it has two forms
-under one grammar — ordered dither, the same screen the wallpaper's `Dither` effect uses:
+The new-task page is the one surface that can carry a background treatment.
 
-- **No image configured:** a painted halftone field (`backdrop`) — an 8×8 Bayer screen of
+- **No image configured:** the page is **plain** — the workspace card's own `surface`
+  fill, no field and no monogram, and nothing animates (2026-12-18). The dither field
+  below survives only as a picture's artwork effect.
+- **The field (artwork effect only):** a painted halftone field (`backdrop`) — an 8×8 Bayer screen of
   four dot sizes over a soft density field, densest in a band behind the composer and
   calmer toward the window's edges, so the screen runs edge to edge. The field is static
   by default and drifts while the window is in the foreground with **Full** motion.
-  **The plane is the palette's own `background`, never a wash:** the accent appears
+  **The plane is the card's `surface`, never a wash:** the accent appears
   only as the dots' ink, at 32/42/52% of its own alpha across
   the ladder, so a full page still reads as the theme's canvas carrying a texture rather
   than an accent-tinted slab. That keeps it a paper texture, never a second content layer,
@@ -1515,8 +1517,8 @@ new-task backdrop below.
   spinner and refresh glyph (work is in flight), the streaming pulse (output is
   arriving). Each freezes or stops when the state it reports ends, and each honours
   Reduce Motion.
-- **The one non-state loop:** the new-task backdrop's dither field animates in the
-  foreground with **Full** motion. The screen drifts so dots cross their Bayer thresholds
+- **The one non-state loop:** a wallpaper's artwork effect (the dither field over a
+  picture) animates in the foreground with **Full** motion; the plain page never does. The screen drifts so dots cross their Bayer thresholds
   a few at a time (~2% of the cells a second), and light crosses the monogram on a
   twenty-second pass. In **System** and **Reduced**, the field holds a static frame.
 - No other decorative looping animation. No parallax, no overshoot, no bounce; a

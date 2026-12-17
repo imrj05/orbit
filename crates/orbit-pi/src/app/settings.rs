@@ -7128,12 +7128,9 @@ impl OrbitApp {
             .border_1()
             .border_color(theme.hairline())
             .overflow_hidden()
-            .when(settings.shows_bottom_fade(), |preview| {
-                preview.bg(theme.background)
-            })
-            .when(!settings.shows_bottom_fade(), |preview| {
-                preview.child(Self::dot_backdrop(theme))
-            })
+            // The page with no picture is plain, so the empty preview is the
+            // same plain card fill.
+            .bg(theme.surface)
             .children(if settings.enabled() {
                 crate::wallpaper::preview(theme)
             } else {

@@ -187,7 +187,7 @@ Settings → **Git Accounts** inspects local Git author settings, generic and ho
 - Text fields, the file editor and terminal use theme selection colors. Selected editor tokens keep their syntax color when it remains readable.
 - Dividers adapt to their surface, with opaque edges retained in Orbit Contrast without wallpaper. Selected rows use an OKLCH lightness midpoint between hover and press. On opaque dark surfaces, the open session is a step brighter and the composer has a stronger border. Custom accents keep their base color, and menus and dialogs use soft, two-layer shadows.
 - System follows OS appearance changes live; new installations use System, while existing theme choices are preserved. A palette changes colour, never geometry
-- With no wallpaper set, the new-task page shows a static ordered-dither field by default. Choose **Full** in the motion settings to animate the field while Orbit is in the foreground.
+- With no wallpaper set, the new-task page is plain: the card's own fill, with no dot field or monogram and nothing animating
 - No telemetry: no analytics client, no identifier, and no queue (see [PRIVACY.md](PRIVACY.md))
 
 **Native**

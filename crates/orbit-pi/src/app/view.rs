@@ -2960,8 +2960,8 @@ impl OrbitApp {
         }
         // A configured wallpaper owns this region. Full-window paints it at
         // the root (behind the sidebar too); hero-only paints exactly this
-        // backdrop rect, below the shared top bar. With no wallpaper, the
-        // procedural dot field is the page's only backdrop.
+        // backdrop rect, below the shared top bar. With no wallpaper the page
+        // is plain: the workspace card's own fill, no field and no monogram.
         let wallpaper = crate::wallpaper::settings();
         if wallpaper.enabled() {
             // The flag is left alone here: `render` cleared it, and a
@@ -2989,33 +2989,10 @@ impl OrbitApp {
                     .into_any_element(),
             );
         }
-        // Over the Desktop background the frost is the page's backdrop. The
-        // dither field paints the palette canvas as its plane, which would
-        // cover the desktop with an opaque slab.
-        if theme.wallpaper.desktop {
-            self.backdrop_live = false;
-            return None;
-        }
-        // Keep the default procedural background still so an idle window
-        // does not keep rasterizing, uploading, and presenting it. Wallpaper
-        // effects above have their own explicit settings.
-        self.backdrop_live = theme.ui.motion == crate::theme::MotionPreference::Full;
-        Some(
-            div()
-                .id("new-task-backdrop")
-                .debug_selector(|| "new-task-backdrop".to_string())
-                .absolute()
-                .top(px(TOP_BAR_H))
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .child(crate::backdrop::layer(
-                    theme,
-                    phase,
-                    self.backdrop_live && !reduce_motion && self.window_active,
-                ))
-                .into_any_element(),
-        )
+        // No wallpaper: nothing to paint and nothing to animate, so the
+        // field's clock never starts.
+        self.backdrop_live = false;
+        None
     }
 
     /// The active chat's backdrop: a static, ambient wash where
@@ -3078,12 +3055,6 @@ impl OrbitApp {
                 )
                 .into_any_element(),
         )
-    }
-
-    /// The dot field at rest, for surfaces that show it as a thumbnail
-    /// (Settings → Appearance's wallpaper preview) rather than the live page.
-    pub(super) fn dot_backdrop(theme: Theme) -> impl IntoElement + use<> {
-        crate::backdrop::layer(theme, 0., false)
     }
 
     pub(super) fn composer_frame(

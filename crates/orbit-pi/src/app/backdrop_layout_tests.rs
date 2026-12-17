@@ -3,110 +3,40 @@ use crate::theme::tokens::{Radius, TextSize};
 use crate::theme::ThemeId;
 use gpui::size;
 
-/// The new-task backdrop must span the whole chat column below the top bar.
-/// It used to live inside the empty-state slot — the `flex_1` region *above*
-/// the composer column — so the backdrop stopped at the composer's top edge
-/// and left the bottom of the window on a flat slab. This pins the layer to
-/// the column instead, so the floating composer and the status bar below it
-/// paint over the backdrop.
+/// With no wallpaper the new-task page is plain: the workspace card's own
+/// fill, no dot field and no monogram — and so nothing animating, under every
+/// motion preference, frontmost or not. The field's clock (still used by a
+/// picture's artwork effect) must never start for a plain page.
 #[gpui::test]
-fn new_task_backdrop_spans_the_composer_region(cx: &mut gpui::TestAppContext) {
-    let cx = cx.add_empty_window();
-    let app = cx.update(|_, cx| {
-        cx.set_global(Theme::for_id(ThemeId::Orbit));
-        cx.new(OrbitApp::new)
-    });
-    struct Layout(gpui::Entity<OrbitApp>);
-    impl gpui::Render for Layout {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let theme = Theme::for_id(ThemeId::Orbit);
-            let backdrop = self
-                .0
-                .update(cx, |app, _| app.new_task_backdrop(theme, 0., true, false));
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .relative()
-                .child(
-                    div()
-                        .id("test-top-bar")
-                        .debug_selector(|| "test-top-bar".to_string())
-                        .flex_none()
-                        .h(px(super::view::TOP_BAR_H))
-                        .w_full(),
-                )
-                .children(backdrop)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .child(div().flex_1())
-                        .child(
-                            div()
-                                .id("test-composer")
-                                .debug_selector(|| "test-composer".to_string())
-                                .flex_none()
-                                .h(px(125.))
-                                .w_full(),
-                        ),
-                )
-        }
-    }
-    let view = cx.update(|_, cx| cx.new(|_| Layout(app)));
-    let _ = cx.draw(point(px(0.), px(0.)), size(px(1000.), px(700.)), |_, _| {
-        view.clone().into_element()
-    });
-
-    let backdrop = cx
-        .debug_bounds("new-task-backdrop")
-        .expect("backdrop layer laid out");
-    let composer = cx.debug_bounds("test-composer").expect("composer");
-    assert_eq!(
-        backdrop.origin.y,
-        px(super::view::TOP_BAR_H),
-        "backdrop must start below the top bar"
-    );
-    assert_eq!(
-        backdrop.origin.y + backdrop.size.height,
-        px(700.),
-        "backdrop must run to the window's bottom edge"
-    );
-    assert!(
-        backdrop.origin.y + backdrop.size.height > composer.origin.y,
-        "backdrop must extend below the composer's top edge: {backdrop:?} vs {composer:?}"
-    );
-}
-
-#[gpui::test]
-fn procedural_backdrop_only_animates_with_full_motion(cx: &mut gpui::TestAppContext) {
+fn the_new_task_page_is_plain_without_a_wallpaper(cx: &mut gpui::TestAppContext) {
     use crate::theme::MotionPreference;
 
     cx.update(|cx| {
         cx.set_global(Theme::for_id(ThemeId::Orbit));
         let app = cx.new(OrbitApp::new);
         app.update(cx, |app, cx| {
-            app.window_active = true;
-            for (motion, expected_to_move) in [
-                (MotionPreference::System, false),
-                (MotionPreference::Full, true),
-                (MotionPreference::Reduced, false),
-            ] {
-                let mut theme = Theme::for_id(ThemeId::Orbit);
-                theme.ui.motion = motion;
-                cx.set_global(theme);
-                let backdrop = app.new_task_backdrop(
-                    theme,
-                    app.backdrop_phase,
-                    true,
-                    motion == MotionPreference::Reduced,
-                );
-                assert!(backdrop.is_some(), "{motion:?} still draws the backdrop");
-                assert_eq!(app.tick_backdrop(cx), expected_to_move, "{motion:?}");
-                assert_eq!(app.backdrop_clock.is_some(), expected_to_move, "{motion:?}");
+            for window_active in [true, false] {
+                app.window_active = window_active;
+                for motion in [
+                    MotionPreference::System,
+                    MotionPreference::Full,
+                    MotionPreference::Reduced,
+                ] {
+                    let mut theme = Theme::for_id(ThemeId::Orbit);
+                    theme.ui.motion = motion;
+                    cx.set_global(theme);
+                    let backdrop = app.new_task_backdrop(
+                        theme,
+                        app.backdrop_phase,
+                        true,
+                        motion == MotionPreference::Reduced,
+                    );
+                    let what = format!("{motion:?}, frontmost {window_active}");
+                    assert!(backdrop.is_none(), "{what}: no layer over the card's fill");
+                    assert!(!app.backdrop_live, "{what}: nothing live");
+                    assert!(!app.tick_backdrop(cx), "{what}: nothing moves");
+                    assert!(app.backdrop_clock.is_none(), "{what}: no clock");
+                }
             }
         });
     });

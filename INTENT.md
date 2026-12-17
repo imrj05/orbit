@@ -1263,6 +1263,13 @@ image blur, and a bottom fade. The separate **Bottom fade** preference works in
 both Hero and Full window placements and blends into the live theme canvas at
 paint time, without modifying the source image or changing wallpaper defaults.
 
+With no wallpaper configured the new-task page is **plain** (2026-12-18): the
+workspace card's own `surface` fill, no dot field and no monogram, and the
+field's clock never starts (`new_task_backdrop` returns no layer and clears
+`backdrop_live`; `the_new_task_page_is_plain_without_a_wallpaper` pins it under
+every motion preference). The empty wallpaper preview in Settings is the same
+plain fill. The field below lives on only as a picture's artwork effect.
+
 A wallpaper with any artwork effect on (Dither, Halftone, ASCII or Scanlines,
 at any strength, Hero or Full window) carries the new-task page's living
 field: `backdrop::overlay` paints the same drifting tone, screened monogram
