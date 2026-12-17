@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On the new-task page the Work in menu opens below its chip, right-aligned with it, instead of rising from the composer's header to the top of the window. In a session, where the chip sits in the status row under the composer, it still opens upward.
 - The folder picker's "Choose folder…" row is a single-line menu row again, at the same height as the branch picker's footer action, instead of a tall, mostly empty block sized for two-line folder rows. It brightens with the highlight like the folder rows and truncates a long translation.
 - File and folder names in the Explorer (and the side pane's file tree, which shares its rows) are now 14px, the same as the sidebar's session titles and the transcript, instead of 12px; the Explorer's filter box matches. Secondary details (folder prefixes, git status letters, the header path and the file count) stay small.
 - The composer no longer has a drop shadow or a stronger dark-mode outline: its edge is the workspace card's own hairline, lit with the accent only during a file drag. The Git panel's commit box, which mirrors the composer, loses its shadow too.

@@ -3348,7 +3348,8 @@ impl OrbitApp {
                 self.branch_chip(theme, true, cx)
             })
             .child(div().flex_1().min_w_0())
-            .children((!remote).then(|| self.work_in_chip(cx)).flatten());
+            // The header is the composer's top edge: the menu opens below.
+            .children((!remote).then(|| self.work_in_chip(true, cx)).flatten());
 
         if !settling {
             return container.into_any_element();
@@ -3874,7 +3875,8 @@ impl OrbitApp {
                 this.open_remote_terminal(window, cx);
             }))
         });
-        let work_in = local_location.then(|| self.work_in_chip(cx)).flatten();
+        // The status row is under the composer: the menu opens above.
+        let work_in = local_location.then(|| self.work_in_chip(false, cx)).flatten();
         let folder_chip = (work_in.is_none() && local_location).then(|| {
             status_button(
                 "status-workspace",

@@ -3732,7 +3732,13 @@ impl OrbitApp {
     /// control. Present in a repository in every state — at the main checkout
     /// it names the project, and inside a worktree it names that worktree.
     /// Absent outside a repository.
-    pub(super) fn work_in_chip(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    ///
+    /// `opens_below` says where the menu has room: the new-task composer's
+    /// header sits at the top of the composer, so its menu hangs below the
+    /// chip; the session status row sits under the composer, so its menu
+    /// rises above. Opening upward from the header pushed a ~330px menu to
+    /// the top of the window, far from the chip that opened it.
+    pub(super) fn work_in_chip(&self, opens_below: bool, cx: &Context<Self>) -> Option<AnyElement> {
         let label = self.work_in_label()?;
         let theme = *theme::get(cx);
         let open = self.work_in_menu_open;
@@ -3745,30 +3751,38 @@ impl OrbitApp {
             Some(crate::working_folder::Location::Broken(_)) => "icons/alert-circle.svg",
             None => "icons/monitor.svg",
         };
-        Some(
+        let chip = ChipButton::new("status-work-in", ChipStyle::Quiet)
+            .selector("status-work-in")
+            .icon(icon_path)
+            .label(label.clone())
+            .label_max_w(px(120.))
+            .label_tip(label)
+            .tip(tr!("working_folder.title"))
+            .open(open)
+            .on_mouse_up(&theme, cx.listener(Self::on_work_in_trigger_click));
+        let popup = self.work_in_popup(opens_below, cx);
+        Some(if opens_below {
+            // The menu hangs from the chip's bottom-right corner, so it grows
+            // back into the composer from the header's trailing edge.
+            div()
+                .relative()
+                .child(chip)
+                .children(popup)
+                .into_any_element()
+        } else {
             div()
                 .flex()
                 .flex_col()
                 .items_start()
-                .children(self.work_in_popup(cx))
-                .child(
-                    ChipButton::new("status-work-in", ChipStyle::Quiet)
-                        .selector("status-work-in")
-                        .icon(icon_path)
-                        .label(label.clone())
-                        .label_max_w(px(120.))
-                        .label_tip(label)
-                        .tip(tr!("working_folder.title"))
-                        .open(open)
-                        .on_mouse_up(&theme, cx.listener(Self::on_work_in_trigger_click)),
-                )
-                .into_any_element(),
-        )
+                .children(popup)
+                .child(chip)
+                .into_any_element()
+        })
     }
 
     /// The "Work in" popover, while open: this device's working folder, then
     /// one row per configured remote host.
-    pub(super) fn work_in_popup(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn work_in_popup(&self, opens_below: bool, cx: &Context<Self>) -> Option<AnyElement> {
         if !self.work_in_menu_open {
             return None;
         }
@@ -3846,11 +3860,18 @@ impl OrbitApp {
         // The flyout is the picker's sibling, not its child: the picker's
         // surface clips to its rounded rectangle, which would cut it off.
         let flyout = self.work_in_flyout(&theme, cx);
-        Some(crate::ui::popover::column_menu(
-            div().child(popup).children(flyout),
-            "anchored_popover-in-9",
-            &theme,
-        ))
+        let menu = div().child(popup).children(flyout);
+        Some(if opens_below {
+            crate::ui::popover::dropdown_below(
+                crate::ui::popover::DropdownAlign::End,
+                crate::theme::tokens::popover::MENU_OFFSET,
+                menu,
+                "anchored_popover-in-9",
+                &theme,
+            )
+        } else {
+            crate::ui::popover::column_menu(menu, "anchored_popover-in-9", &theme)
+        })
     }
 
     /// The "Existing worktrees" flyout: a search field over the repository's
