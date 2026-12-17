@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The folder picker's "Choose folder…" row is a single-line menu row again, at the same height as the branch picker's footer action, instead of a tall, mostly empty block sized for two-line folder rows. It brightens with the highlight like the folder rows and truncates a long translation.
 - File and folder names in the Explorer (and the side pane's file tree, which shares its rows) are now 14px, the same as the sidebar's session titles and the transcript, instead of 12px; the Explorer's filter box matches. Secondary details (folder prefixes, git status letters, the header path and the file count) stay small.
 - The composer no longer has a drop shadow or a stronger dark-mode outline: its edge is the workspace card's own hairline, lit with the accent only during a file drag. The Git panel's commit box, which mirrors the composer, loses its shadow too.
 - Session pages no longer paint any background shading: the accent gradient at the top and the neutral lift under the composer are both gone, so the top bar, the transcript and the scroll fade above the composer all sit on one plain card fill. Wallpapers and their artwork effects are unchanged.

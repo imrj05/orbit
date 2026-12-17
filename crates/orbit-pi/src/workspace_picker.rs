@@ -40,8 +40,10 @@ pub const PAGE_PAD: f32 = 24.;
 /// the count came down to keep the whole popover inside the window.
 const VISIBLE_ROWS: f32 = 3.5;
 
-/// Every row is a two-line picker entry — a folder name over its path — so
-/// one height covers the folders and the browse row. Layout, the scroll viewport, and the keyboard reveal math all
+/// Every folder row is a two-line picker entry — a folder name over its path.
+/// The browse row is one line and uses the single-line
+/// [`picker::entry_height`], like the branch picker's footer action. Layout,
+/// the scroll viewport, and the keyboard reveal math all
 /// read this one number, so they cannot disagree; a row that is taller than
 /// the height the list assumes is exactly how text ends up overlapping the row
 /// beneath it.
@@ -516,7 +518,9 @@ impl Render for WorkspacePicker {
             .child(picker_header(tr!("working_folder.recent"), &theme))
             .child(list)
             // browse row — the OS dialog, one step away, below a full-width
-            // hairline like Zed's picker footer.
+            // hairline like Zed's picker footer. One line, so it takes the
+            // single-line entry height (the branch picker's footer action),
+            // not the two-line folder height: that left a tall empty slab.
             .child(
                 div()
                     .py(picker::list_padding_y(&theme))
@@ -524,7 +528,8 @@ impl Render for WorkspacePicker {
                     .border_color(theme.hairline())
                     .child(
                         picker_entry(div().id("workspace-browse-row"), &theme)
-                            .h(px(row_h(&theme)))
+                            .debug_selector(|| "workspace-browse-row".to_string())
+                            .h(picker::entry_height(&theme))
                             .cursor_pointer()
                             .pressed_state(&theme, PressedRamp::Wash)
                             .when(browse_highlighted, |row| row.bg(theme.selected_wash()))
@@ -553,12 +558,23 @@ impl Render for WorkspacePicker {
                             .child(icon(
                                 "icons/arrow-up-right.svg",
                                 context_menu::ICON.px(&theme),
-                                theme.text_secondary,
+                                if browse_highlighted {
+                                    theme.text_secondary
+                                } else {
+                                    theme.text_muted
+                                },
                             ))
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_color(theme.text_secondary)
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(picker::TEXT.px(&theme))
+                                    .text_color(if browse_highlighted {
+                                        theme.text_primary
+                                    } else {
+                                        theme.text_secondary
+                                    })
                                     .child(tr!("workspace_picker.choose_folder")),
                             ),
                     ),
