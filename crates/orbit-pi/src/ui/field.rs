@@ -40,8 +40,9 @@ pub(crate) fn input_label(label: impl Into<SharedString>, theme: &Theme) -> gpui
     div().text_size(input::LABEL.px(theme)).child(label.into())
 }
 
-/// A picker's search row, Zed's picker head: 36px tall, `px_2p5`, a hairline
-/// below, and Default-size input text. Put the `ComposerInput` in a
+/// A picker's search row: 36px tall, `px_2p5`, and Default-size input text.
+/// No rule below it (quiet chrome, D32): the list or the section label under
+/// it already starts a new block. Put the `ComposerInput` in a
 /// `flex_1` child; a leading search icon takes `IconSize::Small`.
 pub(crate) fn picker_search_frame<E: Styled>(el: E, theme: &Theme) -> E {
     el.flex_none()
@@ -51,8 +52,6 @@ pub(crate) fn picker_search_frame<E: Styled>(el: E, theme: &Theme) -> E {
         .items_center()
         .gap(input::gap(theme))
         .overflow_hidden()
-        .border_b_1()
-        .border_color(theme.hairline())
         .text_size(TextSize::Default.px(theme))
 }
 

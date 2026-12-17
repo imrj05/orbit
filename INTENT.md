@@ -905,6 +905,45 @@ does not move, and no corner animates.
 - One blur pass covers the card; the rail's scrim is the existing one and adds
   none. Measure frame time on device after landing.
 
+### D32 — Quiet chrome: space separates, lines and fills are earned
+
+**Choice:** chrome stays out of the way of the work (2026-12-18). Four rules,
+each applied in a shared token or component so every surface follows it:
+
+1. **One cue per boundary.** A rule is drawn only where nothing else separates
+   two regions. A search head, a picker's section label, the composer's
+   folder/branch row and its input are already set apart by space and ink, so
+   they carry no rule (`picker_search_frame`, `new_task_context_header`).
+2. **Seams whisper.** On an opaque palette a region seam (`Theme::hairline`)
+   is the strong wash ink at `SEAM_SHARE` (0.78) of its alpha — 7% in dark,
+   8% in light — still a step above the internal divider
+   (`hairline_subtle`), whose contrast floor (≥ 1.06 against every surface)
+   is unchanged. Over a wallpaper and in Orbit Contrast the seam keeps its
+   full strength.
+3. **No resting fills on navigation.** Controls that navigate or create are
+   ghosts: no fill or frame until hovered. The sidebar's New session row
+   (left-aligned like the rows below it) and New project button are ghosts, so
+   the sidebar's only resting fill is the open session's selection.
+4. **Hints are footnotes.** Key caps take the lighter wash (`overlay`).
+
+Earlier quiet-chrome steps already follow these rules: the plain new-task page,
+no backdrop on session pages, and the composer's shadow-free hairline edge.
+
+**Rationale:** the workbench had accumulated a line or a fill for every
+boundary — ~500 drawn rules, filled buttons at rest, a divider inside the
+composer — so the eye read chrome before content. Moving each rule into a
+shared token or component (not per screen) changes every surface at once and
+keeps later surfaces from drifting back.
+
+**Consequences:**
+- A new surface reaches for space first, then `hairline_subtle`, then
+  `hairline`; a filled control at rest needs a reason (a primary action, a
+  selected state).
+- Secondary buttons keep their face where they are real actions in a form or
+  dialog; the ghost rule is for navigation and creation rows.
+- The theme contrast test still pins the internal divider's floor and the
+  seam > divider ordering for every palette.
+
 ## The feature parity contract
 
 Everything below must behave identically in the GPUI app (against the pi CLI) as it does in the

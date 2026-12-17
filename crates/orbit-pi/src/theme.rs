@@ -329,6 +329,12 @@ impl Default for SurfaceTreatment {
     }
 }
 
+/// Quiet chrome (D32): the share of the strong wash alpha a region seam
+/// keeps on an opaque palette — dark 9% ink becomes 7%, light 10% becomes
+/// 8%. Still above the internal divider's 5%/6%, which the contrast floor
+/// (`hairline_subtle` ≥ 1.06 against every surface) holds in place.
+const SEAM_SHARE: f32 = 0.78;
+
 /// Semantic palette. Copy so list closures and hover styles can capture it
 /// without a lifetime.
 ///
@@ -1879,8 +1885,17 @@ impl Theme {
     pub fn hairline(self) -> Hsla {
         if self.theme_id == ThemeId::OrbitContrast && !self.wallpaper.active {
             self.border
-        } else {
+        } else if self.wallpaper.active {
+            // Over a picture the edge keeps the full wash alpha: the image
+            // behind it varies, so a fainter ink would vanish in places.
             self.overlay_strong
+        } else {
+            // Quiet chrome (D32): a region seam is a whisper — the wash
+            // ink at `SEAM_SHARE` of its alpha, still a step above the
+            // internal divider (`hairline_subtle`).
+            let mut seam = self.overlay_strong;
+            seam.a *= SEAM_SHARE;
+            seam
         }
     }
 

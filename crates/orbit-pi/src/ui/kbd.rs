@@ -41,7 +41,8 @@ pub(crate) fn kbd_key(label: impl Into<SharedString>, theme: &Theme) -> AnyEleme
         .flex()
         .items_center()
         .justify_center()
-        .bg(theme.overlay_strong)
+        // Quiet chrome (D32): the lighter wash; a key hint is a footnote.
+        .bg(theme.overlay)
         .text_size(TextSize::XSmall.px(theme))
         .text_color(theme.text_secondary);
     match key_icon(&label) {

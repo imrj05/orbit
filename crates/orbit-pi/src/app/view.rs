@@ -3327,8 +3327,8 @@ impl OrbitApp {
             .gap(gap)
             .px(DynamicSpacing::Base08.px(&theme))
             .py(DynamicSpacing::Base06.px(&theme))
-            .border_b_1()
-            .border_color(theme.hairline())
+            // Quiet chrome (D32): no rule under the folder/branch row; the
+            // input below is set apart by space and by ink weight.
             .text_color(theme.text_secondary)
             .child(
                 div()
@@ -4415,13 +4415,14 @@ impl OrbitApp {
     /// icon button at the leading edge, and **New session** (a task in the
     /// current project, ⌘N) filling the rest with its label — the everyday
     /// action gets the room, the occasional one stays one click away. Both
-    /// share secondary chrome so they read as one pair of controls.
+    /// are ghost controls (D32): no fill or frame until hovered, so the
+    /// sidebar's only resting fill is the open session's selection.
     pub(super) fn sidebar_create_actions(
         &self,
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let new_session = Button::new("sidebar-new-session", ButtonVariant::Secondary)
+        let new_session = Button::new("sidebar-new-session", ButtonVariant::Ghost)
             .size(ButtonSize::Medium)
             .icon("icons/task-edit-01.svg")
             .label(tr!("sidebar.new_session"))
@@ -4436,8 +4437,11 @@ impl OrbitApp {
                 }),
             )
             .flex_1()
-            .min_w_0();
-        let new_project = Button::new("sidebar-new-project", ButtonVariant::Secondary)
+            .min_w_0()
+            // Quiet chrome (D32): a navigation row, not a slab — no resting
+            // fill or frame, label at the leading edge like the rows below.
+            .justify_start();
+        let new_project = Button::new("sidebar-new-project", ButtonVariant::Ghost)
             .size(ButtonSize::Medium)
             .icon("icons/folder-plus.svg")
             // Icon only: the tooltip names it (with its shortcut).

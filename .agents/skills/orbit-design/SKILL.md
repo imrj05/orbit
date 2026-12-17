@@ -410,6 +410,14 @@ corner, no hairline against the card, no surface of its own (over a wallpaper
 it keeps only its legibility scrim), and its resize handle rides the gap with
 its seam on the card's left outline, invisible until hovered. The rail sits on `background`; the card
 stands on `surface` with a 1px `hairline` outline.
+
+**Quiet chrome (D32, 2026-12-18).** Space separates first; a line or a fill is
+earned. Draw one cue per boundary — no rule under a search head, a section
+label or the composer's context row. Seams use `hairline` (the strong wash at
+`SEAM_SHARE` 0.78 on opaque palettes) and internal dividers `hairline_subtle`;
+never add a third strength. Navigation and creation rows are ghost controls
+with no resting fill or frame; key caps take `overlay`. Reach for a filled
+control at rest only for a primary action or a selected state.
 Inside the card the panes stay separated by one hairline on the side where a
 pane meets its neighbour (`PaneEdge::Top` for a page or the terminal strip,
 `PaneEdge::Leading` for a right dock), so opening or closing a pane moves a

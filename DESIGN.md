@@ -548,17 +548,25 @@ existing contact-shadow exception is listed separately below:
   dialogs, the command palette.
 - Structural chrome (panels, panes, title bar) is not an elevation and casts nothing.
   A panel is a tonal step and a hairline, not a shadow.
-- **`Theme::composer_shadow`** is a tight contact-shadow treatment for the chat
-  composer and the Git commit box that mirrors it. It is an exception to the flat
-  structural default, not permission to add shadows to ordinary cards: usage-board
-  cards stay flat with their hairline, and a notice floating over a pane takes
-  `elevation_2`.
+- The chat composer and the Git commit box that mirrors it cast **no shadow**
+  (2026-12-18): they sit on the workspace card as part of its flat surface, set
+  apart by their fill and the card's own hairline. Usage-board cards stay flat
+  with their hairline, and a notice floating over a pane takes `elevation_2`.
 
 ### Named Rules
 **The Separation Rule.** Structural surfaces use hairlines and spacing, not
 shadows. Floating surfaces may combine a 1px hairline with a restrained elevation
-shadow; the shared elevation helper does both. Existing contact shadows are the
-exception above, not a general card treatment.
+shadow; the shared elevation helper does both.
+
+**The Quiet Chrome Rule (D32).** Space separates first; a line or a fill is
+earned. One cue per boundary: a search head, a section label, the composer's
+context row and its input carry no rule, because space already divides them.
+Region seams are a whisper (`hairline`, the strong wash at 0.78 of its alpha
+on opaque palettes: 7% dark, 8% light), still a step above `hairline_subtle`.
+Navigation and creation controls are ghosts with no resting fill or frame
+(the sidebar's New session and New project); key caps take the lighter
+`overlay` wash. A filled control at rest needs a reason: a primary action or
+a selected state.
 
 **The Rectangle-Clip Rule.** gpui 0.2.2 clips `overflow_hidden` to a rectangle,
 not the border radius (`Style::overflow_mask` builds a `ContentMask` from
