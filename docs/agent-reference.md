@@ -132,7 +132,11 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/wallpaper_library.rs "Your backgrounds": lists the user's own pictures in
                         ~/.orbit-pi/wallpapers/library/ (read-only, never bundled), cached
                         240×150 thumbnails, and the debounced folder watch
-  src/workspace_logo.rs workspace logo lookup for the new-task folder field (conventional paths, `.orbit-pi/icon.*` override, folder glyph fallback)
+  src/workspace_logo.rs project mark lookup for the sidebar header and the new-task folder field: the
+                        project's own icon (Xcode `AppIcon.appiconset`, Android `mipmap-*`
+                        `ic_launcher`, Tauri/Electron icon dirs), then conventional folders with
+                        icon-named files (`icon`, `app-icon`, `favicon`, …) ahead of wordmarks,
+                        `.orbit-pi/icon.*` override, folder glyph fallback
   src/workspace_mark.rs per-workspace sidebar mark: curated Tabler icons + semantic tints, persisted in workspaces.json
   src/worktree.rs       Git worktree lifecycle: `WorktreeManager` (list/create/remove/move/lock/unlock/prune/repair), porcelain parsing, name validation, worktree root + `.orbit/worktree.json`
   src/worktree_setup.rs optional worktree setup script: resolution, `ORBIT_ROOT_PATH`/`ORBIT_WORKTREE_PATH`, captured stdout/stderr/exit code (async host in app/worktrees.rs)
