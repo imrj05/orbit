@@ -477,6 +477,8 @@ pub struct GitPanel {
     issues_error: Option<String>,
     issue_filter: gh::IssueFilter,
     issue_search: Entity<crate::composer::ComposerInput>,
+    /// History's message search (`git log --grep`), applied on Enter.
+    history_search: Entity<crate::composer::ComposerInput>,
     /// The issue whose detail view is open, if any.
     issue_detail: Option<gh::GhIssue>,
     issue_detail_loading: bool,
@@ -615,6 +617,13 @@ impl GitPanel {
         let branch_input = cx.new(|cx| {
             crate::composer::ComposerInput::new(cx)
                 .with_placeholder_key("git_panel.branch_name_placeholder")
+                .with_key_context("Composer Picker")
+                .with_max_lines(1)
+                .with_wrap(false)
+        });
+        let history_search = cx.new(|cx| {
+            crate::composer::ComposerInput::new(cx)
+                .with_placeholder_key("git_panel.history_search_placeholder")
                 .with_key_context("Composer Picker")
                 .with_max_lines(1)
                 .with_wrap(false)
@@ -812,6 +821,7 @@ impl GitPanel {
             issues_error: None,
             issue_filter: gh::IssueFilter::default(),
             issue_search,
+            history_search,
             issue_detail: None,
             issue_detail_loading: false,
             issue_request: 0,
@@ -4410,7 +4420,19 @@ impl GitPanel {
         cx.notify();
     }
 
+    /// Enter in History's search: filter by commit message, or drop the
+    /// filter when the field is empty.
+    fn apply_history_search(&mut self, cx: &mut Context<Self>) {
+        let text = self.history_search.read(cx).text().trim().to_string();
+        self.history_filter.grep = (!text.is_empty()).then_some(text);
+        self.refresh_history(cx);
+        cx.notify();
+    }
+
     fn clear_history_filter(&mut self, cx: &mut Context<Self>) {
+        let len = self.history_search.read(cx).text().len();
+        self.history_search
+            .update(cx, |input, cx| input.replace_range(0..len, "", cx));
         self.history_filter = git::HistoryFilter::default();
         self.selected_commit = None;
         self.commit_detail = None;
@@ -7771,6 +7793,7 @@ impl GitPanel {
     }
 
     fn history_tab(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let split = history_split(self.page_width);
         let mut body = div().flex_1().min_h_0().flex().flex_col();
         if let Some(error) = &self.history_error {
             body = body.child(empty_note(
@@ -7800,6 +7823,8 @@ impl GitPanel {
             ));
         } else {
             let history_entity = cx.entity();
+            let now = chrono::Local::now();
+            let mut previous_day: Option<String> = None;
             let mut list = self
                 .keyboard_list(div().id("git-history-scroll"), cx)
                 .flex_1()
@@ -7813,6 +7838,24 @@ impl GitPanel {
                 // One child per commit (row, detail, separator), so the
                 // cursor's index is the scroller's child index.
                 let mut entry = div().flex().flex_col();
+                if split {
+                    // The day's label rides on its first commit, keeping one
+                    // child per commit for the keyboard cursor.
+                    let day = history_day_label(commit.timestamp, now);
+                    if day.is_some() && day != previous_day {
+                        entry = entry.child(
+                            div()
+                                .px(DynamicSpacing::Base16.px(&theme))
+                                .pt(DynamicSpacing::Base12.px(&theme))
+                                .pb(DynamicSpacing::Base04.px(&theme))
+                                .child(crate::ui::style::text::section_label(
+                                    day.clone().unwrap_or_default(),
+                                    &theme,
+                                )),
+                        );
+                        previous_day = day;
+                    }
+                }
                 let url = self
                     .remote_web
                     .as_ref()
@@ -7824,6 +7867,26 @@ impl GitPanel {
                         entity.update(cx, |panel, cx| panel.filter_history_author(author, cx));
                     }
                 };
+                if split {
+                    list = list.child(entry.child(history_list_row(
+                        commit,
+                        selected,
+                        self.list_cursor_at(ix),
+                        theme,
+                        cx.listener({
+                            let hash = commit.hash.clone();
+                            // The detail card always shows a commit: a click
+                            // on the open one keeps it.
+                            move |this, _: &ClickEvent, _, cx| {
+                                if this.selected_commit.as_deref() != Some(hash.as_str()) {
+                                    this.toggle_commit(hash.clone(), cx)
+                                }
+                            }
+                        }),
+                        on_author,
+                    )));
+                    continue;
+                }
                 let row = commit_row(
                     commit,
                     url.as_deref(),
@@ -7859,24 +7922,192 @@ impl GitPanel {
             ));
             body = body.child(list);
         }
+        if split {
+            // The Cape design: the commit list and the open commit as two
+            // cards on the page.
+            return div()
+                .debug_selector(|| "git-history-split".into())
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .px(DynamicSpacing::Base08.px(&theme))
+                .pb(DynamicSpacing::Base08.px(&theme))
+                .child(
+                    div()
+                        .debug_selector(|| "git-history-column".into())
+                        .w(px(HISTORY_LIST_W))
+                        .flex_none()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .board_surface(&theme, theme.surface_secondary)
+                        .child(self.history_search_bar(theme, cx))
+                        .child(body),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "git-history-detail".into())
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .board_surface(&theme, theme.surface_secondary)
+                        .child(self.history_detail_pane(theme, cx)),
+                )
+                .into_any_element();
+        }
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.history_filter_bar(theme, cx))
+            .child(self.history_filter_bar(DynamicSpacing::Base16.px(&theme), theme, cx))
             .child(body)
+            .into_any_element()
+    }
+
+    /// The History column's head: the message search, then the filter chips
+    /// (all branches, and the author or path a row or file put there).
+    fn history_search_bar(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .on_action(cx.listener(|this, _: &crate::PickerConfirm, _, cx| {
+                this.apply_history_search(cx)
+            }))
+            .child(
+                div()
+                    .flex()
+                    .px(DynamicSpacing::Base12.px(&theme))
+                    .pt(DynamicSpacing::Base12.px(&theme))
+                    .child(filter_field(
+                    theme,
+                    self.history_search.clone(),
+                    "git-history-search",
+                    "git_panel.search",
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.apply_history_search(cx)),
+                )),
+            )
+            .child(self.history_filter_bar(DynamicSpacing::Base12.px(&theme), theme, cx))
+            .into_any_element()
+    }
+
+    /// The History detail card: the open commit's hash, author and date over
+    /// its subject, then the message, facts, GitHub state and files.
+    fn history_detail_pane(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(hash) = self.selected_commit.clone() else {
+            return empty_note(
+                theme,
+                "icons/git-commit.svg",
+                &tr!("git_panel.select_commit_hint"),
+                None,
+            );
+        };
+        let entry = self.history.iter().find(|commit| commit.hash == hash);
+        let detail = self
+            .commit_detail
+            .as_ref()
+            .filter(|detail| detail.hash == hash);
+        let url = self
+            .remote_web
+            .as_ref()
+            .map(|remote| remote.commit_url(&hash));
+        let short = detail
+            .map(|detail| detail.short.clone())
+            .or_else(|| entry.map(|commit| commit.short.clone()))
+            .unwrap_or_else(|| hash.chars().take(7).collect());
+        let author = detail
+            .map(|detail| detail.author.clone())
+            .or_else(|| entry.map(|commit| commit.author.clone()));
+        let when = detail
+            .map(|detail| absolute_time(&detail.author_date))
+            .or_else(|| entry.map(|commit| commit.relative.clone()));
+        let subject = detail
+            .map(|detail| detail.subject.clone())
+            .or_else(|| entry.map(|commit| commit.subject.clone()))
+            .unwrap_or_default();
+        let dot = || div().child("\u{00b7}");
+        let meta = div()
+            .flex()
+            .items_center()
+            .gap(DynamicSpacing::Base06.px(&theme))
+            .text_size(TextSize::Small.px(&theme))
+            .text_color(theme.text_muted)
+            .child(
+                div()
+                    .font_family(theme::code_font_family())
+                    .child(short),
+            )
+            .children(author.map(|author| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(DynamicSpacing::Base06.px(&theme))
+                    .child(dot())
+                    .child(author)
+            }))
+            .children(when.map(|when| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(DynamicSpacing::Base06.px(&theme))
+                    .child(dot())
+                    .child(when)
+            }));
+        let body = match detail {
+            Some(detail) => self.commit_detail_body(detail, url.as_deref(), true, theme, cx),
+            None => div()
+                .text_size(TextSize::Small.px(&theme))
+                .text_color(theme.text_muted)
+                .child(tr!(if self.commit_detail_loading {
+                    "git_panel.reading_commit"
+                } else {
+                    "git_panel.commit_unavailable"
+                }))
+                .into_any_element(),
+        };
+        div()
+            .id("git-history-detail-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(DynamicSpacing::Base24.px(&theme))
+            .py(DynamicSpacing::Base20.px(&theme))
+            .flex()
+            .flex_col()
+            .gap(DynamicSpacing::Base08.px(&theme))
+            .child(meta)
+            .child(
+                div()
+                    .text_size(TextSize::Large.px(&theme))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text_primary)
+                    .whitespace_normal()
+                    .child(subject),
+            )
+            .child(div().pt(DynamicSpacing::Base04.px(&theme)).child(body))
             .into_any_element()
     }
 
     /// The History filter chips: all-branches toggle plus removable author and
     /// path (file-history) chips.
-    fn history_filter_bar(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn history_filter_bar(
+        &self,
+        inset: Pixels,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let filter = &self.history_filter;
         let mut bar = div()
             .id("git-history-filters")
             .flex_none()
-            .px(DynamicSpacing::Base16.px(&theme))
+            .flex_wrap()
+            .px(inset)
             .py(DynamicSpacing::Base08.px(&theme))
             .border_b_1()
             .border_color(theme.hairline())
@@ -7953,7 +8184,7 @@ impl GitPanel {
             .as_ref()
             .filter(|detail| detail.hash == hash)
         {
-            Some(detail) => self.commit_detail_body(detail, url, theme, cx),
+            Some(detail) => self.commit_detail_body(detail, url, false, theme, cx),
             None => detail_pending(
                 theme,
                 &tr!(if self.commit_detail_loading {
@@ -7969,6 +8200,7 @@ impl GitPanel {
         &self,
         detail: &git::CommitDetail,
         url: Option<&str>,
+        in_pane: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -7981,11 +8213,16 @@ impl GitPanel {
         // leading mark; the hairline above separates it from the row.
         let mut column = div()
             .debug_selector(|| "git-commit-detail".into())
-            .border_t_1()
-            .border_color(theme.hairline())
-            .px(DynamicSpacing::Base08.px(&theme))
-            .pt(DynamicSpacing::Base08.px(&theme))
-            .pb(DynamicSpacing::Base12.px(&theme))
+            // In History's detail card the card is the frame; inline under a
+            // row, a hairline parts the two.
+            .when(!in_pane, |column| {
+                column
+                    .border_t_1()
+                    .border_color(theme.hairline())
+                    .px(DynamicSpacing::Base08.px(&theme))
+                    .pt(DynamicSpacing::Base08.px(&theme))
+                    .pb(DynamicSpacing::Base12.px(&theme))
+            })
             .flex()
             .flex_col()
             .gap(DynamicSpacing::Base08.px(&theme));
@@ -8007,7 +8244,8 @@ impl GitPanel {
             .flex()
             .flex_col()
             .gap(DynamicSpacing::Base02.px(&theme));
-        facts = facts.child(detail_fact(
+        // The detail card's header already names the author.
+        facts = facts.when(!in_pane, |facts| facts.child(detail_fact(
             &tr!("git_panel.detail_author"),
             person_line(
                 &detail.author,
@@ -8016,7 +8254,7 @@ impl GitPanel {
                 theme,
             ),
             theme,
-        ));
+        )));
         if detail.committer != detail.author {
             facts = facts.child(detail_fact(
                 &tr!("git_panel.detail_committer"),
@@ -11397,6 +11635,123 @@ const CHANGES_SPLIT_MIN_W: f32 = CHANGES_LIST_W + CHANGES_GUTTERS + 420.;
 /// Whether the Changes tab puts its commit box and file list in a column
 /// beside the diff. A clean tree has nothing to list or commit, so it keeps
 /// the full-width diff browser and its one-row sync status.
+/// History's commit column in its two-card layout.
+const HISTORY_LIST_W: f32 = 420.;
+/// The narrowest page that splits History: the column, its gutters, and a
+/// detail card wide enough to read.
+const HISTORY_SPLIT_MIN_W: f32 = HISTORY_LIST_W + 24. + 420.;
+
+fn history_split(width: Pixels) -> bool {
+    width >= px(HISTORY_SPLIT_MIN_W)
+}
+
+/// The day section a commit falls in, counted in local calendar days: Today,
+/// Yesterday, then the date. `None` when git gave no time.
+fn history_day_label(timestamp: i64, now: chrono::DateTime<chrono::Local>) -> Option<String> {
+    use chrono::Datelike;
+    if timestamp <= 0 {
+        return None;
+    }
+    let when = chrono::DateTime::from_timestamp(timestamp, 0)?.with_timezone(&chrono::Local);
+    let days = (now.date_naive() - when.date_naive()).num_days();
+    Some(match days {
+        i64::MIN..=0 => tr!("sidebar.date_today"),
+        1 => tr!("sidebar.date_yesterday"),
+        _ if when.year() == now.year() => when.format("%b %-d").to_string(),
+        _ => when.format("%b %-d, %Y").to_string(),
+    })
+}
+
+/// One commit in History's column: the author's avatar beside the subject,
+/// with the short hash, author (a click filters to them) and age beneath.
+fn history_list_row(
+    commit: &CommitEntry,
+    selected: bool,
+    cursor: bool,
+    theme: Theme,
+    listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    on_author: impl Fn(String, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let row_name = format!("git-history-row-{}", commit.short);
+    let author = commit.author.clone();
+    let author_key = format!("git-history-author-{}", commit.short);
+    let author_cell = crate::motion::hover(
+        div()
+            .id(gpui::ElementId::Name(author_key.clone().into()))
+            .flex_none()
+            .cursor_pointer()
+            .on_click(move |_, window, cx: &mut gpui::App| {
+                cx.stop_propagation();
+                on_author(author.clone(), window, cx);
+            })
+            .child(commit.author.clone()),
+        author_key,
+        &theme,
+        // The name's ink lifts to the accent: it filters to this author.
+        Hover::none().with_ink(theme.text_muted, theme.accent_text),
+    );
+    let dot = || div().flex_none().child("\u{00b7}");
+    let meta = div()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(DynamicSpacing::Base06.px(&theme))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_size(TextSize::Small.px(&theme))
+        .text_color(theme.text_muted)
+        .child(
+            div()
+                .flex_none()
+                .font_family(theme::code_font_family())
+                .child(commit.short.clone()),
+        )
+        .child(dot())
+        .child(author_cell)
+        .child(dot())
+        .child(div().flex_none().child(commit.relative.clone()))
+        .children(
+            commit
+                .refs
+                .iter()
+                .map(|label| ref_badge(&label.name, label.kind, theme)),
+        );
+    let element = div()
+        .id(gpui::ElementId::Name(row_name.clone().into()))
+        .mx(DynamicSpacing::Base08.px(&theme))
+        .rounded(Radius::Medium.px(&theme))
+        .px(DynamicSpacing::Base08.px(&theme))
+        .py(DynamicSpacing::Base08.px(&theme))
+        .flex()
+        .items_center()
+        .gap(DynamicSpacing::Base12.px(&theme))
+        .on_click(listener)
+        .child(
+            crate::ui::avatar::Avatar::new(commit.author.clone(), commit.author_email.clone())
+                .photo(github_avatar_url(&commit.author, &commit.author_email))
+                .diameter(24.)
+                .render(&theme),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(DynamicSpacing::Base02.px(&theme))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.text_primary)
+                        .when(selected, |subject| subject.font_weight(FontWeight::MEDIUM))
+                        .child(commit.subject.clone()),
+                )
+                .child(meta),
+        );
+    list_row(element, row_name, RowState::of(selected, cursor), &theme)
+}
+
 fn changes_split(width: Pixels, has_changes: bool) -> bool {
     has_changes && width >= px(CHANGES_SPLIT_MIN_W)
 }
@@ -14347,6 +14702,104 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    struct HistoryTabProbe(Entity<GitPanel>);
+
+    impl Render for HistoryTabProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = *theme::get(cx);
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.0.update(cx, |panel, cx| panel.history_tab(theme, cx)))
+        }
+    }
+
+    fn history_tab_at(cx: &mut gpui::TestAppContext, width: f32) -> &mut gpui::VisualTestContext {
+        let cx = cx.add_empty_window();
+        let panel = cx.update(|_, cx| {
+            cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit));
+            cx.new(GitPanel::new)
+        });
+        let now = chrono::Local::now().timestamp();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.tab = GitTab::History;
+                panel.history = (1..=3)
+                    .map(|n| CommitEntry {
+                        hash: format!("{n:040}"),
+                        short: format!("{n:07}"),
+                        author: "Ada".into(),
+                        author_email: "ada@example.com".into(),
+                        relative: "now".into(),
+                        subject: format!("commit {n}"),
+                        refs: Vec::new(),
+                        timestamp: now,
+                    })
+                    .collect();
+                panel.set_review_width(px(width), cx);
+            })
+        });
+        let probe = cx.update(|_, cx| cx.new(|_| HistoryTabProbe(panel.clone())));
+        cx.draw(
+            gpui::point(px(0.), px(0.)),
+            gpui::size(px(width), px(700.)),
+            |_, _| probe.clone().into_element(),
+        );
+        cx
+    }
+
+    /// A wide page lays History out as the Cape design's two cards: the
+    /// commit list in a fixed column, the open commit filling the rest.
+    #[gpui::test]
+    fn a_wide_page_puts_the_commit_list_beside_its_detail(cx: &mut gpui::TestAppContext) {
+        let cx = history_tab_at(cx, 1100.);
+        let column = cx
+            .debug_bounds("git-history-column")
+            .expect("a wide page splits History");
+        let detail = cx.debug_bounds("git-history-detail").expect("detail card");
+        assert_eq!(column.size.width, px(HISTORY_LIST_W));
+        assert_eq!(column.left(), px(8.));
+        assert_eq!(detail.left() - column.right(), px(8.));
+        assert_eq!(detail.right(), px(1100. - 8.));
+    }
+
+    #[gpui::test]
+    fn a_narrow_page_keeps_history_one_list(cx: &mut gpui::TestAppContext) {
+        let cx = history_tab_at(cx, 700.);
+        assert!(cx.debug_bounds("git-history-column").is_none());
+        assert!(cx.debug_bounds("git-history-detail").is_none());
+    }
+
+    #[test]
+    fn history_days_read_today_yesterday_then_the_date() {
+        use chrono::TimeZone;
+        let now = chrono::Local.with_ymd_and_hms(2026, 12, 18, 10, 0, 0).unwrap();
+        let at = |y, m, d, h| {
+            chrono::Local
+                .with_ymd_and_hms(y, m, d, h, 0, 0)
+                .unwrap()
+                .timestamp()
+        };
+        assert_eq!(history_day_label(0, now), None, "no time, no section");
+        assert_eq!(
+            history_day_label(at(2026, 12, 18, 1), now).as_deref(),
+            Some("Today")
+        );
+        assert_eq!(
+            history_day_label(at(2026, 12, 17, 23), now).as_deref(),
+            Some("Yesterday")
+        );
+        assert_eq!(
+            history_day_label(at(2026, 12, 3, 12), now).as_deref(),
+            Some("Dec 3")
+        );
+        assert_eq!(
+            history_day_label(at(2025, 11, 30, 12), now).as_deref(),
+            Some("Nov 30, 2025")
+        );
+    }
+
     /// The History list's keyboard cursor: arrows and `j`/`k` step it without
     /// opening anything, Home/End jump, and Enter expands the commit under it.
     #[gpui::test]
@@ -14363,6 +14816,7 @@ mod tests {
             relative: "now".into(),
             subject: format!("commit {n}"),
             refs: Vec::new(),
+            timestamp: 0,
         };
         let (panel, cx) = cx.add_window_view(|_, cx| {
             let mut panel = GitPanel::new(cx);

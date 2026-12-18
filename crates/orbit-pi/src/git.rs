@@ -929,10 +929,13 @@ pub struct CommitEntry {
     pub relative: String,
     pub subject: String,
     pub refs: Vec<RefLabel>,
+    /// Author time in Unix seconds (`%at`), which History groups by local
+    /// day. Zero when the field is missing.
+    pub timestamp: i64,
 }
 
 pub fn history(cwd: &Path, limit: usize, skip: usize) -> Result<Vec<CommitEntry>, String> {
-    let format = "%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%D";
+    let format = "%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%D%x1f%at";
     let out = run_git(
         cwd,
         &[
@@ -962,6 +965,10 @@ pub(crate) fn parse_history(out: &str) -> Vec<CommitEntry> {
             let relative = fields.next()?.to_string();
             let subject = fields.next()?.to_string();
             let refs = parse_refs(fields.next().unwrap_or(""));
+            let timestamp = fields
+                .next()
+                .and_then(|value| value.trim().parse().ok())
+                .unwrap_or(0);
             Some(CommitEntry {
                 hash,
                 short,
@@ -970,6 +977,7 @@ pub(crate) fn parse_history(out: &str) -> Vec<CommitEntry> {
                 relative,
                 subject,
                 refs,
+                timestamp,
             })
         })
         .collect()
@@ -982,7 +990,7 @@ pub fn history_by_author(
     author: &str,
     limit: usize,
 ) -> Result<Vec<CommitEntry>, String> {
-    let format = "%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%D";
+    let format = "%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%D%x1f%at";
     let out = run_git(
         cwd,
         &[
@@ -1179,7 +1187,7 @@ pub fn history_filtered(
     limit: usize,
     skip: usize,
 ) -> Result<Vec<CommitEntry>, String> {
-    let format = "%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%D";
+    let format = "%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%D%x1f%at";
     let mut args: Vec<String> = ["-c", "core.quotePath=false", "log", "--date-order"]
         .iter()
         .map(|value| (*value).to_string())

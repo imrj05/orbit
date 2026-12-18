@@ -2487,7 +2487,7 @@ pub fn git_history_script(
         args.push_str(&format!(" -i --grep={}", shell_quote(grep)));
     }
     args.push_str(&format!(" --max-count={limit} --skip={skip}"));
-    args.push_str(" --format='%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%D'");
+    args.push_str(" --format='%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%D%x1f%at'");
     if let Some(path) = path.filter(|value| !value.trim().is_empty()) {
         if !is_repo_path(path) {
             bail!("`{path}` is not a repository-relative path");

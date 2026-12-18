@@ -1931,7 +1931,22 @@ clean tree or a narrower page keeps the full-width diff above the commit bar. Th
 list rows are not yet keyboard stops; the diff's own file navigation is the keyboard
 path.
 
-Opening a commit on **History** or **Graph** shows one quiet card: the message, a
+On a page at least 864px wide, **History** is two cards as well: a 420px commit
+column and the open commit. The column opens with a message search (`git log -i
+--grep`, applied on Enter; local and host checkouts alike) above the filter chips
+(all branches, and the author or path a row or file set), then the commits under
+local-day labels — Today, Yesterday, then the date — read from the author time each
+`git log` line now carries (`%at`, `CommitEntry::timestamp`; a missing time shows no
+label). A row is the author's avatar beside the subject, with the short hash, the
+author (a click filters to them) and the age beneath; the open row holds the
+selected fill. The detail card heads the commit with its hash, author and exact date
+over the subject, then the same body as the inline card below without its Author
+fact; with nothing open it asks for a commit. The design's Checkout, Cherry-pick and
+Revert buttons and its Signed fact are not drawn: the panel has no such commit
+actions and reads no signatures yet. A narrower page keeps the one-column list with
+inline cards.
+
+Opening a commit on **Graph**, or on a narrow **History**, shows one quiet card: the message, a
 column of labeled facts (Author and, when different, Committer, each with a relative
 time and the exact local time on hover; the short hash with copy / open-on-GitHub;
 parents), then a **GitHub** section and the changed files with their totals. The
