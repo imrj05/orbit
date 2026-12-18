@@ -565,6 +565,15 @@ mod tests {
                 source.contains(".bg(theme.panel_fill(theme.surface))\n            .frosted_pane(&theme.for_page())"),
                 "{name} list column is the Settings nav's twin"
             );
+            // The column reaches the card's left corners; GPUI clips the card
+            // to a rectangle, so the column must round them itself.
+            let (_, after) = source
+                .split_once(".frosted_pane(&theme.for_page())")
+                .expect("list column");
+            assert!(
+                after[..600].contains(".rounded_l(crate::ui::style::surface::inspector_inner_radius(&theme))"),
+                "{name} list column rounds the card's left corners"
+            );
         }
         let view = include_str!("../../app/view.rs");
         assert!(view.contains(".pane_sticky_frost(&theme, theme.surface)"));

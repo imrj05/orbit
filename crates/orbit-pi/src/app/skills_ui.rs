@@ -162,6 +162,11 @@ impl OrbitApp {
             // full-window wallpaper, the palette's surface otherwise.
             .bg(theme.panel_fill(theme.surface))
             .frosted_pane(&theme.for_page())
+            // The column runs the Settings card's full height, so it owns the
+            // card's left corners: GPUI clips the card to a rectangle, and a
+            // square fill (frosted over a wallpaper) printed over the curve.
+            // Concentric with the card's outline (D31).
+            .rounded_l(crate::ui::style::surface::inspector_inner_radius(&theme))
             .border_r_1()
             .border_color(theme.hairline())
             .flex()

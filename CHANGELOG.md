@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Settings → **Skills** and **Subagents** no longer show a square corner at the card's top-left and bottom-left. The list column on those pages runs the card's full height; it now rounds those corners itself, concentric with the card's outline.
 - Two icons are redrawn to match the rest of the set (HugeIcons stroke-rounded, 1.5px): the command palette's **Stop run** is an outlined circle instead of a solid disc that read three times heavier than its neighbours, and **Expand all** mirrors **Collapse all** (arrows leaving a dashed line) instead of two solid triangles.
 - On the new-task page the Work in menu opens below its chip, right-aligned with it, instead of rising from the composer's header to the top of the window. In a session, where the chip sits in the status row under the composer, it still opens upward.
 - **New session** opens the composer without waiting for pi. You can type during startup without risking a send to the previous conversation.
