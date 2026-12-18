@@ -32,9 +32,6 @@ pub(crate) enum ResizeLook {
     /// accent under the pointer. The sidebar's strip rides the gutter so the
     /// seam lies on the workspace card's left outline (D31).
     Seam,
-    /// The strip carries the leading hairline itself, which strengthens — a
-    /// divider between two halves of one surface.
-    Border,
     /// The strip thickens like a rule — a splitter on a code surface, where
     /// a colour wash would read as a selection.
     Divider,
@@ -56,13 +53,6 @@ pub(crate) fn resize_handle(
     match look {
         ResizeLook::Wash => el.hover_accent_wash(theme, AccentWash::Strong),
         ResizeLook::Divider => el.hover_divider(theme),
-        ResizeLook::Border => {
-            let strong = theme.border_strong;
-            el.group(id.clone())
-                .border_l_1()
-                .border_color(theme.hairline())
-                .group_hover(id, move |style| style.border_color(strong))
-        }
         ResizeLook::Seam => {
             let lit = theme.accent.opacity(0.4);
             el.group(id.clone()).child(
@@ -88,7 +78,6 @@ mod tests {
         for look in [
             ResizeLook::Wash,
             ResizeLook::Seam,
-            ResizeLook::Border,
             ResizeLook::Divider,
         ] {
             let mut sideways = resize_handle("a", &theme, ResizeAxis::Horizontal, look);

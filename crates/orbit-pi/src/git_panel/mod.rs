@@ -114,13 +114,15 @@ const BRANCH_MENU_W: f32 = 320.;
 
 /// The GitHub list pane: its built-in width, the bounds a drag may reach, and
 /// the width the detail pane beside it always keeps.
-pub(crate) const GITHUB_LIST_DEFAULT_W: f32 = 320.;
+pub(crate) const GITHUB_LIST_DEFAULT_W: f32 = 360.;
 pub(crate) const GITHUB_LIST_MIN_W: f32 = 240.;
 pub(crate) const GITHUB_LIST_MAX_W: f32 = 420.;
 const GITHUB_DETAIL_MIN_W: f32 = 400.;
 /// The grab strip between the list and the detail. Its 1px divider is drawn
 /// inside it, so the divider is a handle rather than a static rule.
-const GITHUB_LIST_HANDLE_W: f32 = 7.;
+const GITHUB_LIST_HANDLE_W: f32 = 8.;
+/// The page gutters around the two GitHub cards (8px each side).
+const GITHUB_PAGE_GUTTERS: f32 = 16.;
 
 /// Width of the commit bar's model picker, and how tall its list grows before
 /// it scrolls (roughly eight rows).
@@ -464,6 +466,16 @@ pub struct GitPanel {
     pr_diff_open: HashSet<String>,
     /// The Actions tab: recent workflow runs.
     runs: Vec<gh::GhRun>,
+    /// The run the Actions detail card shows.
+    selected_run: Option<u64>,
+    /// The shown run's jobs, keyed by run.
+    run_jobs: Option<(u64, Result<Vec<gh::GhRunJob>, String>)>,
+    /// The job whose log is open.
+    run_job: Option<u64>,
+    /// The open job's log, keyed by job.
+    run_log: Option<(u64, Result<String, String>)>,
+    /// A fix-with-agent handoff is reading the run's logs.
+    run_fix_busy: bool,
     runs_loading: bool,
     runs_error: Option<String>,
     /// Every branch's runs instead of the current branch's.
@@ -835,6 +847,11 @@ impl GitPanel {
             pr_diff_loading: None,
             pr_diff_open: HashSet::new(),
             runs: Vec::new(),
+            selected_run: None,
+            run_jobs: None,
+            run_job: None,
+            run_log: None,
+            run_fix_busy: false,
             runs_loading: false,
             runs_error: None,
             runs_all_branches: false,
@@ -2727,7 +2744,10 @@ impl GitPanel {
             |panel, result, cx| {
                 panel.runs_loading = false;
                 match result {
-                    Ok(runs) => panel.runs = runs,
+                    Ok(runs) => {
+                        panel.runs = runs;
+                        panel.sync_run_selection(cx);
+                    }
                     Err(err) => {
                         panel.runs.clear();
                         panel.runs_error = Some(err);
@@ -2753,6 +2773,179 @@ impl GitPanel {
             panel.refresh_runs(cx);
             cx.notify();
         });
+    }
+
+    /// After the runs reload: keep the shown run when it is still listed,
+    /// else show the newest, and read its jobs again (a running run moves).
+    fn sync_run_selection(&mut self, cx: &mut Context<Self>) {
+        let keep = self
+            .selected_run
+            .filter(|id| self.runs.iter().any(|run| run.id == *id));
+        match keep.or_else(|| self.runs.first().map(|run| run.id)) {
+            Some(id) => {
+                if Some(id) != self.selected_run {
+                    self.run_job = None;
+                    self.run_log = None;
+                }
+                self.selected_run = Some(id);
+                self.load_run_jobs(cx);
+            }
+            None => {
+                self.selected_run = None;
+                self.run_jobs = None;
+                self.run_job = None;
+                self.run_log = None;
+            }
+        }
+    }
+
+    fn select_run(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.selected_run != Some(id) {
+            self.selected_run = Some(id);
+            self.run_jobs = None;
+            self.run_job = None;
+            self.run_log = None;
+            self.load_run_jobs(cx);
+        }
+        cx.notify();
+    }
+
+    /// Read the shown run's jobs; when they land, open the first failed job
+    /// (or the first) unless one is already open.
+    fn load_run_jobs(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_run else { return };
+        if cfg!(test) {
+            return;
+        }
+        let Some(cwd) = self.cwd() else { return };
+        self.spawn_data(
+            cx,
+            move || Ok(gh::run_jobs(&cwd, id)),
+            move |panel, result, cx| {
+                if panel.selected_run != Some(id) {
+                    return;
+                }
+                let jobs = result.and_then(|jobs| jobs);
+                if let Ok(list) = &jobs {
+                    let open = panel
+                        .run_job
+                        .filter(|job| list.iter().any(|item| item.id == *job))
+                        .or_else(|| {
+                            list.iter()
+                                .find(|job| job.bucket() == gh::CheckBucket::Failed)
+                                .or(list.first())
+                                .map(|job| job.id)
+                        });
+                    panel.run_job = open;
+                }
+                panel.run_jobs = Some((id, jobs));
+                panel.load_run_log(false, cx);
+                cx.notify();
+            },
+        );
+    }
+
+    fn select_run_job(&mut self, job: u64, cx: &mut Context<Self>) {
+        if self.run_job != Some(job) {
+            self.run_job = Some(job);
+            self.load_run_log(true, cx);
+        }
+        cx.notify();
+    }
+
+    /// Read the open job's log: its failed steps when it failed, the end of
+    /// the whole log otherwise. A running job has none yet.
+    fn load_run_log(&mut self, force: bool, cx: &mut Context<Self>) {
+        let (Some(run), Some(job_id)) = (self.selected_run, self.run_job) else {
+            return;
+        };
+        let Some(job) = self.shown_run_jobs().and_then(|jobs| {
+            jobs.iter().find(|job| job.id == job_id).cloned()
+        }) else {
+            return;
+        };
+        if job.is_running() || cfg!(test) {
+            return;
+        }
+        if !force && self.run_log.as_ref().is_some_and(|(shown, _)| *shown == job_id) {
+            return;
+        }
+        let Some(cwd) = self.cwd() else { return };
+        let failed = job.bucket() == gh::CheckBucket::Failed;
+        self.run_log = None;
+        self.spawn_data(
+            cx,
+            move || Ok(gh::job_log(&cwd, run, job_id, failed, RUN_LOG_BYTES)),
+            move |panel, result, cx| {
+                if panel.run_job == Some(job_id) {
+                    panel.run_log = Some((job_id, result.and_then(|log| log)));
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// The shown run's jobs, when they are read.
+    fn shown_run_jobs(&self) -> Option<&[gh::GhRunJob]> {
+        let run = self.selected_run?;
+        match self.run_jobs.as_ref() {
+            Some((id, Ok(jobs))) if *id == run => Some(jobs),
+            _ => None,
+        }
+    }
+
+    /// Start an agent task seeded with the failed jobs' logs. Offered only
+    /// while the run's branch is checked out, so the agent edits it.
+    fn fix_run_with_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(run) = self
+            .selected_run
+            .and_then(|id| self.runs.iter().find(|run| run.id == id))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(start) = self.on_start_github_task.clone() else {
+            return;
+        };
+        let Some(workspace) = self.workspace.clone() else {
+            self.set_status(tr!("git_panel.status_no_workspace"));
+            cx.notify();
+            return;
+        };
+        let mut failed: Vec<(String, u64)> = self
+            .shown_run_jobs()
+            .unwrap_or_default()
+            .iter()
+            .filter(|job| job.bucket() == gh::CheckBucket::Failed)
+            .map(|job| (job.name.clone(), job.id))
+            .collect();
+        failed.truncate(MAX_FIX_LOGS);
+        let cwd = workspace.clone();
+        self.run_fix_busy = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let run_id = run.id;
+            let logs = cx
+                .background_executor()
+                .spawn(async move {
+                    failed
+                        .into_iter()
+                        .map(|(name, job)| {
+                            let log = gh::job_log(&cwd, run_id, job, true, FIX_LOG_BYTES)
+                                .unwrap_or_else(|err| err);
+                            (name, log)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let prompt = fix_run_prompt(&run, &logs);
+            Self::update_in_origin(this, cx, |panel, window, cx| {
+                panel.run_fix_busy = false;
+                cx.notify();
+                window.defer(cx, move |window, cx| start(workspace, prompt, window, cx));
+            });
+        })
+        .detach();
     }
 
     fn actions_tab(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -2811,6 +3004,8 @@ impl GitPanel {
                 },
                 None,
             )
+        } else if runs_split(self.page_width) {
+            self.runs_day_list(theme, cx)
         } else {
             div()
                 .id("git-runs-scroll")
@@ -2824,6 +3019,43 @@ impl GitPanel {
                 .children(self.runs.iter().map(|run| self.run_row(run, theme, cx)))
                 .into_any_element()
         };
+        if runs_split(self.page_width) {
+            // The Cape design: the runs and the shown run as two cards.
+            return div()
+                .debug_selector(|| "git-runs-split".into())
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .px(DynamicSpacing::Base08.px(&theme))
+                .pb(DynamicSpacing::Base08.px(&theme))
+                .child(
+                    div()
+                        .debug_selector(|| "git-runs-column".into())
+                        .w(px(RUNS_LIST_W))
+                        .flex_none()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .board_surface(&theme, theme.surface_secondary)
+                        .child(scope.border_b_0())
+                        .child(body),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "git-run-detail".into())
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .board_surface(&theme, theme.surface_secondary)
+                        .child(self.run_detail(theme, cx)),
+                )
+                .into_any_element();
+        }
         div()
             .flex_1()
             .min_h_0()
@@ -2831,6 +3063,402 @@ impl GitPanel {
             .flex_col()
             .child(scope)
             .child(body)
+            .into_any_element()
+    }
+
+    /// The runs under local-day labels, as History groups its commits.
+    fn runs_day_list(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let now = chrono::Local::now();
+        let mut previous: Option<String> = None;
+        let mut list = div()
+            .id("git-runs-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .pb(DynamicSpacing::Base08.px(&theme));
+        for run in &self.runs {
+            let day = history_day_label(rfc3339_seconds(&run.created_at), now);
+            if day.is_some() && day != previous {
+                list = list.child(
+                    div()
+                        .px(DynamicSpacing::Base16.px(&theme))
+                        .pt(DynamicSpacing::Base12.px(&theme))
+                        .pb(DynamicSpacing::Base04.px(&theme))
+                        .child(crate::ui::style::text::section_label(
+                            day.clone().unwrap_or_default(),
+                            &theme,
+                        )),
+                );
+                previous = day;
+            }
+            let id = run.id;
+            list = list.child(run_list_row(
+                run,
+                self.selected_run == Some(id),
+                theme,
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.select_run(id, cx)),
+            ));
+        }
+        list.into_any_element()
+    }
+
+    /// The shown run: its state, workflow, event, branch and age over its
+    /// title; the commit, duration and job tally; its actions; then its jobs
+    /// beside the open job's log, and the agent handoff for a failure.
+    fn run_detail(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(run) = self
+            .selected_run
+            .and_then(|id| self.runs.iter().find(|run| run.id == id))
+        else {
+            return empty_note(
+                theme,
+                "icons/rocket-01.svg",
+                &tr!("git_panel.select_run_hint"),
+                None,
+            );
+        };
+        let id = run.id;
+        let (state, color, glyph) = check_status_parts(run.bucket(), theme);
+        let meta = [
+            (run.number > 0).then(|| format!("{} #{}", run.workflow, run.number)),
+            (!run.event.is_empty()).then(|| run.event.clone()),
+            (!run.branch.is_empty()).then(|| run.branch.clone()),
+            Some(gh::relative_time(&run.created_at)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" \u{00b7} ");
+        let mut actions = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(DynamicSpacing::Base06.px(&theme));
+        if !run.url.is_empty() {
+            let url = run.url.clone();
+            actions = actions.child(
+                Button::new("git-run-detail-open", ButtonVariant::Outline)
+                    .size(ButtonSize::Default)
+                    .label(tr!("git_panel.open_on_github"))
+                    .on_click(&theme, move |_, _, cx| cx.open_url(&url)),
+            );
+        }
+        if run.is_running() {
+            actions = actions.child(
+                Button::new("git-run-detail-cancel", ButtonVariant::Danger)
+                    .size(ButtonSize::Default)
+                    .label(tr!("git_panel.run_cancel"))
+                    .on_click(
+                        &theme,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            let Some(cwd) = this.cwd() else { return };
+                            this.run_actions_op(move || gh::cancel_run(&cwd, id), cx);
+                        }),
+                    ),
+            );
+        }
+        if run.bucket() == gh::CheckBucket::Failed {
+            actions = actions.child(
+                Button::new("git-run-detail-rerun", ButtonVariant::Primary)
+                    .size(ButtonSize::Default)
+                    .label(tr!("git_panel.rerun_failed_jobs"))
+                    .on_click(
+                        &theme,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            let Some(cwd) = this.cwd() else { return };
+                            this.run_actions_op(
+                                move || {
+                                    gh::rerun_failed(&cwd, id)
+                                        .map(|()| tr!("git_panel.checks_rerun_started"))
+                                },
+                                cx,
+                            );
+                        }),
+                    ),
+            );
+        }
+        let header = div()
+            .flex()
+            .items_start()
+            .gap(DynamicSpacing::Base12.px(&theme))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(DynamicSpacing::Base06.px(&theme))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(DynamicSpacing::Base08.px(&theme))
+                            .child(state_chip(&state, color, Some(glyph), theme))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(TextSize::Small.px(&theme))
+                                    .text_color(theme.text_muted)
+                                    .child(meta),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "git-run-detail-title".into())
+                            .text_size(TextSize::Large.px(&theme))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text_primary)
+                            .whitespace_normal()
+                            .child(run.title.clone()),
+                    ),
+            )
+            .child(actions);
+        let jobs = self.shown_run_jobs();
+        let fact = |label: String, value: String| {
+            div()
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base06.px(&theme))
+                .child(div().text_color(theme.text_muted).child(label))
+                .child(div().text_color(theme.text_secondary).child(value))
+        };
+        let mut facts = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(DynamicSpacing::Base16.px(&theme))
+            .text_size(TextSize::Small.px(&theme));
+        if !run.head_sha.is_empty() {
+            facts = facts.child(
+                fact(
+                    tr!("git_panel.detail_commit"),
+                    run.head_sha.chars().take(7).collect(),
+                )
+                .font_family(theme::code_font_family()),
+            );
+        }
+        if !run.is_running() {
+            if let Some(duration) = run_duration(&run.created_at, &run.updated_at) {
+                facts = facts.child(fact(tr!("git_panel.run_duration_label"), duration));
+            }
+        }
+        if let Some(tally) = jobs.and_then(job_tally) {
+            facts = facts.child(fact(tr!("git_panel.run_jobs_label"), tally));
+        }
+        let body = match self.run_jobs.as_ref().filter(|(shown, _)| *shown == id) {
+            None => div()
+                .text_size(TextSize::Small.px(&theme))
+                .text_color(theme.text_muted)
+                .child(tr!("git_panel.loading"))
+                .into_any_element(),
+            Some((_, Err(err))) => div()
+                .text_size(TextSize::Small.px(&theme))
+                .text_color(theme.text_muted)
+                .child(err.clone())
+                .into_any_element(),
+            Some((_, Ok(jobs))) => self.run_jobs_and_log(jobs, theme, cx),
+        };
+        let fix = (run.bucket() == gh::CheckBucket::Failed && self.on_start_github_task.is_some())
+            .then(|| {
+                let on_branch = self.branch.as_deref() == Some(run.branch.as_str());
+                div()
+                    .debug_selector(|| "git-run-fix".into())
+                    .flex_none()
+                    .p(DynamicSpacing::Base12.px(&theme))
+                    .rounded(crate::theme::tokens::panel::RADIUS.px(&theme))
+                    .border_1()
+                    .border_color(theme.hairline_subtle())
+                    .bg(theme.page_fill(theme.surface_elevated))
+                    .flex()
+                    .items_center()
+                    .gap(DynamicSpacing::Base08.px(&theme))
+                    .child(icon(
+                        "icons/magic-wand.svg",
+                        IconSize::Small.px(&theme),
+                        theme.text_muted,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(TextSize::Small.px(&theme))
+                            .text_color(theme.text_secondary)
+                            .child(if on_branch {
+                                tr!("git_panel.fix_run_hint")
+                            } else {
+                                tr!("git_panel.fix_run_other_branch", branch = run.branch.clone())
+                            }),
+                    )
+                    .child(
+                        Button::new("git-run-fix", ButtonVariant::Secondary)
+                            .size(ButtonSize::Default)
+                            .label(tr!("git_panel.fix_with_agent"))
+                            .loading(self.run_fix_busy)
+                            .disabled(!on_branch || self.run_fix_busy || jobs.is_none())
+                            .on_click(
+                                &theme,
+                                cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.fix_run_with_agent(window, cx)
+                                }),
+                            ),
+                    )
+            });
+        div()
+            .flex_1()
+            .min_h_0()
+            .px(DynamicSpacing::Base24.px(&theme))
+            .py(DynamicSpacing::Base20.px(&theme))
+            .flex()
+            .flex_col()
+            .gap(DynamicSpacing::Base16.px(&theme))
+            .child(header)
+            .child(facts)
+            .child(div().flex_1().min_h_0().flex().child(body))
+            .children(fix)
+            .into_any_element()
+    }
+
+    /// A run's jobs in a column beside the open job's log.
+    fn run_jobs_and_log(
+        &self,
+        jobs: &[gh::GhRunJob],
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut column = div()
+            .id("git-run-jobs")
+            .w(px(RUN_JOBS_W))
+            .flex_none()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(DynamicSpacing::Base02.px(&theme));
+        for job in jobs {
+            let job_id = job.id;
+            let (_, color, glyph) = check_status_parts(job.bucket(), theme);
+            let name = format!("git-run-job-{job_id}");
+            let duration = if job.is_running() {
+                None
+            } else {
+                run_duration(&job.started_at, &job.completed_at)
+            };
+            let row = div()
+                .id(gpui::ElementId::Name(name.clone().into()))
+                .h(px(32.))
+                .px(DynamicSpacing::Base08.px(&theme))
+                .rounded(Radius::Medium.px(&theme))
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.select_run_job(job_id, cx)
+                }))
+                .child(icon(glyph, IconSize::Small.px(&theme), color))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(TextSize::Small.px(&theme))
+                        .text_color(theme.text_primary)
+                        .child(job.name.clone()),
+                )
+                .children(duration.map(|duration| {
+                    div()
+                        .flex_none()
+                        .text_size(TextSize::XSmall.px(&theme))
+                        .text_color(theme.text_muted)
+                        .child(duration)
+                }));
+            column = column.child(list_row(
+                row,
+                name,
+                RowState::of(self.run_job == Some(job_id), false),
+                &theme,
+            ));
+        }
+        let open = self
+            .run_job
+            .and_then(|job| jobs.iter().find(|item| item.id == job));
+        let note = |text: String| {
+            div()
+                .p(DynamicSpacing::Base12.px(&theme))
+                .text_size(TextSize::Small.px(&theme))
+                .text_color(theme.text_muted)
+                .child(text)
+                .into_any_element()
+        };
+        let log_text = self
+            .run_log
+            .as_ref()
+            .filter(|(job, _)| Some(*job) == self.run_job)
+            .and_then(|(_, log)| log.as_ref().ok())
+            .cloned();
+        let log_body = match open {
+            None => note(tr!("git_panel.select_run_hint")),
+            Some(job) if job.is_running() => note(tr!("git_panel.run_log_pending")),
+            Some(job) => match self.run_log.as_ref().filter(|(shown, _)| *shown == job.id) {
+                None => note(tr!("git_panel.loading")),
+                Some((_, Err(err))) => note(err.clone()),
+                Some((_, Ok(log))) => run_log_lines(log, theme),
+            },
+        };
+        let log_header = open.map(|job| {
+            div()
+                .flex_none()
+                .h(px(40.))
+                .px(DynamicSpacing::Base12.px(&theme))
+                .border_b_1()
+                .border_color(theme.hairline_subtle())
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(TextSize::Small.px(&theme))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text_primary)
+                        .child(job.name.clone()),
+                )
+                .children(log_text.map(|log| {
+                    Button::new("git-run-copy-log", ButtonVariant::Ghost)
+                        .size(ButtonSize::Default)
+                        .label(tr!("git_panel.copy_log"))
+                        .on_click(&theme, move |_, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(log.clone()))
+                        })
+                }))
+        });
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .gap(DynamicSpacing::Base12.px(&theme))
+            .child(column)
+            .child(
+                div()
+                    .debug_selector(|| "git-run-log".into())
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .rounded(Radius::Medium.px(&theme))
+                    .border_1()
+                    .border_color(theme.hairline_subtle())
+                    .bg(theme.page_fill(theme.surface))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .children(log_header)
+                    .child(log_body),
+            )
             .into_any_element()
     }
 
@@ -9437,6 +10065,7 @@ impl GitPanel {
                 detail,
                 width,
                 self.github_list_handle(theme, cx),
+                theme,
             ))
             .into_any_element()
     }
@@ -9450,7 +10079,9 @@ impl GitPanel {
             "git-github-list-resize",
             &theme,
             ResizeAxis::Horizontal,
-            ResizeLook::Border,
+            // A gutter between two cards: no line at rest, lit under the
+            // pointer.
+            ResizeLook::Seam,
         )
         .debug_selector(|| "github-split-handle".into())
         .flex_none()
@@ -12189,6 +12820,194 @@ const CHANGES_SPLIT_MIN_W: f32 = CHANGES_LIST_W + CHANGES_GUTTERS + 420.;
 /// Whether the Changes tab puts its commit box and file list in a column
 /// beside the diff. A clean tree has nothing to list or commit, so it keeps
 /// the full-width diff browser and its one-row sync status.
+/// Actions' run column in its two-card layout, and the jobs column inside
+/// the run card.
+const RUNS_LIST_W: f32 = 400.;
+const RUN_JOBS_W: f32 = 220.;
+/// How much of a job's log the detail reads: its end, where a failure is.
+const RUN_LOG_BYTES: usize = 48 * 1024;
+
+fn runs_split(width: Pixels) -> bool {
+    width >= px(RUNS_LIST_W + 24. + 520.)
+}
+
+/// An RFC 3339 time as Unix seconds, or 0 when it does not parse.
+fn rfc3339_seconds(at: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(at)
+        .map(|when| when.timestamp())
+        .unwrap_or(0)
+}
+
+/// The span between two RFC 3339 times, compact: `42s`, `8m 40s`, `1h 5m`.
+fn run_duration(start: &str, end: &str) -> Option<String> {
+    let (start, end) = (rfc3339_seconds(start), rfc3339_seconds(end));
+    if start <= 0 || end < start {
+        return None;
+    }
+    let secs = end - start;
+    Some(match secs {
+        0..=59 => format!("{secs}s"),
+        60..=3599 => format!("{}m {}s", secs / 60, secs % 60),
+        _ => format!("{}h {}m", secs / 3600, secs % 3600 / 60),
+    })
+}
+
+/// How a run's jobs stand: `1 failed, 3 passed`. `None` with no jobs.
+fn job_tally(jobs: &[gh::GhRunJob]) -> Option<String> {
+    if jobs.is_empty() {
+        return None;
+    }
+    let count = |bucket: gh::CheckBucket| jobs.iter().filter(|job| job.bucket() == bucket).count();
+    let parts = [
+        (count(gh::CheckBucket::Failed), "git_panel.run_jobs_failed"),
+        (count(gh::CheckBucket::Pending), "git_panel.run_jobs_running"),
+        (count(gh::CheckBucket::Passed), "git_panel.run_jobs_passed"),
+        (
+            count(gh::CheckBucket::Skipped) + count(gh::CheckBucket::Unknown),
+            "git_panel.run_jobs_skipped",
+        ),
+    ];
+    Some(
+        parts
+            .into_iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, key)| tr!(key, count = count))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+}
+
+/// The agent's brief for a failed run: what failed, on which branch, and the
+/// end of each failed job's log.
+fn fix_run_prompt(run: &gh::GhRun, logs: &[(String, String)]) -> String {
+    let mut prompt = format!(
+        "Fix the failing GitHub Actions run \"{title}\" ({workflow}) on branch `{branch}`, which is checked out here: {url}\n\n\
+         Read each failure, find the cause in the code, fix it, and run the relevant check locally when you can.",
+        title = run.title,
+        workflow = run.workflow,
+        branch = run.branch,
+        url = run.url,
+    );
+    for (name, log) in logs {
+        prompt.push_str(&format!(
+            "\n\n## Failed job: {name}\n\nEnd of the failed steps' log:\n\n```\n{}\n```",
+            log.trim_end()
+        ));
+    }
+    prompt
+}
+
+/// A job log as monospaced lines, error lines in the error ink. Only the
+/// last lines are drawn; the log was already cut to its end.
+fn run_log_lines(log: &str, theme: Theme) -> AnyElement {
+    let lines: Vec<&str> = log.lines().collect();
+    let shown = &lines[lines.len().saturating_sub(MAX_RUN_LOG_LINES)..];
+    div()
+        .id("git-run-log-scroll")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .px(DynamicSpacing::Base12.px(&theme))
+        .py(DynamicSpacing::Base08.px(&theme))
+        .font_family(theme::code_font_family())
+        .text_size(TextSize::XSmall.px(&theme))
+        .children(shown.iter().map(|line| {
+            let error = line.starts_with("##[error]") || line.to_ascii_lowercase().contains("error");
+            div()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_color(if error {
+                    theme.error
+                } else {
+                    theme.text_secondary
+                })
+                .child(if line.is_empty() {
+                    " ".to_string()
+                } else {
+                    line.replace("##[error]", "")
+                })
+        }))
+        .into_any_element()
+}
+
+const MAX_RUN_LOG_LINES: usize = 400;
+
+/// One run in the Actions column: its state glyph, title, workflow and
+/// branch, then its duration or state at the end.
+fn run_list_row(
+    run: &gh::GhRun,
+    selected: bool,
+    theme: Theme,
+    listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let (state, color, glyph) = check_status_parts(run.bucket(), theme);
+    let name = format!("git-run-row-{}", run.id);
+    let trailing = match run.bucket() {
+        gh::CheckBucket::Passed | gh::CheckBucket::Failed => {
+            run_duration(&run.created_at, &run.updated_at).map(|text| (text, theme.text_muted))
+        }
+        gh::CheckBucket::Pending => Some((state, theme.warning)),
+        _ => Some((state, theme.text_muted)),
+    };
+    let row = div()
+        .id(gpui::ElementId::Name(name.clone().into()))
+        .mx(DynamicSpacing::Base08.px(&theme))
+        .rounded(Radius::Medium.px(&theme))
+        .px(DynamicSpacing::Base08.px(&theme))
+        .py(DynamicSpacing::Base08.px(&theme))
+        .flex()
+        .items_start()
+        .gap(DynamicSpacing::Base08.px(&theme))
+        .on_click(listener)
+        .child(div().flex_none().pt(px(2.)).child(icon(
+            glyph,
+            IconSize::Small.px(&theme),
+            color,
+        )))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(DynamicSpacing::Base02.px(&theme))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.text_primary)
+                        .when(selected, |title| title.font_weight(FontWeight::MEDIUM))
+                        .child(run.title.clone()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(DynamicSpacing::Base08.px(&theme))
+                        .text_size(TextSize::XSmall.px(&theme))
+                        .text_color(theme.text_muted)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(
+                                    [run.workflow.as_str(), run.branch.as_str()]
+                                        .into_iter()
+                                        .filter(|part| !part.is_empty())
+                                        .collect::<Vec<_>>()
+                                        .join("  "),
+                                ),
+                        )
+                        .children(trailing.map(|(text, ink)| {
+                            div().flex_none().text_color(ink).child(text)
+                        })),
+                ),
+        );
+    list_row(row, name, RowState::of(selected, false), &theme)
+}
+
 /// Stashes' column in its two-card layout.
 const STASH_LIST_W: f32 = 360.;
 
@@ -12509,7 +13328,7 @@ fn split_github_view(width: Pixels) -> bool {
 /// the persisted choice; clamping here means a narrow window narrows the list
 /// without overwriting the width the user picked.
 fn github_list_pane_width(page_width: Pixels, stored: Pixels) -> Pixels {
-    let reserve = px(GITHUB_DETAIL_MIN_W) + px(GITHUB_LIST_HANDLE_W);
+    let reserve = px(GITHUB_DETAIL_MIN_W) + px(GITHUB_LIST_HANDLE_W) + px(GITHUB_PAGE_GUTTERS);
     let ceiling = (page_width - reserve)
         .min(px(GITHUB_LIST_MAX_W))
         .max(px(GITHUB_LIST_MIN_W));
@@ -12553,13 +13372,18 @@ fn github_split_view(
     detail: Option<AnyElement>,
     list_width: Pixels,
     handle: AnyElement,
+    theme: Theme,
 ) -> AnyElement {
+    // The Cape design: the list and the detail as two cards on the page, the
+    // grab strip filling the gutter between them.
     div()
         .flex_1()
         .h_full()
         .min_h_0()
         .min_w_0()
         .flex()
+        .px(px(GITHUB_PAGE_GUTTERS / 2.))
+        .pb(px(GITHUB_PAGE_GUTTERS / 2.))
         .child(
             div()
                 .debug_selector(|| "github-split-list".into())
@@ -12568,6 +13392,8 @@ fn github_split_view(
                 .min_h_0()
                 .flex()
                 .flex_col()
+                .overflow_hidden()
+                .board_surface(&theme, theme.surface_secondary)
                 .child(list),
         )
         .child(handle)
@@ -12579,6 +13405,8 @@ fn github_split_view(
                 .min_h_0()
                 .flex()
                 .flex_col()
+                .overflow_hidden()
+                .board_surface(&theme, theme.surface_secondary)
                 .children(detail),
         )
         .into_any_element()
@@ -13396,18 +14224,17 @@ fn github_row_header(parts: &GithubRowParts<'_>, theme: Theme) -> AnyElement {
                 .flex()
                 .items_center()
                 .gap(DynamicSpacing::Base06.px(&theme))
-                .child(div().flex_none().child(icon(
-                    parts.glyph,
-                    IconSize::Small.px(&theme),
-                    parts.color,
-                )))
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
                         .text_size(TextSize::XSmall.px(&theme))
                         .text_color(theme.text_muted)
-                        .child(format!("{} · #{}", parts.state, parts.number)),
+                        .child(if parts.byline.is_empty() {
+                            format!("#{}", parts.number)
+                        } else {
+                            format!("#{} \u{00b7} {}", parts.number, parts.byline)
+                        }),
                 ),
         )
         .children(parts.draft.then(|| github_draft_marker(theme)))
@@ -13446,8 +14273,6 @@ fn github_row_title(title: &str, emphasized: bool, theme: Theme) -> AnyElement {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(TextSize::Small.px(&theme))
-                .font_weight(FontWeight::MEDIUM)
                 .text_color(if emphasized {
                     theme.text_primary
                 } else {
@@ -13461,35 +14286,62 @@ fn github_row_title(title: &str, emphasized: bool, theme: Theme) -> AnyElement {
 /// Line three: the repository and up to two labels with the `+N` indicator. One
 /// line — the repository truncates first, then the chips — because the author,
 /// branches, checks, review state and diff stats all live in the detail pane.
-fn github_row_meta(url: &str, labels: &[gh::GhLabel], theme: Theme) -> AnyElement {
+fn github_row_meta(
+    labels: &[gh::GhLabel],
+    statuses: &[(String, Hsla)],
+    comments: Option<usize>,
+    theme: Theme,
+) -> AnyElement {
+    let status = |(label, color): &(String, Hsla)| {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(DynamicSpacing::Base04.px(&theme))
+            .whitespace_nowrap()
+            .text_size(TextSize::XSmall.px(&theme))
+            .text_color(theme.text_muted)
+            .child(div().size(px(6.)).flex_none().rounded_full().bg(*color))
+            .child(label.clone())
+            .into_any_element()
+    };
+    let leading: Vec<AnyElement> = if statuses.is_empty() {
+        label_summary(labels, 2, theme)
+    } else {
+        statuses.iter().map(status).collect()
+    };
     div()
         .debug_selector(|| "github-row-meta".into())
         .min_w_0()
+        // A fixed line: a row with no labels keeps its three-line height.
+        .h(px(18.))
         .flex()
         .items_center()
-        .gap(DynamicSpacing::Base06.px(&theme))
+        .gap(DynamicSpacing::Base08.px(&theme))
         .overflow_hidden()
-        .children(github_repo(url).map(|repo| github_repo_label(repo, theme)))
-        .children(label_summary(labels, 2, theme))
+        .children(leading)
+        .child(div().flex_1())
+        .children(comments.filter(|count| *count > 0).map(|count| {
+            div()
+                .flex_none()
+                .whitespace_nowrap()
+                .text_size(TextSize::XSmall.px(&theme))
+                .text_color(theme.text_muted)
+                .child(if count == 1 {
+                    tr!("git_panel.issue_comment_one")
+                } else {
+                    tr!("git_panel.issue_comments", count = count)
+                })
+        }))
         .into_any_element()
 }
+
 /// Extract the repository from a GitHub item URL without fabricating a source.
 fn github_repo(url: &str) -> Option<&str> {
     let path = url.split_once("://")?.1.split_once('/')?.1;
     let end = path.match_indices('/').nth(1)?.0;
     let repo = &path[..end];
     (!repo.starts_with('/') && !repo.ends_with('/')).then_some(repo)
-}
-
-fn github_repo_label(repo: &str, theme: Theme) -> AnyElement {
-    div()
-        .flex_1()
-        .min_w_0()
-        .truncate()
-        .text_size(TextSize::XSmall.px(&theme))
-        .text_color(theme.text_muted)
-        .child(repo.to_owned())
-        .into_any_element()
 }
 
 /// The pieces of a GitHub list row that differ between an issue and a pull
@@ -13501,10 +14353,18 @@ struct GithubRowParts<'a> {
     number: u64,
     glyph: &'static str,
     color: Hsla,
-    state: String,
-    /// The compact draft marker on the header line. Only pull requests use it.
+    /// What follows the number on the byline: who opened an issue, a pull
+    /// request's head branch.
+    byline: String,
+    /// A pull request's checks and review state, coloured dot first; when
+    /// present they stand in for the labels on the meta line.
+    statuses: Vec<(String, Hsla)>,
+    /// The compact draft marker on the byline. Only pull requests use it.
     draft: bool,
+    /// When it was opened.
     time: String,
+    /// The comment count at the meta line's end, when the list query read it.
+    comments: Option<usize>,
     title: &'a str,
     url: &'a str,
     labels: &'a [gh::GhLabel],
@@ -13538,23 +14398,40 @@ where
         .flex_none()
         .px(DynamicSpacing::Base08.px(&theme))
         .py(DynamicSpacing::Base08.px(&theme))
-        .rounded(Radius::Large.px(&theme))
-        .border_1()
-        .border_color(gpui::transparent_black())
+        .rounded(Radius::Medium.px(&theme))
         .flex()
-        .flex_col()
-        // Children stretch: a column that aligns them to the start also makes
-        // their percentage widths indefinite, which zeroes the text runs.
-        .gap(DynamicSpacing::Base04.px(&theme))
+        .items_start()
+        .gap(DynamicSpacing::Base08.px(&theme))
         // A title longer than the pane must stop at the row's own box. GPUI
         // only ellipsizes a run it measured at a definite width, which a flex
         // row does not provide, so the row clips as well as the run does.
         .overflow_hidden()
-        .when(selected, |row| row.border_color(theme.hairline()))
         .on_click(on_click)
-        .child(github_row_header(&parts, theme))
-        .child(github_row_title(parts.title, parts.emphasized, theme))
-        .child(github_row_meta(parts.url, parts.labels, theme));
+        // The state glyph heads its own column, level with the title.
+        .child(div().flex_none().pt(px(2.)).child(icon(
+            parts.glyph,
+            IconSize::Small.px(&theme),
+            parts.color,
+        )))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                // Children stretch: a column that aligns them to the start
+                // also makes their percentage widths indefinite, which zeroes
+                // the text runs.
+                .gap(DynamicSpacing::Base02.px(&theme))
+                .child(github_row_title(parts.title, parts.emphasized, theme))
+                .child(github_row_header(&parts, theme))
+                .child(github_row_meta(
+                    parts.labels,
+                    &parts.statuses,
+                    parts.comments,
+                    theme,
+                )),
+        );
     list_row(row, name, RowState::of(selected, cursor), &theme)
 }
 
@@ -13578,9 +14455,11 @@ fn issue_row(
                 "icons/circle-check.svg"
             },
             color: if open { theme.success } else { theme.error },
-            state: tr!("git_panel.issue_kind"),
+            byline: issue.author.login.clone(),
+            statuses: Vec::new(),
             draft: false,
-            time: gh::relative_time(&issue.updated_at),
+            time: gh::relative_time(&issue.created_at),
+            comments: Some(issue.comments.len()),
             title: &issue.title,
             url: &issue.url,
             labels: &issue.labels,
@@ -13636,10 +14515,7 @@ fn list_label_chip(label: &gh::GhLabel, theme: Theme) -> AnyElement {
         // narrower than the word cuts its last glyph in half. The row itself
         // clips an unusually long one, and a shrink floor keeps it in bounds.
         .max_w(px(132.))
-        .min_w(px(44.))
-        .px(DynamicSpacing::Base06.px(&theme))
-        .rounded(Radius::Small.px(&theme))
-        .bg(theme.surface_hover)
+        .min_w(px(32.))
         .flex()
         .items_center()
         .gap(DynamicSpacing::Base04.px(&theme))
@@ -13881,9 +14757,11 @@ fn pr_row(
             number,
             glyph,
             color,
-            state: tr!("git_panel.pull_request_kind"),
+            byline: pull.head_ref.clone(),
+            statuses: pull_row_statuses(pull, theme),
             draft: pull.is_draft,
-            time: gh::relative_time(&pull.updated_at),
+            time: gh::relative_time(&pull.created_at),
+            comments: None,
             title: &pull.title,
             url: &pull.url,
             labels: &pull.labels,
@@ -13986,6 +14864,24 @@ fn merge_state_summary(pull: &gh::GhPull, theme: Theme) -> Option<AnyElement> {
             .child(label)
             .into_any_element(),
     )
+}
+
+/// A pull request row's status line: its checks, then its review decision,
+/// each a coloured dot with its words.
+fn pull_row_statuses(pull: &gh::GhPull, theme: Theme) -> Vec<(String, Hsla)> {
+    let mut statuses = Vec::new();
+    if let Some(bucket) = pull.checks_summary() {
+        let (label, color, _) = check_status_parts(bucket, theme);
+        statuses.push((label, color));
+    }
+    let review = match pull.review_decision.as_deref() {
+        Some("APPROVED") => Some((tr!("git_panel.review_approved"), theme.success)),
+        Some("CHANGES_REQUESTED") => Some((tr!("git_panel.review_changes"), theme.error)),
+        Some("REVIEW_REQUIRED") => Some((tr!("git_panel.review_required"), theme.warning)),
+        _ => None,
+    };
+    statuses.extend(review);
+    statuses
 }
 
 /// A chip for the PR's review decision, or `None` when GitHub has none.
@@ -15996,9 +16892,11 @@ mod tests {
                     number: u64::MAX,
                     glyph: "icons/circle-dot.svg",
                     color: theme.success,
-                    state: "A very long translated issue state that must remain readable".into(),
+                    byline: "A very long translated issue state that must remain readable".into(),
+                    statuses: Vec::new(),
                     draft: true,
                     time: "2h ago".into(),
+                    comments: Some(2),
                     title: "a title",
                     url: "https://github.com/orbit/app/issues/7",
                     labels: &labels,
@@ -16079,13 +16977,15 @@ mod tests {
                     number: if pathological { 12842 } else { 7 },
                     glyph: "icons/circle-dot.svg",
                     color: theme.success,
-                    state: if pathological {
-                        "A very long translated issue state that must remain readable".into()
+                    statuses: Vec::new(),
+                    byline: if pathological {
+                        "a-very-long-github-login-that-must-remain-readable".into()
                     } else {
-                        "Open".into()
+                        "ada".into()
                     },
                     draft: pathological,
                     time: "2 days ago".into(),
+                    comments: Some(if pathological { 12842 } else { 2 }),
                     title: if pathological {
                         &long_title
                     } else {
@@ -16174,9 +17074,11 @@ mod tests {
                 number: 113,
                 glyph: "icons/git-pull-request.svg",
                 color: theme.success,
-                state: tr!("git_panel.pull_request_kind"),
+                byline: "dependabot".into(),
+                statuses: Vec::new(),
                 draft: false,
                 time: "2d ago".into(),
+                comments: Some(2),
                 title: &self.title,
                 url: "https://github.com/imrj05/orbit/pull/113",
                 labels: &labels,
@@ -16222,8 +17124,10 @@ mod tests {
                         "width {width}: {name} runs past the row: {bounds:?} {row:?}"
                     );
                 }
+                // The title fills its column to the row's right padding; the
+                // state glyph's column takes the left.
                 assert!(
-                    line.size.width >= row.size.width - inset * 2.,
+                    row.right() - line.right() <= inset,
                     "width {width}: title box is {} for a {} row",
                     line.size.width,
                     row.size.width
@@ -16253,9 +17157,11 @@ mod tests {
                         number,
                         glyph: "icons/circle-dot.svg",
                         color: theme.success,
-                        state: tr!("git_panel.issue_kind"),
+                        byline: "imrj05".into(),
+                        statuses: Vec::new(),
                         draft: false,
                         time: "13h ago".into(),
+                        comments: Some(2),
                         title: "Fix the flaky test",
                         url: "https://github.com/orbit/app/issues/7",
                         labels: &[],
@@ -16911,9 +17817,12 @@ mod tests {
         assert_eq!(handle.size.width, px(GITHUB_LIST_HANDLE_W));
         assert_eq!(
             detail.size.width,
-            px(1000. - GITHUB_LIST_DEFAULT_W - GITHUB_LIST_HANDLE_W)
+            px(1000. - GITHUB_LIST_DEFAULT_W - GITHUB_LIST_HANDLE_W - GITHUB_PAGE_GUTTERS)
         );
-        // The handle *is* the seam: the list has no border of its own.
+        // Two cards inset by the page gutter, the handle filling the gap
+        // between them.
+        assert_eq!(list.left(), px(GITHUB_PAGE_GUTTERS / 2.));
+        assert_eq!(detail.right(), px(1000. - GITHUB_PAGE_GUTTERS / 2.));
         assert_eq!(list.right(), handle.left());
         assert_eq!(handle.right(), detail.left());
     }
@@ -16927,15 +17836,15 @@ mod tests {
             dragged_github_list_pane_width(px(1000.), px(320.), px(320.), px(323.), px(383.)),
             Some(px(380.))
         );
-        // At 800 the pane is held at 393; pushing right cannot move it.
+        // At 800 the pane is held at 376; pushing right cannot move it.
         assert_eq!(
-            dragged_github_list_pane_width(px(800.), px(420.), px(393.), px(393.), px(443.)),
+            dragged_github_list_pane_width(px(800.), px(420.), px(376.), px(376.), px(426.)),
             None
         );
         // Pulling left does move it, so that becomes the new preference.
         assert_eq!(
-            dragged_github_list_pane_width(px(800.), px(420.), px(393.), px(393.), px(392.)),
-            Some(px(392.))
+            dragged_github_list_pane_width(px(800.), px(420.), px(376.), px(376.), px(375.)),
+            Some(px(375.))
         );
     }
 
@@ -16973,9 +17882,9 @@ mod tests {
         assert_eq!(github_list_pane_width(px(1400.), px(320.)), px(320.));
         // The ceiling is the panel maximum, or page - 400 when that is smaller.
         assert_eq!(github_list_pane_width(px(1400.), px(600.)), px(420.));
-        // 800 - (400 detail + 7 handle) leaves 393 for the list.
-        assert_eq!(github_list_pane_width(px(800.), px(420.)), px(393.));
-        assert_eq!(github_list_pane_width(px(807.), px(420.)), px(400.));
+        // 800 - (400 detail + 8 gutter + 16 page gutters) leaves 376.
+        assert_eq!(github_list_pane_width(px(800.), px(420.)), px(376.));
+        assert_eq!(github_list_pane_width(px(824.), px(420.)), px(400.));
         // The floor holds even when the page cannot afford the detail reserve.
         assert_eq!(github_list_pane_width(px(700.), px(100.)), px(240.));
         assert_eq!(github_list_pane_width(px(0.), px(320.)), px(240.));
@@ -17083,6 +17992,37 @@ mod tests {
             ..Default::default()
         };
         assert!(!super::repo_summary_tip(&bare).contains('\n'));
+    }
+
+    /// A pull request row says how its checks and review stand, checks
+    /// first; a request with neither says nothing rather than a false state.
+    #[test]
+    fn a_pull_row_states_its_checks_then_its_review() {
+        let theme = Theme::for_id(crate::theme::ThemeId::Orbit);
+        let pull = |checks: &str, review: &str| -> gh::GhPull {
+            serde_json::from_str(&format!(
+                r#"{{"number": 212, "title": "Workbench layout zones", "state": "OPEN",
+                    "isDraft": false, "author": {{"login": "imrj05"}},
+                    "headRefName": "feat/workbench-layout-zones", "baseRefName": "main",
+                    "statusCheckRollup": [{checks}], "reviewDecision": {review},
+                    "createdAt": "", "updatedAt": "", "url": ""}}"#
+            ))
+            .expect("a gh pr list item")
+        };
+        let failing = pull(
+            r#"{"name": "build", "status": "COMPLETED", "conclusion": "FAILURE"}"#,
+            r#""REVIEW_REQUIRED""#,
+        );
+        let statuses = pull_row_statuses(&failing, theme);
+        assert_eq!(
+            statuses
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            [tr!("git_panel.checks_failed"), tr!("git_panel.review_required")]
+        );
+        assert_eq!(statuses[0].1, theme.error);
+        assert!(pull_row_statuses(&pull("", "null"), theme).is_empty());
     }
 
     #[test]

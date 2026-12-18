@@ -1962,6 +1962,25 @@ numbered diff. A host's stash contents are not read yet: its card says so, its f
 keeps the fixed push (everything, unnamed), and Drop / Apply / Pop work there as
 before. A narrower page keeps the one-column list.
 
+**Issues** and **Pull requests** share one list/detail split, now drawn as two cards
+with 8px page gutters; the drag strip between them fills the middle gutter and
+lights only under the pointer (`ResizeLook::Seam`; the old `Border` look had no
+other user and is gone). The width reserve counts the gutters, and the list's
+built-in width is 360px — the narrowest that keeps the toolbar's Label and New
+issue labelled; a width the user dragged is kept. A list row follows the Cape
+design: the state glyph in its own column, then the title, then the byline with
+the opening age and the GitHub link, then a status line. An issue's byline is
+`#N · author` and its status line its labels (a dot and the name) with the comment
+count at the end. A pull request's byline is `#N · head-branch`, and its status line
+is its checks and its review decision, each a coloured dot and words
+(`pull_row_statuses`, from the `statusCheckRollup` and `reviewDecision` the list
+query already reads); its labels stay in the detail. A PR row has no comment count —
+the list query reads no comments, so it shows none rather than a false zero. The repository name left the rows (every row in a repo's list shares
+it), and the open row is marked by its fill alone. The detail keeps its own header,
+facts and actions inside its card; the design's Labels / Assignees / Linked side
+column and its Fix here / Work on issue buttons are not drawn (the labels, assignees,
+Agent menu and Open on GitHub already sit in the detail).
+
 **Graph** is one table on a card at any width: a header (Commit, Author, Date,
 Hash) over single-line rows of a fixed height, so the lane drawing meets from row
 to row. Each row is the lane gutter — every row takes the widest row's gutter, so

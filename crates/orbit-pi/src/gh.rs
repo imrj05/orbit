@@ -2115,8 +2115,108 @@ pub struct GhRun {
     pub event: String,
     #[serde(rename = "createdAt", default)]
     pub created_at: String,
+    /// When GitHub last changed it: a finished run's end.
+    #[serde(rename = "updatedAt", default)]
+    pub updated_at: String,
+    /// The run's number within its workflow (`#1284`).
+    #[serde(default)]
+    pub number: u64,
+    #[serde(rename = "headSha", default)]
+    pub head_sha: String,
     #[serde(default)]
     pub url: String,
+}
+
+/// One job of a workflow run, from `gh run view --json jobs`.
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+pub struct GhRunJob {
+    #[serde(rename = "databaseId", default)]
+    pub id: u64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub conclusion: String,
+    #[serde(rename = "startedAt", default)]
+    pub started_at: String,
+    #[serde(rename = "completedAt", default)]
+    pub completed_at: String,
+}
+
+impl GhRunJob {
+    pub fn is_running(&self) -> bool {
+        !self.status.eq_ignore_ascii_case("completed")
+    }
+
+    /// The job's state on the checks scale.
+    pub fn bucket(&self) -> CheckBucket {
+        if self.is_running() {
+            return CheckBucket::Pending;
+        }
+        match self.conclusion.to_ascii_lowercase().as_str() {
+            "success" => CheckBucket::Passed,
+            "failure" | "timed_out" | "startup_failure" | "action_required" => {
+                CheckBucket::Failed
+            }
+            "cancelled" | "skipped" | "neutral" => CheckBucket::Skipped,
+            _ => CheckBucket::Unknown,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct GhRunJobs {
+    #[serde(default)]
+    jobs: Vec<GhRunJob>,
+}
+
+/// A run's jobs, in GitHub's order.
+pub fn run_jobs(cwd: &Path, run_id: u64) -> Result<Vec<GhRunJob>, String> {
+    let run_id = run_id.to_string();
+    let view: GhRunJobs = parse_json(&run(cwd, &["run", "view", &run_id, "--json", "jobs"])?)?;
+    Ok(view.jobs)
+}
+
+/// One job's log, cut to its last `max_bytes`: only the failed steps of a
+/// failed job (where the failure is), the whole log otherwise. Each line
+/// loses gh's `job<TAB>step<TAB>` prefix and GitHub's timestamp.
+pub fn job_log(
+    cwd: &Path,
+    run_id: u64,
+    job_id: u64,
+    failed: bool,
+    max_bytes: usize,
+) -> Result<String, String> {
+    let raw = if failed {
+        failed_log(cwd, run_id, Some(job_id), max_bytes)?
+    } else {
+        let job = job_id.to_string();
+        log_tail(&run(cwd, &["run", "view", "--job", &job, "--log"])?, max_bytes)
+    };
+    Ok(clean_job_log(&raw))
+}
+
+/// Strip gh's `job<TAB>step<TAB>` columns and the ISO timestamp GitHub puts
+/// before each line.
+pub fn clean_job_log(raw: &str) -> String {
+    raw.lines()
+        .map(|line| {
+            let text = line.splitn(3, '\t').nth(2).unwrap_or(line);
+            let text = text.trim_start_matches('\u{feff}');
+            match text.split_once(' ') {
+                Some((stamp, rest))
+                    if stamp.len() >= 20
+                        && stamp.ends_with('Z')
+                        && stamp.as_bytes().get(4) == Some(&b'-') =>
+                {
+                    rest
+                }
+                _ => text,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 impl GhRun {
@@ -2146,7 +2246,7 @@ pub fn list_runs(cwd: &Path, branch: Option<&str>) -> Result<Vec<GhRun>, String>
         "--limit",
         "30",
         "--json",
-        "databaseId,displayTitle,workflowName,status,conclusion,headBranch,event,createdAt,url",
+        "databaseId,displayTitle,workflowName,status,conclusion,headBranch,event,createdAt,updatedAt,number,headSha,url",
     ];
     if let Some(branch) = branch {
         args.push("--branch");
