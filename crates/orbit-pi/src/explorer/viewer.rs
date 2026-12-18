@@ -1239,7 +1239,7 @@ impl FileViewer {
                             .mx_auto()
                             .p(DynamicSpacing::Base20.px(&theme))
                             .child(crate::transcript_view::render_markdown_document(
-                                &text, theme,
+                                &text, 0, 0, theme,
                             )),
                     )
                     .into_any_element()

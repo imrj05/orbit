@@ -6180,6 +6180,8 @@ fn subagent_report_section(
             )
             .child(div().w_full().min_w_0().child(render_markdown_document(
                 &cap_chars(report, DETAIL_TEXT_CAP),
+                key.0,
+                section as u64,
                 theme,
             )));
         // The card keeps the whole report; the parent model got a prefix.
@@ -10336,7 +10338,19 @@ fn render_prose(
 /// Render a standalone markdown document — a skill's `SKILL.md` body — with
 /// the transcript's block renderer and no transcript-specific state, so the
 /// two surfaces can never drift.
-pub(crate) fn render_markdown_document(text: &str, theme: Theme) -> impl IntoElement + use<> {
+///
+/// `ix` and `id_namespace` identify the document among the ones sharing a
+/// parent in this frame, exactly as they identify a transcript message. Every
+/// block id is derived from the pair, so two documents given the same pair
+/// compute the same element ids — which GPUI rejects as duplicate
+/// accessibility nodes ("Duplicate a11y node id") as soon as a screen reader
+/// is attached.
+pub(crate) fn render_markdown_document(
+    text: &str,
+    ix: usize,
+    id_namespace: u64,
+    theme: Theme,
+) -> impl IntoElement + use<> {
     let copied: CopiedSections = Rc::new(RefCell::new(HashMap::new()));
     let expanded: ExpandedBlocks = Rc::new(RefCell::new(HashSet::new()));
     // Not collapsible: the page has no persistent fold state for a document
@@ -10344,8 +10358,8 @@ pub(crate) fn render_markdown_document(text: &str, theme: Theme) -> impl IntoEle
     // a broken affordance.
     render_prose(
         text,
-        0,
-        0,
+        ix,
+        id_namespace,
         theme,
         copied,
         expanded,
@@ -13890,6 +13904,8 @@ mod tests {
             fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
                 div().w(px(360.)).child(render_markdown_document(
                     "```mermaid\ngraph TD\n  A[Ask] --> B{Ready?}\n  B -->|yes| C[Ship]\n  B -->|no| A\n```",
+                    0,
+                    0,
                     theme::Theme::for_id(theme::ThemeId::Orbit),
                 ))
             }
@@ -18657,6 +18673,8 @@ mod tests {
                     .debug_selector(|| "list-doc".to_string())
                     .child(render_markdown_document(
                         "- **edit / write** — the change as a diff (reuse `src/diff_view.rs` and the paint-only lexer in `highlight.rs`), with the file path and a one-line summary.\n- **todo** — the checklist with its state.",
+                        0,
+                        0,
                         theme::Theme::for_id(theme::ThemeId::Orbit),
                     ))
             }
@@ -18738,6 +18756,8 @@ mod tests {
                     .debug_selector(|| "image-doc".to_string())
                     .child(render_markdown_document(
                         self.0,
+                        0,
+                        0,
                         theme::Theme::for_id(theme::ThemeId::Orbit),
                     ))
             }

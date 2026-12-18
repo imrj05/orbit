@@ -10511,13 +10511,14 @@ impl GitPanel {
                     .w_full()
                     .min_w_0()
                     .child(crate::transcript_view::render_markdown_document(
-                        &issue.body,
-                        theme,
+                        &issue.body, 0, 0, theme,
                     )),
             );
         }
-        for comment in &issue.comments {
-            main = main.child(issue_comment_card(comment, theme));
+        // The description and every comment render Markdown on one page, so
+        // each document needs its own id namespace: they share a parent.
+        for (ix, comment) in issue.comments.iter().enumerate() {
+            main = main.child(issue_comment_card(comment, ix + 1, theme));
         }
         main = main.child(composer_field(theme, self.issue_comment.clone(), px(88.)));
         // State toggle and submit share the footer row — close/reopen on the
@@ -11290,7 +11291,7 @@ impl GitPanel {
                         .w_full()
                         .min_w_0()
                         .child(crate::transcript_view::render_markdown_document(
-                            &pull.body, theme,
+                            &pull.body, 0, 0, theme,
                         )),
                 );
             }
@@ -11519,11 +11520,14 @@ impl GitPanel {
             content = content.child(files);
         }
 
-        for comment in &pull.comments {
-            content = content.child(issue_comment_card(comment, theme));
+        // The description, the comments and the reviews all render Markdown
+        // on this page, so each document names itself: document 0 is the
+        // description, the comments follow, then the reviews.
+        for (ix, comment) in pull.comments.iter().enumerate() {
+            content = content.child(issue_comment_card(comment, ix + 1, theme));
         }
-        for review in &pull.reviews {
-            content = content.child(review_card(review, theme));
+        for (ix, review) in pull.reviews.iter().enumerate() {
+            content = content.child(review_card(review, pull.comments.len() + 1 + ix, theme));
         }
 
         // Merge controls come before the composer: the primary action of the
@@ -14672,7 +14676,10 @@ fn filter_field(
 /// One comment in the discussion: an author line followed by full Markdown.
 /// Hairlines and whitespace separate entries; no nested elevated card adds
 /// another surface competing with the message.
-fn issue_comment_card(comment: &gh::GhComment, theme: Theme) -> AnyElement {
+///
+/// `doc_ix` identifies the comment's Markdown among the documents on the
+/// page (see [`crate::transcript_view::render_markdown_document`]).
+fn issue_comment_card(comment: &gh::GhComment, doc_ix: usize, theme: Theme) -> AnyElement {
     let author = comment
         .author
         .as_ref()
@@ -14716,7 +14723,9 @@ fn issue_comment_card(comment: &gh::GhComment, theme: Theme) -> AnyElement {
         )
         .when(has_body, |card| {
             card.child(div().w_full().min_w_0().child(
-                crate::transcript_view::render_markdown_document(&comment.body, theme),
+                crate::transcript_view::render_markdown_document(
+                    &comment.body, doc_ix, 0, theme,
+                ),
             ))
         })
         .into_any_element()
@@ -14909,7 +14918,10 @@ fn review_chip(pull: &gh::GhPull, theme: Theme) -> Option<AnyElement> {
 }
 
 /// One submitted review: author header with a state chip and optional body.
-fn review_card(review: &gh::GhReview, theme: Theme) -> AnyElement {
+///
+/// `doc_ix` identifies the review's Markdown among the documents on the page
+/// (see [`crate::transcript_view::render_markdown_document`]).
+fn review_card(review: &gh::GhReview, doc_ix: usize, theme: Theme) -> AnyElement {
     let author = review
         .author
         .as_ref()
@@ -14971,7 +14983,7 @@ fn review_card(review: &gh::GhReview, theme: Theme) -> AnyElement {
         )
         .when(has_body, |card| {
             card.child(div().w_full().min_w_0().child(
-                crate::transcript_view::render_markdown_document(&review.body, theme),
+                crate::transcript_view::render_markdown_document(&review.body, doc_ix, 0, theme),
             ))
         })
         .into_any_element()

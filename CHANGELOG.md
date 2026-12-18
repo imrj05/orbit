@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Orbit no longer aborts while a screen reader (or any accessibility client) is attached and the Git page's **Issues** or **Pull requests** tab is open. Every Markdown document on those pages — the description, each comment, each review — was built with the same hardcoded element ids, so with accessibility on, GPUI rejected the second document's nodes as duplicates ("Duplicate a11y node id") and the process died. Each document now names itself.
 - Settings → **Skills** and **Subagents** no longer show a square corner at the card's top-left and bottom-left. The list column on those pages runs the card's full height; it now rounds those corners itself, concentric with the card's outline.
 - Two icons are redrawn to match the rest of the set (HugeIcons stroke-rounded, 1.5px): the command palette's **Stop run** is an outlined circle instead of a solid disc that read three times heavier than its neighbours, and **Expand all** mirrors **Collapse all** (arrows leaving a dashed line) instead of two solid triangles.
 - On the new-task page the Work in menu opens below its chip, right-aligned with it, instead of rising from the composer's header to the top of the window. In a session, where the chip sits in the status row under the composer, it still opens upward.

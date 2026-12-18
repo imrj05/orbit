@@ -418,7 +418,7 @@ impl OrbitApp {
                 .min_h_0()
                 .overflow_y_scroll()
                 .child(div().w_full().max_w(px(760.)).child(
-                    crate::transcript_view::render_markdown_document(body, theme),
+                    crate::transcript_view::render_markdown_document(body, 0, 0, theme),
                 ))
                 .into_any_element(),
             _ => div()
