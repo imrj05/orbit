@@ -335,6 +335,13 @@ impl Default for SurfaceTreatment {
 /// (`hairline_subtle` ≥ 1.06 against every surface) holds in place.
 const SEAM_SHARE: f32 = 0.78;
 
+/// The one strength a tinted tile washes its glyph's hue at
+/// ([`Theme::tile_wash`]): enough to read as the mark's colour on the rail,
+/// quiet enough that the glyph on it keeps 3:1 in every palette. The tightest
+/// case is the `accent` project tint on Orbit Azure (3.03:1 at this strength;
+/// 0.12 already drops it under the floor).
+pub(crate) const TILE_WASH_ALPHA: f32 = 0.10;
+
 /// Semantic palette. Copy so list closures and hover styles can capture it
 /// without a lifetime.
 ///
@@ -1951,6 +1958,15 @@ impl Theme {
         } else {
             self.selected_wash()
         }
+    }
+
+    /// The face of a tinted tile: a small square that carries a glyph in
+    /// `ink` (a sidebar project mark, the New session tile). It is the glyph's
+    /// own hue at one named strength, [`TILE_WASH_ALPHA`], so the tile reads as
+    /// the mark's colour without a second colour of its own, and every palette
+    /// keeps the glyph at 3:1 or better on it (`tile_wash_keeps_its_glyph`).
+    pub(crate) fn tile_wash(self, ink: Hsla) -> Hsla {
+        ink.opacity(TILE_WASH_ALPHA)
     }
 
     /// The face of a control that carries one (a Secondary, Outline or Danger
@@ -4229,6 +4245,25 @@ mod tests {
             assert!(separation(session) > separation(theme.hover_wash()), "{id:?}");
             assert!(separation(session) < separation(theme.pressed_wash()), "{id:?}");
             assert!(theme_contrast(theme.text_muted, session) >= 4.5, "{id:?}");
+        }
+    }
+
+    /// A tinted tile keeps its glyph legible: every project tint and the
+    /// untinted accent ink hold 3:1 (non-text contrast) on their own wash,
+    /// composited over the rail's canvas, in every palette.
+    #[test]
+    fn tile_wash_keeps_its_glyph() {
+        for id in ThemeId::ALL {
+            let theme = Theme::for_id(id);
+            let inks = crate::workspace_mark::TINTS
+                .iter()
+                .map(|(name, ink)| (*name, ink(&theme)))
+                .chain([("untinted", theme.accent_text)]);
+            for (name, ink) in inks {
+                let face = theme.background.blend(theme.tile_wash(ink));
+                let ratio = theme_contrast(ink, face);
+                assert!(ratio >= 3.0, "{id:?} {name}: {ratio:.2}");
+            }
         }
     }
 

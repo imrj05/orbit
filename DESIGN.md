@@ -520,7 +520,7 @@ exact forms in tooltips and detail tables (`18,421,842`).
 
 ## Layout
 
-A three-part shell: a fixed sidebar column (200–320px, default 248px), the content
+A three-part shell: a fixed sidebar column (272px minimum, default 300px), the content
 plane, and an optional right dock, with an optional bottom panel under the
 content plane (see §Zones). The content plane is full-bleed with a centered
 inner column (960px for reading surfaces, 1180px for data surfaces) and 20px gutters.
@@ -564,7 +564,8 @@ context row and its input carry no rule, because space already divides them.
 Region seams are a whisper (`hairline`, the strong wash at 0.78 of its alpha
 on opaque palettes: 7% dark, 8% light), still a step above `hairline_subtle`.
 Navigation and creation controls are ghosts with no resting fill or frame
-(the sidebar's New session and New project); key caps take the lighter
+(the sidebar's New session and New project; New session's glyph sits on a
+tinted tile, a mark rather than a face); key caps take the lighter
 `overlay` wash, and a list's "Experimental" tag is plain muted text. Inside a
 group, the board's outline and the rules between rows are `hairline_subtle`
 (the Settings boards): the tonal step alone is too faint to part a board
@@ -813,7 +814,7 @@ plausible — that is how the worktree dialogs drifted to `surface_secondary` wh
 other modal floated on `surface_elevated`.
 
 ### Navigation
-- Sidebar rows: 28px tall, 6px radius, 14px icon (Small) in a fixed 20px slot, label in
+- Sidebar rows: 32px tall (`ButtonSize::Large`, project headers included), 6px radius, a 24px tile column, label in
   `text_secondary`/`text_muted`; hover fills `surface_hover`; the active destination is
   marked by `surface_selected` fill with `selection_fg`, never by accent color alone.
 - A running session row leads with a small accent arc turning in place and its title
@@ -1139,12 +1140,24 @@ stays one click away while the review owns the page.
 
 The sidebar is quiet infrastructure.
 
-- Default width: 248px.
-- Supported range: 200–320px.
+- Default width: 300px; minimum 272px (the wordmark and titlebar controls must
+  clear each other). A width the user dragged is kept.
+- One tile column and one text edge (the B layout, 2026-12-18): a project
+  header's 24px tile, the New session tile and the "Needs you" glyph slot sit
+  in one column (`sidebar_tile`, `sidebar_row_inset`); project names, session
+  titles, the New session label and queue names start at one x. A grouped
+  session steps in by a tile and its gap; the tree guide runs down the tile's
+  centre. A header's disclosure chevron rides the trailing edge.
+- Order, top to bottom: wordmark, **New session** (a row with an accent tile),
+  search, the section row ("PROJECTS" and its count, then New project and the
+  view options at the trailing edge, no rule), the list, "Needs you" on one
+  flat `surface` plate (a quiet hairline instead in light palettes), footer.
 - Collapse/hide the sidebar before forcing the workspace to become cramped.
 - Sidebar sections use whitespace and labels rather than excessive containers.
-- Project marks sit on small theme-tinted tiles (the default inherits the accent;
-  custom tints and logos remain intact), with a quiet tonal session counter.
+- Project marks sit on small tiles washed with their own hue
+  (`Theme::tile_wash`, one strength, `TILE_WASH_ALPHA` 0.10, holding the glyph
+  at ≥3:1 in every palette); the default inherits the accent, a logo fills its
+  tile with no wash. A quiet tonal session counter follows the name.
   Session titles use primary ink and one medium weight on every row, so a title
   never changes shape when the selection moves; previews use secondary ink and
   metadata stays muted. Real

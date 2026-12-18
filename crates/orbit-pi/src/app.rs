@@ -84,7 +84,7 @@ use crate::workflow::WorkflowMode;
 use crate::workspace_mark::{self, WorkspaceMark};
 use crate::workspace_picker::{WorkspaceEntry, WorkspacePicker};
 
-const SIDEBAR_DEFAULT_W: f32 = 272.;
+const SIDEBAR_DEFAULT_W: f32 = 300.;
 // Keep the wordmark (now with its own lead past the traffic lights), the window
 // buttons and the titlebar controls clear at minimum width: 80 clearance + 12
 // lead + 60 wordmark + 8 gap + 106 controls + 6 edge pad = 272.

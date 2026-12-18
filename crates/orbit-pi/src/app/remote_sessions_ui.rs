@@ -741,13 +741,16 @@ pub(super) fn render_remote_host_row(
                 .id(ElementId::Name(id.clone().into()))
                 .debug_selector(move || selector.clone())
                 .w_full()
-                .min_h(ButtonSize::Default.height(&theme))
-                .pl(DynamicSpacing::Base06.px(&theme))
-                .pr(DynamicSpacing::Base08.px(&theme))
+                // A project header's frame (the B layout): the sidebar's
+                // 32px row, its inset and its tile column, so a server's
+                // name and the sessions under it share the rail's text edge.
+                .min_h(ButtonSize::Large.height(&theme))
+                .pl(super::sidebar::sidebar_row_inset(&theme))
+                .pr(DynamicSpacing::Base06.px(&theme))
                 .rounded(list_item::RADIUS.px(&theme))
                 .flex()
                 .items_center()
-                .gap(DynamicSpacing::Base06.px(&theme))
+                .gap(super::sidebar::sidebar_tile_gap(&theme))
                 .cursor_pointer()
                 .border_1()
                 .border_color(theme.hairline().opacity(0.))
@@ -760,20 +763,22 @@ pub(super) fn render_remote_host_row(
                         }
                     });
                 })
-                .when(!status_only, |row| {
-                    row.child(dropdown_chevron(
-                        format!("remote-host-group-caret-{name}"),
-                        !collapsed,
-                        IconSize::XSmall.px(&theme),
-                        theme.text_muted,
-                        &theme,
-                    ))
-                })
-                .child(icon(
-                    "icons/server-stack.svg",
-                    IconSize::Small.px(&theme),
-                    theme.text_muted,
-                ))
+                // A server is not a project: its glyph stays bare and
+                // neutral, centred in a tile-wide slot so the name still
+                // lands on the text edge.
+                .child(
+                    div()
+                        .flex_none()
+                        .size(super::sidebar::sidebar_tile(&theme))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(
+                            "icons/server-stack.svg",
+                            IconSize::Small.px(&theme),
+                            theme.text_muted,
+                        )),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -816,7 +821,18 @@ pub(super) fn render_remote_host_row(
                             .child(count.to_string()),
                     )
                 })
-                .child(trailing),
+                .child(trailing)
+                // The disclosure rides the trailing edge, as on a project
+                // header.
+                .when(!status_only, |row| {
+                    row.child(dropdown_chevron(
+                        format!("remote-host-group-caret-{name}"),
+                        !collapsed,
+                        IconSize::XSmall.px(&theme),
+                        theme.text_muted,
+                        &theme,
+                    ))
+                }),
             id,
             &theme,
             Hover::over(cursor.then_some(theme.hover_wash()), theme.hover_wash()),

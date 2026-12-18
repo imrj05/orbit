@@ -922,8 +922,13 @@ each applied in a shared token or component so every surface follows it:
    full strength.
 3. **No resting fills on navigation.** Controls that navigate or create are
    ghosts: no fill or frame until hovered. The sidebar's New session row
-   (left-aligned like the rows below it) and New project button are ghosts, so
-   the sidebar's only resting fill is the open session's selection.
+   (left-aligned like the rows below it) and New project button are ghosts.
+   **Revised 2026-12-18 (sidebar B layout):** the New session row keeps its
+   ghost frame but its glyph sits on a tinted tile (`Theme::tile_wash` of
+   `accent_text`), like each project header's mark. A tile is a mark, not a
+   control face: the row has no resting fill, and the open session's
+   selection is still the rail's only filled row. The "Needs you" queues sit
+   on one flat `surface` plate (a hairline instead in light palettes).
 4. **Hints are footnotes.** Key caps take the lighter wash (`overlay`), and
    the Work in picker's "Experimental" tag is plain muted text, not a pill.
 5. **Dividers inside a group are quiet.** A settings board's outline and the
@@ -984,6 +989,32 @@ legacy app today:
 - **New session responsiveness.** The sidebar button, workspace + and ⌘N reset the view before pi replies. Idle local sessions reuse pi; a running session stays parked while the replacement process launches on the background executor. Navigation cancels adoption. Send stays disabled until the matching `new_session` succeeds, and cancellation or failure keeps the draft separate from the old process.
 
 - **Sidebar attention section.** Docked between the session list and the footer, a **Needs you** section lists four queues in urgency order — *Waiting on you* (approval or question), *Failed* (unread), *Needs review* (unread result) and *Running* — each with its status-lane glyph and a count. Counts are read from each session's `StatusLane` by the rule its row paints with (`app/attention.rs`), so they never disagree with the glyphs; they are taken before search or the filter narrows the list, and follow the archived filter. Only non-empty queues show; with nothing waiting the section is absent. Clicking a queue turns the list into a flat list of that queue's sessions (the same flat path search uses; reordering is off), plus the open session, so a row opened from the queue — which clears its unread mark — does not vanish under the pointer. Clicking the queue again, Escape in the sidebar, or the empty state's **Show all sessions** gives the full list back. **Show Next Attention Queue** in the command palette steps through the non-empty queues, then back to all. The filter is transient and never persisted. Local sessions only: an SSH host's rows carry status only for its active session, so they are not counted. Covered by `attention::` tests and `sidebar_attention_tests`, which draws the real view and checks the painted list and keyboard navigation narrow together (the first build filtered navigation but painted every session). The section docks *below* the list, not above it: it comes and goes as runs start and settle, and above the list that moved every session row by its height — the first live test opened the wrong session three times. The list is top-anchored, so below it the section moves only the list's bottom edge; `the_section_appearing_does_not_move_the_session_list` pins the list head's position.
+- **Sidebar B layout (2026-12-18).** The sidebar follows the design chosen in
+  Cape ("Orbit App Redesign" › Sidebar, option B), with its content unchanged.
+  Default width is 300px (minimum still 272px; a saved width is kept). Every
+  row — project header, session, Show more, remote server — is 32px
+  (`NavRowHeight` → `ButtonSize::Large`). The rail has one tile column and one
+  text edge: a header's 24px project tile, the New session tile and the "Needs
+  you" glyph slot share a column (`sidebar_tile`, `sidebar_row_inset`), and
+  project names, session titles, the New session label and queue names start
+  at the same x. A grouped session steps in by one tile and its gap
+  (`session_indent`), and the tree guide runs down the tile's centre. The
+  header's disclosure chevron moved to the trailing edge, after the count.
+  Project glyphs sit on a tile washed with their own hue (`Theme::tile_wash`,
+  `TILE_WASH_ALPHA` 0.10; logos fill the tile with no wash);
+  `tile_wash_keeps_its_glyph` holds every project tint and the untinted accent
+  ink at ≥3:1 on its wash in all fourteen palettes, and
+  `project_tiles_wash_their_glyph_and_nothing_else` replaces the old
+  boxless-mark test. New session comes first, as a full row with an accent
+  tile; search sits under it; New project and the view options (sort, grouping,
+  filters) moved onto the section row beside "Projects", which lost its
+  trailing rule. "Needs you" is a flat `surface` plate. Gaps resolve through
+  `DynamicSpacing`, so the density setting scales them. Verified by type-check,
+  clippy and the sidebar, row and theme unit tests on Linux. Not verified: the
+  rendered result (the Metal screenshot test only runs on macOS, and no one has
+  looked at the window yet), light palettes by eye, right-click menus and
+  search with no results in the new layout. A long title with "Waiting for
+  approval" can still truncate at 272–300px; the hover card shows it whole.
 - **Sidebar footer spend line.** Under the attention section the footer reads **Today $7.71 · 26.4M** — today's cost and tokens folded from the usage index (`menubar::spend_summary`, pi's own per-request records), cached on the index's scan time and the local day so a frame never walks the requests twice. A cost that missed some requests' prices is shown as a floor (`≥`), and a day with no priced request shows tokens alone rather than `$0.00` (`spend_figures`, unit-tested). The line opens Usage, replacing the footer's Usage icon; Git (with its activity dot) and Settings stay on the right, with no divider. Trusting pi's truth: before the first scan lands, and whenever pi is offline or reconnecting, the left side is the runtime status instead. To feed it, the usage index scans once at launch on its scanner thread and is re-marked stale on session-store writes while the sidebar is open (the page's existing rate limit), not only while Usage is open.
 
 - **Motion feedback.** Shared animated presses use the 50ms Instant role. Navigation selection, shell actions and command carets retarget without delaying input. Toasts schedule fade wakeups instead of animating through their stationary lifetime. Model-picker hover follows pointer movement rather than a timer.

@@ -970,31 +970,20 @@ impl Render for OrbitApp {
                                         ))
                                 }),
                             ))
-                            // Search and the list's view options; the creation
-                            // actions get their own row just below (#166).
+                            // The B layout: the everyday action first — New
+                            // session on its own tile row — then search over
+                            // the list. The list's view options and New
+                            // project ride the section row below, beside the
+                            // label they act on.
+                            .child(self.sidebar_create_actions(theme, cx))
                             .child(
                                 div()
                                     .px_2()
-                                    .pb_1()
+                                    .pb(DynamicSpacing::Base08.px(&theme))
                                     .flex()
                                     .items_center()
-                                    .gap_1()
-                                    .child(self.sidebar_search_bar(theme))
-                                    .child(sidebar_options_button(
-                                        self.sidebar_group_by,
-                                        self.workspace_sort,
-                                        self.sidebar_archived_filter,
-                                        show_first_message,
-                                        show_updated,
-                                        self.sidebar_show_menu,
-                                        self.naming_layout,
-                                        self.layout_name.clone(),
-                                        self.sidebar_sort_menu,
-                                        cx.entity(),
-                                        theme,
-                                    )),
+                                    .child(self.sidebar_search_bar(theme)),
                             )
-                            .child(self.sidebar_create_actions(theme, cx))
                             // session list (scrolls), grouped by workspace — or
                             // one flat list when grouping is off. The section
                             // header stays mounted either way so the view
@@ -1006,15 +995,24 @@ impl Render for OrbitApp {
                                     .flex()
                                     .flex_col()
                                     // Section label stays visible in every grouping.
-                                    // A quiet eyebrow (the Label role), its
-                                    // count, then a hairline to the edge, so
-                                    // the section reads as a heading without a
-                                    // box. The left inset matches a project
-                                    // header's chevron column.
+                                    // A quiet eyebrow (the Label role) and its
+                                    // count on the rail's tile column, then the
+                                    // list's own controls at the trailing edge:
+                                    // New project and the view options (sort,
+                                    // grouping, filters). Space parts it from
+                                    // the list (D32) — no rule beside it.
                                     .child(
                                         div()
-                                            .px(DynamicSpacing::Base16.px(&theme))
+                                            .debug_selector(|| "sidebar-section-row".into())
+                                            // The list's 8px gutter, a row's
+                                            // hairline and its inset: the
+                                            // label starts on the tile column.
+                                            .pl(px(8.)
+                                                + BORDER_WIDTH
+                                                + super::sidebar::sidebar_row_inset(&theme))
+                                            .pr_2()
                                             .pt(DynamicSpacing::Base04.px(&theme))
+                                            .min_h(ButtonSize::Default.height(&theme))
                                             .flex()
                                             .items_center()
                                             .gap(DynamicSpacing::Base08.px(&theme))
@@ -1050,12 +1048,27 @@ impl Render for OrbitApp {
                                                         }),
                                                 )
                                             })
+                                            .child(div().flex_1())
                                             .child(
                                                 div()
-                                                    .flex_1()
-                                                    .min_w(DynamicSpacing::Base16.px(&theme))
-                                                    .h(BORDER_WIDTH)
-                                                    .bg(theme.hairline_subtle()),
+                                                    .flex_none()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(DynamicSpacing::Base02.px(&theme))
+                                                    .child(self.sidebar_new_project_button(theme, cx))
+                                                    .child(sidebar_options_button(
+                                                        self.sidebar_group_by,
+                                                        self.workspace_sort,
+                                                        self.sidebar_archived_filter,
+                                                        show_first_message,
+                                                        show_updated,
+                                                        self.sidebar_show_menu,
+                                                        self.naming_layout,
+                                                        self.layout_name.clone(),
+                                                        self.sidebar_sort_menu,
+                                                        cx.entity(),
+                                                        theme,
+                                                    )),
                                             ),
                                     )
                                     .child(if side_rows.is_empty() {
@@ -4442,21 +4455,35 @@ impl OrbitApp {
         )
     }
 
-    /// The sidebar's creation row (#166), on its own line under search:
-    /// **New project** (add a folder without starting a task) as a compact
-    /// icon button at the leading edge, and **New session** (a task in the
-    /// current project, ⌘N) filling the rest with its label — the everyday
-    /// action gets the room, the occasional one stays one click away. Both
-    /// are ghost controls (D32): no fill or frame until hovered, so the
-    /// sidebar's only resting fill is the open session's selection.
+    /// The sidebar's creation row (#166), first under the wordmark in the B
+    /// layout: **New session** (a task in the current project, ⌘N) as a full
+    /// row whose glyph sits on an accent-washed tile in the rail's tile column,
+    /// its label on the rail's text edge. The tile is the row's only resting
+    /// fill — the primary action earns one (D32); the row itself stays a ghost
+    /// until hovered. **New project** lives on the section row beside the
+    /// list's view options (`sidebar_new_project_button`).
     pub(super) fn sidebar_create_actions(
         &self,
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        let tile = div()
+            .debug_selector(|| "sidebar-new-session-tile".into())
+            .flex_none()
+            .size(super::sidebar::sidebar_tile(&theme))
+            .rounded(Radius::Medium.px(&theme))
+            .bg(theme.tile_wash(theme.accent_text))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon(
+                "icons/task-edit-01.svg",
+                IconSize::Medium.px(&theme),
+                theme.accent_text,
+            ));
         let new_session = Button::new("sidebar-new-session", ButtonVariant::Ghost)
-            .size(ButtonSize::Medium)
-            .icon("icons/task-edit-01.svg")
+            .size(ButtonSize::Large)
+            .leading(tile)
             .label(tr!("sidebar.new_session"))
             .tip(crate::commands::tooltip(
                 crate::commands::CommandId::NewSession,
@@ -4470,32 +4497,40 @@ impl OrbitApp {
             )
             .flex_1()
             .min_w_0()
-            // Quiet chrome (D32): a navigation row, not a slab — no resting
-            // fill or frame, label at the leading edge like the rows below.
+            // The session rows' frame: their inset, tile gap and corners, so
+            // the tile and label land on the columns the list below uses.
+            .pl(super::sidebar::sidebar_row_inset(&theme))
+            .gap(super::sidebar::sidebar_tile_gap(&theme))
+            .rounded(crate::theme::tokens::list_item::RADIUS.px(&theme))
+            .text_color(theme.text_primary)
             .justify_start();
-        let new_project = Button::new("sidebar-new-project", ButtonVariant::Ghost)
-            .size(ButtonSize::Medium)
-            .icon("icons/folder-plus.svg")
-            // Icon only: the tooltip names it (with its shortcut).
+        div()
+            .px_2()
+            .pb(DynamicSpacing::Base08.px(&theme))
+            .flex()
+            .items_center()
+            .child(new_session)
+    }
+
+    /// New project (add a folder without starting a task), icon-only on the
+    /// sidebar's section row; the tooltip names it with its shortcut.
+    pub(super) fn sidebar_new_project_button(
+        &self,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        IconButton::new("sidebar-new-project", "icons/folder-plus.svg")
+            .size(ButtonSize::Compact)
             .tip(crate::commands::tooltip(
                 crate::commands::CommandId::NewProject,
                 false,
             ))
-            .on_mouse_up(
-                &theme,
-                cx.listener(|this, _: &MouseUpEvent, window, cx| this.new_project(window, cx)),
-            )
-            .flex_none()
-            // Square: as wide as the row is tall, the same edge as New session.
-            .w(ButtonSize::Medium.height(&theme));
-        div()
-            .px_2()
-            .pb(DynamicSpacing::Base06.px(&theme))
-            .flex()
-            .items_center()
-            .gap(DynamicSpacing::Base06.px(&theme))
-            .child(new_project)
-            .child(new_session)
+            .faded(&theme, |button| {
+                button.on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, window, cx| this.new_project(window, cx)),
+                )
+            })
     }
 
     /// Today's spend from the usage index, or `None` before the first scan

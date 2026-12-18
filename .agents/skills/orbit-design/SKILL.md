@@ -418,7 +418,9 @@ label or the composer's context row. Seams use `hairline` (the strong wash at
 `SEAM_SHARE` 0.78 on opaque palettes) and internal dividers `hairline_subtle`;
 never add a third strength. A board's outline and the rules between its rows
 are internal: `hairline_subtle`. Navigation and creation rows are ghost
-controls with no resting fill or frame; key caps take `overlay`. A picker
+controls with no resting fill or frame; a glyph on such a row may sit on a
+tinted tile (`Theme::tile_wash`, the sidebar's project marks and New session),
+which is a mark, not a control face. Key caps take `overlay`. A picker
 opened from a labelled chip gets no title; its rows are Normal weight, Medium
 only for the place in force and the highlight. Reach for a filled
 control at rest only for a primary action or a selected state.

@@ -23,24 +23,40 @@ use crate::ui::field::search_field;
 use crate::ui::popover::{popover_picker, PopoverExt};
 use crate::ui::row::{nav_row, nav_row_fill, NavRowHeight};
 
-/// How far a grouped session row sits in from its project header: the
-/// header's hairline, its leading inset and the chevron column, plus the gap
-/// after it — so a session card's left edge lines up under the project mark
-/// and the list reads as project → sessions.
+/// A sidebar row's leading inset inside its frame: the project header's, the
+/// session card's and the New session row's, so the rail has one tile column
+/// and one text edge.
+pub(super) fn sidebar_row_inset(theme: &Theme) -> Pixels {
+    DynamicSpacing::Base08.px(theme)
+}
+
+/// A "Needs you" row's leading inset: a list row's, less the panel's own
+/// hairline and padding around it, so its glyph keeps the rail's tile column.
+fn attention_row_inset(theme: &Theme) -> Pixels {
+    (sidebar_row_inset(theme) - DynamicSpacing::Base04.px(theme) - BORDER_WIDTH).max(px(0.))
+}
+
+/// The gap between a sidebar tile and the text after it.
+pub(super) fn sidebar_tile_gap(theme: &Theme) -> Pixels {
+    DynamicSpacing::Base08.px(theme)
+}
+
+/// How far a grouped session row sits in from its project header: one tile
+/// and the gap after it. The header's text starts at its hairline, its inset,
+/// its tile and that gap; the session card's title starts at this indent, the
+/// same hairline and the same inset — so a session title lines up under its
+/// project's name and the rail reads on one text edge (the B layout).
 fn session_indent(theme: &Theme) -> Pixels {
-    BORDER_WIDTH
-        + DynamicSpacing::Base06.px(theme)
-        + IconSize::XSmall.px(theme)
-        + DynamicSpacing::Base06.px(theme)
+    sidebar_tile(theme) + sidebar_tile_gap(theme)
 }
 
-/// Horizontal centre of the header chevron, where the tree guide under an
-/// expanded project runs.
+/// Horizontal centre of the header's project tile, where the tree guide under
+/// an expanded project runs.
 fn tree_guide_x(theme: &Theme) -> Pixels {
-    BORDER_WIDTH + DynamicSpacing::Base06.px(theme) + IconSize::XSmall.px(theme) / 2.
+    BORDER_WIDTH + sidebar_row_inset(theme) + sidebar_tile(theme) / 2.
 }
 
-/// The project's tree guide, a 1px rule down the chevron column.
+/// The project's tree guide, a 1px rule down the tile column.
 fn tree_guide(theme: &Theme) -> Div {
     div()
         .debug_selector(|| "sidebar-tree-guide".into())
@@ -1282,6 +1298,7 @@ fn project_icon(
     logo: Option<&Arc<Image>>,
     status_icon: Option<&SharedString>,
     size: IconSize,
+    tinted: bool,
     theme: &Theme,
 ) -> AnyElement {
     // Untinted project glyphs inherit the theme accent; an explicitly neutral
@@ -1291,12 +1308,13 @@ fn project_icon(
         key => workspace_mark::tint_color(theme, key),
     };
     // Every project mark takes the same slot: one size, so names line up down
-    // the list. The slot is bare — no face, no hairline — so the mark itself
-    // is what shows: a glyph centred in it, a logo filling it (corners softly
-    // clipped, letterboxed if wide), with the sidebar's own surface behind
-    // both instead of a box around each.
+    // the list. A header's glyph sits on a tile washed with its own hue
+    // (`Theme::tile_wash`), so the project's colour is the one anchor a group
+    // carries; a logo fills the slot itself (corners softly clipped,
+    // letterboxed if wide) and needs no wash behind it. A mark inside a
+    // session's meta line stays bare: it is metadata, not an anchor.
     let tile = size.px(theme) + DynamicSpacing::Base08.px(theme);
-    let radius = Radius::Small.px(theme);
+    let radius = Radius::Medium.px(theme);
     let frame = div()
         .flex_none()
         .size(tile)
@@ -1329,8 +1347,15 @@ fn project_icon(
         .cloned()
         .unwrap_or_else(|| workspace_mark::icon_path(mark.icon.as_deref()));
     frame
+        .when(tinted, |frame| frame.bg(theme.tile_wash(tint)))
         .child(icon_dyn(path, inner_size, tint))
         .into_any_element()
+}
+
+/// The side of a sidebar tile: a project mark, the New session tile. Shared so
+/// the column of tiles and the text edge after them line up down the rail.
+pub(super) fn sidebar_tile(theme: &Theme) -> Pixels {
+    IconSize::Medium.px(theme) + DynamicSpacing::Base08.px(theme)
 }
 
 #[derive(Clone)]
@@ -1798,10 +1823,10 @@ pub(crate) fn render_side_row(
                         &theme,
                         NavRowHeight::Header,
                     )
-                    .pl(DynamicSpacing::Base06.px(&theme))
-                    .pr(DynamicSpacing::Base08.px(&theme))
+                    .pl(sidebar_row_inset(&theme))
+                    .pr(DynamicSpacing::Base06.px(&theme))
                     .relative()
-                    .gap(DynamicSpacing::Base06.px(&theme))
+                    .gap(sidebar_tile_gap(&theme))
                     .cursor_pointer()
                     // A header is a drag handle for its project group. The
                     // press still collapses the group: GPUI starts a drag
@@ -1881,15 +1906,6 @@ pub(crate) fn render_side_row(
                             });
                         }
                     })
-                    .child(icon(
-                        if *collapsed {
-                            "icons/chevron-right.svg"
-                        } else {
-                            "icons/chevron-down.svg"
-                        },
-                        IconSize::XSmall.px(&theme),
-                        theme.text_muted,
-                    ))
                     // The project mark and name are the sidebar's group
                     // anchors: a full-size glyph and a semibold name so they
                     // read at a glance over the sessions below, CJK names
@@ -1899,6 +1915,7 @@ pub(crate) fn render_side_row(
                         workspace_logo,
                         workspace_icon,
                         IconSize::Medium,
+                        true,
                         &theme,
                     ))
                     .child(
@@ -1980,7 +1997,24 @@ pub(crate) fn render_side_row(
                                 .text_color(theme.text_muted)
                                 .child(format!("{count}")),
                         )
-                    }),
+                    })
+                    // The disclosure rides the trailing edge, so the tile —
+                    // not a chevron — opens the row and the header's text
+                    // shares the session titles' edge.
+                    .child(
+                        div()
+                            .debug_selector(|| "sidebar-project-chevron".into())
+                            .flex_none()
+                            .child(icon(
+                                if *collapsed {
+                                    "icons/chevron-right.svg"
+                                } else {
+                                    "icons/chevron-down.svg"
+                                },
+                                IconSize::XSmall.px(&theme),
+                                theme.text_muted,
+                            )),
+                    ),
                     workspace_header_fade(&label),
                     &theme,
                     nav_row_fill(&theme, false, cursor || menu_open),
@@ -2395,7 +2429,8 @@ pub(crate) fn render_side_row(
             )
             .group("srow")
             .relative()
-            .px(DynamicSpacing::Base08.px(&theme))
+            .pl(sidebar_row_inset(&theme))
+            .pr(DynamicSpacing::Base08.px(&theme))
             .py(DynamicSpacing::Base04.px(&theme))
             .gap(DynamicSpacing::Base06.px(&theme));
             let age = sessions::relative_time(session.modified);
@@ -2631,6 +2666,7 @@ pub(crate) fn render_side_row(
                                                 workspace_logo,
                                                 workspace_icon,
                                                 IconSize::XSmall,
+                                                false,
                                                 &theme,
                                             ))
                                             .child(
@@ -5589,8 +5625,11 @@ impl OrbitApp {
                 let id = id.clone();
                 move || id
             })
-            .px(DynamicSpacing::Base08.px(&theme))
-            .gap(DynamicSpacing::Base06.px(&theme))
+            // The panel's hairline and padding come out of the row's inset,
+            // so the glyph slot still lands on the rail's tile column.
+            .pl(attention_row_inset(&theme))
+            .pr(DynamicSpacing::Base08.px(&theme))
+            .gap(sidebar_tile_gap(&theme))
             .cursor_pointer()
             .on_mouse_up(
                 MouseButton::Left,
@@ -5600,11 +5639,13 @@ impl OrbitApp {
                 }),
             )
             // The lane's own glyph and ink, still: the section names the
-            // state, and only a session row's spinner moves.
+            // state, and only a session row's spinner moves. The slot is a
+            // tile wide, so the queue's name sits on the rail's text edge.
             .child(
                 div()
                     .flex_none()
-                    .size(px(SIDEBAR_STATUS_LANE))
+                    .w(sidebar_tile(&theme))
+                    .h(px(SIDEBAR_STATUS_LANE))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -5632,22 +5673,33 @@ impl OrbitApp {
             .child(section_count(counts.get(queue), &theme));
             crate::motion::hover(row, id, &theme, nav_row_fill(&theme, selected, false))
         });
+        // The B layout's "Needs you" panel: one flat plate on the rail in the
+        // workspace card's own `surface`, so the queues read as a place of
+        // their own without a rule or a shadow. Light palettes, whose surface
+        // sits close to the canvas, part it with the quiet hairline instead
+        // of a second fill (DESIGN.md: light palettes part cards with their
+        // hairline). Its rows keep the list's tile column and text edge.
         Some(
             div()
                 .debug_selector(|| "sidebar-attention".into())
                 .flex_none()
-                .px_2()
-                .pt(DynamicSpacing::Base08.px(&theme))
-                .pb(DynamicSpacing::Base06.px(&theme))
-                // A quiet rule parts it from the list it sits under, the way
-                // the footer's hairline parts the footer.
-                .border_t_1()
-                .border_color(theme.hairline_subtle())
+                .mx_2()
+                .mb(DynamicSpacing::Base04.px(&theme))
+                .p(DynamicSpacing::Base04.px(&theme))
+                .rounded(Radius::Large.px(&theme))
+                .bg(theme.panel_fill(theme.surface))
+                .border_1()
+                .border_color(if theme.mode == ThemeMode::Light {
+                    theme.hairline_subtle()
+                } else {
+                    gpui::transparent_black()
+                })
                 .flex()
                 .flex_col()
                 .child(
                     div()
-                        .px(DynamicSpacing::Base08.px(&theme))
+                        .pl(BORDER_WIDTH + attention_row_inset(&theme))
+                        .pt(DynamicSpacing::Base04.px(&theme))
                         .pb(DynamicSpacing::Base04.px(&theme))
                         .child(section_label(tr!("sidebar.attention"), &theme)),
                 )
@@ -6676,17 +6728,25 @@ mod tests {
         assert!(!source[header - 400..header].contains(".truncate()"));
     }
 
-    /// A project mark shows itself, not a box: its slot paints no face and no
-    /// hairline, and a logo fills the whole slot instead of sitting inside a
-    /// border.
+    /// A header's project glyph sits on a tile washed with its own hue (the
+    /// B layout), and nothing else: the wash is the one named strength
+    /// (`Theme::tile_wash`), only a tinted glyph gets it, a logo fills the
+    /// slot with no face behind it, and no tile draws a hairline.
     #[test]
-    fn project_marks_sit_without_a_box() {
+    fn project_tiles_wash_their_glyph_and_nothing_else() {
         let source = include_str!("sidebar.rs");
         let start = source.find("fn project_icon(").expect("project_icon");
         let end = start + source[start..].find("\n}\n").expect("fn end");
         let body = &source[start..end];
-        assert!(!body.contains(".bg("), "the slot paints no face");
-        assert!(!body.contains(".border_1()"), "and no hairline");
+        assert_eq!(body.matches(".bg(").count(), 1, "one face");
+        assert!(
+            body.contains(".when(tinted, |frame| frame.bg(theme.tile_wash(tint)))"),
+            "the face is the glyph's own wash, and only on a tinted tile"
+        );
+        let logo = body.find("if let Some(logo) = logo").expect("logo branch");
+        let wash = body.find("frame.bg(theme.tile_wash").expect("wash");
+        assert!(logo < wash, "a logo returns before any wash is painted");
+        assert!(!body.contains(".border_1()"), "no hairline");
         assert!(body.contains(".size(tile)\n"), "a logo fills the slot");
     }
 
@@ -6895,7 +6955,7 @@ mod tests {
                 "header={header:?}"
             );
             // A grouped row nests under its project: it steps in by the
-            // chevron column and sits on the group's tree guide. A flat row
+            // project tile and sits on the group's tree guide. A flat row
             // stays flush with no guide.
             let card = cx
                 .debug_bounds("session-row-card")
@@ -6923,8 +6983,8 @@ mod tests {
                     .debug_bounds("session-row-card")
                     .expect("session row card");
                 assert!(
-                    (row.size.height - ButtonSize::Medium.height(&theme)).abs() <= px(0.51),
-                    "a one-line session row is a 28px navigation row: {row:?}"
+                    (row.size.height - ButtonSize::Large.height(&theme)).abs() <= px(0.51),
+                    "a one-line session row is a 32px navigation row: {row:?}"
                 );
             }
         }

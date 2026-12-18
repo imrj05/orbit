@@ -213,12 +213,12 @@ fn sidebar_navigation_transcript_bubble_and_composer_in_every_palette() {
             theme,
             input: cx.new(|cx| ComposerInput::new(cx).with_text("Add a test")),
         });
-        // 28px sidebar items, clear corners, 4px gaps, and a flush pane seam.
+        // 32px sidebar items, clear corners, 4px gaps, and a flush pane seam.
         probe.at(8, 8, theme.surface);
         probe.at(80, 10, theme.session_wash());
-        probe.at(80, 34, theme.session_wash());
-        probe.at(80, 37, theme.surface);
-        probe.at(80, 54, theme.hover_wash());
+        probe.at(80, 38, theme.session_wash());
+        probe.at(80, 42, theme.surface);
+        probe.at(80, 58, theme.hover_wash());
         probe.at(80, 86, theme.surface);
         probe.at(159, 22, theme.surface);
         probe.at(160, 22, theme.background);
