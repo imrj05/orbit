@@ -1897,44 +1897,52 @@ The top bar's dirty-tree `+N −N` chip opens the Git page on **Changes**, so th
 counts reveal the files they name instead of opening Review; the plain
 side-panel glyph still toggles the Review dock.
 
-The Git page follows the Cape redesign (2026-12-18). Its title row is the shell's
-top bar: Back and **Git** on the left (`GitPanel::top_bar_leading`), and on the
-right (`GitPanel::top_bar_trailing`) the transient status, the GitHub account and
-pull-request chips, the branch chip with ahead/behind (its picker hangs below it),
-**Fetch**, **Pull** and **Push N**, then "…" — Sync (pull, then push) and Refresh
-moved there beside merge / rebase onto, rename and release; a spinner stands in for
-the old refresh glyph while a tab reads. Fetch and Pull are disabled on a host
-checkout or with no remote, Push with no remote. The branch row under the tabs is
-gone. The tabs are plain text (no glyphs), with a short divider before the GitHub
-tabs and no rule under them.
+The Git page uses the shell title row for Back and **folder / Git**.
+Local tabs show the branch, ahead/behind counts and outlined Fetch, Pull
+and Push actions. On signed-in GitHub pages at least 1000px wide the account
+and the current tab's action take their place (New issue, New pull request
+or Refresh). The **…** menu holds repository information, the star control,
+the branch pull request and additional Git actions. When the list has room,
+the Issues and Pull requests filters share a row with search and the
+assignee/author scope moves to the end of the tab row. Narrow layouts keep
+creation and scope in the list. The tabs use inline counts and a short divider
+before the GitHub tabs.
 
-With uncommitted work on a page at least 804px wide, **Changes** is two cards on
-the page (`board_surface`, 8px gutters): a 360px column and the diff. The column
-opens with the commit card — the message editor on a raised card, Generate, the
-model chip (name capped at 90px) and the ⌘↵ hint along its foot — then a
+Git opens with the sessions sidebar hidden. With both sides closed, the Git page owns the window edges, replacing the workspace frame and chat controls with a 48px title bar, 44px tab row and one 8px gutter around the cards. Toggling the sidebar on the Git page leaves
+the saved chat layout alone. The list columns shrink before the cards stack:
+Changes and Stashes to 360px, History to 420px, Actions to 400px (460px preferred).
+
+On a page at least 804px wide, **Changes** is two cards on
+the page (`board_surface`, 8px gutters): a 400px column and the diff. The column
+opens with the commit card — a 144px minimum at default scale, with Generate
+and the ⌘↵ hint along its foot, then a
 full-width **Commit N files** (the staged paths, plus unstaged ones when included,
-a path in both counting once) beside **Commit and push**, then the include-unstaged
-toggle. Below come **Staged** and **Changes**, each under the shared group label
-with a text action (Unstage all; Stage all plus Discard all), and one row per file:
+a path in both counting once) beside **Commit and push**. The **…** menu offers the model picker and the option to include unstaged changes. When enabled, the toggle moves below the file list to keep the commit scope visible. **Staged** and **Changes** each appear
+under the shared group label
+with a text action (Unstage all; Stage all plus Discard all), and one 32px row per file:
 a plain status letter, the name, its folder in muted ink, the row's stage / unstage
 / discard (with the pointer or on the selected row) and only the line counts that
 changed. The diff card shows one file at a time (`SidePane::set_single_file`):
 every line outside the selected file, and the file and section headers, draw at no
 height, so split view, gap expansion and keyboard file stepping work unchanged. Its
 header names the file (status letter, name, folder, counts) with a Unified / Split
-switch and **Stage file** or **Unstage file** for the copy shown. A row selects its
+switch and **Stage file** or **Unstage file** for the copy shown. In this card,
+unified rows have separate 52px old/new number columns and a 22px line height
+at default scale. Hunk headers span the card. The stacked and docked Review
+layouts retain one number column. A row selects its
 file through `SidePane::select_path`: a path both staged and changed appears once
 per section, Staged first, so the row names which copy it means, and the page
 redraws on the pane's changes to follow its selection (`SidePane::selected_entry`).
 The design's per-hunk "Unstage hunk" is not offered: there is no hunk staging yet. A
-clean tree or a narrower page keeps the full-width diff above the commit bar. The
+clean tree keeps both cards, disables Generate and commit, and shows sync or
+publish actions below the empty diff. Only a narrower page stacks the diff above
+the commit bar. The
 list rows are not yet keyboard stops; the diff's own file navigation is the keyboard
 path.
 
-On a page at least 864px wide, **History** is two cards as well: a 420px commit
+On a page at least 864px wide, **History** is two cards as well: a 480px commit
 column and the open commit. The column opens with a message search (`git log -i
---grep`, applied on Enter; local and host checkouts alike) above the filter chips
-(all branches, and the author or path a row or file set), then the commits under
+--grep`, applied on Enter; local and host checkouts alike) beside All branches, with active filters on their own row, then the commits under
 local-day labels — Today, Yesterday, then the date — read from the author time each
 `git log` line now carries (`%at`, `CommitEntry::timestamp`; a missing time shows no
 label). A row is the author's avatar beside the subject, with the short hash, the
@@ -1946,7 +1954,7 @@ Revert buttons and its Signed fact are not drawn: the panel has no such commit
 actions and reads no signatures yet. A narrower page keeps the one-column list with
 inline cards.
 
-On a page at least 804px wide, **Stashes** is two cards: a 360px column and the
+On a page at least 804px wide, **Stashes** is two cards: a 420px column and the
 selected stash. The column opens with the stash form on a raised card — an optional
 name (`git stash push -m`) and **Include untracked files**, then **Stash N
 changes**, counting the changed paths it would take — and lists the stack: each
@@ -1966,8 +1974,7 @@ before. A narrower page keeps the one-column list.
 with 8px page gutters; the drag strip between them fills the middle gutter and
 lights only under the pointer (`ResizeLook::Seam`; the old `Border` look had no
 other user and is gone). The width reserve counts the gutters, and the list's
-built-in width is 360px — the narrowest that keeps the toolbar's Label and New
-issue labelled; a width the user dragged is kept. A list row follows the Cape
+built-in width is 460px, subject to the detail reserve; a width the user dragged is kept. A list row follows the Cape
 design: the state glyph in its own column, then the title, then the byline with
 the opening age and the GitHub link, then a status line. An issue's byline is
 `#N · author` and its status line its labels (a dot and the name) with the comment

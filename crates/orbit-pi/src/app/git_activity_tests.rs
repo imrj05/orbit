@@ -53,7 +53,29 @@ fn the_git_button_marks_activity_and_says_why(cx: &mut gpui::TestAppContext) {
     let button = cx.debug_bounds("sidebar-git").expect("the Git button");
     assert!(button.contains(&dot.origin), "the dot sits on the button: {dot:?} in {button:?}");
     let tip = cx.update(|_, cx| app.read(cx).git_nav_tooltip());
-    assert_eq!(tip.matches(" · ").count(), 2, "changes and the pull request: {tip}");
+    assert_eq!(
+        tip.matches(" · ").count(),
+        2,
+        "changes and the pull request: {tip}"
+    );
+}
+
+#[gpui::test]
+fn git_sidebar_is_independent_of_chat(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = test_app(cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            for visible in [false, true] {
+                app.sidebar_visible = visible;
+                app.open_git(cx);
+                assert!(!app.active_sidebar_visible());
+                app.toggle_sidebar(window, cx);
+                assert!(app.active_sidebar_visible());
+                app.close_git(cx);
+                assert_eq!(app.active_sidebar_visible(), visible);
+            }
+        })
+    });
 }
 
 #[gpui::test]
@@ -95,4 +117,23 @@ fn opening_a_github_tab_marks_that_list_seen(cx: &mut gpui::TestAppContext) {
             );
         });
     });
+}
+
+#[gpui::test]
+fn git_page_owns_one_gutter_at_cape_size(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = test_app(cx);
+    let size = gpui::size(px(1440.), px(900.));
+    cx.simulate_resize(size);
+    cx.update(|_, cx| app.update(cx, |app, cx| app.open_git_changes(cx)));
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), size, |_, _| {
+        app.clone().into_element()
+    });
+    let column = cx
+        .debug_bounds("git-changes-column")
+        .expect("commit column");
+    let diff = cx.debug_bounds("git-changes-diff").expect("diff");
+    assert_eq!(column.origin, gpui::point(px(8.), px(92.)));
+    assert_eq!(column.size, gpui::size(px(400.), px(800.)));
+    assert_eq!(diff.origin, gpui::point(px(416.), px(92.)));
+    assert_eq!(diff.size, gpui::size(px(1016.), px(800.)));
 }

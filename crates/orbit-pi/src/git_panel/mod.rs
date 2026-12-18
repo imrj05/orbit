@@ -114,9 +114,9 @@ const BRANCH_MENU_W: f32 = 320.;
 
 /// The GitHub list pane: its built-in width, the bounds a drag may reach, and
 /// the width the detail pane beside it always keeps.
-pub(crate) const GITHUB_LIST_DEFAULT_W: f32 = 360.;
+pub(crate) const GITHUB_LIST_DEFAULT_W: f32 = 460.;
 pub(crate) const GITHUB_LIST_MIN_W: f32 = 240.;
-pub(crate) const GITHUB_LIST_MAX_W: f32 = 420.;
+pub(crate) const GITHUB_LIST_MAX_W: f32 = 460.;
 const GITHUB_DETAIL_MIN_W: f32 = 400.;
 /// The grab strip between the list and the detail. Its 1px divider is drawn
 /// inside it, so the divider is a handle rather than a static rule.
@@ -1269,16 +1269,15 @@ impl GitPanel {
         // Beside the Changes column the diff card gets what the column and
         // the gutters leave, and shows one file at a time (the column picks
         // it); stacked, it is the continuous diff again.
-        let has_changes = !self.staged.is_empty() || !self.unstaged.is_empty();
-        let split = self.tab == GitTab::Changes && changes_split(width, has_changes);
-        let review_width = if split {
-            width - px(CHANGES_LIST_W + CHANGES_GUTTERS)
+        let column = if self.tab == GitTab::Changes {
+            self.tab.column_width(width)
         } else {
-            width
+            None
         };
+        let review_width = column.map_or(width, |w| width - w - px(CARD_GUTTERS));
         self.review.update(cx, |pane, cx| {
             pane.set_available_width(review_width, cx);
-            pane.set_single_file(split, cx);
+            pane.set_single_file(column.is_some(), cx);
         });
     }
 
@@ -2949,6 +2948,7 @@ impl GitPanel {
     }
 
     fn actions_tab(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let column = GitTab::Actions.column_width(self.page_width);
         let scope = div()
             .flex_none()
             .px(DynamicSpacing::Base16.px(&theme))
@@ -3004,7 +3004,7 @@ impl GitPanel {
                 },
                 None,
             )
-        } else if runs_split(self.page_width) {
+        } else if column.is_some() {
             self.runs_day_list(theme, cx)
         } else {
             div()
@@ -3019,7 +3019,7 @@ impl GitPanel {
                 .children(self.runs.iter().map(|run| self.run_row(run, theme, cx)))
                 .into_any_element()
         };
-        if runs_split(self.page_width) {
+        if let Some(column) = column {
             // The Cape design: the runs and the shown run as two cards.
             return div()
                 .debug_selector(|| "git-runs-split".into())
@@ -3032,7 +3032,7 @@ impl GitPanel {
                 .child(
                     div()
                         .debug_selector(|| "git-runs-column".into())
-                        .w(px(RUNS_LIST_W))
+                        .w(column)
                         .flex_none()
                         .min_h_0()
                         .flex()
@@ -5718,15 +5718,7 @@ impl GitPanel {
     /// provider's mark and a caret. Clicking opens the picker; while a message
     /// is being generated the chip is inert, since the in-flight call already
     /// captured its model.
-    /// The commit-model chip. `label_max` bounds the model name: the docked
-    /// Changes column gives it less room than the full-width commit bar; the
-    /// tooltip always names the model in full.
-    fn commit_model_controls(
-        &self,
-        label_max: Pixels,
-        theme: Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn commit_model_controls(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let open = self.commit_model_menu_open;
         let enabled = !self.generating;
         let provider = match &self.commit_model.model {
@@ -5740,6 +5732,8 @@ impl GitPanel {
             .child({
                 let model_label = self.commit_model_label();
                 ChipButton::new("git-commit-model", ChipStyle::Outlined { inset: false })
+                    .label(model_label.clone())
+                    .label_max_w(px(150.))
                     .disabled(!enabled)
                     .open(enabled && open)
                     .leading(icon_dyn(
@@ -5747,8 +5741,6 @@ impl GitPanel {
                         ButtonSize::Medium.icon_size().px(&theme),
                         provider_mark_color(&provider, &theme, theme.text_muted),
                     ))
-                    .label(model_label.clone())
-                    .label_max_w(label_max)
                     .tip(tr!("git_panel.commit_model_tip", name = model_label))
                     .on_click(
                         &theme,
@@ -6818,14 +6810,24 @@ impl GitPanel {
     /// open. Keeping them in the shared top bar means the card itself starts
     /// at its tab bar.
     pub fn top_bar_leading(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let folder = if let Some(host) = &self.remote {
+            std::path::Path::new(&host.dir).file_name()
+        } else {
+            self.workspace.as_deref().and_then(|path| path.file_name())
+        }
+        .map(|name| name.to_string_lossy().into_owned());
         div()
             .flex()
             .items_center()
-            .gap(DynamicSpacing::Base08.px(&theme))
+            .text_size(theme.ui_px(13.))
+            .gap(theme.ui_px(14.))
             .child(
                 Button::keyed("git-back", ButtonVariant::Ghost)
                     .size(ButtonSize::Medium)
                     .render(&theme)
+                    .px(theme.ui_px(10.))
+                    .gap(theme.ui_px(6.))
+                    .text_size(theme.ui_px(13.))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         // Close the panel here (we already hold it), then tell
                         // the app to leave the Git page. Calling back into the
@@ -6837,8 +6839,8 @@ impl GitPanel {
                         }
                     }))
                     .child(icon(
-                        "icons/arrow-left.svg",
-                        ButtonSize::Medium.icon_size().px(&theme),
+                        "icons/chevron-left.svg",
+                        theme.ui_px(16.),
                         theme.text_secondary,
                     ))
                     .child(
@@ -6851,16 +6853,21 @@ impl GitPanel {
                 div()
                     .flex()
                     .items_center()
-                    .gap(DynamicSpacing::Base06.px(&theme))
-                    .child(icon(
-                        "icons/git-commit.svg",
-                        IconSize::Medium.px(&theme),
-                        theme.text_secondary,
-                    ))
+                    .gap(DynamicSpacing::Base08.px(&theme))
+                    .children(folder.as_ref().map(|name| {
+                        div()
+                            .max_w(px(150.))
+                            .truncate()
+                            .text_color(theme.text_muted)
+                            .child(name.clone())
+                    }))
+                    .when(folder.is_some(), |row| {
+                        row.child(div().text_color(theme.text_muted).child("/"))
+                    })
                     .child(
                         div()
-                            .text_size(TextSize::Large.px(&theme))
-                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(theme.ui_px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text_primary)
                             .child(tr!("git_panel.title")),
                     )
@@ -6870,7 +6877,7 @@ impl GitPanel {
                         div()
                             .debug_selector(|| "git-remote-host".to_string())
                             .flex_none()
-                            .px(DynamicSpacing::Base06.px(&theme))
+                            .px(DynamicSpacing::Base08.px(&theme))
                             .rounded(crate::theme::tokens::Radius::Small.px(&theme))
                             .bg(theme.overlay)
                             .text_size(TextSize::Small.px(&theme))
@@ -6882,11 +6889,20 @@ impl GitPanel {
             .into_any_element()
     }
 
-    /// The Git card's sync controls, hosted at the right of the shell's top
-    /// bar (the Cape design's title row): the transient status, the GitHub
-    /// account and pull-request chips, the branch chip with ahead/behind,
-    /// Fetch, Pull and Push, then the "…" branch actions (Sync, Refresh,
-    /// merge / rebase onto, rename, release).
+    fn inline_github_filters(&self, theme: Theme) -> bool {
+        self.github_title_actions()
+            && github_list_pane_width(self.page_width, self.github_list_width) >= theme.ui_px(420.)
+    }
+
+    fn github_title_actions(&self) -> bool {
+        self.page_width >= px(1000.)
+            && self.gh_authenticated
+            && self.remote.is_none()
+            && matches!(self.tab, GitTab::Issues | GitTab::Pulls | GitTab::Actions)
+    }
+
+    /// Wide GitHub pages own the primary action. Local Git tabs and narrow
+    /// layouts show the branch and network controls.
     pub fn top_bar_trailing(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.pending.is_some();
         let ahead = self.ahead_behind.map_or(0, |(ahead, _)| ahead);
@@ -6903,8 +6919,8 @@ impl GitPanel {
             .flex()
             .flex_none()
             .items_center()
-            .gap(DynamicSpacing::Base06.px(&theme))
-            .pr(DynamicSpacing::Base08.px(&theme))
+            .gap(theme.ui_px(14.))
+            .pr(DynamicSpacing::Base04.px(&theme))
             .children(
                 self.status
                     .as_ref()
@@ -6929,42 +6945,77 @@ impl GitPanel {
                     theme,
                 )
             }))
-            .children(self.github_account_chip(theme))
-            .children(self.branch_pull_chip(theme, cx))
-            .child(self.branch_controls(theme, cx))
-            .child(
-                Button::new("git-top-fetch", ButtonVariant::Secondary)
-                    .label(tr!("git_panel.fetch"))
-                    .disabled(busy || !local_remote)
-                    .on_click(
-                        &theme,
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.fetch_remote(cx)),
+            .map(|bar| {
+                if !self.github_title_actions() {
+                    return bar
+                        .child(self.branch_controls(theme, cx))
+                        .child(
+                            Button::new("git-top-fetch", ButtonVariant::Outline)
+                                .label(tr!("git_panel.fetch"))
+                                .disabled(busy || !local_remote)
+                                .on_click(
+                                    &theme,
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.fetch_remote(cx)
+                                    }),
+                                ),
+                        )
+                        .child(
+                            Button::new("git-top-pull", ButtonVariant::Outline)
+                                .icon("icons/arrow-down.svg")
+                                .label(tr!("git_panel.pull"))
+                                .disabled(busy || !local_remote)
+                                .on_click(
+                                    &theme,
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.run_git_action(GitAction::Pull, None, cx)
+                                    }),
+                                ),
+                        )
+                        .child(
+                            Button::new("git-top-push", ButtonVariant::Outline)
+                                .icon("icons/arrow-up.svg")
+                                .label(push_label)
+                                .disabled(busy || !self.has_remote)
+                                .on_click(
+                                    &theme,
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.run_git_action(GitAction::Push, None, cx)
+                                    }),
+                                ),
+                        );
+                }
+                let bar = bar.children(self.github_account_chip(theme));
+                match self.tab {
+                    GitTab::Issues if !self.issue_new_open => bar.child(github_create_button(
+                        "git-issue-new",
+                        &tr!("git_panel.new_issue"),
+                        false,
+                        self.issue_busy,
+                        theme,
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.open_issue_new(cx)),
+                    )),
+                    GitTab::Pulls if !self.pr_new_open => bar.child(github_create_button(
+                        "git-pr-new",
+                        &tr!("git_panel.new_pull"),
+                        false,
+                        self.pr_busy,
+                        theme,
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.open_pull_new(cx)),
+                    )),
+                    GitTab::Actions => bar.child(
+                        Button::new("git-runs-refresh", ButtonVariant::Outline)
+                            .icon("icons/refresh.svg")
+                            .label(tr!("common.refresh"))
+                            .disabled(self.runs_loading)
+                            .on_click(
+                                &theme,
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.refresh_runs(cx)),
+                            ),
                     ),
-            )
-            .child(
-                Button::new("git-top-pull", ButtonVariant::Secondary)
-                    .icon("icons/arrow-down.svg")
-                    .label(tr!("git_panel.pull"))
-                    .disabled(busy || !local_remote)
-                    .on_click(
-                        &theme,
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.run_git_action(GitAction::Pull, None, cx)
-                        }),
-                    ),
-            )
-            .child(
-                Button::new("git-top-push", ButtonVariant::Secondary)
-                    .icon("icons/arrow-up.svg")
-                    .label(push_label)
-                    .disabled(busy || !self.has_remote)
-                    .on_click(
-                        &theme,
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.run_git_action(GitAction::Push, None, cx)
-                        }),
-                    ),
-            )
+                    _ => bar,
+                }
+            })
             .child(self.branch_more_controls(theme, cx))
             .into_any_element()
     }
@@ -6976,44 +7027,31 @@ impl GitPanel {
             .branch
             .clone()
             .unwrap_or_else(|| tr!("git_panel.detached"));
+        let mut chip = ChipButton::new("git-branch-chip", ChipStyle::Quiet)
+            .size(ButtonSize::Medium)
+            .icon("icons/branch.svg")
+            .mono()
+            .label(branch)
+            .label_max_w(px(180.))
+            .caret(false)
+            .open(self.branch_menu_open);
+        if let Some((ahead, behind)) = self.ahead_behind.filter(|counts| *counts != (0, 0)) {
+            chip = chip.trailing(
+                div()
+                    .text_size(TextSize::Small.px(&theme))
+                    .text_color(theme.text_muted)
+                    .child(format!("↑{ahead} ↓{behind}")),
+            );
+        }
         div()
-            .flex()
-            .items_center()
-            .gap(DynamicSpacing::Base06.px(&theme))
-            .child(
-                div().relative().children(self.branch_menu(theme, cx)).child(
-                    ChipButton::new("git-branch-chip", ChipStyle::Outlined { inset: false })
-                        .icon("icons/branch.svg")
-                        .label(branch)
-                        .label_max_w(px(180.))
-                        .open(self.branch_menu_open)
-                        .on_click(
-                            &theme,
-                            cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.toggle_branch_menu(window, cx);
-                            }),
-                        ),
-                ),
-            )
-            .children(self.ahead_behind.and_then(|(ahead, behind)| {
-                (ahead > 0 || behind > 0).then(|| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(DynamicSpacing::Base08.px(&theme))
-                        .text_size(TextSize::Small.px(&theme))
-                        .child(
-                            div()
-                                .text_color(theme.text_muted)
-                                .child(format!("↑{ahead}")),
-                        )
-                        .child(
-                            div()
-                                .text_color(theme.text_muted)
-                                .child(format!("↓{behind}")),
-                        )
-                })
-            }))
+            .relative()
+            .children(self.branch_menu(theme, cx))
+            .child(chip.on_click(
+                &theme,
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.toggle_branch_menu(window, cx);
+                }),
+            ))
             .into_any_element()
     }
 
@@ -7035,9 +7073,9 @@ impl GitPanel {
         // Text tabs on the card's first row, no rule under them (D32): the
         // local repository's tabs, a short divider, then GitHub's.
         div()
-            .h(DynamicSpacing::Base48.px(&theme))
+            .h(DynamicSpacing::Base48.px(&theme) - DynamicSpacing::Base04.px(&theme))
             .flex_none()
-            .px(DynamicSpacing::Base16.px(&theme))
+            .px(DynamicSpacing::Base20.px(&theme))
             .flex()
             .items_center()
             .gap(DynamicSpacing::Base04.px(&theme))
@@ -7048,6 +7086,7 @@ impl GitPanel {
                 // there clears once they look.
                 let count = match tab {
                     GitTab::Changes => changed,
+                    GitTab::Stashes => self.stashes.len(),
                     GitTab::Issues if !selected => self.github_new_issues,
                     GitTab::Pulls if !selected => self.github_new_pulls,
                     _ => 0,
@@ -7062,6 +7101,10 @@ impl GitPanel {
                 .active(selected)
                 .count(count)
                 .render(&theme)
+                .h(theme.ui_px(30.))
+                .px(theme.ui_px(11.))
+                .gap(theme.ui_px(7.))
+                .text_size(theme.ui_px(13.))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if this.tab != tab {
                         this.tab = tab;
@@ -7087,6 +7130,18 @@ impl GitPanel {
                     .child(tab_el)
             }))
             .child(div().flex_1())
+            .when(self.inline_github_filters(theme), |bar| match self.tab {
+                GitTab::Issues => bar.child(self.mine_chip(
+                    GithubMenu::IssueMine,
+                    self.issue_filter.mine,
+                    theme,
+                    cx,
+                )),
+                GitTab::Pulls => {
+                    bar.child(self.mine_chip(GithubMenu::PullMine, self.pr_filter.mine, theme, cx))
+                }
+                _ => bar,
+            })
             // Graph's one filter sits at the tab row's end (the Cape design).
             .children((self.tab == GitTab::Graph).then(|| {
                 filter_toggle_chip(
@@ -7104,11 +7159,10 @@ impl GitPanel {
                     }),
                 )
             }))
-            .children(self.repo_summary(theme, cx))
             .into_any_element()
     }
 
-    /// The tab bar's repository summary: `owner/name`, which opens the
+    /// The overflow menu's repository summary: `owner/name`, which opens the
     /// repository on GitHub, and its star count, which stars or unstars it.
     /// Visibility, language, forks, the default branch and the description
     /// sit in the tooltip, so the strip stays one quiet line.
@@ -7285,6 +7339,36 @@ impl GitPanel {
             .dismiss_on_outside(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.dismiss_branch_more(cx);
             }))
+            .when(
+                self.tab == GitTab::Changes && self.tab.column_width(self.page_width).is_some(),
+                |menu| {
+                    menu.child(menu_row(
+                        "git-more-commit-model",
+                        "icons/settings.svg",
+                        &tr!(
+                            "git_panel.commit_model_tip",
+                            name = self.commit_model_label()
+                        ),
+                        theme,
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.branch_more_open = false;
+                            if !this.generating {
+                                this.toggle_commit_model_menu(window, cx);
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .when(!self.include_unstaged, |menu| {
+                        menu.children(self.column_include_unstaged(theme, cx))
+                    })
+                    .child(menu_separator(theme))
+                },
+            )
+            .children(self.repo_summary(theme, cx))
+            .children(self.branch_pull_chip(theme, cx))
+            .when(!self.github_title_actions(), |menu| {
+                menu.children(self.github_account_chip(theme))
+            })
             // Sync (pull, then push) and a manual refresh live here now that
             // Fetch, Pull and Push are buttons of their own.
             .child(menu_row(
@@ -7566,11 +7650,9 @@ impl GitPanel {
 
     fn changes_tab(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let has_changes = !self.staged.is_empty() || !self.unstaged.is_empty();
-        if changes_split(self.page_width, has_changes) {
-            // Wide page with uncommitted work: the commit box and the
-            // changed-file list share a column on the left, the diff fills
-            // the rest. One hairline on the column's side parts the two
-            // panes (D32); the column paints no fill of its own.
+        if let Some(column) = GitTab::Changes.column_width(self.page_width) {
+            // Keep both cards mounted when the last change disappears. The
+            // clean review retains its sync and publish actions.
             return div()
                 .debug_selector(|| "git-changes-split".into())
                 .flex_1()
@@ -7582,7 +7664,7 @@ impl GitPanel {
                 .child(
                     div()
                         .debug_selector(|| "git-changes-column".into())
-                        .w(px(CHANGES_LIST_W))
+                        .w(column)
                         .flex_none()
                         .min_h_0()
                         .overflow_hidden()
@@ -7590,7 +7672,10 @@ impl GitPanel {
                         .flex()
                         .flex_col()
                         .child(self.column_commit_card(theme, cx))
-                        .child(self.changes_list(theme, cx)),
+                        .child(self.changes_list(theme, cx))
+                        .when(self.include_unstaged, |column| {
+                            column.children(self.column_include_unstaged(theme, cx))
+                        }),
                 )
                 .child(
                     div()
@@ -7607,11 +7692,12 @@ impl GitPanel {
                         .flex()
                         .flex_col()
                         .children(self.changes_diff_header(theme, cx))
-                        .child(self.review.clone()),
+                        .child(self.review.clone())
+                        .children((!has_changes).then(|| self.commit_bar(theme, cx))),
                 )
                 .into_any_element();
         }
-        // A clean tree or a narrow page: the diff browser (the same view the
+        // A narrow page: the diff browser (the same view the
         // Review pane shows) above the commit bar. Stashes live on their own
         // tab.
         div()
@@ -7625,9 +7711,9 @@ impl GitPanel {
     }
 
     /// The Changes column's commit card (the Cape design): the message
-    /// editor on a raised card with Generate, the model chip and the ⌘↵ hint
+    /// editor on a raised card with Generate and the ⌘↵ hint
     /// along its foot; under it the full-width Commit button and Commit and
-    /// push, then the include-unstaged toggle while there is unstaged work.
+    /// push. The include-unstaged option stays below the scrolling list.
     fn column_commit_card(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.pending.is_some() || self.generating || self.operation_busy;
         // What a commit would take: the staged paths, plus the unstaged ones
@@ -7649,7 +7735,7 @@ impl GitPanel {
         };
         let generate = {
             let generate = Button::keyed("git-generate", ButtonVariant::Ghost)
-                .disabled(self.remote.is_some());
+                .disabled(self.remote.is_some() || (self.staged.is_empty() && self.unstaged.is_empty()));
             // Generation reads this Mac's folder; a host page keeps the
             // control, disabled, with the reason.
             let generate = match self.remote.is_some() {
@@ -7673,11 +7759,14 @@ impl GitPanel {
             .id("git-commit-box")
             .debug_selector(|| "git-commit-box".into())
             .w_full()
+            .min_h(theme.ui_px(144.))
             .min_w_0()
             .flex()
             .flex_col()
             .gap(DynamicSpacing::Base08.px(&theme))
-            .p(DynamicSpacing::Base12.px(&theme))
+            .px(DynamicSpacing::Base12.px(&theme))
+            .pt(DynamicSpacing::Base12.px(&theme))
+            .pb(theme.ui_px(10.))
             .rounded(crate::theme::tokens::panel::RADIUS.px(&theme))
             .border_1()
             .border_color(theme.hairline_subtle())
@@ -7699,6 +7788,7 @@ impl GitPanel {
                     .w_full()
                     .min_w_0()
                     .min_h(px(56.))
+                    .flex_1()
                     .flex()
                     .flex_col()
                     .child(self.message.clone()),
@@ -7710,7 +7800,7 @@ impl GitPanel {
                     .gap(DynamicSpacing::Base04.px(&theme))
                     .ml(px(-6.))
                     .child(generate)
-                    .child(self.commit_model_controls(px(90.), theme, cx))
+                    .children(self.commit_model_menu(theme, cx))
                     .child(div().flex_1())
                     .child(crate::ui::prelude::kbd_shortcut("secondary-enter", &theme)),
             );
@@ -7732,6 +7822,7 @@ impl GitPanel {
                         }),
                     )
                     .flex_1()
+                    .font_weight(FontWeight::SEMIBOLD)
                     .justify_center(),
             )
             .child(
@@ -7744,14 +7835,31 @@ impl GitPanel {
                         cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.on_commit(GitAction::CommitAndPush, cx)
                         }),
-                    ),
+                    )
+                    .px(DynamicSpacing::Base12.px(&theme)),
             );
-        let include = (!self.unstaged.is_empty()).then(|| {
+        div()
+            .flex_none()
+            .px(DynamicSpacing::Base16.px(&theme))
+            .pt(DynamicSpacing::Base16.px(&theme))
+            .pb(theme.ui_px(14.))
+            .flex()
+            .flex_col()
+            .gap(theme.ui_px(10.))
+            .child(card)
+            .child(actions)
+            .into_any_element()
+    }
+
+    fn column_include_unstaged(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        (!self.unstaged.is_empty()).then(|| {
             div()
                 .id("git-include-unstaged-row")
                 .h(ButtonSize::Medium.height(&theme))
                 .px(DynamicSpacing::Base06.px(&theme))
-                .ml(px(-6.))
+                .mx(DynamicSpacing::Base08.px(&theme))
+                .mb(DynamicSpacing::Base08.px(&theme))
+                .flex_none()
                 .rounded(button::RADIUS.px(&theme))
                 .flex()
                 .items_center()
@@ -7760,6 +7868,7 @@ impl GitPanel {
                 .hover_state(&theme)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.include_unstaged = !this.include_unstaged;
+                    this.branch_more_open = false;
                     cx.notify();
                 }))
                 .child(check_box(self.include_unstaged, theme))
@@ -7769,19 +7878,8 @@ impl GitPanel {
                         .text_color(theme.text_secondary)
                         .child(tr!("git_panel.include_unstaged_changes")),
                 )
-        });
-        div()
-            .flex_none()
-            .px(DynamicSpacing::Base16.px(&theme))
-            .pt(DynamicSpacing::Base16.px(&theme))
-            .pb(DynamicSpacing::Base04.px(&theme))
-            .flex()
-            .flex_col()
-            .gap(DynamicSpacing::Base08.px(&theme))
-            .child(card)
-            .child(actions)
-            .children(include)
-            .into_any_element()
+                .into_any_element()
+        })
     }
 
     /// The diff card's header for the file the column selected: its status
@@ -7810,7 +7908,7 @@ impl GitPanel {
                 .debug_selector(|| "git-diff-header".into())
                 .h(px(52.))
                 .flex_none()
-                .px(DynamicSpacing::Base16.px(&theme))
+                .px(theme.ui_px(18.))
                 .flex()
                 .items_center()
                 .gap(DynamicSpacing::Base12.px(&theme))
@@ -7823,7 +7921,9 @@ impl GitPanel {
                         .gap(DynamicSpacing::Base08.px(&theme))
                         .child(
                             div()
-                                .flex_none()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(theme.ui_px(13.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text_primary)
                                 .child(name),
@@ -7841,7 +7941,7 @@ impl GitPanel {
                 .child(div().flex_1())
                 .child(
                     crate::ui::button::ButtonGroup::new(crate::ui::button::SegmentFill::Selected)
-                        .size(ButtonSize::Default)
+                        .size(ButtonSize::Medium)
                         .inset(true)
                         .segment(
                             "git-diff-unified",
@@ -7863,7 +7963,7 @@ impl GitPanel {
                 )
                 .child(
                     Button::new("git-diff-stage-file", ButtonVariant::Outline)
-                        .size(ButtonSize::Default)
+                        .size(ButtonSize::Medium)
                         .label(if staged {
                             tr!("git_panel.unstage_file")
                         } else {
@@ -7907,8 +8007,9 @@ impl GitPanel {
                 .gap(DynamicSpacing::Base04.px(&theme))
                 .pl(DynamicSpacing::Base16.px(&theme))
                 .pr(DynamicSpacing::Base08.px(&theme))
-                .pt(DynamicSpacing::Base12.px(&theme))
-                .pb(DynamicSpacing::Base02.px(&theme))
+                .flex_none()
+                .h(theme.ui_px(37.))
+                .pt(DynamicSpacing::Base08.px(&theme))
                 .child(section_title(&label, count, theme))
                 .child(div().flex_1())
                 .child(actions)
@@ -8066,11 +8167,20 @@ impl GitPanel {
                 .group(group),
             &theme,
         )
+        .h(ButtonSize::Large.height(&theme))
+        .min_h(ButtonSize::Large.height(&theme))
+        .flex_none()
+        .mx(DynamicSpacing::Base08.px(&theme))
+        .px(DynamicSpacing::Base08.px(&theme))
+        .py(px(0.))
+        .gap(theme.ui_px(10.))
+        .text_size(theme.ui_px(13.))
         .cursor_pointer()
-        .when(selected, |row| row.bg(theme.selected_wash()))
+        .when(selected, |row| row.bg(theme.accent.opacity(0.13)))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.review
-                .update(cx, |pane, cx| pane.select_path(&select_path, occurrence, cx));
+            this.review.update(cx, |pane, cx| {
+                pane.select_path(&select_path, occurrence, cx)
+            });
             cx.notify();
         }))
         .child(status_letter(entry.badge, theme))
@@ -8080,7 +8190,6 @@ impl GitPanel {
                 .max_w(gpui::relative(0.6))
                 .truncate()
                 .text_color(theme.text_primary)
-                .when(selected, |name| name.font_weight(FontWeight::MEDIUM))
                 .child(name),
         )
         .child(
@@ -8324,7 +8433,7 @@ impl GitPanel {
             ),
         };
         if !matches!(actions, BarActions::Commit) {
-            // One row as tall as the tab strip: the same height in every
+            // One stable status row: the same height in every
             // clean-tree state, so a push or pull settling moves nothing.
             return div()
                 .debug_selector(|| "git-sync-status".into())
@@ -8454,7 +8563,7 @@ impl GitPanel {
                                     .flex()
                                     .items_center()
                                     .gap(DynamicSpacing::Base08.px(&theme))
-                                    .child(self.commit_model_controls(px(150.), theme, cx))
+                                    .child(self.commit_model_controls(theme, cx))
                                     .child({
                                         let generate =
                                             Button::keyed("git-generate", ButtonVariant::Outline)
@@ -8462,8 +8571,9 @@ impl GitPanel {
                                         // Generation reads this Mac's folder; a host page
                                         // keeps the control, disabled, with the reason.
                                         let generate = match self.remote.is_some() {
-                                            true => generate
-                                                .tip(tr!("remote_git.generate_unavailable")),
+                                            true => {
+                                                generate.tip(tr!("remote_git.generate_unavailable"))
+                                            }
                                             false => generate,
                                         };
                                         generate
@@ -8500,8 +8610,8 @@ impl GitPanel {
     /// action. It lives on its own tab so the Changes tab stays the review
     /// browser plus commit bar.
     fn stashes_tab(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        if stashes_split(self.page_width) {
-            return self.stashes_split_view(theme, cx);
+        if let Some(column) = GitTab::Stashes.column_width(self.page_width) {
+            return self.stashes_split_view(column, theme, cx);
         }
         let count = self.stashes.len();
         let has_changes = !self.staged.is_empty() || !self.unstaged.is_empty();
@@ -8567,7 +8677,7 @@ impl GitPanel {
 
     /// The Cape design's Stashes: a column with the stash form and the stack,
     /// beside a card for the selected stash.
-    fn stashes_split_view(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn stashes_split_view(&self, column: Pixels, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let mut list = div()
             .id("git-stashes-scroll")
             .flex_1()
@@ -8615,7 +8725,7 @@ impl GitPanel {
             .child(
                 div()
                     .debug_selector(|| "git-stashes-column".into())
-                    .w(px(STASH_LIST_W))
+                    .w(column)
                     .flex_none()
                     .min_h_0()
                     .flex()
@@ -8661,7 +8771,7 @@ impl GitPanel {
             _ => tr!("git_panel.stash_count_other", count = count),
         };
         let button = Button::new("git-stash-push", ButtonVariant::Primary)
-            .size(ButtonSize::Default)
+            .size(ButtonSize::Medium)
             .label(label)
             .disabled(busy || count == 0)
             .on_click(
@@ -8678,14 +8788,28 @@ impl GitPanel {
                 .flex()
                 .items_center()
                 .gap(DynamicSpacing::Base08.px(&theme))
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.stash_include_untracked = !this.stash_include_untracked;
-                    cx.notify();
-                }))
-                .child(check_box(self.stash_include_untracked, theme))
+                .child(crate::ui::switch::switch(
+                    "git-stash-untracked",
+                    self.stash_include_untracked,
+                    &theme,
+                    {
+                        let panel = cx.entity().downgrade();
+                        move |_, cx| {
+                            let _ = panel.update(cx, |this, cx| {
+                                this.stash_include_untracked = !this.stash_include_untracked;
+                                cx.notify();
+                            });
+                        }
+                    },
+                ))
                 .child(
                     div()
+                        .id("git-stash-untracked-label")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.stash_include_untracked = !this.stash_include_untracked;
+                            cx.notify();
+                        }))
                         .text_size(TextSize::Small.px(&theme))
                         .text_color(theme.text_secondary)
                         .child(tr!("git_panel.include_untracked_files")),
@@ -8694,29 +8818,24 @@ impl GitPanel {
         });
         div()
             .flex_none()
-            .px(DynamicSpacing::Base12.px(&theme))
-            .pt(DynamicSpacing::Base12.px(&theme))
+            .px(DynamicSpacing::Base16.px(&theme))
+            .pt(DynamicSpacing::Base16.px(&theme))
             .child(
                 div()
                     .debug_selector(|| "git-stash-form".into())
-                    .p(DynamicSpacing::Base12.px(&theme))
+                    .p(DynamicSpacing::Base16.px(&theme))
                     .rounded(crate::theme::tokens::panel::RADIUS.px(&theme))
                     .border_1()
                     .border_color(theme.hairline_subtle())
                     .bg(theme.page_fill(theme.surface_elevated))
                     .flex()
                     .flex_col()
-                    .gap(DynamicSpacing::Base08.px(&theme))
+                    .gap(DynamicSpacing::Base12.px(&theme))
                     .on_action(cx.listener(|this, _: &crate::PickerConfirm, _, cx| {
                         this.stash_push_from_form(cx)
                     }))
                     .when(local, |form| {
-                        form.child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .child(self.stash_message.clone()),
-                        )
+                        form.child(div().w_full().min_w_0().child(self.stash_message.clone()))
                     })
                     .child(
                         div()
@@ -8981,7 +9100,8 @@ impl GitPanel {
     }
 
     fn history_tab(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let split = history_split(self.page_width);
+        let column = GitTab::History.column_width(self.page_width);
+        let split = column.is_some();
         let mut body = div().flex_1().min_h_0().flex().flex_col();
         if let Some(error) = &self.history_error {
             body = body.child(empty_note(
@@ -9110,7 +9230,7 @@ impl GitPanel {
             ));
             body = body.child(list);
         }
-        if split {
+        if let Some(column) = column {
             // The Cape design: the commit list and the open commit as two
             // cards on the page.
             return div()
@@ -9124,7 +9244,7 @@ impl GitPanel {
                 .child(
                     div()
                         .debug_selector(|| "git-history-column".into())
-                        .w(px(HISTORY_LIST_W))
+                        .w(column)
                         .flex_none()
                         .min_h_0()
                         .flex()
@@ -9158,31 +9278,50 @@ impl GitPanel {
             .into_any_element()
     }
 
-    /// The History column's head: the message search, then the filter chips
-    /// (all branches, and the author or path a row or file put there).
+    /// Keep the branch toggle beside search until active filters need their own row.
     fn history_search_bar(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let inline = !self.history_filter.is_active();
         div()
             .flex_none()
             .flex()
             .flex_col()
-            .on_action(cx.listener(|this, _: &crate::PickerConfirm, _, cx| {
-                this.apply_history_search(cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &crate::PickerConfirm, _, cx| this.apply_history_search(cx)),
+            )
             .child(
                 div()
                     .flex()
-                    .px(DynamicSpacing::Base12.px(&theme))
-                    .pt(DynamicSpacing::Base12.px(&theme))
+                    .items_center()
+                    .gap(DynamicSpacing::Base08.px(&theme))
+                    .px(DynamicSpacing::Base16.px(&theme))
+                    .pt(DynamicSpacing::Base16.px(&theme))
+                    .pb(DynamicSpacing::Base08.px(&theme))
                     .child(filter_field(
-                    theme,
-                    self.history_search.clone(),
-                    "git-history-search",
-                    "git_panel.search",
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.apply_history_search(cx)),
-                )),
+                        theme,
+                        self.history_search.clone(),
+                        "git-history-search",
+                        "git_panel.search",
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.apply_history_search(cx)),
+                    ))
+                    .when(inline, |row| {
+                        row.child(self.history_branch_toggle(theme, cx))
+                    }),
             )
-            .child(self.history_filter_bar(DynamicSpacing::Base12.px(&theme), theme, cx))
+            .when(!inline, |bar| {
+                bar.child(self.history_filter_bar(DynamicSpacing::Base16.px(&theme), theme, cx))
+            })
             .into_any_element()
+    }
+
+    fn history_branch_toggle(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        filter_toggle_chip(
+            "git-filter-all",
+            &tr!("git_panel.all_branches"),
+            Some("icons/branch.svg"),
+            self.history_filter.all_branches,
+            theme,
+            cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_all_branches(cx)),
+        )
     }
 
     /// The History detail card: the open commit's hash, author and date over
@@ -9302,14 +9441,7 @@ impl GitPanel {
             .flex()
             .items_center()
             .gap(DynamicSpacing::Base06.px(&theme))
-            .child(filter_toggle_chip(
-                "git-filter-all",
-                &tr!("git_panel.all_branches"),
-                Some("icons/branch.svg"),
-                filter.all_branches,
-                theme,
-                cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_all_branches(cx)),
-            ));
+            .child(self.history_branch_toggle(theme, cx));
         if let Some(author) = filter.author.clone() {
             bar = bar.child(filter_chip(
                 "git-filter-author",
@@ -10167,11 +10299,13 @@ impl GitPanel {
             Some(label) => tr!("git_panel.label_chip", name = label),
             None => tr!("git_panel.label_filter"),
         };
+        let inline = self.inline_github_filters(theme);
         let states = div()
             .debug_selector(|| "github-filter-states".into())
             .px(DynamicSpacing::Base08.px(&theme))
             .pt(DynamicSpacing::Base08.px(&theme))
             .pb(DynamicSpacing::Base04.px(&theme))
+            .when(inline, |row| row.py(px(0.)).flex_none())
             .flex()
             .flex_wrap()
             .items_center()
@@ -10196,7 +10330,9 @@ impl GitPanel {
                 }),
             )
             .child(div().flex_1())
-            .child(self.mine_chip(GithubMenu::IssueMine, self.issue_filter.mine, theme, cx));
+            .when(!inline, |row| {
+                row.child(self.mine_chip(GithubMenu::IssueMine, self.issue_filter.mine, theme, cx))
+            });
         let compact = compact_github_tools(self.page_width, self.github_list_width);
         let label_trigger = github_label_filter_button(
             "git-issue-label-filter",
@@ -10213,6 +10349,9 @@ impl GitPanel {
             .debug_selector(|| "github-filter-tools".into())
             .px(DynamicSpacing::Base08.px(&theme))
             .pb(DynamicSpacing::Base08.px(&theme))
+            .when(inline, |row| {
+                row.pb(px(0.)).flex_1().min_w(theme.ui_px(190.))
+            })
             .flex()
             .flex_wrap()
             .items_center()
@@ -10234,22 +10373,29 @@ impl GitPanel {
                     cx.listener(|this, _: &ClickEvent, _, cx| this.clear_issue_filter(cx)),
                 )
             }))
-            .child(github_create_button(
-                "git-issue-new",
-                &tr!("git_panel.new_issue"),
-                compact,
-                self.issue_busy,
-                theme,
-                cx.listener(|this, _: &ClickEvent, _, cx| this.open_issue_new(cx)),
-            ));
+            .when(!self.github_title_actions(), |tools| {
+                tools.child(github_create_button(
+                    "git-issue-new",
+                    &tr!("git_panel.new_issue"),
+                    compact,
+                    self.issue_busy,
+                    theme,
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.open_issue_new(cx)),
+                ))
+            });
         div()
             .id("git-issue-filters")
             .debug_selector(|| "github-filter-bar".into())
             .flex_none()
-            .border_b_1()
-            .border_color(theme.hairline())
             .flex()
-            .flex_col()
+            .when(!inline, |bar| {
+                bar.flex_col().border_b_1().border_color(theme.hairline())
+            })
+            .when(inline, |bar| {
+                bar.flex_wrap()
+                    .items_center()
+                    .py(DynamicSpacing::Base12.px(&theme))
+            })
             .child(states)
             .child(tools)
             .into_any_element()
@@ -10890,11 +11036,13 @@ impl GitPanel {
             gh::PrState::Merged => "git-prs-merged",
             gh::PrState::All => "git-prs-all",
         };
+        let inline = self.inline_github_filters(theme);
         let states = div()
             .debug_selector(|| "github-filter-states".into())
             .px(DynamicSpacing::Base08.px(&theme))
             .pt(DynamicSpacing::Base08.px(&theme))
             .pb(DynamicSpacing::Base04.px(&theme))
+            .when(inline, |row| row.py(px(0.)).flex_none())
             .flex()
             .flex_wrap()
             .items_center()
@@ -10922,12 +11070,17 @@ impl GitPanel {
             // Whose pull requests: with the states, so the search row keeps
             // its width in a narrow pane.
             .child(div().flex_1())
-            .child(self.mine_chip(GithubMenu::PullMine, self.pr_filter.mine, theme, cx));
+            .when(!inline, |row| {
+                row.child(self.mine_chip(GithubMenu::PullMine, self.pr_filter.mine, theme, cx))
+            });
         let compact = compact_github_tools(self.page_width, self.github_list_width);
         let tools = div()
             .debug_selector(|| "github-filter-tools".into())
             .px(DynamicSpacing::Base08.px(&theme))
             .pb(DynamicSpacing::Base08.px(&theme))
+            .when(inline, |row| {
+                row.pb(px(0.)).flex_1().min_w(theme.ui_px(190.))
+            })
             .flex()
             .flex_wrap()
             .items_center()
@@ -10950,22 +11103,29 @@ impl GitPanel {
                     }),
                 )
             }))
-            .child(github_create_button(
-                "git-pr-new",
-                &tr!("git_panel.new_pull"),
-                compact,
-                self.pr_busy,
-                theme,
-                cx.listener(|this, _: &ClickEvent, _, cx| this.open_pull_new(cx)),
-            ));
+            .when(!self.github_title_actions(), |tools| {
+                tools.child(github_create_button(
+                    "git-pr-new",
+                    &tr!("git_panel.new_pull"),
+                    compact,
+                    self.pr_busy,
+                    theme,
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.open_pull_new(cx)),
+                ))
+            });
         div()
             .id("git-pr-filters")
             .debug_selector(|| "github-filter-bar".into())
             .flex_none()
-            .border_b_1()
-            .border_color(theme.hairline())
             .flex()
-            .flex_col()
+            .when(!inline, |bar| {
+                bar.flex_col().border_b_1().border_color(theme.hairline())
+            })
+            .when(inline, |bar| {
+                bar.flex_wrap()
+                    .items_center()
+                    .py(DynamicSpacing::Base12.px(&theme))
+            })
             .child(states)
             .child(tools)
             .into_any_element()
@@ -12752,7 +12912,7 @@ impl Render for GitPanel {
                 .min_w_0()
                 .min_h_0()
                 .h_full()
-                .bg(theme.page_canvas())
+                .bg(theme.page_fill(theme.surface))
                 .font_family(theme::ui_font_family())
                 .flex()
                 .flex_col()
@@ -12789,7 +12949,7 @@ impl Render for GitPanel {
             .min_w_0()
             .min_h_0()
             .h_full()
-            .bg(theme.page_canvas())
+            .bg(theme.page_fill(theme.surface))
             .font_family(theme::ui_font_family())
             .flex()
             .flex_col()
@@ -12811,29 +12971,29 @@ impl Render for GitPanel {
     }
 }
 
-/// The Changes column's width: the commit box and the changed-file list.
-const CHANGES_LIST_W: f32 = 360.;
-/// The gaps around and between the Changes tab's two cards: 8px each side
-/// and 8px between.
-const CHANGES_GUTTERS: f32 = 24.;
-/// Below this page width the Changes tab stacks the diff over the commit
-/// bar; above it the column card stands beside a diff card at least 420px
-/// wide.
-const CHANGES_SPLIT_MIN_W: f32 = CHANGES_LIST_W + CHANGES_GUTTERS + 420.;
+/// Two 8px margins and the gap between the cards.
+const CARD_GUTTERS: f32 = 24.;
 
-/// Whether the Changes tab puts its commit box and file list in a column
-/// beside the diff. A clean tree has nothing to list or commit, so it keeps
-/// the full-width diff browser and its one-row sync status.
-/// Actions' run column in its two-card layout, and the jobs column inside
-/// the run card.
-const RUNS_LIST_W: f32 = 400.;
+impl GitTab {
+    /// Shrink the Cape list only as far as its controls allow before stacking.
+    fn column_width(self, page: Pixels) -> Option<Pixels> {
+        let (minimum, preferred, detail) = match self {
+            Self::Changes => (360., 400., 420.),
+            Self::History => (420., 480., 420.),
+            Self::Stashes => (360., 420., 420.),
+            Self::Actions => (400., 460., 520.),
+            // Graph fills the page; Issues and Pulls have a draggable divider.
+            Self::Graph | Self::Issues | Self::Pulls => return None,
+        };
+        let available = page - px(CARD_GUTTERS + detail);
+        (available >= px(minimum)).then(|| available.min(px(preferred)))
+    }
+}
+
+/// Jobs column inside the run card.
 const RUN_JOBS_W: f32 = 220.;
 /// How much of a job's log the detail reads: its end, where a failure is.
 const RUN_LOG_BYTES: usize = 48 * 1024;
-
-fn runs_split(width: Pixels) -> bool {
-    width >= px(RUNS_LIST_W + 24. + 520.)
-}
 
 /// An RFC 3339 time as Unix seconds, or 0 when it does not parse.
 fn rfc3339_seconds(at: &str) -> i64 {
@@ -13012,13 +13172,6 @@ fn run_list_row(
     list_row(row, name, RowState::of(selected, false), &theme)
 }
 
-/// Stashes' column in its two-card layout.
-const STASH_LIST_W: f32 = 360.;
-
-fn stashes_split(width: Pixels) -> bool {
-    width >= px(STASH_LIST_W + 24. + 420.)
-}
-
 /// One stash in the Stashes column: its name, then its ref, branch and age.
 fn stash_list_row(
     stash: &git_ops::StashEntry,
@@ -13153,16 +13306,6 @@ fn diff_block(file: &gh::PrDiffFile, theme: Theme) -> AnyElement {
     rows.into_any_element()
 }
 
-/// History's commit column in its two-card layout.
-const HISTORY_LIST_W: f32 = 420.;
-/// The narrowest page that splits History: the column, its gutters, and a
-/// detail card wide enough to read.
-const HISTORY_SPLIT_MIN_W: f32 = HISTORY_LIST_W + 24. + 420.;
-
-fn history_split(width: Pixels) -> bool {
-    width >= px(HISTORY_SPLIT_MIN_W)
-}
-
 /// The day section a commit falls in, counted in local calendar days: Today,
 /// Yesterday, then the date. `None` when git gave no time.
 fn history_day_label(timestamp: i64, now: chrono::DateTime<chrono::Local>) -> Option<String> {
@@ -13270,18 +13413,14 @@ fn history_list_row(
     list_row(element, row_name, RowState::of(selected, cursor), &theme)
 }
 
-fn changes_split(width: Pixels, has_changes: bool) -> bool {
-    has_changes && width >= px(CHANGES_SPLIT_MIN_W)
-}
-
 /// A status letter in its semantic ink: the letter is the signal, the
 /// colour only reinforces it.
 fn status_letter(badge: char, theme: Theme) -> AnyElement {
     div()
-        .w(px(14.))
+        .w(theme.ui_px(16.))
         .flex_none()
         .text_align(gpui::TextAlign::Center)
-        .text_size(TextSize::Small.px(&theme))
+        .text_size(theme.ui_px(11.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(status_color(badge, theme))
         .child(badge.to_string())
@@ -13296,7 +13435,7 @@ fn line_delta(additions: u64, deletions: u64, theme: Theme) -> AnyElement {
         .flex()
         .items_center()
         .gap(DynamicSpacing::Base06.px(&theme))
-        .text_size(TextSize::Small.px(&theme))
+        .text_size(theme.ui_px(11.5))
         .children((additions > 0).then(|| {
             div()
                 .text_color(theme.success)
@@ -15633,13 +15772,13 @@ fn commit_card(row: AnyElement, details: AnyElement, theme: Theme) -> AnyElement
 /// The lane gutter for a graph `lanes` wide. Every row takes the widest
 /// row's gutter so subjects line up in the Commit column.
 fn graph_gutter_width(lanes: usize) -> f32 {
-    LANE_PADDING * 2. + LANE_WIDTH * lanes.max(1) as f32
+    (LANE_PADDING * 2. + LANE_WIDTH * lanes.max(1) as f32).max(108.)
 }
 
 /// Graph's fixed table columns, right of the commit column.
-const GRAPH_AUTHOR_W: f32 = 150.;
-const GRAPH_DATE_W: f32 = 110.;
-const GRAPH_HASH_W: f32 = 72.;
+const GRAPH_AUTHOR_W: f32 = 170.;
+const GRAPH_DATE_W: f32 = 120.;
+const GRAPH_HASH_W: f32 = 84.;
 
 /// The Graph table's column labels, inset like the rows so each label sits
 /// over its column.
@@ -15661,11 +15800,11 @@ fn graph_table_header(lanes: usize, theme: Theme) -> AnyElement {
         .flex_none()
         .h(px(36.))
         .mx(DynamicSpacing::Base12.px(&theme))
-        .pl(px(graph_gutter_width(lanes)))
+        .pl(px(graph_gutter_width(lanes) + 12.))
         .pr(DynamicSpacing::Base12.px(&theme))
         .flex()
         .items_center()
-        .gap(DynamicSpacing::Base12.px(&theme))
+        .gap_0()
         .border_b_1()
         .border_color(theme.hairline_subtle())
         .child(label(tr!("git_panel.detail_commit"), None, false))
@@ -15711,9 +15850,10 @@ fn graph_row(
         .pr(DynamicSpacing::Base12.px(&theme))
         .flex()
         .items_center()
-        .gap(DynamicSpacing::Base12.px(&theme))
+        .gap_0()
         .on_click(listener)
         .child(graph_gutter(row, lanes, theme))
+        .child(div().w(px(12.)).flex_none())
         .child(
             div()
                 .flex_1()
@@ -15735,6 +15875,7 @@ fn graph_row(
                         .truncate()
                         .text_color(theme.text_primary)
                         .when(selected, |subject| subject.font_weight(FontWeight::MEDIUM))
+                        .text_size(theme.ui_px(13.))
                         .child(commit.subject.clone()),
                 ),
         )
@@ -16046,8 +16187,16 @@ fn section_title(label: &str, count: usize, theme: Theme) -> AnyElement {
     div()
         .flex()
         .items_center()
-        .gap(DynamicSpacing::Base06.px(&theme))
-        .child(crate::ui::style::text::section_label(label, &theme))
+        .gap(DynamicSpacing::Base08.px(&theme))
+        .flex_none()
+        .child(
+            div()
+                .flex_none()
+                .text_size(TextSize::XSmall.px(&theme))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text_muted)
+                .child(label.to_uppercase()),
+        )
         .child(crate::ui::style::text::section_count(count, &theme))
         .into_any_element()
 }
@@ -16169,7 +16318,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn only_uncommitted_work_opens_the_commit_message_editor(cx: &mut gpui::TestAppContext) {
+    fn stacked_bar_only_opens_the_editor_for_uncommitted_work(cx: &mut gpui::TestAppContext) {
         // Every clean-tree state — in sync, push, publish, pull, diverged — is
         // one status row as tall as the tab strip, with no message field.
         for ahead_behind in [Some((0, 0)), Some((2, 0)), None, Some((0, 3)), Some((2, 3))] {
@@ -16269,14 +16418,19 @@ mod tests {
         let column = cx
             .debug_bounds("git-changes-column")
             .expect("a wide page with changes splits");
-        assert_eq!(column.size.width, px(CHANGES_LIST_W));
+        assert_eq!(column.size.width, px(400.));
         let commit_box = cx.debug_bounds("git-commit-box").expect("commit box");
         assert!(
             column.contains(&commit_box.origin) && commit_box.top() < column.top() + px(40.),
             "the commit box opens the column: {commit_box:?} in {column:?}"
         );
-        let actions = cx.debug_bounds("git-commit-actions").expect("commit actions");
-        assert!(actions.top() >= commit_box.bottom(), "commit actions sit under the box");
+        let actions = cx
+            .debug_bounds("git-commit-actions")
+            .expect("commit actions");
+        assert_eq!(commit_box.left() - column.left(), px(17.));
+        assert_eq!(commit_box.size.height, px(144.));
+        assert_eq!(actions.top() - commit_box.bottom(), px(10.));
+        assert_eq!(actions.size.height, px(32.));
         let staged = cx
             .debug_bounds("git-change-row-staged-src/lib.rs")
             .expect("staged row");
@@ -16288,7 +16442,11 @@ mod tests {
             .expect("untracked row");
         assert!(staged.top() >= actions.bottom(), "the list follows the commit actions");
         assert!(staged.bottom() <= changed.top() && changed.bottom() <= untracked.top());
-        assert!(column.contains(&staged.origin));
+        assert_eq!(staged.top() - column.top(), px(254.));
+        assert_eq!(staged.left() - column.left(), px(9.));
+        assert_eq!(column.right() - staged.right(), px(9.));
+        assert_eq!(staged.size.height, px(32.));
+        assert_eq!(untracked.top(), changed.bottom());
         // Two cards: the column inset from the page edge, the diff card to
         // its right across an 8px gutter, filling the rest of the page.
         let diff = cx.debug_bounds("git-changes-diff").expect("diff card");
@@ -16297,20 +16455,34 @@ mod tests {
         assert_eq!(diff.right(), px(1100. - 8.));
     }
 
+    #[test]
+    fn actions_column_reserves_room_for_the_job_log() {
+        assert_eq!(GitTab::Actions.column_width(px(1440.)), Some(px(460.)));
+        assert_eq!(GitTab::Actions.column_width(px(944.)), Some(px(400.)));
+        assert_eq!(GitTab::Actions.column_width(px(943.)), None);
+    }
+
     #[gpui::test]
-    fn a_narrow_page_or_a_clean_tree_keeps_the_stacked_changes_tab(
+    fn changes_layout_depends_on_width_not_worktree_state(
         cx: &mut gpui::TestAppContext,
     ) {
         // Too narrow for a 420px diff beside the column.
-        let narrow = changes_tab_at(cx, CHANGES_SPLIT_MIN_W - 1., |panel| {
+        let narrow = changes_tab_at(cx, 803., |panel| {
             panel.unstaged = vec![change("README.md", ' ', 'M')];
         });
         assert!(narrow.debug_bounds("git-changes-column").is_none());
         assert!(narrow.debug_bounds("git-commit-box").is_some(), "the commit bar stays");
-        // Nothing to list or commit: the one-row sync status, full width.
+        // A clean checkout keeps the editor and the sync actions in separate cards.
         let clean = changes_tab_at(cx, 1100., |panel| panel.ahead_behind = Some((0, 0)));
-        assert!(clean.debug_bounds("git-changes-column").is_none());
-        assert!(clean.debug_bounds("git-sync-status").is_some());
+        let column = clean.debug_bounds("git-changes-column").expect("clean column");
+        assert_eq!(column.size.width, px(400.));
+        assert!(column.contains(&clean.debug_bounds("git-commit-box").unwrap().origin));
+        let diff = clean.debug_bounds("git-changes-diff").expect("diff");
+        assert!(diff.contains(&clean.debug_bounds("git-sync-status").unwrap().origin));
+
+        let compact = changes_tab_at(cx, 804., |_| {});
+        assert_eq!(compact.debug_bounds("git-changes-column").unwrap().size.width, px(360.));
+        assert_eq!(compact.debug_bounds("git-changes-diff").unwrap().size.width, px(420.));
     }
 
     #[gpui::test]
@@ -16460,7 +16632,7 @@ mod tests {
             .debug_bounds("git-history-column")
             .expect("a wide page splits History");
         let detail = cx.debug_bounds("git-history-detail").expect("detail card");
-        assert_eq!(column.size.width, px(HISTORY_LIST_W));
+        assert_eq!(column.size.width, px(480.));
         assert_eq!(column.left(), px(8.));
         assert_eq!(detail.left() - column.right(), px(8.));
         assert_eq!(detail.right(), px(1100. - 8.));
@@ -16616,7 +16788,7 @@ mod tests {
             .debug_bounds("git-stashes-column")
             .expect("a wide page splits Stashes");
         let detail = cx.debug_bounds("git-stashes-detail").expect("detail card");
-        assert_eq!(column.size.width, px(STASH_LIST_W));
+        assert_eq!(column.size.width, px(420.));
         assert_eq!(detail.left() - column.right(), px(8.));
         let form = cx.debug_bounds("git-stash-form").expect("stash form");
         assert!(column.contains(&form.origin));
@@ -17243,6 +17415,35 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn wide_github_filters_share_one_row_with_search(cx: &mut gpui::TestAppContext) {
+        for (tab, kind) in [
+            (GitTab::Issues, GithubToolbarKind::Issues),
+            (GitTab::Pulls, GithubToolbarKind::Pulls),
+        ] {
+            let cx = cx.add_empty_window();
+            let panel = cx.update(|_, cx| {
+                cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit));
+                cx.new(GitPanel::new)
+            });
+            panel.update(cx, |panel, _| {
+                panel.tab = tab;
+                panel.gh_authenticated = true;
+                panel.page_width = px(1440.);
+                panel.github_list_width = px(460.);
+            });
+            let _ = cx.draw(point(px(0.), px(0.)), size(px(458.), px(480.)), |_, cx| {
+                cx.new(|_| GithubToolbarProbe { panel, kind })
+                    .into_element()
+            });
+            let states = cx.debug_bounds("github-filter-states").unwrap();
+            let search = cx.debug_bounds("github-search-field").unwrap();
+            assert!(states.right() <= search.left() && states.bottom() > search.top());
+            assert!(search.size.width >= px(120.));
+            assert!(cx.debug_bounds("github-create").is_none());
+        }
+    }
+
     /// Every tool stays inside its pane, with wrapping reserved for whole
     /// controls rather than clipped search text or an unreachable Create.
     #[gpui::test]
@@ -17825,7 +18026,7 @@ mod tests {
         let list = cx.debug_bounds("github-split-list").unwrap();
         let handle = cx.debug_bounds("github-split-handle").unwrap();
         let detail = cx.debug_bounds("github-split-detail").unwrap();
-        assert_eq!(list.size.width, px(GITHUB_LIST_DEFAULT_W));
+        assert_eq!(list.size.width, px(460.));
         assert_eq!(handle.size.width, px(GITHUB_LIST_HANDLE_W));
         assert_eq!(
             detail.size.width,
@@ -17893,17 +18094,17 @@ mod tests {
         // A width the user picked survives a page that can afford it.
         assert_eq!(github_list_pane_width(px(1400.), px(320.)), px(320.));
         // The ceiling is the panel maximum, or page - 400 when that is smaller.
-        assert_eq!(github_list_pane_width(px(1400.), px(600.)), px(420.));
+        assert_eq!(github_list_pane_width(px(1400.), px(600.)), px(460.));
         // 800 - (400 detail + 8 gutter + 16 page gutters) leaves 376.
         assert_eq!(github_list_pane_width(px(800.), px(420.)), px(376.));
         assert_eq!(github_list_pane_width(px(824.), px(420.)), px(400.));
         // The floor holds even when the page cannot afford the detail reserve.
         assert_eq!(github_list_pane_width(px(700.), px(100.)), px(240.));
         assert_eq!(github_list_pane_width(px(0.), px(320.)), px(240.));
-        // The default is inside the bounds the split view can render.
+        // The preferred Cape width yields to the detail reserve.
         assert_eq!(
             github_list_pane_width(px(800.), px(GITHUB_LIST_DEFAULT_W)),
-            px(GITHUB_LIST_DEFAULT_W)
+            px(376.)
         );
     }
 

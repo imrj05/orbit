@@ -2242,6 +2242,11 @@ impl OrbitApp {
 
     /// Open the Git card (Changes / History / Graph) and load it.
     pub(super) fn open_git(&mut self, cx: &mut Context<Self>) {
+        if !self.git_open {
+            self.git_sidebar_visible = false;
+            self.sidebar_cursor = None;
+            self.clear_session_card(cx);
+        }
         self.git_open = true;
         // One main-area feature at a time.
         self.usage_open = false;
@@ -3866,20 +3871,40 @@ impl OrbitApp {
         cx.notify();
     }
 
+    /// Git opens full width. Its sidebar toggle never changes the saved chat layout.
+    pub(super) fn active_sidebar_visible(&self) -> bool {
+        if self.git_open && !self.settings_open {
+            self.git_sidebar_visible
+        } else {
+            self.sidebar_visible
+        }
+    }
+
+    pub(super) fn set_active_sidebar_visible(&mut self, visible: bool) {
+        if self.git_open && !self.settings_open {
+            self.git_sidebar_visible = visible;
+        } else {
+            self.sidebar_visible = visible;
+        }
+    }
+
     /// Flip the sessions sidebar. The render drives its slide from the panel's
     /// own open state (`motion::panel::slide`), so the change is all this has to
     /// commit. Hiding the sidebar while it holds keyboard focus hands focus back
     /// to the composer — a clipped column must never swallow typing.
     pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let had_focus = window.focused(cx) == Some(self.sidebar_focus.clone());
-        self.sidebar_visible = !self.sidebar_visible;
-        if !self.sidebar_visible {
+        let visible = !self.active_sidebar_visible();
+        self.set_active_sidebar_visible(visible);
+        if !visible {
             self.sidebar_cursor = None;
             if had_focus {
                 window.focus(&self.input.read(cx).focus_handle(cx), cx);
             }
         }
-        self.record_arrangement(cx);
+        if !self.git_open || self.settings_open {
+            self.record_arrangement(cx);
+        }
     }
 
     /// The clean top-bar chip: flip the right dock, opening Review. The dirty

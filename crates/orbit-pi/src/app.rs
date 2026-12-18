@@ -1351,6 +1351,7 @@ pub struct OrbitApp {
     child_logs: HashMap<PathBuf, crate::subagent_log::ChildLog>,
     /// Whether the Git page replaces the chat area.
     git_open: bool,
+    git_sidebar_visible: bool,
     /// The full-page Git panel (tabs + commit bar).
     git_panel: Entity<GitPanel>,
     /// Whether the Usage page replaces the chat area.
@@ -3165,6 +3166,7 @@ impl OrbitApp {
             right_dock_scroll: ScrollHandle::new(),
             child_logs: HashMap::new(),
             git_open: false,
+            git_sidebar_visible: false,
             git_panel: git_panel.clone(),
             usage_open: false,
             usage: usage.clone(),

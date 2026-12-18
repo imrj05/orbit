@@ -2214,6 +2214,8 @@ impl SidePane {
         let row = cell * self.content_cells.max(1) as f32 + px(diff_gutter_width() + 22.);
         if self.split {
             row * 2. + px(1.)
+        } else if self.single_file {
+            row + px(diff_gutter_width())
         } else {
             row
         }
@@ -2498,7 +2500,9 @@ impl SidePane {
                 div().h(px(0.)).into_any_element()
             }
             LineKind::Gap(gap) => self.render_gap(index, gap.clone(), theme, cx),
-            LineKind::HunkHeader => render_hunk_header(&line.content, theme, self.wrap),
+            LineKind::HunkHeader => {
+                render_hunk_header(&line.content, theme, self.wrap, self.single_file)
+            }
             LineKind::Meta => match self.image_previews.get(&line.file_index) {
                 // A binary image: its pictures instead of "Binary file changed".
                 Some(preview) => crate::diff_view::render_image_preview(preview, theme),
@@ -2506,7 +2510,7 @@ impl SidePane {
             },
             LineKind::Context | LineKind::Addition | LineKind::Deletion => {
                 if !self.split {
-                    return render_code_row(line, theme, self.wrap);
+                    return render_code_row(line, theme, self.wrap, self.single_file);
                 }
                 if self
                     .split_pairing
@@ -3896,6 +3900,38 @@ mod tests {
                 assert!(pane.split);
             });
         });
+    }
+
+    #[gpui::test]
+    fn changes_unified_diff_reserves_both_number_columns(cx: &mut gpui::TestAppContext) {
+        let theme = Theme::for_id(ThemeId::Orbit);
+        cx.update(|cx| cx.set_global(theme));
+        let cx = cx.add_empty_window();
+        let pane = cx.update(|window, cx| {
+            let pane = cx.new(SidePane::new);
+            pane.update(cx, |pane, cx| {
+                pane.open = true;
+                pane.set_embedded(true, cx);
+                pane.set_available_width(px(900.), cx);
+                pane.set_split(false, cx);
+                pane.apply_snapshot(crate::review::parse_collected(
+                    Source::Uncommitted,
+                    "1\t1\tsrc/lib.rs\n",
+                    &gap_patch(),
+                    true,
+                ));
+                let before = pane.unwrapped_content_width(window, theme);
+                pane.set_single_file(true, cx);
+                assert_eq!(pane.unwrapped_content_width(window, theme) - before, px(52.));
+            });
+            pane
+        });
+        let _ = cx.draw(point(px(0.), px(0.)), gpui::size(px(900.), px(800.)), |_, _| {
+            div().size_full().flex().flex_col().child(pane.clone())
+        });
+        let numbers = cx.debug_bounds("git-line-numbers").expect("paired gutter");
+        assert_eq!(numbers.size.width, px(104.));
+        assert_eq!(numbers.size.height, px(22.));
     }
 
     #[gpui::test]

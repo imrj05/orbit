@@ -62,6 +62,8 @@ pub(crate) enum DiffGutter {
     /// A right-aligned line number, `width` wide, with a hairline after it
     /// when `divider` (Review's unified rows; a split half has none).
     Number { width: Pixels, divider: bool },
+    /// Two revision numbers, with alignment and padding inside each cell.
+    Pair { width: Pixels },
     /// A centred `+` / `−` marker, `width` wide (the transcript's edit
     /// diffs, which have no line numbers).
     Marker { width: Pixels },
@@ -138,6 +140,11 @@ impl DiffRow {
                 .when(divider, |gutter| {
                     gutter.border_r_1().border_color(theme.hairline())
                 }),
+            DiffGutter::Pair { width } => div()
+                .debug_selector(|| "git-line-numbers".into())
+                .w(width)
+                .min_h(self.min_h)
+                .flex_none(),
             DiffGutter::Marker { width } => div()
                 .w(width)
                 .flex_none()
@@ -145,7 +152,7 @@ impl DiffRow {
                 .items_start()
                 .justify_center(),
         };
-        let numbered = matches!(self.gutter, DiffGutter::Number { .. });
+        let numbered = !matches!(self.gutter, DiffGutter::Marker { .. });
         let body = div()
             .min_h(self.min_h)
             .min_w_0()

@@ -6113,9 +6113,7 @@ impl OrbitApp {
         if self.settings_open {
             return;
         }
-        if !self.sidebar_visible {
-            self.sidebar_visible = true;
-        }
+        self.set_active_sidebar_visible(true);
         self.clear_session_card(cx);
         let rows = self.sidebar_rows_for_nav();
         self.sidebar_cursor =
@@ -6301,7 +6299,7 @@ impl OrbitApp {
     /// selected the row — this mirrors the condition in [`render_side_row`].
     fn session_preview_showing(&self) -> bool {
         self.session_card.is_some()
-            || (self.sidebar_visible
+            || (self.active_sidebar_visible()
                 && self.sidebar_cursor.is_some()
                 && !self.sidebar_sort_menu
                 && !self.sidebar_show_menu
@@ -6610,9 +6608,7 @@ impl OrbitApp {
             return;
         };
         let session = sessions[session_ix].clone();
-        if !self.sidebar_visible {
-            self.sidebar_visible = true;
-        }
+        self.set_active_sidebar_visible(true);
         let visible_sessions = self.sidebar_sessions_filtered();
         let visible_ix = visible_sessions.iter().position(|item| item.path == path);
         let rows = self.sidebar_rows(&visible_sessions, &crate::pins::all().paths());

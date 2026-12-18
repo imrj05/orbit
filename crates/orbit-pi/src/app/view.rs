@@ -508,7 +508,11 @@ impl Render for OrbitApp {
             crate::motion::panel::settle(crate::motion::panel::SIDEBAR, true);
         }
         self.pane_full_last = pane_full;
-        let sidebar_shown = sidebar_shows(self.sidebar_visible, self.settings_open, viewport.width);
+        let sidebar_shown = sidebar_shows(
+            self.active_sidebar_visible(),
+            self.settings_open,
+            viewport.width,
+        );
 
         // Bottom terminal panel. The chat branch is what renders it, so the
         // full-page surfaces (settings / Git / Usage) hide it by construction;
@@ -526,20 +530,6 @@ impl Render for OrbitApp {
         // docks keep their place — it is the column, not the window.
         // `terminal_visible` already covers the surfaces that hide the panel.
         let terminal_full = terminal_visible && self.terminal_panel.read(cx).is_full_width();
-        // The embedded Review browser on the Git page's Changes tab lays out
-        // against the page width, so its stats and tree follow the column.
-        let git_review_width = viewport.width
-            - if sidebar_shown {
-                self.sidebar_width
-            } else {
-                px(0.)
-            };
-        // Leading inset the full-window pages (Git/Usage/Files) give their
-        // headers while the sidebar is collapsed. They now sit in a card below
-        // the top bar, so they only need the normal page padding — which is
-        // already their default; nothing to sync per frame.
-        self.git_panel
-            .update(cx, |panel, cx| panel.set_review_width(git_review_width, cx));
         // The folder picker was sized when it opened; a resize or a dock
         // toggled while it is open must not leave it wider than the column it
         // hangs under, or narrower than it needs to be.
@@ -588,6 +578,23 @@ impl Render for OrbitApp {
             px(0.)
         };
         let main_width = self.main_area_width(window, cx);
+        // Git owns its gutters. Keep the workspace frame when sharing the
+        // window with a dock or sidebar so their resize handles still align.
+        let standalone_git = self.git_open
+            && !self.settings_open
+            && !self.setup_open
+            && self.dependencies_ready()
+            && !sidebar_shown
+            && main_width == viewport.width;
+        let git_width = if standalone_git {
+            main_width
+        } else {
+            main_width
+                - (DynamicSpacing::Base08.px(&theme) + crate::theme::tokens::BORDER_WIDTH) * 2.
+        };
+        self.git_panel.update(cx, |panel, cx| {
+            panel.set_review_width(git_width.max(px(0.)), cx)
+        });
         // The new-task page: no transcript yet. That one fact decides where the
         // composer sits, how wide it is, and whether the folder row above it
         // asks where the task runs (see `new_task`).
@@ -1310,7 +1317,7 @@ impl Render for OrbitApp {
                 // cluster drags the window.
                 let main_top_bar = {
                     let bar = div()
-                        .h(px(TOP_BAR_H))
+                        .h(px(if standalone_git { 48. } else { TOP_BAR_H }))
                         .flex_none()
                         .w_full()
                         .flex()
@@ -1396,15 +1403,19 @@ impl Render for OrbitApp {
                                 )
                             }
                         })
-                        .child(top_controls);
+                        .when(!standalone_git, |bar| bar.child(top_controls));
                     // The lead rides the sidebar's own slide instead of animating
                     // its own clock: `panel_slide` asks for the frames, so
                     // reading its progress here cannot drift from the panel.
                     let settled = if sidebar_shown { 1.0 } else { 0.0 };
                     let progress =
                         crate::motion::panel::progress(crate::motion::panel::SIDEBAR, settled);
-                    bar.pl(px(TITLEBAR_LEADING + (20. - TITLEBAR_LEADING) * progress))
-                        .into_any_element()
+                    let lead = if standalone_git {
+                        TRAFFIC_LIGHT_CLEARANCE + TITLEBAR_CONTROLS_LEAD
+                    } else {
+                        TITLEBAR_LEADING + (20. - TITLEBAR_LEADING) * progress
+                    };
+                    bar.pl(px(lead)).into_any_element()
                 };
                 let body: AnyElement = if pane_full {
                     // The expanded Review pane owns the page; the chat is not
@@ -1750,22 +1761,17 @@ impl Render for OrbitApp {
                 // moves a hairline inside the card, never this outline.
                 div()
                     .flex_1()
-                    .m(card_gap)
+                    .when(!standalone_git, |card| card.m(card_gap))
                     .flex()
                     .flex_col()
                     .min_w_0()
                     .min_h_0()
                     .relative()
-                    .rounded(panel::RADIUS.px(&theme))
-                    // The outline is the card's only edge against the canvas;
-                    // a pane under the top bar rounds the bottom corner it
-                    // reaches (`round_card_corners`), the top two are this
-                    // fill's own.
-                    .border_1()
-                    .border_color(theme.hairline())
-                    // The card stands on `surface`, a step off the canvas the
-                    // rail sits on. Under a full-window wallpaper this is the
-                    // column's translucent tint.
+                    .when(!standalone_git, |card| {
+                        card.rounded(panel::RADIUS.px(&theme))
+                            .border_1()
+                            .border_color(theme.hairline())
+                    })
                     .bg(theme.panel_fill(theme.surface))
                     // The sidebar's resize handle rides the gutter and its
                     // seam lies on the card's own left outline, so hovering
@@ -1813,6 +1819,20 @@ impl Render for OrbitApp {
                             .relative()
                             .child(if pane_full {
                                 div().into_any_element()
+                            } else if standalone_git {
+                                crate::motion::arrive(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .min_h_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(body),
+                                    "page-git",
+                                    &theme,
+                                    crate::theme::tokens::Motion::Layout,
+                                )
+                                .into_any_element()
                             } else if feature_open {
                                 // Which page owns the column, for the entrance's
                                 // identity: two destinations must not share one
@@ -1847,8 +1867,8 @@ impl Render for OrbitApp {
             })
             // ── titlebar controls ── a fixed overlay pinned just past the
             // macOS traffic lights, above both the sidebar and the main column.
-            // Shown on every surface except Settings, which owns its own nav
-            // column — including the Git/Usage pages when the sidebar is
+            // Standalone Git uses Back in this slot. Settings owns its own nav
+            // column — including the Usage page when the sidebar is
             // collapsed, so the toggle (and history arrows) stay reachable;
             // those pages inset their own headers to clear it. The controls
             // right-align inside the sidebar's strip when it is open (hugging
@@ -1859,7 +1879,7 @@ impl Render for OrbitApp {
             // is not itself a hitbox, so the drag strip beneath still drags the
             // window in the gaps between buttons while each button takes its
             // own clicks.
-            .children((!self.settings_open).then(|| {
+            .children((!self.settings_open && !standalone_git).then(|| {
                 let pinned = titlebar_controls_left(false, f32::from(self.sidebar_width));
                 let hugging = titlebar_controls_left(true, f32::from(self.sidebar_width));
                 let controls = div()
@@ -3038,11 +3058,13 @@ impl OrbitApp {
     pub(super) fn main_area_width(&self, window: &Window, cx: &App) -> Pixels {
         let viewport = window.viewport_size();
         let pane_open = self.sidepane.read(cx).is_open();
-        let pane_visible = pane_open
-            && !self.settings_open
-            && !self.usage_open
-            && self.dependencies_ready();
-        let sidebar_shown = sidebar_shows(self.sidebar_visible, self.settings_open, viewport.width);
+        let pane_visible =
+            pane_open && !self.settings_open && !self.usage_open && self.dependencies_ready();
+        let sidebar_shown = sidebar_shows(
+            self.active_sidebar_visible(),
+            self.settings_open,
+            viewport.width,
+        );
         let explorer_visible =
             self.project_panel.read(cx).is_open() && !self.settings_open && !pane_open;
         let explorer_width = if explorer_visible {
@@ -4173,7 +4195,8 @@ impl OrbitApp {
                 )
                 .block_mouse_except_scroll()
                 .tooltip({
-                    let label = commands::tooltip(CommandId::ToggleSidebar, self.sidebar_visible);
+                    let label =
+                        commands::tooltip(CommandId::ToggleSidebar, self.active_sidebar_visible());
                     move |_, cx| cx.new(|_| Tooltip::new(label.clone())).into()
                 })
                 .on_mouse_up(MouseButton::Left, cx.listener(Self::on_toggle_sidebar)),

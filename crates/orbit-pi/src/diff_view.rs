@@ -195,7 +195,23 @@ pub fn render_section_header(
         )
 }
 
-pub fn render_hunk_header(content: &str, theme: Theme, wrap: bool) -> AnyElement {
+pub fn render_hunk_header(content: &str, theme: Theme, wrap: bool, single_file: bool) -> AnyElement {
+    if single_file {
+        return div()
+            .w_full()
+            .min_w_0()
+            .min_h(theme.code_px(34.))
+            .px(theme.ui_px(18.))
+            .py(theme.code_px(6.))
+            .font_family(theme::code_font_family())
+            .text_size(theme.code_px(DIFF_TEXT_SIZE))
+            .line_height(theme.code_px(22.))
+            .text_color(theme.text_muted)
+            .when(wrap, |row| row.whitespace_normal())
+            .when(!wrap, |row| row.whitespace_nowrap())
+            .child(content.to_string())
+            .into_any_element();
+    }
     let gutter_w = diff_gutter_width();
     div()
         .min_h(px(REVIEW_HUNK_HEIGHT))
@@ -380,26 +396,41 @@ fn diff_row_height() -> f32 {
     (DIFF_TEXT_SIZE * 1.5).round()
 }
 
-/// One context/addition/deletion row: a single line-number gutter (the new
-/// number, falling back to the old one) and syntax-coloured code. `wrap`
-/// false lets the row run its natural width; the surface that owns the list
-/// then pans horizontally.
-pub fn render_code_row(line: &review::Line, theme: Theme, wrap: bool) -> AnyElement {
-    let row_height = px(diff_row_height());
-    let shown_line = line.new_line.or(line.old_line);
-    let number = shown_line.map(|n| n.to_string()).unwrap_or_default();
-    DiffRow::new(tone_of(&line.kind), number, code_text(line, theme))
-        .gutter(DiffGutter::Number {
-            width: px(diff_gutter_width()),
-            divider: true,
-        })
-        .min_h(row_height)
-        .wrap(wrap)
+/// Git's unified card keeps each revision in its own column, including
+/// blank slots for lines that only exist on the other side of the patch.
+pub fn render_code_row(line: &review::Line, theme: Theme, wrap: bool, paired: bool) -> AnyElement {
+    let width = px(diff_gutter_width());
+    let body = code_text(line, theme);
+    let tone = tone_of(&line.kind);
+    let row = if paired {
+        let number = |n: Option<u32>| {
+            div()
+                .w(width)
+                .pr(DynamicSpacing::Base08.px(&theme))
+                .flex()
+                .justify_end()
+                .children(n.map(|n| n.to_string()))
+        };
+        let numbers = div()
+            .flex()
+            .child(number(line.old_line))
+            .child(number(line.new_line));
+        DiffRow::new(tone, numbers, body)
+            .gutter(DiffGutter::Pair { width: width * 2. })
+            .min_h(theme.code_px(22.))
+            .edge(false)
+    } else {
+        let number = line.new_line.or(line.old_line).map(|n| n.to_string()).unwrap_or_default();
+        DiffRow::new(tone, number, body)
+            .gutter(DiffGutter::Number { width, divider: true })
+            .min_h(px(diff_row_height()))
+    };
+    row.wrap(wrap)
         .render(&theme)
         .w_full()
         .font_family(theme::code_font_family())
         .text_size(theme.code_px(DIFF_TEXT_SIZE))
-        .line_height(theme.code_px(16.))
+        .line_height(theme.code_px(if paired { 22. } else { 16. }))
         .into_any_element()
 }
 
