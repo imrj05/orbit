@@ -126,8 +126,16 @@ impl DiffRow {
 
     pub(crate) fn render(self, theme: &Theme) -> gpui::Div {
         let ink = self.tone.ink(theme);
-        let gutter_fill = self.tone.gutter_fill(theme);
-        let body_fill = self.tone.body_fill(theme);
+        // The Git page uses one continuous tint across both number columns
+        // and the code. Keep the stronger split and docked review contrast.
+        let (gutter_fill, body_fill) = if matches!(self.gutter, DiffGutter::Pair { .. })
+            && theme.theme_id == crate::theme::ThemeId::Orbit
+        {
+            let wash = self.tone.role(theme).map(|ink| ink.opacity(0.09));
+            (wash, wash)
+        } else {
+            (self.tone.gutter_fill(theme), self.tone.body_fill(theme))
+        };
         let edge = self.edge.then(|| self.tone.role(theme)).flatten();
         let gutter = match self.gutter {
             DiffGutter::Number { width, divider } => div()

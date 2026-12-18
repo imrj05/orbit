@@ -3039,7 +3039,7 @@ impl Render for SidePane {
                 .min_h_0()
                 .min_w_0()
                 .w_full()
-                .bg(theme.page_canvas())
+                .when(!self.single_file, |pane| pane.bg(theme.page_canvas()))
                 .flex()
                 .flex_col()
                 .child(body)

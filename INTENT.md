@@ -1908,6 +1908,8 @@ assignee/author scope moves to the end of the tab row. Narrow layouts keep
 creation and scope in the list. The tabs use inline counts and a short divider
 before the GitHub tabs.
 
+Git uses opaque secondary surfaces on flat themes and keeps the frosted cards over wallpaper. In Orbit dark, primary Git actions use the accent pair and the unified diff uses a continuous tint through the line numbers. Graph marks HEAD when its detail is closed. History and Graph omit Load more for lists shorter than one page.
+
 Git opens with the sessions sidebar hidden. With both sides closed, the Git page owns the window edges, replacing the workspace frame and chat controls with a 48px title bar, 44px tab row and one 8px gutter around the cards. Toggling the sidebar on the Git page leaves
 the saved chat layout alone. The list columns shrink before the cards stack:
 Changes and Stashes to 360px, History to 420px, Actions to 400px (460px preferred).
