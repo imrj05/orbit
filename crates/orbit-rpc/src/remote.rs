@@ -2400,7 +2400,7 @@ fn validate_stash_index(index: usize) -> Result<()> {
 pub fn git_stash_list_script(target: &RemoteTarget) -> Result<String> {
     target.validate()?;
     Ok(format!(
-        "set -u\nprintf '%s\\n' '{GIT_STASH_STARTED}'\ncd -- {dir} 2>/dev/null || exit 0\ncommand -v git >/dev/null 2>&1 || exit 0\n[ \"$(git rev-parse --is-inside-work-tree 2>/dev/null)\" = true ] || exit 0\nexport GIT_OPTIONAL_LOCKS=0\ngit stash list --format='%gd%x1f%gs' 2>/dev/null\n",
+        "set -u\nprintf '%s\\n' '{GIT_STASH_STARTED}'\ncd -- {dir} 2>/dev/null || exit 0\ncommand -v git >/dev/null 2>&1 || exit 0\n[ \"$(git rev-parse --is-inside-work-tree 2>/dev/null)\" = true ] || exit 0\nexport GIT_OPTIONAL_LOCKS=0\ngit stash list --format='%gd%x1f%gs%x1f%cr' 2>/dev/null\n",
         dir = shell_quote(&target.dir),
     ))
 }

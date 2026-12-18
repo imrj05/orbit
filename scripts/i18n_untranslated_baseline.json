@@ -479,6 +479,7 @@
   "git_panel.recover_merge",
   "git_panel.recover_pull",
   "git_panel.recover_rebase",
+  "git_panel.stash_files_one",
   "git_panel.tab_actions",
   "git_panel.template",
   "git_panel.title",

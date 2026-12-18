@@ -417,6 +417,18 @@ pub struct GitPanel {
     branch_prompt: Option<BranchPrompt>,
     /// The stash stack, newest first.
     stashes: Vec<git_ops::StashEntry>,
+    /// The stash the Stashes detail card shows (`stash@{n}`).
+    selected_stash: Option<usize>,
+    /// The shown stash's files, keyed by its index and subject so a stack
+    /// that shifted under a pop or drop reads again.
+    stash_diff: Option<(usize, String, Result<Vec<gh::PrDiffFile>, String>)>,
+    stash_diff_loading: bool,
+    /// The file of the shown stash whose diff is open.
+    stash_file: Option<String>,
+    /// The stash form's optional name (`git stash push -m`).
+    stash_message: Entity<crate::composer::ComposerInput>,
+    /// Whether the stash form takes untracked files too.
+    stash_include_untracked: bool,
 
     // ── github (gh CLI) ──
     /// Whether the `gh` binary is installed and runnable.
@@ -621,6 +633,13 @@ impl GitPanel {
                 .with_max_lines(1)
                 .with_wrap(false)
         });
+        let stash_message = cx.new(|cx| {
+            crate::composer::ComposerInput::new(cx)
+                .with_placeholder_key("git_panel.stash_name_placeholder")
+                .with_key_context("Composer Picker")
+                .with_max_lines(1)
+                .with_wrap(false)
+        });
         let history_search = cx.new(|cx| {
             crate::composer::ComposerInput::new(cx)
                 .with_placeholder_key("git_panel.history_search_placeholder")
@@ -794,6 +813,12 @@ impl GitPanel {
             branch_input,
             branch_prompt: None,
             stashes: Vec::new(),
+            selected_stash: None,
+            stash_diff: None,
+            stash_diff_loading: false,
+            stash_file: None,
+            stash_message,
+            stash_include_untracked: true,
             gh_installed: false,
             gh_authenticated: false,
             gh_detail: String::new(),
@@ -1735,6 +1760,7 @@ impl GitPanel {
                 }
                 let (status, branches, stashes) = result;
                 panel.stashes = stashes.unwrap_or_default();
+                panel.sync_stash_selection(cx);
                 panel.remote_head = None;
                 panel.remote_upstream = None;
                 if let Ok(crate::remote_hosts::RemoteGit::Repository(repo)) = status {
@@ -1808,6 +1834,7 @@ impl GitPanel {
                     panel.remote_web = remote_web;
                     panel.refs = refs;
                     panel.stashes = stashes;
+                    panel.sync_stash_selection(cx);
                     panel.refresh_github_meta(false, cx);
                 }
                 cx.notify();
@@ -5901,6 +5928,104 @@ impl GitPanel {
         self.run_operation(move |cwd| git_ops::stash_push(cwd, None, true), cx);
     }
 
+    /// The Stashes form's push: its name and untracked choice on this Mac; a
+    /// host keeps its fixed push (everything, unnamed).
+    fn stash_push_from_form(&mut self, cx: &mut Context<Self>) {
+        if self.remote.is_some() {
+            self.stash_push(cx);
+            return;
+        }
+        let message = self.stash_message.read(cx).text().trim().to_string();
+        let len = self.stash_message.read(cx).text().len();
+        self.stash_message
+            .update(cx, |input, cx| input.replace_range(0..len, "", cx));
+        let untracked = self.stash_include_untracked;
+        self.run_operation(
+            move |cwd| git_ops::stash_push(cwd, Some(&message), untracked),
+            cx,
+        );
+    }
+
+    /// Show `index` in the Stashes detail card and read its files.
+    fn select_stash(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.selected_stash != Some(index) {
+            self.selected_stash = Some(index);
+            self.stash_file = None;
+        }
+        self.load_stash_diff(cx);
+        cx.notify();
+    }
+
+    /// After the stack reloads: keep the shown stash when it is still there,
+    /// else show the newest; a pop or drop renumbers the stack, so the files
+    /// are read again when the subject at that index changed.
+    fn sync_stash_selection(&mut self, cx: &mut Context<Self>) {
+        let keep = self
+            .selected_stash
+            .filter(|index| self.stashes.iter().any(|stash| stash.index == *index));
+        match keep.or_else(|| self.stashes.first().map(|stash| stash.index)) {
+            Some(index) => {
+                if Some(index) != self.selected_stash {
+                    self.stash_file = None;
+                }
+                self.selected_stash = Some(index);
+                self.load_stash_diff(cx);
+            }
+            None => {
+                self.selected_stash = None;
+                self.stash_diff = None;
+                self.stash_file = None;
+            }
+        }
+    }
+
+    /// Read the shown stash's files unless they are cached for the same
+    /// stash. A host's stash contents are not read.
+    fn load_stash_diff(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.selected_stash else {
+            return;
+        };
+        let Some(message) = self
+            .stashes
+            .iter()
+            .find(|stash| stash.index == index)
+            .map(|stash| stash.message.clone())
+        else {
+            return;
+        };
+        if self.remote.is_some() || cfg!(test) {
+            return;
+        }
+        if self
+            .stash_diff
+            .as_ref()
+            .is_some_and(|(shown, subject, _)| *shown == index && *subject == message)
+        {
+            return;
+        }
+        let Some(cwd) = self.cwd() else { return };
+        self.stash_diff_loading = true;
+        self.spawn_data(
+            cx,
+            move || Ok(git_ops::stash_diff(&cwd, index)),
+            move |panel, result, cx| {
+                panel.stash_diff_loading = false;
+                if panel.selected_stash == Some(index) {
+                    let files = result.and_then(|files| files);
+                    if panel.stash_file.is_none() {
+                        panel.stash_file = files
+                            .as_ref()
+                            .ok()
+                            .and_then(|files| files.first())
+                            .map(|file| file.path.clone());
+                    }
+                    panel.stash_diff = Some((index, message, files));
+                }
+                cx.notify();
+            },
+        );
+    }
+
     fn stash_pop(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.remote.is_some() {
             self.run_remote_operation("pop", index, tr!("git_panel.stash_popped"), cx);
@@ -7747,6 +7872,9 @@ impl GitPanel {
     /// action. It lives on its own tab so the Changes tab stays the review
     /// browser plus commit bar.
     fn stashes_tab(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        if stashes_split(self.page_width) {
+            return self.stashes_split_view(theme, cx);
+        }
         let count = self.stashes.len();
         let has_changes = !self.staged.is_empty() || !self.unstaged.is_empty();
         let mut header = div()
@@ -7807,6 +7935,421 @@ impl GitPanel {
             .child(header)
             .child(body)
             .into_any_element()
+    }
+
+    /// The Cape design's Stashes: a column with the stash form and the stack,
+    /// beside a card for the selected stash.
+    fn stashes_split_view(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = div()
+            .id("git-stashes-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .pb(DynamicSpacing::Base08.px(&theme))
+            .child(
+                div()
+                    .px(DynamicSpacing::Base16.px(&theme))
+                    .pt(DynamicSpacing::Base12.px(&theme))
+                    .pb(DynamicSpacing::Base04.px(&theme))
+                    .child(section_title(
+                        &tr!("git_panel.stashes"),
+                        self.stashes.len(),
+                        theme,
+                    )),
+            );
+        if self.stashes.is_empty() {
+            list = list.child(empty_note(
+                theme,
+                "icons/archive.svg",
+                &tr!("git_panel.no_stashes"),
+                None,
+            ));
+        }
+        for stash in &self.stashes {
+            let index = stash.index;
+            list = list.child(stash_list_row(
+                stash,
+                self.selected_stash == Some(index),
+                theme,
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.select_stash(index, cx)),
+            ));
+        }
+        div()
+            .debug_selector(|| "git-stashes-split".into())
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .gap(DynamicSpacing::Base08.px(&theme))
+            .px(DynamicSpacing::Base08.px(&theme))
+            .pb(DynamicSpacing::Base08.px(&theme))
+            .child(
+                div()
+                    .debug_selector(|| "git-stashes-column".into())
+                    .w(px(STASH_LIST_W))
+                    .flex_none()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .board_surface(&theme, theme.surface_secondary)
+                    .child(self.stash_form(theme, cx))
+                    .child(list),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "git-stashes-detail".into())
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .board_surface(&theme, theme.surface_secondary)
+                    .child(self.stash_detail(theme, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// The stash form on its raised card: an optional name and the untracked
+    /// choice (this Mac only — a host's push is fixed), then the button that
+    /// counts what it would take.
+    fn stash_form(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let local = self.remote.is_none();
+        let untracked = local && !self.stash_include_untracked;
+        let paths: HashSet<&str> = self
+            .staged
+            .iter()
+            .chain(self.unstaged.iter())
+            .filter(|row| !(untracked && row.change_badge() == '?'))
+            .map(|row| row.path.as_str())
+            .collect();
+        let count = paths.len();
+        let busy = self.pending.is_some() || self.operation_busy;
+        let label = match count {
+            0 => tr!("git_panel.stash_changes"),
+            1 => tr!("git_panel.stash_count_one", count = count),
+            _ => tr!("git_panel.stash_count_other", count = count),
+        };
+        let button = Button::new("git-stash-push", ButtonVariant::Primary)
+            .size(ButtonSize::Default)
+            .label(label)
+            .disabled(busy || count == 0)
+            .on_click(
+                &theme,
+                cx.listener(|this, _: &ClickEvent, _, cx| this.stash_push_from_form(cx)),
+            );
+        let toggle = local.then(|| {
+            let row = div()
+                .id("git-stash-untracked-row")
+                .h(ButtonSize::Medium.height(&theme))
+                .px(DynamicSpacing::Base06.px(&theme))
+                .ml(px(-6.))
+                .rounded(button::RADIUS.px(&theme))
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.stash_include_untracked = !this.stash_include_untracked;
+                    cx.notify();
+                }))
+                .child(check_box(self.stash_include_untracked, theme))
+                .child(
+                    div()
+                        .text_size(TextSize::Small.px(&theme))
+                        .text_color(theme.text_secondary)
+                        .child(tr!("git_panel.include_untracked_files")),
+                );
+            crate::motion::hover(row, "git-stash-untracked-row", &theme, Hover::wash(&theme))
+        });
+        div()
+            .flex_none()
+            .px(DynamicSpacing::Base12.px(&theme))
+            .pt(DynamicSpacing::Base12.px(&theme))
+            .child(
+                div()
+                    .debug_selector(|| "git-stash-form".into())
+                    .p(DynamicSpacing::Base12.px(&theme))
+                    .rounded(crate::theme::tokens::panel::RADIUS.px(&theme))
+                    .border_1()
+                    .border_color(theme.hairline_subtle())
+                    .bg(theme.page_fill(theme.surface_elevated))
+                    .flex()
+                    .flex_col()
+                    .gap(DynamicSpacing::Base08.px(&theme))
+                    .on_action(cx.listener(|this, _: &crate::PickerConfirm, _, cx| {
+                        this.stash_push_from_form(cx)
+                    }))
+                    .when(local, |form| {
+                        form.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .child(self.stash_message.clone()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(DynamicSpacing::Base08.px(&theme))
+                            .children(toggle)
+                            .child(div().flex_1())
+                            .child(button),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The selected stash: its ref, branch and age over its name, Drop /
+    /// Apply / Pop, then its files and the open file's diff.
+    fn stash_detail(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(stash) = self
+            .selected_stash
+            .and_then(|index| self.stashes.iter().find(|stash| stash.index == index))
+        else {
+            return empty_note(
+                theme,
+                "icons/archive.svg",
+                &tr!("git_panel.select_stash_hint"),
+                None,
+            );
+        };
+        let index = stash.index;
+        let busy = self.pending.is_some() || self.operation_busy;
+        let dot = || div().child("\u{00b7}");
+        let meta = div()
+            .flex()
+            .items_center()
+            .gap(DynamicSpacing::Base06.px(&theme))
+            .text_size(TextSize::Small.px(&theme))
+            .text_color(theme.text_muted)
+            .child(
+                div()
+                    .font_family(theme::code_font_family())
+                    .child(format!("stash@{{{index}}}")),
+            )
+            .children(stash.branch().map(|branch| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(DynamicSpacing::Base06.px(&theme))
+                    .child(dot())
+                    .child(tr!("git_panel.stash_on_branch", branch = branch))
+            }))
+            .children((!stash.relative.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(DynamicSpacing::Base06.px(&theme))
+                    .child(dot())
+                    .child(stash.relative.clone())
+            }));
+        let action = |id: &'static str, variant: ButtonVariant, label: String| {
+            Button::new(id, variant)
+                .size(ButtonSize::Default)
+                .label(label)
+                .disabled(busy)
+        };
+        let header = div()
+            .flex()
+            .items_start()
+            .gap(DynamicSpacing::Base12.px(&theme))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(DynamicSpacing::Base06.px(&theme))
+                    .child(meta)
+                    .child(
+                        div()
+                            .debug_selector(|| "git-stash-detail-title".into())
+                            .text_size(TextSize::Large.px(&theme))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text_primary)
+                            .whitespace_normal()
+                            .child(stash.title().to_string()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(DynamicSpacing::Base06.px(&theme))
+                    .child(
+                        action(
+                            "git-stash-detail-drop",
+                            ButtonVariant::Danger,
+                            tr!("git_panel.stash_drop_action"),
+                        )
+                        .tip(tr!("git_panel.tip_stash_drop"))
+                        .on_click(
+                            &theme,
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.stash_drop(index, cx)
+                            }),
+                        ),
+                    )
+                    .child(
+                        action(
+                            "git-stash-detail-apply",
+                            ButtonVariant::Outline,
+                            tr!("git_panel.stash_apply_action"),
+                        )
+                        .tip(tr!("git_panel.tip_stash_apply"))
+                        .on_click(
+                            &theme,
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.stash_apply(index, cx)
+                            }),
+                        ),
+                    )
+                    .child(
+                        action(
+                            "git-stash-detail-pop",
+                            ButtonVariant::Primary,
+                            tr!("git_panel.stash_pop_action"),
+                        )
+                        .tip(tr!("git_panel.tip_stash_pop"))
+                        .on_click(
+                            &theme,
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.stash_pop(index, cx)
+                            }),
+                        ),
+                    ),
+            );
+        let note = |text: String| {
+            div()
+                .text_size(TextSize::Small.px(&theme))
+                .text_color(theme.text_muted)
+                .child(text)
+                .into_any_element()
+        };
+        let files = if self.remote.is_some() {
+            note(tr!("git_panel.stash_files_on_host"))
+        } else {
+            match self
+                .stash_diff
+                .as_ref()
+                .filter(|(shown, subject, _)| *shown == index && *subject == stash.message)
+            {
+                None => note(tr!("git_panel.diff_loading")),
+                Some((_, _, Err(err))) => note(err.clone()),
+                Some((_, _, Ok(files))) => self.stash_files(files, theme, cx),
+            }
+        };
+        div()
+            .id("git-stash-detail-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(DynamicSpacing::Base24.px(&theme))
+            .py(DynamicSpacing::Base20.px(&theme))
+            .flex()
+            .flex_col()
+            .gap(DynamicSpacing::Base16.px(&theme))
+            .child(header)
+            .child(files)
+            .into_any_element()
+    }
+
+    /// A stash's files with their counts, the open one's diff beneath.
+    fn stash_files(
+        &self,
+        files: &[gh::PrDiffFile],
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let counts = |file: &gh::PrDiffFile| {
+            file.lines.iter().fold((0u64, 0u64), |(a, d), line| match line.kind {
+                gh::PrLineKind::Added => (a + 1, d),
+                gh::PrLineKind::Removed => (a, d + 1),
+                _ => (a, d),
+            })
+        };
+        let (additions, deletions) = files.iter().map(counts).fold((0, 0), |(a, d), (fa, fd)| {
+            (a + fa, d + fd)
+        });
+        let count_label = if files.len() == 1 {
+            tr!("git_panel.stash_files_one", count = files.len())
+        } else {
+            tr!("git_panel.stash_files_other", count = files.len())
+        };
+        let mut column = div().flex().flex_col().child(
+            div()
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .pb(DynamicSpacing::Base06.px(&theme))
+                .child(crate::ui::style::text::section_label(count_label, &theme))
+                .child(line_delta(additions, deletions, theme)),
+        );
+        let open = self.stash_file.as_deref();
+        for file in files {
+            let (added, removed) = counts(file);
+            let path = file.path.clone();
+            let (folder, name) = match path.rsplit_once('/') {
+                Some((folder, name)) => (Some(folder.to_string()), name.to_string()),
+                None => (None, path.clone()),
+            };
+            let row_name = format!("git-stash-file-{path}");
+            let selected = open == Some(path.as_str());
+            let element = div()
+                .id(gpui::ElementId::Name(row_name.clone().into()))
+                .mx(px(-8.))
+                .h(px(32.))
+                .px(DynamicSpacing::Base08.px(&theme))
+                .rounded(Radius::Medium.px(&theme))
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .on_click(cx.listener({
+                    let path = path.clone();
+                    move |this, _: &ClickEvent, _, cx| {
+                        this.stash_file = Some(path.clone());
+                        cx.notify();
+                    }
+                }))
+                .children(stash_file_badge(file).map(|badge| status_letter(badge, theme)))
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(gpui::relative(0.6))
+                        .truncate()
+                        .text_color(theme.text_primary)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(TextSize::Small.px(&theme))
+                        .text_color(theme.text_muted)
+                        .children(folder),
+                )
+                .child(line_delta(added, removed, theme));
+            column = column.child(list_row(
+                element,
+                row_name,
+                RowState::of(selected, false),
+                &theme,
+            ));
+        }
+        if let Some(file) = open.and_then(|open| files.iter().find(|file| file.path == open)) {
+            column = column.child(
+                div()
+                    .pt(DynamicSpacing::Base12.px(&theme))
+                    .child(diff_block(file, theme)),
+            );
+        }
+        column.into_any_element()
     }
 
     fn history_tab(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -11646,6 +12189,147 @@ const CHANGES_SPLIT_MIN_W: f32 = CHANGES_LIST_W + CHANGES_GUTTERS + 420.;
 /// Whether the Changes tab puts its commit box and file list in a column
 /// beside the diff. A clean tree has nothing to list or commit, so it keeps
 /// the full-width diff browser and its one-row sync status.
+/// Stashes' column in its two-card layout.
+const STASH_LIST_W: f32 = 360.;
+
+fn stashes_split(width: Pixels) -> bool {
+    width >= px(STASH_LIST_W + 24. + 420.)
+}
+
+/// One stash in the Stashes column: its name, then its ref, branch and age.
+fn stash_list_row(
+    stash: &git_ops::StashEntry,
+    selected: bool,
+    theme: Theme,
+    listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let index = stash.index;
+    let row_name = format!("git-stash-row-{index}");
+    let mut meta = vec![format!("stash@{{{index}}}")];
+    if let Some(branch) = stash.branch() {
+        meta.push(tr!("git_panel.stash_on_branch", branch = branch));
+    }
+    if !stash.relative.is_empty() {
+        meta.push(stash.relative.clone());
+    }
+    let element = div()
+        .id(gpui::ElementId::Name(row_name.clone().into()))
+        .mx(DynamicSpacing::Base08.px(&theme))
+        .rounded(Radius::Medium.px(&theme))
+        .px(DynamicSpacing::Base08.px(&theme))
+        .py(DynamicSpacing::Base08.px(&theme))
+        .flex()
+        .flex_col()
+        .gap(DynamicSpacing::Base02.px(&theme))
+        .on_click(listener)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(theme.text_primary)
+                .when(selected, |title| title.font_weight(FontWeight::MEDIUM))
+                .child(stash.title().to_string()),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(TextSize::Small.px(&theme))
+                .text_color(theme.text_muted)
+                .child(meta.join(" \u{00b7} ")),
+        );
+    list_row(element, row_name, RowState::of(selected, false), &theme)
+}
+
+/// A stash file's status from its lines: added when every line is new,
+/// deleted when every line is gone, modified otherwise. A file with no text
+/// lines (binary, a mode change) shows none.
+fn stash_file_badge(file: &gh::PrDiffFile) -> Option<char> {
+    let kinds = || file.lines.iter().filter(|line| line.kind != gh::PrLineKind::Hunk);
+    kinds().next()?;
+    Some(if kinds().all(|line| line.kind == gh::PrLineKind::Added) {
+        'A'
+    } else if kinds().all(|line| line.kind == gh::PrLineKind::Removed) {
+        'D'
+    } else {
+        'M'
+    })
+}
+
+/// One file's diff as numbered lines in the diff tones, hunk headers between.
+fn diff_block(file: &gh::PrDiffFile, theme: Theme) -> AnyElement {
+    let frame = div()
+        .rounded(Radius::Medium.px(&theme))
+        .border_1()
+        .border_color(theme.hairline_subtle())
+        .overflow_hidden()
+        .flex()
+        .flex_col();
+    let note = |text: String| {
+        div()
+            .px(DynamicSpacing::Base12.px(&theme))
+            .py(DynamicSpacing::Base06.px(&theme))
+            .text_size(TextSize::Small.px(&theme))
+            .text_color(theme.text_muted)
+            .child(text)
+    };
+    if file.lines.is_empty() {
+        return frame
+            .child(note(tr!("git_panel.diff_no_text")))
+            .into_any_element();
+    }
+    let gutter = DiffGutter::Number {
+        width: px(44.),
+        divider: true,
+    };
+    let mut rows = frame
+        .debug_selector(|| "git-stash-diff".into())
+        .font_family(theme::code_font_family())
+        .text_size(TextSize::XSmall.px(&theme));
+    for line in &file.lines {
+        if line.kind == gh::PrLineKind::Hunk {
+            rows = rows.child(
+                div()
+                    .px(DynamicSpacing::Base08.px(&theme))
+                    .py(DynamicSpacing::Base02.px(&theme))
+                    .bg(theme.surface_secondary)
+                    .text_color(theme.text_muted)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(line.text.clone()),
+            );
+            continue;
+        }
+        let tone = match line.kind {
+            gh::PrLineKind::Added => DiffTone::Addition,
+            gh::PrLineKind::Removed => DiffTone::Deletion,
+            _ => DiffTone::Context,
+        };
+        let number = line
+            .new_line
+            .or(line.old_line)
+            .map(|n| n.to_string())
+            .unwrap_or_default();
+        let body = div()
+            .pl(DynamicSpacing::Base06.px(&theme))
+            .child(if line.text.is_empty() {
+                " ".to_string()
+            } else {
+                line.text.clone()
+            });
+        rows = rows.child(
+            DiffRow::new(tone, div().text_color(tone.ink(&theme)).child(number), body)
+                .gutter(gutter)
+                .min_h(px(18.))
+                .render(&theme),
+        );
+    }
+    if file.hidden > 0 {
+        rows = rows.child(note(tr!("git_panel.diff_more_lines", count = file.hidden)));
+    }
+    rows.into_any_element()
+}
+
 /// History's commit column in its two-card layout.
 const HISTORY_LIST_W: f32 = 420.;
 /// The narrowest page that splits History: the column, its gutters, and a
@@ -14974,6 +15658,90 @@ mod tests {
             let date = cx.debug_bounds(selector).expect("row date");
             assert_eq!(date.left(), head.left(), "{selector} sits under its label");
         }
+    }
+
+    struct StashesTabProbe(Entity<GitPanel>);
+
+    impl Render for StashesTabProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = *theme::get(cx);
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.0.update(cx, |panel, cx| panel.stashes_tab(theme, cx)))
+        }
+    }
+
+    fn stashes_tab_at(cx: &mut gpui::TestAppContext, width: f32) -> &mut gpui::VisualTestContext {
+        let cx = cx.add_empty_window();
+        let panel = cx.update(|_, cx| {
+            cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit));
+            cx.new(GitPanel::new)
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.tab = GitTab::Stashes;
+                panel.stashes = git_ops::parse_stash_lines(
+                    "stash@{0}\u{1f}On main: chart\u{1f}2 hours ago\n\
+                     stash@{1}\u{1f}WIP on main: 1a2b3c4 tweak\u{1f}1 day ago\n",
+                );
+                panel.sync_stash_selection(cx);
+                panel.set_review_width(px(width), cx);
+            })
+        });
+        let probe = cx.update(|_, cx| cx.new(|_| StashesTabProbe(panel.clone())));
+        cx.draw(
+            gpui::point(px(0.), px(0.)),
+            gpui::size(px(width), px(700.)),
+            |_, _| probe.clone().into_element(),
+        );
+        cx
+    }
+
+    /// A wide page lays Stashes out as the Cape design's two cards, the
+    /// newest stash shown, the form opening the column.
+    #[gpui::test]
+    fn a_wide_page_puts_the_stash_list_beside_its_detail(cx: &mut gpui::TestAppContext) {
+        let cx = stashes_tab_at(cx, 1100.);
+        let column = cx
+            .debug_bounds("git-stashes-column")
+            .expect("a wide page splits Stashes");
+        let detail = cx.debug_bounds("git-stashes-detail").expect("detail card");
+        assert_eq!(column.size.width, px(STASH_LIST_W));
+        assert_eq!(detail.left() - column.right(), px(8.));
+        let form = cx.debug_bounds("git-stash-form").expect("stash form");
+        assert!(column.contains(&form.origin));
+        assert!(
+            cx.debug_bounds("git-stash-detail-title").is_some(),
+            "the newest stash is shown"
+        );
+    }
+
+    #[gpui::test]
+    fn a_narrow_page_keeps_the_stash_list(cx: &mut gpui::TestAppContext) {
+        let cx = stashes_tab_at(cx, 700.);
+        assert!(cx.debug_bounds("git-stashes-column").is_none());
+    }
+
+    #[test]
+    fn a_stash_file_reads_its_status_from_its_lines() {
+        let line = |kind| gh::PrDiffLine {
+            kind,
+            old_line: None,
+            new_line: None,
+            text: String::new(),
+        };
+        let file = |kinds: Vec<gh::PrLineKind>| gh::PrDiffFile {
+            path: "a".into(),
+            lines: kinds.into_iter().map(line).collect(),
+            hidden: 0,
+        };
+        use gh::PrLineKind::*;
+        assert_eq!(stash_file_badge(&file(vec![Hunk, Added, Added])), Some('A'));
+        assert_eq!(stash_file_badge(&file(vec![Hunk, Removed])), Some('D'));
+        assert_eq!(stash_file_badge(&file(vec![Hunk, Context, Added])), Some('M'));
+        assert_eq!(stash_file_badge(&file(Vec::new())), None, "binary: no letter");
     }
 
     /// The History list's keyboard cursor: arrows and `j`/`k` step it without

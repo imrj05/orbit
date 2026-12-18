@@ -1019,22 +1019,7 @@ pub fn list_stashes(
 }
 
 pub fn parse_stash_lines(stdout: &str) -> Vec<crate::git_ops::StashEntry> {
-    stdout
-        .lines()
-        .filter(|line| !line.starts_with("orbit-git-"))
-        .filter_map(|line| {
-            let (rev, message) = line.split_once('\u{1f}')?;
-            let index = rev
-                .strip_prefix("stash@{")?
-                .strip_suffix('}')?
-                .parse()
-                .ok()?;
-            Some(crate::git_ops::StashEntry {
-                index,
-                message: message.to_string(),
-            })
-        })
-        .collect()
+    crate::git_ops::parse_stash_lines(stdout)
 }
 
 /// Run one stash action on the host: `push`, `pop`, `apply` or `drop`.

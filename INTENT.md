@@ -1946,6 +1946,22 @@ Revert buttons and its Signed fact are not drawn: the panel has no such commit
 actions and reads no signatures yet. A narrower page keeps the one-column list with
 inline cards.
 
+On a page at least 804px wide, **Stashes** is two cards: a 360px column and the
+selected stash. The column opens with the stash form on a raised card — an optional
+name (`git stash push -m`) and **Include untracked files**, then **Stash N
+changes**, counting the changed paths it would take — and lists the stack: each
+stash's name (git's `On <branch>: ` prefix dropped from a named one), its ref,
+branch and age (`%cr`, now on every `git stash list` line, local and host). The
+newest stash is shown until another is picked, and a pop or drop that renumbers the
+stack re-reads the files (`GitPanel::sync_stash_selection`). The detail card heads
+the stash with its ref, branch and age over its name, with **Drop** (danger),
+**Apply** and **Pop**, then its files with their counts — read with `git stash show
+-p --include-untracked` (`git_ops::stash_diff`, falling back to tracked files on git
+older than 2.32) and parsed by the pull-request diff parser — and the open file's
+numbered diff. A host's stash contents are not read yet: its card says so, its form
+keeps the fixed push (everything, unnamed), and Drop / Apply / Pop work there as
+before. A narrower page keeps the one-column list.
+
 **Graph** is one table on a card at any width: a header (Commit, Author, Date,
 Hash) over single-line rows of a fixed height, so the lane drawing meets from row
 to row. Each row is the lane gutter — every row takes the widest row's gutter, so
