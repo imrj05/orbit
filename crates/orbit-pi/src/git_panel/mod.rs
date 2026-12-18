@@ -1216,8 +1216,15 @@ impl GitPanel {
             self.page_width = width;
             cx.notify();
         }
+        // Beside the Changes column the diff gets what the column leaves.
+        let has_changes = !self.staged.is_empty() || !self.unstaged.is_empty();
+        let review_width = if self.tab == GitTab::Changes && changes_split(width, has_changes) {
+            width - px(CHANGES_LIST_W)
+        } else {
+            width
+        };
         self.review
-            .update(cx, |pane, cx| pane.set_available_width(width, cx));
+            .update(cx, |pane, cx| pane.set_available_width(review_width, cx));
     }
 
     /// Apply a stored GitHub list width. This is the user's preference, so it is
@@ -5031,7 +5038,15 @@ impl GitPanel {
     /// provider's mark and a caret. Clicking opens the picker; while a message
     /// is being generated the chip is inert, since the in-flight call already
     /// captured its model.
-    fn commit_model_controls(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// The commit-model chip. `label_max` bounds the model name: the docked
+    /// Changes column gives it less room than the full-width commit bar; the
+    /// tooltip always names the model in full.
+    fn commit_model_controls(
+        &self,
+        label_max: Pixels,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let open = self.commit_model_menu_open;
         let enabled = !self.generating;
         let provider = match &self.commit_model.model {
@@ -5053,7 +5068,7 @@ impl GitPanel {
                         provider_mark_color(&provider, &theme, theme.text_muted),
                     ))
                     .label(model_label.clone())
-                    .label_max_w(px(150.))
+                    .label_max_w(label_max)
                     .tip(tr!("git_panel.commit_model_tip", name = model_label))
                     .on_click(
                         &theme,
@@ -6907,19 +6922,276 @@ impl GitPanel {
     }
 
     fn changes_tab(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        // The diff browser is the same view the Review pane shows; stashes
-        // live on their own tab.
+        let has_changes = !self.staged.is_empty() || !self.unstaged.is_empty();
+        if changes_split(self.page_width, has_changes) {
+            // Wide page with uncommitted work: the commit box and the
+            // changed-file list share a column on the left, the diff fills
+            // the rest. One hairline on the column's side parts the two
+            // panes (D32); the column paints no fill of its own.
+            return div()
+                .debug_selector(|| "git-changes-split".into())
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(
+                    div()
+                        .debug_selector(|| "git-changes-column".into())
+                        .w(px(CHANGES_LIST_W))
+                        .flex_none()
+                        .min_h_0()
+                        .border_r_1()
+                        .border_color(theme.hairline())
+                        .flex()
+                        .flex_col()
+                        .child(self.commit_bar(theme, true, cx))
+                        .child(self.changes_list(theme, cx)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(self.review.clone()),
+                )
+                .into_any_element();
+        }
+        // A clean tree or a narrow page: the diff browser (the same view the
+        // Review pane shows) above the commit bar. Stashes live on their own
+        // tab.
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .child(self.review.clone())
-            .child(self.commit_bar(theme, cx))
+            .child(self.commit_bar(theme, false, cx))
             .into_any_element()
     }
 
-    fn commit_bar(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// The Changes column's file list: Staged, then Changes, each under the
+    /// shared group label with its bulk action. A row selects its file in
+    /// the diff; its own stage / unstage / discard show with the pointer or
+    /// on the selected row.
+    fn changes_list(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.review.read(cx).selected_entry();
+        let staged_paths: HashSet<&str> = self.staged.iter().map(|row| row.path.as_str()).collect();
+        let nerd = nerd_font_family(cx);
+        let dark = theme.mode == ThemeMode::Dark;
+        let mut list = div()
+            .id("git-changes-list")
+            .debug_selector(|| "git-changes-list".into())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .pb(DynamicSpacing::Base08.px(&theme));
+        let header = |label: String, count: usize, action: AnyElement| {
+            div()
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base04.px(&theme))
+                .pl(DynamicSpacing::Base16.px(&theme))
+                .pr(DynamicSpacing::Base08.px(&theme))
+                .pt(DynamicSpacing::Base12.px(&theme))
+                .pb(DynamicSpacing::Base02.px(&theme))
+                .child(section_title(&label, count, theme))
+                .child(div().flex_1())
+                .child(action)
+        };
+        if !self.staged.is_empty() {
+            list = list.child(header(
+                tr!("git_panel.section_staged"),
+                self.staged.len(),
+                review_toolbar_button(
+                    "git-list-unstage-all",
+                    "icons/minus.svg",
+                    tr!("git_panel.unstage_all"),
+                    theme.text_secondary,
+                    theme,
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.unstage_all(cx)),
+                ),
+            ));
+            for row in &self.staged {
+                let entry = ChangeEntry {
+                    section: "staged",
+                    path: &row.path,
+                    badge: row.staged_badge(),
+                    additions: row.staged_additions,
+                    deletions: row.staged_deletions,
+                    occurrence: 0,
+                };
+                let is_selected = selected
+                    .as_ref()
+                    .is_some_and(|(path, n)| path == &row.path && *n == 0);
+                list = list.child(self.change_row(entry, is_selected, dark, nerd.as_ref(), theme, cx));
+            }
+        }
+        if !self.unstaged.is_empty() {
+            list = list.child(header(
+                tr!("git_panel.section_changes"),
+                self.unstaged.len(),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(DynamicSpacing::Base02.px(&theme))
+                    .child(review_toolbar_button(
+                        "git-list-stage-all",
+                        "icons/plus.svg",
+                        tr!("git_panel.stage_all"),
+                        theme.text_secondary,
+                        theme,
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.stage_all(cx)),
+                    ))
+                    .child(review_toolbar_button(
+                        "git-list-discard-all",
+                        "icons/trash.svg",
+                        tr!("git_panel.discard_all"),
+                        theme.error,
+                        theme,
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.pending_confirm = Some(PendingConfirm::DiscardAll);
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            ));
+            for row in &self.unstaged {
+                // The diff lists a path that is staged too once per section,
+                // Staged first: this row means the second copy.
+                let occurrence = usize::from(staged_paths.contains(row.path.as_str()));
+                let entry = ChangeEntry {
+                    section: "changes",
+                    path: &row.path,
+                    badge: row.change_badge(),
+                    additions: row.unstaged_additions,
+                    deletions: row.unstaged_deletions,
+                    occurrence,
+                };
+                let is_selected = selected
+                    .as_ref()
+                    .is_some_and(|(path, n)| path == &row.path && *n == occurrence);
+                list = list.child(self.change_row(entry, is_selected, dark, nerd.as_ref(), theme, cx));
+            }
+        }
+        list.into_any_element()
+    }
+
+    /// One changed file in the Changes column: status letter, file glyph,
+    /// name, its folder in muted ink, the row's actions and its line delta.
+    fn change_row(
+        &self,
+        entry: ChangeEntry<'_>,
+        selected: bool,
+        dark: bool,
+        nerd: Option<&gpui::SharedString>,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let path = entry.path.to_string();
+        let (folder, name) = match path.rsplit_once('/') {
+            Some((folder, name)) => (Some(folder.to_string()), name.to_string()),
+            None => (None, path.clone()),
+        };
+        let glyph_size = IconSize::XSmall.px(&theme);
+        let fallback = icon("icons/file.svg", glyph_size, theme.text_muted).into_any_element();
+        let glyph = crate::ui::prelude::file_glyph(&path, dark, nerd, glyph_size, fallback);
+        let group: gpui::SharedString = format!("git-change-{}-{path}", entry.section).into();
+        let mut actions = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(DynamicSpacing::Base02.px(&theme));
+        if !selected {
+            actions = actions
+                .opacity(0.)
+                .group_hover(group.clone(), |style| style.opacity(1.));
+        }
+        if entry.section == "staged" {
+            let unstage_path = path.clone();
+            actions = actions.child(review_action_icon(
+                format!("git-list-unstage-{path}"),
+                "icons/minus.svg",
+                "git_panel.tip_unstage",
+                theme,
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.unstage(unstage_path.clone(), cx)
+                }),
+            ));
+        } else {
+            let stage_path = path.clone();
+            let discard_path = path.clone();
+            actions = actions
+                .child(review_action_icon(
+                    format!("git-list-stage-{path}"),
+                    "icons/plus.svg",
+                    "git_panel.tip_stage",
+                    theme,
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.stage(stage_path.clone(), cx)
+                    }),
+                ))
+                .child(review_action_icon(
+                    format!("git-list-discard-{path}"),
+                    "icons/trash.svg",
+                    "git_panel.tip_discard",
+                    theme,
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.pending_confirm =
+                            Some(PendingConfirm::DiscardPath(discard_path.clone()));
+                        cx.notify();
+                    }),
+                ));
+        }
+        let occurrence = entry.occurrence;
+        let select_path = path.clone();
+        let fade_key = group.clone();
+        let row = crate::ui::row::picker_entry(
+            div()
+                .id(gpui::ElementId::Name(group.clone()))
+                .debug_selector({
+                    let selector = format!("git-change-row-{}-{path}", entry.section);
+                    move || selector
+                })
+                .group(group),
+            &theme,
+        )
+        .cursor_pointer()
+        .when(selected, |row| row.bg(theme.selected_wash()))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.review
+                .update(cx, |pane, cx| pane.select_path(&select_path, occurrence, cx));
+            cx.notify();
+        }))
+        .child(letter_tile(entry.badge, status_color(entry.badge, theme), theme))
+        .child(glyph)
+        .child(
+            div()
+                .flex_none()
+                .max_w(gpui::relative(0.6))
+                .truncate()
+                .text_color(theme.text_primary)
+                .when(selected, |name| name.font_weight(FontWeight::MEDIUM))
+                .child(name),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(TextSize::Small.px(&theme))
+                .text_color(theme.text_muted)
+                .children(folder),
+        )
+        .child(actions)
+        .child(delta_stats(entry.additions, entry.deletions, theme));
+        // The selected row keeps its wash; the pointer's fades in over it.
+        crate::motion::hover(row, fade_key, &theme, Hover::row(&theme))
+    }
+
+    fn commit_bar(&self, theme: Theme, docked: bool, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.pending.is_some() || self.generating || self.operation_busy;
         let has_changes = !self.staged.is_empty() || !self.unstaged.is_empty();
         let can_commit = !busy
@@ -7162,16 +7434,16 @@ impl GitPanel {
                 .children(action)
                 .into_any_element();
         }
-        div()
-            .flex_none()
-            .px(DynamicSpacing::Base20.px(&theme))
-            .pt(DynamicSpacing::Base12.px(&theme))
-            .pb(DynamicSpacing::Base12.px(&theme))
-            .border_t_1()
-            .border_color(theme.hairline())
-            .flex()
-            .flex_col()
-            .child(
+        // Docked in the Changes column the commit actions sit under the box,
+        // right-aligned, so the narrow box keeps its footer for the message
+        // tools; under the diff they share the box's footer row.
+        let (box_action, column_action) = if docked {
+            (None, action)
+        } else {
+            (action, None)
+        };
+        let commit_box = {
+            {
                 // The commit box mirrors the chat composer: the multi-line
                 // message editor and its action row share one rounded, lifted
                 // surface. The editor grows to six rows before scrolling, so
@@ -7271,11 +7543,18 @@ impl GitPanel {
                                 // commit actions on the footer row, where they
                                 // no longer compete with the message field for
                                 // horizontal space.
+                                // Docked in the narrow column the pair takes a
+                                // full row of its own: model left, Generate right.
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap(DynamicSpacing::Base08.px(&theme))
-                                    .child(self.commit_model_controls(theme, cx))
+                                    .when(docked, |row| row.w_full().justify_between())
+                                    .child(self.commit_model_controls(
+                                        px(if docked { 100. } else { 150. }),
+                                        theme,
+                                        cx,
+                                    ))
                                     .child({
                                         let generate =
                                             Button::keyed("git-generate", ButtonVariant::Outline)
@@ -7303,9 +7582,39 @@ impl GitPanel {
                                             )
                                     })
                             }))
-                            .children(action),
-                    ),
-            )
+                            .children(box_action),
+                    )
+            }
+        };
+        if docked {
+            return div()
+                .flex_none()
+                .px(DynamicSpacing::Base16.px(&theme))
+                .pt(DynamicSpacing::Base16.px(&theme))
+                .pb(DynamicSpacing::Base04.px(&theme))
+                .flex()
+                .flex_col()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .child(commit_box)
+                .children(column_action.map(|action| {
+                    div()
+                        .debug_selector(|| "git-commit-actions".into())
+                        .flex()
+                        .justify_end()
+                        .child(action)
+                }))
+                .into_any_element();
+        }
+        div()
+            .flex_none()
+            .px(DynamicSpacing::Base20.px(&theme))
+            .pt(DynamicSpacing::Base12.px(&theme))
+            .pb(DynamicSpacing::Base12.px(&theme))
+            .border_t_1()
+            .border_color(theme.hairline())
+            .flex()
+            .flex_col()
+            .child(commit_box)
             .into_any_element()
     }
 
@@ -11002,6 +11311,31 @@ impl Render for GitPanel {
     }
 }
 
+/// The Changes column's width: the commit box and the changed-file list.
+const CHANGES_LIST_W: f32 = 340.;
+/// Below this page width the Changes tab stacks the diff over the commit
+/// bar; above it the column stands beside a diff at least 420px wide.
+const CHANGES_SPLIT_MIN_W: f32 = 760.;
+
+/// Whether the Changes tab puts its commit box and file list in a column
+/// beside the diff. A clean tree has nothing to list or commit, so it keeps
+/// the full-width diff browser and its one-row sync status.
+fn changes_split(width: Pixels, has_changes: bool) -> bool {
+    has_changes && width >= px(CHANGES_SPLIT_MIN_W)
+}
+
+/// What a row of the Changes column shows and which diff copy it selects.
+struct ChangeEntry<'a> {
+    /// `staged` or `changes`: picks the row's actions and keeps ids unique.
+    section: &'static str,
+    path: &'a str,
+    badge: char,
+    additions: u64,
+    deletions: u64,
+    /// Which copy of `path` in the grouped diff this row means.
+    occurrence: usize,
+}
+
 /// Reserve enough room for a compact browser and a usable detail surface.
 fn split_github_view(width: Pixels) -> bool {
     width >= px(800.)
@@ -13632,7 +13966,7 @@ mod tests {
                 .flex()
                 .flex_col()
                 .justify_end()
-                .child(self.0.update(cx, |panel, cx| panel.commit_bar(theme, cx)))
+                .child(self.0.update(cx, |panel, cx| panel.commit_bar(theme, false, cx)))
         }
     }
 
@@ -13697,6 +14031,110 @@ mod tests {
         });
         assert!(commit_box.is_some());
         assert!(row.is_none());
+    }
+
+    /// Draws only the Changes tab, as the Git page lays it out.
+    struct ChangesTabProbe(Entity<GitPanel>);
+
+    impl Render for ChangesTabProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = *theme::get(cx);
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.0.update(cx, |panel, cx| panel.changes_tab(theme, cx)))
+        }
+    }
+
+    fn change(path: &str, index: char, worktree: char) -> git::StatusRow {
+        git::StatusRow {
+            path: path.into(),
+            orig_path: None,
+            index,
+            worktree,
+            staged_additions: 2,
+            staged_deletions: 1,
+            unstaged_additions: 3,
+            unstaged_deletions: 0,
+        }
+    }
+
+    /// Draws the Changes tab `width` wide in a fresh window (debug bounds
+    /// outlive a frame) and returns the window to probe.
+    fn changes_tab_at(
+        cx: &mut gpui::TestAppContext,
+        width: f32,
+        setup: impl FnOnce(&mut GitPanel),
+    ) -> &mut gpui::VisualTestContext {
+        let cx = cx.add_empty_window();
+        let panel = cx.update(|_, cx| {
+            cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit));
+            cx.new(GitPanel::new)
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.has_commits = true;
+                setup(panel);
+                panel.set_review_width(px(width), cx);
+            })
+        });
+        let probe = cx.update(|_, cx| cx.new(|_| ChangesTabProbe(panel.clone())));
+        cx.draw(
+            gpui::point(px(0.), px(0.)),
+            gpui::size(px(width), px(700.)),
+            |_, _| probe.clone().into_element(),
+        );
+        cx
+    }
+
+    #[gpui::test]
+    fn a_wide_page_puts_the_commit_box_and_file_list_beside_the_diff(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = changes_tab_at(cx, 1100., |panel| {
+            panel.staged = vec![change("src/lib.rs", 'M', ' ')];
+            panel.unstaged = vec![change("README.md", ' ', 'M'), change("src/new.rs", '?', '?')];
+        });
+        let column = cx
+            .debug_bounds("git-changes-column")
+            .expect("a wide page with changes splits");
+        assert_eq!(column.size.width, px(CHANGES_LIST_W));
+        let commit_box = cx.debug_bounds("git-commit-box").expect("commit box");
+        assert!(
+            column.contains(&commit_box.origin) && commit_box.top() < column.top() + px(40.),
+            "the commit box opens the column: {commit_box:?} in {column:?}"
+        );
+        let actions = cx.debug_bounds("git-commit-actions").expect("commit actions");
+        assert!(actions.top() >= commit_box.bottom(), "commit actions sit under the box");
+        let staged = cx
+            .debug_bounds("git-change-row-staged-src/lib.rs")
+            .expect("staged row");
+        let changed = cx
+            .debug_bounds("git-change-row-changes-README.md")
+            .expect("changes row");
+        let untracked = cx
+            .debug_bounds("git-change-row-changes-src/new.rs")
+            .expect("untracked row");
+        assert!(staged.top() >= actions.bottom(), "the list follows the commit actions");
+        assert!(staged.bottom() <= changed.top() && changed.bottom() <= untracked.top());
+        assert!(column.contains(&staged.origin));
+    }
+
+    #[gpui::test]
+    fn a_narrow_page_or_a_clean_tree_keeps_the_stacked_changes_tab(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // Too narrow for a 420px diff beside the column.
+        let narrow = changes_tab_at(cx, CHANGES_SPLIT_MIN_W - 1., |panel| {
+            panel.unstaged = vec![change("README.md", ' ', 'M')];
+        });
+        assert!(narrow.debug_bounds("git-changes-column").is_none());
+        assert!(narrow.debug_bounds("git-commit-box").is_some(), "the commit bar stays");
+        // Nothing to list or commit: the one-row sync status, full width.
+        let clean = changes_tab_at(cx, 1100., |panel| panel.ahead_behind = Some((0, 0)));
+        assert!(clean.debug_bounds("git-changes-column").is_none());
+        assert!(clean.debug_bounds("git-sync-status").is_some());
     }
 
     #[gpui::test]

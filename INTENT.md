@@ -1897,6 +1897,21 @@ The top bar's dirty-tree `+N −N` chip opens the Git page on **Changes**, so th
 counts reveal the files they name instead of opening Review; the plain
 side-panel glyph still toggles the Review dock.
 
+With uncommitted work on a page at least 760px wide, **Changes** puts the
+commit box and the changed-file list in a 340px column beside the diff (D32: one
+hairline on the column's side, no fill of its own). The box keeps its message,
+include-unstaged toggle, model chip (name capped at 100px there) and Generate;
+Commit and Commit and push sit under it. Below come **Staged** and **Changes**,
+each under the shared group label with its bulk action (Unstage all; Stage all and
+Discard all), and one row per file: status letter, file glyph, name, folder in
+muted ink, the row's stage / unstage / discard (shown with the pointer or on the
+selected row) and its line delta. A row selects its file in the grouped diff
+(`SidePane::select_path`): a path both staged and changed appears once per
+section, Staged first, so the row names which copy it means, and the list
+highlights the diff's selected file (`SidePane::selected_entry`). A clean tree
+or a narrower page keeps the full-width diff above the commit bar. The list rows
+are not yet keyboard stops; the diff's own file navigation is the keyboard path.
+
 Opening a commit on **History** or **Graph** shows one quiet card: the message, a
 column of labeled facts (Author and, when different, Committer, each with a relative
 time and the exact local time on hover; the short hash with copy / open-on-GitHub;

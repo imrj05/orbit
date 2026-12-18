@@ -711,6 +711,41 @@ impl SidePane {
         cx.notify();
     }
 
+    /// Select the `occurrence`-th file named `path` in the loaded diff and
+    /// scroll to it — the Git page's changed-file list calls this. A path
+    /// that is both staged and changed appears once per grouped section
+    /// (Staged first), so the list says which copy it means. A path the
+    /// loaded snapshot lacks falls back to [`Self::show_file`], which reloads
+    /// and selects it once the diff arrives.
+    pub fn select_path(&mut self, path: &str, occurrence: usize, cx: &mut Context<Self>) {
+        let index = self.review.as_ref().and_then(|snapshot| {
+            snapshot
+                .files
+                .iter()
+                .enumerate()
+                .filter(|(_, file)| file.path == path)
+                .nth(occurrence)
+                .map(|(index, _)| index)
+        });
+        match index {
+            Some(index) => self.select_file(index, cx),
+            None => self.show_file(path.to_string(), cx),
+        }
+    }
+
+    /// The selected file as the Git page's list names it: its path and
+    /// which copy of that path it is (see [`Self::select_path`]).
+    pub fn selected_entry(&self) -> Option<(String, usize)> {
+        let snapshot = self.review.as_ref()?;
+        let index = self.selected_file?;
+        let path = &snapshot.files.get(index)?.path;
+        let occurrence = snapshot.files[..index]
+            .iter()
+            .filter(|file| &file.path == path)
+            .count();
+        Some((path.clone(), occurrence))
+    }
+
     /// Open the pane on Review — wired to the transcript's changed-files
     /// cards' "Review" buttons and the command palette.
     pub fn show_review(&mut self, cx: &mut Context<Self>) {
@@ -3630,6 +3665,52 @@ mod tests {
                 assert_eq!(pane.selected_file, Some(1));
                 pane.review_move_file(-1, cx);
                 assert_eq!(pane.selected_file, Some(0));
+            });
+        });
+    }
+
+    /// The Git page's file list selects by path and copy: a path that is
+    /// both staged and changed appears once per section, Staged first, and
+    /// each list row lands on its own copy and reads back as selected.
+    #[gpui::test]
+    fn select_path_picks_the_copy_in_the_rows_section(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+        let cx = cx.add_empty_window();
+        let pane = cx.update(|_, cx| cx.new(SidePane::new));
+        let (staged_stats, staged_patch) = multi_file_patch(&["src/both.rs"]);
+        let (changes_stats, changes_patch) = multi_file_patch(&["src/other.rs", "src/both.rs"]);
+        let sections = [
+            review::SectionInput {
+                label: "Staged".into(),
+                icon: None,
+                numstat: &staged_stats,
+                patch: &staged_patch,
+                complete_context: true,
+            },
+            review::SectionInput {
+                label: "Changes".into(),
+                icon: None,
+                numstat: &changes_stats,
+                patch: &changes_patch,
+                complete_context: true,
+            },
+        ];
+        cx.update(|_, cx| {
+            pane.update(cx, |pane, cx| {
+                pane.set_embedded(true, cx);
+                pane.apply_snapshot(review::parse_sections(Source::Uncommitted, &sections));
+            });
+        });
+        cx.update(|_, cx| {
+            pane.update(cx, |pane, cx| {
+                pane.select_path("src/both.rs", 1, cx);
+                assert_eq!(pane.selected_file, Some(2), "the Changes copy");
+                assert_eq!(pane.selected_entry(), Some(("src/both.rs".into(), 1)));
+                pane.select_path("src/both.rs", 0, cx);
+                assert_eq!(pane.selected_file, Some(0), "the Staged copy");
+                assert_eq!(pane.selected_entry(), Some(("src/both.rs".into(), 0)));
+                pane.select_path("src/other.rs", 0, cx);
+                assert_eq!(pane.selected_entry(), Some(("src/other.rs".into(), 0)));
             });
         });
     }
