@@ -1946,6 +1946,13 @@ Revert buttons and its Signed fact are not drawn: the panel has no such commit
 actions and reads no signatures yet. A narrower page keeps the one-column list with
 inline cards.
 
+**Graph** is one table on a card at any width: a header (Commit, Author, Date,
+Hash) over single-line rows of a fixed height, so the lane drawing meets from row
+to row. Each row is the lane gutter — every row takes the widest row's gutter, so
+subjects line up under Commit — then the ref badges and subject, the author, the
+age and the short hash in fixed columns. The **All refs** toggle moved from a bar
+above the list to the end of the tab row, shown only on Graph.
+
 Opening a commit on **Graph**, or on a narrow **History**, shows one quiet card: the message, a
 column of labeled facts (Author and, when different, Committer, each with a relative
 time and the exact local time on hover; the short hash with copy / open-on-GitHub;

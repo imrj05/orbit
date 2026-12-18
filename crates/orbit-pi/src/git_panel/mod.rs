@@ -6334,6 +6334,23 @@ impl GitPanel {
                     .child(tab_el)
             }))
             .child(div().flex_1())
+            // Graph's one filter sits at the tab row's end (the Cape design).
+            .children((self.tab == GitTab::Graph).then(|| {
+                filter_toggle_chip(
+                    "git-graph-all-refs",
+                    &tr!("git_panel.all_refs"),
+                    Some("icons/branch.svg"),
+                    self.graph_all_refs,
+                    theme,
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.graph_all_refs = !this.graph_all_refs;
+                        this.selected_commit = None;
+                        this.commit_detail = None;
+                        this.refresh_graph(cx);
+                        cx.notify();
+                    }),
+                )
+            }))
             .children(self.repo_summary(theme, cx))
             .into_any_element()
     }
@@ -8741,6 +8758,7 @@ impl GitPanel {
                 Some(&tr!("git_panel.commits_across_branches")),
             ));
         } else {
+            let lanes = self.graph.iter().map(|row| row.lane_count).max().unwrap_or(1);
             let mut list = self
                 .keyboard_list(div().id("git-graph-scroll"), cx)
                 .flex_1()
@@ -8757,7 +8775,7 @@ impl GitPanel {
                 let selected = self.selected_commit.as_deref() == Some(row.commit.hash.as_str());
                 let row_el = graph_row(
                     row,
-                    url.as_deref(),
+                    lanes,
                     selected,
                     self.list_cursor_at(ix),
                     theme,
@@ -8781,40 +8799,33 @@ impl GitPanel {
                 self.graph_loading,
                 cx.listener(|this, _: &ClickEvent, _, cx| this.refresh_graph(cx)),
             ));
-            body = body.child(list);
+            body = div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(graph_table_header(lanes, theme))
+                .child(body.child(list));
         }
+        // The Cape design: the graph is one table on a card.
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
+            .px(DynamicSpacing::Base08.px(&theme))
+            .pb(DynamicSpacing::Base08.px(&theme))
             .child(
                 div()
-                    .id("git-graph-filters")
-                    .flex_none()
-                    .px(DynamicSpacing::Base16.px(&theme))
-                    .py(DynamicSpacing::Base08.px(&theme))
-                    .border_b_1()
-                    .border_color(theme.hairline())
+                    .debug_selector(|| "git-graph-card".into())
+                    .flex_1()
+                    .min_h_0()
                     .flex()
-                    .items_center()
-                    .gap(DynamicSpacing::Base06.px(&theme))
-                    .child(filter_toggle_chip(
-                        "git-graph-all-refs",
-                        &tr!("git_panel.all_refs"),
-                        Some("icons/branch.svg"),
-                        self.graph_all_refs,
-                        theme,
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.graph_all_refs = !this.graph_all_refs;
-                            this.selected_commit = None;
-                            this.commit_detail = None;
-                            this.refresh_graph(cx);
-                            cx.notify();
-                        }),
-                    )),
+                    .flex_col()
+                    .overflow_hidden()
+                    .board_surface(&theme, theme.surface_secondary)
+                    .child(body),
             )
-            .child(body)
             .into_any_element()
     }
 
@@ -14027,37 +14038,136 @@ fn commit_card(row: AnyElement, details: AnyElement, theme: Theme) -> AnyElement
         .into_any_element()
 }
 
-/// One row in the Graph list: the lane drawing on the left, then the shared
-/// commit body. The gutter's fixed height defines the row's height and the
-/// rows carry no vertical padding or separator, so lanes meet cleanly from
-/// one row to the next.
+/// The lane gutter for a graph `lanes` wide. Every row takes the widest
+/// row's gutter so subjects line up in the Commit column.
+fn graph_gutter_width(lanes: usize) -> f32 {
+    LANE_PADDING * 2. + LANE_WIDTH * lanes.max(1) as f32
+}
+
+/// Graph's fixed table columns, right of the commit column.
+const GRAPH_AUTHOR_W: f32 = 150.;
+const GRAPH_DATE_W: f32 = 110.;
+const GRAPH_HASH_W: f32 = 72.;
+
+/// The Graph table's column labels, inset like the rows so each label sits
+/// over its column.
+fn graph_table_header(lanes: usize, theme: Theme) -> AnyElement {
+    let label = |text: String, width: Option<f32>, right: bool| {
+        let cell = div()
+            .text_size(TextSize::XSmall.px(&theme))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.text_muted)
+            .when(right, |cell| cell.text_align(gpui::TextAlign::Right))
+            .child(text.to_uppercase());
+        match width {
+            Some(width) => cell.w(px(width)).flex_none(),
+            None => cell.flex_1().min_w_0(),
+        }
+    };
+    div()
+        .debug_selector(|| "git-graph-header".into())
+        .flex_none()
+        .h(px(36.))
+        .mx(DynamicSpacing::Base12.px(&theme))
+        .pl(px(graph_gutter_width(lanes)))
+        .pr(DynamicSpacing::Base12.px(&theme))
+        .flex()
+        .items_center()
+        .gap(DynamicSpacing::Base12.px(&theme))
+        .border_b_1()
+        .border_color(theme.hairline_subtle())
+        .child(label(tr!("git_panel.detail_commit"), None, false))
+        .child(label(tr!("git_panel.detail_author"), Some(GRAPH_AUTHOR_W), false))
+        .child(
+            label(tr!("git_panel.column_date"), Some(GRAPH_DATE_W), false)
+                .debug_selector(|| "git-graph-head-date".into()),
+        )
+        .child(label(tr!("git_panel.column_hash"), Some(GRAPH_HASH_W), true))
+        .into_any_element()
+}
+
+/// One row of the Graph table: the lane drawing, the refs and subject, then
+/// the author, age and short hash in their columns. The gutter's fixed height
+/// defines the row's height and rows carry no vertical padding or separator,
+/// so lanes meet cleanly from one row to the next.
 fn graph_row(
     row: &git::GraphRow,
-    url: Option<&str>,
+    lanes: usize,
     selected: bool,
     cursor: bool,
     theme: Theme,
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    commit_row_core(
-        "git-graph",
-        &row.commit,
-        graph_gutter(row, theme),
-        url,
-        selected,
-        cursor,
-        px(0.),
-        theme,
-        listener,
-        None::<fn(String, &mut Window, &mut gpui::App)>,
-    )
+    let commit = &row.commit;
+    let row_name = format!("git-graph-{}", commit.short);
+    let cell = |width: f32| {
+        div()
+            .w(px(width))
+            .flex_none()
+            .truncate()
+            .text_size(TextSize::Small.px(&theme))
+            .text_color(theme.text_muted)
+    };
+    let element = div()
+        .id(gpui::ElementId::Name(row_name.clone().into()))
+        // The open row heads its commit card, which supplies the inset.
+        .when(!selected, |row| {
+            row.mx(DynamicSpacing::Base12.px(&theme))
+                .rounded(Radius::Medium.px(&theme))
+        })
+        .when(selected, |row| row.rounded_t(panel::RADIUS.px(&theme)))
+        .pr(DynamicSpacing::Base12.px(&theme))
+        .flex()
+        .items_center()
+        .gap(DynamicSpacing::Base12.px(&theme))
+        .on_click(listener)
+        .child(graph_gutter(row, lanes, theme))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base06.px(&theme))
+                .overflow_hidden()
+                .children(
+                    commit
+                        .refs
+                        .iter()
+                        .map(|label| ref_badge(&label.name, label.kind, theme)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_color(theme.text_primary)
+                        .when(selected, |subject| subject.font_weight(FontWeight::MEDIUM))
+                        .child(commit.subject.clone()),
+                ),
+        )
+        .child(cell(GRAPH_AUTHOR_W).child(commit.author.clone()))
+        .child(
+            cell(GRAPH_DATE_W)
+                .debug_selector({
+                    let selector = format!("git-graph-date-{}", commit.short);
+                    move || selector
+                })
+                .child(commit.relative.clone()),
+        )
+        .child(
+            cell(GRAPH_HASH_W)
+                .font_family(theme::code_font_family())
+                .text_align(gpui::TextAlign::Right)
+                .child(commit.short.clone()),
+        );
+    list_row(element, row_name, RowState::of(false, cursor), &theme)
 }
 
 /// The lane drawing for one row: a canvas sized to the row's widest lane, with
 /// a fixed height so lines meet cleanly across rows.
-fn graph_gutter(row: &git::GraphRow, theme: Theme) -> AnyElement {
-    let lanes = row.lane_count.max(1);
-    let width = LANE_PADDING * 2. + LANE_WIDTH * lanes as f32;
+fn graph_gutter(row: &git::GraphRow, lanes: usize, theme: Theme) -> AnyElement {
+    let width = graph_gutter_width(lanes);
     let row = row.clone();
     canvas(
         |_, _, _| (),
@@ -14798,6 +14908,72 @@ mod tests {
             history_day_label(at(2025, 11, 30, 12), now).as_deref(),
             Some("Nov 30, 2025")
         );
+    }
+
+    struct GraphTabProbe(Entity<GitPanel>);
+
+    impl Render for GraphTabProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = *theme::get(cx);
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.0.update(cx, |panel, cx| panel.graph_tab(theme, cx)))
+        }
+    }
+
+    /// Graph is one table on a card: the header's Date label sits over
+    /// every row's date, whatever lanes the row itself uses.
+    #[gpui::test]
+    fn the_graph_is_a_table_whose_columns_line_up(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        let panel = cx.update(|_, cx| {
+            cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit));
+            cx.new(GitPanel::new)
+        });
+        let commit = |n: usize, parents: Vec<String>| git::GraphCommit {
+            hash: format!("{n:040}"),
+            short: format!("{n:07}"),
+            author: "Ada".into(),
+            author_email: "ada@example.com".into(),
+            relative: "now".into(),
+            subject: format!("commit {n}"),
+            parents,
+            refs: Vec::new(),
+        };
+        // A merge (3) of two branches (2 and 1), so rows differ in lanes.
+        let graph = git::layout_graph(&[
+            commit(3, vec![format!("{:040}", 2), format!("{:040}", 1)]),
+            commit(2, vec![format!("{:040}", 0)]),
+            commit(1, vec![format!("{:040}", 0)]),
+            commit(0, Vec::new()),
+        ]);
+        assert!(graph.iter().any(|row| row.lane_count > 1));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.tab = GitTab::Graph;
+                panel.graph = graph;
+            })
+        });
+        let probe = cx.update(|_, cx| cx.new(|_| GraphTabProbe(panel.clone())));
+        cx.draw(
+            gpui::point(px(0.), px(0.)),
+            gpui::size(px(1100.), px(700.)),
+            |_, _| probe.clone().into_element(),
+        );
+        let card = cx.debug_bounds("git-graph-card").expect("graph card");
+        assert_eq!(card.left(), px(8.));
+        let head = cx.debug_bounds("git-graph-head-date").expect("date header");
+        for selector in [
+            "git-graph-date-0000000",
+            "git-graph-date-0000001",
+            "git-graph-date-0000002",
+            "git-graph-date-0000003",
+        ] {
+            let date = cx.debug_bounds(selector).expect("row date");
+            assert_eq!(date.left(), head.left(), "{selector} sits under its label");
+        }
     }
 
     /// The History list's keyboard cursor: arrows and `j`/`k` step it without
