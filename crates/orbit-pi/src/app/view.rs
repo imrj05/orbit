@@ -634,6 +634,12 @@ impl Render for OrbitApp {
             self.git_panel
                 .update(cx, |panel, cx| panel.top_bar_leading(theme, cx))
         });
+        // Git's branch and sync controls sit at the bar's right, before the
+        // shell's own controls (the Cape design's title row).
+        let git_trailing = self.git_open.then(|| {
+            self.git_panel
+                .update(cx, |panel, cx| panel.top_bar_trailing(theme, cx))
+        });
         let usage_leading = self.usage_open.then(|| {
             self.usage
                 .update(cx, |page, cx| page.top_bar_leading(theme, cx))
@@ -1336,6 +1342,7 @@ impl Render for OrbitApp {
                                 // window.
                                 left.child(leading)
                                     .child(window_drag_region(div().flex_1().min_w_0().h_full()))
+                                    .children(git_trailing)
                             } else {
                                 // `folder / session`: the folder the session
                                 // runs in, then its title. The folder keeps its

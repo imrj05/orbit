@@ -1897,20 +1897,39 @@ The top bar's dirty-tree `+N −N` chip opens the Git page on **Changes**, so th
 counts reveal the files they name instead of opening Review; the plain
 side-panel glyph still toggles the Review dock.
 
-With uncommitted work on a page at least 760px wide, **Changes** puts the
-commit box and the changed-file list in a 340px column beside the diff (D32: one
-hairline on the column's side, no fill of its own). The box keeps its message,
-include-unstaged toggle, model chip (name capped at 100px there) and Generate;
-Commit and Commit and push sit under it. Below come **Staged** and **Changes**,
-each under the shared group label with its bulk action (Unstage all; Stage all and
-Discard all), and one row per file: status letter, file glyph, name, folder in
-muted ink, the row's stage / unstage / discard (shown with the pointer or on the
-selected row) and its line delta. A row selects its file in the grouped diff
-(`SidePane::select_path`): a path both staged and changed appears once per
-section, Staged first, so the row names which copy it means, and the list
-highlights the diff's selected file (`SidePane::selected_entry`). A clean tree
-or a narrower page keeps the full-width diff above the commit bar. The list rows
-are not yet keyboard stops; the diff's own file navigation is the keyboard path.
+The Git page follows the Cape redesign (2026-12-18). Its title row is the shell's
+top bar: Back and **Git** on the left (`GitPanel::top_bar_leading`), and on the
+right (`GitPanel::top_bar_trailing`) the transient status, the GitHub account and
+pull-request chips, the branch chip with ahead/behind (its picker hangs below it),
+**Fetch**, **Pull** and **Push N**, then "…" — Sync (pull, then push) and Refresh
+moved there beside merge / rebase onto, rename and release; a spinner stands in for
+the old refresh glyph while a tab reads. Fetch and Pull are disabled on a host
+checkout or with no remote, Push with no remote. The branch row under the tabs is
+gone. The tabs are plain text (no glyphs), with a short divider before the GitHub
+tabs and no rule under them.
+
+With uncommitted work on a page at least 804px wide, **Changes** is two cards on
+the page (`board_surface`, 8px gutters): a 360px column and the diff. The column
+opens with the commit card — the message editor on a raised card, Generate, the
+model chip (name capped at 90px) and the ⌘↵ hint along its foot — then a
+full-width **Commit N files** (the staged paths, plus unstaged ones when included,
+a path in both counting once) beside **Commit and push**, then the include-unstaged
+toggle. Below come **Staged** and **Changes**, each under the shared group label
+with a text action (Unstage all; Stage all plus Discard all), and one row per file:
+a plain status letter, the name, its folder in muted ink, the row's stage / unstage
+/ discard (with the pointer or on the selected row) and only the line counts that
+changed. The diff card shows one file at a time (`SidePane::set_single_file`):
+every line outside the selected file, and the file and section headers, draw at no
+height, so split view, gap expansion and keyboard file stepping work unchanged. Its
+header names the file (status letter, name, folder, counts) with a Unified / Split
+switch and **Stage file** or **Unstage file** for the copy shown. A row selects its
+file through `SidePane::select_path`: a path both staged and changed appears once
+per section, Staged first, so the row names which copy it means, and the page
+redraws on the pane's changes to follow its selection (`SidePane::selected_entry`).
+The design's per-hunk "Unstage hunk" is not offered: there is no hunk staging yet. A
+clean tree or a narrower page keeps the full-width diff above the commit bar. The
+list rows are not yet keyboard stops; the diff's own file navigation is the keyboard
+path.
 
 Opening a commit on **History** or **Graph** shows one quiet card: the message, a
 column of labeled facts (Author and, when different, Committer, each with a relative

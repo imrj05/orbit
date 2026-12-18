@@ -185,6 +185,9 @@ pub struct SidePane {
     /// Diff presentation: wrap long rows and side-by-side layout.
     wrap: bool,
     split: bool,
+    /// Show only the selected file's diff, with no file or section headers:
+    /// the Git page's Changes column draws its own header above it.
+    single_file: bool,
     /// Files whose diff rows are hidden; only their headers draw. Empty means
     /// every changed file is expanded (the loaded state).
     collapsed_files: HashSet<usize>,
@@ -251,6 +254,7 @@ impl SidePane {
         Self {
             open: false,
             embedded: false,
+            single_file: false,
             width,
             available_width: width,
             file_actions: None,
@@ -350,6 +354,31 @@ impl SidePane {
         // `set_workspace` path, not here.
         self.review_stale = true;
         cx.notify();
+    }
+
+    /// Show only the selected file (the Git page's Changes column picks it).
+    /// Every other line, and the file and section headers, draw nothing, so
+    /// split view, gap expansion and keyboard file stepping work unchanged.
+    pub fn set_single_file(&mut self, single_file: bool, cx: &mut Context<Self>) {
+        if self.single_file == single_file {
+            return;
+        }
+        self.single_file = single_file;
+        self.remeasure_diff_rows();
+        self.scroll_to_selected_file();
+        cx.notify();
+    }
+
+    /// Whether the diff is side by side.
+    pub fn is_split(&self) -> bool {
+        self.split
+    }
+
+    /// Choose the side-by-side or unified diff (the Git page's switch).
+    pub fn set_split(&mut self, split: bool, cx: &mut Context<Self>) {
+        if self.split != split {
+            self.toggle_split(cx);
+        }
     }
 
     /// Install the per-file action row an embedded host wants beside each
@@ -1428,12 +1457,14 @@ impl SidePane {
     }
 
     fn select_file(&mut self, file_index: usize, cx: &mut Context<Self>) {
+        let changed = self.selected_file != Some(file_index);
         self.selected_file = Some(file_index);
         // Hunk navigation restarts from the newly selected file.
         self.diff_cursor = None;
         // Picking a file is an ask to see it; a collapsed row would scroll to
-        // its header and show nothing.
-        if self.collapsed_files.remove(&file_index) {
+        // its header and show nothing. In single-file mode a new selection
+        // swaps which rows have height, so the list measures them again.
+        if self.collapsed_files.remove(&file_index) || (self.single_file && changed) {
             self.remeasure_diff_rows();
         }
         self.scroll_to_selected_file();
@@ -1535,7 +1566,12 @@ impl SidePane {
             return;
         };
         self.diff_cursor = Some(ix);
-        self.selected_file = snapshot.lines[ix].file_index.into();
+        let file = snapshot.lines[ix].file_index;
+        if self.single_file && self.selected_file != Some(file) {
+            self.selected_file = Some(file);
+            self.remeasure_diff_rows();
+        }
+        self.selected_file = Some(file);
         self.diff_list.scroll_to(ListOffset {
             item_ix: ix,
             offset_in_item: px(0.),
@@ -2137,7 +2173,11 @@ impl SidePane {
                 .into_any_element()
         };
 
-        let sticky = self.render_sticky_header(&snapshot, theme, cx);
+        let sticky = if self.single_file {
+            None
+        } else {
+            self.render_sticky_header(&snapshot, theme, cx)
+        };
         div()
             .flex_1()
             .min_h_0()
@@ -2421,6 +2461,16 @@ impl SidePane {
             return div().into_any_element();
         }
         let theme = *theme::get(cx);
+        // One file at a time: the host draws the file's header, so only its
+        // body lines paint; everything else collapses to nothing.
+        let focused = self.single_file.then_some(self.selected_file).flatten();
+        if let Some(focused) = focused {
+            if line.file_index != focused
+                || matches!(line.kind, LineKind::FileHeader | LineKind::SectionHeader { .. })
+            {
+                return div().h(px(0.)).into_any_element();
+            }
+        }
         match &line.kind {
             LineKind::FileHeader => {
                 self.pinned_row(self.file_header_row(line.file_index, false, theme, cx))
@@ -2442,8 +2492,9 @@ impl SidePane {
                     .into_any_element(),
                 )
             }
-            // A collapsed file keeps its header and nothing else.
-            _ if self.collapsed_files.contains(&line.file_index) => {
+            // A collapsed file keeps its header and nothing else; the one
+            // file shown in single-file mode is always open.
+            _ if focused.is_none() && self.collapsed_files.contains(&line.file_index) => {
                 div().h(px(0.)).into_any_element()
             }
             LineKind::Gap(gap) => self.render_gap(index, gap.clone(), theme, cx),

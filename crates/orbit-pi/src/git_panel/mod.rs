@@ -58,11 +58,12 @@ use crate::ui::prelude::TipExt;
 use crate::ui::prelude::{
     button_frame, context_menu_separator, icon, icon_button_frame, icon_dyn, menu_header,
     menu_section_header, nerd_font_family, picker_entry, picker_header, picker_surface, press,
-    provider_mark_color, refresh_glyph, spinner, ControlExt, ModalWidthExt, PressedRamp,
+    provider_mark_color, spinner, ControlExt, ModalWidthExt, PressedRamp,
     StatefulControlExt, BUTTON_GROUP,
 };
 use crate::ui::resize::{resize_handle, ResizeAxis, ResizeLook};
 use crate::ui::row::{list_row, RowState};
+use crate::ui::style::surface::SurfaceExt;
 use crate::ui::tab::Tab;
 use crate::ui::tooltip::Tooltip;
 
@@ -457,12 +458,9 @@ pub struct GitPanel {
     runs_all_branches: bool,
     /// The release prompt's "draft" choice.
     release_draft: bool,
-    /// Whether the branch row's Sync dropdown is open.
-    sync_menu_open: bool,
-    /// When the outside-click dismiss last fired. The chevron's click lands
-    /// right after it on the same press; without this the click would toggle
-    /// the just-dismissed menu back open, so it can never close.
-    sync_menu_dismissed_at: crate::ui::popover::DismissGuard,
+    /// Redraws the page when the embedded diff changes its selection, so
+    /// the Changes column's highlight and the diff header follow it.
+    _review_sub: Subscription,
     /// Whether the `gh` probe has run for this workspace. The probe is two
     /// subprocesses, so it is not repeated on every tab switch — only on the
     /// first load, on a workspace change, and on the manual refresh.
@@ -718,6 +716,7 @@ impl GitPanel {
             pane.set_embedded(true, cx);
             pane
         });
+        let review_sub = cx.observe(&review, |_, _, cx| cx.notify());
         Self {
             open: false,
             tab: GitTab::Changes,
@@ -790,8 +789,7 @@ impl GitPanel {
             gh_authenticated: false,
             gh_detail: String::new(),
             gh_user: None,
-            sync_menu_open: false,
-            sync_menu_dismissed_at: crate::ui::popover::DismissGuard::default(),
+            _review_sub: review_sub,
             gh_probed: false,
             repo_info: None,
             repo_star_busy: false,
@@ -1216,15 +1214,20 @@ impl GitPanel {
             self.page_width = width;
             cx.notify();
         }
-        // Beside the Changes column the diff gets what the column leaves.
+        // Beside the Changes column the diff card gets what the column and
+        // the gutters leave, and shows one file at a time (the column picks
+        // it); stacked, it is the continuous diff again.
         let has_changes = !self.staged.is_empty() || !self.unstaged.is_empty();
-        let review_width = if self.tab == GitTab::Changes && changes_split(width, has_changes) {
-            width - px(CHANGES_LIST_W)
+        let split = self.tab == GitTab::Changes && changes_split(width, has_changes);
+        let review_width = if split {
+            width - px(CHANGES_LIST_W + CHANGES_GUTTERS)
         } else {
             width
         };
-        self.review
-            .update(cx, |pane, cx| pane.set_available_width(review_width, cx));
+        self.review.update(cx, |pane, cx| {
+            pane.set_available_width(review_width, cx);
+            pane.set_single_file(split, cx);
+        });
     }
 
     /// Apply a stored GitHub list width. This is the user's preference, so it is
@@ -6104,21 +6107,106 @@ impl GitPanel {
             .into_any_element()
     }
 
-    /// The branch chip, ahead/behind, working-tree stats, and refresh. It
-    /// lives on the branch bar under the tabs so the branch sits with the view
-    /// it scopes without crowding the tab strip.
+    /// The Git card's sync controls, hosted at the right of the shell's top
+    /// bar (the Cape design's title row): the transient status, the GitHub
+    /// account and pull-request chips, the branch chip with ahead/behind,
+    /// Fetch, Pull and Push, then the "…" branch actions (Sync, Refresh,
+    /// merge / rebase onto, rename, release).
+    pub fn top_bar_trailing(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.pending.is_some();
+        let ahead = self.ahead_behind.map_or(0, |(ahead, _)| ahead);
+        // A host checkout cannot fetch or pull from here (D30); with no
+        // remote there is nothing to sync with.
+        let local_remote = self.has_remote && self.remote.is_none();
+        let push_label = if ahead > 0 {
+            format!("{} {ahead}", tr!("git_panel.push"))
+        } else {
+            tr!("git_panel.push").to_string()
+        };
+        div()
+            .debug_selector(|| "git-top-bar-trailing".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(DynamicSpacing::Base06.px(&theme))
+            .pr(DynamicSpacing::Base08.px(&theme))
+            .children(
+                self.status
+                    .as_ref()
+                    .filter(|(_, at)| at.elapsed() <= Duration::from_secs(6))
+                    .map(|(message, _)| {
+                        div()
+                            .min_w_0()
+                            .max_w(px(240.))
+                            .truncate()
+                            .text_size(TextSize::Small.px(&theme))
+                            .text_color(theme.text_muted)
+                            .child(message.clone())
+                    }),
+            )
+            // The refresh lives in "…" now; while a tab reads, a quiet
+            // spinner says so.
+            .children(self.tab_loading().then(|| {
+                spinner(
+                    "git-top-loading",
+                    IconSize::Small.px(&theme),
+                    theme.text_muted,
+                    theme,
+                )
+            }))
+            .children(self.github_account_chip(theme))
+            .children(self.branch_pull_chip(theme, cx))
+            .child(self.branch_controls(theme, cx))
+            .child(
+                Button::new("git-top-fetch", ButtonVariant::Secondary)
+                    .label(tr!("git_panel.fetch"))
+                    .disabled(busy || !local_remote)
+                    .on_click(
+                        &theme,
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.fetch_remote(cx)),
+                    ),
+            )
+            .child(
+                Button::new("git-top-pull", ButtonVariant::Secondary)
+                    .icon("icons/arrow-down.svg")
+                    .label(tr!("git_panel.pull"))
+                    .disabled(busy || !local_remote)
+                    .on_click(
+                        &theme,
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.run_git_action(GitAction::Pull, None, cx)
+                        }),
+                    ),
+            )
+            .child(
+                Button::new("git-top-push", ButtonVariant::Secondary)
+                    .icon("icons/arrow-up.svg")
+                    .label(push_label)
+                    .disabled(busy || !self.has_remote)
+                    .on_click(
+                        &theme,
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.run_git_action(GitAction::Push, None, cx)
+                        }),
+                    ),
+            )
+            .child(self.branch_more_controls(theme, cx))
+            .into_any_element()
+    }
+
+    /// The branch chip and its ahead/behind, in the top bar's Git controls.
+    /// The chip opens the branch picker beneath it.
     fn branch_controls(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let branch = self
             .branch
             .clone()
             .unwrap_or_else(|| tr!("git_panel.detached"));
-        let (additions, deletions) = self.stats();
         div()
             .flex()
             .items_center()
-            .gap(DynamicSpacing::Base08.px(&theme))
+            .gap(DynamicSpacing::Base06.px(&theme))
             .child(
-                div().relative().child(
+                div().relative().children(self.branch_menu(theme, cx)).child(
                     ChipButton::new("git-branch-chip", ChipStyle::Outlined { inset: false })
                         .icon("icons/branch.svg")
                         .label(branch)
@@ -6151,104 +6239,34 @@ impl GitPanel {
                         )
                 })
             }))
-            .children((additions > 0 || deletions > 0).then(|| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(DynamicSpacing::Base08.px(&theme))
-                    .text_size(TextSize::Small.px(&theme))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(
-                        div()
-                            .text_color(theme.success)
-                            .child(format!("+{additions}")),
-                    )
-                    .child(div().text_color(theme.error).child(format!("-{deletions}")))
-            }))
-            .child(
-                IconButton::glyph(
-                    "git-refresh",
-                    refresh_glyph(
-                        "git-refresh-spinner",
-                        ButtonSize::Default.icon_size().px(&theme),
-                        self.refresh_spin_until.is_some() || self.tab_loading(),
-                        theme.text_muted,
-                        theme,
-                    ),
-                )
-                .tip(tr!("common.refresh"))
-                .on_click(
-                    &theme,
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.refresh_from_button(cx);
-                    }),
-                ),
-            )
             .into_any_element()
-    }
-
-    fn stats(&self) -> (u64, u64) {
-        let mut additions = 0;
-        let mut deletions = 0;
-        for row in &self.staged {
-            additions += row.staged_additions;
-            deletions += row.staged_deletions;
-        }
-        for row in &self.unstaged {
-            additions += row.unstaged_additions;
-            deletions += row.unstaged_deletions;
-        }
-        (additions, deletions)
     }
 
     fn tab_bar(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let mut tabs = vec![
-            (
-                GitTab::Changes,
-                "icons/git-compare.svg",
-                "git_panel.tab_changes",
-            ),
-            (GitTab::History, "icons/clock.svg", "git_panel.tab_history"),
-            (GitTab::Graph, "icons/git-graph.svg", "git_panel.tab_graph"),
-            (
-                GitTab::Stashes,
-                "icons/archive.svg",
-                "git_panel.tab_stashes",
-            ),
+            (GitTab::Changes, "git_panel.tab_changes"),
+            (GitTab::History, "git_panel.tab_history"),
+            (GitTab::Graph, "git_panel.tab_graph"),
+            (GitTab::Stashes, "git_panel.tab_stashes"),
         ];
         // Host tabs only appear when `gh` exists, so a repo without it keeps
         // the page exactly as it was. Sign-in state is handled inside the tab.
         if self.gh_installed {
-            tabs.push((
-                GitTab::Issues,
-                "icons/circle-dot.svg",
-                "git_panel.tab_issues",
-            ));
-            tabs.push((
-                GitTab::Pulls,
-                "icons/git-pull-request.svg",
-                "git_panel.tab_pulls",
-            ));
-            tabs.push((
-                GitTab::Actions,
-                "icons/rocket-01.svg",
-                "git_panel.tab_actions",
-            ));
+            tabs.push((GitTab::Issues, "git_panel.tab_issues"));
+            tabs.push((GitTab::Pulls, "git_panel.tab_pulls"));
+            tabs.push((GitTab::Actions, "git_panel.tab_actions"));
         }
         let changed = self.changed_file_count();
-        // The page's first row sits under the card's rounded corner: 48px
-        // centres the 28px tab with room above it, where 40px left the
-        // selected pill pressed against the corner.
+        // Text tabs on the card's first row, no rule under them (D32): the
+        // local repository's tabs, a short divider, then GitHub's.
         div()
             .h(DynamicSpacing::Base48.px(&theme))
             .flex_none()
             .px(DynamicSpacing::Base16.px(&theme))
             .flex()
             .items_center()
-            .gap(DynamicSpacing::Base06.px(&theme))
-            .border_b_1()
-            .border_color(theme.hairline())
-            .children(tabs.into_iter().map(|(tab, tab_icon, key)| {
+            .gap(DynamicSpacing::Base04.px(&theme))
+            .children(tabs.into_iter().map(|(tab, key)| {
                 let selected = self.tab == tab;
                 // Changes counts the working tree; the GitHub tabs count what
                 // is new since the user last opened them, so the number
@@ -6259,22 +6277,13 @@ impl GitPanel {
                     GitTab::Pulls if !selected => self.github_new_pulls,
                     _ => 0,
                 };
-                Tab::new(
+                let tab_el = Tab::new(
                     gpui::ElementId::Name(
                         format!("git-tab-{}", key.rsplit('.').next().unwrap_or(key)).into(),
                     ),
                     tr!(key).to_string(),
                 )
                 .size(ButtonSize::Medium)
-                .glyph(icon(
-                    tab_icon,
-                    ButtonSize::Medium.icon_size().px(&theme),
-                    if selected {
-                        theme.text_primary
-                    } else {
-                        theme.text_muted
-                    },
-                ))
                 .active(selected)
                 .count(count)
                 .render(&theme)
@@ -6286,46 +6295,24 @@ impl GitPanel {
                     this.branch_more_open = false;
                     this.refresh_all(cx);
                     cx.notify();
-                }))
+                }));
+                div()
+                    .flex()
+                    .items_center()
+                    .when(tab == GitTab::Issues, |slot| {
+                        slot.child(
+                            div()
+                                .debug_selector(|| "git-tab-divider".into())
+                                .w(px(1.))
+                                .h(px(16.))
+                                .mx(DynamicSpacing::Base08.px(&theme))
+                                .bg(theme.hairline_subtle()),
+                        )
+                    })
+                    .child(tab_el)
             }))
             .child(div().flex_1())
             .children(self.repo_summary(theme, cx))
-            .into_any_element()
-    }
-
-    /// The branch / sync row, on its own line under the tabs so the branch
-    /// context and the tab strip never crowd each other. The transient status
-    /// message rides the right end of this row.
-    fn branch_bar(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .h(DynamicSpacing::Base40.px(&theme))
-            .flex_none()
-            .px(DynamicSpacing::Base16.px(&theme))
-            .flex()
-            .items_center()
-            .gap(DynamicSpacing::Base08.px(&theme))
-            .border_b_1()
-            .border_color(theme.hairline())
-            .child(self.branch_controls(theme, cx))
-            .children(self.branch_pull_chip(theme, cx))
-            .child(div().flex_1())
-            .children(
-                self.status
-                    .as_ref()
-                    .filter(|(_, at)| at.elapsed() <= Duration::from_secs(6))
-                    .map(|(message, _)| {
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_size(TextSize::Small.px(&theme))
-                            .text_color(theme.text_muted)
-                            .child(message.clone())
-                    }),
-            )
-            .children(self.github_account_chip(theme))
-            .child(self.branch_more_controls(theme, cx))
-            .child(self.sync_controls(theme, cx))
             .into_any_element()
     }
 
@@ -6472,165 +6459,6 @@ impl GitPanel {
         )
     }
 
-    /// The Sync split button: the left half runs a full fetch/pull/push, the
-    /// chevron opens the individual steps.
-    fn sync_controls(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let busy = self.pending.is_some();
-        // A split button: one bordered group whose halves fill its height and
-        // round only its outer corners.
-        div()
-            .relative()
-            .flex_none()
-            .h(ButtonSize::Medium.height(&theme))
-            .rounded(button::RADIUS.px(&theme))
-            .border_1()
-            .border_color(theme.hairline())
-            .raised(theme.control_face(theme.surface_elevated), &theme)
-            .flex()
-            .items_center()
-            .overflow_hidden()
-            .child(
-                // Bespoke: the left half of the Sync split button, squared on the right to meet its caret.
-                button_frame(div().id("git-sync"), &theme, ButtonSize::Medium)
-                    .h_full()
-                    .rounded_r_none()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if busy {
-                        theme.text_muted
-                    } else {
-                        theme.text_primary
-                    })
-                    .when(!busy, |button| {
-                        button
-                            .cursor_pointer()
-                            .hover_state(&theme)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.sync_menu_open = false;
-                                this.sync_menu_dismissed_at.clear();
-                                this.run_git_action(GitAction::Sync, None, cx);
-                            }))
-                    })
-                    .child(if busy {
-                        spinner(
-                            "git-sync-spinner",
-                            ButtonSize::Medium.icon_size().px(&theme),
-                            theme.accent_text,
-                            theme,
-                        )
-                    } else {
-                        icon(
-                            "icons/refresh.svg",
-                            ButtonSize::Medium.icon_size().px(&theme),
-                            theme.text_secondary,
-                        )
-                        .into_any_element()
-                    })
-                    .child(tr!("git_panel.sync")),
-            )
-            .child(div().w(px(1.)).h(px(18.)).bg(theme.hairline()))
-            .child(
-                IconButton::new("git-sync-more", "icons/chevron-down.svg")
-                    .open(self.sync_menu_open)
-                    .tip(tr!("git_panel.tip_sync_more"))
-                    .on_click(
-                        &theme,
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            // The outside-click dismiss runs on mouse-down for the
-                            // same press, so a click within its wake-up window is
-                            // the close, not a reopen.
-                            let just_dismissed = this.sync_menu_dismissed_at.swallows();
-                            if !just_dismissed {
-                                this.sync_menu_open = !this.sync_menu_open;
-                            }
-                            cx.notify();
-                        }),
-                    )
-                    // The split button's right half: full height, square
-                    // inner corners.
-                    .h_full()
-                    .rounded_l_none(),
-            )
-            .children(self.sync_menu(theme, cx))
-            .into_any_element()
-    }
-
-    /// The Sync dropdown: the steps the full Sync runs, exposed individually.
-    fn sync_menu(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let theme = theme.for_floating();
-        if !self.sync_menu_open {
-            return None;
-        }
-        let menu = popover_list(div().id("git-sync-popup"), &theme)
-            .w(px(200.))
-            .dismiss_on_outside(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.sync_menu_open = false;
-                this.sync_menu_dismissed_at.arm();
-                cx.notify();
-            }))
-            .child(menu_row(
-                "git-sync-fetch",
-                "icons/cloud.svg",
-                &tr!("git_panel.fetch"),
-                theme,
-                cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.sync_menu_open = false;
-                    this.fetch_remote(cx);
-                    cx.notify();
-                }),
-            ))
-            .child(menu_row(
-                "git-sync-pull",
-                "icons/arrow-down.svg",
-                &tr!("git_panel.pull"),
-                theme,
-                cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.sync_menu_open = false;
-                    this.run_git_action(GitAction::Pull, None, cx);
-                }),
-            ))
-            .child(menu_row(
-                "git-sync-push",
-                "icons/upload.svg",
-                &tr!("git_panel.push"),
-                theme,
-                cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.sync_menu_open = false;
-                    this.run_git_action(GitAction::Push, None, cx);
-                }),
-            ))
-            .child(menu_separator(theme))
-            .child(menu_row(
-                "git-sync-merge",
-                "icons/git-merge.svg",
-                &tr!("git_panel.merge"),
-                theme,
-                cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.sync_menu_open = false;
-                    this.run_git_action(GitAction::Merge, None, cx);
-                }),
-            ))
-            .child(menu_row(
-                "git-sync-rebase",
-                "icons/git-compare.svg",
-                &tr!("git_panel.rebase_onto"),
-                theme,
-                cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.sync_menu_open = false;
-                    this.run_git_action(GitAction::Rebase, None, cx);
-                }),
-            ));
-        Some(
-            dropdown_below(
-                DropdownAlign::End,
-                px(6.),
-                menu,
-                "anchored_popover-in-19",
-                &theme,
-            )
-            .into_any_element(),
-        )
-    }
-
     /// The "…" branch-actions button beside Sync. Merge-onto / rebase-onto
     /// and rename live here so the branch picker stays a pure switcher.
     fn branch_more_controls(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -6665,6 +6493,29 @@ impl GitPanel {
             .dismiss_on_outside(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.dismiss_branch_more(cx);
             }))
+            // Sync (pull, then push) and a manual refresh live here now that
+            // Fetch, Pull and Push are buttons of their own.
+            .child(menu_row(
+                "git-more-sync",
+                "icons/refresh.svg",
+                &tr!("git_panel.sync"),
+                theme,
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.branch_more_open = false;
+                    this.run_git_action(GitAction::Sync, None, cx);
+                }),
+            ))
+            .child(menu_row(
+                "git-more-refresh",
+                "icons/rotate-ccw.svg",
+                &tr!("common.refresh"),
+                theme,
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.branch_more_open = false;
+                    this.refresh_from_button(cx);
+                }),
+            ))
+            .child(menu_separator(theme))
             .child(menu_row(
                 "git-more-merge",
                 "icons/git-merge.svg",
@@ -6933,26 +6784,37 @@ impl GitPanel {
                 .flex_1()
                 .min_h_0()
                 .flex()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .px(DynamicSpacing::Base08.px(&theme))
+                .pb(DynamicSpacing::Base08.px(&theme))
                 .child(
                     div()
                         .debug_selector(|| "git-changes-column".into())
                         .w(px(CHANGES_LIST_W))
                         .flex_none()
                         .min_h_0()
-                        .border_r_1()
-                        .border_color(theme.hairline())
+                        .overflow_hidden()
+                        .board_surface(&theme, theme.surface_secondary)
                         .flex()
                         .flex_col()
-                        .child(self.commit_bar(theme, true, cx))
+                        .child(self.column_commit_card(theme, cx))
                         .child(self.changes_list(theme, cx)),
                 )
                 .child(
                     div()
+                        .debug_selector(|| "git-changes-diff".into())
                         .flex_1()
                         .min_w_0()
                         .min_h_0()
+                        .overflow_hidden()
+                        .board_surface(&theme, theme.surface_secondary)
+                        // The diff's tinted rows stop short of the card's
+                        // rounded bottom corners (a rectangle clip would
+                        // square them).
+                        .pb(DynamicSpacing::Base12.px(&theme))
                         .flex()
                         .flex_col()
+                        .children(self.changes_diff_header(theme, cx))
                         .child(self.review.clone()),
                 )
                 .into_any_element();
@@ -6966,19 +6828,277 @@ impl GitPanel {
             .flex()
             .flex_col()
             .child(self.review.clone())
-            .child(self.commit_bar(theme, false, cx))
+            .child(self.commit_bar(theme, cx))
             .into_any_element()
     }
 
+    /// The Changes column's commit card (the Cape design): the message
+    /// editor on a raised card with Generate, the model chip and the ⌘↵ hint
+    /// along its foot; under it the full-width Commit button and Commit and
+    /// push, then the include-unstaged toggle while there is unstaged work.
+    fn column_commit_card(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.pending.is_some() || self.generating || self.operation_busy;
+        // What a commit would take: the staged paths, plus the unstaged ones
+        // when they are included (a path in both counts once).
+        let mut paths: HashSet<&str> = self.staged.iter().map(|row| row.path.as_str()).collect();
+        if self.include_unstaged {
+            paths.extend(self.unstaged.iter().map(|row| row.path.as_str()));
+        }
+        let committing = paths.len();
+        let can_commit = !busy && committing > 0;
+        let commit_label = if self.generating {
+            tr!("git_panel.generating_short").to_string()
+        } else if committing == 0 {
+            tr!("git_panel.commit").to_string()
+        } else if committing == 1 {
+            tr!("git_panel.commit_files_one", count = committing).to_string()
+        } else {
+            tr!("git_panel.commit_files_other", count = committing).to_string()
+        };
+        let generate = {
+            let generate = Button::keyed("git-generate", ButtonVariant::Ghost)
+                .disabled(self.remote.is_some());
+            // Generation reads this Mac's folder; a host page keeps the
+            // control, disabled, with the reason.
+            let generate = match self.remote.is_some() {
+                true => generate.tip(tr!("remote_git.generate_unavailable")),
+                false => generate,
+            };
+            generate
+                .icon("icons/magic-wand.svg")
+                .label(if self.generating {
+                    tr!("git_panel.generating_short")
+                } else {
+                    tr!("git_panel.generate")
+                })
+                .loading(self.generating)
+                .on_click(
+                    &theme,
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.generate(cx)),
+                )
+        };
+        let card = div()
+            .id("git-commit-box")
+            .debug_selector(|| "git-commit-box".into())
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(DynamicSpacing::Base08.px(&theme))
+            .p(DynamicSpacing::Base12.px(&theme))
+            .rounded(crate::theme::tokens::panel::RADIUS.px(&theme))
+            .border_1()
+            .border_color(theme.hairline_subtle())
+            .bg(theme.page_fill(theme.surface_elevated))
+            .text_size(TextSize::Default.px(&theme))
+            // Clicking the card's padding focuses the editor, as the chat
+            // composer does.
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.message.read(cx).focus_handle(cx).focus(window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &crate::GitCommitSubmit, _, cx| {
+                this.on_commit(GitAction::Commit, cx)
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .min_h(px(56.))
+                    .flex()
+                    .flex_col()
+                    .child(self.message.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(DynamicSpacing::Base04.px(&theme))
+                    .ml(px(-6.))
+                    .child(generate)
+                    .child(self.commit_model_controls(px(90.), theme, cx))
+                    .child(div().flex_1())
+                    .child(crate::ui::prelude::kbd_shortcut("secondary-enter", &theme)),
+            );
+        let actions = div()
+            .debug_selector(|| "git-commit-actions".into())
+            .flex()
+            .items_center()
+            .gap(DynamicSpacing::Base08.px(&theme))
+            .child(
+                Button::new("git-commit", ButtonVariant::Primary)
+                    .size(ButtonSize::Large)
+                    .label(commit_label)
+                    .loading(self.generating)
+                    .disabled(!can_commit)
+                    .on_click(
+                        &theme,
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.on_commit(GitAction::Commit, cx)
+                        }),
+                    )
+                    .flex_1()
+                    .justify_center(),
+            )
+            .child(
+                Button::new("git-commit-push", ButtonVariant::Outline)
+                    .size(ButtonSize::Large)
+                    .label(tr!("git_panel.commit_and_push"))
+                    .disabled(!can_commit)
+                    .on_click(
+                        &theme,
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.on_commit(GitAction::CommitAndPush, cx)
+                        }),
+                    ),
+            );
+        let include = (!self.unstaged.is_empty()).then(|| {
+            div()
+                .id("git-include-unstaged-row")
+                .h(ButtonSize::Medium.height(&theme))
+                .px(DynamicSpacing::Base06.px(&theme))
+                .ml(px(-6.))
+                .rounded(button::RADIUS.px(&theme))
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .cursor_pointer()
+                .hover_state(&theme)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.include_unstaged = !this.include_unstaged;
+                    cx.notify();
+                }))
+                .child(check_box(self.include_unstaged, theme))
+                .child(
+                    div()
+                        .text_size(TextSize::Small.px(&theme))
+                        .text_color(theme.text_secondary)
+                        .child(tr!("git_panel.include_unstaged_changes")),
+                )
+        });
+        div()
+            .flex_none()
+            .px(DynamicSpacing::Base16.px(&theme))
+            .pt(DynamicSpacing::Base16.px(&theme))
+            .pb(DynamicSpacing::Base04.px(&theme))
+            .flex()
+            .flex_col()
+            .gap(DynamicSpacing::Base08.px(&theme))
+            .child(card)
+            .child(actions)
+            .children(include)
+            .into_any_element()
+    }
+
+    /// The diff card's header for the file the column selected: its status
+    /// letter, name, folder and line counts, the Unified / Split switch, and
+    /// Stage file or Unstage file for the copy shown.
+    fn changes_diff_header(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (path, occurrence) = self.review.read(cx).selected_entry()?;
+        let split = self.review.read(cx).is_split();
+        let staged_row = self.staged.iter().find(|row| row.path == path);
+        let staged = occurrence == 0 && staged_row.is_some();
+        let (badge, additions, deletions) = if staged {
+            let row = staged_row?;
+            (row.staged_badge(), row.staged_additions, row.staged_deletions)
+        } else {
+            let row = self.unstaged.iter().find(|row| row.path == path)?;
+            (row.change_badge(), row.unstaged_additions, row.unstaged_deletions)
+        };
+        let (folder, name) = match path.rsplit_once('/') {
+            Some((folder, name)) => (Some(folder.to_string()), name.to_string()),
+            None => (None, path.clone()),
+        };
+        let unified_pane = self.review.clone();
+        let split_pane = self.review.clone();
+        Some(
+            div()
+                .debug_selector(|| "git-diff-header".into())
+                .h(px(52.))
+                .flex_none()
+                .px(DynamicSpacing::Base16.px(&theme))
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base12.px(&theme))
+                .child(status_letter(badge, theme))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(DynamicSpacing::Base08.px(&theme))
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text_primary)
+                                .child(name),
+                        )
+                        .children(folder.map(|folder| {
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(TextSize::Small.px(&theme))
+                                .text_color(theme.text_muted)
+                                .child(folder)
+                        })),
+                )
+                .child(line_delta(additions, deletions, theme))
+                .child(div().flex_1())
+                .child(
+                    crate::ui::button::ButtonGroup::new(crate::ui::button::SegmentFill::Selected)
+                        .size(ButtonSize::Default)
+                        .inset(true)
+                        .segment(
+                            "git-diff-unified",
+                            div().child(tr!("git_panel.unified")),
+                            !split,
+                            move |_, _, cx| {
+                                unified_pane.update(cx, |pane, cx| pane.set_split(false, cx))
+                            },
+                        )
+                        .segment(
+                            "git-diff-split",
+                            div().child(tr!("git_panel.split")),
+                            split,
+                            move |_, _, cx| {
+                                split_pane.update(cx, |pane, cx| pane.set_split(true, cx))
+                            },
+                        )
+                        .render(&theme),
+                )
+                .child(
+                    Button::new("git-diff-stage-file", ButtonVariant::Outline)
+                        .size(ButtonSize::Default)
+                        .label(if staged {
+                            tr!("git_panel.unstage_file")
+                        } else {
+                            tr!("git_panel.stage_file")
+                        })
+                        .on_click(
+                            &theme,
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if staged {
+                                    this.unstage(path.clone(), cx)
+                                } else {
+                                    this.stage(path.clone(), cx)
+                                }
+                            }),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// The Changes column's file list: Staged, then Changes, each under the
-    /// shared group label with its bulk action. A row selects its file in
-    /// the diff; its own stage / unstage / discard show with the pointer or
-    /// on the selected row.
+    /// shared group label with its bulk action as a quiet text button. A row
+    /// selects its file in the diff; its own stage / unstage / discard show
+    /// with the pointer or on the selected row.
     fn changes_list(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.review.read(cx).selected_entry();
         let staged_paths: HashSet<&str> = self.staged.iter().map(|row| row.path.as_str()).collect();
-        let nerd = nerd_font_family(cx);
-        let dark = theme.mode == ThemeMode::Dark;
         let mut list = div()
             .id("git-changes-list")
             .debug_selector(|| "git-changes-list".into())
@@ -6988,7 +7108,7 @@ impl GitPanel {
             .flex()
             .flex_col()
             .pb(DynamicSpacing::Base08.px(&theme));
-        let header = |label: String, count: usize, action: AnyElement| {
+        let header = |label: String, count: usize, actions: AnyElement| {
             div()
                 .flex()
                 .items_center()
@@ -6999,20 +7119,23 @@ impl GitPanel {
                 .pb(DynamicSpacing::Base02.px(&theme))
                 .child(section_title(&label, count, theme))
                 .child(div().flex_1())
-                .child(action)
+                .child(actions)
+        };
+        let text_action = |id: &'static str, label: String| {
+            Button::new(id, ButtonVariant::Ghost)
+                .size(ButtonSize::Default)
+                .label(label)
         };
         if !self.staged.is_empty() {
             list = list.child(header(
                 tr!("git_panel.section_staged"),
                 self.staged.len(),
-                review_toolbar_button(
-                    "git-list-unstage-all",
-                    "icons/minus.svg",
-                    tr!("git_panel.unstage_all"),
-                    theme.text_secondary,
-                    theme,
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.unstage_all(cx)),
-                ),
+                text_action("git-list-unstage-all", tr!("git_panel.unstage_all"))
+                    .on_click(
+                        &theme,
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.unstage_all(cx)),
+                    )
+                    .into_any_element(),
             ));
             for row in &self.staged {
                 let entry = ChangeEntry {
@@ -7026,7 +7149,7 @@ impl GitPanel {
                 let is_selected = selected
                     .as_ref()
                     .is_some_and(|(path, n)| path == &row.path && *n == 0);
-                list = list.child(self.change_row(entry, is_selected, dark, nerd.as_ref(), theme, cx));
+                list = list.child(self.change_row(entry, is_selected, theme, cx));
             }
         }
         if !self.unstaged.is_empty() {
@@ -7037,14 +7160,12 @@ impl GitPanel {
                     .flex()
                     .items_center()
                     .gap(DynamicSpacing::Base02.px(&theme))
-                    .child(review_toolbar_button(
-                        "git-list-stage-all",
-                        "icons/plus.svg",
-                        tr!("git_panel.stage_all"),
-                        theme.text_secondary,
-                        theme,
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.stage_all(cx)),
-                    ))
+                    .child(
+                        text_action("git-list-stage-all", tr!("git_panel.stage_all")).on_click(
+                            &theme,
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.stage_all(cx)),
+                        ),
+                    )
                     .child(review_toolbar_button(
                         "git-list-discard-all",
                         "icons/trash.svg",
@@ -7073,20 +7194,18 @@ impl GitPanel {
                 let is_selected = selected
                     .as_ref()
                     .is_some_and(|(path, n)| path == &row.path && *n == occurrence);
-                list = list.child(self.change_row(entry, is_selected, dark, nerd.as_ref(), theme, cx));
+                list = list.child(self.change_row(entry, is_selected, theme, cx));
             }
         }
         list.into_any_element()
     }
 
-    /// One changed file in the Changes column: status letter, file glyph,
-    /// name, its folder in muted ink, the row's actions and its line delta.
+    /// One changed file in the Changes column: its status letter, name, its
+    /// folder in muted ink, the row's actions and its line counts.
     fn change_row(
         &self,
         entry: ChangeEntry<'_>,
         selected: bool,
-        dark: bool,
-        nerd: Option<&gpui::SharedString>,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -7095,9 +7214,6 @@ impl GitPanel {
             Some((folder, name)) => (Some(folder.to_string()), name.to_string()),
             None => (None, path.clone()),
         };
-        let glyph_size = IconSize::XSmall.px(&theme);
-        let fallback = icon("icons/file.svg", glyph_size, theme.text_muted).into_any_element();
-        let glyph = crate::ui::prelude::file_glyph(&path, dark, nerd, glyph_size, fallback);
         let group: gpui::SharedString = format!("git-change-{}-{path}", entry.section).into();
         let mut actions = div()
             .flex()
@@ -7165,8 +7281,7 @@ impl GitPanel {
                 .update(cx, |pane, cx| pane.select_path(&select_path, occurrence, cx));
             cx.notify();
         }))
-        .child(letter_tile(entry.badge, status_color(entry.badge, theme), theme))
-        .child(glyph)
+        .child(status_letter(entry.badge, theme))
         .child(
             div()
                 .flex_none()
@@ -7186,12 +7301,12 @@ impl GitPanel {
                 .children(folder),
         )
         .child(actions)
-        .child(delta_stats(entry.additions, entry.deletions, theme));
+        .child(line_delta(entry.additions, entry.deletions, theme));
         // The selected row keeps its wash; the pointer's fades in over it.
         crate::motion::hover(row, fade_key, &theme, Hover::row(&theme))
     }
 
-    fn commit_bar(&self, theme: Theme, docked: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn commit_bar(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.pending.is_some() || self.generating || self.operation_busy;
         let has_changes = !self.staged.is_empty() || !self.unstaged.is_empty();
         let can_commit = !busy
@@ -7434,16 +7549,16 @@ impl GitPanel {
                 .children(action)
                 .into_any_element();
         }
-        // Docked in the Changes column the commit actions sit under the box,
-        // right-aligned, so the narrow box keeps its footer for the message
-        // tools; under the diff they share the box's footer row.
-        let (box_action, column_action) = if docked {
-            (None, action)
-        } else {
-            (action, None)
-        };
-        let commit_box = {
-            {
+        div()
+            .flex_none()
+            .px(DynamicSpacing::Base20.px(&theme))
+            .pt(DynamicSpacing::Base12.px(&theme))
+            .pb(DynamicSpacing::Base12.px(&theme))
+            .border_t_1()
+            .border_color(theme.hairline())
+            .flex()
+            .flex_col()
+            .child(
                 // The commit box mirrors the chat composer: the multi-line
                 // message editor and its action row share one rounded, lifted
                 // surface. The editor grows to six rows before scrolling, so
@@ -7543,18 +7658,11 @@ impl GitPanel {
                                 // commit actions on the footer row, where they
                                 // no longer compete with the message field for
                                 // horizontal space.
-                                // Docked in the narrow column the pair takes a
-                                // full row of its own: model left, Generate right.
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap(DynamicSpacing::Base08.px(&theme))
-                                    .when(docked, |row| row.w_full().justify_between())
-                                    .child(self.commit_model_controls(
-                                        px(if docked { 100. } else { 150. }),
-                                        theme,
-                                        cx,
-                                    ))
+                                    .child(self.commit_model_controls(px(150.), theme, cx))
                                     .child({
                                         let generate =
                                             Button::keyed("git-generate", ButtonVariant::Outline)
@@ -7582,39 +7690,9 @@ impl GitPanel {
                                             )
                                     })
                             }))
-                            .children(box_action),
-                    )
-            }
-        };
-        if docked {
-            return div()
-                .flex_none()
-                .px(DynamicSpacing::Base16.px(&theme))
-                .pt(DynamicSpacing::Base16.px(&theme))
-                .pb(DynamicSpacing::Base04.px(&theme))
-                .flex()
-                .flex_col()
-                .gap(DynamicSpacing::Base08.px(&theme))
-                .child(commit_box)
-                .children(column_action.map(|action| {
-                    div()
-                        .debug_selector(|| "git-commit-actions".into())
-                        .flex()
-                        .justify_end()
-                        .child(action)
-                }))
-                .into_any_element();
-        }
-        div()
-            .flex_none()
-            .px(DynamicSpacing::Base20.px(&theme))
-            .pt(DynamicSpacing::Base12.px(&theme))
-            .pb(DynamicSpacing::Base12.px(&theme))
-            .border_t_1()
-            .border_color(theme.hairline())
-            .flex()
-            .flex_col()
-            .child(commit_box)
+                            .children(action),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -10697,16 +10775,15 @@ impl GitPanel {
             ))
             .child(list);
 
-        Some(
-            div()
-                .absolute()
-                // Below the branch bar (tabs 40 + bar 40); the row's 4px
-                // inline margin lands its edge under the branch chip.
-                .top(px(78.))
-                .left(DynamicSpacing::Base12.px(&theme))
-                .child(deferred(menu))
-                .into_any_element(),
-        )
+        // Hung from the branch chip in the top bar, right-aligned; the
+        // popover is deferred, so the bar's clip does not cut it.
+        Some(dropdown_below(
+            DropdownAlign::End,
+            px(6.),
+            menu,
+            "git-branch-menu-pop",
+            &theme,
+        ))
     }
 
     /// One row in the branch picker: the name, the age of its tip commit, a
@@ -11290,9 +11367,6 @@ impl Render for GitPanel {
             .flex()
             .flex_col()
             .child(self.tab_bar(theme, cx))
-            // The branch / sync row sits under the tabs: the reference keeps
-            // the branch context off the tab row so neither crowds the other.
-            .child(self.branch_bar(theme, cx))
             // Failures stay pinned under the tabs (never inside the scrolling
             // body) so push/pull/merge errors are readable on every tab.
             .children(self.failure_banner(theme, cx))
@@ -11302,7 +11376,6 @@ impl Render for GitPanel {
             .children(self.operation_bar(theme, cx))
             .child(content)
             .children(self.ref_picker_popup(theme, cx))
-            .children(self.branch_menu(theme, cx))
             .children(self.file_actions_menu(theme, cx))
             .children(self.stage_prompt_popup(theme, cx))
             .children(self.confirm_popup(theme, window, cx))
@@ -11312,16 +11385,56 @@ impl Render for GitPanel {
 }
 
 /// The Changes column's width: the commit box and the changed-file list.
-const CHANGES_LIST_W: f32 = 340.;
+const CHANGES_LIST_W: f32 = 360.;
+/// The gaps around and between the Changes tab's two cards: 8px each side
+/// and 8px between.
+const CHANGES_GUTTERS: f32 = 24.;
 /// Below this page width the Changes tab stacks the diff over the commit
-/// bar; above it the column stands beside a diff at least 420px wide.
-const CHANGES_SPLIT_MIN_W: f32 = 760.;
+/// bar; above it the column card stands beside a diff card at least 420px
+/// wide.
+const CHANGES_SPLIT_MIN_W: f32 = CHANGES_LIST_W + CHANGES_GUTTERS + 420.;
 
 /// Whether the Changes tab puts its commit box and file list in a column
 /// beside the diff. A clean tree has nothing to list or commit, so it keeps
 /// the full-width diff browser and its one-row sync status.
 fn changes_split(width: Pixels, has_changes: bool) -> bool {
     has_changes && width >= px(CHANGES_SPLIT_MIN_W)
+}
+
+/// A status letter in its semantic ink: the letter is the signal, the
+/// colour only reinforces it.
+fn status_letter(badge: char, theme: Theme) -> AnyElement {
+    div()
+        .w(px(14.))
+        .flex_none()
+        .text_align(gpui::TextAlign::Center)
+        .text_size(TextSize::Small.px(&theme))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(status_color(badge, theme))
+        .child(badge.to_string())
+        .into_any_element()
+}
+
+/// A file's line counts with only the sides that changed: `+5`, `−3`, or
+/// both. Nothing when the file has no textual change.
+fn line_delta(additions: u64, deletions: u64, theme: Theme) -> AnyElement {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(DynamicSpacing::Base06.px(&theme))
+        .text_size(TextSize::Small.px(&theme))
+        .children((additions > 0).then(|| {
+            div()
+                .text_color(theme.success)
+                .child(format!("+{additions}"))
+        }))
+        .children((deletions > 0).then(|| {
+            div()
+                .text_color(theme.error)
+                .child(format!("\u{2212}{deletions}"))
+        }))
+        .into_any_element()
 }
 
 /// What a row of the Changes column shows and which diff copy it selects.
@@ -13966,7 +14079,7 @@ mod tests {
                 .flex()
                 .flex_col()
                 .justify_end()
-                .child(self.0.update(cx, |panel, cx| panel.commit_bar(theme, false, cx)))
+                .child(self.0.update(cx, |panel, cx| panel.commit_bar(theme, cx)))
         }
     }
 
@@ -14119,6 +14232,12 @@ mod tests {
         assert!(staged.top() >= actions.bottom(), "the list follows the commit actions");
         assert!(staged.bottom() <= changed.top() && changed.bottom() <= untracked.top());
         assert!(column.contains(&staged.origin));
+        // Two cards: the column inset from the page edge, the diff card to
+        // its right across an 8px gutter, filling the rest of the page.
+        let diff = cx.debug_bounds("git-changes-diff").expect("diff card");
+        assert_eq!(column.left(), px(8.));
+        assert_eq!(diff.left() - column.right(), px(8.));
+        assert_eq!(diff.right(), px(1100. - 8.));
     }
 
     #[gpui::test]
