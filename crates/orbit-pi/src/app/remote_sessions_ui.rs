@@ -13,6 +13,7 @@
 use super::remote_ui::TaskPlace;
 use super::ssh_auth_ui::AuthThen;
 use super::*;
+use crate::motion::{follow_group, Follow};
 use crate::motion::Hover;
 use crate::remote_hosts::{self, ProbeFailure, RemoteHost};
 use crate::remote_sessions::{self, RemoteSession};
@@ -735,10 +736,10 @@ pub(super) fn render_remote_host_row(
         .w_full()
         .pt(DynamicSpacing::Base12.px(&theme))
         .pb(DynamicSpacing::Base02.px(&theme))
-        .group("remote-host-row")
         .child(crate::motion::hover(
             div()
                 .id(ElementId::Name(id.clone().into()))
+                .group("remote-host-row")
                 .debug_selector(move || selector.clone())
                 .w_full()
                 // A project header's frame (the B layout): the sidebar's
@@ -789,19 +790,15 @@ pub(super) fn render_remote_host_row(
                         .text_color(theme.text_secondary)
                         .child(crate::ui::text::EllipsizedLine::new(name.to_string())),
                 )
-                .child(
-                    IconButton::new(
+                .child({
+                    let button = IconButton::new(
                         ElementId::Name(format!("remote-host-refresh-{name}").into()),
                         "icons/refresh.svg",
                     )
                     .size(ButtonSize::Compact)
                     .tip(tr!("remote_sessions.refresh"))
                     .faded(&theme, |el| {
-                        el.when(!status_only && !cursor, |el| {
-                            el.opacity(0.)
-                                .group_hover("remote-host-row", |button| button.opacity(1.))
-                        })
-                        .on_mouse_up(
+                        el.on_mouse_up(
                             MouseButton::Left,
                             move |_, _, cx| {
                                 cx.stop_propagation();
@@ -810,8 +807,16 @@ pub(super) fn render_remote_host_row(
                                 });
                             },
                         )
-                    }),
-                )
+                    });
+                    if status_only || cursor {
+                        button
+                    } else {
+                        follow_group(div(), "remote-host-row", Follow::Reveal)
+                            .flex_none()
+                            .child(button)
+                            .into_any_element()
+                    }
+                })
                 .when(count > 0 && !status_only, |row| {
                     row.child(
                         div()

@@ -1865,7 +1865,7 @@ impl OrbitApp {
                                             .h(picker::entry_height(&theme))
                                             .flex_none()
                                             .cursor_pointer()
-                                            .hover_state(&theme)
+                                            .lift(&theme, Lift::state(&theme))
                                             .child(icon(
                                                 "icons/folder-open.svg",
                                                 context_menu::ICON.px(&theme),
@@ -2265,7 +2265,8 @@ impl OrbitApp {
                 let menu_this = this.clone();
                 let path_for_menu = path.clone();
                 let row_menu = menu_open.clone();
-                IconButton::new(
+                let held = row_menu.is_some();
+                let button = IconButton::new(
                     ElementId::Name(format!("worktree-more-{}", path.to_string_lossy()).into()),
                     "icons/more.svg",
                 )
@@ -2278,10 +2279,22 @@ impl OrbitApp {
                     });
                 })
                 .relative()
+                .children(
+                    row_menu.map(|menu| worktree_row_menu(&menu, worktree, theme, menu_this)),
+                );
                 // Revealed on row hover, or while its menu is open.
-                .opacity(if row_menu.is_some() { 1.0 } else { 0.0 })
-                .group_hover("worktree-row", |style| style.opacity(1.))
-                .children(row_menu.map(|menu| worktree_row_menu(&menu, worktree, theme, menu_this)))
+                if held {
+                    button.into_any_element()
+                } else {
+                    crate::motion::follow_group(
+                        div(),
+                        "worktree-row",
+                        crate::motion::Follow::Reveal,
+                    )
+                    .flex_none()
+                    .child(button)
+                    .into_any_element()
+                }
             });
         crate::motion::hover(
             row,
@@ -2624,7 +2637,7 @@ impl OrbitApp {
                         .gap(DynamicSpacing::Base08.px(&theme))
                         .cursor_pointer()
                         .when(selected, |row| row.bg(theme.selected_wash()))
-                        .hover_state(&theme)
+                        .lift(&theme, Lift::state(&theme))
                         .child(icon(
                             if selected {
                                 "icons/check.svg"
@@ -3974,8 +3987,8 @@ impl OrbitApp {
             theme,
         )
         .debug_selector(move || format!("work-in-worktree-{ix}"))
-        .when(highlighted, |entry| entry.bg(theme.selected_wash()))
-        .when(!highlighted, |entry| entry.hover_state(theme))
+        .lift(theme, Lift::wash(theme))
+        .cursor(highlighted, theme.selected_wash())
         .on_mouse_move(move |_, _, cx| {
             hover
                 .update(cx, |app, cx| {
@@ -4149,8 +4162,8 @@ impl OrbitApp {
                 .debug_selector(move || format!("work-in-row-{ix}"))
                 // Only the highlight fills a row; the place in force is said
                 // by its check and Medium ink, not by a second filled slab.
-                .when(highlighted, |row| row.bg(theme.selected_wash()))
-                .when(!highlighted, |row| row.hover_state(theme))
+                .lift(theme, Lift::wash(theme))
+                .cursor(highlighted, theme.selected_wash())
                 // Scrolling rows under a stationary pointer must not change
                 // the keyboard highlight or trigger a rebuild. Moving onto
                 // another row puts the flyout away.

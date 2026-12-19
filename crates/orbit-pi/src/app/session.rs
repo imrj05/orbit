@@ -3014,7 +3014,7 @@ impl OrbitApp {
         // titlebar, and the hover/open state lifts it onto the shared chip
         // glass (fill, stronger border), so the whole row reads as one quiet
         // instrument line until the pointer reaches it.
-        let mut chip = press(header_chip(
+        let mut chip = header_chip(
             div()
                 .id("top-quota")
                 .debug_selector(|| "top-quota".to_string())
@@ -3032,7 +3032,8 @@ impl OrbitApp {
                 .gap(DynamicSpacing::Base06.px(&theme))
                 .cursor_pointer(),
             &theme,
-        ))
+        )
+        .pressed()
         .when(self.quota_popup_open, |s| header_lift(s, &theme))
         .on_mouse_up(MouseButton::Left, cx.listener(Self::on_quota_click))
         .children(self.render_quota_popup(cx));
@@ -3487,7 +3488,7 @@ impl OrbitApp {
                     .px(DynamicSpacing::Base04.px(&theme))
                     .py(px(2.))
                     .rounded(Radius::Medium.px(&theme))
-                    .hover_state(&theme)
+                    .lift(&theme, Lift::state(&theme))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::on_quota_hidden_toggle))
                     .child(icon(chevron, IconSize::XSmall.px(&theme), theme.text_muted))
                     .child(

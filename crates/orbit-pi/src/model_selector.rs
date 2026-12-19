@@ -42,6 +42,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use crate::motion::{Lift, LiftExt};
 use crate::ui::chip::{ChipButton, ChipStyle};
 use crate::app::ModelEntry;
 use crate::composer::ComposerInput;
@@ -60,8 +61,8 @@ use crate::ui::field::search_field;
 use crate::ui::glyph::{icon_tile, TileLook};
 use crate::ui::popover::PopoverExt;
 use crate::ui::prelude::{
-    button_frame, icon, icon_dyn, picker_entry, picker_surface, provider_mark_color, ControlExt,
-    PressedRamp, StatefulControlExt, TipExt,
+    button_frame, icon, icon_dyn, picker_entry, picker_surface, provider_mark_color, PressedRamp,
+    TipExt,
 };
 
 /// Model popover width — room for the search field, mode tabs, a provider
@@ -1376,7 +1377,7 @@ fn favorite_button(
     theme: Theme,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::AnyElement {
-    IconButton::new("model-favorite", "icons/star.svg")
+    let button = IconButton::new("model-favorite", "icons/star.svg")
         .ink(if favorited {
             theme.accent_text
         } else {
@@ -1391,9 +1392,13 @@ fn favorite_button(
             // Keep the row's own click (model selection) from also firing.
             cx.stop_propagation();
             on_click(window, cx);
-        })
-        .group_hover("picker-row", |s| s.opacity(1.))
-        .when(!favorited, |button| button.opacity(0.))
+        });
+    if favorited {
+        return button.into_any_element();
+    }
+    crate::motion::follow_group(div(), "picker-row", crate::motion::Follow::Reveal)
+        .flex_none()
+        .child(button)
         .into_any_element()
 }
 
@@ -1517,7 +1522,7 @@ fn manage_models_button(
 ) -> AnyElement {
     // Bespoke: the label carries its keyboard chord (e.g. ⌘,) after it in
     // muted ink; `Button`'s label slot is a single run.
-    let button = crate::ui::prelude::press(
+    let button =
         button_frame(
             div()
                 .id("picker-manage-models")
@@ -1532,14 +1537,15 @@ fn manage_models_button(
         .child(tr!("model_selector.manage_models"))
         .child(div().text_color(theme.text_muted).child(
             crate::platform::shortcuts::label(crate::platform::shortcuts::SETTINGS),
-        )),
-    );
-    crate::motion::hover(
+        ));
+    crate::motion::fade(
         button,
         "picker-manage-models",
         &theme,
         crate::motion::Hover::row(&theme),
     )
+    .pressed()
+    .into_any_element()
 }
 
 fn label_column<P: IntoElement, S: IntoElement>(
@@ -1680,7 +1686,6 @@ fn render_row(
         .h(px(metrics.row_h))
         .flex_none()
         .cursor_pointer()
-        .pressed_state(&theme, PressedRamp::Wash)
         // Moving the pointer over a row moves the keyboard highlight; a click
         // activates it. `on_mouse_move` (not `on_hover`) so a scroll that
         // slides rows under a stationary pointer can't hijack ↑/↓ navigation.
@@ -1703,11 +1708,10 @@ fn render_row(
         })
         // Keyboard/hover cursor and the chosen option are separate
         // states: the cursor is a wash, the choice keeps the fill.
-        .when(highlighted, |row| row.bg(theme.selected_wash()))
-        .when(!highlighted && selected, |row| {
-            row.bg(theme.selected_wash())
-        })
-        .when(!highlighted && !selected, |row| row.hover_state(&theme))
+        .when(selected, |row| row.bg(theme.selected_wash()))
+        .lift(&theme, Lift::wash(&theme).only_if(!selected))
+        .cursor(highlighted, theme.selected_wash())
+        .pressed_state(&theme, PressedRamp::Wash)
     };
 
     match row {

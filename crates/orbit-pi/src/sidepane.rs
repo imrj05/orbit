@@ -25,6 +25,7 @@ use gpui::{
     StatefulInteractiveElement, Window,
 };
 
+use crate::motion::{Lift, LiftExt};
 use crate::ui::chip::{ChipButton, ChipStyle};
 use crate::composer::ComposerInput;
 use crate::diff_view::{
@@ -45,8 +46,8 @@ use crate::ui::list::virtual_list;
 use crate::ui::menu::menu_hint;
 use crate::ui::popover::PopoverExt;
 use crate::ui::prelude::{
-    context_menu_separator, empty_state, file_glyph, icon, nerd_font_family,
-    picker_entry, picker_surface, refresh_glyph, ControlExt, EmptyFill, TipExt, BUTTON_GROUP,
+    context_menu_separator, empty_state, file_glyph, icon, nerd_font_family, picker_entry,
+    picker_surface, refresh_glyph, EmptyFill, TipExt, BUTTON_GROUP,
 };
 use crate::ui::resize::{resize_handle, ResizeAxis, ResizeLook};
 use crate::ui::style::surface::SurfaceExt;
@@ -2431,7 +2432,7 @@ impl SidePane {
             .to_string()
         })
         .cursor_pointer()
-        .hover_state(&theme)
+        .lift(&theme, Lift::state(&theme))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_file(file_index, cx)));
         // An embedded host (the Git page) can hang stage / unstage / discard
         // actions off the header; they reveal on hover so the row stays clean.
@@ -2584,7 +2585,7 @@ impl SidePane {
                                 .border_color(theme.hairline())
                         })
                         .cursor_pointer()
-                        .hover_on_glass(&theme)
+                        .lift(&theme, Lift::glass(&theme))
                         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                             let direction = if event.modifiers().shift {
                                 ExpansionDirection::All
@@ -2616,10 +2617,10 @@ impl SidePane {
             .text_size(TextSize::Small.px(&theme))
             .text_color(theme.text_muted)
             .bg(theme.overlay)
+            .lift(&theme, Lift::glass(&theme).only_if(expandable))
             .when(expandable, |label| {
                 label
                     .cursor_pointer()
-                    .hover_on_glass(&theme)
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         let direction = if event.modifiers().shift {
                             ExpansionDirection::All
@@ -2929,7 +2930,7 @@ fn source_row(
     .flex_none()
     .when(enabled, |row| row.cursor_pointer())
     .when(selected, |row| row.bg(theme.selected_wash()))
-    .when(enabled && !selected, |row| row.hover_state(&theme))
+    .lift(&theme, Lift::state(&theme).only_if(enabled && !selected))
     .when(enabled && choice.is_some(), |row| {
         row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             if let Some(choice) = choice {

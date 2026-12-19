@@ -17,6 +17,7 @@ use gpui::{
     Window,
 };
 
+use crate::motion::{Lift, LiftExt};
 use crate::composer::ComposerInput;
 use crate::theme::tokens::{list_item, modal, ButtonSize, DynamicSpacing, TextSize};
 use crate::theme::{self, Theme};
@@ -27,7 +28,7 @@ use crate::ui::style::surface::SurfaceExt;
 use crate::theme::tokens::IconSize;
 use gpui::FontWeight;
 use crate::ui::dialog::{focus_ring, ModalHeader};
-use crate::ui::prelude::{modal_card, modal_scrim, ModalWidthExt, PressedRamp, StatefulControlExt};
+use crate::ui::prelude::{modal_card, modal_scrim, ModalWidthExt, PressedRamp};
 
 /// Card width — a question plus its options without owning the window.
 const CARD_W: f32 = 560.;
@@ -682,12 +683,11 @@ impl Dialog {
                     .py(px(9.))
                     .rounded(list_item::RADIUS.px(&theme))
                     .border_1()
-                    .border_color(if highlighted {
-                        theme.border_strong
-                    } else {
-                        gpui::transparent_black()
-                    })
+                    .border_color(gpui::transparent_black())
                     .cursor_pointer()
+                    .lift(&theme, Lift::default())
+                    .cursor(highlighted, theme.selected_wash())
+                    .cursor_edge(theme.border_strong)
                     .pressed_state(&theme, PressedRamp::Wash)
                     // Pointer movement moves the highlight; a scroll sliding a
                     // row under a stationary pointer must not hijack ↑/↓ nav.
@@ -711,7 +711,6 @@ impl Dialog {
                             });
                         }
                     })
-                    .when(highlighted, |row| row.bg(theme.selected_wash()))
                     .child(
                         div()
                             .whitespace_normal()

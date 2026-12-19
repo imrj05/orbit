@@ -6,12 +6,11 @@
 //! is, and the drag it starts (each surface's own payload type) stay with the
 //! caller.
 
-use gpui::{
-    div, CursorStyle, ElementId, InteractiveElement, ParentElement, SharedString, Stateful, Styled,
-};
+use gpui::{div, CursorStyle, ElementId, InteractiveElement, ParentElement, SharedString, Styled};
 
+use crate::motion::{follow_group, Follow, Lift, LiftExt, Lifted};
 use crate::theme::{tokens::BORDER_WIDTH, Theme};
-use crate::ui::style::control::{AccentWash, ControlExt};
+use crate::ui::style::control::AccentWash;
 
 /// Which way a handle resizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,25 +43,24 @@ pub(crate) fn resize_handle(
     theme: &Theme,
     axis: ResizeAxis,
     look: ResizeLook,
-) -> Stateful<gpui::Div> {
+) -> Lifted {
     let id: SharedString = id.into();
     let el = div().id(ElementId::Name(id.clone())).cursor(match axis {
         ResizeAxis::Horizontal => CursorStyle::ResizeLeftRight,
         ResizeAxis::Vertical => CursorStyle::ResizeUpDown,
     });
     match look {
-        ResizeLook::Wash => el.hover_accent_wash(theme, AccentWash::Strong),
-        ResizeLook::Divider => el.hover_divider(theme),
+        ResizeLook::Wash => el.lift(theme, Lift::accent(theme, AccentWash::Strong)),
+        ResizeLook::Divider => el.lift(theme, Lift::divider(theme)),
         ResizeLook::Seam => {
             let lit = theme.accent.opacity(0.4);
-            el.group(id.clone()).child(
-                div()
+            el.lift(theme, Lift::default()).group(id.clone()).child(
+                follow_group(div(), id, Follow::Fill(lit))
                     .absolute()
                     .top_0()
                     .bottom_0()
                     .right_0()
-                    .w(BORDER_WIDTH)
-                    .group_hover(id, move |style| style.bg(lit)),
+                    .w(BORDER_WIDTH),
             )
         }
     }

@@ -1399,7 +1399,7 @@ impl OrbitApp {
             .when(first, |row| row.rounded_t(panel::RADIUS.px(&theme)))
             .when(last, |row| row.rounded_b(panel::RADIUS.px(&theme)))
             .when(selected, |row| row.bg(theme.selected_wash()))
-            .hover_state(&theme)
+            .lift(&theme, Lift::state(&theme))
             .on_mouse_up(MouseButton::Left, {
                 let this = this.clone();
                 let name = name.clone();
@@ -2066,7 +2066,7 @@ impl OrbitApp {
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .cursor_pointer()
                     .when(selected, |row| row.bg(theme.selected_wash()))
-                    .hover_state(&theme)
+                    .lift(&theme, Lift::state(&theme))
                     .on_key_down({
                         let this = this.clone();
                         move |event, _, cx| {
@@ -2153,7 +2153,7 @@ impl OrbitApp {
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .cursor_pointer()
                     .when(selected, |row| row.bg(theme.selected_wash()))
-                    .hover_state(&theme)
+                    .lift(&theme, Lift::state(&theme))
                     .on_key_down({
                         let this = this.clone();
                         move |event, _, cx| {
@@ -2699,7 +2699,7 @@ impl OrbitApp {
             .items_start()
             .gap(DynamicSpacing::Base08.px(&theme))
             .cursor_pointer()
-            .hover_state(&theme)
+            .lift(&theme, Lift::state(&theme))
             .on_mouse_up(MouseButton::Left, {
                 let this = this.clone();
                 move |_, _, cx| {
@@ -2915,7 +2915,6 @@ pub(super) fn mcp_icon_action(
     action: impl Fn(&mut OrbitApp, &mut Window, &mut Context<OrbitApp>) + 'static,
 ) -> AnyElement {
     let action = std::rc::Rc::new(action);
-    press(
         div()
             .id(ElementId::Name(id.into()))
             .w(px(26.))
@@ -2925,8 +2924,8 @@ pub(super) fn mcp_icon_action(
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover_state(&theme),
-    )
+            .lift(&theme, Lift::state(&theme))
+            .pressed()
     .tip(tip)
     .child(icon(
         glyph_path,

@@ -73,6 +73,13 @@ X11 and Wayland event-loop changes.
   `VisualTestContext::draw` before its arena is cleared. Otherwise the refresh
   dereferences stale popover elements.
 
+### Hover groups
+
+- `src/elements/div.rs`: make `Interactivity::group` and
+  `Interactivity::group_hover_style` public. `orbit-pi`'s `motion/group.rs`
+  reads a control's group name and replaces a child's one-frame group style
+  with the control's own fade. No behaviour changes in GPUI itself.
+
 ### Windows linking
 
 - `build.rs`: skip GPUI’s Windows resource embedding. `gpui_platform` enables

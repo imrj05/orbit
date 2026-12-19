@@ -230,8 +230,8 @@ does today, so this section never describes a surface that has not shipped.
 | Density over air: 28px rows, 13–14px body | `ButtonSize::Medium` 28px, `list_item` rows, `TextSize::Default` | Shipped |
 | Accent and action are separate roles | `accent` marks identity; primary fills read `action`, which a palette may key to the accent | Shipped |
 | Restrained UI type, 400–600 | `TextSize` 11–16 at default settings; a separate monospace family serves code | Shipped |
-| Motion is fast and decelerating | `Motion` roles (`Interaction` / `Layout` / `Travel`) plus `motion::hover` · `fade` · `control` · `state` · `enter` · `slide` · `disclosure_chevron` · `switch` | Shipped in §Motion System; the hover fade covers the whole sidebar (rows, workspace headers, group rows, menu entries, every control), the Settings back/search/action controls, the transcript copy button and its three block toggles, the changelog link and the caption buttons; the sessions sidebar and the right dock (Review, Subagents, the Explorer, session details) ease their own width, and the bottom terminal strip its own height, through one slide (`motion/panel.rs`); a feature page and a Settings section fade their content in on `Layout` (`motion::arrive`) |
-| Interactive surfaces share state treatments | `interaction::InteractionState` resolves colours; `motion::hover` fades them | Primitives shipped and press treatments adopted; every button and icon button in the app, the Explorer and review tree rows, the header controls, the sidebar rows and part of Settings fade their hovers; leaf surfaces in Git, MCP, Worktrees, Subagents and the pickers still swap on one frame (see §The interaction layer) |
+| Motion is fast and decelerating | `Motion` roles (`Interaction` / `Layout` / `Travel`) plus `.lift(…)` · `motion::hover` · `fade` · `control` · `state` · `enter` · `slide` · `disclosure_chevron` · `switch` | Shipped in §Motion System; the hover fade covers the whole sidebar (rows, workspace headers, group rows, menu entries, every control), the Settings back/search/action controls, the transcript copy button and its three block toggles, the changelog link and the caption buttons; the sessions sidebar and the right dock (Review, Subagents, the Explorer, session details) ease their own width, and the bottom terminal strip its own height, through one slide (`motion/panel.rs`); a feature page and a Settings section fade their content in on `Layout` (`motion::arrive`) |
+| Interactive surfaces share state treatments | `interaction::InteractionState` resolves colours; `.lift(…)` and `motion::hover` fade them | Shipped: every hover and press outside Reduce Motion fades, and `scripts/check_hovers.py` fails on a new one that does not (see §The interaction layer) |
 | Keyboard is a first-class path | Command registry + palette; every chip has a `command()` route | Shipped |
 
 Four things Orbit deliberately does **not** take from Linear:
@@ -923,8 +923,7 @@ deeper again for pressed/open, so no state paints an opaque slab on the glass.
 `pressed_wash()` is also the open/active fill (an open chip or icon button, the
 active tab). A control with its own opaque face (a Secondary or Outline button, an
 Outlined chip, the segmented track) never takes a wash: it hovers through
-`Theme::face_hover(face)` (`ControlExt::hover_face`, `hover_face_bordered`,
-`hover_face_open`), which is `surface_hover` on an opaque surface and, on glass,
+`Theme::face_hover(face)`, which is `surface_hover` on an opaque surface and, on glass,
 the face lifted by the same ink layer composited to one opaque colour, so the
 control stays solid and the change is one subtle step. An open control holds
 its face under the pointer. The washes are for faceless rows and controls.
@@ -942,22 +941,25 @@ clicked:
 | `Danger` | `error_hover` | A destructive control |
 
 The states are inherited from **named treatments**, never re-decided at the call
-site. A component picks one of these; it cannot name a state colour, and
-`scripts/check_states.py` fails the build if it tries:
+site. A component picks one `Lift` (`ui/style/control.rs`); it cannot name a state
+colour, and `scripts/check_states.py` fails if it tries. Each one fades from whatever
+the control already wears:
 
 | Group | Treatments | Paints |
 | -- | -- | -- |
-| Wash | `hover_state`, `hover_quiet` | `surface_hover`; primary ink vs secondary ink kept |
-| Bordered | `hover_bordered`, `hover_bordered_ink` | `surface_hover` + `border_strong`, ink optional |
-| Filled role | `hover_action`, `hover_danger`, `hover_danger_soft`, `hover_accent` | `action_hover` / `error_hover` / accent, per role |
-| Accent wash | `hover_accent_wash(Faint \| Soft \| Strong)` | the accent at a named strength |
-| Translucent | `hover_overlay`, `hover_overlay_bordered`, `hover_overlay_strong`, `hover_on_glass` | ink at low alpha, for surfaces over the wallpaper |
-| Ink only | `hover_ink`, `hover_ink_quiet`, `hover_ink_accent` | a text colour, no fill |
-| Frame only | `hover_border`, `hover_divider` | `border_strong` with no wash |
-| Selected-aware | `hover_state_open(open)`, `hover_selected` | a control already open stays on its selected step |
-| Neutral | `hover_elevated`, `hover_inverse`, `hover_dimmed` | the elevated fill, an inverse swatch, a dim |
+| Wash | `Lift::state`, `Lift::wash` | the hover wash; with primary ink, or the control's own ink kept |
+| Filled role | `Lift::action`, `danger`, `danger_soft`, `filled` | the role's own hover step |
+| Accent wash | `Lift::accent(Faint \| Soft \| Strong)` | the accent at a named strength |
+| Translucent | `Lift::overlay`, `overlay_strong`, `glass` | ink at low alpha, for surfaces over the wallpaper |
+| Ink only | `Lift::ink`, `ink_accent` | a text colour, no fill |
+| Frame only | `Lift::edge`, `divider` | `border_strong` with no wash |
+| Neutral | `Lift::inverse`, `dimmed` | an inverse swatch, a dim |
+| Top bar | `Lift::chip` | the header chip's glass, edge and shadow, rising together |
 
-A filled face may also press by dimming (`press()`, `PRESS_DIM`) where it has no
+`.only_if(false)` holds a control still (disabled, or already selected), and
+`Lift::default()` has no hover of its own for a control that only presses.
+
+A filled face may also press by dimming (`.pressed()`, `PRESS_DIM`) where it has no
 semantic pressed step to move to. That is one shared constant, never a per-call-site
 colour, and it is the only press treatment outside the table.
 
@@ -1385,10 +1387,9 @@ layer** rather than with a colour swapped on a single frame. States defined with
 transitions read as reduced motion even when the setting is off, which is why the layer
 is a contract and not a polish pass.
 
-The roles ship today, and so do the primitives (`crates/orbit-pi/src/motion/`) and the
-three-way preference. The interaction layer that composes them lands surface by surface;
-`docs/design-system-audit.md` §10 records which surfaces have adopted it and which still
-render the instant swap.
+The roles, the primitives (`crates/orbit-pi/src/motion/`), the three-way preference and
+the interaction layer that composes them all ship. Every hover and press in the app goes
+through the layer.
 
 ### Roles
 
@@ -1398,7 +1399,9 @@ Chart reveals and morphs use the separate data-visualisation cadence below:
 | Role | Duration | Band | Used for | Status |
 | -- | --: | -- | -- | -- |
 | `Instant` | 50ms | 0–80ms | Press acknowledgement, focus, simple visual feedback | Shipped for shared animated button presses; focus remains immediate |
-| `Interaction` | 150ms | 120–160ms | Hover, selection, menu appearance | Shipped |
+| `HoverIn` | 100ms | 80–120ms | A hover arriving: quick, so the control answers the pointer | Shipped |
+| `Interaction` | 150ms | 120–160ms | Selection, menu appearance, tooltips | Shipped |
+| `HoverOut` | 200ms | 160–220ms | The same hover leaving: slower, so a pointer crossing a list leaves a soft trail | Shipped |
 | `Layout` | 200ms | 160–220ms | Panel open/close, disclosure, dialog entrance, contextual transitions | Shipped |
 | `Travel` | 260ms | 220–320ms | A surface moving as a whole, composer dock, send morph | Shipped |
 
@@ -1409,25 +1412,27 @@ too: a card crossing 200px in 150ms reads as a teleport, and in 260ms it reads a
 travel.
 
 - **Easing is part of the role.** `Interaction`, `Layout`, and `Travel` decelerate
-  (ease-out quint); `Instant` is linear (it is feedback, not travel). Nothing bounces,
-  nothing overshoots.
+  (ease-out quint); the two hover roles decelerate more gently (ease-out cubic), because
+  a quint curve is most of the way there in two frames and a 100ms fade would read as a
+  snap; `Instant` is linear (it is feedback, not travel). Nothing bounces, nothing
+  overshoots.
 - **Streaming is not a role.** Content updates are driven by incoming state and must
   not introduce layout animation; nothing animates text position.
-- **`Travel` moves a card, never a row.** Hover, press, focus, and selection are
-  bounded by `Interaction`; only a floating surface, or a control that changes both
+- **`Travel` moves a card, never a row.** Press, focus, and selection are
+  bounded by `Interaction` and a hover by `HoverOut`; only a floating surface, or a control that changes both
   size and meaning, may travel.
 
 ### The interaction layer
 
-The target contract is for interactive surfaces to share state treatments and
-transitions through `app/helpers.rs`, rather than deciding them per component.
-The primitives ship, but adoption is still in progress; some surfaces still
-swap states instantly rather than transitioning.
+Interactive surfaces share their state treatments and transitions rather than deciding
+them per component. A control that already carries its resting look takes
+`.lift(&theme, Lift::…)`; one whose two ends the caller names takes `motion::hover`.
 
 | Interaction | Where it applies | Role | What moves | Reduce Motion |
 | -- | -- | -- | -- | -- |
-| Hover in | row, button, icon button, menu entry | `Interaction` | fill and ink crossfade out of the painted value | both swap at once |
-| Hover out | the same | `Interaction` | the same fade in reverse, from what is on screen | both swap |
+| Hover in | row, button, icon button, menu entry, header chip | `HoverIn` | fill and ink crossfade out of the painted value | both swap at once |
+| Hover out | the same | `HoverOut` | the same fade in reverse, from what is on screen | both swap |
+| Menu highlight | picker, palette and dialog rows | `HoverIn` / `HoverOut` for the pointer | the highlight's fill and edge fade with the pointer; an arrow key's highlight lands at once, so holding the key never lags | swap |
 | Tooltip appearance | shared tooltip | `Interaction` | opacity only, after the platform's tooltip delay | the card appears at once |
 | Press | button, icon button, chip, segment | `Instant` | the pressed ramp; the toolkit offers no transform for a box, so a press cannot scale | the ramp still applies |
 | Release | the same | settle | back to rest, no overshoot | snap to rest |
@@ -1439,6 +1444,7 @@ swap states instantly rather than transitioning.
 | Menu / popover open | anchored card, context menu | `Interaction` + travel | fade plus a 6px travel out of the anchor edge, as one card; `anchored_popover_at` (a context menu at the pointer) fades only, because it has no edge | the card appears at once |
 | Dialog open | modal card | `Layout` | the card fades in over the scrim; it cannot scale for the reason below | the card appears at once |
 | Page open | Files, Git, Usage, Worktrees, the expanded terminal, a Settings section | `Layout` | only the page's content fades, in place, over the card's own canvas (`motion::arrive`); the card, its gutter and the nav beside it never move | the page is painted opaque at once |
+| Notification dismissed | toast card | `toast::FADE` (180ms) | the card fades where it stands, then leaves; the pointer still over the stack does not hold it | the card leaves at once |
 | Panel open / close | sidebar, side pane, explorer, terminal, Git | `Layout` | the panel's own width; chips on its edge ride the same curve | panels snap |
 
 Shipped for the sessions sidebar, the side pane, the Explorer, session details and the
@@ -1462,14 +1468,16 @@ diff and a delegated child's), and the transcript is exempt from every entry ani
 
 Four rules hold across the table:
 
-- **One answer per interaction.** New work uses the shared treatment; existing
-  surfaces still using an instant swap are migration work, not a separate standard.
+- **One answer per interaction.** Every surface uses the shared treatment. gpui's own
+  `.hover(…)` and `.active(…)` styles swap on one frame and stay inside `src/motion/`,
+  where they serve Reduce Motion.
 - **Interruptible.** A reversal restarts from the last painted value, never from the
   role's start. That is why a retargetable primitive carries a generation key: a fresh
   element id snaps the value back to `from`.
 - **Motion never gates the action.** The new state is committed before the frame is
   requested, so a suppressed or interrupted transition cannot swallow a click.
-- **Hover, press, focus, and selection never exceed `Interaction`.** Only a surface
+- **Press, focus, and selection never exceed `Interaction`, and a hover never exceeds
+  `HoverOut`.** Only a surface
   that moves across the window, or a control that changes size and meaning, may use
   `Travel`.
 
@@ -1496,6 +1504,13 @@ Every treatment above resolves to one of these primitives, kept together in
 - **`Transition`** — `from` / `to` / `started` / `generation`. `retarget()` samples the
   value currently on screen and fades from there, so a reversal resumes instead of
   snapping. `SectionHover` in `transcript_view.rs` is the shape it generalises.
+- **`Lift`** (`motion/lift.rs`) — a hover, press and menu highlight for a control that is
+  already styled. It reads the resting fill, ink and edge off the control and keeps its
+  fade in the element's own state, so two controls that share an id under different
+  parents never share a fade.
+- **`follow_group`** (`motion/group.rs`) — an icon in a button, or an action hidden in a
+  row, that answers the hover of the control it sits in. The control publishes its fade
+  while it paints its children, so both run on one clock.
 - **`Travel`** — fade plus an offset out of an anchor side, for popovers and dialogs.
 - **`bezier(t, x1, y1, x2, y2)`** / **`ease_out_quint`** — the easing curves;
   `chart::ease` resolves through `bezier`, every `Motion` role through `ease_out_quint`.
@@ -2119,10 +2134,9 @@ these tests, which run over every shipped palette:
 `scripts/check_motion.py` enforces the two negative rules mechanically: no animation
 types its own duration, and no file outside `theme/tokens.rs` calls `.nominal()`.
 `scripts/check_states.py` enforces that a call site does not name a state colour, which
-is the same contract one layer down. `scripts/check_hovers.py` holds the one-frame
-`ControlExt` hover treatments to a per-file budget (`scripts/hover_budget.json`): a new
-hover fades through `motion::hover`, and converting an old one lowers the budget
-(`--update`).
+is the same contract one layer down. `scripts/check_hovers.py` fails on any
+`.hover(|s| …)`, `.active(|s| …)` or `.group_hover(…)` style outside `src/motion/`, since those swap on one
+frame.
 
 A change to this file that is not also a change to those tests is a wish, not a rule.
 The micro-interaction set is the one deliberate exception: it is the gate the

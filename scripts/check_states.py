@@ -3,7 +3,7 @@
 
 Phase 2 of the UI/UX Modernization epic ends with one rule: a component does not
 decide what hover, press, focus or disabled look like — it inherits the state
-from `ui/style/control.rs` (`ControlExt` / `StatefulControlExt`), which resolves
+from `ui/style/control.rs` (`Lift` / `PressedRamp`), which resolves
 every colour from `InteractionState` in `theme/tokens.rs`.
 
 This check enforces that rule mechanically, so a component added later inherits
@@ -95,9 +95,8 @@ def main():
 
     if violations:
         print("Interaction states must come from the contract, not from a call site.")
-        print("Use hover_state / hover_quiet / hover_bordered / hover_action /")
-        print("hover_danger / hover_overlay / hover_ink / hover_on_glass / hover_border")
-        print("and pressed_state(ramp) / disabled_state.\n")
+        print("Use .lift(&theme, Lift::state / wash / action / danger / overlay / ink / edge)")
+        print("and .pressed_state(&theme, ramp) / disabled_state.\n")
         for rel, line, token, source in violations:
             print(f"  {rel}:{line}: {token}")
             print(f"      {source}")

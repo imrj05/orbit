@@ -96,13 +96,11 @@ fn the_header_row_shares_one_centre_line(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| cx.set_global(theme));
     let cx = cx.add_empty_window();
     let app = cx.update(|_, cx| cx.new(OrbitApp::new));
+    // Not the arrangement another test saved, docks included.
+    cx.update(|_, cx| app.update(cx, |app, _| app.layout_restored = true));
     let viewport = gpui::size(px(1280.), px(820.));
     let line = view::header_center(&theme);
 
-    // The first frame restores the saved arrangement; the states below follow it.
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| {
-        app.clone().into_element()
-    });
     for (sidebar, git) in [(true, false), (false, false), (false, true)] {
         cx.update(|_, cx| {
             app.update(cx, |app, _| {
@@ -163,15 +161,17 @@ fn the_window_opens_with_its_lights_on_the_header_line() {
     assert!(end <= px(view::TRAFFIC_LIGHT_CLEARANCE));
 }
 
-/// The toggle says which way the sidebar is, and both glyphs ship.
+/// Each toggle says whether its panel is open, and every glyph ships.
 #[test]
-fn the_sidebar_toggle_glyph_follows_the_sidebar() {
+fn the_panel_toggle_glyphs_follow_their_panels() {
     use gpui::AssetSource as _;
 
-    let [shown, hidden] = [true, false].map(view::sidebar_toggle_icon);
-    assert_ne!(shown, hidden);
-    for path in [shown, hidden] {
-        let asset = crate::assets::Assets.load(path).unwrap();
-        assert!(asset.is_some(), "{path} is embedded");
+    for glyph in [view::sidebar_toggle_icon, view::side_panel_toggle_icon] {
+        let [shown, hidden] = [true, false].map(glyph);
+        assert_ne!(shown, hidden);
+        for path in [shown, hidden] {
+            let asset = crate::assets::Assets.load(path).unwrap();
+            assert!(asset.is_some(), "{path} is embedded");
+        }
     }
 }

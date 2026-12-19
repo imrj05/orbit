@@ -21,7 +21,6 @@ use crate::theme::{
 };
 use crate::ui::button::IconButton;
 use crate::motion::Hover;
-use crate::ui::style::control::press;
 
 type CloseHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -114,6 +113,8 @@ impl IntoElement for NavigationItem {
                 }
             },
         )
+        .pressed()
+        .into_any_element()
     }
 }
 
@@ -233,7 +234,7 @@ impl Tab {
             .cursor_pointer()
             .text_size(TextSize::Small.px(theme))
             .text_color(ink);
-        let el = press(el)
+        let el = el
             .children(self.glyph)
             .child(
                 div()

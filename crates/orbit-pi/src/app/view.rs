@@ -2,6 +2,7 @@ use super::format::*;
 use super::session::SESSION_DETAILS_W;
 use super::sidebar::*;
 use super::*;
+use crate::motion::Lifted;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::prelude::*;
 use crate::ui::style::text::{section_count, section_label};
@@ -232,6 +233,15 @@ pub(super) fn sidebar_toggle_icon(shown: bool) -> &'static str {
         "icons/sidebar-toggle.svg"
     } else {
         "icons/sidebar-toggle-hidden.svg"
+    }
+}
+
+/// The side-panel toggle's glyph, [`sidebar_toggle_icon`] mirrored.
+pub(super) fn side_panel_toggle_icon(shown: bool) -> &'static str {
+    if shown {
+        "icons/sidebar-toggle-right.svg"
+    } else {
+        "icons/sidebar-toggle-right-hidden.svg"
     }
 }
 
@@ -1264,13 +1274,13 @@ impl Render for OrbitApp {
                                                 .h(px(28.))
                                                 .items_center()
                                                 .gap(DynamicSpacing::Base06.px(&theme))
+                                                .lift(&theme, Lift::state(&theme).only_if(!live && !retrying))
                                                 .when(!live && !retrying, |status| {
                                                     status
                                                         .px(px(4.))
                                                         .rounded(button::RADIUS.px(&theme))
                                                         .cursor_pointer()
                                                         .tip(tr!("view.reconnect"))
-                                                        .hover_state(&theme)
                                                         .pressed_state(&theme, PressedRamp::Wash)
                                                         .on_mouse_up(
                                                             MouseButton::Left,
@@ -2361,7 +2371,7 @@ impl OrbitApp {
                             .text_color(theme.text_secondary)
                             .tip(text.clone())
                             .cursor_pointer()
-                            .hover_overlay(&theme)
+                            .lift(&theme, Lift::overlay(&theme))
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 app.insert_suggestion(&selected, window, cx);
                             }))
@@ -2622,10 +2632,9 @@ impl OrbitApp {
             list = list.child(
                 picker_entry(entry, &theme)
                     .cursor_pointer()
-                    .when(selected || highlighted, |row| {
-                        row.bg(theme.selected_wash())
-                    })
-                    .when(!selected && !highlighted, |row| row.hover_state(&theme))
+                    .when(selected, |row| row.bg(theme.selected_wash()))
+                    .lift(&theme, Lift::wash(&theme).only_if(!selected))
+                    .cursor(highlighted, theme.selected_wash())
                     .on_hover(move |hovered, _, cx| {
                         if *hovered {
                             this.update(cx, |app, cx| {
@@ -2728,10 +2737,9 @@ impl OrbitApp {
             list = list.child(
                 picker_entry(entry, &theme)
                     .cursor_pointer()
-                    .when(selected || highlighted, |row| {
-                        row.bg(theme.selected_wash())
-                    })
-                    .when(!selected && !highlighted, |row| row.hover_state(&theme))
+                    .when(selected, |row| row.bg(theme.selected_wash()))
+                    .lift(&theme, Lift::wash(&theme).only_if(!selected))
+                    .cursor(highlighted, theme.selected_wash())
                     .on_hover(move |hovered, _, cx| {
                         if *hovered {
                             this.update(cx, |app, cx| {
@@ -2858,8 +2866,8 @@ impl OrbitApp {
                     .h(picker::entry_height(&theme))
                     .flex_none()
                     .cursor_pointer()
-                    .when(highlighted, |row| row.bg(theme.selected_wash()))
-                    .hover_state(&theme)
+                    .lift(&theme, Lift::wash(&theme))
+                    .cursor(highlighted, theme.selected_wash())
                     .on_hover(move |hovered, _, cx| {
                         if *hovered {
                             this.update(cx, |app, cx| {
@@ -3380,7 +3388,7 @@ impl OrbitApp {
             .overflow_hidden()
             .text_color(theme.text_primary)
             .when(picker_open, |row| row.bg(theme.pressed_wash()))
-            .when(!picker_open, |row| row.hover_quiet(&theme))
+            .lift(&theme, Lift::wash(&theme).only_if(!picker_open))
             .cursor_pointer()
             .pressed_state(
                 &theme,
@@ -4094,7 +4102,7 @@ impl OrbitApp {
     /// ref truncates in the name instead of pushing the folder chip or the
     /// status readout off the line. `popup` is the picker hanging off it.
     pub(super) fn branch_chip_shell(
-        face: gpui::Stateful<gpui::Div>,
+        face: Lifted,
         popup: Option<AnyElement>,
     ) -> AnyElement {
         div()
@@ -4126,7 +4134,7 @@ impl OrbitApp {
         tip: Option<String>,
         theme: Theme,
         cx: &Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> Lifted {
         // Bespoke: a trigger with a live pending state (dimmed, inert while a branch
         // operation runs) and ahead/behind counts; ChipButton has no pending state yet.
         button_frame(div().id(id), &theme, ButtonSize::Default)
@@ -4140,7 +4148,7 @@ impl OrbitApp {
             .when(open, |chip| {
                 chip.bg(theme.pressed_wash()).text_color(theme.text_primary)
             })
-            .when(!open && !pending, |chip| chip.hover_quiet(&theme))
+            .lift(&theme, Lift::wash(&theme).only_if(!open && !pending))
             .when(pending, |chip| chip.opacity(0.6))
             .when_some(tip, |chip, tip| chip.tip(tip))
             .child(icon(
@@ -4362,7 +4370,7 @@ impl OrbitApp {
             && (self.added > 0 || self.removed > 0)
             && !pane_visible
             && !self.git_open;
-        let chip = press(header_chip(
+        let chip = header_chip(
             div()
                 .id("toggle-side-pane")
                 .group(BUTTON_GROUP)
@@ -4380,12 +4388,13 @@ impl OrbitApp {
                 .gap(DynamicSpacing::Base06.px(&theme))
                 .cursor_pointer(),
             &theme,
-        ))
+        )
+        .pressed()
         // One or the other, never both: the counts stand in for the glyph
         // while the tree is dirty, so the chip cannot grow two things wide.
         .children((!dirty).then(|| {
             icon(
-                "icons/sidebar-toggle-right.svg",
+                side_panel_toggle_icon(pane_visible),
                 ButtonSize::Medium.icon_size().px(&theme),
                 theme.header_toggle_ink(pane_visible),
             )
@@ -4623,7 +4632,7 @@ impl OrbitApp {
             .rounded(button::RADIUS.px(&theme))
             .cursor_pointer()
             .tip(commands::tooltip(CommandId::ToggleUsage, false))
-            .hover_state(&theme)
+            .lift(&theme, Lift::state(&theme))
             .pressed_state(&theme, PressedRamp::Wash)
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_usage_nav_click))
             .text_size(TextSize::Small.px(&theme))
@@ -5111,7 +5120,6 @@ impl OrbitApp {
         .when(has_payload, |control| {
             control
                 .raised(theme.action, &theme)
-                .pressed_state(&theme, PressedRamp::Action)
                 .cursor_pointer()
                 .on_mouse_up(MouseButton::Left, cx.listener(Self::on_send_click))
         })
@@ -5121,7 +5129,7 @@ impl OrbitApp {
         // `action_hover`, and the state morphs the square into a labelled
         // button on the longer Travel role. Width and label ride the same
         // transition, so the control never changes shape in two steps.
-        crate::motion::control(
+        let send = crate::motion::control(
             control,
             "send-btn",
             &theme,
@@ -5161,7 +5169,12 @@ impl OrbitApp {
                             .opacity(morphed),
                     )
             },
-        )
+        );
+        if has_payload {
+            send.pressed().into_any_element()
+        } else {
+            send.into_any_element()
+        }
     }
 
     /// The lane the Enter preference does *not* pick, as a quiet labelled
@@ -5196,7 +5209,6 @@ impl OrbitApp {
         // `overlay`, not an opaque raised face: the composer is glass over a
         // wallpaper, and this pill is a control floating on it.
         .bg(theme.overlay)
-        .pressed_state(&theme, PressedRamp::Wash)
         .cursor_pointer()
         .on_mouse_up(
             MouseButton::Left,
@@ -5218,13 +5230,10 @@ impl OrbitApp {
                 .line_height(relative(1.))
                 .child(label),
         );
-        crate::motion::hover(
-            button,
-            "send-alternate-btn",
-            &theme,
-            crate::motion::Hover::fill(theme.overlay, theme.hover_wash())
-                .with_ink(theme.text_secondary, theme.text_primary),
-        )
+        button
+            .lift(&theme, Lift::state(&theme))
+            .pressed_state(&theme, PressedRamp::Wash)
+            .into_any_element()
     }
 
     /// Stop the run. Neutral at rest — stopping is routine, not a failure — and
@@ -5257,7 +5266,7 @@ impl OrbitApp {
             .group(BUTTON_GROUP)
             .rounded_full()
             .raised(theme.control_face(theme.surface_elevated), &theme)
-            .hover_danger(&theme)
+            .lift(&theme, Lift::danger(&theme))
             .pressed_state(&theme, PressedRamp::Danger)
             .cursor_pointer()
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_abort_mouse))
@@ -5718,7 +5727,7 @@ impl OrbitApp {
             // Bespoke: approval tiles — the deny option wants a danger hover
             // on the glass face, and the keyboard cursor swaps the hairline
             // per render; no `Button` variant covers both.
-            let mut button = button_frame(div().id(id), &theme, ButtonSize::Medium)
+            let button = button_frame(div().id(id), &theme, ButtonSize::Medium)
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .border_1()
@@ -5729,24 +5738,24 @@ impl OrbitApp {
             // The accent is a text/icon tone, never a full fill here: the
             // affirmative is an accent-washed tile with accent ink, matching the
             // One Accent Rule.
-            button = if is_primary {
+            let button = if is_primary {
                 button
                     .raised(theme.accent.opacity(0.16), &theme)
                     .text_color(theme.accent_text)
-                    .hover_accent_wash(&theme, AccentWash::Soft)
+                    .lift(&theme, Lift::accent(&theme, AccentWash::Soft))
             } else if is_deny {
                 button
                     .raised(theme.overlay, &theme)
                     .text_color(theme.text_secondary)
-                    .hover_danger_soft(&theme)
+                    .lift(&theme, Lift::danger_soft(&theme))
             } else {
                 button
                     .raised(theme.overlay, &theme)
                     .text_color(theme.text_secondary)
-                    .hover_overlay_strong(&theme)
+                    .lift(&theme, Lift::overlay_strong(&theme))
             };
             // The keyboard cursor reads as a strong border.
-            button = button.border_color(if highlighted {
+            let button = button.border_color(if highlighted {
                 theme.border_strong
             } else {
                 gpui::transparent_black()

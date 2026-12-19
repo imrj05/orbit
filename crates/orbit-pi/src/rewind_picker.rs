@@ -15,6 +15,7 @@ use gpui::{
     ScrollHandle, SharedString, Styled, Subscription, Window,
 };
 
+use crate::motion::{Lift, LiftExt};
 use crate::composer::ComposerInput;
 use crate::rewind::{self, ForkPoint};
 use crate::theme::tokens::{list, picker, DynamicSpacing, TextSize};
@@ -22,8 +23,7 @@ use crate::theme::{self, Theme};
 use crate::ui::field::search_field;
 use crate::ui::popover::PopoverExt;
 use crate::ui::prelude::{
-    picker_entry, picker_header, picker_surface, working_folder_footer, ControlExt,
-    PressedRamp, StatefulControlExt,
+    picker_entry, picker_header, picker_surface, working_folder_footer, PressedRamp,
 };
 
 const CARD_W: f32 = 460.;
@@ -273,9 +273,9 @@ impl RewindPicker {
         .h(px(row_h(&theme)))
         .flex_none()
         .cursor_pointer()
+        .lift(&theme, Lift::wash(&theme))
+        .cursor(highlighted, theme.selected_wash())
         .pressed_state(&theme, PressedRamp::Wash)
-        .when(highlighted, |row| row.bg(theme.selected_wash()))
-        .when(!highlighted, |row| row.hover_state(&theme))
         // Pointer movement moves the highlight; a scroll sliding a row under a
         // stationary pointer must not hijack ↑/↓ navigation.
         .on_mouse_move(move |_, _, cx| {

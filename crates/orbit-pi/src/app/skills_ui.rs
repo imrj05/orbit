@@ -206,7 +206,7 @@ impl OrbitApp {
             .gap_2p5()
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.selected_wash()))
-            .when(!selected, |row| row.hover_state(&theme))
+            .lift(&theme, Lift::state(&theme).only_if(!selected))
             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
                 this.update(cx, |app, cx| app.select_skill(file.clone(), cx));
             })

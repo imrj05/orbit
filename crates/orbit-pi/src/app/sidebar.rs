@@ -3961,7 +3961,7 @@ fn sidebar_show_row(
     .h(picker::entry_height(&theme))
     .flex_none()
     .cursor_pointer()
-    .hover_quiet(&theme)
+    .lift(&theme, Lift::wash(&theme))
     .on_hover(move |hovered: &bool, _, cx| {
         if *hovered {
             hover_app.update(cx, |app, cx| {
@@ -4462,7 +4462,9 @@ where
         Hover::wash_in(hover_bg)
     }
     .held(highlighted);
-    crate::motion::hover(press(entry), id, &theme, hover)
+    crate::motion::fade(entry, id, &theme, hover)
+        .pressed()
+        .into_any_element()
 }
 
 /// A menu row for a command that exists but cannot run right now: same

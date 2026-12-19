@@ -45,6 +45,7 @@ use serde_json::Value;
 
 use orbit_rpc::MessageUsage;
 
+use crate::motion::{Lift, LiftExt, Lifted};
 use crate::ui::button::disclosure_toggle;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::agent_call_display::AgentCallDisplay;
@@ -67,7 +68,7 @@ use crate::ui::glyph::{icon_tile, TileLook};
 use crate::ui::popover::{popover_list, PopoverExt};
 use crate::ui::prelude::{
     anchored_popover_at, disclosure_chevron, file_badge, file_glyph, file_icon_tile,
-    icon_button_frame, nerd_font_family, picker_entry, press, ControlExt, TipExt, BUTTON_GROUP,
+    icon_button_frame, nerd_font_family, picker_entry, TipExt, BUTTON_GROUP,
 };
 use crate::ui::style::surface::{inspector_inner_radius, SurfaceExt};
 use crate::ui::banner::{Banner, BannerTone};
@@ -2015,14 +2016,15 @@ fn selection_menu_item(
         .h(picker::entry_height(&theme))
         .flex_none()
         // The keyboard cursor reads as the pointer's hover.
-        .when(highlighted, |item| item.bg(theme.hover_wash()))
+        .lift(&theme, Lift::state(&theme).only_if(enabled))
+        .cursor(highlighted, theme.hover_wash())
         .text_color(if enabled {
             theme.text_secondary
         } else {
             theme.text_muted
         })
         .when(enabled, |item| {
-            item.cursor_pointer().hover_state(&theme).on_mouse_down(
+            item.cursor_pointer().on_mouse_down(
                 MouseButton::Left,
                 move |_, window, cx| {
                     on_click(window, cx);
@@ -2943,7 +2945,7 @@ fn render_summary_card(row: &SummaryRow, paint: &RowPaint) -> AnyElement {
             header.rounded_b(inspector_inner_radius(&theme))
         })
         .cursor_pointer()
-        .hover_on_glass(&theme)
+        .lift(&theme, Lift::glass(&theme))
         .on_click({
             let expanded_turns = paint.expanded_turns.clone();
             let scroller = paint.scroller.clone();
@@ -3074,9 +3076,8 @@ fn render_user_bubble(message: &ChatMessage, paint: &RowPaint, cx: &gpui::App) -
                             .border_color(theme.hairline())
                             .overflow_hidden()
                             .bg(theme.surface_elevated)
-                            .when(opener.is_some(), |tile| {
-                                tile.cursor_pointer().hover_border(&theme)
-                            })
+                            .when(opener.is_some(), |tile| tile.cursor_pointer())
+                            .lift(&theme, Lift::edge(&theme).only_if(opener.is_some()))
                             .child(
                                 img(ImageSource::Image(image.clone()))
                                     .size_full()
@@ -3863,6 +3864,7 @@ fn render_activity_group(
                     .debug_selector(move || format!("activity-toggle-keys-{ix}-{}", key.1))
                     .min_w_0()
                     .max_w_full()
+                    .lift(&theme, Lift::default())
                     .child(chip),
                 toggle,
             }
@@ -4146,7 +4148,7 @@ fn render_thinking_body(
                 .cursor_pointer()
                 .text_size(TextSize::Default.px(&theme))
                 .line_height(theme.ui_px(17.))
-                .hover_ink(&theme)
+                .lift(&theme, Lift::ink(&theme))
                 .child(thought_icon)
                 .child(
                     div()
@@ -4612,7 +4614,7 @@ type SubagentRowCloseFn = Rc<dyn Fn(&mut App) -> bool>;
 #[derive(IntoElement)]
 struct SubagentRowKeys {
     focus_id: SharedString,
-    row: gpui::Stateful<gpui::Div>,
+    row: Lifted,
     toggle: SubagentRowToggleFn,
     close: SubagentRowCloseFn,
 }
@@ -4663,7 +4665,7 @@ type ActivityToggleFn = Rc<dyn Fn(&mut App)>;
 struct ActivityToggleKeys {
     focus_id: SharedString,
     reveal: Option<(Theme, f32)>,
-    row: gpui::Stateful<gpui::Div>,
+    row: Lifted,
     toggle: ActivityToggleFn,
 }
 
@@ -4706,7 +4708,7 @@ impl RenderOnce for ActivityToggleKeys {
 /// `row` as an [`ActivityToggleKeys`] stop when it has something to fold;
 /// otherwise the plain row, which is no tab stop (nothing to activate).
 fn activity_keys(
-    row: gpui::Stateful<gpui::Div>,
+    row: Lifted,
     keys: Option<(SharedString, ActivityToggleFn)>,
 ) -> AnyElement {
     match keys {
@@ -4867,7 +4869,7 @@ fn render_subagent_card(
             // The open child's row is the index to the log below it, so it
             // carries the selected fill (DESIGN.md §The State Contract).
             .when(open_child == Some(ix), |row| row.bg(theme.selected_wash()))
-            .hover_on_glass(&theme);
+            .lift(&theme, Lift::glass(&theme));
         // One activation, two consequences: open that child's log, and open
         // the card that holds it. Activating the open child closes both. The
         // pointer and the keyboard share this one path (§9.8).
@@ -6153,8 +6155,8 @@ fn subagent_report_section(
         // wash fades in under the pointer, and once copied the success tint
         // holds through the hover instead of fighting it.
         let copied_wash = theme.success.opacity(0.10);
-        let copy = crate::motion::hover(
-            press(copy),
+        let copy = crate::motion::fade(
+            copy,
             format!("copy-subagent-report-{}-{}-{section}", key.0, key.1),
             &theme,
             if copied {
@@ -6162,7 +6164,8 @@ fn subagent_report_section(
             } else {
                 Hover::wash_in(theme.overlay_strong)
             },
-        );
+        )
+        .pressed();
         let mut section_el = div()
             .w_full()
             .min_w_0()
@@ -6430,7 +6433,7 @@ fn render_activity_card(
                     row.rounded_b(inspector_inner_radius(&theme))
                 })
                 .when(has_detail, |row| row.cursor_pointer())
-                .hover_on_glass(&theme)
+                .lift(&theme, Lift::glass(&theme))
                 .when(is_command, |row| {
                     let mut row = row
                         .h(DynamicSpacing::Base40.px(&theme))
@@ -7220,12 +7223,13 @@ fn render_detail_section(
     } else {
         Hover::wash_in(theme.overlay_strong)
     };
-    let copy_button = crate::motion::hover(
-        press(copy_button),
+    let copy_button = crate::motion::fade(
+        copy_button,
         format!("copy-section-{}-{}-{section}", key.0, key.1),
         &theme,
         hover,
-    );
+    )
+    .pressed();
     // The label sits in the row's flow, not floated over it: a long
     // (translated) section label truncates before it instead of running
     // underneath. Its slot is reserved at rest, so the fade never shifts
@@ -7252,13 +7256,16 @@ fn render_detail_section(
         .child(if shell {
             let id = SharedString::from(format!("shell-copy-{}-{}-{section}", key.0, key.1));
             ActivityToggleKeys {
-                row: div().id(id.clone()).child(copy_button),
+                row: div()
+                    .id(id.clone())
+                    .lift(&theme, Lift::default())
+                    .child(copy_button),
                 focus_id: id,
                 reveal: Some((theme, label_to)),
                 toggle: copy_action,
             }.into_any_element()
         } else {
-            copy_button
+            copy_button.into_any_element()
         });
     let hovered_sections_for_event = hovered_sections.clone();
     let mut section_hasher = DefaultHasher::new();

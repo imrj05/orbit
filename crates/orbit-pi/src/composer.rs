@@ -21,9 +21,9 @@ use gpui::{
     UnderlineStyle, Window, WrappedLine,
 };
 
+use crate::motion::{Lift, LiftExt};
 use crate::ui::menu::{context_menu_entry, context_menu_separator, context_menu_surface};
 use crate::ui::popover::{anchored_popover_at, PopoverExt};
-use crate::ui::style::control::ControlExt;
 use crate::{
     highlight::{self, Lang},
     mentions::{detect_trigger, tokenize_mentions, MentionKind, SharedAutocomplete, Trigger},
@@ -2129,7 +2129,7 @@ fn spell_menu_popup(
                 &theme,
             )
             .cursor_pointer()
-            .hover_state(&theme)
+            .lift(&theme, Lift::state(&theme))
             // Release, not `on_click`: these rows are deferred children of the
             // composer, and `on_click`'s press→release pairing does not survive
             // the frame the press itself triggers — measured, the release lands
@@ -2159,7 +2159,7 @@ fn spell_menu_popup(
                 &theme,
             )
             .cursor_pointer()
-            .hover_state(&theme)
+            .lift(&theme, Lift::state(&theme))
             // Release, for the same reason as the suggestion rows.
             .on_mouse_up(MouseButton::Left, {
                 let this = this.clone();

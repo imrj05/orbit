@@ -8,10 +8,11 @@ use gpui::{
 use super::aggregate::{Breakdown, GroupRow, UsageSnapshot};
 use super::page::{BreakdownTab, UsagePage};
 use super::{filters, format};
+use crate::motion::{Lift, LiftExt};
 use crate::theme::tokens::{context_menu, picker, DynamicSpacing, Radius, TextSize};
 use crate::theme::Theme;
 use crate::ui::popover::{dropdown_below, popover_list, DismissGuard, DropdownAlign, PopoverExt};
-use crate::ui::prelude::{icon, picker_entry, ControlExt, PressedRamp, StatefulControlExt};
+use crate::ui::prelude::{icon, picker_entry, ControlExt, PressedRamp};
 use crate::ui::style::{surface::SurfaceExt, text::num_font};
 
 #[derive(Clone, Copy)]
@@ -212,8 +213,9 @@ impl RenderOnce for Selector {
                 menu = menu.child(
                     picker_entry(div().id(("usage-cost-option", i)), &floating)
                         .cursor_pointer()
+                        .lift(&floating, Lift::wash(&floating))
+                        .cursor(i == cursor, floating.hover_wash())
                         .pressed_state(&floating, PressedRamp::Wash)
-                        .when(i == cursor, |row| row.bg(floating.hover_wash()))
                         .on_hover(move |hover, _, cx| {
                             if *hover {
                                 state.update(cx, |s, cx| {

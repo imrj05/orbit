@@ -101,7 +101,12 @@ fn the_rail_rows_share_their_leading_and_trailing_edges(cx: &mut gpui::TestAppCo
 
     let theme = Theme::for_id(ThemeId::Orbit);
     cx.update(|cx| cx.set_global(theme));
-    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
+    let (app, cx) = cx.add_window_view(|_, cx| {
+        let mut app = OrbitApp::new(cx);
+        // Not the arrangement another test saved.
+        app.layout_restored = true;
+        app
+    });
     cx.simulate_resize(gpui::size(px(1200.), px(800.)));
     cx.run_until_parked();
     app.update(cx, |app, cx| {

@@ -32,6 +32,7 @@
 //!
 //! Sections: Summary · Usage over time · Breakdown · Records · Daily activity.
 
+use crate::motion::{Lift, LiftExt, Lifted};
 use crate::ui::popover::anchored_menu;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::button::{ButtonGroup, SegmentFill};
@@ -44,8 +45,8 @@ use crate::ui::popover::{popover_list, PopoverExt};
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Context, Anchor, ElementId, Entity,
-    FontWeight, Hsla, IntoElement, MouseButton, Pixels, Render, SharedString, Stateful, Window,
+    div, prelude::*, px, Anchor, AnyElement, App, Context, ElementId, Entity, FontWeight, Hsla,
+    IntoElement, MouseButton, Pixels, Render, SharedString, Window,
 };
 
 use super::aggregate::{
@@ -75,7 +76,7 @@ use crate::transcript_view::activity_icon;
 use crate::ui::glyph::{icon_tile, TileLook};
 use crate::ui::prelude::{
     button_frame, context_menu_separator, empty_state_glyph, icon, icon_button_frame, icon_dyn,
-    picker_entry, press, provider_mark_color, ControlExt,
+    picker_entry, provider_mark_color,
 };
 use crate::ui::table::{
     cell_shell, data_table, empty_cell, status_badge, table_row, text_cell, two_line_cell, Column,
@@ -204,11 +205,9 @@ impl UsagePage {
             .items_center()
             .gap(DynamicSpacing::Base08.px(&theme))
             .child(
-                press(
-                    Button::keyed("usage-top-back", ButtonVariant::Ghost)
-.size(ButtonSize::Medium)
-.render(&theme),
-                )
+                Button::keyed("usage-top-back", ButtonVariant::Ghost)
+                    .size(ButtonSize::Medium)
+                    .render(&theme)
                 .on_mouse_down(MouseButton::Left, {
                     let entity = cx.entity();
                     move |_, window, cx| {
@@ -1609,9 +1608,8 @@ impl UsagePage {
                     .when(col_ix + 1 < chunk.len(), |cell| {
                         cell.border_r_1().border_color(theme.hairline())
                     })
-                    .when(cell.click.is_some(), |cell| {
-                        cell.cursor_pointer().hover_state(&theme)
-                    })
+                    .lift(&theme, Lift::state(&theme).only_if(cell.click.is_some()))
+                    .when(cell.click.is_some(), |cell| cell.cursor_pointer())
                     // The label and the scope it reads: the range at rest, the
                     // bucket under the pointer.
                     .child(
@@ -1999,16 +1997,15 @@ impl UsagePage {
             let fail_entity = cx.entity();
             // Bespoke: a bare danger link inside a stat panel — an inline
             // drill-down; `Button`'s Danger would add the raised chip chrome.
-            let link = press(
-                button_frame(
+            let link = button_frame(
                     div().id("usage-summary-failures"),
                     &theme,
                     ButtonSize::Compact,
                 )
                 .text_color(theme.error)
                 .cursor_pointer()
-                .hover_ink(&theme),
-            )
+                .lift(&theme, Lift::ink(&theme))
+                .pressed()
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 fail_entity.update(cx, |page, cx| page.set_errors_only(true, cx));
             })
@@ -3071,12 +3068,8 @@ impl UsagePage {
         for (ix, row) in rows.iter().enumerate() {
             let last = ix + 1 == rows.len();
             let target = row.id;
-            let mut line = table_row(&columns, last, &theme)
-                .id(SharedString::from(format!(
-                    "usage-breakdown-{kind}-{}",
-                    row.label
-                )))
-                .cursor_pointer();
+            let id = SharedString::from(format!("usage-breakdown-{kind}-{}", row.label));
+            let mut line = table_row(id, &columns, last, &theme).cursor_pointer();
             for column in &columns {
                 let cell = match column.id {
                     "name" => breakdown_name_cell(
@@ -3415,7 +3408,7 @@ impl UsagePage {
         let mut elements = Vec::with_capacity(result.rows.len());
         for (ix, row) in result.rows.iter().enumerate() {
             let last = ix + 1 == result.rows.len();
-            let mut line = table_row(&columns, last, &theme);
+            let mut line = table_row(("usage-tool-row", ix), &columns, last, &theme);
             for column in &columns {
                 let cell = match column.id {
                     "tool" => cell_shell(column)
@@ -4137,9 +4130,8 @@ impl UsagePage {
         let mut out = Vec::with_capacity(rows.len());
         for (ix, row) in rows.iter().enumerate() {
             let last = ix + 1 == rows.len();
-            let mut line = table_row(columns, last, &theme)
+            let mut line = table_row(("usage-session-row", ix), columns, last, &theme)
                 .h(px(Self::SESSION_ROW_H))
-                .id(("usage-session-row", ix))
                 .when(selected == Some(row.session), |line| {
                     line.bg(theme.selected_wash())
                 })
@@ -4203,7 +4195,7 @@ impl UsagePage {
         let mut out = Vec::with_capacity(rows.len());
         for (ix, row) in rows.iter().enumerate() {
             let last = ix + 1 == rows.len();
-            let mut line = table_row(columns, last, &theme);
+            let mut line = table_row(("usage-bucket-row", ix), columns, last, &theme);
             for (ix, column) in columns.iter().enumerate() {
                 let key = keys.get(ix).copied().unwrap_or(BucketSort::Date);
                 if key == BucketSort::Date {
@@ -4267,7 +4259,7 @@ impl UsagePage {
         let mut elements = Vec::with_capacity(rows.len());
         for (ix, row) in rows.iter().enumerate() {
             let last = ix + 1 == rows.len();
-            let mut line = table_row(columns, last, &theme);
+            let mut line = table_row(("usage-failure-row", ix), columns, last, &theme);
             for (ix, column) in columns.iter().enumerate() {
                 let key = keys.get(ix).copied().unwrap_or(FailureSort::When);
                 if key == FailureSort::Kind {
@@ -4699,12 +4691,15 @@ fn context_item(
     theme: Theme,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    picker_entry(div(), &theme)
+    picker_entry(
+        div().id(SharedString::from(format!("usage-row-menu-{label}"))),
+        &theme,
+    )
         .h(picker::entry_height(&theme))
         .flex_none()
         .text_color(theme.text_secondary)
         .cursor_pointer()
-        .hover_state(&theme)
+        .lift(&theme, Lift::state(&theme))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();
             on_click(window, cx);
@@ -5044,7 +5039,7 @@ fn rank_tile(
     tile: RankTile,
     theme: Theme,
     reduced_motion: bool,
-) -> Stateful<gpui::Div> {
+) -> Lifted {
     let (path, color) = tile.glyph;
     let track = legend_bar(&id, tile.bar, tile.color, theme, reduced_motion);
     let change: Option<AnyElement> = tile.change.map(|change| match change {
@@ -5080,7 +5075,7 @@ fn rank_tile(
         .flex_col()
         .gap(DynamicSpacing::Base08.px(&theme))
         .when(tile.selected, |wash| wash.bg(theme.selected_wash()))
-        .hover_state(&theme)
+        .lift(&theme, Lift::state(&theme))
         .child(
             div()
                 .w_full()

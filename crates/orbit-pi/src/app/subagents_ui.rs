@@ -456,7 +456,7 @@ impl OrbitApp {
             .gap_2p5()
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.selected_wash()))
-            .when(!selected, |row| row.hover_state(&theme))
+            .lift(&theme, Lift::state(&theme).only_if(!selected))
             .on_mouse_up(MouseButton::Left, {
                 let select = name.clone();
                 move |_, _, cx| {
@@ -1147,7 +1147,7 @@ impl OrbitApp {
             .rounded(Radius::Medium.px(theme))
             .cursor_pointer()
             .when(active, |row| row.bg(theme.selected_wash()))
-            .when(!active, |row| row.hover_state(theme))
+            .lift(theme, Lift::state(theme).only_if(!active))
             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
                 let action = action.clone();
                 this.update(cx, |app, cx| app.apply_subagent_action(action, cx));
@@ -1632,7 +1632,7 @@ impl OrbitApp {
             .gap_2p5()
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.selected_wash()))
-            .when(!selected, |row| row.hover_state(&theme))
+            .lift(&theme, Lift::state(&theme).only_if(!selected))
             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
                 this.update(cx, |app, cx| {
                     app.apply_subagent_action(SubagentAction::ShowLimits, cx)

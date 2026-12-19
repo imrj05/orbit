@@ -16,14 +16,15 @@ use gpui::{
     Subscription, Window,
 };
 
+use crate::motion::{Lift, LiftExt};
 use crate::composer::ComposerInput;
 use crate::theme::tokens::{context_menu, picker};
 use crate::theme::{self, Theme};
 use crate::ui::field::search_field;
 use crate::ui::popover::{popover_picker, PopoverExt};
 use crate::ui::prelude::{
-    icon, picker_entry, picker_header, picker_row_height, working_folder_keyboard_hints,
-    ControlExt, PickerRow, PressedRamp, StatefulControlExt,
+    icon, picker_entry, picker_header, picker_row_height, working_folder_keyboard_hints, PickerRow,
+    PressedRamp,
 };
 use crate::ui::row::picker_title_slot;
 
@@ -439,12 +440,12 @@ impl Render for WorkspacePicker {
                 .h(px(row_h(&theme)))
                 .flex_none()
                 .cursor_pointer()
-                .pressed_state(&theme, PressedRamp::Wash)
                 // Only the highlight fills a row. The current folder is said
                 // by its check, its Medium weight and its brighter ink — never
                 // by the check alone, and never by a second filled slab.
-                .when(highlighted, |row| row.bg(theme.selected_wash()))
-                .when(!highlighted, |row| row.hover_state(&theme))
+                .lift(&theme, Lift::wash(&theme))
+                .cursor(highlighted, theme.selected_wash())
+                .pressed_state(&theme, PressedRamp::Wash)
                 // Pointer movement moves the highlight; a scroll sliding rows
                 // under a stationary pointer must not hijack ↑/↓ navigation.
                 .on_mouse_move({
@@ -531,9 +532,9 @@ impl Render for WorkspacePicker {
                             .debug_selector(|| "workspace-browse-row".to_string())
                             .h(picker::entry_height(&theme))
                             .cursor_pointer()
+                            .lift(&theme, Lift::wash(&theme))
+                            .cursor(browse_highlighted, theme.selected_wash())
                             .pressed_state(&theme, PressedRamp::Wash)
-                            .when(browse_highlighted, |row| row.bg(theme.selected_wash()))
-                            .when(!browse_highlighted, |row| row.hover_state(&theme))
                             .on_mouse_move({
                                 let this = this.clone();
                                 move |_, _, cx| {

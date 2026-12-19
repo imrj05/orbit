@@ -9,11 +9,11 @@
 
 use gpui::{
     div, linear_color_stop, linear_gradient, px, ElementId, Hsla, InteractiveElement, Pixels,
-    Stateful, Styled,
+    Styled,
 };
 
+use crate::motion::{Lift, LiftExt, Lifted};
 use crate::theme::{tokens::StyledExt, Theme};
-use crate::ui::style::control::ControlExt;
 
 /// The rail column's width; ticks are left-aligned inside it.
 pub(crate) const WIDTH: f32 = 44.0;
@@ -51,19 +51,14 @@ pub(crate) fn tick_ink(prominent: bool, theme: &Theme) -> Hsla {
 
 /// The tick's visible bar, `width` long (see [`tick_width`]). The caller
 /// wraps it in the stop's hit area and attaches the jump.
-pub(crate) fn tick_bar(
-    id: impl Into<ElementId>,
-    width: f32,
-    ink: Hsla,
-    theme: &Theme,
-) -> Stateful<gpui::Div> {
+pub(crate) fn tick_bar(id: impl Into<ElementId>, width: f32, ink: Hsla, theme: &Theme) -> Lifted {
     div()
         .id(id.into())
         .h(px(TICK_HEIGHT))
         .w(px(width))
         .rounded_full()
         .bg(ink)
-        .hover_inverse(theme)
+        .lift(theme, Lift::inverse(theme))
 }
 
 /// An edge fade over the rail's scroller, 20px from `page` to `clear`, so

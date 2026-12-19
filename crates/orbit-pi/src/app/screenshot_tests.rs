@@ -416,11 +416,15 @@ fn a_full_window_wallpaper_is_dimmed_evenly_across_the_shell() {
     let window = cx
         .open_window(size(px(1200.), px(800.)), |_, cx| {
             cx.set_global(theme);
-            cx.new(super::OrbitApp::new)
+            cx.new(|cx| {
+                let mut app = OrbitApp::new(cx);
+                // Not the arrangement another test saved: an open dock would
+                // cover the card this samples.
+                app.layout_restored = true;
+                app
+            })
         })
         .unwrap();
-    // The first frame restores the saved arrangement.
-    cx.capture_screenshot(window.into()).unwrap();
     for settings in [false, true] {
         let sidebar = window
             .update(&mut cx, |app, _, cx| {

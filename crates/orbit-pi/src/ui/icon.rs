@@ -1,9 +1,8 @@
 //! Shared tinted SVG icon primitives.
 
-use gpui::{
-    radians, AnyElement, Hsla, InteractiveElement, Pixels, SharedString, Styled, Transformation,
-};
+use gpui::{radians, AnyElement, Hsla, Pixels, SharedString, Styled, Transformation};
 
+use crate::motion::{follow_group, Follow, GroupFade};
 use crate::theme::{tokens::Motion, Theme};
 
 /// Hover group every action button opts into with `.group(BUTTON_GROUP)`.
@@ -25,6 +24,9 @@ fn icon_hover_ink(color: Hsla) -> Hsla {
     }
 }
 
+/// A tinted glyph whose ink follows its button's hover.
+pub(crate) type Icon = GroupFade<gpui::Svg>;
+
 /// Render an embedded Tabler Icons SVG tinted with the given color.
 ///
 /// `flex_none` is load-bearing: an SVG defaults to `flex-shrink: 1`, so in a
@@ -32,31 +34,29 @@ fn icon_hover_ink(color: Hsla) -> Hsla {
 /// tiny" bug). Icons must always keep their declared size.
 ///
 /// Every icon also lifts its ink toward white while an ancestor wearing
-/// [`BUTTON_GROUP`] is hovered. GPUI resolves a hover group through a balanced
+/// [`BUTTON_GROUP`] is hovered, on that button's own fade. GPUI resolves a hover group through a balanced
 /// push/pop stack, so one shared group name is safe across siblings and nested
 /// buttons — the nearest opt-in button wins. An icon outside any such button
 /// sees no group and stays inert, so decorative glyphs never react.
 ///
 /// `size` is px: a literal, or a token such as `IconSize::Medium.px(&theme)`.
-pub(crate) fn icon(path: &'static str, size: impl Into<Pixels>, color: Hsla) -> gpui::Svg {
-    let hover = icon_hover_ink(color);
-    gpui::svg()
+pub(crate) fn icon(path: &'static str, size: impl Into<Pixels>, color: Hsla) -> Icon {
+    let svg = gpui::svg()
         .path(path)
         .flex_none()
         .size(size.into())
-        .text_color(color)
-        .group_hover(BUTTON_GROUP, move |style| style.text_color(hover))
+        .text_color(color);
+    follow_group(svg, BUTTON_GROUP, Follow::Ink(icon_hover_ink(color)))
 }
 
 /// Same as [`icon`] but for runtime-computed paths (per-provider marks).
-pub(crate) fn icon_dyn(path: SharedString, size: impl Into<Pixels>, color: Hsla) -> gpui::Svg {
-    let hover = icon_hover_ink(color);
-    gpui::svg()
+pub(crate) fn icon_dyn(path: SharedString, size: impl Into<Pixels>, color: Hsla) -> Icon {
+    let svg = gpui::svg()
         .path(path)
         .flex_none()
         .size(size.into())
-        .text_color(color)
-        .group_hover(BUTTON_GROUP, move |style| style.text_color(hover))
+        .text_color(color);
+    follow_group(svg, BUTTON_GROUP, Follow::Ink(icon_hover_ink(color)))
 }
 
 /// The app's one disclosure chevron: `chevron-right`, turning a quarter turn to

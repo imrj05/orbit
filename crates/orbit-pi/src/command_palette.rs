@@ -36,6 +36,7 @@ use gpui::{
     Styled, Subscription, Window,
 };
 
+use crate::motion::{Lift, LiftExt};
 use crate::app::SettingsSection;
 use crate::commands::{self, CommandId, CommandSpec};
 use crate::composer::ComposerInput;
@@ -47,9 +48,7 @@ use crate::theme::tokens::{
 use crate::theme::{self, Theme};
 use crate::ui::field::search_field;
 use crate::ui::kbd::chord_keycap;
-use crate::ui::prelude::{
-    icon, menu_header, picker_entry, picker_surface, PressedRamp, StatefulControlExt,
-};
+use crate::ui::prelude::{icon, menu_header, picker_entry, picker_surface, PressedRamp};
 
 /// The palette's layout metrics, resolved from the theme so the card's
 /// height caps and the keyboard reveal math measure exactly what renders.
@@ -1011,13 +1010,12 @@ fn render_row(
     );
     row.h(picker::entry_height(&theme))
         .border_1()
-        .border_color(if highlighted {
-            theme.border_strong
-        } else {
-            gpui::transparent_black()
-        })
+        .border_color(gpui::transparent_black())
         .flex_none()
         .cursor_pointer()
+        .lift(&theme, Lift::default())
+        .cursor(highlighted, theme.selected_wash())
+        .cursor_edge(theme.border_strong)
         .pressed_state(&theme, PressedRamp::Wash)
         // Moving the pointer over a row moves the keyboard highlight; click
         // activates it. `on_mouse_move` (not `on_hover`) so a scroll that
@@ -1042,7 +1040,6 @@ fn render_row(
                 });
             }
         })
-        .when(highlighted, |row| row.bg(theme.selected_wash()))
         .child(icon(
             icon_path,
             context_menu::ICON.px(&theme),

@@ -19,11 +19,11 @@ use gpui::{
     Stateful, Styled, Window,
 };
 
+use crate::motion::{Lift, LiftExt, Lifted};
 use crate::theme::{self as theme_mod, tokens::toast as toast_tokens, tokens::IconSize, Theme};
 use crate::toast::ToastKind;
 use crate::ui::button::{icon_button_frame, IconButton};
 use crate::ui::icon::icon;
-use crate::ui::style::control::{press, ControlExt};
 
 /// A kind's glyph and tint. Status reinforces the title; it is never the only
 /// signal. Info and success stay in secondary ink so the stack reads calm, and
@@ -199,17 +199,15 @@ impl ToastCard {
         theme: &Theme,
         close_id: impl Into<ElementId>,
         on_dismiss: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
-    ) -> Stateful<gpui::Div> {
+    ) -> Lifted {
         let (glyph, tint) = kind_glyph(self.kind, theme);
-        let close_button = press(icon_button_frame(
-            div()
-                .id(close_id.into())
-                .flex_none()
-                .cursor_pointer()
-                .hover_state(theme),
+        let close_button = icon_button_frame(
+            div().id(close_id.into()).flex_none().cursor_pointer(),
             theme,
             toast_tokens::CLOSE_BUTTON,
-        ))
+        )
+        .lift(theme, Lift::state(theme))
+        .pressed()
         .child(icon(
             "icons/x.svg",
             toast_tokens::CLOSE_BUTTON.icon_size().px(theme),
@@ -223,7 +221,7 @@ impl ToastCard {
             .items_center()
             .gap(toast_tokens::content_gap(theme))
             .cursor_pointer()
-            .hover_border(theme)
+            .lift(theme, Lift::edge(theme))
             .on_mouse_up(MouseButton::Left, on_dismiss)
             .child(
                 div()

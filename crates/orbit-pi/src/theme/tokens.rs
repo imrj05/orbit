@@ -940,7 +940,7 @@ pub enum InteractionState {
     Disabled,
     /// Not a state: the translucent treatment a control takes when it floats
     /// over the wallpaper. Ink at low alpha, so the surface behind it stays
-    /// visible. Painted by `ControlExt::hover_on_glass`.
+    /// visible. Painted by `Lift::glass`.
     Glass,
 }
 
@@ -1112,7 +1112,12 @@ impl From<AnimationDuration> for Duration {
 pub enum Motion {
     /// 50 ms: linear press feedback, independent of the hover fade.
     Instant,
-    /// 150 ms: the pointer or keyboard moved; the surface follows immediately.
+    /// 100 ms: the pointer arrived over a control.
+    HoverIn,
+    /// 200 ms: the pointer left. Softer than the way in: nothing is waiting on
+    /// it, and a wash that snaps off behind the pointer reads as a flicker.
+    HoverOut,
+    /// 150 ms: the keyboard moved, a menu opened or a choice changed.
     Interaction,
     /// 200 ms: a region of the layout changed size or presence.
     Layout,
@@ -1123,12 +1128,30 @@ pub enum Motion {
 
 impl Motion {
     #[cfg(test)]
-    pub const ALL: [Self; 4] = [Self::Instant, Self::Interaction, Self::Layout, Self::Travel];
+    pub const ALL: [Self; 6] = [
+        Self::Instant,
+        Self::HoverIn,
+        Self::HoverOut,
+        Self::Interaction,
+        Self::Layout,
+        Self::Travel,
+    ];
+
+    /// The role for a hover fading toward `hovered`.
+    pub const fn hover(hovered: bool) -> Self {
+        if hovered {
+            Self::HoverIn
+        } else {
+            Self::HoverOut
+        }
+    }
 
     /// The role's duration before Reduce Motion is considered.
     pub const fn nominal(self) -> Duration {
         match self {
             Self::Instant => AnimationDuration::Instant.duration(),
+            Self::HoverIn => Duration::from_millis(100),
+            Self::HoverOut => Duration::from_millis(200),
             Self::Interaction => AnimationDuration::Fast.duration(),
             Self::Layout => Duration::from_millis(200),
             Self::Travel => Duration::from_millis(260),
@@ -1145,10 +1168,12 @@ impl Motion {
         }
     }
 
-    /// Press feedback is linear; longer transitions share one deceleration.
+    /// Press feedback is linear, a hover's colours ease on a gentle cubic, and
+    /// everything that moves shares one deceleration.
     pub fn easing(self) -> fn(f32) -> f32 {
         match self {
             Self::Instant => crate::motion::ease::linear,
+            Self::HoverIn | Self::HoverOut => crate::motion::ease::ease_out_cubic,
             Self::Interaction | Self::Layout | Self::Travel => crate::motion::ease::ease_out_quint,
         }
     }
@@ -1522,6 +1547,7 @@ mod tests {
         // travel 220–320. The bands are a contract, not a suggestion.
         assert_eq!(ms(Motion::Instant), 50);
         assert_eq!(Motion::Instant.easing()(0.5), 0.5);
+        assert_eq!((ms(Motion::HoverIn), ms(Motion::HoverOut)), (100, 200));
         assert!((120..=160).contains(&ms(Motion::Interaction)));
         assert!((160..=220).contains(&ms(Motion::Layout)));
         assert!((220..=320).contains(&ms(Motion::Travel)));

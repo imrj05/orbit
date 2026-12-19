@@ -27,6 +27,7 @@ use gpui::{
     Stateful, Subscription, Window,
 };
 
+use crate::motion::{follow_group, Follow, Lift, LiftExt};
 use crate::app::ModelEntry;
 use crate::commit_message;
 use crate::commit_model::{CommitModel, CommitModelConfig};
@@ -57,9 +58,8 @@ use crate::ui::popover::{popover_list, popover_picker, PopoverExt};
 use crate::ui::prelude::TipExt;
 use crate::ui::prelude::{
     button_frame, context_menu_separator, icon, icon_button_frame, icon_dyn, menu_header,
-    menu_section_header, nerd_font_family, picker_entry, picker_header, picker_surface, press,
-    provider_mark_color, spinner, ControlExt, ModalWidthExt, PressedRamp,
-    StatefulControlExt, BUTTON_GROUP,
+    menu_section_header, nerd_font_family, picker_entry, picker_header, picker_surface,
+    provider_mark_color, spinner, ModalWidthExt, PressedRamp, BUTTON_GROUP,
 };
 use crate::ui::resize::{resize_handle, ResizeAxis, ResizeLook};
 use crate::ui::row::{list_row, RowState};
@@ -1389,13 +1389,12 @@ impl GitPanel {
             if !is_staged && !is_unstaged {
                 return None;
             }
-            let mut row = div()
+            let actions = div()
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(DynamicSpacing::Base02.px(&theme))
-                .opacity(0.)
-                .group_hover("review-file-header", |s| s.opacity(1.));
+                .gap(DynamicSpacing::Base02.px(&theme));
+            let mut row = follow_group(actions, "review-file-header", Follow::Reveal);
             if is_unstaged {
                 let stage_path = path.clone();
                 let weak_stage = weak.clone();
@@ -2748,6 +2747,7 @@ impl GitPanel {
                 .id(gpui::ElementId::Name(format!("pr-line-{path}-{ix}").into()))
                 .relative()
                 .group("pr-diff-line")
+                .lift(&theme, Lift::default())
                 .child(
                     DiffRow::new(
                         tone,
@@ -2762,31 +2762,33 @@ impl GitPanel {
                 let path = path.to_string();
                 row = row.child(
                     div().absolute().top_0().right(px(4.)).child(
-                        IconButton::new(
-                            gpui::ElementId::Name(format!("pr-line-comment-{path}-{ix}").into()),
-                            "icons/chat.svg",
-                        )
-                        .size(ButtonSize::Compact)
-                        .tip(tr!("git_panel.comment_on_line"))
-                        .on_click(
-                            &theme,
-                            cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.open_branch_prompt(
-                                    BranchPrompt::LineComment {
-                                        number,
-                                        path: path.clone(),
-                                        line: anchor,
-                                        side,
-                                    },
-                                    window,
-                                    cx,
+                        follow_group(div(), "pr-diff-line", Follow::Reveal)
+                            .flex_none()
+                            // Revealed on row hover.
+                            .child(
+                                IconButton::new(
+                                    gpui::ElementId::Name(format!("pr-line-comment-{path}-{ix}").into()),
+                                    "icons/chat.svg",
                                 )
-                            }),
-                        )
-                        // Revealed on line hover, like a branch row's delete.
-                        .opacity(0.)
-                        .group_hover("pr-diff-line", |s| s.opacity(1.)),
+                                .size(ButtonSize::Compact)
+                                .tip(tr!("git_panel.comment_on_line"))
+                                .on_click(
+                                    &theme,
+                                    cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_branch_prompt(
+                                            BranchPrompt::LineComment {
+                                                number,
+                                                path: path.clone(),
+                                                line: anchor,
+                                                side,
+                                            },
+                                            window,
+                                            cx,
+                                        )
+                                    }),
+                                )
+                            ),
                     ),
                 );
             }
@@ -4135,9 +4137,9 @@ impl GitPanel {
         list = list.child(
             picker_entry(div().id("git-template-blank"), &theme)
                 .cursor_pointer()
-                .pressed_state(&theme, PressedRamp::Wash)
                 .text_color(theme.text_secondary)
-                .hover_state(&theme)
+                .lift(&theme, Lift::state(&theme))
+                .pressed_state(&theme, PressedRamp::Wash)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.set_template(target, None, cx)
                 }))
@@ -4332,9 +4334,8 @@ impl GitPanel {
                         .when(selected, |row| {
                             row.bg(theme.selected_wash()).text_color(theme.selection_fg)
                         })
-                        .when(!selected, |row| {
-                            row.text_color(theme.text_secondary).hover_state(&theme)
-                        })
+                        .when(!selected, |row| row.text_color(theme.text_secondary))
+                        .lift(&theme, Lift::state(&theme).only_if(!selected))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.pr_new_base = Some(branch.clone());
                             this.close_ref_picker(cx);
@@ -6134,22 +6135,23 @@ impl GitPanel {
             ),
         };
         let id = gpui::ElementId::NamedInteger("git-commit-model-row".into(), ix as u64);
-        press(
             picker_entry(div().id(id).group(BUTTON_GROUP), &theme)
                 .h(picker::entry_height(&theme))
                 .flex_none()
                 .cursor_pointer()
-                .when(selected || highlighted, |row| {
-                    row.bg(theme.selected_wash()).text_color(theme.text_primary)
+                .when(selected, |row| row.bg(theme.selected_wash()))
+                .text_color(if selected || highlighted {
+                    theme.text_primary
+                } else {
+                    theme.text_secondary
                 })
-                .when(!selected && !highlighted, |row| {
-                    row.text_color(theme.text_secondary).hover_state(&theme)
-                })
+                .lift(&theme, Lift::wash(&theme).only_if(!selected))
+                .cursor(highlighted, theme.selected_wash())
+                .pressed()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.pick_commit_model(row, window, cx);
-                })),
-        )
+                }))
         .child(icon_dyn(glyph, context_menu::ICON.px(&theme), tint))
         .child(div().min_w_0().flex_1().truncate().child(primary))
         .children((!secondary.is_empty()).then(|| {
@@ -8059,7 +8061,7 @@ impl GitPanel {
             };
             row.flex_none()
                 .cursor_pointer()
-                .hover_state(&theme)
+                .lift(&theme, Lift::state(&theme))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.include_unstaged = !this.include_unstaged;
                     this.branch_more_open = false;
@@ -8305,11 +8307,6 @@ impl GitPanel {
             .flex_none()
             .items_center()
             .gap(DynamicSpacing::Base02.px(&theme));
-        if !selected {
-            actions = actions
-                .opacity(0.)
-                .group_hover(group.clone(), |style| style.opacity(1.));
-        }
         if entry.section == "staged" {
             let unstage_path = path.clone();
             actions = actions.child(review_action_icon(
@@ -8393,7 +8390,15 @@ impl GitPanel {
                 .text_color(theme.text_muted)
                 .children(folder),
         )
-        .child(actions)
+        // The row's actions arrive with its wash; the open row keeps them.
+        .child(if selected {
+            actions.into_any_element()
+        } else {
+            follow_group(div(), fade_key.clone(), Follow::Reveal)
+                .flex_none()
+                .child(actions)
+                .into_any_element()
+        })
         .child(line_delta(entry.additions, entry.deletions, theme));
         // The selected row keeps its wash; the pointer's fades in over it.
         crate::motion::hover(row, fade_key, &theme, Hover::row(&theme))
@@ -8714,7 +8719,7 @@ impl GitPanel {
                                     .items_center()
                                     .gap(DynamicSpacing::Base08.px(&theme))
                                     .cursor_pointer()
-                                    .hover_state(&theme)
+                                    .lift(&theme, Lift::state(&theme))
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.include_unstaged = !this.include_unstaged;
                                         cx.notify();
@@ -12798,7 +12803,7 @@ impl GitPanel {
                             .py(px(0.))
                             .gap(theme.ui_px(10.))
                     })
-                    .hover_state(&theme)
+                    .lift(&theme, Lift::state(&theme))
                     .child(icon(
                         status_glyph,
                         if wide {
@@ -12971,7 +12976,7 @@ impl GitPanel {
                         .flex()
                         .items_center()
                         .gap(DynamicSpacing::Base08.px(&theme))
-                        .hover_state(&theme)
+                        .lift(&theme, Lift::state(&theme))
                         .on_click(cx.listener({
                             let path = path.clone();
                             move |this, _: &ClickEvent, _, cx| this.toggle_pr_file(path.clone(), cx)
@@ -13640,12 +13645,11 @@ impl GitPanel {
         }
 
         list = list.child(
-            press(
                 picker_entry(div().id("git-menu-new-branch").group(BUTTON_GROUP), &theme)
                     .cursor_pointer()
                     .text_color(theme.text_primary)
-                    .hover_state(&theme),
-            )
+                    .lift(&theme, Lift::state(&theme))
+                    .pressed()
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.open_branch_prompt(BranchPrompt::New, window, cx)
             }))
@@ -13821,19 +13825,21 @@ impl GitPanel {
             // an unmerged branch then asks before the forced `-D`.
             let delete_id = gpui::ElementId::Name(format!("git-branch-delete-{name}").into());
             row = row.child(
-                IconButton::new(delete_id, "icons/trash.svg")
-                    .size(ButtonSize::Compact)
-                    .tip(tr!("git_panel.tip_delete_branch"))
-                    .on_click(
-                        &theme,
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.delete_branch(branch_delete.clone(), cx);
-                        }),
-                    )
+                follow_group(div(), "git-branch-row", Follow::Reveal)
+                    .flex_none()
                     // Revealed on row hover.
-                    .opacity(0.)
-                    .group_hover("git-branch-row", |s| s.opacity(1.)),
+                    .child(
+                        IconButton::new(delete_id, "icons/trash.svg")
+                            .size(ButtonSize::Compact)
+                            .tip(tr!("git_panel.tip_delete_branch"))
+                            .on_click(
+                                &theme,
+                                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.delete_branch(branch_delete.clone(), cx);
+                                }),
+                            )
+                    ),
             );
         }
         if let Some(age) = commit_date.map(crate::gh::relative_time) {
@@ -15295,14 +15301,12 @@ fn menu_row(
     theme: Theme,
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    crate::motion::hover(
-        press(
+    crate::motion::fade(
             picker_entry(div().id(id).group(BUTTON_GROUP), &theme)
                 .h(picker::entry_height(&theme))
                 .flex_none()
                 .cursor_pointer()
-                .text_color(theme.text_secondary),
-        )
+                .text_color(theme.text_secondary)
         .on_click(listener)
         .child(icon(
             icon_path,
@@ -15314,6 +15318,8 @@ fn menu_row(
         &theme,
         Hover::row(&theme),
     )
+    .pressed()
+    .into_any_element()
 }
 
 /// A hairline between menu groups (Zed's `ListSeparator`).
@@ -15372,13 +15378,11 @@ fn stash_row(stash: &git_ops::StashEntry, theme: Theme, cx: &Context<GitPanel>) 
         )
         // Row actions reveal on hover, matching the changed-file rows above.
         .child(
-            div()
+            follow_group(div(), "git-row", Follow::Reveal)
                 .flex_none()
                 .flex()
                 .items_center()
                 .gap(DynamicSpacing::Base04.px(&theme))
-                .opacity(0.)
-                .group_hover("git-row", |s| s.opacity(1.))
                 .child(row_button(
                     format!("git-stash-pop-{index}"),
                     "icons/arrow-down.svg",
@@ -15489,7 +15493,7 @@ fn github_check_toggle(
         .border_color(gpui::transparent_black())
         .text_color(theme.text_secondary)
         .cursor_pointer()
-        .hover_state(&theme)
+        .lift(&theme, Lift::state(&theme))
         .pressed_state(&theme, PressedRamp::Wash)
         .on_click(listener)
         .child(check_box(checked, theme))
@@ -15578,8 +15582,7 @@ fn github_create_button(
         .raised(theme.action, &theme)
         .text_color(theme.action_fg)
         .cursor_pointer()
-        .hover_action(&theme)
-        .pressed_state(&theme, PressedRamp::Action)
+        .lift(&theme, Lift::action(&theme).only_if(!disabled))
         .child(icon(
             "icons/plus.svg",
             ButtonSize::Medium.icon_size().px(&theme),
@@ -15596,7 +15599,8 @@ fn github_create_button(
             .text_color(theme.text_disabled)
             .into_any_element();
     }
-    press(button)
+    button
+        .pressed_state(&theme, PressedRamp::Action)
         .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tooltip.clone())).into())
         .on_click(listener)
         .into_any_element()
@@ -15654,12 +15658,9 @@ fn history_filter_trigger(
         Some(tip) => el.tip(tip),
         None => el,
     };
-    crate::motion::hover(
-        press(el),
-        id,
-        &theme,
-        Hover::over(Some(rest_bg), theme.hover_wash()),
-    )
+    crate::motion::fade(el, id, &theme, Hover::over(Some(rest_bg), theme.hover_wash()))
+        .pressed()
+        .into_any_element()
 }
 
 /// One row in a History filter dropdown: a truncating label and a check slot
@@ -15697,12 +15698,9 @@ fn history_menu_row(
                     ))
                 }),
         );
-    crate::motion::hover(
-        press(row),
-        key,
-        theme,
-        Hover::row(theme).with_ink(ink, theme.text_primary),
-    )
+    crate::motion::fade(row, key, theme, Hover::row(theme).with_ink(ink, theme.text_primary))
+        .pressed()
+        .into_any_element()
 }
 
 /// A removable filter chip (label plus a trailing glyph). `trailing` is an `×`
@@ -17309,7 +17307,7 @@ fn commit_row_core(
                     format!("{}-author-{}", id_prefix, commit.short()).into(),
                 ))
                 .cursor_pointer()
-                .hover_ink_accent(&theme)
+                .lift(&theme, Lift::ink_accent(&theme))
                 .on_click(move |_, window, cx: &mut gpui::App| {
                     cx.stop_propagation();
                     on_author(clicked.clone(), window, cx);
@@ -17354,10 +17352,8 @@ fn commit_row_core(
         );
     if let Some(url) = url.map(str::to_string) {
         trailing = trailing.child(
-            div()
+            follow_group(div(), "git-row", Follow::Reveal)
                 .flex_none()
-                .opacity(0.)
-                .group_hover("git-row", |s| s.opacity(1.))
                 .child(row_button(
                     format!("{}-open", id_prefix),
                     "icons/arrow-up-right.svg",

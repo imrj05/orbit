@@ -70,7 +70,7 @@ Resolve tokens through the current theme and verify scaling at the call site.
 | Controls | `ButtonSize` reference heights: 16, 18, 22, 28, 32px; `IconSize` is 16px (`Medium`) for every icon, with 14px (`XSmall`) for chevrons and compact buttons, 12px (`Indicator`) for status marks, 48px and custom. |
 | Border and focus | `BORDER_WIDTH` is 1px for seams; frames paint at `FRAME_WIDTH` 0.5px. Keyboard focus is drawn: `focus_ring_reserved` keeps a transparent 1px edge at rest and paints it in `focus_ring` at 2px while the keyboard is the input device, so geometry never changes and a pointer press paints nothing. |
 | Depth | Quiet structural surfaces; `ElevationIndex` gives floating surfaces and modals soft shadows. |
-| Motion | `Motion`: 150ms interaction, 200ms layout, 260ms travel (50ms instant is specified but not built); reduced motion resolves centrally. Loops and chart cadences have separate contracts. |
+| Motion | `Motion`: hover 100ms in and 200ms out, 150ms interaction, 200ms layout, 260ms travel, 50ms instant for a press; reduced motion resolves centrally. Loops and chart cadences have separate contracts. |
 
 The values above are resolved by their respective tokens; they do not all scale
 in the same way. `TextSize::XSmall` resolves to 11px despite its stale 10px
@@ -94,7 +94,7 @@ All pixel values here are base values before user preferences, unless noted.
 | Component corners | Compact/none buttons and list entries use `Medium` 6px; default/medium/large buttons and inputs use `Large` 8px; the chat composer has a fixed 16px radius independent of preferences, a step rounder than the 12px panel it floats in; panels use `XLarge` 12px; modal cards use 16px; badges are fully rounded. Resolve through component tokens. |
 | Controls | Button heights are `None` 16, `Compact` 18, `Default` 22, `Medium` 28 and `Large` 32px before UI scaling. Match the icon to the button's `icon_size`; every full-size button draws the standard 16px icon. Visual size is not proof of usable hit area. |
 | Edges and depth | Seams are 1px, frames 0.5px, and the focus ring is a 2px `focus_ring` edge on keyboard focus. Keep structural regions calm; floating surfaces combine frosted or opaque fills with a fine edge and a soft shadow. |
-| Motion | Interaction 150ms, layout 200ms and travel 260ms, all decelerating; instant (50ms, linear) is specified but not built — add it to `Motion` with its first caller. Hover, press, focus and selection do not use travel; a control changing size and meaning may. No bounce by default. Reduced motion resolves to the end state. |
+| Motion | Hover 100ms in and 200ms out on a gentle curve; interaction 150ms, layout 200ms and travel 260ms, all decelerating; instant (50ms, linear) for a press. Hover, press, focus and selection do not use travel; a control changing size and meaning may. No bounce by default. Reduced motion resolves to the end state. |
 
 ### Colour roles and theme compatibility
 
@@ -257,7 +257,8 @@ has adopted each treatment.
 
 | Interaction | Starting point |
 | --- | --- |
-| Hover, selection, press and focus | Shared interaction helpers and `Motion::Interaction`; retarget from the painted value and never delay the action. `.hover_state(...)` and its siblings swap on one frame — wrap the finished element in `motion::hover` (with a stable, unique name) when the surface should fade. Press is `pressed_state`/`press`, never a hand-picked fill. |
+| Hover, press and focus | A control that already carries its resting look takes `.lift(&theme, Lift::…)`, then `.pressed_state(&theme, PressedRamp::…)` or `.pressed()`; one whose two ends you name takes `motion::hover` / `motion::fade` with a stable, unique name. Menu rows add `.cursor(highlighted, fill)`, which fades for the pointer and lands at once for an arrow key. A child that answers its row's hover takes `motion::follow_group`. Never gpui's own `.hover(…)`, `.active(…)` or `.group_hover(…)`, which swap on one frame (`scripts/check_hovers.py`). Retarget from the painted value and never delay the action. |
+| Selection | `motion::control` or `NavigationItem` on `Motion::Interaction`. |
 | Disclosure and switch | Existing disclosure and switch helpers; keep layout and indicator state consistent. |
 | Menu, popover and dialog | `anchored_popover` applies entrance motion; `modal_card` supplies the frame, not animation. See `dialog.rs` for composing the card with `motion::enter`. Preserve the spatial relationship to the trigger. |
 | New-task composer dock | One `Motion::Travel`: the gap under the composer closes, the column widens to the session's, the folder row collapses and the transcript's ink fades in, all from `new_task::settle`. Its cubic ease-out softens the long slide; the clock starts on the first visible chat frame. A resumed session never replays it. |

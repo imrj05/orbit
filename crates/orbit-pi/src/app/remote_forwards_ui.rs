@@ -395,7 +395,13 @@ impl OrbitApp {
             .child(footer);
         Some(
             crate::ui::dialog::modal_scrim(&theme)
-                .child(card)
+                .child(crate::motion::enter(
+                    card,
+                    "remote-forward-in",
+                    &theme,
+                    crate::theme::tokens::Motion::Layout,
+                    None,
+                ))
                 .into_any_element(),
         )
     }

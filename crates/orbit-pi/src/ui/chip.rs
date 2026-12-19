@@ -14,6 +14,7 @@ use gpui::{
     MouseDownEvent, MouseUpEvent, ParentElement, Pixels, SharedString, Styled, Window,
 };
 
+use crate::motion::{Lift, LiftExt};
 use crate::motion::Hover;
 use crate::theme::{
     tokens::{ButtonSize, DynamicSpacing, IconSize, RaisedExt, TextSize},
@@ -21,7 +22,7 @@ use crate::theme::{
 };
 use crate::ui::button::button_frame;
 use crate::ui::icon::{dropdown_chevron, icon};
-use crate::ui::style::control::{ControlExt, StatefulControlExt, TipExt};
+use crate::ui::style::control::{StatefulControlExt, TipExt};
 
 /// How a badge carries its tone.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -468,22 +469,13 @@ impl ChipButton {
                 } else {
                     theme.control_face(theme.surface_elevated)
                 };
-                let el = el
-                    .border_1()
+                el.border_1()
                     .border_color(if open || marked || self.applied {
                         theme.border_strong
                     } else {
                         theme.hairline()
                     })
-                    .raised(face, theme);
-                // A selected choice or a checked toggle holds its fill under
-                // the pointer; everything else lifts its own face one step,
-                // which stays opaque over glass.
-                if marked {
-                    el
-                } else {
-                    el.hover_face_open(theme, face, open)
-                }
+                    .raised(face, theme)
             }
         };
         if let Some(tip) = self.tip.clone() {
@@ -590,7 +582,10 @@ impl ChipButton {
             };
             crate::motion::hover(el, name, theme, hover)
         } else {
-            el.into_any_element()
+            // An open trigger, a selected choice or a checked toggle holds its
+            // fill under the pointer; everything else lifts its own face.
+            el.lift(theme, Lift::wash(theme).only_if(!disabled && !open && !marked))
+                .into_any_element()
         }
     }
 
@@ -759,7 +754,7 @@ impl FileChip {
         // A chip that neither opens nor removes is a read-out: it answers no
         // hover, so it never promises an action it does not have.
         let interactive = self.remove.is_some() || self.open.is_some();
-        let mut chip = button_frame(div().id(self.id), theme, ButtonSize::Medium)
+        let chip = button_frame(div().id(self.id), theme, ButtonSize::Medium)
             .border_1()
             .border_color(theme.hairline())
             .raised(
@@ -767,9 +762,7 @@ impl FileChip {
                     .unwrap_or_else(|| theme.control_face(theme.surface_elevated)),
                 theme,
             );
-        if interactive {
-            chip = chip.hover_border(theme);
-        }
+        let mut chip = chip.lift(theme, Lift::edge(theme).only_if(interactive));
         if let Some(selector) = self.selector.clone() {
             chip = chip.debug_selector(move || selector.to_string());
         }

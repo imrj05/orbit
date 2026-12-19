@@ -21,6 +21,7 @@ use gpui::{
 use super::ops;
 use super::tree::{self, Row, StatusBadge, TreeIndex};
 use super::walk;
+use crate::motion::{Lift, LiftExt};
 use crate::composer::ComposerInput;
 use crate::git;
 use crate::platform;
@@ -37,8 +38,9 @@ use crate::ui::menu::menu_hint;
 use crate::ui::popover::PopoverExt;
 use crate::ui::popover::{dropdown_below, DropdownAlign};
 use crate::ui::prelude::{
-    anchored_popover_at, context_menu_entry, context_menu_separator,
-    context_menu_surface, empty_state, file_badge, file_glyph, icon, nerd_font_family, ControlExt, EmptyFill, TipExt, };
+    anchored_popover_at, context_menu_entry, context_menu_separator, context_menu_surface,
+    empty_state, file_badge, file_glyph, icon, nerd_font_family, EmptyFill, TipExt,
+};
 use crate::ui::resize::{resize_handle, ResizeAxis, ResizeLook};
 use crate::ui::style::surface::SurfaceExt;
 use crate::ui::tree::{TreeNode, TreeRow, TreeRowState};
@@ -1771,8 +1773,8 @@ fn menu_row(
     )
     .cursor_pointer()
     // The keyboard cursor reads as the pointer's hover.
-    .when(highlighted, |row| row.bg(theme.hover_wash()))
-    .hover_state(&theme)
+    .lift(&theme, Lift::wash(&theme))
+    .cursor(highlighted, theme.hover_wash())
     .on_click(listener)
     .child(icon(
         icon_path,

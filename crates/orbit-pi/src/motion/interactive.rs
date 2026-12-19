@@ -2,7 +2,7 @@
 //! swapping on a single frame.
 //!
 //! A hover is the smallest state change a pointer can cause, and today every one
-//! of them is instantaneous: `ControlExt::hover_state` re-evaluates a style
+//! of them is instantaneous: gpui's own `.hover(…)` re-evaluates a style
 //! closure per frame with no notion of time, so the wash and the ink jump. This
 //! module adds the time without changing what the control looks like at rest.
 //!
@@ -34,6 +34,7 @@ use gpui::{
     LayoutId, ParentElement, Pixels, SharedString, Stateful, StyleRefinement, Styled, Window,
 };
 
+use super::group::publish;
 use super::registry::Transitions;
 use super::transition::Transition;
 use crate::theme::tokens::Motion;
@@ -55,6 +56,7 @@ pub(crate) struct Hover {
     rest_fill: Option<Hsla>,
     hover_fill: Option<Hsla>,
     ink: Option<(Hsla, Hsla)>,
+    edge: Option<(Hsla, Hsla)>,
 }
 
 impl Hover {
@@ -66,6 +68,7 @@ impl Hover {
             rest_fill: None,
             hover_fill: Some(theme.hover_wash()),
             ink: Some((theme.text_secondary, theme.text_primary)),
+            edge: None,
         }
     }
 
@@ -75,6 +78,7 @@ impl Hover {
             rest_fill: None,
             hover_fill: Some(theme.hover_wash()),
             ink: None,
+            edge: None,
         }
     }
 
@@ -86,6 +90,7 @@ impl Hover {
             rest_fill: None,
             hover_fill: Some(hover),
             ink: None,
+            edge: None,
         }
     }
 
@@ -98,6 +103,7 @@ impl Hover {
             rest_fill: rest,
             hover_fill: Some(hover),
             ink: None,
+            edge: None,
         }
     }
 
@@ -108,6 +114,7 @@ impl Hover {
             rest_fill: Some(rest),
             hover_fill: Some(hover),
             ink: None,
+            edge: None,
         }
     }
 
@@ -118,6 +125,7 @@ impl Hover {
             rest_fill: None,
             hover_fill: None,
             ink: None,
+            edge: None,
         }
     }
 
@@ -125,7 +133,10 @@ impl Hover {
     /// its own hover (a destructive button) fades nothing, and must not have a
     /// second hover style registered on top of the one it already carries.
     pub(crate) fn is_none(&self) -> bool {
-        self.rest_fill.is_none() && self.hover_fill.is_none() && self.ink.is_none()
+        self.rest_fill.is_none()
+            && self.hover_fill.is_none()
+            && self.ink.is_none()
+            && self.edge.is_none()
     }
 
     /// Hold the hovered look at rest while `held` — a menu row under the
@@ -146,6 +157,14 @@ impl Hover {
     pub(crate) fn with_ink(self, rest: Hsla, hover: Hsla) -> Self {
         Self {
             ink: Some((rest, hover)),
+            ..self
+        }
+    }
+
+    /// The same treatment with the hairline changing too (a danger button's).
+    pub(crate) fn with_edge(self, rest: Hsla, hover: Hsla) -> Self {
+        Self {
+            edge: Some((rest, hover)),
             ..self
         }
     }
@@ -187,7 +206,7 @@ where
 ///
 /// ```ignore
 /// // before
-/// el.hover_state(&theme).child(label).child(caret)
+/// el.hover(|style| style.bg(wash)).child(label).child(caret)
 /// // after
 /// crate::motion::fade(el, "save", &theme, Hover::wash(&theme))
 ///     .child(label)
@@ -249,6 +268,11 @@ pub(crate) enum Press {
 }
 
 impl Hovered<Stateful<gpui::Div>> {
+    /// The shared press dim, faded over the live hover.
+    pub(crate) fn pressed(self) -> Self {
+        self.with_press(Press::Dim(crate::ui::style::control::PRESS_DIM))
+    }
+
     pub(crate) fn with_press(mut self, press: Press) -> Self {
         if Motion::Instant.duration(&self.theme).is_zero() {
             self.element = self.element.active(move |style| match press {
@@ -338,10 +362,15 @@ where
                 self.element
                     .when_some(hover.rest_fill, |el, fill| el.bg(fill))
                     .when_some(hover.ink, |el, (rest, _)| el.text_color(rest))
+                    .when_some(hover.edge, |el, (rest, _)| el.border_color(rest))
                     .hover(move |style| {
                         let (fill, ink) = hover.at(1.0);
                         let style = match fill {
                             Some(fill) => style.bg(fill),
+                            None => style,
+                        };
+                        let style = match hover.edge {
+                            Some((_, edge)) => style.border_color(edge),
                             None => style,
                         };
                         match ink {
@@ -359,6 +388,7 @@ where
                 role,
                 baked: 0.0,
                 press: None,
+                group: None,
                 child,
             };
         }
@@ -383,6 +413,12 @@ where
             Some(fill) => element.bg(fill),
             None => element,
         };
+        let element = match hover.edge {
+            Some((rest, edge)) => element.border_color(blend(rest, edge, value)),
+            None => element,
+        };
+        let mut element = element;
+        let group = element.interactivity().group.clone();
         PointerWatch {
             tracked: true,
             name: self.name,
@@ -391,6 +427,7 @@ where
             role,
             baked: value,
             press: self.press.map(|press| (press, fill)),
+            group,
             child: element.into_any_element(),
         }
     }
@@ -429,17 +466,28 @@ pub(crate) struct PointerWatch {
     /// of date.
     baked: f32,
     press: Option<(Press, Option<Hsla>)>,
+    /// The control's `.group(…)` name, which its icons and actions follow.
+    group: Option<SharedString>,
     child: AnyElement,
+}
+
+impl PointerWatch {
+    /// The shared press dim for a [`control`] over a stateful div, faded on
+    /// [`Motion::Instant`]. A dim, not a fill: the control paints its own.
+    pub(crate) fn pressed(mut self) -> Self {
+        self.press = Some((Press::Dim(crate::ui::style::control::PRESS_DIM), None));
+        self
+    }
 }
 
 fn hover_role(role: Motion, target: f32) -> Motion {
     match (role, target) {
-        (Motion::Interaction, 0.0) => Motion::Layout,
+        (Motion::Interaction, target) => Motion::hover(target > 0.0),
         _ => role,
     }
 }
 
-fn press_progress(
+pub(super) fn press_progress(
     previous: Option<Transition>,
     active: bool,
     theme: &Theme,
@@ -589,7 +637,8 @@ impl Element for PointerWatch {
             window.request_animation_frame();
         }
 
-        self.child.paint(window, cx);
+        let value = hover_progress(self.name.clone());
+        publish(self.group.clone(), value, || self.child.paint(window, cx));
     }
 }
 
@@ -709,7 +758,7 @@ pub(crate) fn control<T>(
     state_role: Motion,
     selected: f32,
     apply: impl Fn(T, f32, f32) -> T + 'static,
-) -> AnyElement
+) -> PointerWatch
 where
     T: ParentElement + StatefulInteractiveElement + Styled + IntoElement + 'static,
 {
@@ -736,6 +785,8 @@ where
     });
 
     let baked = hover.value_at(now);
+    let mut element = element;
+    let group = element.interactivity().group.clone();
     PointerWatch {
         // A control records its pointer and selection targets even under Reduce
         // Motion: the values land immediately, and a test can see that they did.
@@ -748,9 +799,9 @@ where
         role: hover_role,
         baked,
         press: None,
+        group,
         child: apply(element, baked, state.value_at(now)).into_any_element(),
     }
-    .into_any_element()
 }
 
 /// Two painted values closer than this are the same frame's worth of fade: the
@@ -767,7 +818,7 @@ const PAINTED_TOLERANCE: f32 = 1e-3;
 /// washed and comes back is painted with the wash of the instance that left.
 /// Its mount settles the transition, so nothing is in flight to repaint it and
 /// the wash would stay for as long as the window had no other reason to draw.
-fn repaint_needed(in_flight: bool, pumping: bool, baked: f32, target: f32) -> bool {
+pub(super) fn repaint_needed(in_flight: bool, pumping: bool, baked: f32, target: f32) -> bool {
     in_flight || pumping || (baked - target).abs() > PAINTED_TOLERANCE
 }
 
@@ -1398,11 +1449,11 @@ mod tests {
     }
 
     #[test]
-    fn hover_enters_in_150ms_and_leaves_in_200ms_on_the_same_curve() {
+    fn hover_enters_in_100ms_and_leaves_in_200ms_on_the_same_curve() {
         let enter = hover_role(Motion::Interaction, 1.0);
         let leave = hover_role(Motion::Interaction, 0.0);
         let theme = Theme::dark();
-        assert_eq!(enter.duration(&theme), Duration::from_millis(150));
+        assert_eq!(enter.duration(&theme), Duration::from_millis(100));
         assert_eq!(leave.duration(&theme), Duration::from_millis(200));
         assert_eq!(enter.easing()(0.5), leave.easing()(0.5));
     }

@@ -2244,7 +2244,9 @@ pub struct Interactivity {
     pub(crate) scroll_max_width: Pixels,
     pub(crate) shift_wheel_to_horizontal: bool,
     pub(crate) ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
-    pub(crate) group: Option<SharedString>,
+    /// The hover group this element names.
+    // Orbit: public, so a fading control can drive its children (README.orbit.md).
+    pub group: Option<SharedString>,
     /// The base style of the element, before any modifications are applied
     /// by focus, active, etc.
     pub base_style: Box<StyleRefinement>,
@@ -2252,7 +2254,9 @@ pub struct Interactivity {
     pub(crate) in_focus_style: Option<Box<StyleRefinement>>,
     pub(crate) focus_visible_style: Option<Box<StyleRefinement>>,
     pub(crate) hover_style: Option<Box<StyleRefinement>>,
-    pub(crate) group_hover_style: Option<GroupStyle>,
+    /// The style applied while the named group is hovered.
+    // Orbit: public, for the same reason.
+    pub group_hover_style: Option<GroupStyle>,
     pub(crate) active_style: Option<Box<StyleRefinement>>,
     pub(crate) group_active_style: Option<GroupStyle>,
     pub(crate) drag_over_styles: Vec<(

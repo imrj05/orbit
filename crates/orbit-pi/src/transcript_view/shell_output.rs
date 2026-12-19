@@ -106,6 +106,7 @@ pub(super) fn mode_switch(
         row: div()
             .id(id.clone())
             .debug_selector(move || format!("shell-{name}-{}-{}", key.0, key.1))
+            .lift(&theme, Lift::default())
             .child(button),
         focus_id: id,
         reveal: Some((theme, opacity)),
