@@ -204,7 +204,7 @@ fn caption_button(
     } else {
         theme.hover_wash()
     };
-    let mut glyph_el = icon(glyph, IconSize::Small.px(&theme), theme.text_secondary);
+    let mut glyph_el = icon(glyph, IconSize::Medium.px(&theme), theme.text_secondary);
     if close {
         // The close glyph rides the caption's red hover; the shared button ink
         // lift already brightens it.

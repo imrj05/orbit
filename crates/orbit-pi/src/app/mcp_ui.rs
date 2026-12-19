@@ -2930,7 +2930,7 @@ pub(super) fn mcp_icon_action(
     .tip(tip)
     .child(icon(
         glyph_path,
-        IconSize::Small.px(&theme),
+        IconSize::Medium.px(&theme),
         theme.text_muted,
     ))
     .on_mouse_up(MouseButton::Left, move |_, window, cx| {

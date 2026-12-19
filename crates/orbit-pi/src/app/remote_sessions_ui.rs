@@ -775,7 +775,7 @@ pub(super) fn render_remote_host_row(
                         .justify_center()
                         .child(icon(
                             "icons/server-stack.svg",
-                            IconSize::Small.px(&theme),
+                            IconSize::Medium.px(&theme),
                             theme.text_muted,
                         )),
                 )

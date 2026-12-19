@@ -247,17 +247,17 @@ impl BufferLineHeight {
 
 // ── Icons (`ui/src/components/icon.rs`) ─────────────────────────────────
 
-/// Zed's `IconSize`. There is no `Large`: the scale jumps from Medium (16px)
-/// to XLarge (48px).
+/// Orbit's icon scale. One size, [`IconSize::Medium`], covers every button,
+/// menu entry, row and header, so the same icon looks the same wherever it
+/// appears; the two smaller steps are for what sits beside an icon, not for
+/// icons that ran out of room.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum IconSize {
-    /// 10px.
+    /// 12px — status marks and tree disclosure.
     Indicator,
-    /// 12px.
+    /// 14px — chevrons, and the icon of an 18px `Compact` button.
     XSmall,
-    /// 14px — context menu entries.
-    Small,
-    /// 16px.
+    /// 16px — the standard icon.
     #[default]
     Medium,
     /// 48px.
@@ -270,9 +270,8 @@ pub enum IconSize {
 impl IconSize {
     pub fn px(self, theme: &Theme) -> Pixels {
         match self {
-            Self::Indicator => theme.ui_px(10.),
-            Self::XSmall => theme.ui_px(12.),
-            Self::Small => theme.ui_px(14.),
+            Self::Indicator => theme.ui_px(12.),
+            Self::XSmall => theme.ui_px(14.),
             Self::Medium => theme.ui_px(16.),
             Self::XLarge => theme.ui_px(48.),
             Self::Custom(rems) => theme.rems(rems),
@@ -324,17 +323,16 @@ impl ButtonSize {
     /// through, so icon buttons, labeled buttons, and chips share one scale
     /// instead of each surface picking its own glyph size.
     ///
-    /// The icon grows with the frame: `None` 16px → Indicator 10px, `Compact`
-    /// 18px → XSmall 12px, `Default` 22px and `Medium` 28px → Small 14px, and
-    /// `Large` 32px → Medium 16px. A chevron or other disclosure glyph inside
+    /// Every full-size frame (`Default` 22px, `Medium` 28px, `Large` 32px) draws
+    /// the standard 16px icon. Only frames too short for it step down:
+    /// `Compact` 18px → XSmall 14px and `None` 16px → Indicator 12px. A chevron or other disclosure glyph inside
     /// a button is not its icon: those take `IconSize::XSmall` (see the fold
     /// rows), and dense tree rows keep `IconSize::Indicator`.
     pub fn icon_size(self) -> IconSize {
         match self {
             Self::None => IconSize::Indicator,
             Self::Compact => IconSize::XSmall,
-            Self::Default | Self::Medium => IconSize::Small,
-            Self::Large => IconSize::Medium,
+            Self::Default | Self::Medium | Self::Large => IconSize::Medium,
         }
     }
 }
@@ -584,7 +582,7 @@ pub mod context_menu {
     pub const LINE_HEIGHT: BufferLineHeight = BufferLineHeight::Comfortable;
 
     /// Default entry icon.
-    pub const ICON: IconSize = IconSize::Small;
+    pub const ICON: IconSize = IconSize::Medium;
 
     /// Between an entry's icon and its label (`gap_1p5`).
     pub fn icon_gap(theme: &Theme) -> Pixels {
@@ -822,7 +820,7 @@ pub mod input {
 
     pub const RADIUS: Radius = Radius::Large;
     pub const LABEL: TextSize = TextSize::Small;
-    pub const ICON: IconSize = IconSize::Small;
+    pub const ICON: IconSize = IconSize::Medium;
 
     /// The chat composer has its own fixed corner, independent of UI rounding:
     /// 16px, a step rounder than the 12px panel it floats in, so the field
@@ -1344,7 +1342,7 @@ mod tests {
         let scale = 16. / 14.;
         assert!(close(DynamicSpacing::Base08.px(&theme), 8. * scale));
         assert!(close(TextSize::Default.px(&theme), 14. * scale));
-        assert!(close(IconSize::Small.px(&theme), 14. * scale));
+        assert!(close(IconSize::Medium.px(&theme), 16. * scale));
         assert!(close(theme.rems(1.), 16. * scale));
         // Fixed-px tokens do not move.
         assert_eq!(context_menu::MIN_WIDTH, px(200.));
@@ -1432,12 +1430,12 @@ mod tests {
     }
 
     #[test]
-    fn button_icons_grow_with_the_frame() {
+    fn every_full_size_button_draws_the_standard_icon() {
         let scale = [
             (ButtonSize::None, IconSize::Indicator),
             (ButtonSize::Compact, IconSize::XSmall),
-            (ButtonSize::Default, IconSize::Small),
-            (ButtonSize::Medium, IconSize::Small),
+            (ButtonSize::Default, IconSize::Medium),
+            (ButtonSize::Medium, IconSize::Medium),
             (ButtonSize::Large, IconSize::Medium),
         ];
         for (button, icon) in scale {

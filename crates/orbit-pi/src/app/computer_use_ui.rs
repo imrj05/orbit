@@ -617,7 +617,7 @@ impl OrbitApp {
                     .bg(theme.accent.opacity(0.16))
                     .child(icon(
                         glyph,
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         theme.accent_text,
                     )),
             )

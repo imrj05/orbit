@@ -134,7 +134,7 @@ impl OrbitApp {
                         .gap(DynamicSpacing::Base06.px(&theme))
                         .child(icon(
                             "icons/github.svg",
-                            IconSize::Small.px(&theme),
+                            IconSize::Medium.px(&theme),
                             theme.text_muted,
                         ))
                         .child(

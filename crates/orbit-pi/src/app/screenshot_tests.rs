@@ -393,3 +393,60 @@ fn a_sub_pixel_frame_covers_less_than_a_half_pixel_frame() {
         "0.2px against 0.5px should be ~0.40 coverage, got {ratio:.3}"
     );
 }
+
+/// Over a full-window wallpaper the rail, the card and the gutter between and
+/// around them are one dimmed picture. The gutter used to be the only place
+/// the picture showed undimmed, so a bright one framed the card in light.
+#[test]
+fn a_full_window_wallpaper_is_dimmed_evenly_across_the_shell() {
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui::NoopTextSystem::new()),
+        Arc::new(crate::assets::Assets),
+        gpui_platform::current_headless_renderer,
+    );
+    // A flat bright canvas stands in for the picture.
+    let mut theme = Theme::for_id(crate::theme::ThemeId::Orbit);
+    theme.background = gpui::rgb(0x2fa8ff).into();
+    let theme = theme.with_wallpaper(crate::theme::SurfaceTreatment {
+        active: true,
+        full_window: true,
+        panel_alpha: 0.7,
+        ..crate::theme::SurfaceTreatment::OPAQUE
+    });
+    let window = cx
+        .open_window(size(px(1200.), px(800.)), |_, cx| {
+            cx.set_global(theme);
+            cx.new(super::OrbitApp::new)
+        })
+        .unwrap();
+    // The first frame restores the saved arrangement.
+    cx.capture_screenshot(window.into()).unwrap();
+    for settings in [false, true] {
+        let sidebar = window
+            .update(&mut cx, |app, _, cx| {
+                for dependency in &mut app.deps {
+                    dependency.installed = true;
+                }
+                app.setup_open = false;
+                app.sidebar_visible = true;
+                app.settings_open = settings;
+                crate::motion::panel::settle(crate::motion::panel::SIDEBAR, true);
+                cx.set_global(theme);
+                cx.notify();
+                if settings {
+                    256.
+                } else {
+                    f32::from(app.sidebar_width)
+                }
+            })
+            .unwrap();
+        let image = cx.capture_screenshot(window.into()).unwrap();
+        let scale = image.width() as f32 / 1200.;
+        let at = |x: f32, y: f32| image.get_pixel((x * scale) as u32, (y * scale) as u32).0;
+        let gutter = at(sidebar + 4., 400.);
+        assert_eq!(at(sidebar - 2., 400.), gutter, "rail, settings {settings}");
+        assert_eq!(at(sidebar + 14., 400.), gutter, "card, settings {settings}");
+        assert_eq!(at(700., 3.), gutter, "top gutter, settings {settings}");
+        assert_eq!(at(1196., 400.), gutter, "right gutter, settings {settings}");
+    }
+}

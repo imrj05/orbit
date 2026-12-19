@@ -696,11 +696,10 @@ impl OrbitApp {
                     .h_full()
                     .flex_shrink_0()
                     // Settings' nav is the session sidebar's twin: not a box,
-                    // no fill and no edge on a flat canvas; over a full-window
-                    // wallpaper it keeps the same legibility scrim.
+                    // no fill and no edge; over a full-window wallpaper it
+                    // frosts the picture the root has already dimmed.
                     .when(wallpaper_rail, |nav| {
-                        nav.bg(theme.panel_fill(theme.surface))
-                            .frosted_pane(&theme.for_page())
+                        nav.frosted_pane(&theme.for_page())
                     })
                     .flex()
                     .flex_col()
@@ -709,7 +708,9 @@ impl OrbitApp {
                     // macOS traffic lights inside the transparent titlebar;
                     // elsewhere it is simply how the column can be dragged.
                     .child(window_drag_region(
-                        div().h(px(super::view::TOP_BAR_H)).w_full(),
+                        div()
+                            .h(super::view::card_inset(&theme) + px(super::view::TOP_BAR_H))
+                            .w_full(),
                     ))
                     .child(
                         div()
@@ -734,7 +735,7 @@ impl OrbitApp {
                                 .on_click(cx.listener(Self::on_settings_back))
                                 .child(icon(
                                     "icons/arrow-left.svg",
-                                    IconSize::Small.px(&theme),
+                                    IconSize::Medium.px(&theme),
                                     theme.text_muted,
                                 ))
                                 .child(
@@ -949,7 +950,7 @@ impl OrbitApp {
                     .rounded(panel::RADIUS.px(&theme))
                     .border_1()
                     .border_color(theme.hairline())
-                    .bg(theme.panel_fill(theme.surface))
+                    .bg(theme.card_canvas())
                     .child(crate::motion::arrive(
                         div()
                             .flex_1()
@@ -1138,7 +1139,7 @@ impl OrbitApp {
             })
             .child(icon(
                 section_icon,
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 theme.text_muted,
             ))
             .child(
@@ -1998,7 +1999,7 @@ impl OrbitApp {
                             .justify_center()
                             .child(icon(
                                 "icons/extensions.svg",
-                                IconSize::Small.px(&theme),
+                                IconSize::Medium.px(&theme),
                                 theme.text_secondary,
                             )),
                     )
@@ -2045,7 +2046,7 @@ impl OrbitApp {
             .min_w_0()
             .child(icon(
                 "icons/extensions.svg",
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 theme.text_muted,
             ))
             .child(
@@ -2116,7 +2117,7 @@ impl OrbitApp {
 
         let plugin_spinner: AnyElement = crate::ui::prelude::spinner(
             "plugin-action-spin",
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_secondary,
             theme,
         );
@@ -3525,7 +3526,7 @@ impl OrbitApp {
         trailing = trailing.children(cta).child(disclosure_chevron(
             format!("provider-row-chevron-{}", view.id),
             open,
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_muted,
             &theme,
         ));
@@ -3883,7 +3884,7 @@ impl OrbitApp {
         let icon_path = Self::provider_action_icon(&action);
         let mut button = Button::new(id, style).size(size).label(label.to_string());
         if let Some(path) = icon_path {
-            // Provider actions keep their compact 12px glyph at every frame size.
+            // Provider actions keep their compact 14px glyph at every frame size.
             button = button.leading(icon(path, IconSize::XSmall.px(&theme), style.ink(&theme)));
         }
         button

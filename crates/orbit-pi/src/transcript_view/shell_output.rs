@@ -45,7 +45,7 @@ pub(super) fn status(tool: &ToolCall, key: (usize, usize), theme: Theme) -> impl
         .text_size(TextSize::XSmall.px(&theme))
         .text_color(theme.error)
         .child(glyph(
-            "icons/stop.svg",
+            "icons/circle-x.svg",
             IconSize::XSmall.px(&theme),
             theme.error,
         ))

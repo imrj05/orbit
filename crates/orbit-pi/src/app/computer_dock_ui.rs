@@ -745,7 +745,7 @@ impl OrbitApp {
             actions = actions.child(
                 Button::new("computer-dock-stop", ButtonVariant::Danger)
                     .size(ButtonSize::Default)
-                    .icon("icons/stop.svg")
+                    .icon("icons/stop-square.svg")
                     .label(tr!("computer_dock.stop"))
                     .tip(tr!("computer_dock.stop_tip"))
                     .on_click(&theme, move |_, _, cx| {

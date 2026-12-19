@@ -92,6 +92,83 @@ fn a_queue_narrows_the_painted_list_and_navigation_alike(cx: &mut gpui::TestAppC
     });
 }
 
+/// The search row, the section row and the session rows share the rail's two
+/// edges: labels start on one column, and the keycap, the sort glyph and the
+/// rows' ages end on one.
+#[gpui::test]
+fn the_rail_rows_share_their_leading_and_trailing_edges(cx: &mut gpui::TestAppContext) {
+    use crate::theme::{tokens::ButtonSize, Theme, ThemeId};
+
+    let theme = Theme::for_id(ThemeId::Orbit);
+    cx.update(|cx| cx.set_global(theme));
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        for dependency in &mut app.deps {
+            dependency.installed = true;
+        }
+        app.setup_open = false;
+        app.settings_open = false;
+        app.sidebar_visible = true;
+        app.sidebar_group_by = SidebarGroupBy::OneList;
+        app.workspaces = vec![PathBuf::from("/work/attention-test")];
+        app.sessions = vec![session("one")];
+        app.sidebar_archived_filter = SidebarArchivedFilter::Show;
+        app.sidebar_show_updated = true;
+        crate::motion::panel::settle(crate::motion::panel::SIDEBAR, true);
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let mut bounds = |id: &'static str| cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+    let close = |a: gpui::Pixels, b: gpui::Pixels| (a - b).abs() <= px(1.);
+
+    let age = bounds("session-status-text").right();
+    let keycap = bounds("sidebar-palette-shortcut").right();
+    // The glyph is centred in its button, so its edge is in from the frame's.
+    let slack = (ButtonSize::Default.height(&theme)
+        - ButtonSize::Default.icon_size().px(&theme))
+        / 2.;
+    let sort = bounds("sidebar-options").right() - slack;
+    assert!(close(keycap, age), "keycap {keycap:?}, age {age:?}");
+    // One px past the edge: the drawing's own side bearing.
+    assert!(close(sort, age + px(1.)), "sort {sort:?}, age {age:?}");
+
+    let label = bounds("sidebar-section-label").left();
+    let title = bounds("session-title").left();
+    let tile = bounds("sidebar-new-session-tile");
+    let query = bounds("sidebar-search-query").left();
+    assert!(close(label, tile.left()), "label {label:?}, tile {tile:?}");
+    assert!(close(label, title), "label {label:?}, title {title:?}");
+    let text = tile.right() + sidebar::sidebar_tile_gap(&theme);
+    assert!(close(query, text), "query {query:?}, text column {text:?}");
+
+    // Down the column, every line is one even step from the last, whatever
+    // kind of row the list starts with.
+    for (group, first) in [
+        (SidebarGroupBy::OneList, "session-title"),
+        (SidebarGroupBy::Workspace, "sidebar-project-chevron"),
+    ] {
+        app.update(cx, |app, cx| {
+            app.sidebar_group_by = group;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let lines = [
+            "sidebar-new-session-tile",
+            "sidebar-search-query",
+            "sidebar-section-label",
+            first,
+        ]
+        .map(|id| cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}")).center().y);
+        let steps = [1, 2, 3].map(|ix| lines[ix] - lines[ix - 1]);
+        for step in steps {
+            assert!((step - steps[0]).abs() <= px(1.5), "{first}: {steps:?}");
+        }
+    }
+}
+
 /// The section comes and goes as runs start and settle. It must not move the
 /// session list when it does: a row that slides under the pointer between a
 /// look and a click opens the wrong session (seen three times in the first

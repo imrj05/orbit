@@ -899,11 +899,13 @@ does not move, and no corner animates.
 - Settings takes the same shape around its own nav: a bare nav column on the
   canvas and the section in one rounded, outlined `surface` card with the same
   8px gutter (`render_settings`).
-- Over a full-window wallpaper the sidebar keeps `panel_fill` +
-  `frosted_pane` as a legibility scrim — it is bare only on a flat canvas — and
-  the 8px gutter shows the picture between that scrim and the card.
-- One blur pass covers the card; the rail's scrim is the existing one and adds
-  none. Measure frame time on device after landing.
+- Over a full-window wallpaper the window root paints one legibility scrim
+  (`panel_fill(surface)`) under the rail, the gutter and the card, and the card
+  adds no fill of its own (`Theme::card_canvas`). **Revised 2026-12-19:** the
+  rail and the card each painted that scrim, so the 8px gutter showed the
+  picture undimmed and a bright wallpaper framed the card in light.
+- One blur pass covers the card; the rail keeps its own frost over the root's
+  scrim. Measure frame time on device after landing.
 
 ### D32 — Quiet chrome: space separates, lines and fills are earned
 

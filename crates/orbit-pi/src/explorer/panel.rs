@@ -1359,7 +1359,7 @@ impl ProjectPanel {
                     .text_size(TextSize::Default.px(&theme))
                     .child(icon(
                         "icons/search.svg",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         theme.text_muted,
                     ))
                     .child(div().flex_1().min_w_0().child(self.filter.clone()))
@@ -1398,7 +1398,7 @@ impl ProjectPanel {
         } else if let Some(error) = &self.error {
             empty_state(
                 theme,
-                "icons/stop.svg",
+                "icons/circle-x.svg",
                 &tr!("explorer.load_error"),
                 Some(error.as_str()),
                 EmptyFill::Full,
@@ -1470,7 +1470,7 @@ impl ProjectPanel {
             .gap(DynamicSpacing::Base06.px(&theme))
             .child(icon(
                 icon_path,
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 theme.text_muted,
             ));
         if !entry.dir.is_empty() {
@@ -1561,7 +1561,7 @@ impl ProjectPanel {
                     &row.path,
                     dark,
                     nerd.as_ref(),
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     fallback,
                 ),
             }
@@ -1801,7 +1801,7 @@ fn loading_state(theme: &Theme) -> AnyElement {
         .gap(DynamicSpacing::Base08.px(theme))
         .child(crate::ui::prelude::spinner(
             "explorer-loading",
-            IconSize::Small.px(theme),
+            IconSize::Medium.px(theme),
             theme.text_muted,
             *theme,
         ))

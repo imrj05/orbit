@@ -37,7 +37,7 @@ fn icon_hover_ink(color: Hsla) -> Hsla {
 /// buttons — the nearest opt-in button wins. An icon outside any such button
 /// sees no group and stays inert, so decorative glyphs never react.
 ///
-/// `size` is px: a literal, or a token such as `IconSize::Small.px(&theme)`.
+/// `size` is px: a literal, or a token such as `IconSize::Medium.px(&theme)`.
 pub(crate) fn icon(path: &'static str, size: impl Into<Pixels>, color: Hsla) -> gpui::Svg {
     let hover = icon_hover_ink(color);
     gpui::svg()

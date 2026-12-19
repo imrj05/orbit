@@ -3796,7 +3796,7 @@ fn render_activity_group(
             )
             .into_any_element(),
             ActivityGroupState::Failed => {
-                glyph("icons/stop.svg", IconSize::XSmall.px(&theme), theme.error)
+                glyph("icons/circle-x.svg", IconSize::XSmall.px(&theme), theme.error)
                     .into_any_element()
             }
         });
@@ -4413,7 +4413,7 @@ fn render_ask_card(tool: &ToolCall, theme: Theme, key: (usize, usize)) -> AnyEle
         .line_height(BufferLineHeight::Standard.relative())
         .child(glyph(
             "icons/task.svg",
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_muted,
         ))
         .child(
@@ -4444,7 +4444,7 @@ fn render_ask_card(tool: &ToolCall, theme: Theme, key: (usize, usize)) -> AnyEle
         );
     } else if tool.failed {
         header = header.child(div().flex_1().flex().justify_end().child(glyph(
-            "icons/stop.svg",
+            "icons/circle-x.svg",
             IconSize::XSmall.px(&theme),
             theme.error,
         )));
@@ -4754,8 +4754,8 @@ pub(crate) fn subagent_status_mark(
         )
         .into_any_element(),
         Status::Done => glyph("icons/check.svg", size, theme.success).into_any_element(),
-        Status::Failed => glyph("icons/stop.svg", size, theme.error).into_any_element(),
-        Status::Aborted => glyph("icons/circle-x.svg", size, theme.text_muted).into_any_element(),
+        Status::Failed => glyph("icons/circle-x.svg", size, theme.error).into_any_element(),
+        Status::Aborted => glyph("icons/stop.svg", size, theme.text_muted).into_any_element(),
     }
 }
 
@@ -4923,7 +4923,7 @@ fn render_subagent_card(
             child,
             pulse,
             ElementId::NamedInteger("subagent-spin".into(), id << 8 | ix as u64),
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme,
         );
         // A chain runs in order, so its rows carry their step number: the
@@ -5487,11 +5487,11 @@ pub(crate) fn render_subagent_panel(
             theme.success,
         ),
         Status::Failed => (
-            glyph("icons/stop.svg", IconSize::Medium.px(&theme), theme.error).into_any_element(),
+            glyph("icons/circle-x.svg", IconSize::Medium.px(&theme), theme.error).into_any_element(),
             theme.error,
         ),
         Status::Aborted => (
-            glyph("icons/circle-x.svg", IconSize::Medium.px(&theme), theme.text_muted)
+            glyph("icons/stop.svg", IconSize::Medium.px(&theme), theme.text_muted)
                 .into_any_element(),
             theme.text_muted,
         ),
@@ -6513,7 +6513,7 @@ fn render_activity_card(
                                 path,
                                 dark,
                                 nerd,
-                                IconSize::Small.px(&theme),
+                                IconSize::Medium.px(&theme),
                                 file_badge(path, theme),
                             ));
                         }
@@ -6608,7 +6608,7 @@ fn render_activity_card(
                 })
                 .when(error_strip, |row| {
                     row.child(glyph(
-                        "icons/stop.svg",
+                        "icons/circle-x.svg",
                         IconSize::XSmall.px(&theme),
                         theme.error,
                     ))
@@ -6731,7 +6731,7 @@ fn render_tool_error_strip(tool: &ToolCall, round_bottom: bool, theme: Theme) ->
         .gap(DynamicSpacing::Base06.px(&theme))
         .flex_none()
         .child(glyph(
-            "icons/stop.svg",
+            "icons/circle-x.svg",
             IconSize::XSmall.px(&theme),
             theme.error,
         ))
@@ -8280,7 +8280,7 @@ fn usage_metric_row(
         .gap(DynamicSpacing::Base06.px(&theme))
         .child(glyph(
             icon_path,
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_muted,
         ))
         .child(
@@ -9645,7 +9645,7 @@ fn paragraph_text_live(
                     links,
                     Some(scope),
                 )
-                .with_marks(marks, theme.accent_text, IconSize::Small.px(&theme)),
+                .with_marks(marks, theme.accent_text, IconSize::Medium.px(&theme)),
             )
             .into_any_element()
     } else {
@@ -9752,7 +9752,7 @@ impl AlertKind {
         match self {
             Self::Note | Self::Important | Self::Warning => "icons/info.svg",
             Self::Tip => "icons/spark.svg",
-            Self::Caution => "icons/stop.svg",
+            Self::Caution => "icons/alert-circle.svg",
         }
     }
 
@@ -10810,7 +10810,7 @@ fn render_alert(
                 .flex()
                 .items_center()
                 .gap(DynamicSpacing::Base08.px(&theme))
-                .child(glyph(kind.icon(), IconSize::Small.px(&theme), color))
+                .child(glyph(kind.icon(), IconSize::Medium.px(&theme), color))
                 .child(
                     div()
                         .text_size(TextSize::Small.px(&theme))
@@ -11810,7 +11810,7 @@ pub(crate) fn render_changed_files(
                     path,
                     theme.mode == ThemeMode::Dark,
                     nerd,
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     file_badge(path, theme),
                 ))
                 .child(
@@ -11870,7 +11870,7 @@ pub(crate) fn render_changed_files(
         .gap(DynamicSpacing::Base08.px(&theme))
         .child(glyph(
             "icons/file-diff.svg",
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_muted,
         ))
         .child(
@@ -12160,7 +12160,7 @@ fn computer_tool_line(name: &str, args: Option<&Value>) -> Option<String> {
 /// kind's tint once it settles (see `work_tint`).
 fn activity_badge(icon: &'static str, tone: Hsla, theme: &Theme) -> gpui::Div {
     icon_tile(
-        glyph(icon, IconSize::Small.px(theme), tone),
+        glyph(icon, IconSize::Medium.px(theme), tone),
         TileLook::Tinted(tone),
         theme,
     )
@@ -12180,7 +12180,7 @@ fn activity_glyph(icon: &'static str, tone: Hsla, theme: &Theme) -> gpui::Div {
 }
 
 fn activity_glyph_size(theme: &Theme) -> Pixels {
-    IconSize::Small.px(theme)
+    IconSize::Medium.px(theme)
 }
 
 /// One row height for thoughts and tool calls inside an activity group, so

@@ -745,7 +745,7 @@ Every component below has **one owner** in `crates/orbit-pi/src/ui/`
 
 ### Chips
 - **Style:** 28px tall, 6px radius, `surface_elevated` + hairline, 12px ink, optional leading
-  Small (14px) icon and XSmall (12px) trailing chevron — `ButtonSize::icon_size`
+  Medium (16px) icon and XSmall (14px) trailing chevron — `ButtonSize::icon_size`
   for the leading glyph, the chip-caret size for the chevron.
 - **State:** open/selected = `surface_active` fill + `text_primary`; hover = `surface_hover`.
 
@@ -1020,8 +1020,8 @@ panes inside it, split by the same 1px hairlines as before. The card is
 `panel::RADIUS` (12px) and inset 8px from the window's top, right and bottom
 edges and 8px to the right of the sidebar. The sidebar is not a box: it sits on
 the window background with no corner, no hairline against the card and no
-surface of its own — over a full-window wallpaper it keeps only its legibility
-scrim. Its 6px resize handle rides the gap.
+surface of its own. Over a full-window wallpaper one scrim dims the whole
+window, gutter included, and the sidebar only frosts it. Its 6px resize handle rides the gap.
 
 The window canvas is `background`; the card stands on `surface` with a 1px
 `hairline` outline, so the card reads as one object even where the two fills
@@ -1029,6 +1029,13 @@ are a single step apart. The sidebar's resize handle rides the gutter and its
 seam lies on the card's left outline, between the corners: invisible at rest,
 it lights the card's own edge under the pointer instead of drawing a second
 line beside the rail.
+
+The header row has one centre line, `view::header_center`: the card's inset plus
+half the 44px top bar, 31px at the default density. Whatever shares the row from
+outside the card (the macOS window buttons, the sidebar toggle and history
+arrows, the wordmark) is centred on it, as is the full-window Git bar, which has
+no card. Never centre header chrome in a 44px box that starts at the window's
+edge.
 
 The shared top bar spans the card's top edge and paints nothing, so the card's
 own fill rounds its two top corners. Each bottom corner belongs to whichever
@@ -1048,7 +1055,7 @@ too; Git, Usage, Worktrees and a full-width Review fill the card.
 
 Settings repeats the shell's shape with its own nav in place of the session
 sidebar: the nav column is bare on the canvas (no fill, no edge; the wallpaper
-scrim only over a full-window wallpaper; its footer rule inset to the text
+is dimmed by the root's scrim and frosted here; its footer rule inset to the text
 margin), and the section sits in a card of the same radius, outline, `surface`
 fill and 8px gutter. That card clips to a rectangle, so a section never paints
 a full-bleed fill at its corners.
@@ -1140,6 +1147,12 @@ stays one click away while the review owns the page.
 
 The sidebar is quiet infrastructure.
 
+- Columns: labels, tiles and titles start at `sidebar_row_inset`; text beside a tile starts one
+  `sidebar_tile_gap` after it, and the search row uses the same two columns. Ages, the search keycap
+  and the section row's last glyph end on `sidebar_trailing_edge`. Align the glyph, not its button's
+  frame, and let a status badge's padding hang past the edge.
+- Rhythm: New session, search, the section label and the list's first line are 42px apart, centre to
+  centre. Group headers carry their own space above, so `sidebar_list_gap` takes it off the gap.
 - Default width: 300px; minimum 272px (the wordmark and titlebar controls must
   clear each other). A width the user dragged is kept.
 - One tile column and one text edge (the B layout, 2026-12-18): a project
@@ -2074,7 +2087,7 @@ them.
 | Row / menu-entry radius | 6px | `list_item::RADIUS` |
 | Badge radius | Full | `Badge` capsule |
 | Control heights | 16 / 18 / 22 / 28 / 32px | `ButtonSize` |
-| Icons | 10 / 12 / 14 / 16px | `IconSize`, or `ButtonSize::icon_size` inside a button |
+| Icons | 16px; 14px for chevrons and compact buttons, 12px for status marks | `IconSize`, or `ButtonSize::icon_size` inside a button |
 | Type | 11 / 12 / 14 / 16px | `TextSize` |
 | Spacing | 1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48px | `DynamicSpacing` |
 | Separators | 1px | `BORDER_WIDTH` |

@@ -508,7 +508,7 @@ impl OrbitApp {
                     .text_color(theme.text_secondary)
                     .child(spinner(
                         "providers-remote-loading",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         theme.text_muted,
                         theme,
                     ))

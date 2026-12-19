@@ -28,7 +28,7 @@ const INDENT_BASE: f32 = 7.;
 const INDENT_STEP: f32 = 14.;
 /// A file has no chevron; this extra inset lines its name up with its
 /// sibling directories' names (chevron + gap + folder − file glyph).
-const FILE_OFFSET: f32 = 16.;
+const FILE_OFFSET: f32 = 18.;
 
 /// The left inset of a row at `depth`.
 pub(crate) fn indent(depth: usize, directory: bool) -> f32 {
@@ -39,7 +39,7 @@ pub(crate) fn indent(depth: usize, directory: bool) -> f32 {
 pub(crate) enum TreeNode {
     /// A folder: a chevron turned by `expanded`, then the folder mark.
     Directory { expanded: bool },
-    /// A file: its own glyph (a devicon, a badge fallback), `IconSize::Small`.
+    /// A file: its own glyph (a devicon, a badge fallback), `IconSize::Medium`.
     File { glyph: AnyElement },
 }
 
@@ -197,7 +197,7 @@ impl TreeRow {
                 ))
                 .child(icon(
                     "icons/folder.svg",
-                    IconSize::Small.px(theme),
+                    IconSize::Medium.px(theme),
                     mark_ink,
                 )),
             TreeNode::File { glyph } => row.child(glyph),
@@ -259,8 +259,8 @@ mod tests {
         // chevron + gap + folder == file offset + file glyph.
         let dir_marks = f32::from(IconSize::Indicator.px(&theme))
             + f32::from(DynamicSpacing::Base06.px(&theme))
-            + f32::from(IconSize::Small.px(&theme));
-        let file_marks = FILE_OFFSET + f32::from(IconSize::Small.px(&theme));
+            + f32::from(IconSize::Medium.px(&theme));
+        let file_marks = FILE_OFFSET + f32::from(IconSize::Medium.px(&theme));
         assert!(
             (dir_marks - file_marks).abs() < 0.5,
             "{dir_marks} vs {file_marks}"

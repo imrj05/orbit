@@ -67,7 +67,7 @@ Resolve tokens through the current theme and verify scaling at the call site.
 | Text | `TextSize`: 11, 12, 14, 16px default reference, plus UI/editor preferences. `HeadlineSize` and `BufferLineHeight` provide additional scales. UI and monospace families serve different roles. |
 | Spacing | `DynamicSpacing`: 0, 1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48 at default settings; density and UI scaling apply. |
 | Radius | `Radius::px`: 4, 6, 9, 12px, and full, fixed (no user preference). Use component role tokens rather than assuming a radius from an enum name. |
-| Controls | `ButtonSize` reference heights: 16, 18, 22, 28, 32px; `IconSize` has 10, 12, 14, 16 and 48px plus custom. |
+| Controls | `ButtonSize` reference heights: 16, 18, 22, 28, 32px; `IconSize` is 16px (`Medium`) for every icon, with 14px (`XSmall`) for chevrons and compact buttons, 12px (`Indicator`) for status marks, 48px and custom. |
 | Border and focus | `BORDER_WIDTH` is 1px for seams; frames paint at `FRAME_WIDTH` 0.5px. Keyboard focus is drawn: `focus_ring_reserved` keeps a transparent 1px edge at rest and paints it in `focus_ring` at 2px while the keyboard is the input device, so geometry never changes and a pointer press paints nothing. |
 | Depth | Quiet structural surfaces; `ElevationIndex` gives floating surfaces and modals soft shadows. |
 | Motion | `Motion`: 150ms interaction, 200ms layout, 260ms travel (50ms instant is specified but not built); reduced motion resolves centrally. Loops and chart cadences have separate contracts. |
@@ -92,7 +92,7 @@ All pixel values here are base values before user preferences, unless noted.
 | Density | `DynamicSpacing` resolves the listed 14-step scale at compact 80%, default 100%, and comfortable 120%, interpolating between anchors before UI font scaling. Use semantic gaps and insets consistently. |
 | Corners | `Small` 4, `Medium` 6, `Large` 8, `XLarge` 12, `Full` 9999px. Fixed: no preference, density or font size scales them. |
 | Component corners | Compact/none buttons and list entries use `Medium` 6px; default/medium/large buttons and inputs use `Large` 8px; the chat composer has a fixed 16px radius independent of preferences, a step rounder than the 12px panel it floats in; panels use `XLarge` 12px; modal cards use 16px; badges are fully rounded. Resolve through component tokens. |
-| Controls | Button heights are `None` 16, `Compact` 18, `Default` 22, `Medium` 28 and `Large` 32px before UI scaling. Match the icon to the button's `icon_size`; the icon scale is 10, 12, 14, 16 and 48px, plus custom. Visual size is not proof of usable hit area. |
+| Controls | Button heights are `None` 16, `Compact` 18, `Default` 22, `Medium` 28 and `Large` 32px before UI scaling. Match the icon to the button's `icon_size`; every full-size button draws the standard 16px icon. Visual size is not proof of usable hit area. |
 | Edges and depth | Seams are 1px, frames 0.5px, and the focus ring is a 2px `focus_ring` edge on keyboard focus. Keep structural regions calm; floating surfaces combine frosted or opaque fills with a fine edge and a soft shadow. |
 | Motion | Interaction 150ms, layout 200ms and travel 260ms, all decelerating; instant (50ms, linear) is specified but not built — add it to `Motion` with its first caller. Hover, press, focus and selection do not use travel; a control changing size and meaning may. No bounce by default. Reduced motion resolves to the end state. |
 
@@ -238,6 +238,8 @@ existing components before creating a new primitive.
 - Prefer a consistent 1.5px round-cap stroke weight, optical alignment and
   semantic theme colors. Use `IconSize` or `ButtonSize::icon_size` rather than
   choosing an unrelated size; validate legibility at actual rendered sizes.
+- One meaning, one icon: an action or state wears the same glyph in its button,
+  menu, page and palette row. Failed is `circle-x`; stopped is `stop`.
 - Icon-only actions require an accessible name and keyboard behavior; record
   unsupported semantics as a gap. A tooltip alone is insufficient. Do not use
   color alone to convey state.
@@ -340,7 +342,7 @@ calls, delegations, questions, summaries), the reader's sent-message bubble
 (tinted from `surface_elevated`, no outline), and the right-dock cards (session
 details, Review, Explorer). Inside an expanded activity group, a thought and a
 settled tool call are **flat rows** on the group's rail (approved 2026-11-21):
-no fill, a bare `IconSize::Small` glyph in muted ink (no tinted tile), a Medium
+no fill, a bare `IconSize::Medium` glyph in muted ink (no tinted tile), a Medium
 `text_secondary` label, one `ButtonSize::Medium` row height, and no per-row
 success check — only the running spinner and the failure mark. A tool row
 becomes an inspector card when its detail opens or it fails; the flat row keeps
@@ -408,7 +410,8 @@ bar, chat or page, docked terminal, right dock — is a single rounded card
 (`panel::RADIUS`, 12px) inset 8px from the window's top, right and bottom
 edges and 8px to the right of the sidebar. The sidebar is not a box: no
 corner, no hairline against the card, no surface of its own (over a wallpaper
-it keeps only its legibility scrim), and its resize handle rides the gap with
+the window root dims the picture once, gutter included, and the sidebar only
+frosts it), and its resize handle rides the gap with
 its seam on the card's left outline, invisible until hovered. The rail sits on `background`; the card
 stands on `surface` with a 1px `hairline` outline.
 

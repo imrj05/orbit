@@ -359,7 +359,7 @@ impl OrbitApp {
                 } else {
                     "icons/github.svg"
                 },
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 theme.text_muted,
             ))
             .child(
@@ -1711,7 +1711,7 @@ impl OrbitApp {
                     .gap(DynamicSpacing::Base06.px(&theme))
                     .child(spinner(
                         "worktree-op-spinner",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         theme.text_muted,
                         theme,
                     ))
@@ -2098,7 +2098,7 @@ impl OrbitApp {
                         .gap(DynamicSpacing::Base08.px(&theme))
                         .child(icon(
                             "icons/info.svg",
-                            IconSize::Small.px(&theme),
+                            IconSize::Medium.px(&theme),
                             theme.text_muted,
                         ))
                         .child(
@@ -2631,7 +2631,7 @@ impl OrbitApp {
                             } else {
                                 "icons/branch.svg"
                             },
-                            IconSize::Small.px(&theme),
+                            IconSize::Medium.px(&theme),
                             if selected {
                                 theme.accent_text
                             } else {
@@ -4399,13 +4399,13 @@ fn worktree_markers(worktree: &Worktree, theme: Theme) -> AnyElement {
     if worktree.locked {
         row = row.child(icon(
             "icons/lock.svg",
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_secondary,
         ));
     } else if worktree.prunable {
         row = row.child(icon(
             "icons/circle-x.svg",
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.error,
         ));
     } else if worktree.is_main {

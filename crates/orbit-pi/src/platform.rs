@@ -1885,6 +1885,15 @@ mod windows_chrome {
 /// the window's right edge keep their content clear of it.
 pub const WINDOW_CONTROLS_W: f32 = 46. * 3.;
 
+/// Where AppKit puts the close button so the 14px traffic lights are centred on
+/// `header_center`, the header row's line measured from the window's top. 20px
+/// from the edge keeps them inside the workspace card's rounded corner when the
+/// sidebar is collapsed, and clear of [`WINDOW_CONTROLS_CLEARANCE`].
+#[cfg(target_os = "macos")]
+pub fn traffic_light_position(header_center: gpui::Pixels) -> gpui::Point<gpui::Pixels> {
+    point(px(20.), header_center - px(7.))
+}
+
 /// The window's titlebar configuration.
 ///
 /// macOS gets the transparent titlebar the app draws its own controls into,
@@ -1905,9 +1914,9 @@ pub fn titlebar_options() -> TitlebarOptions {
         // Transparent titlebar: the sidebar extends to the top and the native
         // traffic lights sit inside it.
         appears_transparent: true,
-        // Center the lights in the 44px titlebar row so they share a line with
-        // the window controls beside them.
-        traffic_light_position: Some(point(px(12.), px(16.))),
+        // The default density's header line; `OrbitApp` moves the lights when
+        // the theme's gutter puts the row somewhere else.
+        traffic_light_position: Some(traffic_light_position(px(31.))),
     }
 }
 

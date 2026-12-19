@@ -160,7 +160,7 @@ impl Banner {
 
     /// A compact notice inside a form, dialog or menu (a failed save, a
     /// rejected password, a dirty worktree before a branch switch): the
-    /// tone's own card tint, its glyph at `IconSize::Small`, and one wrapped
+    /// tone's own card tint, its glyph at `IconSize::Medium`, and one wrapped
     /// line of Small text. An error's text takes the error ink, as the
     /// dialogs always showed it; every other tone keeps secondary ink and
     /// lets the glyph carry the tone, since a status colour only reinforces.
@@ -185,7 +185,7 @@ impl Banner {
             .gap(DynamicSpacing::Base08.px(theme))
             .text_size(TextSize::Small.px(theme))
             .text_color(ink)
-            .child(icon(tone.glyph(), IconSize::Small.px(theme), glyph_ink))
+            .child(icon(tone.glyph(), IconSize::Medium.px(theme), glyph_ink))
             .child(
                 div()
                     .flex_1()

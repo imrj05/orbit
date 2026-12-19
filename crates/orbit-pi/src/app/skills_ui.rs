@@ -78,7 +78,7 @@ impl OrbitApp {
             .gap_2()
             .child(icon(
                 "icons/magic-wand.svg",
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 theme.text_secondary,
             ))
             .child(
@@ -265,7 +265,7 @@ impl OrbitApp {
             .justify_center()
             .child(icon(
                 "icons/magic-wand.svg",
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 color,
             ))
             .into_any_element()

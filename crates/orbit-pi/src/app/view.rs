@@ -33,6 +33,20 @@ use crate::workspace_mark::{self, WorkspaceMark};
 /// where it always has — this is the one value the two must agree on.
 pub(super) const TOP_BAR_H: f32 = 44.;
 
+/// How far the workspace card's content sits in from the window: the gutter
+/// plus the card's 1px outline (D31).
+pub(super) fn card_inset(theme: &Theme) -> Pixels {
+    DynamicSpacing::Base08.px(theme) + crate::theme::tokens::BORDER_WIDTH
+}
+
+/// The header row's centre line, from the window's top edge. The top bar is
+/// inside the card, so everything that shares its row from outside the card
+/// (the OS window buttons, the left controls, the sidebar's wordmark) is
+/// centred on this line rather than in a bar starting at the window's edge.
+pub(super) fn header_center(theme: &Theme) -> Pixels {
+    card_inset(theme) + px(TOP_BAR_H / 2.)
+}
+
 /// Leading inset that clears the OS window buttons in the titlebar row: the
 /// macOS traffic lights when the titlebar is transparent, or a plain edge
 /// inset where the system titlebar holds them (see
@@ -209,6 +223,16 @@ fn record_top(top: std::rc::Rc<std::cell::Cell<Option<Pixels>>>) -> impl IntoEle
     )
     .absolute()
     .inset_0()
+}
+
+/// The sidebar toggle's glyph: its panel is filled while the sidebar is on
+/// screen and hollow while it is not.
+pub(super) fn sidebar_toggle_icon(shown: bool) -> &'static str {
+    if shown {
+        "icons/sidebar-toggle.svg"
+    } else {
+        "icons/sidebar-toggle-hidden.svg"
+    }
 }
 
 /// Whether the sessions sidebar is on screen. The user's toggle is the first
@@ -841,7 +865,19 @@ impl Render for OrbitApp {
         let card_gap = DynamicSpacing::Base08.px(&theme);
         let today_spend = self.today_spend.current();
         // Where the card's panes start: the gutter plus its 1px outline.
-        let card_inset = card_gap + crate::theme::tokens::BORDER_WIDTH;
+        let card_inset = card_inset(&theme);
+        // The lights are AppKit's, so they are told where the row is rather
+        // than laid out with it. The gutter follows the interface density.
+        #[cfg(target_os = "macos")]
+        {
+            let placed = (window.window_handle().window_id(), header_center(&theme));
+            if self.traffic_lights_at != Some(placed) {
+                self.traffic_lights_at = Some(placed);
+                window.defer(cx, move |window, _| {
+                    window.set_traffic_light_position(platform::traffic_light_position(placed.1));
+                });
+            }
+        }
         // Which bottom corners of the card a page rounds: a page replaces the
         // chat column, terminal strip included, so only a dock beside it
         // takes a corner away. The strip learns the same fact before it
@@ -890,6 +926,17 @@ impl Render for OrbitApp {
             } else {
                 None
             })
+            // The picture's one legibility scrim, under the rail, the card and
+            // the gutter between them. Each used to paint its own, which left
+            // the gutter as a bright frame of undimmed picture.
+            .when(theme.page_glass(), |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(theme.panel_fill(theme.surface)),
+                )
+            })
             // Dropping files anywhere in the window attaches them (the
             // composer highlights when the drag passes over it).
             .on_drop(cx.listener(Self::on_file_drop))
@@ -909,20 +956,10 @@ impl Render for OrbitApp {
                     .h_full()
                     .overflow_hidden()
                     // The rail is not a box (D31): square and flush with the
-                    // window, painted by the root behind it, so on a flat
-                    // canvas it needs no fill of its own. Over a full-window
-                    // wallpaper it keeps its scrim — the one layer a page or
-                    // dock beside it must not stack a second of — and the
-                    // picture stays sharp in the card's gutter.
-                    .bg(if theme.wallpaper.active && theme.wallpaper.full_window {
-                        theme.panel_fill(theme.surface)
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .when(
-                        theme.wallpaper.active && theme.wallpaper.full_window,
-                        |panel| panel.frosted_pane(&theme),
-                    )
+                    // window, painted by the root behind it, so it needs no
+                    // fill of its own. Over a full-window wallpaper the root's
+                    // scrim dims the picture; the rail only frosts it.
+                    .when(theme.page_glass(), |panel| panel.frosted_pane(&theme))
                     .child(
                         div()
                             .id("sidebar")
@@ -940,7 +977,7 @@ impl Render for OrbitApp {
                             // wordmark, OS buttons and overlaid controls
                             // clear of each other at its own lead.
                             .child(window_drag_region(
-                                div().h(px(TOP_BAR_H)).w_full().relative().child({
+                                div().h(card_inset + px(TOP_BAR_H)).w_full().relative().child({
                                     let controls_left = titlebar_controls_left(true, panel_w);
                                     let mark_left = if cfg!(windows) {
                                         controls_left + TITLEBAR_CONTROLS_W + TITLEBAR_TITLE_GAP
@@ -954,8 +991,8 @@ impl Render for OrbitApp {
                                     div()
                                         .absolute()
                                         .left(px(mark_left))
-                                        .top_0()
-                                        .h_full()
+                                        .top(card_inset)
+                                        .h(px(TOP_BAR_H))
                                         .flex()
                                         .items_center()
                                         .child(embedded_image_w(
@@ -977,7 +1014,11 @@ impl Render for OrbitApp {
                             .child(
                                 div()
                                     .px_2()
-                                    .pb(DynamicSpacing::Base08.px(&theme))
+                                    // Search, section label and first row
+                                    // keep New session's step: one even
+                                    // rhythm down the column.
+                                    .pb(DynamicSpacing::Base08.px(&theme)
+                                        + DynamicSpacing::Base02.px(&theme))
                                     .flex()
                                     .items_center()
                                     .child(self.sidebar_search_bar(theme)),
@@ -1005,12 +1046,23 @@ impl Render for OrbitApp {
                                             // The list's 8px gutter, a row's
                                             // hairline and its inset: the
                                             // label starts on the tile column.
+                                            // At the other end the sort glyph,
+                                            // not its button's frame, meets the
+                                            // rows' trailing edge (the last 1px
+                                            // is the drawing's side bearing).
                                             .pl(px(8.)
                                                 + BORDER_WIDTH
                                                 + super::sidebar::sidebar_row_inset(&theme))
-                                            .pr_2()
-                                            .pt(DynamicSpacing::Base04.px(&theme))
-                                            .min_h(ButtonSize::Default.height(&theme))
+                                            .pr(super::sidebar::sidebar_trailing_edge(&theme)
+                                                - (ButtonSize::Default.height(&theme)
+                                                    - ButtonSize::Default.icon_size().px(&theme))
+                                                    / 2.
+                                                - px(1.))
+                                            .mb(super::sidebar::sidebar_list_gap(
+                                                side_rows.first(),
+                                                &theme,
+                                            ))
+                                            .min_h(ButtonSize::Medium.height(&theme))
                                             .flex()
                                             .items_center()
                                             .gap(DynamicSpacing::Base08.px(&theme))
@@ -1035,7 +1087,8 @@ impl Render for OrbitApp {
                                                     }
                                                 },
                                                 &theme,
-                                            ))
+                                            )
+                                            .debug_selector(|| "sidebar-section-label".into()))
                                             // How many sessions the list holds,
                                             // in the label's own quiet ink.
                                             .when(listed_sessions > 0, |label| {
@@ -1328,7 +1381,15 @@ impl Render for OrbitApp {
                 // cluster drags the window.
                 let main_top_bar = {
                     let bar = div()
-                        .h(px(if standalone_git { 48. } else { TOP_BAR_H }))
+                        // Full-window Git has no card around it, so its 48px
+                        // bar pads its row down onto the same header line.
+                        .map(|bar| {
+                            if standalone_git {
+                                bar.h(px(48.)).pt(header_center(&theme) * 2. - px(48.))
+                            } else {
+                                bar.h(px(TOP_BAR_H))
+                            }
+                        })
                         .flex_none()
                         .w_full()
                         .flex()
@@ -1381,7 +1442,7 @@ impl Render for OrbitApp {
                                         .when_some(folder, |line, folder| {
                                             line.child(icon(
                                                 "icons/folder.svg",
-                                                IconSize::Small.px(&theme),
+                                                IconSize::Medium.px(&theme),
                                                 theme.text_muted,
                                             ))
                                             .child(
@@ -1424,7 +1485,11 @@ impl Render for OrbitApp {
                     let lead = if standalone_git {
                         TRAFFIC_LIGHT_CLEARANCE + TITLEBAR_CONTROLS_LEAD
                     } else {
-                        TITLEBAR_LEADING + (20. - TITLEBAR_LEADING) * progress
+                        // The controls are placed from the window's edge and
+                        // the title from the card's, so the card's own inset
+                        // comes off the collapsed lead.
+                        let collapsed = TITLEBAR_LEADING - f32::from(card_inset);
+                        collapsed + (20. - collapsed) * progress
                     };
                     bar.pl(px(lead)).into_any_element()
                 };
@@ -1687,7 +1752,7 @@ impl Render for OrbitApp {
                                                         .gap_2()
                                                         .child(icon(
                                                             "icons/plus.svg",
-                                                            IconSize::Small.px(&theme),
+                                                            IconSize::Medium.px(&theme),
                                                             theme.accent_text,
                                                         ))
                                                         .child(
@@ -1783,7 +1848,7 @@ impl Render for OrbitApp {
                             .border_1()
                             .border_color(theme.hairline())
                     })
-                    .bg(theme.panel_fill(theme.surface))
+                    .bg(theme.card_canvas())
                     // The sidebar's resize handle rides the gutter and its
                     // seam lies on the card's own left outline, so hovering
                     // lights the card's edge rather than drawing a second line
@@ -1894,12 +1959,13 @@ impl Render for OrbitApp {
                 let pinned = titlebar_controls_left(false, f32::from(self.sidebar_width));
                 let hugging = titlebar_controls_left(true, f32::from(self.sidebar_width));
                 let controls = div()
+                    .debug_selector(|| "titlebar-controls".into())
                     .absolute()
-                    .top_0()
+                    .top(card_inset)
                     .h(px(TOP_BAR_H))
                     .flex()
                     .items_center()
-                    .child(self.titlebar_left_controls(theme, cx));
+                    .child(self.titlebar_left_controls(sidebar_shown, theme, cx));
                 // Rides the sidebar's slide, like the top bar's lead: same
                 // clock, so the chips travel the edge instead of snapping to it.
                 let settled = if sidebar_shown { 1.0 } else { 0.0 };
@@ -4179,6 +4245,7 @@ impl OrbitApp {
     /// that side, so the cluster stays left-aligned there either way.
     pub(super) fn titlebar_left_controls(
         &self,
+        sidebar_shown: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -4199,7 +4266,7 @@ impl OrbitApp {
                     "toggle-sidebar",
                     &theme,
                     icon(
-                        "icons/sidebar-toggle.svg",
+                        sidebar_toggle_icon(sidebar_shown),
                         ButtonSize::Medium.icon_size().px(&theme),
                         theme.text_secondary,
                     ),
@@ -4518,7 +4585,7 @@ impl OrbitApp {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         IconButton::new("sidebar-new-project", "icons/folder-plus.svg")
-            .size(ButtonSize::Compact)
+            .size(ButtonSize::Default)
             .tip(crate::commands::tooltip(
                 crate::commands::CommandId::NewProject,
                 false,
@@ -5344,7 +5411,7 @@ impl OrbitApp {
         header = header
             .child(icon(
                 "icons/task.svg",
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 theme.accent_text,
             ))
             .child(
@@ -5713,7 +5780,7 @@ impl OrbitApp {
                     .bg(theme.accent.opacity(0.16))
                     .child(icon(
                         "icons/lock.svg",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         theme.accent_text,
                     )),
             )

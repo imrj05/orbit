@@ -1206,7 +1206,7 @@ impl FileViewer {
         if let Some(error) = &content.error {
             return empty_state(
                 theme,
-                "icons/stop.svg",
+                "icons/circle-x.svg",
                 &tr!("explorer.read_error"),
                 Some(error.as_str()),
                 EmptyFill::Grow,
@@ -1410,7 +1410,7 @@ fn loading_state(theme: &Theme) -> AnyElement {
         .gap(DynamicSpacing::Base08.px(theme))
         .child(crate::ui::prelude::spinner(
             "viewer-loading",
-            IconSize::Small.px(theme),
+            IconSize::Medium.px(theme),
             theme.text_muted,
             *theme,
         ))

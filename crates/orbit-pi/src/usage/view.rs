@@ -3422,7 +3422,7 @@ impl UsagePage {
                         .gap(DynamicSpacing::Base08.px(&theme))
                         .child({
                             let (path, color) = self.breakdown_glyph("tools", row.tool, theme);
-                            icon_dyn(path, IconSize::Small.px(&theme), color)
+                            icon_dyn(path, IconSize::Medium.px(&theme), color)
                         })
                         .child(
                             div()
@@ -5380,7 +5380,7 @@ fn strip_panel(
                 .gap(DynamicSpacing::Base06.px(&theme))
                 .child(icon(
                     icon_path,
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     theme.text_muted,
                 ))
                 .child(

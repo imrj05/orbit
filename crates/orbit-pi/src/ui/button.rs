@@ -20,7 +20,7 @@ use gpui::{
 use crate::motion::interactive::Press;
 use crate::motion::{Hover, Hovered};
 use crate::theme::{
-    tokens::{button, ButtonSize, FrameExt, RaisedExt},
+    tokens::{button, ButtonSize, FrameExt, RaisedExt, FRAME_WIDTH},
     Theme,
 };
 use crate::ui::feedback::spinner;
@@ -325,7 +325,9 @@ impl Button {
             // only the ink drops.
             el.cursor_not_allowed().text_color(theme.text_disabled)
         } else {
-            el.disabled_state(theme)
+            // The enabled frame's width, so the button keeps its size as it
+            // is disabled.
+            el.disabled_state(theme).border(FRAME_WIDTH)
         };
         let ink = if self.disabled && !self.loading {
             theme.text_disabled
@@ -1167,6 +1169,12 @@ mod tests {
                 actual.style().border_color,
                 expected.style().border_color,
                 "{variant:?}"
+            );
+            let mut enabled = Button::new("e", variant).render(&theme);
+            assert_eq!(
+                actual.style().border_widths,
+                enabled.style().border_widths,
+                "{variant:?} keeps its size when disabled"
             );
         }
     }

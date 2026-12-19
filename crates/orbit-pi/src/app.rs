@@ -383,6 +383,10 @@ pub(crate) enum RightDock {
 pub(crate) use crate::ui::dialog::{ModalFocus, ReturnFocus};
 
 pub struct OrbitApp {
+    /// The window and header line the traffic lights were last placed on, so
+    /// they move only when the line does.
+    #[cfg(target_os = "macos")]
+    traffic_lights_at: Option<(gpui::WindowId, gpui::Pixels)>,
     client: Option<PiClient>,
     // New Session opens the editor before the process and RPC are ready.
     new_task_spawn: Option<gpui::Task<()>>,
@@ -2799,6 +2803,8 @@ impl OrbitApp {
             wallpaper_library_watcher: None,
             wallpaper_library_started: false,
             wallpaper_library_generation: 0,
+            #[cfg(target_os = "macos")]
+            traffic_lights_at: None,
             sidebar_list: ListState::new(0, ListAlignment::Top, px(44.)),
             sidebar_visible: true,
             right_dock_slot: RightDock::None,

@@ -541,7 +541,7 @@ impl OrbitApp {
                         .gap(DynamicSpacing::Base06.px(&theme))
                         .child(spinner(
                             "server-clone-loading",
-                            IconSize::Small.px(&theme),
+                            IconSize::Medium.px(&theme),
                             theme.text_muted,
                             theme,
                         ))
@@ -641,7 +641,7 @@ impl OrbitApp {
             .children(busy.then(|| {
                 spinner(
                     "server-clone-busy",
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     theme.text_muted,
                     theme,
                 )

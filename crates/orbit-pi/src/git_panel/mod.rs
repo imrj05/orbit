@@ -3064,7 +3064,7 @@ impl GitPanel {
         } else if let Some(error) = &self.runs_error {
             empty_note(
                 theme,
-                "icons/stop.svg",
+                "icons/circle-x.svg",
                 &tr!("git_panel.runs_unavailable"),
                 Some(error),
             )
@@ -3353,7 +3353,7 @@ impl GitPanel {
                     .gap(DynamicSpacing::Base08.px(&theme))
                     .child(icon(
                         "icons/magic-wand.svg",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         theme.text_muted,
                     ))
                     .child(
@@ -3433,7 +3433,7 @@ impl GitPanel {
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.select_run_job(job_id, cx)
                 }))
-                .child(icon(glyph, IconSize::Small.px(&theme), color))
+                .child(icon(glyph, IconSize::Medium.px(&theme), color))
                 .child(
                     div()
                         .flex_1()
@@ -3561,7 +3561,7 @@ impl GitPanel {
             .flex()
             .items_center()
             .gap(DynamicSpacing::Base08.px(&theme))
-            .child(icon(glyph, IconSize::Small.px(&theme), color))
+            .child(icon(glyph, IconSize::Medium.px(&theme), color))
             .child(
                 div()
                     .flex_1()
@@ -6993,6 +6993,7 @@ impl GitPanel {
         }
         .map(|name| name.to_string_lossy().into_owned());
         div()
+            .debug_selector(|| "git-top-bar-leading".into())
             .flex()
             .items_center()
             .text_size(theme.ui_px(13.))
@@ -7123,7 +7124,7 @@ impl GitPanel {
             .children((self.network_step.is_some() || self.tab_loading()).then(|| {
                 spinner(
                     "git-top-loading",
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     theme.text_muted,
                     theme,
                 )
@@ -8614,7 +8615,7 @@ impl GitPanel {
                         .gap(DynamicSpacing::Base06.px(&theme))
                         .child(icon(
                             "icons/circle-check.svg",
-                            IconSize::Small.px(&theme),
+                            IconSize::Medium.px(&theme),
                             theme.success,
                         ))
                         .child(status_text(tr!("git_panel.up_to_date").to_string()))
@@ -9297,7 +9298,7 @@ impl GitPanel {
         if let Some(error) = &self.history_error {
             body = body.child(empty_note(
                 theme,
-                "icons/stop.svg",
+                "icons/circle-x.svg",
                 &tr!("git_panel.history_unavailable"),
                 Some(error),
             ));
@@ -10635,7 +10636,7 @@ impl GitPanel {
         if let Some(error) = &self.graph_error {
             body = body.child(empty_note(
                 theme,
-                "icons/stop.svg",
+                "icons/circle-x.svg",
                 &tr!("git_panel.graph_unavailable"),
                 Some(error),
             ));
@@ -11032,7 +11033,7 @@ impl GitPanel {
         if let Some(error) = &self.issues_error {
             body = body.child(empty_note(
                 theme,
-                "icons/stop.svg",
+                "icons/circle-x.svg",
                 &tr!("git_panel.issues_unavailable"),
                 Some(error),
             ));
@@ -11291,7 +11292,7 @@ impl GitPanel {
                         .bg(state_color.opacity(0.13))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(state_color)
-                        .child(icon(state_glyph, theme.ui_px(13.), state_color))
+                        .child(icon(state_glyph, IconSize::XSmall.px(&theme), state_color))
                         .child(state_label),
                 )
                 .child(div().flex_1().min_w(theme.ui_px(125.)).child(format!(
@@ -11321,7 +11322,7 @@ impl GitPanel {
                             Some(
                                 icon(
                                     "icons/spark.svg",
-                                    IconSize::Small.px(&theme),
+                                    IconSize::Medium.px(&theme),
                                     theme.action_fg,
                                 )
                                 .into_any_element(),
@@ -12048,7 +12049,7 @@ impl GitPanel {
         if let Some(error) = &self.pulls_error {
             body = body.child(empty_note(
                 theme,
-                "icons/stop.svg",
+                "icons/circle-x.svg",
                 &tr!("git_panel.pulls_unavailable"),
                 Some(error),
             ));
@@ -12342,7 +12343,7 @@ impl GitPanel {
                 Some(
                     icon(
                         "icons/spark.svg",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         theme.accent_text,
                     )
                     .into_any_element(),
@@ -14540,7 +14541,7 @@ fn run_list_row(
         .on_click(listener)
         .child(div().flex_none().pt(px(2.)).child(icon(
             glyph,
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             color,
         )))
         .child(
@@ -15638,7 +15639,7 @@ fn history_filter_trigger(
         .gap(DynamicSpacing::Base06.px(&theme))
         .text_size(TextSize::Small.px(&theme))
         .text_color(ink)
-        .child(icon(glyph, theme.ui_px(13.), ink))
+        .child(icon(glyph, IconSize::XSmall.px(&theme), ink))
         .child(div().min_w_0().truncate().child(label.to_string()));
     if disabled {
         let el = base.bg(theme.overlay).cursor_not_allowed();
@@ -16112,7 +16113,7 @@ where
         // The state glyph heads its own column, level with the title.
         .child(div().flex_none().pt(px(2.)).child(icon(
             parts.glyph,
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             parts.color,
         )))
         .child(
@@ -16636,7 +16637,7 @@ fn merge_state_summary(pull: &gh::GhPull, theme: Theme) -> Option<AnyElement> {
             "BLOCKED" => (
                 tr!("git_panel.merge_blocked"),
                 theme.warning,
-                "icons/stop.svg",
+                "icons/lock.svg",
             ),
             "UNSTABLE" => (
                 tr!("git_panel.merge_unstable"),
@@ -17444,11 +17445,9 @@ const GRAPH_HASH_W: f32 = 84.;
 fn graph_table_header(lanes: usize, theme: Theme) -> AnyElement {
     let label = |text: String, width: Option<f32>, right: bool| {
         let cell = div()
-            .text_size(TextSize::XSmall.px(&theme))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.text_muted)
-            .when(right, |cell| cell.text_align(gpui::TextAlign::Right))
-            .child(text.to_uppercase());
+            .flex()
+            .when(right, |cell| cell.justify_end())
+            .child(crate::ui::style::text::section_label(text, &theme));
         match width {
             Some(width) => cell.w(px(width)).flex_none(),
             None => cell.flex_1().min_w_0(),
@@ -17700,7 +17699,7 @@ fn history_marker(theme: Theme) -> AnyElement {
         .justify_center()
         .child(icon(
             "icons/git-commit.svg",
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_muted,
         ))
         .into_any_element()
@@ -17857,14 +17856,7 @@ fn section_title(label: &str, count: usize, theme: Theme) -> AnyElement {
         .items_center()
         .gap(DynamicSpacing::Base08.px(&theme))
         .flex_none()
-        .child(
-            div()
-                .flex_none()
-                .text_size(TextSize::XSmall.px(&theme))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_muted)
-                .child(label.to_uppercase()),
-        )
+        .child(crate::ui::style::text::section_label(label, &theme).flex_none())
         .child(crate::ui::style::text::section_count(count, &theme))
         .into_any_element()
 }

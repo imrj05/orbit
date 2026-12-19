@@ -340,6 +340,7 @@ Orbit leans on a lot of other people's work. The full license texts ship in
 **Icons**
 
 - [Tabler Icons](https://tabler.io/icons) (MIT): the interface icon set.
+- [Bootstrap Icons](https://icons.getbootstrap.com) (MIT): the sidebar toggle.
 - [Simple Icons](https://simpleicons.org) (CC0-1.0): the zsh, bash, and fish
   marks on terminal tabs.
 - [Nerd Fonts Symbols Only](https://github.com/ryanoasis/nerd-fonts/tree/master/patched-fonts/NerdFontsSymbolsOnly)

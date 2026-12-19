@@ -493,7 +493,7 @@ impl Dialog {
             .gap(DynamicSpacing::Base08.px(&theme))
             .child(icon(
                 "icons/task.svg",
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 theme.accent_text,
             ))
             .child(

@@ -279,7 +279,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         command(
             CommandId::NewSession,
             Session,
-            "icons/plus.svg",
+            "icons/task-edit-01.svg",
             "command_palette.new_session",
             "new session chat conversation start task",
         ),
@@ -577,7 +577,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         command(
             CommandId::OpenGit,
             Navigation,
-            "icons/git-commit.svg",
+            "icons/sidebar-git.svg",
             "command_palette.open_git",
             "git commit push branch history graph changes",
         ),
@@ -586,7 +586,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     command(
         CommandId::OpenWorktrees,
         Navigation,
-        "icons/branch.svg",
+        "icons/worktree.svg",
         "worktree.command_open",
         "worktree worktrees git branch parallel workspace create",
     ),
@@ -833,7 +833,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         help_only(command(
             CommandId::GitTabIssues,
             Git,
-            "icons/github.svg",
+            "icons/circle-dot.svg",
             "git_panel.tab_issues",
             "git issues tab github",
         )),

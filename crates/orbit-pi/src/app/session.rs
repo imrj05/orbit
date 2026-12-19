@@ -2707,7 +2707,7 @@ impl OrbitApp {
                 .gap(DynamicSpacing::Base08.px(&theme))
                 .child(icon_dyn(
                     crate::model_selector::provider_icon(&self.model_provider),
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     provider_mark_color(&self.model_provider, &theme, theme.text_muted),
                 ))
                 .child(Self::details_label(
@@ -2903,7 +2903,7 @@ impl OrbitApp {
                     .gap(DynamicSpacing::Base08.px(&theme))
                     .child(icon(
                         "icons/file-diff.svg",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         theme.text_muted,
                     ))
                     .child(counts)
@@ -3133,7 +3133,7 @@ impl OrbitApp {
                     chip = chip
                         .child(icon(
                             "icons/tools/mcp.svg",
-                            IconSize::Small.px(&theme),
+                            IconSize::Medium.px(&theme),
                             theme.text_secondary,
                         ))
                         .child(div().size(px(6.)).rounded_full().bg(dot))
@@ -3148,7 +3148,7 @@ impl OrbitApp {
                     chip = chip
                         .child(icon(
                             "icons/spark.svg",
-                            IconSize::Small.px(&theme),
+                            IconSize::Medium.px(&theme),
                             theme.text_secondary,
                         ))
                         .child(
@@ -3745,7 +3745,7 @@ impl OrbitApp {
             .flex()
             .items_center()
             .gap(DynamicSpacing::Base08.px(&theme))
-            .child(icon(glyph, IconSize::Small.px(&theme), theme.text_muted))
+            .child(icon(glyph, IconSize::Medium.px(&theme), theme.text_muted))
             .child(Self::details_label(label, theme))
             .children(meta.map(|meta| Self::details_meta(meta, theme)))
     }
@@ -4585,7 +4585,7 @@ pub(super) fn quota_provider_card(
                 })
                 .child(icon_dyn(
                     provider_icon(&report.provider),
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     provider_mark_color(&report.provider, &theme, theme.text_muted),
                 )),
         )

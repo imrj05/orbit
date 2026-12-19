@@ -2072,7 +2072,7 @@ impl SidePane {
                 .into_any_element();
             empty_state_with_action(
                 theme,
-                "icons/stop.svg",
+                "icons/circle-x.svg",
                 &tr!("sidepane.changes_unavailable"),
                 Some(error),
                 EmptyFill::Grow,
@@ -2786,7 +2786,7 @@ impl SidePane {
                 let dark = theme.mode == ThemeMode::Dark;
                 let fallback = icon(
                     "icons/file.svg",
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     theme.text_muted,
                 )
                 .into_any_element();
@@ -2794,7 +2794,7 @@ impl SidePane {
                     &file.path,
                     dark,
                     nerd.as_ref(),
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     fallback,
                 );
                 let badge = div()

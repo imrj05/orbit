@@ -655,7 +655,7 @@ impl ModelSelector {
             let lead = match &scope {
                 Scope::Provider(provider) => icon_dyn(
                     provider_icon(provider),
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     provider_mark_color(
                         provider,
                         &theme,
@@ -669,7 +669,7 @@ impl ModelSelector {
                 .into_any_element(),
                 Scope::Recents => icon(
                     "icons/clock.svg",
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     if active {
                         theme.text_primary
                     } else {
@@ -679,7 +679,7 @@ impl ModelSelector {
                 .into_any_element(),
                 Scope::Favorites => icon(
                     "icons/star.svg",
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     if active {
                         theme.text_primary
                     } else {
@@ -689,7 +689,7 @@ impl ModelSelector {
                 .into_any_element(),
                 Scope::All => icon(
                     "icons/extensions.svg",
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     if active {
                         theme.text_primary
                     } else {
@@ -1362,7 +1362,7 @@ pub(crate) fn provider_mark(provider: &str, theme: Theme) -> AnyElement {
         .flex_none()
         .child(icon_dyn(
             provider_icon(provider),
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             provider_mark_color(provider, &theme, theme.text_muted),
         ))
         .into_any_element()

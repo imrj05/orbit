@@ -687,7 +687,7 @@ impl OrbitApp {
                 .bg(theme.overlay)
                 .child(icon(
                     "icons/file.svg",
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     theme.text_muted,
                 ))
                 .into_any_element();

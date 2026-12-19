@@ -2133,6 +2133,18 @@ impl Theme {
         }
     }
 
+    /// The workspace card's own fill. Over a full-window wallpaper the window
+    /// root has already laid [`Self::panel_fill`] over the whole picture — rail,
+    /// gutter and card alike — so the card adds nothing; a second coat would
+    /// dim it against the gutter around it.
+    pub fn card_canvas(self) -> Hsla {
+        if self.page_glass() {
+            gpui::transparent_black()
+        } else {
+            self.surface
+        }
+    }
+
     /// Scale an interface text size by the UI font size setting, the way
     /// rems resolve against the UI font size (`ui_font_size /
     /// DEFAULT_UI_FONT_SIZE`). Chrome sizes are authored at the 14px default,

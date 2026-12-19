@@ -40,11 +40,11 @@ pub fn render_file_header(
 ) -> Div {
     let fallback = icon(
         "icons/file.svg",
-        IconSize::Small.px(&theme),
+        IconSize::Medium.px(&theme),
         theme.text_muted,
     )
     .into_any_element();
-    let glyph = file_glyph(&file.path, dark, nerd, IconSize::Small.px(&theme), fallback);
+    let glyph = file_glyph(&file.path, dark, nerd, IconSize::Medium.px(&theme), fallback);
     div()
         .w_full()
         .min_w_0()
@@ -62,7 +62,7 @@ pub fn render_file_header(
             } else {
                 "icons/chevron-down.svg"
             },
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_muted,
         ))
         .child(glyph)
@@ -138,7 +138,7 @@ pub fn render_section_header(
         .when_some(icon_path, |row, icon_path| {
             row.child(icon(
                 icon_path,
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 theme.text_secondary,
             ))
         })

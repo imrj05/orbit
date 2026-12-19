@@ -11,6 +11,13 @@ same license as the rest of Orbit. The `thinking-*.svg` level meter (four
 bars with faint unlit tracks, and a spark for Max and Auto) is drawn by Orbit
 in the same stroke style, same license.
 
+`sidebar-toggle.svg` is `layout-sidebar-inset` from Bootstrap Icons
+(https://icons.getbootstrap.com), with a margin added so it sits at the size of
+the icons beside it; `sidebar-toggle-hidden.svg` is Orbit's variant with the
+panel hollowed out. License: MIT
+(https://github.com/twbs/icons/blob/main/LICENSE), Copyright (c) 2019-2024 The
+Bootstrap Authors.
+
 `zsh.svg`, `bash.svg`, and `fish.svg` are the shell marks from Simple Icons
 (https://simpleicons.org), recolored to `currentColor` so they tint like every
 other icon here. License: CC0 1.0 Universal (public domain dedication).
@@ -19,4 +26,4 @@ its trademark policy), so those shells fall back to `terminal.svg`.
 
 `stop-square.svg` is Orbit's own: a plain filled rounded square for the
 composer's Stop control (`stop.svg`, the outlined rounded square, means
-*failed*). Same license as the rest of Orbit.
+*stopped*). Same license as the rest of Orbit.

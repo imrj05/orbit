@@ -479,7 +479,7 @@ impl OrbitApp {
                     .justify_center()
                     .child(icon(
                         "icons/task.svg",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         if !enabled {
                             theme.text_disabled
                         } else if selected {
@@ -1651,7 +1651,7 @@ impl OrbitApp {
                     .justify_center()
                     .child(icon(
                         "icons/settings.svg",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         if selected {
                             theme.text_primary
                         } else {

@@ -36,6 +36,27 @@ fn attention_row_inset(theme: &Theme) -> Pixels {
     (sidebar_row_inset(theme) - DynamicSpacing::Base04.px(theme) - BORDER_WIDTH).max(px(0.))
 }
 
+/// How far the rail's content sits in from the column's right edge: the
+/// list's 8px gutter, a row's hairline and its trailing inset. The search
+/// keycap, the section row's buttons and the rows' ages all end here.
+pub(super) fn sidebar_trailing_edge(theme: &Theme) -> Pixels {
+    px(8.) + BORDER_WIDTH + DynamicSpacing::Base08.px(theme)
+}
+
+/// The space between the section row and the list. Group headers bring their
+/// own space above, so that comes off and the first line of any list sits one
+/// even step below the label.
+pub(super) fn sidebar_list_gap(first: Option<&SideRow>, theme: &Theme) -> Pixels {
+    let own = match first {
+        Some(SideRow::Workspace { .. } | SideRow::RemoteHost { .. }) => {
+            DynamicSpacing::Base12.px(theme)
+        }
+        Some(SideRow::DateSection { .. }) => DynamicSpacing::Base06.px(theme),
+        _ => px(0.),
+    };
+    DynamicSpacing::Base12.px(theme) - own
+}
+
 /// The gap between a sidebar tile and the text after it.
 pub(super) fn sidebar_tile_gap(theme: &Theme) -> Pixels {
     DynamicSpacing::Base08.px(theme)
@@ -1322,7 +1343,10 @@ fn project_icon(
         .overflow_hidden()
         .flex()
         .items_center()
-        .justify_center();
+        .justify_center()
+        // A bare glyph has no tile to be centred in: it starts where a logo
+        // would, on the line's own edge.
+        .when(!tinted, |frame| frame.justify_start());
     let has_custom_icon = mark
         .icon
         .as_deref()
@@ -2508,11 +2532,17 @@ pub(crate) fn render_side_row(
                 .line_height(BufferLineHeight::Standard.relative())
                 .text_color(slot_ink)
                 .children(slot_text);
+            let shows_shortcut = local && show_shortcuts && slot <= 9;
             let status_details = Some(
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
+                    // The badge's own padding hangs past the trailing edge, so
+                    // the age ends on it whether or not the badge is tinted.
+                    .when(!shows_shortcut, |line| {
+                        line.mr(-DynamicSpacing::Base04.px(&theme))
+                    })
                     .gap(DynamicSpacing::Base06.px(&theme))
                     .when(pinned, |line| {
                         line.child(icon(
@@ -2563,7 +2593,7 @@ pub(crate) fn render_side_row(
                             .gap(DynamicSpacing::Base06.px(&theme))
                             .child(title)
                             .children(status_details)
-                            .when(local && show_shortcuts && slot <= 9, |line| {
+                            .when(shows_shortcut, |line| {
                                 line.child(
                                     div()
                                         .debug_selector(move || format!("session-shortcut-{slot}"))
@@ -3784,11 +3814,12 @@ pub(crate) fn sidebar_options_button(
 ) -> impl IntoElement + use<> {
     let this_for_popup = this.clone();
     IconButton::new("sidebar-options", "icons/sort.svg")
-        .size(ButtonSize::Compact)
+        .size(ButtonSize::Default)
         .tip(tr!("sidebar.options"))
         .open(open)
         .faded(&theme, move |button| {
             button
+                .debug_selector(|| "sidebar-options".into())
                 .relative()
                 .on_mouse_up(MouseButton::Left, move |_, window, cx| {
                     cx.stop_propagation();
@@ -6117,12 +6148,24 @@ impl OrbitApp {
     /// text mirrors into `sidebar_query`, which both the row builder and
     /// keyboard navigation read.
     pub(super) fn sidebar_search_bar(&self, theme: Theme) -> AnyElement {
-        let field = search_field(self.sidebar_search.clone(), &theme)
+        // On the rail's columns rather than a picker's: the glass is centred
+        // where the New session tile is, and the query starts on the text
+        // column beside it.
+        let glass_inset = (sidebar_tile(&theme) - IconSize::Medium.px(&theme)) / 2.;
+        let query = div()
+            .debug_selector(|| "sidebar-search-query".into())
             .w_full()
+            .child(self.sidebar_search.clone());
+        let field = search_field(query, &theme)
+            .w_full()
+            .pl(BORDER_WIDTH + sidebar_row_inset(&theme) + glass_inset)
+            .pr(sidebar_trailing_edge(&theme) - px(8.))
+            .gap(glass_inset + sidebar_tile_gap(&theme))
             .when(self.sidebar_query.is_empty(), |field| {
                 field.child(
                     div()
                         .id("sidebar-palette-shortcut")
+                        .debug_selector(|| "sidebar-palette-shortcut".into())
                         .tip(crate::commands::tooltip(
                             crate::commands::CommandId::ToggleCommandPalette,
                             false,
