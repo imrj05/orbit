@@ -136,18 +136,27 @@ fn the_rail_rows_share_their_leading_and_trailing_edges(cx: &mut gpui::TestAppCo
         - ButtonSize::Default.icon_size().px(&theme))
         / 2.;
     let sort = bounds("sidebar-options").right() - slack;
-    assert!(close(keycap, age), "keycap {keycap:?}, age {age:?}");
+    assert!(close(keycap, age), "the keycap ends on the ages' edge");
     // One px past the edge: the drawing's own side bearing.
-    assert!(close(sort, age + px(1.)), "sort {sort:?}, age {age:?}");
+    assert!(close(sort, age + px(1.)), "the sort glyph ends on the ages' edge");
 
     let label = bounds("sidebar-section-label").left();
     let title = bounds("session-title").left();
     let tile = bounds("sidebar-new-session-tile");
     let query = bounds("sidebar-search-query").left();
-    assert!(close(label, tile.left()), "label {label:?}, tile {tile:?}");
-    assert!(close(label, title), "label {label:?}, title {title:?}");
+    assert!(
+        close(label, tile.left()),
+        "the section label starts on the tile's edge"
+    );
+    assert!(
+        close(label, title),
+        "the section label starts on the titles' edge"
+    );
     let text = tile.right() + sidebar::sidebar_tile_gap(&theme);
-    assert!(close(query, text), "query {query:?}, text column {text:?}");
+    assert!(
+        close(query, text),
+        "the search text starts on the labels' column"
+    );
 
     // Down the column, every line is one even step from the last, whatever
     // kind of row the list starts with.

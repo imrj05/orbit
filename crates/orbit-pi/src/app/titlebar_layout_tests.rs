@@ -127,8 +127,7 @@ fn the_header_row_shares_one_centre_line(cx: &mut gpui::TestAppContext) {
                 .unwrap_or_else(|| panic!("{id} is on screen"));
             assert!(
                 (bounds.center().y - line).abs() <= px(0.5),
-                "{id} is centred at {:?}, not {line:?} (sidebar {sidebar}, git {git})",
-                bounds.center().y
+                "{id} is off the header's centre line (sidebar {sidebar}, git {git})"
             );
         }
         if !sidebar && !git {
