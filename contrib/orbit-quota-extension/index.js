@@ -33,6 +33,9 @@ import {
 /** Custom session-entry type Orbit reads. */
 export const ENTRY_TYPE = "orbit:quota";
 
+/** Offered only for a session with hidden messages; Orbit runs it on open. */
+export const SHOW_LATEST_COMMAND = "orbit-show-latest";
+
 /** Idle refresh cadence. Quota windows move slowly; endpoints rate-limit. */
 const REFRESH_INTERVAL_MS = 5 * 60_000;
 
@@ -107,6 +110,42 @@ export function sessionMovedOn(ctx) {
     return true; // The other process is mid-write.
   }
   return entry.type !== "session" && !manager.getEntry(entry.id);
+}
+
+/** Custom entries Orbit's own extensions append beside a conversation. */
+const BOOKKEEPING = new Set([ENTRY_TYPE, "orbit:workflow"]);
+
+/**
+ * The end of a newer conversation this session's tip leaves out, or `null`.
+ *
+ * Before `sessionMovedOn`, an entry appended from an older tip could take over
+ * a session that another process was still writing to. That is the one case
+ * where the branch holds nothing but Orbit's bookkeeping past the point where
+ * it leaves the newest message. Anything else there was put there on purpose.
+ */
+function hiddenTip(manager) {
+  const entries = manager?.getEntries?.() ?? [];
+  const newest = entries.findLast((entry) => entry.type === "message");
+  if (!newest) return null;
+  const branch = manager.getBranch();
+  const shared = new Set(manager.getBranch(newest.id).map((entry) => entry.id));
+  const own = branch.filter((entry) => !shared.has(entry.id));
+  if (shared.has(branch.at(-1)?.id) || branch.some((entry) => entry.id === newest.id)) return null;
+  if (!own.every((entry) => entry.type === "custom" && BOOKKEEPING.has(entry.customType))) {
+    return null;
+  }
+  // What followed the message (a title, a model change) belongs with it.
+  let tip = newest;
+  const following = new Set([newest.id]);
+  for (const entry of entries.slice(entries.indexOf(newest) + 1)) {
+    if (!following.has(entry.parentId)) continue;
+    following.add(entry.id);
+    tip = entry;
+  }
+  // pi moves to the parent of a user message, so an unanswered prompt with
+  // nothing else hidden before it cannot be brought back.
+  const unanswered = tip.type === "message" && tip.message?.role === "user";
+  return unanswered && branch.some((entry) => entry.id === tip.parentId) ? null : tip.id;
 }
 
 /**
@@ -226,12 +265,35 @@ export default async function activate(pi) {
     }
   }
 
-  pi.on("session_start", async (_event, eventCtx) => {
+  /** Offer Orbit a way back to messages the opened session leaves out. Only a
+   *  command may move the tip, and only an affected session gets one. */
+  function offerLatest(event, manager) {
+    // A reload keeps the tip this process already had.
+    if (event?.reason === "reload" || !hiddenTip(manager)) return;
+    let done = false;
+    pi.registerCommand(SHOW_LATEST_COMMAND, {
+      description: "Show the latest messages of this session",
+      handler: async (_args, commandCtx) => {
+        if (done || !commandCtx.isIdle()) return;
+        const tip = hiddenTip(commandCtx.sessionManager);
+        if (!tip) return;
+        done = true;
+        await commandCtx.navigateTree(tip);
+        // The move itself is not written. A snapshot recorded here makes this
+        // the file's last line, so the next open starts on the right branch.
+        lastFingerprint = "";
+        inflight = snapshot();
+      },
+    });
+  }
+
+  pi.on("session_start", async (event, eventCtx) => {
     ctx = eventCtx;
     stopped = false;
     // A new session always gets a fresh snapshot, even if the values match
     // the previous one: the new session file has no entry yet.
     lastFingerprint = "";
+    offerLatest(event, eventCtx.sessionManager);
     if (timer) clearInterval(timer);
     timer = setInterval(() => {
       inflight = snapshot();

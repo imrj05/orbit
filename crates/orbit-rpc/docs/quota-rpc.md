@@ -34,7 +34,9 @@ appends only when the snapshot changes — `fetchedAt` is ignored for that
 comparison — so a quiet account does not grow the session file. It also holds
 a snapshot back while the file ends in an entry its own process has never seen,
 because appending from that older tip would hide what the other process wrote
-the next time the session is opened. Entry ids are
+the next time the session is opened. For a session already forked that way it
+registers `/orbit-show-latest`, which Orbit runs once on open to return to the
+newest messages. Entry ids are
 per-session: the client resets its cursor when `get_state` reports a different
 `sessionId`, and drops the cursor and re-reads when pi answers `Entry not
 found`.

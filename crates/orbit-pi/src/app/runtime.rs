@@ -199,6 +199,7 @@ impl OrbitApp {
         self.new_task_spawn = None;
         self.new_task_request = None;
         self.clear_error_from("account_profiles");
+        self.branch_recovery = None;
         self.runtime = RuntimeStatus {
             started_at: Some(Instant::now()),
             alive: true,
@@ -266,6 +267,7 @@ impl OrbitApp {
         self.custom_ui.clear();
         self.custom_ui_focus_pending = false;
         self.is_compacting = false;
+        self.branch_recovery = None;
         self.title_generation = None;
         // A modal dialog or approval belonged to that process too: it can never
         // be answered, and its keys would land in the next one.

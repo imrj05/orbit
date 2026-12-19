@@ -16,6 +16,9 @@ use crate::ui::prelude::*;
 use crate::ui::style::surface::SurfaceExt;
 use gpui::{Div, Stateful};
 
+/// The quota extension's recovery command (`SHOW_LATEST_COMMAND` there).
+const SHOW_LATEST_COMMAND: &str = "orbit-show-latest";
+
 /// A workspace-relative `/`-separated path for the Files toolbar. Falls back
 /// to the absolute path when the file lies outside the workspace.
 fn relative_display(root: &std::path::Path, path: &std::path::Path) -> String {
@@ -2170,6 +2173,34 @@ impl OrbitApp {
                         })
                 })
         })
+    }
+
+    /// Bring back messages that the opened session's branch leaves out.
+    ///
+    /// Orbit used to let a second pi process append its bookkeeping from an
+    /// older tip, which hid the newest messages on reopen. The quota extension
+    /// registers [`SHOW_LATEST_COMMAND`] only for such a session, so this runs
+    /// when pi lists it and never sends it to the model as a prompt. It is not
+    /// something to pick from the `/` menu, so it leaves the list here.
+    pub(super) fn recover_latest_branch(&mut self) {
+        let before = self.slash_commands.len();
+        self.slash_commands
+            .retain(|command| command.name != SHOW_LATEST_COMMAND);
+        if self.slash_commands.len() == before
+            || self.branch_recovery.is_some()
+            || self.rewind_fork_id.is_some()
+            || self.is_running()
+        {
+            return;
+        }
+        self.branch_recovery = self.send_tracked(
+            CommandBody::Prompt {
+                message: format!("/{SHOW_LATEST_COMMAND}"),
+                images: None,
+                streaming_behavior: None,
+            },
+            "show_latest",
+        );
     }
 
     /// Whether the bundled title extension registered its command with pi.

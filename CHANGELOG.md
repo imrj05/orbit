@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A session open in two Orbit windows at once no longer loses its final answer when you reopen it. The window that wasn't running the chat kept adding provider quota and workflow mode entries to the session from where it had last read it, and pi reopens a session at its newest entry, so the answer written in between dropped out of the transcript. Those entries now wait until that window is up to date with the session. Sessions already affected still contain the missing messages, but reopen without them.
+- A session open in two Orbit windows at once no longer loses its final answer when you reopen it. The window that wasn't running the chat kept adding provider quota and workflow mode entries to the session from where it had last read it, and pi reopens a session at its newest entry, so the answer written in between dropped out of the transcript. Those entries now wait until that window is up to date with the session. Sessions already affected get their missing messages back the next time you open them; nothing already in the session file is changed.
 
 ## [0.2.28] - 2026-12-19
 

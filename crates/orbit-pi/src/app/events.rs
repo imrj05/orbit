@@ -1201,6 +1201,16 @@ impl OrbitApp {
             self.title_generation = None;
             cx.notify();
         }
+        // pi now stands on the branch with the newest messages; read them. A
+        // run that started meanwhile keeps its live transcript.
+        if success
+            && command == "prompt"
+            && self.branch_recovery.as_deref() == Some(id)
+            && !self.is_running()
+        {
+            self.send(CommandBody::GetMessages, "get_messages");
+            self.send(CommandBody::GetState, "get_state");
+        }
         // Error handling (docs #error-handling): a failed command carries an
         // `error` string. Surface it, unwind command-specific optimistic
         // state, and stop — success paths below assume `data` is valid.
@@ -1574,6 +1584,7 @@ impl OrbitApp {
                             .collect()
                     })
                     .unwrap_or_default();
+                self.recover_latest_branch();
                 // A `/` menu already open picks up the fresh command list.
                 self.sync_autocomplete(cx);
             }

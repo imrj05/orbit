@@ -15,25 +15,28 @@ import path from "node:path";
 import test, { beforeEach } from "node:test";
 
 import { resetQuotaRuntime } from "./adapters.js";
-import activate, { ENTRY_TYPE, pendingSnapshot } from "./index.js";
+import activate, { ENTRY_TYPE, SHOW_LATEST_COMMAND, pendingSnapshot } from "./index.js";
 
 beforeEach(() => resetQuotaRuntime());
 
 function fakePi() {
   const handlers = new Map();
   const entries = [];
+  const commands = new Map();
   return {
     entries,
+    commands,
+    registerCommand: (name, command) => commands.set(name, command),
     on(event, handler) {
       handlers.set(event, handler);
     },
     appendEntry(type, data) {
       entries.push({ type, data });
     },
-    fire(event, ctx) {
+    fire(event, ctx, payload) {
       const handler = handlers.get(event);
       assert.ok(handler, `no handler for ${event}`);
-      return handler({ type: event }, ctx);
+      return handler({ type: event, ...payload }, ctx);
     },
   };
 }
@@ -269,9 +272,10 @@ function openSession(file) {
     rewindTo(id) {
       leafId = id;
     },
-    branch() {
+    getEntries: () => [...byId.values()],
+    getBranch(from = leafId) {
       const out = [];
-      for (let entry = byId.get(leafId); entry; entry = byId.get(entry.parentId)) out.unshift(entry);
+      for (let entry = byId.get(from); entry; entry = byId.get(entry.parentId)) out.unshift(entry);
       return out;
     },
   };
@@ -279,8 +283,8 @@ function openSession(file) {
 
 const message = (role, text) => ({ type: "message", message: { role, content: text } });
 const texts = (session) =>
-  session.branch().filter((e) => e.type === "message").map((e) => e.message.content);
-const quotaEntries = (session) => session.branch().filter((e) => e.customType === ENTRY_TYPE);
+  session.getBranch().filter((e) => e.type === "message").map((e) => e.message.content);
+const quotaEntries = (session) => session.getBranch().filter((e) => e.customType === ENTRY_TYPE);
 
 /** A session file holding a run that is still going, and a changing balance. */
 async function withSharedSession(fn) {
@@ -374,6 +378,131 @@ test("a session pi has not written yet still records quota", async () => {
     await pi.fire("session_start", ctx);
     await pendingSnapshot();
     assert.equal(ctx.appended?.customType, ENTRY_TYPE);
+    await pi.fire("session_shutdown");
+  });
+});
+
+/** Open `file` the way Orbit does: start the bridge, then run the recovery
+ *  command if the bridge asked for it. Returns whether it did. */
+async function openInOrbit(file, bridge, payload = { reason: "resume" }) {
+  const session = openSession(file);
+  const { pi, ctx } = await bridge(session);
+  await pi.fire("session_start", ctx, payload);
+  await pendingSnapshot();
+  const command = pi.commands.get(SHOW_LATEST_COMMAND);
+  const navigated = [];
+  await command?.handler("", {
+    ...ctx,
+    isIdle: () => true,
+    navigateTree: async (id) => {
+      // pi leaves a user message for the composer and stops at its parent.
+      const entry = session.getEntry(id);
+      const target = entry.message?.role === "user" ? entry.parentId : id;
+      navigated.push(target);
+      session.rewindTo(target);
+      return { cancelled: false };
+    },
+  });
+  await pendingSnapshot();
+  await pi.fire("session_shutdown");
+  return { session, offered: Boolean(command), navigated };
+}
+
+const custom = (customType) => ({ type: "custom", customType, data: {} });
+
+test("a session an older Orbit forked shows its final answer when opened", async () => {
+  await withSharedSession(async ({ file, first, bridge }) => {
+    const stale = openSession(file);
+    stale.append(custom("orbit:workflow"));
+    first.append(message("assistant", "final answer"));
+    first.append({ type: "session_info", name: "Title" });
+    stale.append(custom(ENTRY_TYPE));
+    assert.deepEqual(texts(openSession(file)), ["question"], "the answer starts out hidden");
+    const before = fs.readFileSync(file, "utf8");
+
+    const { session, offered } = await openInOrbit(file, bridge);
+    assert.ok(offered);
+    assert.deepEqual(texts(session), ["question", "final answer"]);
+    assert.ok(session.getBranch().some((entry) => entry.type === "session_info"));
+
+    // Nothing already in the file changed, and the next open needs no repair.
+    assert.ok(fs.readFileSync(file, "utf8").startsWith(before));
+    const again = await openInOrbit(file, bridge);
+    assert.equal(again.offered, false);
+    assert.deepEqual(texts(again.session), ["question", "final answer"]);
+  });
+});
+
+test("recovery leaves sessions alone whose branch was chosen", async () => {
+  const cases = {
+    "nothing hidden": ({ first }) => first.append(message("assistant", "answer")),
+    "a conversation on the newer branch": ({ first, file }) => {
+      const other = openSession(file);
+      first.append(message("assistant", "hidden"));
+      other.append(message("assistant", "chosen"));
+      first.append(message("user", "hidden again"));
+      other.append(custom(ENTRY_TYPE));
+    },
+    "a branch summary": ({ first, file }) => {
+      const other = openSession(file);
+      first.append(message("assistant", "left behind"));
+      other.append({ type: "branch_summary", summary: "why" });
+      other.append(custom(ENTRY_TYPE));
+    },
+    "another extension's entry": ({ first, file }) => {
+      const other = openSession(file);
+      first.append(message("assistant", "left behind"));
+      other.append(custom("someone:else"));
+    },
+    "only an unanswered prompt": ({ first, file }) => {
+      const other = openSession(file);
+      first.append(message("user", "unanswered"));
+      other.append(custom(ENTRY_TYPE));
+    },
+  };
+  for (const [name, arrange] of Object.entries(cases)) {
+    await withSharedSession(async (shared) => {
+      arrange(shared);
+      const { offered } = await openInOrbit(shared.file, shared.bridge);
+      assert.equal(offered, false, name);
+    });
+  }
+});
+
+test("an extension reload does not move the branch", async () => {
+  await withSharedSession(async ({ file, first, bridge }) => {
+    const stale = openSession(file);
+    first.append(message("assistant", "answer"));
+    stale.append(custom(ENTRY_TYPE));
+    const { offered } = await openInOrbit(file, bridge, { reason: "reload" });
+    assert.equal(offered, false);
+  });
+});
+
+test("recovery runs once and never during a run", async () => {
+  await withSharedSession(async ({ file, first, bridge }) => {
+    const stale = openSession(file);
+    first.append(message("assistant", "answer"));
+    stale.append(custom(ENTRY_TYPE));
+    const session = openSession(file);
+    const { pi, ctx } = await bridge(session);
+    await pi.fire("session_start", ctx, { reason: "resume" });
+    await pendingSnapshot();
+    const moves = [];
+    let idle = false;
+    const command = pi.commands.get(SHOW_LATEST_COMMAND);
+    const run = () => command.handler("", {
+      ...ctx,
+      isIdle: () => idle,
+      navigateTree: async (id) => moves.push(id),
+    });
+    await run();
+    assert.equal(moves.length, 0);
+    idle = true;
+    await run();
+    await run();
+    assert.equal(moves.length, 1);
+    await pendingSnapshot();
     await pi.fire("session_shutdown");
   });
 });

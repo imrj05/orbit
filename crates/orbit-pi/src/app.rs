@@ -1297,6 +1297,9 @@ pub struct OrbitApp {
     /// and the flag that opens the message picker once it has (#166).
     pending_session_branch: Option<PathBuf>,
     session_branch_ready: bool,
+    /// The command that brings back messages a session's branch left out,
+    /// once sent to this process (see `recover_latest_branch`).
+    branch_recovery: Option<String>,
     /// The title command in flight, with the draft it may update.
     title_generation: Option<TitleGeneration>,
     /// When the last session rename committed, for the brief check beside the
@@ -3144,6 +3147,7 @@ impl OrbitApp {
             pending_session_rename: None,
             pending_session_branch: None,
             session_branch_ready: false,
+            branch_recovery: None,
             title_generation: None,
             rename_saved_at: None,
             quota_popup_open: false,

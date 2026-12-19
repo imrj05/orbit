@@ -171,7 +171,11 @@ state. A snapshot is also held back while the session file ends in an entry this
 never seen (`sessionMovedOn`): another process has written to the session, pi would append from
 its older in-memory tip, and since pi reopens a file at its last line the snapshot would hide
 those messages. The workflow extension (D8) applies the same check when a session opens. Messages
-sent to one session from two processes still fork it.
+sent to one session from two processes still fork it. Sessions forked before this check are
+repaired on open: when only `orbit:*` entries separate the tip from the newest message, the quota
+extension registers `/orbit-show-latest`; Orbit runs it as soon as pi lists it (and keeps it out of
+the `/` menu), pi's `navigateTree` moves to the newest messages, and a fresh snapshot recorded
+there keeps the next open on that branch. Nothing already in the file is rewritten.
 The extension path needs no pi patch and degrades to `unsupported` per provider (Gemini,
 for example, has no account-quota API). **Residual:** coverage is per-provider and rate-limited.
 Every session process runs its own copy of the bridge, so reports are cached 60 s in
