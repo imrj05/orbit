@@ -314,9 +314,11 @@ pub fn is_image(path: &str) -> bool {
     )
 }
 
-/// The GPUI decoder for an image path, if any. `.ico`/`.avif` are recognized
-/// by consumers but not decodable by gpui, so they fall through to the binary
-/// notice rather than failing a decode.
+/// The GPUI decoder for an image path, if any. `.avif` is recognized by
+/// consumers but not decodable by gpui, so it falls through to the binary
+/// notice rather than failing a decode. `.ico` is decodable (the pinned gpui
+/// enables the `image` crate's ico feature), which is what makes a web
+/// `favicon.ico` usable as a project mark.
 pub(crate) fn image_format(path: &Path) -> Option<ImageFormat> {
     let name = path
         .file_name()
@@ -330,6 +332,7 @@ pub(crate) fn image_format(path: &Path) -> Option<ImageFormat> {
         Some("bmp") => Some(ImageFormat::Bmp),
         Some("tiff") => Some(ImageFormat::Tiff),
         Some("svg") => Some(ImageFormat::Svg),
+        Some("ico") => Some(ImageFormat::Ico),
         _ => None,
     }
 }

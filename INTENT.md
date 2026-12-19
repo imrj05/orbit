@@ -1974,18 +1974,25 @@ list rows are not yet keyboard stops; the diff's own file navigation is the keyb
 path.
 
 On a page at least 864px wide, **History** is two cards as well: a 480px commit
-column and the open commit. The column opens with a message search (`git log -i
---grep`, applied on Enter; local and host checkouts alike) beside All branches, with active filters on their own row, then the commits under
-local-day labels — Today, Yesterday, then the date — read from the author time each
-`git log` line now carries (`%at`, `CommitEntry::timestamp`; a missing time shows no
-label). A row is the author's avatar beside the subject, with the short hash, the
-author (a click filters to them) and the age beneath; the open row holds the
-selected fill. The detail card heads the commit with its hash, author and exact date
-over the subject, then the same body as the inline card below without its Author
-fact; with nothing open it asks for a commit. The design's Checkout, Cherry-pick and
-Revert buttons and its Signed fact are not drawn: the panel has no such commit
-actions and reads no signatures yet. A narrower page keeps the one-column list with
-inline cards.
+column and the 936px open commit card on a 1440px window. The column opens with a
+26px inset message search (`git log -i --grep`, applied on Enter; local and host
+checkouts alike) beside **Author** and **Path** filter triggers; Author lists the
+unique authors in the loaded history and Path lists the open commit detail's files
+(disabled with a reason until a commit detail is loaded), both using real
+dropdowns with outside-dismiss guards. All branches remains available as a
+functional toggle/filter chip, and active filters stay on a removable row. Commits
+sit under local-day labels — Today, Yesterday, then the date — read from the author
+time each `git log` line carries (`%at`, `CommitEntry::timestamp`; a missing time
+shows no label). A row is the author's 22px avatar beside the subject, with the
+short hash, clickable author, age and real refs beneath, without decorative dots;
+the open row holds the selected fill. The detail card heads the commit with a 20px
+subject, body copy capped at 760px, and its hash, author and exact date in a 28px
+inset header; **Copy hash** (and **Open on GitHub** when a remote exists) sit in
+the action row. Facts and files use the same 28px inset, with 34px status-letter
+file rows, basename + folder, and only the changed additions/deletions. Narrow
+pages keep the one-column list with inline cards and the old compact facts. The
+design's Checkout, Cherry-pick and Revert buttons and its Signed fact are not
+drawn: the panel has no such commit actions and reads no signatures yet.
 
 On a page at least 804px wide, **Stashes** is two cards: a 420px column and the
 selected stash. The column opens with the stash form on a raised card — an optional
@@ -2008,18 +2015,36 @@ with 8px page gutters; the drag strip between them fills the middle gutter and
 lights only under the pointer (`ResizeLook::Seam`; the old `Border` look had no
 other user and is gone). The width reserve counts the gutters, and the list's
 built-in width is 460px, subject to the detail reserve; a width the user dragged is kept. A list row follows the Cape
-design: the state glyph in its own column, then the title, then the byline with
-the opening age and the GitHub link, then a status line. An issue's byline is
-`#N · author` and its status line its labels (a dot and the name) with the comment
-count at the end. A pull request's byline is `#N · head-branch`, and its status line
+design: the state glyph in its own column, then the title, then the number with
+its byline, then a status line. An issue's byline is
+`#N opened … by author` and its status line its labels (a dot and the name) with the comment
+count at the end. A pull request's byline is `#N head-branch`, and its status line
 is its checks and its review decision, each a coloured dot and words
 (`pull_row_statuses`, from the `statusCheckRollup` and `reviewDecision` the list
-query already reads); its labels stay in the detail. A PR row has no comment count —
+query already reads), with the opening age at the right; its labels stay in the detail. A PR row has no comment count —
 the list query reads no comments, so it shows none rather than a false zero. The repository name left the rows (every row in a repo's list shares
 it), and the open row is marked by its fill alone. The detail keeps its own header,
-facts and actions inside its card; the design's Labels / Assignees / Linked side
-column and its Fix here / Work on issue buttons are not drawn (the labels, assignees,
-Agent menu and Open on GitHub already sit in the detail).
+facts and actions inside its card. With room for a 240px rail alongside the
+conversation, Issues shows labels and assignees there, exposes **Fix here** and
+**Work on issue** directly, and pins the comment composer below the discussion.
+Narrower panes keep inline metadata and the Agent menu. The issue query does
+not provide linked items, so there is no Linked section.
+
+Wide **Pull requests** use the Cape three-tab detail: **Conversation**, **Files**
+and **Checks**, with their real counts. A failing rollup opens on Checks; failed
+checks sort first, the tally names failed/passed/running/skipped, failed checks
+show their output excerpt, and the rerun/agent-fix actions stay available.
+Requested reviewers sit under the checks. The merge box stays pinned below the
+scrolling content with the real blocked state, the existing merge-method choice,
+update branch, auto-merge and confirmation; the conversation keeps labels,
+commits, comments, reviews and branch controls. Narrower panes keep one
+continuous detail with a back button and inline checks and merge controls. The
+wide split omits the back button on both Issues and Pull requests because the
+list stays visible. The pull
+request query does not provide check durations, reviewer-request times, exact
+behind counts or a required-check explanation, so those stay absent. A pull
+request's **Summarize** / **Review with agent** / **Checkout** actions sit in the
+header, matching the design.
 
 **Graph** is one table on a card at any width: a header (Commit, Author, Date,
 Hash) over single-line rows of a fixed height, so the lane drawing meets from row
