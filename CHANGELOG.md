@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.28] - 2026-12-19
+
 ### Added
 
 - Usage now pairs a spending trend with a cost breakdown by model, provider or workspace. See the average and peak on cost bars and inspect individual session costs below the chart.
@@ -3940,7 +3942,7 @@ not asked on every turn.
 - In-transcript find (⌘F) and a full-window image lightbox.
 - Native macOS app bundle, Developer-ID signed and notarizable.
 
-[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.27...HEAD
+[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.28...HEAD
 [0.0.1]: https://github.com/imrj05/orbit/releases/tag/v0.0.1
 [0.0.2]: https://github.com/imrj05/orbit/releases/tag/v0.0.2
 [0.0.3]: https://github.com/imrj05/orbit/releases/tag/v0.0.3
@@ -3988,3 +3990,4 @@ not asked on every turn.
 [0.2.25]: https://github.com/imrj05/orbit/releases/tag/v0.2.25
 [0.2.26]: https://github.com/imrj05/orbit/releases/tag/v0.2.26
 [0.2.27]: https://github.com/imrj05/orbit/releases/tag/v0.2.27
+[0.2.28]: https://github.com/imrj05/orbit/releases/tag/v0.2.28

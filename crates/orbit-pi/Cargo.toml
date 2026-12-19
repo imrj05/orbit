@@ -1,6 +1,6 @@
 [package]
 name = "orbit-pi"
-version = "0.2.27"
+version = "0.2.28"
 description = "Native GPUI workbench for the pi coding agent"
 edition.workspace = true
 license.workspace = true
