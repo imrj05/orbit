@@ -1101,7 +1101,7 @@ The footer under it is two quiet pieces of text and icons, no divider: on the
 left, **Today** and the day's spend from pi's own per-request records
 (`$7.71 · 26.4M` — cost, then tokens; `≥` when some requests carried no price,
 tokens alone when none did), which opens Usage; on the right, Git (with its
-activity dot) and Settings. Until the first usage scan lands, and whenever pi is
+activity dot) and Settings. Until today's sessions have been read, and whenever pi is
 offline or reconnecting, the left side is the runtime status instead, so a
 stopped pi is never hidden behind a spend figure.
 A section that appears and disappears with live state must not move content the

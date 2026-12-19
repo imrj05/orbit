@@ -1358,9 +1358,8 @@ pub struct OrbitApp {
     usage_open: bool,
     /// The Usage page: analytics over pi's own session store.
     usage: Entity<UsagePage>,
-    /// Today's spend for the sidebar footer, keyed on the usage index's scan
-    /// time and the local day it was folded on.
-    sidebar_spend: Option<((i64, i64), crate::menubar::Spend)>,
+    /// Today's spend for the sidebar footer, read apart from the Usage index.
+    today_spend: crate::usage::today::TodaySpend,
     /// Custom providers read from `~/.pi/agent/models.json` (cached; reloaded
     /// when the Providers page opens, on Refresh, and after a save/remove).
     custom_providers: Vec<CustomProvider>,
@@ -2540,15 +2539,11 @@ impl OrbitApp {
         });
         // Full-page Git panel (Changes / History / Graph).
         let git_panel = cx.new(GitPanel::new);
-        // Usage analytics over pi's own session store.
+        // Usage analytics over pi's own session store. It is deliberately not
+        // warmed here: on a large store the scan walks every session file and
+        // keeps a parsed copy of each, growing the process while the user sits
+        // in a chat (#228). The first visit to Usage starts it.
         let usage = cx.new(UsagePage::new);
-        // The sidebar footer shows today's spend from the usage index, so
-        // the first scan runs at launch on the scanner's own thread instead
-        // of waiting for the Usage page. Tests build the app constantly and
-        // must not read the real session store.
-        if !cfg!(test) {
-            usage.update(cx, |page, cx| page.mark_stale(cx));
-        }
         // Right dock — the workspace file tree. A row click routes to the app,
         // which opens the Files surface; the panel stays viewer-agnostic.
         let app_weak = cx.entity().downgrade();
@@ -3170,7 +3165,10 @@ impl OrbitApp {
             git_panel: git_panel.clone(),
             usage_open: false,
             usage: usage.clone(),
-            sidebar_spend: None,
+            // Tests must not read the developer's own sessions.
+            today_spend: crate::usage::today::TodaySpend::new(
+                (!cfg!(test)).then(sessions::sessions_dir),
+            ),
             custom_providers: Vec::new(),
             custom_providers_error: None,
             provider_auth: HashMap::new(),
@@ -3448,8 +3446,10 @@ impl OrbitApp {
                 });
             }));
         });
-        // Warm the store scan at launch so the page is instant when opened.
-        app.usage.update(cx, |page, cx| page.open(cx));
+        // Do not warm the usage store scan at launch: on a large session store
+        // it walks every file and keeps a parsed copy, growing the process
+        // while nobody is looking at Usage (#228). `open_usage` scans on the
+        // first visit instead.
         app.refresh_account_map();
 
         // The theme observer above only fires on a *change*; the first sync

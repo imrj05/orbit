@@ -31,6 +31,7 @@ pub mod page;
 pub mod sparkline;
 mod spend;
 pub mod table;
+pub mod today;
 pub mod view;
 
 #[cfg(test)]

@@ -316,7 +316,7 @@ pub fn push_force_with_lease(cwd: &Path) -> Result<String, String> {
 /// possible to fast-forward") when the branch has diverged; use
 /// [`merge_upstream`] for that case.
 pub fn pull(cwd: &Path) -> Result<String, String> {
-    run_git(cwd, &["pull", "--ff-only"])?;
+    run_without_maintenance(cwd, &["pull", "--ff-only"])?;
     Ok(tr!("git.pulled"))
 }
 
@@ -327,44 +327,78 @@ pub fn pull(cwd: &Path) -> Result<String, String> {
 pub fn merge_upstream(cwd: &Path) -> Result<String, String> {
     // `--ff` overrides a `pull.ff = only` config that would otherwise refuse
     // the merge; `--no-rebase` keeps this a merge, never a rebase.
-    run_git(cwd, &["pull", "--no-rebase", "--ff", "--no-edit"])?;
+    run_without_maintenance(cwd, &["pull", "--no-rebase", "--ff", "--no-edit"])?;
     Ok(tr!("git.merged"))
 }
 
 /// Rebase the current branch onto its upstream. `--autostash` carries a dirty
 /// worktree across the rebase instead of refusing to start.
 pub fn rebase_upstream(cwd: &Path) -> Result<String, String> {
-    run_git(cwd, &["pull", "--rebase", "--autostash"])?;
+    run_without_maintenance(cwd, &["pull", "--rebase", "--autostash"])?;
     Ok(tr!("git.rebased"))
 }
 
 /// Update remote-tracking refs without touching the working tree. Used after
 /// a rejected push so ahead/behind counts reflect the real remote state.
 pub fn fetch(cwd: &Path) -> Result<(), String> {
-    run_git(cwd, &["fetch", "--quiet"])?;
+    run_without_maintenance(cwd, &["fetch", "--quiet"])?;
     Ok(())
 }
 
+/// What a network action is doing now, for the Git page's progress label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkStep {
+    Fetching,
+    Pulling,
+    Merging,
+    Rebasing,
+    Pushing,
+}
+
 /// Bring the current branch level with its upstream in one step: fetch, then
-/// fast-forward (or merge, when diverged) if behind, then push if ahead. The
-/// branch row's Sync button.
-pub fn sync(cwd: &Path) -> Result<String, String> {
-    run_git(cwd, &["fetch", "--quiet"])?;
+/// fast-forward (or merge, when diverged) if behind, then push if ahead.
+/// `on_step` hears each step as it starts.
+pub fn sync(cwd: &Path, mut on_step: impl FnMut(NetworkStep)) -> Result<String, String> {
+    on_step(NetworkStep::Fetching);
+    fetch(cwd)?;
     let Some((ahead, behind)) = ahead_behind(cwd) else {
         // No upstream yet: fetching is all there is to do.
         return Ok(tr!("git.fetched"));
     };
     if behind > 0 {
         if ahead > 0 {
+            on_step(NetworkStep::Merging);
             merge_upstream(cwd)?;
         } else {
+            on_step(NetworkStep::Pulling);
             pull(cwd)?;
         }
     }
     if ahead_behind(cwd).is_some_and(|(ahead, _)| ahead > 0) {
+        on_step(NetworkStep::Pushing);
         push(cwd)?;
     }
     Ok(tr!("git.synced"))
+}
+
+/// Run a command that fetches without the `git gc --auto` Git starts after
+/// it. Git for Windows cannot detach that cleanup, so the command would not
+/// return until a large repository was repacked. Callers follow up with
+/// [`auto_maintenance`].
+fn run_without_maintenance(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let mut all = vec!["-c", "maintenance.auto=false", "-c", "gc.auto=0"];
+    all.extend_from_slice(args);
+    run_git(cwd, &all)
+}
+
+/// The cleanup [`run_without_maintenance`] held back. Git decides whether any
+/// is needed. It can take minutes, so run it where nothing waits; a failure
+/// costs nothing, as the next one tries again.
+pub fn auto_maintenance(cwd: &Path) {
+    let auto = run_git(cwd, &["config", "--type=bool", "--get", "maintenance.auto"]);
+    if auto.as_deref() != Ok("false") {
+        let _ = run_git(cwd, &["maintenance", "run", "--auto", "--quiet"]);
+    }
 }
 
 fn read_head_branch(cwd: &Path) -> Option<String> {
@@ -1570,6 +1604,61 @@ mod tests {
         git_ok(&root, &["config", "user.email", "t@example.com"]);
         git_ok(&root, &["config", "user.name", "T"]);
         root
+    }
+
+    /// Issue #231: Sync names each step, and never waits for Git's own
+    /// cleanup, which runs in the foreground on Windows.
+    #[test]
+    fn sync_reports_its_steps_and_leaves_cleanup_for_later() {
+        let remote = scratch_repo("sync-remote");
+        git_ok(&remote, &["config", "receive.denyCurrentBranch", "ignore"]);
+        fs::write(remote.join("a.txt"), "a\n").unwrap();
+        git_ok(&remote, &["add", "."]);
+        git_ok(&remote, &["commit", "-qm", "first"]);
+        let root = scratch_repo("sync-clone");
+        let clone = root.join("clone");
+        git_ok(
+            &root,
+            &["clone", "-q", remote.to_str().unwrap(), clone.to_str().unwrap()],
+        );
+        for (key, value) in [
+            ("user.email", "t@example.com"),
+            ("user.name", "T"),
+            // Clean up at the first chance, and wait for it, as on Windows.
+            ("gc.auto", "1"),
+            ("gc.autoDetach", "false"),
+            ("maintenance.autoDetach", "false"),
+        ] {
+            git_ok(&clone, &["config", key, value]);
+        }
+        for n in 0..1200 {
+            fs::write(clone.join(format!("{n}.txt")), format!("{n}\n")).unwrap();
+        }
+        git_ok(&clone, &["add", "."]);
+        let loose = || {
+            let out = run_git(&clone, &["count-objects"]).unwrap();
+            out.split(' ').next().unwrap().parse::<usize>().unwrap()
+        };
+        let before = loose();
+        let steps = || {
+            let mut steps = Vec::new();
+            sync(&clone, |step| steps.push(step)).unwrap();
+            steps
+        };
+        assert_eq!(steps(), [NetworkStep::Fetching]);
+
+        fs::write(remote.join("a.txt"), "b\n").unwrap();
+        git_ok(&remote, &["commit", "-qam", "second"]);
+        assert_eq!(steps(), [NetworkStep::Fetching, NetworkStep::Pulling]);
+        assert!(loose() >= before, "cleanup ran inside Sync");
+
+        auto_maintenance(&clone);
+        assert!(loose() < before, "cleanup still happens afterwards");
+
+        git_ok(&clone, &["commit", "-qm", "mine"]);
+        assert_eq!(steps(), [NetworkStep::Fetching, NetworkStep::Pushing]);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&remote);
     }
 
     /// A release names the pushed commit itself: refused while the commit is

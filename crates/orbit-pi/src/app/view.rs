@@ -839,9 +839,7 @@ impl Render for OrbitApp {
         // window edge measures from inside the card's outline instead, so it
         // subtracts `card_inset`.
         let card_gap = DynamicSpacing::Base08.px(&theme);
-        // Today's spend for the sidebar footer, folded once per usage scan
-        // and local day.
-        let today_spend = self.sidebar_today_spend(cx);
+        let today_spend = self.today_spend.current();
         // Where the card's panes start: the gutter plus its 1px outline.
         let card_inset = card_gap + crate::theme::tokens::BORDER_WIDTH;
         // Which bottom corners of the card a page rounds: a page replaces the
@@ -1178,8 +1176,8 @@ impl Render for OrbitApp {
                             // footer. Flat on the canvas like the rest of the rail
                             // (D31): no fill, no divider — two lines of text and
                             // icons, so no slab ends beside the card's rounded
-                            // corner. While pi is live and the usage index has
-                            // landed, the left side is today's spend from pi's
+                            // corner. While pi is live and today's sessions have
+                            // been read, the left side is today's spend from pi's
                             // own request records; otherwise it is the runtime's
                             // status, so an offline pi is never hidden.
                             .child(
@@ -4531,23 +4529,6 @@ impl OrbitApp {
                     cx.listener(|this, _: &MouseUpEvent, window, cx| this.new_project(window, cx)),
                 )
             })
-    }
-
-    /// Today's spend from the usage index, or `None` before the first scan
-    /// lands. Folding walks every request, so the result is cached on the
-    /// index's scan time and the local day, like the menu-bar panel's.
-    pub(super) fn sidebar_today_spend(&mut self, cx: &App) -> Option<crate::menubar::Spend> {
-        let index = self.usage.read(cx).index()?.clone();
-        let now = chrono::Local::now().timestamp_millis();
-        let key = (index.scanned_at_ms, crate::usage::model::local_day_start(now));
-        if let Some((cached, spend)) = self.sidebar_spend {
-            if cached == key {
-                return Some(spend);
-            }
-        }
-        let spend = crate::menubar::spend_summary(&index.requests, now).today;
-        self.sidebar_spend = Some((key, spend));
-        Some(spend)
     }
 
     /// The footer's spend line: `Today $7.71 · 26.4M`, label muted and the

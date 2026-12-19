@@ -155,3 +155,69 @@ fn the_section_appearing_does_not_move_the_session_list(cx: &mut gpui::TestAppCo
         "the section sits below the list, not above it"
     );
 }
+
+/// The footer shows today's spend without Usage ever being opened, and never
+/// in place of an offline pi's status.
+#[cfg(unix)]
+#[gpui::test]
+fn the_footer_shows_todays_spend_without_opening_usage(cx: &mut gpui::TestAppContext) {
+    use crate::theme::{Theme, ThemeId};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = dir.path().join("sessions");
+    std::fs::create_dir_all(sessions.join("--tmp--")).unwrap();
+    let now = chrono::Utc::now().to_rfc3339();
+    std::fs::write(
+        sessions.join("--tmp--/a.jsonl"),
+        format!(
+            r#"{{"type":"message","timestamp":"{now}","message":{{"role":"assistant","usage":{{"input":10,"output":5,"totalTokens":15,"cost":{{"total":0.5}}}},"stopReason":"stop"}}}}"#
+        ) + "\n",
+    )
+    .unwrap();
+    let pi = dir.path().join("pi");
+    std::fs::write(&pi, "#!/bin/sh\ncat > /dev/null\n").unwrap();
+    std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    let (app, cx) = cx.add_window_view(|_, cx| {
+        let mut app = OrbitApp::new(cx);
+        for dependency in &mut app.deps {
+            dependency.installed = true;
+        }
+        app.setup_open = false;
+        app.settings_open = false;
+        app.sidebar_visible = true;
+        app.client = None;
+        app.today_spend = crate::usage::today::TodaySpend::new(Some(sessions));
+        app
+    });
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.update(cx, |app, cx| {
+        app.today_spend.tick(true);
+        cx.notify();
+        app.today_spend.current().is_none()
+    }) {
+        assert!(Instant::now() < deadline, "today's spend never loaded");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sidebar-today-spend").is_none(), "pi is offline");
+
+    app.update(cx, |app, cx| {
+        let client = PiClient::spawn_with_bin(pi.to_str().unwrap(), dir.path(), None).unwrap();
+        app.adopt_client(client);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let line = cx.debug_bounds("sidebar-today-spend").expect("spend line");
+    let footer = cx.debug_bounds("sidebar-footer").expect("footer");
+    assert!(line.left() >= footer.left() - px(4.) && line.right() < footer.right());
+    assert!(line.top() >= footer.top() && line.bottom() <= footer.bottom());
+    assert_eq!(
+        app.read_with(cx, |app, cx| app.usage.read(cx).scan_requests()),
+        0,
+        "the footer must not start the full scan"
+    );
+}

@@ -134,6 +134,7 @@ impl OrbitApp {
             .as_ref()
             .and_then(sessions::SessionWatcher::take_reload)
         {
+            self.today_spend.mark_stale();
             // A reload that changed nothing (e.g. a bookkeeping append the
             // scan already reflected) must not rebuild the sidebar or repaint.
             if reloaded != self.sessions {
@@ -141,14 +142,15 @@ impl OrbitApp {
                 self.prune_workflow_store();
                 self.sync_session_menu(cx);
                 // The usage index is built from the same files; a write means
-                // the analytics are stale (rate-limited inside the page). The
-                // sidebar footer reads today's spend from it too, so it stays
-                // fresh while the sidebar is up.
-                if self.usage_open || self.sidebar_visible {
+                // the analytics are stale (rate-limited inside the page).
+                if self.usage_open {
                     self.usage.update(cx, |page, cx| page.mark_stale(cx));
                 }
                 cx.notify();
             }
+        }
+        if self.today_spend.tick(self.sidebar_visible) {
+            cx.notify();
         }
         // Usage: drain any finished scan and recompute if the filter or the
         // index moved. Cheap when nothing changed.

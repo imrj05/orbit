@@ -1540,6 +1540,13 @@ impl UsagePage {
         self.index.as_ref()
     }
 
+    /// How many full-store scans this page has requested. Tests use it to
+    /// keep the launch path lazy (#228).
+    #[cfg(test)]
+    pub(crate) fn scan_requests(&self) -> u64 {
+        self.scanner.scan_requests()
+    }
+
     pub fn filter(&self) -> &UsageFilter {
         &self.filter
     }

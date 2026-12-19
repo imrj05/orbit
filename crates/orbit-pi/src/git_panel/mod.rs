@@ -196,6 +196,40 @@ enum GitAction {
     ForcePush,
 }
 
+impl GitAction {
+    /// The step it starts on; `None` for a commit, whose button says so.
+    fn first_step(self) -> Option<git::NetworkStep> {
+        use git::NetworkStep;
+        match self {
+            GitAction::Commit | GitAction::CommitAndPush => None,
+            GitAction::Push | GitAction::ForcePush => Some(NetworkStep::Pushing),
+            GitAction::Pull => Some(NetworkStep::Pulling),
+            GitAction::Sync => Some(NetworkStep::Fetching),
+            GitAction::Merge => Some(NetworkStep::Merging),
+            GitAction::Rebase => Some(NetworkStep::Rebasing),
+        }
+    }
+
+    /// Whether it fetches, and so owes Git its held-back cleanup.
+    fn fetches(self) -> bool {
+        matches!(
+            self,
+            GitAction::Pull | GitAction::Sync | GitAction::Merge | GitAction::Rebase
+        )
+    }
+}
+
+fn network_step_label(step: git::NetworkStep) -> String {
+    use git::NetworkStep;
+    match step {
+        NetworkStep::Fetching => tr!("git_panel.step_fetching"),
+        NetworkStep::Pulling => tr!("git_panel.step_pulling"),
+        NetworkStep::Merging => tr!("git_panel.step_merging"),
+        NetworkStep::Rebasing => tr!("git_panel.step_rebasing"),
+        NetworkStep::Pushing => tr!("git_panel.step_pushing"),
+    }
+}
+
 /// A destructive action waiting for the user's confirmation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PendingConfirm {
@@ -351,6 +385,8 @@ pub struct GitPanel {
     generate_attempt: usize,
     last_generated: Option<String>,
     pending: Option<GitAction>,
+    /// What the running network action is doing, named in the top bar.
+    network_step: Option<git::NetworkStep>,
     generating: bool,
     /// A pending "stage unstaged changes first?" confirmation.
     stage_prompt: Option<PendingAfterStage>,
@@ -814,6 +850,7 @@ impl GitPanel {
             generate_attempt: 0,
             last_generated: None,
             pending: None,
+            network_step: None,
             generating: false,
             stage_prompt: None,
             pending_confirm: None,
@@ -6148,12 +6185,15 @@ impl GitPanel {
         }
         let Some(cwd) = self.cwd() else { return };
         self.pending = Some(action);
+        self.network_step = action.first_step();
         // Remember the attempt so the failure banner's Retry can repeat it.
         self.last_action = Some((action, message.clone()));
         cx.notify();
         let include_unstaged = self.include_unstaged;
+        let (steps, mut step_rx) = futures::channel::mpsc::unbounded();
+        let repository = cwd.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx
+            let work = cx
                 .background_executor()
                 .spawn(async move {
                     let message = message.unwrap_or_default();
@@ -6163,15 +6203,30 @@ impl GitPanel {
                             .and_then(|_| git::push(&cwd)),
                         GitAction::Push => git::push(&cwd),
                         GitAction::Pull => git::pull(&cwd),
-                        GitAction::Sync => git::sync(&cwd),
+                        GitAction::Sync => git::sync(&cwd, |step| {
+                            let _ = steps.unbounded_send(step);
+                        }),
                         GitAction::Merge => git::merge_upstream(&cwd),
                         GitAction::Rebase => git::rebase_upstream(&cwd),
                         GitAction::ForcePush => git::push_force_with_lease(&cwd),
                     }
-                })
-                .await;
+                });
+            // Ends when the work drops its sender, so no step lands late.
+            while let Some(step) = futures::StreamExt::next(&mut step_rx).await {
+                let _ = this.update(cx, |panel, cx| {
+                    panel.network_step = Some(step);
+                    cx.notify();
+                });
+            }
+            let result = work.await;
+            if action.fetches() {
+                cx.background_executor()
+                    .spawn(async move { git::auto_maintenance(&repository) })
+                    .detach();
+            }
             let _ = this.update(cx, |panel, cx| {
                 panel.pending = None;
+                panel.network_step = None;
                 match result {
                     Ok(note) => {
                         panel.clear_failure();
@@ -6237,6 +6292,7 @@ impl GitPanel {
         let include_unstaged = self.include_unstaged;
         let message = message.unwrap_or_default();
         self.pending = Some(action);
+        self.network_step = action.first_step();
         self.last_action = Some((action, Some(message.clone())));
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -6286,6 +6342,7 @@ impl GitPanel {
                 .await;
             let _ = this.update(cx, |panel, cx| {
                 panel.pending = None;
+                panel.network_step = None;
                 match result {
                     Ok(note) => {
                         panel.clear_failure();
@@ -6308,10 +6365,20 @@ impl GitPanel {
     /// Pull/Merge button — reflect what the remote actually has.
     fn fetch_remote(&mut self, cx: &mut Context<Self>) {
         let Some(cwd) = self.cwd() else { return };
+        let repository = cwd.clone();
+        self.network_step = Some(git::NetworkStep::Fetching);
+        cx.notify();
         self.spawn_data(
             cx,
             move || git::fetch(&cwd),
-            |panel, _result, cx| {
+            move |panel, _result, cx| {
+                // An action started meanwhile names its own step.
+                if panel.pending.is_none() {
+                    panel.network_step = None;
+                }
+                cx.background_executor()
+                    .spawn(async move { git::auto_maintenance(&repository) })
+                    .detach();
                 panel.refresh_branch(cx);
                 cx.notify();
             },
@@ -7032,22 +7099,28 @@ impl GitPanel {
             .gap(theme.ui_px(14.))
             .pr(DynamicSpacing::Base04.px(&theme))
             .children(
-                self.status
-                    .as_ref()
-                    .filter(|(_, at)| at.elapsed() <= Duration::from_secs(6))
-                    .map(|(message, _)| {
+                self.network_step
+                    .map(network_step_label)
+                    .or_else(|| {
+                        self.status
+                            .as_ref()
+                            .filter(|(_, at)| at.elapsed() <= Duration::from_secs(6))
+                            .map(|(message, _)| message.clone())
+                    })
+                    .map(|message| {
                         div()
+                            .debug_selector(|| "git-top-status".into())
                             .min_w_0()
                             .max_w(px(240.))
                             .truncate()
                             .text_size(TextSize::Small.px(&theme))
                             .text_color(theme.text_muted)
-                            .child(message.clone())
+                            .child(message)
                     }),
             )
-            // The refresh lives in "…" now; while a tab reads, a quiet
-            // spinner says so.
-            .children(self.tab_loading().then(|| {
+            // The refresh lives in "…" now; while a tab reads or an action
+            // talks to the remote, a quiet spinner says so.
+            .children((self.network_step.is_some() || self.tab_loading()).then(|| {
                 spinner(
                     "git-top-loading",
                     IconSize::Small.px(&theme),
@@ -7062,7 +7135,7 @@ impl GitPanel {
                         .child(
                             Button::new("git-top-fetch", ButtonVariant::Outline)
                                 .label(tr!("git_panel.fetch"))
-                                .disabled(busy || !local_remote)
+                                .disabled(busy || self.network_step.is_some() || !local_remote)
                                 .on_click(
                                     &theme,
                                     cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -19550,6 +19623,37 @@ mod tests {
                 ),
             )
         }
+    }
+
+    struct TopBarProbe(Entity<GitPanel>);
+
+    impl Render for TopBarProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = *theme::get(cx);
+            self.0
+                .update(cx, |panel, cx| panel.top_bar_trailing(theme, cx))
+        }
+    }
+
+    /// Issue #231: a running network action says what it is doing.
+    #[gpui::test]
+    fn the_top_bar_names_the_running_network_step(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit)));
+        let panel = cx.update(|cx| cx.new(GitPanel::new));
+        let cx = cx.add_empty_window();
+        let mut shown = |step: Option<git::NetworkStep>| {
+            panel.update(cx, |panel, _| panel.network_step = step);
+            let probe = cx.update(|_, cx| cx.new(|_| TopBarProbe(panel.clone())));
+            cx.draw(point(px(0.), px(0.)), size(px(1200.), px(48.)), |_, _| {
+                div().size_full().child(probe)
+            });
+            cx.debug_bounds("git-top-status").is_some()
+        };
+        assert!(!shown(None));
+        for action in [GitAction::Sync, GitAction::Pull, GitAction::Push] {
+            assert!(shown(action.first_step()), "{action:?}");
+        }
+        assert!(!shown(GitAction::Commit.first_step()));
     }
 
     /// The real page paints the title in its fixed header at every scroll

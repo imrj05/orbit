@@ -294,6 +294,29 @@ fn scope(index: &UsageIndex, range: DateRange) -> UsageSnapshot {
     UsageSnapshot::compute(index, &UsageFilter::new(range))
 }
 
+/// Issue #228: constructing the Usage page must not walk the session store.
+/// The scan is what grew the process on large stores, so it waits for the page
+/// to actually open.
+#[gpui::test]
+fn the_usage_page_scans_when_opened_not_when_built(cx: &mut gpui::TestAppContext) {
+    use super::page::UsagePage;
+    use crate::theme::{Theme, ThemeId};
+
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    let (page, cx) = cx.add_window_view(|_, cx| UsagePage::new(cx));
+    assert_eq!(
+        cx.update(|_, cx| page.read(cx).scan_requests()),
+        0,
+        "building the page must not scan the store"
+    );
+    page.update(cx, |page, cx| page.open(cx));
+    assert_eq!(
+        cx.update(|_, cx| page.read(cx).scan_requests()),
+        1,
+        "opening the page starts the scan"
+    );
+}
+
 #[gpui::test]
 fn spend_overview_stacks_only_in_narrow_panes(cx: &mut gpui::TestAppContext) {
     use super::page::UsagePage;
