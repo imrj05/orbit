@@ -619,6 +619,13 @@
       "reference": "Reference {digest}"
     }
   },
+  "demo": {
+    "eyebrow": "Watch it work",
+    "title": "One real task, from prompt to commit message.",
+    "copy": "pi finds a checkout bug, adds a failing test and fixes it. Then the diff gets reviewed and the commit message written, all in the same window.",
+    "note": "A real recording of Orbit. The agent's 15-second run plays at 1.5× speed, and the wait for the commit message is shortened.",
+    "label": "Silent screen recording of Orbit: a task is typed and sent, pi runs commands, adds a test and fixes the bug, the diff opens beside the conversation, and the Git page generates a commit message."
+  },
   "tour": {
     "eyebrow": "Inside Orbit",
     "title": "Every surface of pi, in one native window.",

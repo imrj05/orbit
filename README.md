@@ -4,17 +4,24 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.100.1-orange.svg)](https://rustup.rs/)
 
-![Orbit's banner: the headline "A native workbench for the pi coding agent", the tagline "Chat, review, and commit in one window — the same sessions as the terminal", and macOS, Windows, and Linux listed, beside a screenshot of Orbit's New task page with its projects sidebar, an orbit workspace picker, and the composer set to Build, deepseek-v4.1-flash:1017, and High thinking.](marketing/public/app-preview.webp)
+![Orbit's banner: the headline "A native workbench for the pi coding agent", the tagline "Chat, review, and commit in one window — the same sessions as the terminal", and macOS, Windows, and Linux listed, beside a screenshot of an Orbit session with its projects sidebar, the agent's summary of a fix, a Changed 1 file card, and the composer set to Build with Claude Opus 5.5.](marketing/public/app-preview.webp)
 
 **Orbit Pi** is a native desktop workbench for the [pi coding agent](https://github.com/earendil-works/pi) — a chat-style GUI rendered entirely in Rust on GPUI, the GPU-accelerated UI framework Zed is built on. It speaks the pi CLI's RPC protocol directly over stdio: no browser, no webview, no Node.
 
 Sessions you create in Orbit and in the terminal are the same sessions (`~/.pi/agent/sessions/`), managed by pi's own session manager.
 
+## Demo
+
+One real task in Orbit, from prompt to commit message. The agent's run plays at
+1.5× speed, and the wait for the commit message is shortened. Select it to open the full-size video.
+
+[![A silent recording of Orbit: a task is typed and sent, pi runs commands, adds a failing test and fixes a coupon bug, the diff opens beside the conversation, and the Git page generates a commit message.](marketing/public/demo/orbit-demo-captioned.webp)](marketing/public/demo/orbit-demo-captioned.mp4)
+
 ## Screenshots
 
 A live session — streaming transcript, tool rows, and the composer:
 
-![A completed Orbit session: the agent's summary of the open-in options change and a Changed 3 files card with per-file line counts, above the composer.](marketing/public/screens/session.png)
+![A completed Orbit session: the agent's summary of a rounded-corner fix and a Changed 1 file card with its line counts, above the composer, with the projects sidebar on the left.](marketing/public/screens/session.png)
 
 Usage opens with a trend and a cost breakdown by model, provider or workspace.
 The dashed line on cost bars shows average spend per bucket. The session table
@@ -27,19 +34,19 @@ Models share vivid, distinct colors across breakdown bars, table swatches, the s
 and highlighted timelines, with readable dark/light variants. Colors stay consistent when sorting or filtering (twelve color
 slots; catalog additions/removals can reassign them):
 
-![Orbit's Usage page with request, token, cost, and cache metrics above a tokens-over-time chart.](marketing/public/screens/usage.png)
+![Orbit's Usage page with a tokens-per-day chart and a cost breakdown by model, above token, request, cache, and response-time totals and the session table.](marketing/public/screens/usage.png)
 
 | New task | Review |
 | --- | --- |
-| ![Orbit's new-task page with a workspace picker above the composer, and the workflow mode, model, and thinking level set in the composer.](marketing/public/screens/new-task.png) | ![The Orbit Review panel open beside a session, showing a selected file's diff on the left and the changed-file tree on the right.](marketing/public/screens/review.png) |
-| **Git** | **Providers** |
-| ![Orbit's Git page listing changed files with line counts and a commit box.](marketing/public/screens/git.png) | ![Orbit's Providers page listing built-in and custom providers with auth status and model counts.](marketing/public/screens/providers.png) |
+| ![Orbit's new-task page with project, branch, and machine pickers above the prompt, and the workflow mode, model, and thinking level below it.](marketing/public/screens/new-task.png) | ![The Orbit Review panel open beside a session, showing a selected file's diff on the left and the changed-file tree on the right.](marketing/public/screens/review.png) |
+| **Git** | **Providers & models** |
+| ![Orbit's Git page with a commit box and the changed files on the left, and the selected file's diff on the right.](marketing/public/screens/git.png) | ![Orbit's Providers & models page with the default model, the connected providers, and a checklist of Anthropic models with context sizes.](marketing/public/screens/models.png) |
 | **Plugins** | **Skills** |
 | ![Orbit's Plugins page listing installed pi packages with update and remove actions.](marketing/public/screens/plugins.png) | ![Orbit's Skills page listing project and global skills with the selected skill's SKILL.md rendered on the right.](marketing/public/screens/skills.png) |
-| **Models** | **Appearance** |
-| ![Orbit's Models page listing models grouped by provider with context sizes and favorite toggles.](marketing/public/screens/models.png) | ![Orbit's Appearance settings with the theme galleries, accent swatches, language, and background controls.](marketing/public/screens/appearance.png) |
+| **MCP** | **Appearance** |
+| ![Orbit's MCP page listing five connected servers with their URLs, tool counts, and enable, reconnect, edit, and delete controls.](marketing/public/screens/mcp.png) | ![Orbit's Appearance settings with light, dark, and system modes, theme and accent pickers, and background images.](marketing/public/screens/appearance.png) |
 | **General** | **Agent** |
-| ![Orbit's General settings showing the connected pi agent, the local session store, the workspace, and notification toggles.](marketing/public/screens/general.png) | ![Orbit's Agent settings with follow-up delivery, auto-compaction, auto-retry, and session titles.](marketing/public/screens/agent.png) |
+| ![Orbit's General settings showing the connected pi agent, the local session store, the workspace, updates, and notification toggles.](marketing/public/screens/general.png) | ![Orbit's Agent settings with steering and follow-up delivery, auto-compaction, auto-retry, and session titles.](marketing/public/screens/agent.png) |
 
 ## Features
 
@@ -64,6 +71,7 @@ slots; catalog additions/removals can reassign them):
 - Transcript text selection like Pi's TUI: drag across messages, double-click a word (paths, `snake_case` and `kebab-case` select whole), triple-click a wrapped line, and drag after either to extend by words or lines
 - A send is in flight from the keystroke: pressing Enter flips the composer to Stop and starts the live “Working for…” row at the send, instead of waiting for pi’s first streamed token. A second Enter queues a follow-up rather than racing a second prompt, and a prompt pi rejects unwinds that state
 - **Enter behavior** — Settings → Agent → Behavior picks what Enter does: queue a follow-up (default) or steer the running task. Alt/Option+Enter uses the other mode, and ⌘⇧Enter / Ctrl+Shift+Enter always steers; the composer shows platform-aware keycap hints during a run
+- **Suggested next message** — after a run, the empty composer can show a likely next message in grey. Press Tab to write it in, then edit or send it; typing hides it and Esc dismisses it. Off by default (Settings → Agent → Follow-up suggestions), because each suggestion is an extra model request
 - **Spelling marks in the composer** — misspelled words get a wavy underline once you pause typing, the way a native text view marks them, and right-clicking one offers the checker's suggestions plus **Learn spelling** (Settings → Agent → Check spelling turns it off). The checker skips what is not prose: fenced and inline code, paths, identifiers, commands and `@`-mentions, so a prompt is only marked where it reads as English. No auto-correction, and no grammar checking — a prompt is mostly imperatives and code, which Apple's grammar checker flags even when it is right. macOS only
 - Compact hints immediately left of the context-window indicator show both sending modes while the agent is working. Steering takes effect after the current response and tools finish; idle Enter sends normally, and Shift+Enter inserts a new line
 - **Edit queued messages, or send one now** — the queue bar above the composer gives every pending steer and follow-up its own **Edit** (inline field, ⏎ saves, Esc cancels) and **Send now**, which moves that message to the front of the steering lane so pi delivers it before the next model call. If the queue may contain images, Orbit leaves it untouched: pi returns queued text but not the attachments needed to rebuild it.
@@ -165,7 +173,7 @@ Settings → **Git Accounts** inspects local Git author settings, generic and ho
 **Terminal**
 
 - Integrated terminal (⌘J) — a real login shell in a resizable bottom panel, built on `alacritty_terminal` for PTY and VT/ANSI emulation and rendered natively by GPUI: scrollback, click-drag selection (⌘C/⌘V), bracketed paste, a blinking cursor, a per-theme ANSI palette, and restart; the shell follows the active workspace
-- **Terminal tabs** — ⌘T opens another shell in the current workspace, ⌘W closes the active one (the panel closes with its last tab), and ⌘⇧] / ⌘⇧[ (**Ctrl+Shift+] / Ctrl+Shift+[**) step between tabs
+- **Terminal tabs** — browser-style, with a rounded active tab and the others faded. ⌘T opens another shell in the current workspace, ⌘W closes the active one (the panel closes with its last tab), and ⌘⇧] / ⌘⇧[ (**Ctrl+Shift+] / Ctrl+Shift+[**) step between tabs
 - The tab chords are scoped to the terminal, so Ctrl+Tab still reaches the shell. On Windows and Linux, where Ctrl+T and Ctrl+W belong to the shell, the tab chords are Ctrl+Shift+T / Ctrl+Shift+W
 - A background tab keeps its PTY alive, so a build left running in one tab keeps running while you work in another, and switching sessions no longer kills the shells
 - Each tab carries its login shell’s mark (zsh, bash, fish), with the shell name and start directory on hover
@@ -271,7 +279,7 @@ issue before starting.
 | --- | --- | --- | --- | --- |
 | Workflow modes | Composer | Start a session scoped to **Plan Mode**, **Build Mode**, or **Ask Mode** instead of one undifferentiated chat. | Shipped | — |
 | Follow-up on settle | Transcript | Show a queued follow-up inline once a run ends, not only in the compose queue. | Planned | — |
-| Suggested follow-ups | Transcript | Propose 2–3 context-grounded next prompts as composer inserts after a run settles. | Proposed | [#10](https://github.com/imrj05/orbit/issues/10) |
+| Suggested follow-ups | Composer | Offer a context-grounded next prompt in the empty composer after a run settles. | Shipped — opt-in; Tab accepts | [#10](https://github.com/imrj05/orbit/issues/10) |
 | GitHub client | Workbench | Browse and manage remote commits, graph, issues, and pull requests in-app. | In progress — Issues and Pull requests ship with comments, reviews, merges, and branch checkouts; a remote-commits view remains open ([#8](https://github.com/imrj05/orbit/issues/8) closed for the issues/PRs half) | — |
 | Pi extension support | Workbench | First-class list / install / enable / configure / debug of pi extensions, including community ones. | In progress — Plugins installs, updates, removes, and enables/disables packages; a dedicated extensions surface with configure/debug is still open | [#7](https://github.com/imrj05/orbit/issues/7) |
 | Global default model | Models | Pin pi's global default model and thinking effort from within Orbit. | Shipped — Settings → Providers & models or Agent sets the model and thinking level every new session starts on (Orbit's own store; pi's global settings are untouched) | [#9](https://github.com/imrj05/orbit/issues/9) |
@@ -295,7 +303,7 @@ issue before starting.
 
 - [x] **Workflow modes** — Plan Mode / Build Mode / Ask Mode
 - [ ] **Follow-up on settle** — show a queued follow-up inline when a run ends
-- [ ] **Suggested follow-ups** — context-grounded next prompts ([#10](https://github.com/imrj05/orbit/issues/10))
+- [x] **Suggested follow-ups** — context-grounded next prompts ([#10](https://github.com/imrj05/orbit/issues/10))
 - [ ] **GitHub client** — remote commits view (issues and PRs ship today)
 - [ ] **Pi extension support** — a dedicated extensions surface; Plugins manages packages today ([#7](https://github.com/imrj05/orbit/issues/7))
 - [ ] **Remote turn notifications** — opt-in, content-blind delivery to a paired device ([design](docs/plans/remote-turn-notifications.md))
