@@ -244,3 +244,136 @@ test("a stale activation context never throws out of the extension", async () =>
     await pi.fire("session_shutdown");
   });
 });
+
+/**
+ * pi's session manager, reduced to what decides the tree: the leaf lives in
+ * memory, appends go to the end of the file without reading it, and opening a
+ * file makes its last line the leaf.
+ */
+function openSession(file) {
+  const entries = fs.readFileSync(file, "utf8").trim().split("\n").map(JSON.parse)
+    .filter((entry) => entry.type !== "session");
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  let leafId = entries.at(-1)?.id ?? null;
+  return {
+    getSessionFile: () => file,
+    getEntry: (id) => byId.get(id),
+    append(entry) {
+      const id = `e${fs.readFileSync(file, "utf8").split("\n").length}`;
+      const full = { ...entry, id, parentId: leafId };
+      byId.set(id, full);
+      leafId = id;
+      fs.appendFileSync(file, `${JSON.stringify(full)}\n`);
+      return id;
+    },
+    rewindTo(id) {
+      leafId = id;
+    },
+    branch() {
+      const out = [];
+      for (let entry = byId.get(leafId); entry; entry = byId.get(entry.parentId)) out.unshift(entry);
+      return out;
+    },
+  };
+}
+
+const message = (role, text) => ({ type: "message", message: { role, content: text } });
+const texts = (session) =>
+  session.branch().filter((e) => e.type === "message").map((e) => e.message.content);
+const quotaEntries = (session) => session.branch().filter((e) => e.customType === ENTRY_TYPE);
+
+/** A session file holding a run that is still going, and a changing balance. */
+async function withSharedSession(fn) {
+  await withHome({ deepseek: { type: "api_key", key: "test-key" } }, async () => {
+    const file = path.join(process.env.HOME, "session.jsonl");
+    fs.writeFileSync(file, '{"type":"session","id":"s1"}\n');
+    const first = openSession(file);
+    first.append(message("user", "question"));
+    let balance = 10;
+    globalThis.fetch = async (url) => {
+      balance += 1;
+      return deepseekFetch({
+        is_available: true,
+        balance_infos: [{ currency: "USD", total_balance: String(balance) }],
+      })(url);
+    };
+    const bridge = async (session) => {
+      const pi = fakePi();
+      pi.appendEntry = (customType, data) => session.append({ type: "custom", customType, data });
+      await activate(pi);
+      return { pi, ctx: { ...fakeCtx(["deepseek"]), sessionManager: session } };
+    };
+    await fn({ file, first, bridge });
+  });
+}
+
+test("an idle refresh never hides an answer another process wrote", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+  await withSharedSession(async ({ file, first, bridge }) => {
+    // A second process opens the session while the first is still running.
+    const second = openSession(file);
+    const { pi, ctx } = await bridge(second);
+    await pi.fire("session_start", ctx);
+    await pendingSnapshot();
+    assert.equal(quotaEntries(second).length, 1);
+
+    first.append(message("assistant", "final answer"));
+    t.mock.timers.tick(5 * 60_000);
+    await pendingSnapshot();
+
+    assert.deepEqual(texts(openSession(file)), ["question", "final answer"]);
+
+    // Once this process owns the tail again, the reading it held back lands.
+    second.append(message("user", "follow-up"));
+    t.mock.timers.tick(5 * 60_000);
+    await pendingSnapshot();
+    assert.equal(quotaEntries(second).length, 2);
+    await pi.fire("session_shutdown");
+  });
+});
+
+test("an answer written while the first snapshot is fetched stays on the branch", async () => {
+  await withSharedSession(async ({ file, first, bridge }) => {
+    const { pi, ctx } = await bridge(openSession(file));
+    const answer = "long answer ✓ ".repeat(20_000);
+    const fetched = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      first.append(message("assistant", answer));
+      return fetched(url);
+    };
+    await pi.fire("session_start", ctx);
+    await pendingSnapshot();
+    // Compared by length: a failure must not print the whole answer.
+    assert.deepEqual(texts(openSession(file)).map((text) => text.length), [8, answer.length]);
+    await pi.fire("session_shutdown");
+  });
+});
+
+test("a rewound session still records quota on its own branch", async () => {
+  await withSharedSession(async ({ file, first, bridge }) => {
+    const answer = first.append(message("assistant", "answer"));
+    first.append(message("user", "abandoned"));
+    first.rewindTo(answer);
+    const { pi, ctx } = await bridge(first);
+    await pi.fire("session_start", ctx);
+    await pendingSnapshot();
+    assert.deepEqual(texts(openSession(file)), ["question", "answer"]);
+    assert.equal(quotaEntries(first).length, 1);
+    await pi.fire("session_shutdown");
+  });
+});
+
+test("a session pi has not written yet still records quota", async () => {
+  await withSharedSession(async ({ file, bridge }) => {
+    fs.rmSync(file);
+    const { pi, ctx } = await bridge({
+      getSessionFile: () => file,
+      getEntry: () => undefined,
+      append: (entry) => (ctx.appended = entry),
+    });
+    await pi.fire("session_start", ctx);
+    await pendingSnapshot();
+    assert.equal(ctx.appended?.customType, ENTRY_TYPE);
+    await pi.fire("session_shutdown");
+  });
+});

@@ -125,7 +125,8 @@ mode per pi session id in `~/.orbit-pi/workflow.json` (a map), and the bundled
 the write tools with `pi.setActiveTools`, default-deny MCP, custom, and orchestration
 tools, gate `bash` to conservative per-utility read-only policies on `tool_call`,
 and inject hidden guidance on `before_agent_start`; Build is the neutral default. The mode is also written into the session as an `orbit:workflow` entry so
-it survives resume and branch.
+it survives resume and branch; if another process moved the session on while this one was
+opening it, the entry is written with the next prompt instead (D10).
 
 **Rationale:** pi exposes no RPC command for active tools or the system prompt, so
 extension hooks are the only honest mechanism — the same call D1 made for access
@@ -166,7 +167,12 @@ them to non-secret UI state, and `crates/orbit-rpc/docs/quota-rpc.md` is the opt
 amounts cross the boundary — never a token, key, or account id.
 **Rationale:** the same reasoning as D7 — credential storage and refresh already live in pi, so
 a Rust re-implementation would fork the source of truth and risk leaking secrets into GPUI
-state. The extension path needs no pi patch and degrades to `unsupported` per provider (Gemini,
+state. A snapshot is also held back while the session file ends in an entry this pi process has
+never seen (`sessionMovedOn`): another process has written to the session, pi would append from
+its older in-memory tip, and since pi reopens a file at its last line the snapshot would hide
+those messages. The workflow extension (D8) applies the same check when a session opens. Messages
+sent to one session from two processes still fork it.
+The extension path needs no pi patch and degrades to `unsupported` per provider (Gemini,
 for example, has no account-quota API). **Residual:** coverage is per-provider and rate-limited.
 Every session process runs its own copy of the bridge, so reports are cached 60 s in
 `~/.orbit-pi/quota-cache.json` (0600, normalized reports only) and shared by all of them — any

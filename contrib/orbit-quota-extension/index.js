@@ -13,10 +13,13 @@
  *   { providers: [ { provider, kind, plan?, windows[], balances[], … } ] }
  *
  * A snapshot is appended only when it changes (ignoring fetch timestamps), so
- * a quiet account does not grow session files. Quota endpoints rate-limit
+ * a quiet account does not grow session files, and never while another process
+ * has moved the session on (`sessionMovedOn`). Quota endpoints rate-limit
  * aggressively, so refreshes are event-driven (session start, turn end) plus
  * a slow idle timer.
  */
+import fs from "node:fs";
+
 import {
   configureQuotaAuth,
   configureQuotaCache,
@@ -50,6 +53,60 @@ function fingerprint(data) {
 /** A stale activation context is expected during session switches. */
 function isStaleContext(error) {
   return String(error?.message ?? error).includes("This extension ctx is stale");
+}
+
+/** The last line of `file`, read from its end: session files reach many MB. */
+function lastLine(file) {
+  const fd = fs.openSync(file, "r");
+  try {
+    let start = fs.fstatSync(fd).size;
+    let tail = Buffer.alloc(0);
+    while (start > 0) {
+      const chunk = Buffer.alloc(Math.min(start, Math.max(tail.length, 64 * 1024)));
+      start -= chunk.length;
+      fs.readSync(fd, chunk, 0, chunk.length, start);
+      tail = Buffer.concat([chunk, tail]);
+      // The final byte is the newline that ends the last line.
+      const newline = tail.lastIndexOf("\n", -2);
+      if (newline >= 0) return tail.toString("utf8", newline + 1).trim();
+    }
+    return tail.toString("utf8").trim();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Whether another pi process has written to this session since this one last
+ * did: the file ends in an entry this process has never seen.
+ *
+ * pi keeps the branch tip in memory and appends without reading the file, but
+ * opening a session takes the file's last line as the tip. So with a session
+ * open in two processes (two Orbit instances, say), an entry appended here
+ * would hang off the older tip and, as the new last line, hide the messages
+ * the other process wrote. A rewind is not that: the last line is still known.
+ *
+ * The workflow extension carries the same check; each is installed on its own.
+ */
+export function sessionMovedOn(ctx) {
+  const manager = ctx?.sessionManager;
+  const file = manager?.getSessionFile?.();
+  if (!file) return false;
+  let line;
+  try {
+    line = lastLine(file);
+  } catch (error) {
+    // pi creates the file with the first reply; until then nobody else has it.
+    return error?.code !== "ENOENT";
+  }
+  if (!line) return false;
+  let entry;
+  try {
+    entry = JSON.parse(line);
+  } catch {
+    return true; // The other process is mid-write.
+  }
+  return entry.type !== "session" && !manager.getEntry(entry.id);
 }
 
 /**
@@ -152,6 +209,9 @@ export default async function activate(pi) {
       lastSnapshotAt = Date.now();
       const next = fingerprint(data);
       if (next === lastFingerprint) return;
+      // Not remembered as sent, so a later refresh records it once this
+      // process has written to the session again.
+      if (sessionMovedOn(current)) return;
       lastFingerprint = next;
       pi.appendEntry(ENTRY_TYPE, data);
     } catch (error) {
@@ -173,7 +233,9 @@ export default async function activate(pi) {
     // the previous one: the new session file has no entry yet.
     lastFingerprint = "";
     if (timer) clearInterval(timer);
-    timer = setInterval(() => void snapshot(), REFRESH_INTERVAL_MS);
+    timer = setInterval(() => {
+      inflight = snapshot();
+    }, REFRESH_INTERVAL_MS);
     timer.unref?.();
     // Detached: never make pi wait on quota before it answers the RPC that
     // opened the session. The entry lands moments later for Orbit's poll.
