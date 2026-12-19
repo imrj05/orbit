@@ -417,7 +417,7 @@ impl Render for CustomUi {
             .text_color(theme.text_muted)
             .child(icon(
                 "icons/keyboard.svg",
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 theme.text_muted,
             ))
             .child(SharedString::from(

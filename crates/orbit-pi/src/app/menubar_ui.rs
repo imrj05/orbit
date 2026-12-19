@@ -1496,7 +1496,7 @@ fn block_header(
                 .when(hidden, |mark| mark.opacity(HIDDEN_CARD_DIM))
                 .child(icon_dyn(
                     crate::model_selector::provider_icon(&report.provider),
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     provider_mark_color(&report.provider, &theme, theme.text_muted),
                 )),
         )

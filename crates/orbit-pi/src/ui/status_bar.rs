@@ -9,16 +9,17 @@
 
 use gpui::{
     div, px, AnyElement, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Stateful, Styled,
+    Styled,
 };
 
+use crate::motion::{Lift, LiftExt, Lifted};
 use crate::theme::{
     tokens::{ButtonSize, TextSize},
     Theme,
 };
 use crate::ui::button::button_frame;
 use crate::ui::icon::icon;
-use crate::ui::style::control::{ControlExt, PressedRamp, StatefulControlExt};
+use crate::ui::style::control::PressedRamp;
 
 /// The bar. Items keep their insertion order within each side.
 #[derive(Default)]
@@ -80,10 +81,10 @@ pub(crate) fn status_button(
     glyph: &'static str,
     label: impl Into<SharedString>,
     theme: &Theme,
-) -> Stateful<gpui::Div> {
+) -> Lifted {
     button_frame(div().id(id.into()), theme, ButtonSize::Default)
         .cursor_pointer()
-        .hover_quiet(theme)
+        .lift(theme, Lift::wash(theme))
         .pressed_state(theme, PressedRamp::Wash)
         .child(icon(
             glyph,

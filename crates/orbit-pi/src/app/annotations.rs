@@ -206,7 +206,7 @@ impl OrbitApp {
             .unwrap_or_default()
             .to_string();
         let tip = format!("{source}\n\n{}", annotation.quote.text);
-        let icon_w = IconSize::Small.px(&theme);
+        let icon_w = IconSize::Medium.px(&theme);
         let gap = DynamicSpacing::Base06.px(&theme);
         let remove_id = format!("annotation-remove-{ix}");
         let quote_line = div()

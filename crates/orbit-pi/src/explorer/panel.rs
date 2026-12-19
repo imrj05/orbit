@@ -21,6 +21,7 @@ use gpui::{
 use super::ops;
 use super::tree::{self, Row, StatusBadge, TreeIndex};
 use super::walk;
+use crate::motion::{Lift, LiftExt};
 use crate::composer::ComposerInput;
 use crate::git;
 use crate::platform;
@@ -37,8 +38,9 @@ use crate::ui::menu::menu_hint;
 use crate::ui::popover::PopoverExt;
 use crate::ui::popover::{dropdown_below, DropdownAlign};
 use crate::ui::prelude::{
-    anchored_popover_at, context_menu_entry, context_menu_separator,
-    context_menu_surface, empty_state, file_badge, file_glyph, icon, nerd_font_family, ControlExt, EmptyFill, TipExt, };
+    anchored_popover_at, context_menu_entry, context_menu_separator, context_menu_surface,
+    empty_state, file_badge, file_glyph, icon, nerd_font_family, EmptyFill, TipExt,
+};
 use crate::ui::resize::{resize_handle, ResizeAxis, ResizeLook};
 use crate::ui::style::surface::SurfaceExt;
 use crate::ui::tree::{TreeNode, TreeRow, TreeRowState};
@@ -1355,10 +1357,11 @@ impl ProjectPanel {
                     .border_1()
                     .border_color(theme.hairline_subtle())
                     .overflow_hidden()
-                    .text_size(TextSize::Small.px(&theme))
+                    // The filter matches the names it filters.
+                    .text_size(TextSize::Default.px(&theme))
                     .child(icon(
                         "icons/search.svg",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         theme.text_muted,
                     ))
                     .child(div().flex_1().min_w_0().child(self.filter.clone()))
@@ -1397,7 +1400,7 @@ impl ProjectPanel {
         } else if let Some(error) = &self.error {
             empty_state(
                 theme,
-                "icons/stop.svg",
+                "icons/circle-x.svg",
                 &tr!("explorer.load_error"),
                 Some(error.as_str()),
                 EmptyFill::Full,
@@ -1469,7 +1472,7 @@ impl ProjectPanel {
             .gap(DynamicSpacing::Base06.px(&theme))
             .child(icon(
                 icon_path,
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 theme.text_muted,
             ));
         if !entry.dir.is_empty() {
@@ -1560,7 +1563,7 @@ impl ProjectPanel {
                     &row.path,
                     dark,
                     nerd.as_ref(),
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     fallback,
                 ),
             }
@@ -1770,8 +1773,8 @@ fn menu_row(
     )
     .cursor_pointer()
     // The keyboard cursor reads as the pointer's hover.
-    .when(highlighted, |row| row.bg(theme.hover_wash()))
-    .hover_state(&theme)
+    .lift(&theme, Lift::wash(&theme))
+    .cursor(highlighted, theme.hover_wash())
     .on_click(listener)
     .child(icon(
         icon_path,
@@ -1800,7 +1803,7 @@ fn loading_state(theme: &Theme) -> AnyElement {
         .gap(DynamicSpacing::Base08.px(theme))
         .child(crate::ui::prelude::spinner(
             "explorer-loading",
-            IconSize::Small.px(theme),
+            IconSize::Medium.px(theme),
             theme.text_muted,
             *theme,
         ))
@@ -1874,6 +1877,9 @@ impl Render for ProjectPanel {
                     .w_full()
                     .bg(theme.surface)
                     .overflow_hidden()
+                    // A dock runs the card's full height: it owns the
+                    // bottom-right corner (D31).
+                    .round_card_corners(&theme, crate::ui::style::surface::corners::dock())
                     .dock_card(
                         &theme,
                         crate::ui::style::surface::PaneEdge::Leading,

@@ -2400,7 +2400,7 @@ fn validate_stash_index(index: usize) -> Result<()> {
 pub fn git_stash_list_script(target: &RemoteTarget) -> Result<String> {
     target.validate()?;
     Ok(format!(
-        "set -u\nprintf '%s\\n' '{GIT_STASH_STARTED}'\ncd -- {dir} 2>/dev/null || exit 0\ncommand -v git >/dev/null 2>&1 || exit 0\n[ \"$(git rev-parse --is-inside-work-tree 2>/dev/null)\" = true ] || exit 0\nexport GIT_OPTIONAL_LOCKS=0\ngit stash list --format='%gd%x1f%gs' 2>/dev/null\n",
+        "set -u\nprintf '%s\\n' '{GIT_STASH_STARTED}'\ncd -- {dir} 2>/dev/null || exit 0\ncommand -v git >/dev/null 2>&1 || exit 0\n[ \"$(git rev-parse --is-inside-work-tree 2>/dev/null)\" = true ] || exit 0\nexport GIT_OPTIONAL_LOCKS=0\ngit stash list --format='%gd%x1f%gs%x1f%cr%x1f%H' 2>/dev/null\n",
         dir = shell_quote(&target.dir),
     ))
 }
@@ -2487,7 +2487,7 @@ pub fn git_history_script(
         args.push_str(&format!(" -i --grep={}", shell_quote(grep)));
     }
     args.push_str(&format!(" --max-count={limit} --skip={skip}"));
-    args.push_str(" --format='%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%D'");
+    args.push_str(" --format='%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%D%x1f%at'");
     if let Some(path) = path.filter(|value| !value.trim().is_empty()) {
         if !is_repo_path(path) {
             bail!("`{path}` is not a repository-relative path");
@@ -3546,6 +3546,15 @@ mod tests {
         let stashes = run(&git_stash_list_script(&target).unwrap(), None);
         assert!(stashes.contains(GIT_STASH_STARTED));
         assert!(stashes.contains("stash@{0}\u{1f}"), "{stashes}");
+        let entry = stashes.lines().find(|line| line.starts_with("stash@")).unwrap();
+        let hash = entry.rsplit('\u{1f}').next().unwrap();
+        let rev = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["rev-parse", "stash@{0}"])
+            .output()
+            .unwrap();
+        assert_eq!(hash, String::from_utf8_lossy(&rev.stdout).trim(), "{stashes}");
         assert!(!repo.join("untracked.txt").exists(), "untracked files are stashed too");
         let applied = run(&git_stash_script(&target, "apply", 0).unwrap(), None);
         assert!(applied.contains("ok apply"), "{applied}");

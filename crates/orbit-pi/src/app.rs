@@ -31,7 +31,7 @@ use std::{
 
 use base64::Engine as _;
 use gpui::{
-    anchored, deferred, div, img, linear_color_stop, linear_gradient, point, prelude::*, px,
+    anchored, deferred, div, img, point, prelude::*, px,
     relative, uniform_list, Anchor, AnchoredPositionMode, Animation, AnimationExt, AnyElement, App,
     ClickEvent, ClipboardItem, Context, DragMoveEvent, ElementId, Entity, ExternalPaths,
     FocusHandle, Focusable, FontWeight, Hsla, Image, ImageSource, IntoElement, ListAlignment,
@@ -84,7 +84,7 @@ use crate::workflow::WorkflowMode;
 use crate::workspace_mark::{self, WorkspaceMark};
 use crate::workspace_picker::{WorkspaceEntry, WorkspacePicker};
 
-const SIDEBAR_DEFAULT_W: f32 = 272.;
+const SIDEBAR_DEFAULT_W: f32 = 300.;
 // Keep the wordmark (now with its own lead past the traffic lights), the window
 // buttons and the titlebar controls clear at minimum width: 80 clearance + 12
 // lead + 60 wordmark + 8 gap + 106 controls + 6 edge pad = 272.
@@ -231,6 +231,7 @@ struct ParkedSession {
     /// otherwise show nothing — and a stale restore would show messages pi
     /// already delivered. Drain keeps it current while parked.
     queue: PendingQueue,
+    queue_images: QueueImageGuard,
     /// When this session was last parked; drives idle TTL reaping.
     parked_at: Instant,
 }
@@ -264,6 +265,40 @@ struct RetryDetail {
 pub(crate) struct QueuedMessage {
     pub(crate) lane: QueueLane,
     pub(crate) index: usize,
+}
+
+/// pi's queue snapshots contain text, not images or message IDs. A rebuild
+/// cannot be lossless until pi drains the queue after accepting image sends.
+#[derive(Default)]
+struct QueueImageGuard {
+    in_flight: HashSet<String>,
+    may_have_images: bool,
+}
+
+impl QueueImageGuard {
+    fn blocks_rebuild(&self) -> bool {
+        self.may_have_images || !self.in_flight.is_empty()
+    }
+
+    fn observe(&mut self, event: &Event) {
+        match event {
+            Event::Response { id, success, .. } if self.in_flight.remove(id) => {
+                self.may_have_images |= *success;
+            }
+            // Earlier empty snapshots (and even settle) may cross a newer
+            // submit. They retire acknowledged images, never in-flight IDs.
+            Event::QueueUpdate { value }
+                if ["steering", "followUp"]
+                    .iter()
+                    .all(|lane| value[*lane].as_array().is_some_and(Vec::is_empty)) =>
+            {
+                self.may_have_images = false;
+            }
+            Event::AgentSettled { .. } => self.may_have_images = false,
+            Event::ProcessExited => *self = Self::default(),
+            _ => {}
+        }
+    }
 }
 
 /// The queued message currently open in the queue bar's inline editor, with
@@ -348,7 +383,14 @@ pub(crate) enum RightDock {
 pub(crate) use crate::ui::dialog::{ModalFocus, ReturnFocus};
 
 pub struct OrbitApp {
+    /// The window and header line the traffic lights were last placed on, so
+    /// they move only when the line does.
+    #[cfg(target_os = "macos")]
+    traffic_lights_at: Option<(gpui::WindowId, gpui::Pixels)>,
     client: Option<PiClient>,
+    // New Session opens the editor before the process and RPC are ready.
+    new_task_spawn: Option<gpui::Task<()>>,
+    new_task_request: Option<String>,
     /// The app-control relay host paired with `client`: created with a local
     /// pi, moved with it into and out of `ParkedSession`, and dropped (which
     /// revokes every grant) whenever the client is dropped or replaced.
@@ -504,6 +546,7 @@ pub struct OrbitApp {
     /// (and echoed by `clear_queue`). While the agent runs, messages sent from
     /// the composer are queued as follow-ups and shown here until delivered.
     queue: PendingQueue,
+    queue_images: QueueImageGuard,
     /// A `clear_queue` was sent as part of Escape; restore the returned text
     /// into the composer when the response arrives (docs' interactive-Esc).
     restore_queue_on_clear: bool,
@@ -783,6 +826,9 @@ pub struct OrbitApp {
     /// context.
     sidebar_search: Entity<ComposerInput>,
     sidebar_query: String,
+    /// The attention queue narrowing the session list, if any (`attention.rs`).
+    /// A transient view like the search, never persisted.
+    sidebar_attention: Option<attention::AttentionQueue>,
     /// Show numbered session shortcuts while the platform modifier is held.
     sidebar_shortcut_hints: bool,
     _sidebar_search_sub: Subscription,
@@ -830,6 +876,10 @@ pub struct OrbitApp {
     /// opens): the activation observer that gates notifications, and the
     /// window-closed observer that clears that gate.
     _window_watchers: Vec<Subscription>,
+    /// Debug builds only: keeps the keystroke interceptor that stamps input
+    /// latency for the frame recorder (`perf.rs`).
+    #[cfg(debug_assertions)]
+    _perf_input: Subscription,
     /// The main window's last *settled* frame (#131): one that held still for
     /// the debounce. It is what `window.json` holds, and the only frame a
     /// zoom may take as its restore frame. `None` until a window registers.
@@ -1305,12 +1355,15 @@ pub struct OrbitApp {
     child_logs: HashMap<PathBuf, crate::subagent_log::ChildLog>,
     /// Whether the Git page replaces the chat area.
     git_open: bool,
+    git_sidebar_visible: bool,
     /// The full-page Git panel (tabs + commit bar).
     git_panel: Entity<GitPanel>,
     /// Whether the Usage page replaces the chat area.
     usage_open: bool,
     /// The Usage page: analytics over pi's own session store.
     usage: Entity<UsagePage>,
+    /// Today's spend for the sidebar footer, read apart from the Usage index.
+    today_spend: crate::usage::today::TodaySpend,
     /// Custom providers read from `~/.pi/agent/models.json` (cached; reloaded
     /// when the Providers page opens, on Refresh, and after a save/remove).
     custom_providers: Vec<CustomProvider>,
@@ -2072,6 +2125,14 @@ impl OrbitApp {
             mentions::AutocompleteState::default(),
         ));
         let prompt_history = crate::composer::PromptHistory::shared();
+        // Debug builds only: the frame recorder measures keystroke-to-paint, so
+        // it needs the moment a key arrived. An app-level interceptor is the one
+        // hook that sees every keystroke before dispatch resolves it; the
+        // recorder ignores the stamp unless a capture is running. `gpui` keeps
+        // the subscription by the `true` its wrapper returns — returning false
+        // would unregister the interceptor, not consume the keystroke.
+        #[cfg(debug_assertions)]
+        let perf_input = cx.intercept_keystrokes(|_, _, _| crate::perf::note_input());
         let input = cx.new(|cx| {
             ComposerInput::new(cx)
                 .with_placeholder_key("composer.placeholder")
@@ -2287,7 +2348,6 @@ impl OrbitApp {
             )
         });
         let workspace = sessions::canonical_workspace_path(&workspace);
-        let workspace_logo = crate::workspace_logo::load(&workspace);
         let extensions = BundledExtensions::install();
         // Teach the installed pi's RPC mode the capabilities Orbit uses
         // (custom UI, quota, auth) before spawning it. Best-effort and cached
@@ -2482,7 +2542,10 @@ impl OrbitApp {
         });
         // Full-page Git panel (Changes / History / Graph).
         let git_panel = cx.new(GitPanel::new);
-        // Usage analytics over pi's own session store.
+        // Usage analytics over pi's own session store. It is deliberately not
+        // warmed here: on a large store the scan walks every session file and
+        // keeps a parsed copy of each, growing the process while the user sits
+        // in a chat (#228). The first visit to Usage starts it.
         let usage = cx.new(UsagePage::new);
         // Right dock — the workspace file tree. A row click routes to the app,
         // which opens the Files surface; the panel stays viewer-agnostic.
@@ -2708,6 +2771,8 @@ impl OrbitApp {
         });
         let mut app = Self {
             client,
+            new_task_spawn: None,
+            new_task_request: None,
             #[cfg(target_os = "macos")]
             computer,
             #[cfg(target_os = "macos")]
@@ -2737,6 +2802,8 @@ impl OrbitApp {
             wallpaper_library_watcher: None,
             wallpaper_library_started: false,
             wallpaper_library_generation: 0,
+            #[cfg(target_os = "macos")]
+            traffic_lights_at: None,
             sidebar_list: ListState::new(0, ListAlignment::Top, px(44.)),
             sidebar_visible: true,
             right_dock_slot: RightDock::None,
@@ -2761,6 +2828,7 @@ impl OrbitApp {
             thinking_label: "…".into(),
             busy: false,
             queue: PendingQueue::default(),
+            queue_images: QueueImageGuard::default(),
             restore_queue_on_clear: false,
             queue_replaced: false,
             queue_edit: None,
@@ -2797,7 +2865,7 @@ impl OrbitApp {
                 .then(Instant::now),
             current_title: None,
             current_workspace: Some(workspace),
-            workspace_logo,
+            workspace_logo: None,
             branch: None,
             branch_fetch: 0,
             git_activity: crate::git_activity::Activity::default(),
@@ -2868,6 +2936,7 @@ impl OrbitApp {
             _settings_search_sub: settings_search_sub,
             sidebar_search: sidebar_search.clone(),
             sidebar_query: String::new(),
+            sidebar_attention: None,
             sidebar_shortcut_hints: false,
             _sidebar_search_sub: sidebar_search_sub,
             layout_name,
@@ -2898,6 +2967,8 @@ impl OrbitApp {
             awaiting_review: HashMap::new(),
             activate_window_pending: false,
             _window_watchers: Vec::new(),
+            #[cfg(debug_assertions)]
+            _perf_input: perf_input,
             window_state: None,
             window_state_pending: None,
             window_state_save: None,
@@ -3095,9 +3166,14 @@ impl OrbitApp {
             right_dock_scroll: ScrollHandle::new(),
             child_logs: HashMap::new(),
             git_open: false,
+            git_sidebar_visible: false,
             git_panel: git_panel.clone(),
             usage_open: false,
             usage: usage.clone(),
+            // Tests must not read the developer's own sessions.
+            today_spend: crate::usage::today::TodaySpend::new(
+                (!cfg!(test)).then(sessions::sessions_dir),
+            ),
             custom_providers: Vec::new(),
             custom_providers_error: None,
             provider_auth: HashMap::new(),
@@ -3375,8 +3451,10 @@ impl OrbitApp {
                 });
             }));
         });
-        // Warm the store scan at launch so the page is instant when opened.
-        app.usage.update(cx, |page, cx| page.open(cx));
+        // Do not warm the usage store scan at launch: on a large session store
+        // it walks every file and keeps a parsed copy, growing the process
+        // while nobody is looking at Usage (#228). `open_usage` scans on the
+        // first visit instead.
         app.refresh_account_map();
 
         // The theme observer above only fires on a *change*; the first sync
@@ -3396,6 +3474,7 @@ impl OrbitApp {
         // is open, and every listed project gets its branch for the sidebar's
         // metadata line.
         app.refresh_branch_status(cx);
+        app.refresh_workspace_logo(cx);
         app.refresh_sidebar_branches(cx);
         // Check for a newer pi in the background; a newer release installs
         // itself through pi's own updater (see `pi_update_ui`).
@@ -3625,7 +3704,6 @@ impl OrbitApp {
         // share one identity (`/tmp` and `/private/tmp` are not two folders).
         let cwd = sessions::canonical_workspace_path(&cwd);
         persist_last_workspace(&cwd);
-        self.workspace_logo = crate::workspace_logo::load(&cwd);
         // A different workspace may belong to a different repository; the
         // cached worktree root (used for name/path resolution) must not leak
         // across, and an in-flight list for the previous workspace must not
@@ -3633,6 +3711,7 @@ impl OrbitApp {
         self.worktree_repo_root = None;
         self.worktree_fetch = self.worktree_fetch.wrapping_add(1);
         self.current_workspace = Some(cwd.clone());
+        self.refresh_workspace_logo(cx);
         if self.settings_open && self.settings_section == SettingsSection::GitAccounts {
             self.refresh_git_accounts_for_workspace(cx);
         }
@@ -3640,6 +3719,32 @@ impl OrbitApp {
         // `@` ranks the new tree; start the walk now rather than on the first
         // keystroke, so the menu is not briefly empty after a folder switch.
         self.invalidate_index(true, cx);
+    }
+
+    /// Find the current workspace's mark off-thread: the search walks the
+    /// project and reads its icons. The sidebar's copy stands in meanwhile, so
+    /// a listed project does not blink through the folder glyph.
+    fn refresh_workspace_logo(&mut self, cx: &mut Context<Self>) {
+        let Some(cwd) = self.current_workspace.clone() else {
+            self.workspace_logo = None;
+            return;
+        };
+        self.workspace_logo = self.sidebar_logos.get(&cwd).cloned();
+        cx.spawn(async move |this, cx| {
+            let target = cwd.clone();
+            let logo = cx
+                .background_executor()
+                .spawn(async move { crate::workspace_logo::load(&cwd) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                // Another folder was picked while this one was searched.
+                if app.current_workspace.as_ref() == Some(&target) {
+                    app.workspace_logo = logo;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Push the workspace / session / turn context the Review pane and the
@@ -5084,6 +5189,7 @@ enum SettingsSelect {
 // wiring. Rendering and feature-specific logic live in child modules; they
 // are descendants of `app`, so they reach private fields/methods directly.
 mod annotations;
+mod attention;
 mod ask;
 mod auth_prompt;
 mod bug_report_ui;
@@ -5242,6 +5348,8 @@ mod sidebar_placeholder_tests;
 mod sidebar_remove_tests;
 #[cfg(test)]
 mod sidebar_review_tests;
+#[cfg(test)]
+mod sidebar_attention_tests;
 #[cfg(test)]
 mod sidebar_search_tests;
 #[cfg(test)]

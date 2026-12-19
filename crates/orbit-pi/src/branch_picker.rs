@@ -11,6 +11,7 @@ use gpui::{
     Subscription, Window,
 };
 
+use crate::motion::{Lift, LiftExt};
 use crate::ui::button::{Button, ButtonVariant};
 use crate::composer::ComposerInput;
 use crate::git::BranchEntry;
@@ -22,9 +23,7 @@ use crate::ui::field::search_field;
 use crate::ui::field::TextField;
 use crate::ui::popover::{popover_picker, PopoverExt};
 use crate::ui::prelude::text_width;
-use crate::ui::prelude::{
-    icon, picker_entry, picker_header, ControlExt, PressedRamp, StatefulControlExt,
-};
+use crate::ui::prelude::{icon, picker_entry, picker_header, PressedRamp};
 
 const POPOVER_W: f32 = 320.;
 /// Branch rows visible before the list scrolls.
@@ -387,11 +386,10 @@ impl Render for BranchPicker {
                 .h(px(row_h(&theme)))
                 .flex_none()
                 .cursor_pointer()
+                .when(selected, |row| row.bg(theme.selected_wash()))
+                .lift(&theme, Lift::wash(&theme).only_if(!selected))
+                .cursor(highlighted, theme.selected_wash())
                 .pressed_state(&theme, PressedRamp::Wash)
-                .when(selected || highlighted, |row| {
-                    row.bg(theme.selected_wash())
-                })
-                .when(!selected && !highlighted, |row| row.hover_state(&theme))
                 .on_hover({
                     let this = this.clone();
                     move |hovering, _, cx| {
@@ -535,10 +533,10 @@ impl Render for BranchPicker {
                     .border_t_1()
                     .border_color(theme.hairline())
                     .child(
-                        picker_entry(div(), &theme)
+                        picker_entry(div().id("branch-create"), &theme)
                             .h(picker::entry_height(&theme))
                             .cursor_pointer()
-                            .hover_state(&theme)
+                            .lift(&theme, Lift::state(&theme))
                             .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::begin_create))
                             .child(icon(
                                 "icons/plus.svg",

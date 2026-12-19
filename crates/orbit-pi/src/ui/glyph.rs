@@ -23,8 +23,8 @@ pub(crate) enum TileLook {
     /// A 28px neutral raised square inside a hairline: the leading mark of a
     /// two-line picker or legend row. It never carries an accent, so the row's
     /// own selection stays the one accent mark (the One Accent Rule). 28px
-    /// matches the sidebar's session chips, so HugeIcons with small artwork in
-    /// their 24×24 box (the thinking level "minimal" is a dot) still read.
+    /// matches the sidebar's session chips, so icons with small artwork in
+    /// their 24×24 box (the thinking level "minimal" lights one short bar) still read.
     Raised,
     /// A square washed with the danger role: the media of a confirmation,
     /// where the destructive consequence is the whole point. Larger than the

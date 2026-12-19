@@ -28,6 +28,21 @@ X11 and Wayland event-loop changes.
 - `src/window.rs`: scale the marker’s sigma from logical points to device
   pixels in `paint_quad`.
 
+### Borders
+
+- `src/window.rs`: `snap_border_widths` keeps a border's fractional device
+  pixel value instead of rounding it and clamping every non-zero stroke up to
+  one device pixel. Both quad shaders already antialias the inner edge
+  (`saturate(antialias_threshold - inner_sdf)` in
+  `gpui_platform_apple/src/shaders.metal` and the same SDF in
+  `gpui_renderer_d3d11`'s `shaders.hlsl`), so a sub-pixel width paints as
+  partial coverage. Layout is deliberately untouched: `src/taffy.rs` still snaps
+  stroke widths, so element geometry stays on whole device pixels and only the
+  painted ring goes sub-pixel. Without this patch `FrameExt::frame_half`'s
+  0.2pt frame renders the same as 0.5pt on a 2x display. Check by comparing a
+  0.2pt frame with `px(0.5)` on a Retina display: the thinner one is fainter and
+  softer-edged, and no edge drops out at fractional positions.
+
 ### Text
 
 - `src/text_system.rs`, `src/text_system/line_layout.rs`: replace the scalar
@@ -57,6 +72,13 @@ X11 and Wayland event-loop changes.
 - `src/app/test_context.rs` and `src/window.rs`: finish deferred draws inside
   `VisualTestContext::draw` before its arena is cleared. Otherwise the refresh
   dereferences stale popover elements.
+
+### Hover groups
+
+- `src/elements/div.rs`: make `Interactivity::group` and
+  `Interactivity::group_hover_style` public. `orbit-pi`'s `motion/group.rs`
+  reads a control's group name and replaces a child's one-frame group style
+  with the control's own fade. No behaviour changes in GPUI itself.
 
 ### Windows linking
 

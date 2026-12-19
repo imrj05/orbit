@@ -20,9 +20,7 @@ use crate::theme::{
     Theme,
 };
 use crate::ui::button::IconButton;
-use crate::ui::chip::{Badge, BadgeFill};
 use crate::motion::Hover;
-use crate::ui::style::control::press;
 
 type CloseHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -115,6 +113,8 @@ impl IntoElement for NavigationItem {
                 }
             },
         )
+        .pressed()
+        .into_any_element()
     }
 }
 
@@ -234,7 +234,7 @@ impl Tab {
             .cursor_pointer()
             .text_size(TextSize::Small.px(theme))
             .text_color(ink);
-        let el = press(el)
+        let el = el
             .children(self.glyph)
             .child(
                 div()
@@ -250,16 +250,10 @@ impl Tab {
             .children((self.count > 0).then(|| {
                 // Quiet in both states: the label already carries the tab's
                 // emphasis, the number only says how much is behind it.
-                Badge::new(
-                    count_label(self.count),
-                    if active {
-                        theme.text_secondary
-                    } else {
-                        theme.text_muted
-                    },
-                    BadgeFill::Solid(theme.overlay),
-                )
-                .render(theme)
+                div()
+                    .text_size(TextSize::XSmall.px(theme))
+                    .text_color(theme.text_muted)
+                    .child(count_label(self.count))
             }))
             .children(self.dirty.then(|| {
                 div()

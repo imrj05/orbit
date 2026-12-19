@@ -339,7 +339,7 @@ impl Render for ComputerBadge {
         });
         let stop = Button::new("computer-badge-stop", ButtonVariant::Danger)
             .size(ButtonSize::Default)
-            .icon("icons/stop.svg")
+            .icon("icons/stop-square.svg")
             .label(tr!("computer_use.badge_stop"))
             .on_click(&theme, move |_, _, cx| {
                 stop.update(cx, |app, cx| app.stop_full_control_from_badge(cx))
@@ -389,7 +389,7 @@ impl Render for ComputerBadge {
             .font_family(theme::ui_font_family())
             .child(icon(
                 "icons/monitor.svg",
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 theme.accent_text,
             ))
             .child(

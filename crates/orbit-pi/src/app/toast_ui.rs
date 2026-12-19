@@ -45,7 +45,12 @@ impl OrbitApp {
 
     /// Dismiss one card: the click handler for the whole card (and its ×).
     pub(super) fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.toasts.dismiss(id) {
+        let changed = if theme::reduce_motion(cx) {
+            self.toasts.dismiss(id)
+        } else {
+            self.toasts.leave(id, Instant::now())
+        };
+        if changed {
             cx.notify();
         }
     }
@@ -273,6 +278,22 @@ impl OrbitApp {
         // bare TTL, with no fade grace).
         if reduce_motion {
             return card.into_any_element();
+        }
+        // Dismissed: the same fade as a lapsed card, from the click.
+        if let Some(left) = toast.leaving {
+            return card
+                .with_animation(
+                    ElementId::Name(format!("toast-leave-{id}").into()),
+                    Animation::new(crate::toast::FADE),
+                    move |card, _| {
+                        card.opacity(crate::toast::exit_opacity(
+                            left.elapsed(),
+                            Duration::ZERO,
+                            crate::toast::FADE,
+                        ))
+                    },
+                )
+                .into_any_element();
         }
         // Entrance uses wall time even under the pointer. The fade uses the
         // held clock, so releasing mid-fade never restarts at full opacity.

@@ -359,7 +359,7 @@ impl OrbitApp {
                 } else {
                     "icons/github.svg"
                 },
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 theme.text_muted,
             ))
             .child(
@@ -1711,7 +1711,7 @@ impl OrbitApp {
                     .gap(DynamicSpacing::Base06.px(&theme))
                     .child(spinner(
                         "worktree-op-spinner",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         theme.text_muted,
                         theme,
                     ))
@@ -1865,7 +1865,7 @@ impl OrbitApp {
                                             .h(picker::entry_height(&theme))
                                             .flex_none()
                                             .cursor_pointer()
-                                            .hover_state(&theme)
+                                            .lift(&theme, Lift::state(&theme))
                                             .child(icon(
                                                 "icons/folder-open.svg",
                                                 context_menu::ICON.px(&theme),
@@ -2098,7 +2098,7 @@ impl OrbitApp {
                         .gap(DynamicSpacing::Base08.px(&theme))
                         .child(icon(
                             "icons/info.svg",
-                            IconSize::Small.px(&theme),
+                            IconSize::Medium.px(&theme),
                             theme.text_muted,
                         ))
                         .child(
@@ -2265,7 +2265,8 @@ impl OrbitApp {
                 let menu_this = this.clone();
                 let path_for_menu = path.clone();
                 let row_menu = menu_open.clone();
-                IconButton::new(
+                let held = row_menu.is_some();
+                let button = IconButton::new(
                     ElementId::Name(format!("worktree-more-{}", path.to_string_lossy()).into()),
                     "icons/more.svg",
                 )
@@ -2278,10 +2279,22 @@ impl OrbitApp {
                     });
                 })
                 .relative()
+                .children(
+                    row_menu.map(|menu| worktree_row_menu(&menu, worktree, theme, menu_this)),
+                );
                 // Revealed on row hover, or while its menu is open.
-                .opacity(if row_menu.is_some() { 1.0 } else { 0.0 })
-                .group_hover("worktree-row", |style| style.opacity(1.))
-                .children(row_menu.map(|menu| worktree_row_menu(&menu, worktree, theme, menu_this)))
+                if held {
+                    button.into_any_element()
+                } else {
+                    crate::motion::follow_group(
+                        div(),
+                        "worktree-row",
+                        crate::motion::Follow::Reveal,
+                    )
+                    .flex_none()
+                    .child(button)
+                    .into_any_element()
+                }
             });
         crate::motion::hover(
             row,
@@ -2624,14 +2637,14 @@ impl OrbitApp {
                         .gap(DynamicSpacing::Base08.px(&theme))
                         .cursor_pointer()
                         .when(selected, |row| row.bg(theme.selected_wash()))
-                        .hover_state(&theme)
+                        .lift(&theme, Lift::state(&theme))
                         .child(icon(
                             if selected {
                                 "icons/check.svg"
                             } else {
                                 "icons/branch.svg"
                             },
-                            IconSize::Small.px(&theme),
+                            IconSize::Medium.px(&theme),
                             if selected {
                                 theme.accent_text
                             } else {
@@ -3732,7 +3745,13 @@ impl OrbitApp {
     /// control. Present in a repository in every state — at the main checkout
     /// it names the project, and inside a worktree it names that worktree.
     /// Absent outside a repository.
-    pub(super) fn work_in_chip(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    ///
+    /// `opens_below` says where the menu has room: the new-task composer's
+    /// header sits at the top of the composer, so its menu hangs below the
+    /// chip; the session status row sits under the composer, so its menu
+    /// rises above. Opening upward from the header pushed a ~330px menu to
+    /// the top of the window, far from the chip that opened it.
+    pub(super) fn work_in_chip(&self, opens_below: bool, cx: &Context<Self>) -> Option<AnyElement> {
         let label = self.work_in_label()?;
         let theme = *theme::get(cx);
         let open = self.work_in_menu_open;
@@ -3745,30 +3764,38 @@ impl OrbitApp {
             Some(crate::working_folder::Location::Broken(_)) => "icons/alert-circle.svg",
             None => "icons/monitor.svg",
         };
-        Some(
+        let chip = ChipButton::new("status-work-in", ChipStyle::Quiet)
+            .selector("status-work-in")
+            .icon(icon_path)
+            .label(label.clone())
+            .label_max_w(px(120.))
+            .label_tip(label)
+            .tip(tr!("working_folder.title"))
+            .open(open)
+            .on_mouse_up(&theme, cx.listener(Self::on_work_in_trigger_click));
+        let popup = self.work_in_popup(opens_below, cx);
+        Some(if opens_below {
+            // The menu hangs from the chip's bottom-right corner, so it grows
+            // back into the composer from the header's trailing edge.
+            div()
+                .relative()
+                .child(chip)
+                .children(popup)
+                .into_any_element()
+        } else {
             div()
                 .flex()
                 .flex_col()
                 .items_start()
-                .children(self.work_in_popup(cx))
-                .child(
-                    ChipButton::new("status-work-in", ChipStyle::Quiet)
-                        .selector("status-work-in")
-                        .icon(icon_path)
-                        .label(label.clone())
-                        .label_max_w(px(120.))
-                        .label_tip(label)
-                        .tip(tr!("working_folder.title"))
-                        .open(open)
-                        .on_mouse_up(&theme, cx.listener(Self::on_work_in_trigger_click)),
-                )
-                .into_any_element(),
-        )
+                .children(popup)
+                .child(chip)
+                .into_any_element()
+        })
     }
 
     /// The "Work in" popover, while open: this device's working folder, then
     /// one row per configured remote host.
-    pub(super) fn work_in_popup(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn work_in_popup(&self, opens_below: bool, cx: &Context<Self>) -> Option<AnyElement> {
         if !self.work_in_menu_open {
             return None;
         }
@@ -3834,7 +3861,10 @@ impl OrbitApp {
                 app.menu_dismissed_at.arm();
                 app.close_work_in_menu(window, cx);
             }))
-            .child(picker_header(tr!("working_folder.title"), &theme))
+            // No "Work in" title (quiet chrome, D32): the chip that opened
+            // the picker already says it, and "This device" — the first
+            // section label — starts the list. Two stacked headings read
+            // as chrome before the first choice.
             .child(list);
         // No "starts a new task there" note: in a session the picker lists
         // only the place the task runs in, and on the new-task page there is
@@ -3843,11 +3873,18 @@ impl OrbitApp {
         // The flyout is the picker's sibling, not its child: the picker's
         // surface clips to its rounded rectangle, which would cut it off.
         let flyout = self.work_in_flyout(&theme, cx);
-        Some(crate::ui::popover::column_menu(
-            div().child(popup).children(flyout),
-            "anchored_popover-in-9",
-            &theme,
-        ))
+        let menu = div().child(popup).children(flyout);
+        Some(if opens_below {
+            crate::ui::popover::dropdown_below(
+                crate::ui::popover::DropdownAlign::End,
+                crate::theme::tokens::popover::MENU_OFFSET,
+                menu,
+                "anchored_popover-in-9",
+                &theme,
+            )
+        } else {
+            crate::ui::popover::column_menu(menu, "anchored_popover-in-9", &theme)
+        })
     }
 
     /// The "Existing worktrees" flyout: a search field over the repository's
@@ -3950,8 +3987,8 @@ impl OrbitApp {
             theme,
         )
         .debug_selector(move || format!("work-in-worktree-{ix}"))
-        .when(highlighted, |entry| entry.bg(theme.selected_wash()))
-        .when(!highlighted, |entry| entry.hover_state(theme))
+        .lift(theme, Lift::wash(theme))
+        .cursor(highlighted, theme.selected_wash())
         .on_mouse_move(move |_, _, cx| {
             hover
                 .update(cx, |app, cx| {
@@ -4125,8 +4162,8 @@ impl OrbitApp {
                 .debug_selector(move || format!("work-in-row-{ix}"))
                 // Only the highlight fills a row; the place in force is said
                 // by its check and Medium ink, not by a second filled slab.
-                .when(highlighted, |row| row.bg(theme.selected_wash()))
-                .when(!highlighted, |row| row.hover_state(theme))
+                .lift(theme, Lift::wash(theme))
+                .cursor(highlighted, theme.selected_wash())
                 // Scrolling rows under a stationary pointer must not change
                 // the keyboard highlight or trigger a rebuild. Moving onto
                 // another row puts the flyout away.
@@ -4169,7 +4206,14 @@ impl OrbitApp {
                         },
                     )
                     .icon(icon_path, theme.text_muted)
-                    .weight(FontWeight::MEDIUM);
+                    // Normal weight at rest, Medium for the place in force
+                    // and the highlight — the folder picker's ramp. Every
+                    // row at Medium read as a wall of headings.
+                    .weight(if selected || highlighted {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    });
                     if let Some(detail) = detail {
                         body = body.detail(detail);
                         if mono {
@@ -4368,13 +4412,13 @@ fn worktree_markers(worktree: &Worktree, theme: Theme) -> AnyElement {
     if worktree.locked {
         row = row.child(icon(
             "icons/lock.svg",
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_secondary,
         ));
     } else if worktree.prunable {
         row = row.child(icon(
             "icons/circle-x.svg",
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.error,
         ));
     } else if worktree.is_main {

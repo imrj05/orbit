@@ -84,3 +84,93 @@ fn windows_controls_left_align_at_the_edge() {
         }
     }
 }
+
+/// The OS window buttons, the sidebar toggle and history arrows, and the title
+/// (or Git's Back) are one row, so they share one centre line, with the
+/// sidebar open or collapsed and on the full-window Git page.
+#[gpui::test]
+fn the_header_row_shares_one_centre_line(cx: &mut gpui::TestAppContext) {
+    use crate::theme::{Theme, ThemeId};
+
+    let theme = Theme::for_id(ThemeId::Orbit);
+    cx.update(|cx| cx.set_global(theme));
+    let cx = cx.add_empty_window();
+    let app = cx.update(|_, cx| cx.new(OrbitApp::new));
+    // Not the arrangement another test saved, docks included.
+    cx.update(|_, cx| app.update(cx, |app, _| app.layout_restored = true));
+    let viewport = gpui::size(px(1280.), px(820.));
+    let line = view::header_center(&theme);
+
+    for (sidebar, git) in [(true, false), (false, false), (false, true)] {
+        cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                for dependency in &mut app.deps {
+                    dependency.installed = true;
+                }
+                app.setup_open = false;
+                app.sidebar_visible = sidebar;
+                app.git_open = git;
+            });
+            crate::motion::panel::settle(crate::motion::panel::SIDEBAR, sidebar);
+        });
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| {
+            app.clone().into_element()
+        });
+        let row: &[&str] = if git {
+            &["git-top-bar-leading"]
+        } else {
+            &["titlebar-controls", "top-bar-title"]
+        };
+        for id in row {
+            let bounds = cx
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("{id} is on screen"));
+            assert!(
+                (bounds.center().y - line).abs() <= px(0.5),
+                "{id} is off the header's centre line (sidebar {sidebar}, git {git})"
+            );
+        }
+        if !sidebar && !git {
+            let controls = cx.debug_bounds("titlebar-controls").unwrap();
+            let title = cx.debug_bounds("top-bar-title").unwrap();
+            assert_eq!(
+                title.left() - controls.right(),
+                px(view::TITLEBAR_TITLE_GAP),
+                "the title starts one gap past the controls"
+            );
+        }
+    }
+}
+
+/// The window opens with its lights already on the header line, and their last
+/// button ends before the app's own controls begin.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_window_opens_with_its_lights_on_the_header_line() {
+    use crate::theme::{Theme, ThemeId};
+
+    let line = view::header_center(&Theme::for_id(ThemeId::Orbit));
+    let lights = crate::platform::traffic_light_position(line);
+    assert_eq!(
+        crate::platform::titlebar_options().traffic_light_position,
+        Some(lights)
+    );
+    // Three 14px buttons, 23px apart.
+    let end = lights.x + px(23. * 2. + 14.);
+    assert!(end <= px(view::TRAFFIC_LIGHT_CLEARANCE));
+}
+
+/// Each toggle says whether its panel is open, and every glyph ships.
+#[test]
+fn the_panel_toggle_glyphs_follow_their_panels() {
+    use gpui::AssetSource as _;
+
+    for glyph in [view::sidebar_toggle_icon, view::side_panel_toggle_icon] {
+        let [shown, hidden] = [true, false].map(glyph);
+        assert_ne!(shown, hidden);
+        for path in [shown, hidden] {
+            let asset = crate::assets::Assets.load(path).unwrap();
+            assert!(asset.is_some(), "{path} is embedded");
+        }
+    }
+}

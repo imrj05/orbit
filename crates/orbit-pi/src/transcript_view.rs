@@ -45,6 +45,7 @@ use serde_json::Value;
 
 use orbit_rpc::MessageUsage;
 
+use crate::motion::{Lift, LiftExt, Lifted};
 use crate::ui::button::disclosure_toggle;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::agent_call_display::AgentCallDisplay;
@@ -67,7 +68,7 @@ use crate::ui::glyph::{icon_tile, TileLook};
 use crate::ui::popover::{popover_list, PopoverExt};
 use crate::ui::prelude::{
     anchored_popover_at, disclosure_chevron, file_badge, file_glyph, file_icon_tile,
-    icon_button_frame, nerd_font_family, picker_entry, press, ControlExt, TipExt, BUTTON_GROUP,
+    icon_button_frame, nerd_font_family, picker_entry, TipExt, BUTTON_GROUP,
 };
 use crate::ui::style::surface::{inspector_inner_radius, SurfaceExt};
 use crate::ui::banner::{Banner, BannerTone};
@@ -2015,14 +2016,15 @@ fn selection_menu_item(
         .h(picker::entry_height(&theme))
         .flex_none()
         // The keyboard cursor reads as the pointer's hover.
-        .when(highlighted, |item| item.bg(theme.hover_wash()))
+        .lift(&theme, Lift::state(&theme).only_if(enabled))
+        .cursor(highlighted, theme.hover_wash())
         .text_color(if enabled {
             theme.text_secondary
         } else {
             theme.text_muted
         })
         .when(enabled, |item| {
-            item.cursor_pointer().hover_state(&theme).on_mouse_down(
+            item.cursor_pointer().on_mouse_down(
                 MouseButton::Left,
                 move |_, window, cx| {
                     on_click(window, cx);
@@ -2943,7 +2945,7 @@ fn render_summary_card(row: &SummaryRow, paint: &RowPaint) -> AnyElement {
             header.rounded_b(inspector_inner_radius(&theme))
         })
         .cursor_pointer()
-        .hover_on_glass(&theme)
+        .lift(&theme, Lift::glass(&theme))
         .on_click({
             let expanded_turns = paint.expanded_turns.clone();
             let scroller = paint.scroller.clone();
@@ -3074,9 +3076,8 @@ fn render_user_bubble(message: &ChatMessage, paint: &RowPaint, cx: &gpui::App) -
                             .border_color(theme.hairline())
                             .overflow_hidden()
                             .bg(theme.surface_elevated)
-                            .when(opener.is_some(), |tile| {
-                                tile.cursor_pointer().hover_border(&theme)
-                            })
+                            .when(opener.is_some(), |tile| tile.cursor_pointer())
+                            .lift(&theme, Lift::edge(&theme).only_if(opener.is_some()))
                             .child(
                                 img(ImageSource::Image(image.clone()))
                                     .size_full()
@@ -3796,7 +3797,7 @@ fn render_activity_group(
             )
             .into_any_element(),
             ActivityGroupState::Failed => {
-                glyph("icons/stop.svg", IconSize::XSmall.px(&theme), theme.error)
+                glyph("icons/circle-x.svg", IconSize::XSmall.px(&theme), theme.error)
                     .into_any_element()
             }
         });
@@ -3863,6 +3864,7 @@ fn render_activity_group(
                     .debug_selector(move || format!("activity-toggle-keys-{ix}-{}", key.1))
                     .min_w_0()
                     .max_w_full()
+                    .lift(&theme, Lift::default())
                     .child(chip),
                 toggle,
             }
@@ -4146,7 +4148,7 @@ fn render_thinking_body(
                 .cursor_pointer()
                 .text_size(TextSize::Default.px(&theme))
                 .line_height(theme.ui_px(17.))
-                .hover_ink(&theme)
+                .lift(&theme, Lift::ink(&theme))
                 .child(thought_icon)
                 .child(
                     div()
@@ -4413,7 +4415,7 @@ fn render_ask_card(tool: &ToolCall, theme: Theme, key: (usize, usize)) -> AnyEle
         .line_height(BufferLineHeight::Standard.relative())
         .child(glyph(
             "icons/task.svg",
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_muted,
         ))
         .child(
@@ -4444,7 +4446,7 @@ fn render_ask_card(tool: &ToolCall, theme: Theme, key: (usize, usize)) -> AnyEle
         );
     } else if tool.failed {
         header = header.child(div().flex_1().flex().justify_end().child(glyph(
-            "icons/stop.svg",
+            "icons/circle-x.svg",
             IconSize::XSmall.px(&theme),
             theme.error,
         )));
@@ -4612,7 +4614,7 @@ type SubagentRowCloseFn = Rc<dyn Fn(&mut App) -> bool>;
 #[derive(IntoElement)]
 struct SubagentRowKeys {
     focus_id: SharedString,
-    row: gpui::Stateful<gpui::Div>,
+    row: Lifted,
     toggle: SubagentRowToggleFn,
     close: SubagentRowCloseFn,
 }
@@ -4663,7 +4665,7 @@ type ActivityToggleFn = Rc<dyn Fn(&mut App)>;
 struct ActivityToggleKeys {
     focus_id: SharedString,
     reveal: Option<(Theme, f32)>,
-    row: gpui::Stateful<gpui::Div>,
+    row: Lifted,
     toggle: ActivityToggleFn,
 }
 
@@ -4706,7 +4708,7 @@ impl RenderOnce for ActivityToggleKeys {
 /// `row` as an [`ActivityToggleKeys`] stop when it has something to fold;
 /// otherwise the plain row, which is no tab stop (nothing to activate).
 fn activity_keys(
-    row: gpui::Stateful<gpui::Div>,
+    row: Lifted,
     keys: Option<(SharedString, ActivityToggleFn)>,
 ) -> AnyElement {
     match keys {
@@ -4754,8 +4756,8 @@ pub(crate) fn subagent_status_mark(
         )
         .into_any_element(),
         Status::Done => glyph("icons/check.svg", size, theme.success).into_any_element(),
-        Status::Failed => glyph("icons/stop.svg", size, theme.error).into_any_element(),
-        Status::Aborted => glyph("icons/circle-x.svg", size, theme.text_muted).into_any_element(),
+        Status::Failed => glyph("icons/circle-x.svg", size, theme.error).into_any_element(),
+        Status::Aborted => glyph("icons/stop.svg", size, theme.text_muted).into_any_element(),
     }
 }
 
@@ -4867,7 +4869,7 @@ fn render_subagent_card(
             // The open child's row is the index to the log below it, so it
             // carries the selected fill (DESIGN.md §The State Contract).
             .when(open_child == Some(ix), |row| row.bg(theme.selected_wash()))
-            .hover_on_glass(&theme);
+            .lift(&theme, Lift::glass(&theme));
         // One activation, two consequences: open that child's log, and open
         // the card that holds it. Activating the open child closes both. The
         // pointer and the keyboard share this one path (§9.8).
@@ -4923,7 +4925,7 @@ fn render_subagent_card(
             child,
             pulse,
             ElementId::NamedInteger("subagent-spin".into(), id << 8 | ix as u64),
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme,
         );
         // A chain runs in order, so its rows carry their step number: the
@@ -5487,11 +5489,11 @@ pub(crate) fn render_subagent_panel(
             theme.success,
         ),
         Status::Failed => (
-            glyph("icons/stop.svg", IconSize::Medium.px(&theme), theme.error).into_any_element(),
+            glyph("icons/circle-x.svg", IconSize::Medium.px(&theme), theme.error).into_any_element(),
             theme.error,
         ),
         Status::Aborted => (
-            glyph("icons/circle-x.svg", IconSize::Medium.px(&theme), theme.text_muted)
+            glyph("icons/stop.svg", IconSize::Medium.px(&theme), theme.text_muted)
                 .into_any_element(),
             theme.text_muted,
         ),
@@ -6153,8 +6155,8 @@ fn subagent_report_section(
         // wash fades in under the pointer, and once copied the success tint
         // holds through the hover instead of fighting it.
         let copied_wash = theme.success.opacity(0.10);
-        let copy = crate::motion::hover(
-            press(copy),
+        let copy = crate::motion::fade(
+            copy,
             format!("copy-subagent-report-{}-{}-{section}", key.0, key.1),
             &theme,
             if copied {
@@ -6162,7 +6164,8 @@ fn subagent_report_section(
             } else {
                 Hover::wash_in(theme.overlay_strong)
             },
-        );
+        )
+        .pressed();
         let mut section_el = div()
             .w_full()
             .min_w_0()
@@ -6180,6 +6183,8 @@ fn subagent_report_section(
             )
             .child(div().w_full().min_w_0().child(render_markdown_document(
                 &cap_chars(report, DETAIL_TEXT_CAP),
+                key.0,
+                section as u64,
                 theme,
             )));
         // The card keeps the whole report; the parent model got a prefix.
@@ -6428,7 +6433,7 @@ fn render_activity_card(
                     row.rounded_b(inspector_inner_radius(&theme))
                 })
                 .when(has_detail, |row| row.cursor_pointer())
-                .hover_on_glass(&theme)
+                .lift(&theme, Lift::glass(&theme))
                 .when(is_command, |row| {
                     let mut row = row
                         .h(DynamicSpacing::Base40.px(&theme))
@@ -6511,7 +6516,7 @@ fn render_activity_card(
                                 path,
                                 dark,
                                 nerd,
-                                IconSize::Small.px(&theme),
+                                IconSize::Medium.px(&theme),
                                 file_badge(path, theme),
                             ));
                         }
@@ -6606,7 +6611,7 @@ fn render_activity_card(
                 })
                 .when(error_strip, |row| {
                     row.child(glyph(
-                        "icons/stop.svg",
+                        "icons/circle-x.svg",
                         IconSize::XSmall.px(&theme),
                         theme.error,
                     ))
@@ -6729,7 +6734,7 @@ fn render_tool_error_strip(tool: &ToolCall, round_bottom: bool, theme: Theme) ->
         .gap(DynamicSpacing::Base06.px(&theme))
         .flex_none()
         .child(glyph(
-            "icons/stop.svg",
+            "icons/circle-x.svg",
             IconSize::XSmall.px(&theme),
             theme.error,
         ))
@@ -7218,12 +7223,13 @@ fn render_detail_section(
     } else {
         Hover::wash_in(theme.overlay_strong)
     };
-    let copy_button = crate::motion::hover(
-        press(copy_button),
+    let copy_button = crate::motion::fade(
+        copy_button,
         format!("copy-section-{}-{}-{section}", key.0, key.1),
         &theme,
         hover,
-    );
+    )
+    .pressed();
     // The label sits in the row's flow, not floated over it: a long
     // (translated) section label truncates before it instead of running
     // underneath. Its slot is reserved at rest, so the fade never shifts
@@ -7250,13 +7256,16 @@ fn render_detail_section(
         .child(if shell {
             let id = SharedString::from(format!("shell-copy-{}-{}-{section}", key.0, key.1));
             ActivityToggleKeys {
-                row: div().id(id.clone()).child(copy_button),
+                row: div()
+                    .id(id.clone())
+                    .lift(&theme, Lift::default())
+                    .child(copy_button),
                 focus_id: id,
                 reveal: Some((theme, label_to)),
                 toggle: copy_action,
             }.into_any_element()
         } else {
-            copy_button
+            copy_button.into_any_element()
         });
     let hovered_sections_for_event = hovered_sections.clone();
     let mut section_hasher = DefaultHasher::new();
@@ -8278,7 +8287,7 @@ fn usage_metric_row(
         .gap(DynamicSpacing::Base06.px(&theme))
         .child(glyph(
             icon_path,
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_muted,
         ))
         .child(
@@ -9643,7 +9652,7 @@ fn paragraph_text_live(
                     links,
                     Some(scope),
                 )
-                .with_marks(marks, theme.accent_text, IconSize::Small.px(&theme)),
+                .with_marks(marks, theme.accent_text, IconSize::Medium.px(&theme)),
             )
             .into_any_element()
     } else {
@@ -9750,7 +9759,7 @@ impl AlertKind {
         match self {
             Self::Note | Self::Important | Self::Warning => "icons/info.svg",
             Self::Tip => "icons/spark.svg",
-            Self::Caution => "icons/stop.svg",
+            Self::Caution => "icons/alert-circle.svg",
         }
     }
 
@@ -10336,7 +10345,19 @@ fn render_prose(
 /// Render a standalone markdown document — a skill's `SKILL.md` body — with
 /// the transcript's block renderer and no transcript-specific state, so the
 /// two surfaces can never drift.
-pub(crate) fn render_markdown_document(text: &str, theme: Theme) -> impl IntoElement + use<> {
+///
+/// `ix` and `id_namespace` identify the document among the ones sharing a
+/// parent in this frame, exactly as they identify a transcript message. Every
+/// block id is derived from the pair, so two documents given the same pair
+/// compute the same element ids — which GPUI rejects as duplicate
+/// accessibility nodes ("Duplicate a11y node id") as soon as a screen reader
+/// is attached.
+pub(crate) fn render_markdown_document(
+    text: &str,
+    ix: usize,
+    id_namespace: u64,
+    theme: Theme,
+) -> impl IntoElement + use<> {
     let copied: CopiedSections = Rc::new(RefCell::new(HashMap::new()));
     let expanded: ExpandedBlocks = Rc::new(RefCell::new(HashSet::new()));
     // Not collapsible: the page has no persistent fold state for a document
@@ -10344,8 +10365,8 @@ pub(crate) fn render_markdown_document(text: &str, theme: Theme) -> impl IntoEle
     // a broken affordance.
     render_prose(
         text,
-        0,
-        0,
+        ix,
+        id_namespace,
         theme,
         copied,
         expanded,
@@ -10796,7 +10817,7 @@ fn render_alert(
                 .flex()
                 .items_center()
                 .gap(DynamicSpacing::Base08.px(&theme))
-                .child(glyph(kind.icon(), IconSize::Small.px(&theme), color))
+                .child(glyph(kind.icon(), IconSize::Medium.px(&theme), color))
                 .child(
                     div()
                         .text_size(TextSize::Small.px(&theme))
@@ -11086,6 +11107,8 @@ fn render_code_block(
             .w_full()
             .h(px(30.))
             .px(DynamicSpacing::Base12.px(&theme))
+            // The card ends here; a rectangle clip squares its lower corners.
+            .rounded_b(inspector_inner_radius(&theme))
             .border_t_1()
             .border_color(theme.hairline())
             .flex()
@@ -11323,6 +11346,8 @@ fn render_mermaid_block(
         .min_w_0()
         .h(px(30.))
         .px(DynamicSpacing::Base12.px(&theme))
+        // The card ends here; a rectangle clip squares its lower corners.
+        .rounded_b(inspector_inner_radius(&theme))
         .border_t_1()
         .border_color(theme.hairline())
         .flex()
@@ -11792,7 +11817,7 @@ pub(crate) fn render_changed_files(
                     path,
                     theme.mode == ThemeMode::Dark,
                     nerd,
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     file_badge(path, theme),
                 ))
                 .child(
@@ -11852,7 +11877,7 @@ pub(crate) fn render_changed_files(
         .gap(DynamicSpacing::Base08.px(&theme))
         .child(glyph(
             "icons/file-diff.svg",
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_muted,
         ))
         .child(
@@ -11918,6 +11943,9 @@ pub(crate) fn render_changed_files(
                 "changed-files-toggle".into(),
                 message_ix as u64,
             ))
+            // The card ends here, and GPUI clips to a rectangle: without the
+            // inner radius the hover wash squares off the card's lower corners.
+            .rounded_b(inspector_inner_radius(&theme))
             .h(px(34.))
             .px(px(14.))
             .flex()
@@ -11974,7 +12002,7 @@ fn toggle_index(set: &Rc<RefCell<HashSet<usize>>>, ix: usize) {
     }
 }
 
-/// The leading glyph for a tool card — a HugeIcons stroke-rounded SVG from
+/// The leading glyph for a tool card — a Tabler Icons outline SVG from
 /// `assets/icons/tools/`. Tools are grouped by the kind of work so a turn
 /// scans by shape: explore (read/search/find/list), mutate (edit/write),
 /// execute (bash), delegate (task/skill/mcp/web), and a wrench fallback so
@@ -12139,7 +12167,7 @@ fn computer_tool_line(name: &str, args: Option<&Value>) -> Option<String> {
 /// kind's tint once it settles (see `work_tint`).
 fn activity_badge(icon: &'static str, tone: Hsla, theme: &Theme) -> gpui::Div {
     icon_tile(
-        glyph(icon, IconSize::Small.px(theme), tone),
+        glyph(icon, IconSize::Medium.px(theme), tone),
         TileLook::Tinted(tone),
         theme,
     )
@@ -12159,7 +12187,7 @@ fn activity_glyph(icon: &'static str, tone: Hsla, theme: &Theme) -> gpui::Div {
 }
 
 fn activity_glyph_size(theme: &Theme) -> Pixels {
-    IconSize::Small.px(theme)
+    IconSize::Medium.px(theme)
 }
 
 /// One row height for thoughts and tool calls inside an activity group, so
@@ -13883,6 +13911,8 @@ mod tests {
             fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
                 div().w(px(360.)).child(render_markdown_document(
                     "```mermaid\ngraph TD\n  A[Ask] --> B{Ready?}\n  B -->|yes| C[Ship]\n  B -->|no| A\n```",
+                    0,
+                    0,
                     theme::Theme::for_id(theme::ThemeId::Orbit),
                 ))
             }
@@ -18650,6 +18680,8 @@ mod tests {
                     .debug_selector(|| "list-doc".to_string())
                     .child(render_markdown_document(
                         "- **edit / write** — the change as a diff (reuse `src/diff_view.rs` and the paint-only lexer in `highlight.rs`), with the file path and a one-line summary.\n- **todo** — the checklist with its state.",
+                        0,
+                        0,
                         theme::Theme::for_id(theme::ThemeId::Orbit),
                     ))
             }
@@ -18731,6 +18763,8 @@ mod tests {
                     .debug_selector(|| "image-doc".to_string())
                     .child(render_markdown_document(
                         self.0,
+                        0,
+                        0,
                         theme::Theme::for_id(theme::ThemeId::Orbit),
                     ))
             }

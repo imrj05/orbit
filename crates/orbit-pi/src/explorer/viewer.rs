@@ -314,9 +314,11 @@ pub fn is_image(path: &str) -> bool {
     )
 }
 
-/// The GPUI decoder for an image path, if any. `.ico`/`.avif` are recognized
-/// by consumers but not decodable by gpui, so they fall through to the binary
-/// notice rather than failing a decode.
+/// The GPUI decoder for an image path, if any. `.avif` is recognized by
+/// consumers but not decodable by gpui, so it falls through to the binary
+/// notice rather than failing a decode. `.ico` is decodable (the pinned gpui
+/// enables the `image` crate's ico feature), which is what makes a web
+/// `favicon.ico` usable as a project mark.
 pub(crate) fn image_format(path: &Path) -> Option<ImageFormat> {
     let name = path
         .file_name()
@@ -330,6 +332,7 @@ pub(crate) fn image_format(path: &Path) -> Option<ImageFormat> {
         Some("bmp") => Some(ImageFormat::Bmp),
         Some("tiff") => Some(ImageFormat::Tiff),
         Some("svg") => Some(ImageFormat::Svg),
+        Some("ico") => Some(ImageFormat::Ico),
         _ => None,
     }
 }
@@ -1203,7 +1206,7 @@ impl FileViewer {
         if let Some(error) = &content.error {
             return empty_state(
                 theme,
-                "icons/stop.svg",
+                "icons/circle-x.svg",
                 &tr!("explorer.read_error"),
                 Some(error.as_str()),
                 EmptyFill::Grow,
@@ -1239,7 +1242,7 @@ impl FileViewer {
                             .mx_auto()
                             .p(DynamicSpacing::Base20.px(&theme))
                             .child(crate::transcript_view::render_markdown_document(
-                                &text, theme,
+                                &text, 0, 0, theme,
                             )),
                     )
                     .into_any_element()
@@ -1407,7 +1410,7 @@ fn loading_state(theme: &Theme) -> AnyElement {
         .gap(DynamicSpacing::Base08.px(theme))
         .child(crate::ui::prelude::spinner(
             "viewer-loading",
-            IconSize::Small.px(theme),
+            IconSize::Medium.px(theme),
             theme.text_muted,
             *theme,
         ))

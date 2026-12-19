@@ -459,7 +459,7 @@ impl OrbitApp {
             .text_size(button::label_size(ButtonSize::Compact).px(&theme))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
-            .hover_dimmed()
+            .lift(&theme, Lift::dimmed())
             .tooltip({
                 let label = label.clone();
                 move |_, cx| cx.new(|_| Tooltip::new(label.clone())).into()
@@ -622,7 +622,7 @@ impl OrbitApp {
                 .group(BUTTON_GROUP)
                 .raised(theme.action, &theme)
                 .cursor_pointer()
-                .hover_action(&theme)
+                .lift(&theme, Lift::action(&theme))
                 .pressed_state(&theme, PressedRamp::Action)
                 .tooltip(move |_, cx| cx.new(|_| Tooltip::new(label.clone())).into())
                 .on_mouse_up(MouseButton::Left, move |_, _, cx| {

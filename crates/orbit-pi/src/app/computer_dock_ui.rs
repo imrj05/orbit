@@ -745,7 +745,7 @@ impl OrbitApp {
             actions = actions.child(
                 Button::new("computer-dock-stop", ButtonVariant::Danger)
                     .size(ButtonSize::Default)
-                    .icon("icons/stop.svg")
+                    .icon("icons/stop-square.svg")
                     .label(tr!("computer_dock.stop"))
                     .tip(tr!("computer_dock.stop_tip"))
                     .on_click(&theme, move |_, _, cx| {
@@ -958,10 +958,23 @@ impl OrbitApp {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(theme.scrim_media())
+                // The tint and the card fade apart, as in `modal_scrim`.
+                .child(crate::motion::enter(
+                    div().absolute().inset_0().bg(theme.scrim_media()),
+                    "computer-enlarged-scrim-in",
+                    &theme,
+                    crate::theme::tokens::Motion::Interaction,
+                    None,
+                ))
                 .p(DynamicSpacing::Base32.px(&theme))
                 .flex()
-                .child(card)
+                .child(crate::motion::enter(
+                    card,
+                    "computer-enlarged-in",
+                    &theme,
+                    crate::theme::tokens::Motion::Layout,
+                    None,
+                ))
                 .into_any_element(),
         )
     }

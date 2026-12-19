@@ -20,12 +20,10 @@ use gpui::{
     ListAlignment, ListOffset, ListScrollEvent, ListState, Pixels,
 };
 
+use crate::motion::{Lift, LiftExt};
 use crate::theme::tokens::{ButtonSize, Radius, StyledExt};
 use crate::theme::Theme;
-use crate::ui::prelude::{
-    button_frame, icon_button_frame, ControlExt, PressedRamp, StatefulControlExt, TipExt,
-    BUTTON_GROUP,
-};
+use crate::ui::prelude::{button_frame, icon_button_frame, PressedRamp, TipExt, BUTTON_GROUP};
 use crate::ui::style::surface::SurfaceExt;
 
 const LIST_OVERDRAW: f32 = 400.0;
@@ -465,7 +463,7 @@ fn render_jump_button(state: MessageScrollerState, theme: Theme) -> impl IntoEle
                 .rounded_full()
                 .tip(tr!("message_scroller.jump_to_latest"))
                 .cursor_pointer()
-                .hover_state(&theme)
+                .lift(&theme, Lift::state(&theme))
                 .pressed_state(&theme, PressedRamp::Wash)
                 .on_click(move |_, _, cx| {
                     state.scroll_to_end();
@@ -572,8 +570,8 @@ mod tests {
         let (clear, end) = fade_stops(plain);
         assert_eq!(clear.a, 0., "the near stop is fully cleared");
         assert_eq!(
-            end, plain.background,
-            "no wallpaper: the canvas is the page"
+            end, plain.surface,
+            "no wallpaper: the workspace card's fill is the page, not the window canvas"
         );
 
         let page: gpui::Hsla = gpui::Rgba {

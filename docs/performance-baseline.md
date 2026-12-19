@@ -39,16 +39,16 @@ Because gpui 0.2.2 has no `#[gpui::bench]` and the headless test window's
 `draw()` is a no-op, frame cost can only be measured in the real app. A **debug
 build** carries a sampler (`crates/orbit-pi/src/perf.rs`):
 
-1. Run `cargo run -p orbit-pi` (debug builds only — the module is behind
+1. Run `bacon run` (debug builds only — the module is behind
    `#[cfg(debug_assertions)]`, and a release binary carries neither the hook nor
    the chord). On launch the terminal should say
    `perf: frame sampler ready — ⌘⌥P starts a capture`. **If that line is missing,
    the binary you are running does not contain the sampler** — it is a release or
    a stale build, and no keypress will help.
 
-   **No-keypress path:** `ORBIT_PERF=10 cargo run -p orbit-pi` records for ten
-   seconds from launch and files the report by itself. Use it when the chord is
-   the suspect rather than the sampler.
+   **No-keypress path:** `ORBIT_PERF=10 bacon run` records for ten seconds from
+   launch and files the report by itself. Use it when the chord is the suspect
+   rather than the sampler.
 2. Press **⌘⌥P** to start. A toast confirms; the chord is deliberately outside the
    command registry, so it never appears in the palette or the Shortcuts page.
 3. Drive the interaction you want measured — scroll a long transcript, drag a
@@ -69,12 +69,27 @@ different causes and they look identical otherwise:
 | `sampler: last seen …` but no rows | the app ran with the sampler; the chord or the sampling is the problem |
 | rows present | it worked |
 
-**What it measures.** The interval between frames the app actually produced, in
-milliseconds: mean, p50, p95, p99, max. **It does not force frames** — no
-`request_animation_frame` is issued, so a still window produces no samples. Gaps
-longer than 250 ms are dropped as idle time, so the percentiles describe work
-rather than waiting. A capture with no frames reports nothing rather than a
-fabricated zero.
+**What it measures.** Three series, because they answer different questions:
+
+* **Frame intervals** the app actually produced, in ms: mean, p50, p95, p99, max.
+  **It does not force frames** — no `request_animation_frame` is issued, so a
+  still window produces no samples. A gap longer than **100 ms** is left out of
+  this series as idle time, so the percentiles describe work rather than waiting.
+* **Keystroke to paint** (`key p95` / `key max`): from a key arriving at the
+  app-level interceptor to the next frame it produced. **No idle filter**, so a
+  quarter-second of queue work while someone types shows up as a 250 ms number
+  instead of silently vanishing. The wait is measured from the *first* key
+  pressed inside a frame. A capture with no typing reports a dash, not a zero.
+* **Longest stall**: the biggest gap over that 100 ms threshold. It is reported
+  on its own line rather than mixed into the frame percentiles, so a regression
+  hidden by the idle filter is still visible.
+
+A capture with no frames reports nothing rather than a fabricated zero.
+
+**Pointer latency is not measured.** Scroll and drag latency would need a
+paint-phase window listener, and `Render::render` runs in prepaint. The stall
+column is the closest available answer for a scroll — say "the stall was 300 ms",
+not "scroll latency was 300 ms".
 
 **What it means.** Compare against the frame budget: 8.33 ms at 120 Hz, 16.67 ms
 at 60 Hz. A p95 above the budget is visible jank. Because the numbers come from
@@ -308,6 +323,63 @@ While a capture runs, the top bar carries a **`REC · 128`** chip counting the
 frames sampled. It exists because a capture that samples nothing writes no
 report — the difference between "the chord did not fire", "no frames arrived" and
 "it worked" has to be visible *while* it is happening, not discovered afterwards.
+
+## Foreground cost of one heartbeat's burst (2026-12-15)
+
+A plan to "bound RPC burst work per tick" needs a number for what a burst
+costs on the UI thread first. `coalesce_tool_updates` merges tool-output updates
+and nothing else, so every streamed text delta in a drain is applied in that one
+tick. Measured on the app's own dev profile (`orbit-pi` at `opt-level = 0`):
+
+| Deltas in one drain | Total | Per delta |
+| --: | --: | --: |
+| 100 | 0.28 ms | 2.8 µs |
+| 1,000 | 0.34 ms | 0.3 µs |
+| 4,000 | 1.31 ms | 0.3 µs |
+
+```sh
+cargo test -p orbit-pi --bin orbit-pi burst_cost -- --ignored --nocapture
+```
+
+**Reading it:** 4,000 deltas — four times the burst the plan worried about —
+cost 1.3 ms of the 16.7 ms frame, and the per-delta cost is flat, so the work is
+linear and small. What a burst actually costs is the *one* paint at the end,
+which renders the grown message once regardless of whether it arrived as one
+delta or a thousand. That number is the sampler's, and it does not scale with
+delta count.
+
+**Conclusion:** bounding foreground work per tick would buy under 1.5 ms in the
+worst case measured and would add cross-tick state to `apply_events`, where
+`execution` and the queue guard are order-sensitive. Not worth it on this
+evidence.
+
+### The reopen question
+
+Skipping the row-height remeasure when the authoritative snapshot matches the
+disk preview was the other proposed optimization. Two numbers and one structural
+fact argue against it:
+
+| Case | Time |
+| -- | --: |
+| 1,000-row snapshot, first load | 2.09 ms |
+| The same snapshot again | 1.05 ms |
+
+```sh
+cargo test -p orbit-pi --bin orbit-pi reopen_cost -- --ignored --nocapture
+```
+
+The parse side is already about a millisecond, so the cost this would remove is
+not in the model. And the two payloads are not equal: the preview comes from
+`sessions::read_messages_payload` on the session file, the authoritative one from
+pi's `get_messages`. An identity check on the raw snapshot would therefore
+almost never fire on the case it was designed for, while costing a pass over the
+same bytes on every load. Comparing parsed rows instead needs a fingerprint that
+`ChatMessage` does not have (`PartialEq` is absent) and that would be paid for on
+every load to protect a remeasure whose cost has never been measured.
+
+**Conclusion:** ship nothing here until a `bacon run` capture shows the reopen
+remeasure in a frame number. The instrument for that now exists (`key p95`,
+`stall`).
 
 ## Unmeasured, and why
 

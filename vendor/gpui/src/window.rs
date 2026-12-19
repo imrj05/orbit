@@ -4038,7 +4038,24 @@ impl Window {
 
     #[inline]
     fn snap_border_widths(&self, edges: Edges<Pixels>) -> Edges<ScaledPixels> {
-        edges.map(|e| self.snap_stroke(*e))
+        // ORBIT PATCH: border widths keep their fractional device-pixel value.
+        //
+        // Upstream clamps every non-zero stroke up to one device pixel so a
+        // thin stroke cannot vanish, which also makes 0.2pt and 0.5pt the same
+        // line on a 2x display. The quad shader antialiases *both* edges of a
+        // border (`saturate(antialias_threshold - inner_sdf)` in
+        // gpui_platform_apple/shaders.metal, the same SDF in the D3D11
+        // renderer), so a sub-pixel width paints as partial coverage instead of
+        // needing the clamp. Layout is untouched: `taffy.rs` still snaps stroke
+        // widths, so element geometry stays on whole device pixels.
+        let scale_factor = self.scale_factor();
+        edges.map(|e| {
+            ScaledPixels(if e.0 == 0.0 {
+                0.0
+            } else {
+                (e.0 * scale_factor).max(0.0)
+            })
+        })
     }
 
     /// Floors the near edge and ceils the far edge, producing a strict superset of the raw region.
@@ -5528,7 +5545,22 @@ impl Window {
             return;
         }
 
-        let plain_border = quad.corner_radii == Corners::default()
+        // ORBIT PATCH: a plain border is decomposed into four solid rectangles,
+        // and a rectangle narrower than one device pixel covers no pixel centre,
+        // so it paints nothing at all. Only take that path when the border is a
+        // whole number of device pixels; a sub-pixel border keeps the shaped
+        // path, where the shader antialiases its inner edge.
+        let widths = quad.border_widths;
+        let whole_device_pixels = [
+            widths.top.0,
+            widths.right.0,
+            widths.bottom.0,
+            widths.left.0,
+        ]
+        .iter()
+        .all(|width| width.fract() == 0.0);
+        let plain_border = whole_device_pixels
+            && quad.corner_radii == Corners::default()
             && quad.border_style == BorderStyle::Solid
             && (!has_background || quad.border_color.is_opaque());
 

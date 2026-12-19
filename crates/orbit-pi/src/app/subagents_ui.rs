@@ -400,6 +400,11 @@ impl OrbitApp {
             // full-window wallpaper, the palette's surface otherwise.
             .bg(theme.panel_fill(theme.surface))
             .frosted_pane(&theme.for_page())
+            // The column runs the Settings card's full height, so it owns the
+            // card's left corners: GPUI clips the card to a rectangle, and a
+            // square fill (frosted over a wallpaper) printed over the curve.
+            // Concentric with the card's outline (D31).
+            .rounded_l(crate::ui::style::surface::inspector_inner_radius(&theme))
             .border_r_1()
             .border_color(theme.hairline())
             .flex()
@@ -451,7 +456,7 @@ impl OrbitApp {
             .gap_2p5()
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.selected_wash()))
-            .when(!selected, |row| row.hover_state(&theme))
+            .lift(&theme, Lift::state(&theme).only_if(!selected))
             .on_mouse_up(MouseButton::Left, {
                 let select = name.clone();
                 move |_, _, cx| {
@@ -474,7 +479,7 @@ impl OrbitApp {
                     .justify_center()
                     .child(icon(
                         "icons/task.svg",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         if !enabled {
                             theme.text_disabled
                         } else if selected {
@@ -1142,7 +1147,7 @@ impl OrbitApp {
             .rounded(Radius::Medium.px(theme))
             .cursor_pointer()
             .when(active, |row| row.bg(theme.selected_wash()))
-            .when(!active, |row| row.hover_state(theme))
+            .lift(theme, Lift::state(theme).only_if(!active))
             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
                 let action = action.clone();
                 this.update(cx, |app, cx| app.apply_subagent_action(action, cx));
@@ -1627,7 +1632,7 @@ impl OrbitApp {
             .gap_2p5()
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.selected_wash()))
-            .when(!selected, |row| row.hover_state(&theme))
+            .lift(&theme, Lift::state(&theme).only_if(!selected))
             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
                 this.update(cx, |app, cx| {
                     app.apply_subagent_action(SubagentAction::ShowLimits, cx)
@@ -1646,7 +1651,7 @@ impl OrbitApp {
                     .justify_center()
                     .child(icon(
                         "icons/settings.svg",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         if selected {
                             theme.text_primary
                         } else {

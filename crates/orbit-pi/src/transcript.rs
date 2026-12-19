@@ -6717,4 +6717,89 @@ mod debug_tests {
             "load_from collapsed the trail to one message!"
         );
     }
+
+    /// How much foreground work one heartbeat's burst actually is.
+    ///
+    /// `coalesce_tool_updates` merges tool-output updates and nothing else, so
+    /// a run that streams text applies every delta it drained in a single tick.
+    /// The question a "bound the burst per tick" change needs answered first is
+    /// what that costs, and the only honest way to answer it is to time it.
+    ///
+    /// Ignored on purpose: it prints a wall-clock number, which is a
+    /// measurement, not an assertion — a CI threshold on a loaded machine is a
+    /// flaky test. Run it directly:
+    ///
+    /// ```sh
+    /// cargo test -p orbit-pi --bin orbit-pi burst_cost -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "manual: cargo test -p orbit-pi --bin orbit-pi burst_cost -- --ignored --nocapture"]
+    fn burst_cost_one_heartbeat_of_deltas() {
+        for count in [100usize, 1000, 4000] {
+            let mut t = Transcript::new();
+            t.apply_event(&Event::MessageStart {
+                value: serde_json::json!({"role": "assistant", "content": ""}),
+            });
+            // A delta burst arrives coalesced-but-unmerged; apply what a drain
+            // would hand the loop, in order.
+            let batch: Vec<Event> = (0..count)
+                .map(|ix| Event::MessageUpdate {
+                    usage: None,
+                    assistant: Some(AssistantMessageEvent::TextDelta {
+                        delta: format!("word{ix} "),
+                    }),
+                })
+                .collect();
+            let started = std::time::Instant::now();
+            for event in coalesce_tool_updates(batch) {
+                t.apply_event(&event);
+            }
+            let elapsed = started.elapsed();
+            eprintln!(
+                "burst {count:>5} deltas: {:>8.2}ms total, {:>8.1}us per delta ({} rows)",
+                elapsed.as_secs_f64() * 1000.,
+                elapsed.as_secs_f64() * 1_000_000. / count as f64,
+                t.messages.borrow().len(),
+            );
+            assert_eq!(t.messages.borrow().len(), 1);
+        }
+    }
+
+    /// What a reopen costs before anything is painted, so the "identical
+    /// snapshot" idea can be judged on numbers: the parse happens twice, and
+    /// any identity check added in front of the remeasure has to be cheaper
+    /// than what it saves.
+    #[test]
+    #[ignore = "manual: cargo test -p orbit-pi --bin orbit-pi reopen_cost -- --ignored --nocapture"]
+    fn reopen_cost_an_identical_snapshot() {
+        let messages: Vec<serde_json::Value> = (0..1000)
+            .map(|ix| {
+                if ix % 2 == 0 {
+                    serde_json::json!({"role": "user", "content": format!("question {ix}")})
+                } else {
+                    serde_json::json!({
+                        "role": "assistant",
+                        "content": format!("answer {ix} with a paragraph of prose that wraps"),
+                    })
+                }
+            })
+            .collect();
+        let snapshot = serde_json::json!({ "messages": messages });
+
+        let mut t = Transcript::new();
+        let first = std::time::Instant::now();
+        t.load_from(&snapshot);
+        let first = first.elapsed();
+        let rows = t.messages.borrow().len();
+
+        let second = std::time::Instant::now();
+        t.load_from(&snapshot);
+        let second = second.elapsed();
+        eprintln!(
+            "reopen {rows} rows: first load {:>7.2}ms · identical load {:>7.2}ms",
+            first.as_secs_f64() * 1000.,
+            second.as_secs_f64() * 1000.,
+        );
+        assert_eq!(t.messages.borrow().len(), rows);
+    }
 }

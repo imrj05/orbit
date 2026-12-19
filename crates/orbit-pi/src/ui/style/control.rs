@@ -8,28 +8,18 @@
 //!
 //! A component (see `ui/`) uses these; a component never names a state colour.
 
+use crate::motion::Lift;
 use crate::theme::tokens::InteractionState;
 use crate::theme::Theme;
 use crate::ui::tooltip::Tooltip;
-use gpui::{AppContext, Hsla, InteractiveElement, SharedString, Styled};
+use gpui::{AppContext, Hsla, InteractiveElement, SharedString, Styled, px};
 
 /// Opacity of an action button while the pointer is down.
 ///
-/// GPUI 0.2.2 has no element transform (`Transformation` is SVG-only) and no
-/// CSS-style transitions, so the usual `scale(0.96)` press cannot be expressed
+/// GPUI has no element transform (`Transformation` is SVG-only), so the usual `scale(0.96)` press cannot be expressed
 /// on a `div`. This dim is its tactile stand-in — one value keeps filled,
 /// ghost, and danger buttons feeling identical under the finger.
 pub(crate) const PRESS_DIM: f32 = 0.85;
-
-/// Give an action button its shared press (`:active`) feedback. Call it around
-/// the finished, stateful element:
-///
-/// ```ignore
-/// press(div().id("save").cursor_pointer().hover(...)).child(label)
-/// ```
-pub(crate) fn press<T: gpui::StatefulInteractiveElement>(element: T) -> T {
-    element.active(|style| style.opacity(PRESS_DIM))
-}
 
 /// Attach Orbit's native tooltip to any interactive element.
 ///
@@ -55,177 +45,164 @@ impl<T: InteractiveElement> TipExt for T {}
 /// UI/UX Modernization epic routes existing call sites through this trait, so a
 /// surface that wants a hover no longer names `surface_hover` itself.
 ///
+/// Hover is a [`Lift`]: it fades, so it goes on with `.lift(…)` rather than as
+/// a style that swaps on one frame.
+///
 /// ```ignore
 /// button_frame(div().id("save"), &theme, ButtonSize::Default)
-///     .hover_state(&theme)
+///     .lift(&theme, Lift::state(&theme))
 ///     .child(label)
 /// ```
 pub(crate) trait ControlExt: InteractiveElement + Styled + Sized {
-    /// Hover: the contract's fill under primary ink. Replaces
-    /// `.hover(|s| s.bg(theme.surface_hover))` and its `raised` twins.
-    fn hover_state(self, theme: &Theme) -> Self {
-        let fill = InteractionState::Hover.fill(theme).expect("Hover fills");
-        let ink = InteractionState::Hover.control_ink(theme);
-        self.hover(move |style| style.bg(fill).text_color(ink))
-    }
-
-    /// Hover for a control that floats over a translucent surface or the
-    /// wallpaper (header chips, in-scroller affordances, glass trays). The
-    /// wash is ink at low alpha — `overlay_strong` — so what is behind the
-    /// control stays visible; `surface_hover` would paint an opaque slab.
-    fn hover_on_glass(self, theme: &Theme) -> Self {
-        let wash = InteractionState::Glass.glass_fill(theme);
-        self.hover(move |style| style.bg(wash))
-    }
-
-    /// Hover for a control painted on its own opaque `face`: the face lifts
-    /// one subtle step ([`Theme::face_hover`]) under primary ink, and stays
-    /// opaque on glass instead of turning into a see-through wash.
-    fn hover_face(self, theme: &Theme, face: gpui::Hsla) -> Self {
-        let fill = theme.face_hover(face);
-        let ink = InteractionState::Hover.control_ink(theme);
-        self.hover(move |style| style.bg(fill).text_color(ink))
-    }
-
-    /// [`Self::hover_face`] plus the strong hairline, for an outlined face.
-    fn hover_face_bordered(self, theme: &Theme, face: gpui::Hsla) -> Self {
-        let fill = theme.face_hover(face);
-        let edge = theme.border_strong;
-        self.hover(move |style| style.bg(fill).border_color(edge))
-    }
-
-    /// [`Self::hover_face`] for a face whose surface may be open: an open
-    /// control holds its face under the pointer, a closed one lifts it.
-    fn hover_face_open(self, theme: &Theme, face: gpui::Hsla, open: bool) -> Self {
-        let fill = if open { face } else { theme.face_hover(face) };
-        self.hover(move |style| style.bg(fill))
-    }
-
-    /// Hover for a field or track: the frame steps to `border_strong` and the
-    /// fill does not change. Used where the control is defined by its outline
-    /// — text fields, sliders, and segmented tracks.
-    fn hover_border(self, theme: &Theme) -> Self {
-        let edge = InteractionState::Hover
-            .border(theme)
-            .unwrap_or(theme.border_strong);
-        self.hover(move |style| style.border_color(edge))
-    }
-
-    /// Hover for a primary action: the fill steps to `action_hover`, the step
-    /// the `action` role exists for.
-    fn hover_action(self, theme: &Theme) -> Self {
-        let fill = theme.action_hover;
-        self.hover(move |style| style.bg(fill))
-    }
-
-    /// Hover for a destructive control: the fill steps to `error_hover`.
-    fn hover_danger(self, theme: &Theme) -> Self {
-        let fill = theme.error_hover;
-        self.hover(move |style| style.bg(fill))
-    }
-
-    /// Hover for a destructive control that is quiet at rest: an error-tinted
-    /// border and wash, with the error ink appearing only under the pointer.
-    fn hover_danger_soft(self, theme: &Theme) -> Self {
-        let border = theme.error.opacity(0.6);
-        let fill = theme.error.opacity(0.08);
-        let ink = theme.error;
-        self.hover(move |style| style.border_color(border).bg(fill).text_color(ink))
-    }
-
-    /// Hover for a control that is defined by its outline: the wash plus the
-    /// strong hairline, no ink change.
-    // Part of the documented hover contract (DESIGN.md › State Contract);
-    // kept for the next bordered surface though no caller uses it today.
-    #[allow(dead_code)]
-    fn hover_bordered(self, theme: &Theme) -> Self {
-        let fill = InteractionState::Hover.fill(theme).expect("Hover fills");
-        let edge = theme.border_strong;
-        self.hover(move |style| style.bg(fill).border_color(edge))
-    }
-
-    /// A wash that keeps secondary ink — a row whose label must not brighten
-    /// just because the pointer crossed it.
-    fn hover_quiet(self, theme: &Theme) -> Self {
-        let fill = InteractionState::Hover.fill(theme).expect("Hover fills");
-        let ink = theme.text_secondary;
-        self.hover(move |style| style.bg(fill).text_color(ink))
-    }
-
-    /// Ink only: a control with no fill of its own brightens to primary.
-    fn hover_ink(self, theme: &Theme) -> Self {
-        let ink = theme.text_primary;
-        self.hover(move |style| style.text_color(ink))
-    }
-
-    /// Ink only, to the accent's readable role (a link brightening).
-    fn hover_ink_accent(self, theme: &Theme) -> Self {
-        let ink = theme.accent_text;
-        self.hover(move |style| style.text_color(ink))
-    }
-
-    /// The translucent ink wash for a surface that is itself translucent.
-    fn hover_overlay(self, theme: &Theme) -> Self {
-        let wash = theme.overlay;
-        self.hover(move |style| style.bg(wash))
-    }
-
-    /// The stronger translucent wash, with primary ink.
-    fn hover_overlay_strong(self, theme: &Theme) -> Self {
-        let wash = theme.overlay_strong;
-        let ink = theme.text_primary;
-        self.hover(move |style| style.bg(wash).text_color(ink))
-    }
-
-    /// The hover a control takes while its surface is already open: it stays
-    /// on the selected step, because a second wash would read as a new state.
-    fn hover_state_open(self, theme: &Theme, open: bool) -> Self {
-        let fill = if open {
-            InteractionState::Pressed
-                .fill(theme)
-                .expect("Pressed fills")
-        } else {
-            InteractionState::Hover.fill(theme).expect("Hover fills")
-        };
-        self.hover(move |style| style.bg(fill))
-    }
-
-    /// An accent-tinted wash. The hue is always the accent; the call site names
-    /// how strong, never which colour.
-    fn hover_accent_wash(self, theme: &Theme, wash: AccentWash) -> Self {
-        let fill = theme.accent.opacity(wash.alpha());
-        self.hover(move |style| style.bg(fill))
-    }
-
-    /// A hairline that strengthens under the pointer (dividers, tracks).
-    fn hover_divider(self, theme: &Theme) -> Self {
-        let edge = theme.border_strong;
-        self.hover(move |style| style.bg(edge))
-    }
-
-    /// An inverse fill: the ink colour as a background, for a small sample or
-    /// swatch that previews the foreground it would paint.
-    fn hover_inverse(self, theme: &Theme) -> Self {
-        let fill = theme.text_primary;
-        self.hover(move |style| style.bg(fill))
-    }
-
-    /// A dim rather than a colour change: image thumbs and previews.
-    fn hover_dimmed(self) -> Self {
-        self.hover(|style| style.opacity(0.9))
-    }
-
-    /// The 1px edge a focusable control keeps at rest, transparent. Orbit
-    /// draws no focus ring (keyboard focus still moves, it is just not
-    /// painted), but the edge stays reserved so every control keeps the size
-    /// it was laid out at. A caller that draws its own hairline sets its
-    /// colour after this.
-    fn focus_ring_reserved(self, _theme: &Theme) -> Self {
-        self.border_1().border_color(gpui::transparent_black())
+    /// The focus indicator, painted on keyboard focus only.
+    ///
+    /// A control reserves a 1px edge at rest, so nothing moves when the ring
+    /// appears, and paints it in `focus_ring` — near-white, 18:1 on the canvas
+    /// — while the keyboard is the input device (GPUI's `focus_visible` is the
+    /// `:focus-visible` rule). The ring is 2px, the area WCAG 2.4.11 asks for:
+    /// the reserved edge plus a second pixel painted inside it as an inset
+    /// shadow. A wider border would take that pixel out of the layout and push
+    /// the contents. A pointer press never paints it.
+    fn focus_ring_reserved(self, theme: &Theme) -> Self {
+        let ring = theme.focus_ring;
+        self.border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(move |mut style| {
+                style.border_color = Some(ring);
+                style.shadow(vec![gpui::BoxShadow {
+                    color: ring,
+                    offset: gpui::point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(2.),
+                    inset: true,
+                }])
+            })
     }
 }
 
 impl<T: InteractiveElement + Styled> ControlExt for T {}
+
+/// What each kind of control changes to under the pointer. The resting side is
+/// the control's own, so a treatment names one end only.
+impl Lift {
+    /// The contract's hover: the shared wash under primary ink.
+    pub(crate) fn state(theme: &Theme) -> Self {
+        Self {
+            ink: Some(InteractionState::Hover.control_ink(theme)),
+            ..Self::wash(theme)
+        }
+    }
+
+    /// The shared wash, the ink left alone: a row whose label must not brighten
+    /// just because the pointer crossed it, and a menu row whose highlight
+    /// follows the pointer.
+    pub(crate) fn wash(theme: &Theme) -> Self {
+        Self::filled(InteractionState::Hover.fill(theme).expect("Hover fills"))
+    }
+
+    /// A control that floats over a translucent surface or the wallpaper: ink
+    /// at low alpha, so what is behind the control stays visible.
+    pub(crate) fn glass(theme: &Theme) -> Self {
+        Self::filled(InteractionState::Glass.glass_fill(theme))
+    }
+
+    /// The fainter ink wash for a surface that is itself translucent.
+    pub(crate) fn overlay(theme: &Theme) -> Self {
+        Self::filled(theme.overlay)
+    }
+
+    /// The stronger ink wash, with primary ink.
+    pub(crate) fn overlay_strong(theme: &Theme) -> Self {
+        Self {
+            ink: Some(theme.text_primary),
+            ..Self::filled(theme.overlay_strong)
+        }
+    }
+
+    /// A primary action: the step the `action` role exists for.
+    pub(crate) fn action(theme: &Theme) -> Self {
+        Self::filled(theme.action_hover)
+    }
+
+    /// A destructive control.
+    pub(crate) fn danger(theme: &Theme) -> Self {
+        Self::filled(theme.error_hover)
+    }
+
+    /// A destructive control that is quiet at rest: the error edge, wash and
+    /// ink appear only under the pointer.
+    pub(crate) fn danger_soft(theme: &Theme) -> Self {
+        Self {
+            fill: Some(theme.error.opacity(0.08)),
+            ink: Some(theme.error),
+            edge: Some(theme.error.opacity(0.6)),
+            ..Self::default()
+        }
+    }
+
+    /// An accent-tinted wash. The call site names how strong, never which hue.
+    pub(crate) fn accent(theme: &Theme, wash: AccentWash) -> Self {
+        Self::filled(theme.accent.opacity(wash.alpha()))
+    }
+
+    /// A field, tile or card defined by its outline: the edge strengthens.
+    pub(crate) fn edge(theme: &Theme) -> Self {
+        Self {
+            edge: Some(theme.border_strong),
+            ..Self::default()
+        }
+    }
+
+    /// A top-bar chip: ghost at rest, rising onto its own glass.
+    pub(crate) fn chip() -> Self {
+        Self {
+            chip: true,
+            ..Self::default()
+        }
+    }
+
+    /// A hairline drawn as a fill (a divider, a splitter) that strengthens.
+    pub(crate) fn divider(theme: &Theme) -> Self {
+        Self::filled(theme.border_strong)
+    }
+
+    /// Ink only: a control with no fill of its own brightens to primary.
+    pub(crate) fn ink(theme: &Theme) -> Self {
+        Self {
+            ink: Some(theme.text_primary),
+            ..Self::default()
+        }
+    }
+
+    /// Ink only, to the accent's readable role (a link brightening).
+    pub(crate) fn ink_accent(theme: &Theme) -> Self {
+        Self {
+            ink: Some(theme.accent_text),
+            ..Self::default()
+        }
+    }
+
+    /// An inverse fill: the ink colour as a background, for a small mark.
+    pub(crate) fn inverse(theme: &Theme) -> Self {
+        Self::filled(theme.text_primary)
+    }
+
+    /// A dim rather than a colour change.
+    pub(crate) fn dimmed() -> Self {
+        Self {
+            dim: Some(0.9),
+            ..Self::default()
+        }
+    }
+
+    /// The fill the caller names, for a control with a face of its own.
+    pub(crate) fn filled(fill: Hsla) -> Self {
+        Self {
+            fill: Some(fill),
+            ..Self::default()
+        }
+    }
+}
 
 /// The fill a control takes while the pointer is down.
 ///
@@ -274,7 +251,7 @@ pub(crate) enum AccentWash {
 }
 
 impl AccentWash {
-    fn alpha(self) -> f32 {
+    pub(crate) fn alpha(self) -> f32 {
         match self {
             Self::Faint => 0.20,
             Self::Soft => 0.26,
@@ -291,12 +268,6 @@ impl AccentWash {
 pub(crate) trait StatefulControlExt:
     gpui::StatefulInteractiveElement + Styled + Sized
 {
-    /// Pressed: the control's own ramp, never a colour picked at the call site.
-    fn pressed_state(self, theme: &Theme, ramp: PressedRamp) -> Self {
-        let fill = ramp.fill(theme);
-        self.active(move |style| style.bg(fill))
-    }
-
     /// Disabled: a state, not an opacity. The disabled fill, ink and quiet
     /// frame, plus a non-interactive pointer. Callers drop their handlers — a
     /// control that looks disabled must not still activate.
@@ -317,3 +288,56 @@ pub(crate) trait StatefulControlExt:
 }
 
 impl<T: gpui::StatefulInteractiveElement + Styled> StatefulControlExt for T {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{div, size, FocusHandle, ParentElement, Render, Window};
+
+    struct Ring(FocusHandle);
+
+    impl Render for Ring {
+        fn render(
+            &mut self,
+            _: &mut Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            div().flex().items_start().child(
+                div()
+                    .id("ring")
+                    .debug_selector(|| "ring".into())
+                    .track_focus(&self.0)
+                    .focus_ring_reserved(&Theme::dark())
+                    .child(
+                        div()
+                            .debug_selector(|| "content".into())
+                            .size(px(20.)),
+                    ),
+            )
+        }
+    }
+
+    /// The ring is paint alone: neither the control nor what it holds moves
+    /// when keyboard focus arrives.
+    #[gpui::test]
+    fn the_focus_ring_moves_nothing(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Ring(cx.focus_handle()));
+        cx.simulate_resize(size(px(200.), px(100.)));
+        cx.run_until_parked();
+        let bounds = |cx: &mut gpui::VisualTestContext| {
+            (
+                cx.debug_bounds("ring").unwrap(),
+                cx.debug_bounds("content").unwrap(),
+            )
+        };
+        let before = bounds(cx);
+        cx.update(|window, cx| view.read(cx).0.clone().focus(window, cx));
+        cx.simulate_keystrokes("a");
+        cx.run_until_parked();
+        let keyboard = cx.update(|window, cx| {
+            window.last_input_was_keyboard() && view.read(cx).0.is_focused(window)
+        });
+        assert!(keyboard, "the ring is showing");
+        assert_eq!(bounds(cx), before);
+    }
+}

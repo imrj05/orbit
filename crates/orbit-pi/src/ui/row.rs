@@ -535,18 +535,18 @@ mod tests {
     }
 
     #[test]
-    fn items_share_one_height_and_headers_are_shorter() {
+    fn sidebar_rows_share_the_large_control_height() {
         use gpui::{div, Styled};
         let theme = Theme::dark();
         let mut item = nav_row(div(), &theme, NavRowHeight::Item);
         let mut header = nav_row(div(), &theme, NavRowHeight::Header);
         assert_eq!(
             item.style().min_size.height,
-            Some(ButtonSize::Medium.height(&theme).into())
+            Some(ButtonSize::Large.height(&theme).into())
         );
         assert_eq!(
             header.style().min_size.height,
-            Some(ButtonSize::Default.height(&theme).into())
+            Some(ButtonSize::Large.height(&theme).into())
         );
     }
 
@@ -588,18 +588,19 @@ mod tests {
 /// How tall a navigation row is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NavRowHeight {
-    /// A group header (a project in the sidebar): the Default control height.
+    /// A group header (a project in the sidebar): the Large control height,
+    /// so its tinted tile sits inside the row with room around it.
     Header,
-    /// An item (a session, "Show more"): the Medium control height, the one
-    /// height every navigation row shares.
+    /// An item (a session, "Show more"): the Large control height too — the
+    /// sidebar's rows share one 32px rhythm; the header stands apart by its
+    /// tile, its weight and the space above it, not by a shorter row.
     Item,
 }
 
 impl NavRowHeight {
     fn size(self) -> ButtonSize {
         match self {
-            Self::Header => ButtonSize::Default,
-            Self::Item => ButtonSize::Medium,
+            Self::Header | Self::Item => ButtonSize::Large,
         }
     }
 }

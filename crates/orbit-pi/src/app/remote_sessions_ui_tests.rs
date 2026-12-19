@@ -836,6 +836,7 @@ fn a_remote_session_shows_the_same_history_and_graph_tabs(cx: &mut gpui::TestApp
                         name: "main".into(),
                         kind: crate::git::RefKind::Head,
                     }],
+                    timestamp: 0,
                 }];
                 let graph = crate::git::layout_graph(&[crate::git::GraphCommit {
                     hash: "abc".into(),

@@ -136,7 +136,7 @@ fn the_work_in_chip_is_absent_outside_a_repository(cx: &mut gpui::TestAppContext
             app.worktree_repo_root = None;
             app.current_workspace = Some(PathBuf::from("/tmp/notes"));
             assert!(
-                app.work_in_chip(cx).is_none(),
+                app.work_in_chip(false, cx).is_none(),
                 "a plain folder has no worktrees to choose from"
             );
         });
@@ -160,7 +160,7 @@ fn the_chip_names_the_project_at_the_main_checkout(cx: &mut gpui::TestAppContext
                 "the main checkout identifies the active project"
             );
             assert!(
-                app.work_in_chip(cx).is_some(),
+                app.work_in_chip(false, cx).is_some(),
                 "the chip is how a worktree is reached from the composer"
             );
             app.worktree_repo_root = Some(other.repo());
@@ -193,7 +193,7 @@ fn the_chip_names_the_active_linked_worktree(cx: &mut gpui::TestAppContext) {
                 Some("113"),
                 "a worktree is named by its worktree name, not its branch"
             );
-            assert!(app.work_in_chip(cx).is_some());
+            assert!(app.work_in_chip(false, cx).is_some());
         });
     });
 }
@@ -721,6 +721,54 @@ fn work_in_keyboard_hints_fit_at_maximum_ui_scale(cx: &mut gpui::TestAppContext)
             "{id} overflows: {group:?} in {footer:?}"
         );
     }
+}
+
+/// On the new-task page the Work in chip sits in the composer's header, at
+/// the composer's top edge, so its menu hangs below the chip. It used to
+/// open upward like the status row's, which pushed the ~330px menu to the
+/// top of the window, far from the chip that opened it.
+#[gpui::test]
+fn the_new_task_work_in_menu_opens_below_its_chip(cx: &mut gpui::TestAppContext) {
+    let fixture = Fixture::new("opens-below");
+    // An empty transcript is the new-task page, where the chip sits in the
+    // composer's header (`test_app` seeds a message, which is a session).
+    let app = cx.update(|cx| {
+        let mut theme = Theme::for_id(ThemeId::Orbit);
+        // Assert the resting geometry, not the popover's entrance travel.
+        theme.ui.motion = crate::theme::MotionPreference::Reduced;
+        cx.set_global(theme);
+        let app = cx.new(OrbitApp::new);
+        app.update(cx, |app, _| {
+            for dependency in &mut app.deps {
+                dependency.installed = true;
+            }
+            app.setup_open = false;
+            app.sidebar_visible = false;
+            app.sidebar_width = px(0.);
+        });
+        app
+    });
+    let window_cx = cx.add_empty_window();
+    let viewport = gpui::size(px(1200.), px(800.));
+    window_cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            app.worktrees = vec![worktree(&fixture.repo(), "repo", true, false)];
+            app.worktree_repo_root = Some(fixture.repo());
+            app.current_workspace = Some(fixture.repo());
+            app.work_in_menu_open = true;
+        })
+    });
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
+    let chip = window_cx.debug_bounds("status-work-in").expect("chip");
+    let popup = window_cx.debug_bounds("work-in-popup").expect("popup");
+    assert!(
+        popup.top() >= chip.bottom(),
+        "the menu hangs below its chip: popup {popup:?}, chip {chip:?}"
+    );
+    assert!(
+        (popup.right() - chip.right()).abs() <= px(1.),
+        "and lines up with the chip's trailing edge: popup {popup:?}, chip {chip:?}"
+    );
 }
 
 /// A worktree Git lists but cannot find (`prunable`) is repaired on choose, not

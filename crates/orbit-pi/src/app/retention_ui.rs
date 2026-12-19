@@ -21,7 +21,7 @@ impl OrbitApp {
         if !outcome.changed() {
             return;
         }
-        self.sessions = sessions::load_sessions();
+        self.reload_session_list_now();
         self.prune_workflow_store();
         // Deleted files drop out of the usage index; archived ones stay. Mark
         // it stale so the page rebuilds on its next visit.

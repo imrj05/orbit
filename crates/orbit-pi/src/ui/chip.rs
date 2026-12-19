@@ -14,6 +14,7 @@ use gpui::{
     MouseDownEvent, MouseUpEvent, ParentElement, Pixels, SharedString, Styled, Window,
 };
 
+use crate::motion::{Lift, LiftExt};
 use crate::motion::Hover;
 use crate::theme::{
     tokens::{ButtonSize, DynamicSpacing, IconSize, RaisedExt, TextSize},
@@ -21,7 +22,7 @@ use crate::theme::{
 };
 use crate::ui::button::button_frame;
 use crate::ui::icon::{dropdown_chevron, icon};
-use crate::ui::style::control::{ControlExt, StatefulControlExt, TipExt};
+use crate::ui::style::control::{StatefulControlExt, TipExt};
 
 /// How a badge carries its tone.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -53,22 +54,18 @@ pub(crate) fn experimental_badge(theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// The quiet "Experimental" tag for a dense list row (a remote host in the
-/// Work in picker): muted ink on the faint overlay face, so a list of places does not
-/// read as a list of warnings. Settings, where the word explains a feature,
-/// keeps the warning-toned [`experimental_badge`].
+/// The quiet "Experimental" tag for a dense list (the Work in picker's Remote
+/// section label): muted XSmall text with no face (quiet chrome, D32), so a
+/// list of places does not read as a list of warnings or a row of pills.
+/// Settings, where the word explains a feature, keeps the warning-toned
+/// [`experimental_badge`].
 pub(crate) fn experimental_tag(theme: &Theme) -> AnyElement {
     gpui::div()
         .flex_none()
         .debug_selector(|| "experimental-tag".to_string())
-        .child(
-            Badge::new(
-                tr!("common.experimental"),
-                theme.text_muted,
-                BadgeFill::Solid(theme.overlay),
-            )
-            .render(theme),
-        )
+        .text_size(TextSize::XSmall.px(theme))
+        .text_color(theme.text_muted)
+        .child(tr!("common.experimental"))
         .into_any_element()
 }
 
@@ -472,22 +469,13 @@ impl ChipButton {
                 } else {
                     theme.control_face(theme.surface_elevated)
                 };
-                let el = el
-                    .border_1()
+                el.border_1()
                     .border_color(if open || marked || self.applied {
                         theme.border_strong
                     } else {
                         theme.hairline()
                     })
-                    .raised(face, theme);
-                // A selected choice or a checked toggle holds its fill under
-                // the pointer; everything else lifts its own face one step,
-                // which stays opaque over glass.
-                if marked {
-                    el
-                } else {
-                    el.hover_face_open(theme, face, open)
-                }
+                    .raised(face, theme)
             }
         };
         if let Some(tip) = self.tip.clone() {
@@ -594,7 +582,10 @@ impl ChipButton {
             };
             crate::motion::hover(el, name, theme, hover)
         } else {
-            el.into_any_element()
+            // An open trigger, a selected choice or a checked toggle holds its
+            // fill under the pointer; everything else lifts its own face.
+            el.lift(theme, Lift::wash(theme).only_if(!disabled && !open && !marked))
+                .into_any_element()
         }
     }
 
@@ -763,7 +754,7 @@ impl FileChip {
         // A chip that neither opens nor removes is a read-out: it answers no
         // hover, so it never promises an action it does not have.
         let interactive = self.remove.is_some() || self.open.is_some();
-        let mut chip = button_frame(div().id(self.id), theme, ButtonSize::Medium)
+        let chip = button_frame(div().id(self.id), theme, ButtonSize::Medium)
             .border_1()
             .border_color(theme.hairline())
             .raised(
@@ -771,9 +762,7 @@ impl FileChip {
                     .unwrap_or_else(|| theme.control_face(theme.surface_elevated)),
                 theme,
             );
-        if interactive {
-            chip = chip.hover_border(theme);
-        }
+        let mut chip = chip.lift(theme, Lift::edge(theme).only_if(interactive));
         if let Some(selector) = self.selector.clone() {
             chip = chip.debug_selector(move || selector.to_string());
         }

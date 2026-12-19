@@ -45,7 +45,7 @@ pub(super) fn status(tool: &ToolCall, key: (usize, usize), theme: Theme) -> impl
         .text_size(TextSize::XSmall.px(&theme))
         .text_color(theme.error)
         .child(glyph(
-            "icons/stop.svg",
+            "icons/circle-x.svg",
             IconSize::XSmall.px(&theme),
             theme.error,
         ))
@@ -106,6 +106,7 @@ pub(super) fn mode_switch(
         row: div()
             .id(id.clone())
             .debug_selector(move || format!("shell-{name}-{}-{}", key.0, key.1))
+            .lift(&theme, Lift::default())
             .child(button),
         focus_id: id,
         reveal: Some((theme, opacity)),

@@ -236,6 +236,10 @@ impl OrbitApp {
     }
 
     pub(super) fn submit_as(&mut self, text: String, mode: SendMode, cx: &mut Context<Self>) {
+        // Keep the entire draft intact until pi confirms the new session.
+        if self.new_task_pending() {
+            return;
+        }
         if self.remote_detached() {
             self.toast_warning(tr!("remote.transport_disconnected"));
             return;
@@ -304,6 +308,9 @@ impl OrbitApp {
         // Sent, so the prompt joins the ↑/↓ recall log.
         self.prompt_history.borrow_mut().record(&text);
         if running {
+            if !attachments.is_empty() {
+                self.queue_images.in_flight.insert(id);
+            }
             // Show it immediately; the next `queue_update` reconciles the list.
             match mode {
                 SendMode::Steer => self.queue.steering.push(text),
@@ -606,6 +613,7 @@ impl OrbitApp {
     /// session/process. The next `queue_update`/`get_state` re-establishes it.
     pub(super) fn reset_queue(&mut self) {
         self.queue = PendingQueue::default();
+        self.queue_images = QueueImageGuard::default();
         self.restore_queue_on_clear = false;
         self.queue_replaced = false;
         self.queue_edit = None;
@@ -630,6 +638,10 @@ impl OrbitApp {
     /// so pi applies the swap as a single step; the mirror is set here so the
     /// bar never blinks through the empty state.
     fn replace_queue(&mut self, queue: PendingQueue) {
+        if self.queue_images.blocks_rebuild() {
+            self.toast_warning(tr!("view.queue_images_protected"));
+            return;
+        }
         // Escape's restore-to-composer behavior belongs to Escape only.
         self.restore_queue_on_clear = false;
         self.queue_edit = None;
@@ -668,6 +680,11 @@ impl OrbitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.queue_images.blocks_rebuild() {
+            self.toast_warning(tr!("view.queue_images_protected"));
+            cx.notify();
+            return;
+        }
         let Some(text) = self.queued_message(target).map(str::to_owned) else {
             return;
         };
@@ -721,7 +738,9 @@ impl OrbitApp {
         }
         *slot = text;
         self.replace_queue(queue);
-        window.focus(&self.input.read(cx).focus_handle(cx), cx);
+        if self.queue_edit.is_none() {
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
+        }
         cx.notify();
     }
 
@@ -782,6 +801,8 @@ impl OrbitApp {
     /// leaving it active would let the incoming `adopt_client` overwrite — and
     /// kill — a live run on the next switch (issue #46).
     pub(super) fn park_active_session(&mut self) {
+        self.new_task_spawn = None;
+        self.new_task_request = None;
         self.account_clone_pending = false;
         // The remote supervisor, not the outgoing SSH bridge, owns this run.
         if self.supervised_run.is_some() {
@@ -862,6 +883,7 @@ impl OrbitApp {
             mcp_stamp: self.mcp_stamp,
             widgets,
             queue: self.queue.clone(),
+            queue_images: std::mem::take(&mut self.queue_images),
             parked_at: Instant::now(),
             turns: std::mem::take(&mut self.turns),
         };
@@ -1351,12 +1373,7 @@ impl OrbitApp {
             self.begin_new_task(cwd, window, cx);
             return;
         }
-        self.close_surfaces_for_new_task(cx);
-        self.swap_to_new_task_draft(cx);
-        self.current_session_path = None;
-        self.send(CommandBody::NewSession, "new_session");
-        window.focus(&self.input.read(cx).focus_handle(cx), cx);
-        cx.notify();
+        self.reuse_for_new_task(window, cx);
     }
 
     /// Start a GitHub task without sending it or discarding either draft.
@@ -1415,7 +1432,7 @@ impl OrbitApp {
         if self.rewind_transition_pending(cx) {
             return;
         }
-        if self.account_clone_pending {
+        if self.account_clone_pending || self.new_task_pending() {
             return;
         }
         if self.send(CommandBody::CloneSession, "clone") {
@@ -1447,12 +1464,7 @@ impl OrbitApp {
         // in flight is parked instead, so `new_session` never aborts it; a
         // dead process (or a different workspace) always needs its own.
         if self.current_workspace.as_ref() == Some(&cwd) && self.can_reuse_session() {
-            self.close_surfaces_for_new_task(cx);
-            self.swap_to_new_task_draft(cx);
-            self.current_session_path = None;
-            self.send(CommandBody::NewSession, "new_session");
-            window.focus(&self.input.read(cx).focus_handle(cx), cx);
-            cx.notify();
+            self.reuse_for_new_task(window, cx);
             return;
         }
         self.begin_new_task(cwd, window, cx);
@@ -1493,6 +1505,90 @@ impl OrbitApp {
             self.drop_client();
         }
 
+        self.reset_new_task(cx);
+        if !self.workspaces.contains(&cwd) {
+            self.add_workspace(cwd.clone(), cx);
+        }
+        if self.current_workspace.as_ref() == Some(&cwd) {
+            self.sync_review_context(cx);
+        } else {
+            self.set_current_workspace(cwd.clone(), cx);
+        }
+        self.restore_composer_draft(None, cx);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
+        cx.notify();
+
+        let cwd = self.current_workspace.clone().unwrap_or(cwd);
+        let decision = self.project_trust_for(&cwd);
+        self.prompt_for_unknown_trust(&cwd, decision);
+        let approved = decision.is_trusted();
+        let launch = self.prepare_local_pi(&cwd, true, approved);
+        // Dropping the foreground task on navigation cancels adoption, even
+        // when the next task starts in the very same directory.
+        self.new_task_spawn = Some(cx.spawn(async move |this, cx| {
+            let spawned = cx
+                .background_executor()
+                .spawn(async move { launch.and_then(|launch| launch()) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.new_task_spawn = None;
+                if app.current_workspace.as_ref() != Some(&cwd)
+                    || app.remote.is_some()
+                    || app.client.is_some()
+                    || app.account_switching
+                    || app.project_trust_for(&cwd).is_trusted() != approved
+                {
+                    cx.notify();
+                    return;
+                }
+                match spawned {
+                    Ok(local) => {
+                        let client = local.install(app);
+                        app.adopt_client(client);
+                        app.mcp_stamp = app.mcp.fingerprint_for(Some(&cwd));
+                        app.request_new_task();
+                        if app.client.is_some() {
+                            app.refresh_catalogs();
+                            app.probe_auth();
+                            app.set_status(tr!("session.new_session"));
+                        }
+                    }
+                    Err(err) => {
+                        let message = tr!("runtime.pi_spawn_failed", error = err);
+                        app.runtime.error = Some(message.clone());
+                        app.set_error_from("account_profiles", message);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn new_task_pending(&self) -> bool {
+        self.new_task_spawn.is_some() || self.new_task_request.is_some()
+    }
+
+    fn reuse_for_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_surfaces_for_new_task(cx);
+        if self.new_task_request.is_none() {
+            self.swap_to_new_task_draft(cx);
+            self.reset_new_task(cx);
+            self.sync_review_context(cx);
+            self.request_new_task();
+        }
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn request_new_task(&mut self) {
+        self.new_task_request = self.send_tracked(CommandBody::NewSession, "new_session");
+        if self.new_task_request.is_none() {
+            // Never allow the blank composer to send into the previous chat.
+            self.drop_client();
+        }
+    }
+
+    fn reset_new_task(&mut self, cx: &mut Context<Self>) {
         self.execution = SessionExecution::default();
         self.busy = false;
         self.transcript.clear();
@@ -1502,6 +1598,8 @@ impl OrbitApp {
         self.added = 0;
         self.removed = 0;
         self.context = None;
+        self.session_usage = None;
+        self.extension_widgets.clear();
         self.reset_turns(cx);
         self.reset_queue();
         // A brand-new task starts unscoped (Build) and waits for its own id:
@@ -1512,33 +1610,6 @@ impl OrbitApp {
         self.workflow_mode = WorkflowMode::default();
         self.remote = None;
         self.supervised_run = None;
-        self.add_workspace(cwd.clone(), cx);
-        self.set_current_workspace(cwd.clone(), cx);
-        // The New Task page has no file — its draft lives in its own slot.
-        self.restore_composer_draft(None, cx);
-
-        // A new task from ⌘N is local: remote tasks start from a host row in
-        // the folder picker.
-        let spawned = self.spawn_pi(&cwd, true);
-        match spawned {
-            Ok(client) => {
-                self.adopt_client(client);
-                self.mcp_stamp = self.mcp.fingerprint_for(Some(&cwd));
-                self.send(CommandBody::NewSession, "new_session");
-                self.refresh_catalogs();
-                // Capability probes queue after the new-session request.
-                self.probe_auth();
-                self.set_status(tr!("session.new_session"));
-            }
-            Err(err) => {
-                let message = tr!("runtime.pi_spawn_failed", error = err);
-                self.client = None;
-                self.runtime.error = Some(message.clone());
-                self.set_error_from("account_profiles", message);
-            }
-        }
-        window.focus(&self.input.read(cx).focus_handle(cx), cx);
-        cx.notify();
     }
 
     /// Open the OS folder picker and start (or restart) the task in the
@@ -1842,6 +1913,7 @@ impl OrbitApp {
             // pi re-emits `queue_update` only on a change, so a warm resume
             // restores the pending bar from the drained mirror instead.
             self.queue = parked.queue;
+            self.queue_images = parked.queue_images;
             self.send(CommandBody::GetState, "get_state");
             self.refresh_context_stats();
             // A warm process already reported capabilities; a cheap refresh
@@ -2170,6 +2242,11 @@ impl OrbitApp {
 
     /// Open the Git card (Changes / History / Graph) and load it.
     pub(super) fn open_git(&mut self, cx: &mut Context<Self>) {
+        if !self.git_open {
+            self.git_sidebar_visible = false;
+            self.sidebar_cursor = None;
+            self.clear_session_card(cx);
+        }
         self.git_open = true;
         // One main-area feature at a time.
         self.usage_open = false;
@@ -2303,7 +2380,7 @@ impl OrbitApp {
     pub(super) fn open_session_by_id(&mut self, id: &str, _: &mut Window, cx: &mut Context<Self>) {
         let mut target = self.sessions.iter().find(|s| s.id == id).cloned();
         if target.is_none() {
-            self.sessions = sessions::load_sessions();
+            self.reload_session_list_now();
             target = self.sessions.iter().find(|s| s.id == id).cloned();
         }
         if let Some(session) = target {
@@ -2324,7 +2401,7 @@ impl OrbitApp {
         self.activate_window_pending = true;
         let mut target = self.sessions.iter().find(|s| s.path == path).cloned();
         if target.is_none() {
-            self.sessions = sessions::load_sessions();
+            self.reload_session_list_now();
             target = self.sessions.iter().find(|s| s.path == path).cloned();
         }
         if let Some(session) = target {
@@ -2630,7 +2707,7 @@ impl OrbitApp {
                 .gap(DynamicSpacing::Base08.px(&theme))
                 .child(icon_dyn(
                     crate::model_selector::provider_icon(&self.model_provider),
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     provider_mark_color(&self.model_provider, &theme, theme.text_muted),
                 ))
                 .child(Self::details_label(
@@ -2826,7 +2903,7 @@ impl OrbitApp {
                     .gap(DynamicSpacing::Base08.px(&theme))
                     .child(icon(
                         "icons/file-diff.svg",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         theme.text_muted,
                     ))
                     .child(counts)
@@ -2893,6 +2970,9 @@ impl OrbitApp {
                     .w_full()
                     .bg(theme.surface)
                     .overflow_hidden()
+                    // A dock runs the card's full height: it owns the
+                    // bottom-right corner (D31).
+                    .round_card_corners(&theme, crate::ui::style::surface::corners::dock())
                     .dock_card(
                         &theme,
                         crate::ui::style::surface::PaneEdge::Leading,
@@ -2934,7 +3014,7 @@ impl OrbitApp {
         // titlebar, and the hover/open state lifts it onto the shared chip
         // glass (fill, stronger border), so the whole row reads as one quiet
         // instrument line until the pointer reaches it.
-        let mut chip = press(header_chip(
+        let mut chip = header_chip(
             div()
                 .id("top-quota")
                 .debug_selector(|| "top-quota".to_string())
@@ -2952,7 +3032,8 @@ impl OrbitApp {
                 .gap(DynamicSpacing::Base06.px(&theme))
                 .cursor_pointer(),
             &theme,
-        ))
+        )
+        .pressed()
         .when(self.quota_popup_open, |s| header_lift(s, &theme))
         .on_mouse_up(MouseButton::Left, cx.listener(Self::on_quota_click))
         .children(self.render_quota_popup(cx));
@@ -3053,7 +3134,7 @@ impl OrbitApp {
                     chip = chip
                         .child(icon(
                             "icons/tools/mcp.svg",
-                            IconSize::Small.px(&theme),
+                            IconSize::Medium.px(&theme),
                             theme.text_secondary,
                         ))
                         .child(div().size(px(6.)).rounded_full().bg(dot))
@@ -3068,7 +3149,7 @@ impl OrbitApp {
                     chip = chip
                         .child(icon(
                             "icons/spark.svg",
-                            IconSize::Small.px(&theme),
+                            IconSize::Medium.px(&theme),
                             theme.text_secondary,
                         ))
                         .child(
@@ -3407,7 +3488,7 @@ impl OrbitApp {
                     .px(DynamicSpacing::Base04.px(&theme))
                     .py(px(2.))
                     .rounded(Radius::Medium.px(&theme))
-                    .hover_state(&theme)
+                    .lift(&theme, Lift::state(&theme))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::on_quota_hidden_toggle))
                     .child(icon(chevron, IconSize::XSmall.px(&theme), theme.text_muted))
                     .child(
@@ -3665,7 +3746,7 @@ impl OrbitApp {
             .flex()
             .items_center()
             .gap(DynamicSpacing::Base08.px(&theme))
-            .child(icon(glyph, IconSize::Small.px(&theme), theme.text_muted))
+            .child(icon(glyph, IconSize::Medium.px(&theme), theme.text_muted))
             .child(Self::details_label(label, theme))
             .children(meta.map(|meta| Self::details_meta(meta, theme)))
     }
@@ -3791,20 +3872,40 @@ impl OrbitApp {
         cx.notify();
     }
 
+    /// Git opens full width. Its sidebar toggle never changes the saved chat layout.
+    pub(super) fn active_sidebar_visible(&self) -> bool {
+        if self.git_open && !self.settings_open {
+            self.git_sidebar_visible
+        } else {
+            self.sidebar_visible
+        }
+    }
+
+    pub(super) fn set_active_sidebar_visible(&mut self, visible: bool) {
+        if self.git_open && !self.settings_open {
+            self.git_sidebar_visible = visible;
+        } else {
+            self.sidebar_visible = visible;
+        }
+    }
+
     /// Flip the sessions sidebar. The render drives its slide from the panel's
     /// own open state (`motion::panel::slide`), so the change is all this has to
     /// commit. Hiding the sidebar while it holds keyboard focus hands focus back
     /// to the composer — a clipped column must never swallow typing.
     pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let had_focus = window.focused(cx) == Some(self.sidebar_focus.clone());
-        self.sidebar_visible = !self.sidebar_visible;
-        if !self.sidebar_visible {
+        let visible = !self.active_sidebar_visible();
+        self.set_active_sidebar_visible(visible);
+        if !visible {
             self.sidebar_cursor = None;
             if had_focus {
                 window.focus(&self.input.read(cx).focus_handle(cx), cx);
             }
         }
-        self.record_arrangement(cx);
+        if !self.git_open || self.settings_open {
+            self.record_arrangement(cx);
+        }
     }
 
     /// The clean top-bar chip: flip the right dock, opening Review. The dirty
@@ -4239,7 +4340,7 @@ impl OrbitApp {
     ) {
         // Sessions first: the CLI or another Orbit window may have written
         // since the list was last read.
-        self.sessions = sessions::load_sessions();
+        self.reload_session_list_now();
         self.sync_session_menu(cx);
         self.refresh_remote_sessions(false, cx);
         // The status bar's branch chip and every sidebar row's branch line.
@@ -4485,7 +4586,7 @@ pub(super) fn quota_provider_card(
                 })
                 .child(icon_dyn(
                     provider_icon(&report.provider),
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     provider_mark_color(&report.provider, &theme, theme.text_muted),
                 )),
         )

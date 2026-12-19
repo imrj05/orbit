@@ -535,6 +535,8 @@ impl OrbitApp {
         self.apply_messages_snapshot(&messages, cx);
         self.turns.open = turn["active"] == true;
         self.queue = PendingQueue::from_value(&turn["queue"]);
+        // Reattachment has no local provenance for the host's pending payloads.
+        self.queue_images.may_have_images = !self.queue.is_empty();
         if turn["active"] == true
             && turn["partial"]["role"] == "assistant"
             && messages["messages"].as_array().and_then(|m| m.last()) != Some(&turn["partial"])

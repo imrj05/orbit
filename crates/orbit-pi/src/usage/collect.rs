@@ -24,17 +24,17 @@ use super::model::*;
 /// Session files larger than this are skipped: pi's own store has a
 /// long-session ceiling, and a single pathological file must not stall the
 /// scanner thread forever.
-const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
+pub(super) const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// One request as read from a file, before interning. `model`/`tool` are
 /// file-local indices into [`FileUsage::models`] / [`FileUsage::tools`].
 #[derive(Clone, Debug)]
-struct RawRequest {
+pub(super) struct RawRequest {
     ts_ms: i64,
     model: u16,
-    tokens: TokenCounts,
+    pub(super) tokens: TokenCounts,
     reasoning: Option<u64>,
-    cost_usd: Option<f64>,
+    pub(super) cost_usd: Option<f64>,
     duration_ms: Option<u32>,
     outcome: Outcome,
 }
@@ -146,6 +146,13 @@ impl UsageScanner {
 
     pub fn store(&self) -> &Path {
         &self.store
+    }
+
+    /// How many scans this scanner has been asked to run. Tests use it to
+    /// prove that merely constructing the page reads nothing.
+    #[cfg(test)]
+    pub(crate) fn scan_requests(&self) -> u64 {
+        self.sent
     }
 }
 
@@ -557,7 +564,7 @@ fn parse_session_file(path: &Path) -> Option<FileUsage> {
 
 /// One assistant message → one request. Mirrors `orbit_rpc::MessageUsage`: a
 /// message with no tokens and no cost is not a request.
-fn parse_request(
+pub(super) fn parse_request(
     message: &Value,
     ts_ms: i64,
     model: u16,
@@ -697,7 +704,7 @@ fn cap(text: &str, max: usize) -> String {
 }
 
 /// Parse an ISO-8601 timestamp (`2026-09-11T14:02:03.412Z`) to epoch ms.
-fn parse_iso_ms(raw: &str) -> Option<i64> {
+pub(super) fn parse_iso_ms(raw: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(raw)
         .ok()
         .map(|dt| dt.timestamp_millis())

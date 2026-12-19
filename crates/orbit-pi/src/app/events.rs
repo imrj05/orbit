@@ -28,6 +28,21 @@ struct ParkedDrain {
 }
 
 impl OrbitApp {
+    /// Immediate lookups and local disk actions still need their snapshot
+    /// inline. Do not let a scan started before that snapshot replace it.
+    pub(super) fn reload_session_list_now(&mut self) {
+        if let Some(watcher) = &mut self.session_watcher {
+            watcher.invalidate();
+        }
+        self.sessions = sessions::load_sessions();
+    }
+
+    fn request_session_list_reload(&mut self) {
+        if let Some(watcher) = &mut self.session_watcher {
+            watcher.request_reload();
+        }
+    }
+
     /// Heartbeat (~90ms): drain protocol events into the UI. Returns whether a
     /// run is in flight so the caller can repaint faster while tokens stream.
     pub(crate) fn tick(&mut self, cx: &mut Context<Self>) -> bool {
@@ -110,10 +125,7 @@ impl OrbitApp {
         // have created a branch file. Reload the list on the next tick even
         // when no session event follows, so the new session is not invisible.
         if std::mem::take(&mut self.sessions_refresh_pending) {
-            self.sessions = sessions::load_sessions();
-            self.prune_workflow_store();
-            self.sync_session_menu(cx);
-            cx.notify();
+            self.request_session_list_reload();
         }
         // Sessions can be written by the CLI or another Orbit window; the
         // watcher has already scanned off-thread, so this only swaps the list.
@@ -122,6 +134,7 @@ impl OrbitApp {
             .as_ref()
             .and_then(sessions::SessionWatcher::take_reload)
         {
+            self.today_spend.mark_stale();
             // A reload that changed nothing (e.g. a bookkeeping append the
             // scan already reflected) must not rebuild the sidebar or repaint.
             if reloaded != self.sessions {
@@ -135,6 +148,9 @@ impl OrbitApp {
                 }
                 cx.notify();
             }
+        }
+        if self.today_spend.tick(self.sidebar_visible) {
+            cx.notify();
         }
         // Usage: drain any finished scan and recompute if the filter or the
         // index moved. Cheap when nothing changed.
@@ -247,6 +263,7 @@ impl OrbitApp {
         let mut refresh_sessions = false;
         for event in &events {
             self.execution.apply_event(event);
+            self.queue_images.observe(event);
             if matches!(event, Event::TurnStart | Event::AgentSettled { .. }) {
                 self.remote_recovery.requests.clear();
                 self.dialog = None;
@@ -501,6 +518,7 @@ impl OrbitApp {
                     self.title_generation = None;
                     self.runtime.alive = false;
                     self.runtime.exited = true;
+                    self.new_task_request = None;
                     self.abort_requested = false;
                     self.abort_sent_at = None;
                     self.auth.on_disconnect();
@@ -592,10 +610,7 @@ impl OrbitApp {
             self.remember_session_outcome(path.clone(), self.execution.status());
         }
         if refresh_sessions {
-            self.sessions = sessions::load_sessions();
-            self.prune_workflow_store();
-            self.sync_session_menu(cx);
-            cx.notify();
+            self.request_session_list_reload();
         }
         // Responses can change app state without touching the transcript
         // (model/thinking labels, catalogs, status) — always redraw a frame
@@ -822,6 +837,7 @@ impl OrbitApp {
             let own_prompt = matches!(&event, Event::Response { id, command, .. }
                 if command == "prompt" && parked.execution.prompt_id.as_deref() == Some(id));
             parked.execution.apply_event(&event);
+            parked.queue_images.observe(&event);
             if own_prompt && !parked.execution.status().is_in_progress() {
                 parked.transcript.abandon_reply();
                 parked.turns.finish();
@@ -1075,6 +1091,57 @@ impl OrbitApp {
         refresh_sessions: &mut bool,
         cx: &mut Context<Self>,
     ) {
+        // An earlier session's state or history must not refill the blank page.
+        if self.new_task_request.is_some()
+            && matches!(
+                command,
+                "get_state" | "get_messages" | "switch_session" | "get_session_stats"
+            )
+        {
+            // A stats reply names its session file too, and the first path
+            // claimed wins: adopting the old one would lock the new task out
+            // of its own. Release its slot so the new session can still ask.
+            if command == "get_session_stats"
+                && self.context_stats_in_flight.as_deref() == Some(id)
+            {
+                self.context_stats_in_flight = None;
+                self.context_stats_pending = false;
+            }
+            return;
+        }
+        if command == "new_session" {
+            if self.new_task_request.as_deref() != Some(id) {
+                return;
+            }
+            self.new_task_request = None;
+            let cancelled = data.and_then(|d| d.get("cancelled")).and_then(Value::as_bool)
+                == Some(true);
+            if !success || cancelled {
+                // pi may still be on the previous session. Keep the draft,
+                // but disconnect rather than letting a retry send there.
+                self.drop_client();
+                if cancelled {
+                    self.toast_info(tr!("status.cancelled"));
+                } else {
+                    self.on_command_failure(command, error, cx);
+                }
+                cx.notify();
+                return;
+            }
+            self.clear_error_from(command);
+            *refresh_sessions = true;
+            self.default_model_armed = true;
+            if let Some(file) = data
+                .and_then(|d| d.get("sessionFile"))
+                .and_then(Value::as_str)
+            {
+                self.adopt_session_file(PathBuf::from(file));
+            }
+            self.send(CommandBody::GetState, "get_state");
+            self.refresh_catalogs();
+            cx.notify();
+            return;
+        }
         // Provider-auth commands are handled here so success/failure and the
         // no-payload replies (`auth.cancel`) never fall through the
         // data-required branch below.
@@ -1546,34 +1613,6 @@ impl OrbitApp {
                     self.refresh_catalogs();
                     self.probe_auth();
                 }
-            }
-            "new_session" => {
-                if !self.busy {
-                    self.execution = SessionExecution::default();
-                }
-                self.transcript.clear();
-                self.current_title = None;
-                self.reset_session_name(cx);
-                self.current_session_path = None;
-                self.added = 0;
-                self.removed = 0;
-                self.context = None;
-                self.session_usage = None;
-                // Widgets belong to the process that sent them.
-                self.extension_widgets.clear();
-                self.reset_turns(cx);
-                self.reset_queue();
-                self.sync_review_context(cx);
-                *refresh_sessions = true;
-                // A fresh session is born on the default model; `set_model`
-                // is pushed once `get_state` reports the new id (see
-                // `apply_default_model`).
-                self.default_model_armed = true;
-                if let Some(file) = data.get("sessionFile").and_then(Value::as_str) {
-                    self.adopt_session_file(PathBuf::from(file));
-                }
-                self.send(CommandBody::GetState, "get_state");
-                self.refresh_catalogs();
             }
             // `clear_queue` echoes the text it dropped so Escape can put it
             // back in the composer (docs' interactive-Esc behavior).

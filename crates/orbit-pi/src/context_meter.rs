@@ -639,7 +639,7 @@ fn session_row(
         .gap(px(7.))
         .child(glyph(
             icon_path,
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_muted,
         ))
         .child(

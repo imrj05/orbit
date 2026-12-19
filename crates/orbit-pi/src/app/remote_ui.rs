@@ -31,6 +31,22 @@ pub(crate) enum TaskPlace {
     Reattach(RemoteHost, SupervisedRun),
 }
 
+pub(super) struct LocalPi {
+    client: PiClient,
+    #[cfg(target_os = "macos")]
+    computer: Option<crate::computer_use::host::ComputerUseHost>,
+}
+
+impl LocalPi {
+    pub(super) fn install(self, _app: &mut OrbitApp) -> PiClient {
+        #[cfg(target_os = "macos")]
+        {
+            _app.computer = self.computer;
+        }
+        self.client
+    }
+}
+
 impl OrbitApp {
     pub(super) fn open_remote_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(host) = &self.remote else {
@@ -115,36 +131,52 @@ impl OrbitApp {
                 }
             }
             None => {
-                if apply_default && self.current_session_path.is_none() {
-                    self.provider_accounts.begin_session()?;
-                }
-                let routes = self.provider_accounts.routes()?;
-                let mcp_env = if approve_project {
-                    self.mcp.secret_env()
-                } else {
-                    Vec::new()
-                };
-                #[cfg(target_os = "macos")]
-                let computer = super::computer_use_ui::start_host(&self.extensions);
-                #[cfg(target_os = "macos")]
-                let computer_socket = computer.as_ref().map(|host| host.socket_path());
-                #[cfg(not(target_os = "macos"))]
-                let computer_socket: Option<&Path> = None;
-                let client = self.extensions.spawn_with_accounts(
-                    workspace,
-                    apply_default,
-                    &mcp_env,
-                    &routes,
-                    approve_project,
-                    computer_socket,
-                )?;
-                #[cfg(target_os = "macos")]
-                {
-                    self.computer = super::computer_use_ui::pair_host(computer, Some(&client));
-                }
-                Ok(client)
+                let launch = self.prepare_local_pi(workspace, apply_default, approve_project)?;
+                Ok(launch()?.install(self))
             }
         }
+    }
+
+    /// Snapshot account and trust settings on the UI thread. The launch itself
+    /// owns its inputs so New Session can run it on the background executor.
+    pub(super) fn prepare_local_pi(
+        &mut self,
+        workspace: &Path,
+        apply_default: bool,
+        approve_project: bool,
+    ) -> anyhow::Result<impl FnOnce() -> anyhow::Result<LocalPi> + Send + 'static> {
+        if apply_default && self.current_session_path.is_none() {
+            self.provider_accounts.begin_session()?;
+        }
+        let routes = self.provider_accounts.routes()?;
+        let mcp_env = if approve_project {
+            self.mcp.secret_env()
+        } else {
+            Vec::new()
+        };
+        let workspace = workspace.to_owned();
+        let extensions = self.extensions.clone();
+        Ok(move || {
+            #[cfg(target_os = "macos")]
+            let computer = super::computer_use_ui::start_host(&extensions);
+            #[cfg(target_os = "macos")]
+            let computer_socket = computer.as_ref().map(|host| host.socket_path());
+            #[cfg(not(target_os = "macos"))]
+            let computer_socket: Option<&Path> = None;
+            let client = extensions.spawn_with_accounts(
+                &workspace,
+                apply_default,
+                &mcp_env,
+                &routes,
+                approve_project,
+                computer_socket,
+            )?;
+            Ok(LocalPi {
+                #[cfg(target_os = "macos")]
+                computer: super::computer_use_ui::pair_host(computer, Some(&client)),
+                client,
+            })
+        })
     }
 
     pub(super) fn on_supervisor_connected(&mut self, cx: &mut Context<Self>) {

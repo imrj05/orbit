@@ -217,15 +217,15 @@ and modals read `DynamicSpacing` / `TextSize` / `Radius` / `ButtonSize`, and it 
 gpui spacing utility left; only bespoke geometry remains (avatar / dot / toggle sizes, fixed
 panel and modal widths). The Usage page and its `chart` / `heatmap` / `table` / `filters` /
 `tooltip` / `sparkline` modules are likewise on the token scales for spacing, type, and radius;
-only their chart / table geometry is bespoke. The page itself is one continuous read — Daily
-activity (the trailing-year calendar), Summary, Usage over time, Model spotlight, Breakdown, Records — with each
+only their chart / table geometry is bespoke. The page itself is one continuous read — trend
+and spend shares, metrics, Records, Summary, Model spotlight, Breakdown, Daily activity — with each
 section's selector inside its card rather than a page-level Simple | Details switch. The
 Summary board is a row of KPI cards with a 40px line each (the bklit KPI-sparkline recipe):
 the four figures read the range at rest, and pointing at any line points the whole row at that
 bucket — figure, date, change, and secondary line — with the line drawn in on first paint,
 morphed when the range changes, and highlighted (no hover animation) where the pointer reads. Usage over time draws **Bars** (the
 default) or **Area** (`ChartStyle`, persisted as `chart_style` in `~/.orbit-pi/usage.json`): bars
-use neutral ink for totals, a highlighted slice is drawn from
+use the accent for cost and neutral ink for other totals, a highlighted slice is drawn from
 the same baseline inside the total's quiet-ink bars, and the previous window stays a dashed line.
 The **Model spotlight** card (`aggregate::model_spotlight`, one pass over the requests) reads the
 range's top model — or one picked from its "Also used" links, kept for the session only — as a
@@ -856,6 +856,112 @@ remote session is active. Merge, rebase and force-push are not offered.
 
 See [the target comparison](docs/plans/remote-targets.md).
 
+### D31 — The workspace is one card on the canvas; the sidebar is not a box
+
+**Choice:** the workspace — top bar, chat or full page, the docked terminal and
+the right dock — is **one card**: `panel::RADIUS` (12px), inset 8px from the
+window's top, right and bottom edges and 8px to the right of the sidebar. The
+sidebar is **not a box**: no corner, no hairline against the card, no surface
+of its own; it sits on the `background` canvas, the card on `surface` with a
+1px hairline outline, and its resize handle rides the gutter with its seam on
+the card's left outline, invisible until hovered. The top bar spans the card's top edge and paints
+nothing, so the card rounds its own top corners; each bottom corner belongs to
+whichever pane touches it, resolved in one place from what is open, so the outline never changes shape — opening the dock, the terminal or
+a page moves inner hairlines only. This replaces the flat-pane treatment for
+panels (2026-11-30); pages and docks keep their one hairline where they meet
+each other, and take the card's outline where they meet the window.
+
+**Rationale:** the 2026-11-30 rule solved a real problem — a page or dock added
+a second tint over a column that had already tinted the wallpaper, so a page
+beside the sidebar read as a stacked slab. It solved it by making every pane
+edge-to-edge and square, which also removed the workspace's shape: the top bar,
+transcript, page, dock and terminal became one grid flush to the frame. One
+card keeps the single-layer rule — exactly one frosted slab, with the rail bare
+beside it — and restores a single object for the eye to land on. Because the
+outline has one owner, a panel slide animates a hairline inside a shape that
+does not move, and no corner animates.
+
+**Consequences:**
+- GPUI clips to a rectangle, not to a corner: every full-bleed background a
+  pane paints at a bottom corner it owns rounds to `inspector_inner_radius`
+  (the card's radius less its 1px border, the transcript's existing rule)
+  through `SurfaceExt::round_card_corners`, and keeps its content clear of the
+  curve. Each pane rounds only the corners it owns: a full page both unless a
+  dock is open, a dock the bottom-right, the docked strip the bottom-left and
+  the bottom-right while no dock is beside it (the app tells the strip each
+  frame, `TerminalPanel::set_dock_beside`).
+- Corner ownership is a pure function of what is open — the right dock and the
+  docked terminal (`ui/style/surface.rs` › `corners`) — unit-tested for every
+  combination, so a dock opened over an open terminal cannot lose a corner.
+  Resize drags measure from inside the card's outline (gutter + 1px). An
+  expanded terminal, a page and a hidden sidebar do not change ownership: the
+  first two are the main pane, and the third moves the gap, not the corners.
+- Settings takes the same shape around its own nav: a bare nav column on the
+  canvas and the section in one rounded, outlined `surface` card with the same
+  8px gutter (`render_settings`).
+- Over a full-window wallpaper the window root paints one legibility scrim
+  (`panel_fill(surface)`) under the rail, the gutter and the card, and the card
+  adds no fill of its own (`Theme::card_canvas`). **Revised 2026-12-19:** the
+  rail and the card each painted that scrim, so the 8px gutter showed the
+  picture undimmed and a bright wallpaper framed the card in light.
+- One blur pass covers the card; the rail keeps its own frost over the root's
+  scrim. Measure frame time on device after landing.
+
+### D32 — Quiet chrome: space separates, lines and fills are earned
+
+**Choice:** chrome stays out of the way of the work (2026-12-18). Four rules,
+each applied in a shared token or component so every surface follows it:
+
+1. **One cue per boundary.** A rule is drawn only where nothing else separates
+   two regions. A search head, a picker's section label, the composer's
+   folder/branch row and its input are already set apart by space and ink, so
+   they carry no rule (`picker_search_frame`, `new_task_context_header`).
+2. **Seams whisper.** On an opaque palette a region seam (`Theme::hairline`)
+   is the strong wash ink at `SEAM_SHARE` (0.78) of its alpha — 7% in dark,
+   8% in light — still a step above the internal divider
+   (`hairline_subtle`), whose contrast floor (≥ 1.06 against every surface)
+   is unchanged. Over a wallpaper and in Orbit Contrast the seam keeps its
+   full strength.
+3. **No resting fills on navigation.** Controls that navigate or create are
+   ghosts: no fill or frame until hovered. The sidebar's New session row
+   (left-aligned like the rows below it) and New project button are ghosts.
+   **Revised 2026-12-18 (sidebar B layout):** the New session row keeps its
+   ghost frame but its glyph sits on a tinted tile (`Theme::tile_wash` of
+   `accent_text`), like each project header's mark. A tile is a mark, not a
+   control face: the row has no resting fill, and the open session's
+   selection is still the rail's only filled row. The "Needs you" queues sit
+   on one flat `surface` plate (a hairline instead in light palettes).
+4. **Hints are footnotes.** Key caps take the lighter wash (`overlay`), and
+   the Work in picker's "Experimental" tag is plain muted text, not a pill.
+5. **Dividers inside a group are quiet.** A settings board's outline and the
+   rules between its rows use `hairline_subtle`, not the seam. A board's tonal
+   step alone is too faint to part it from the card (1.02–1.10 across the
+   palettes), so the outline stays, at the quiet strength; over a wallpaper it
+   keeps the seam. `a_board_edge_reads_at_the_quiet_divider_strength` pins its
+   floor in every palette.
+6. **One heading per level, weight for state.** A picker opened from a labelled
+   chip has no title of its own (the Work in picker starts at "This device"),
+   and its rows sit at Normal weight with Medium reserved for the place in
+   force and the highlight — the folder picker's ramp.
+
+Earlier quiet-chrome steps already follow these rules: the plain new-task page,
+no backdrop on session pages, and the composer's shadow-free hairline edge.
+
+**Rationale:** the workbench had accumulated a line or a fill for every
+boundary — ~500 drawn rules, filled buttons at rest, a divider inside the
+composer — so the eye read chrome before content. Moving each rule into a
+shared token or component (not per screen) changes every surface at once and
+keeps later surfaces from drifting back.
+
+**Consequences:**
+- A new surface reaches for space first, then `hairline_subtle`, then
+  `hairline`; a filled control at rest needs a reason (a primary action, a
+  selected state).
+- Secondary buttons keep their face where they are real actions in a form or
+  dialog; the ghost rule is for navigation and creation rows.
+- The theme contrast test still pins the internal divider's floor and the
+  seam > divider ordering for every palette.
+
 ## The feature parity contract
 
 Everything below must behave identically in the GPUI app (against the pi CLI) as it does in the
@@ -880,7 +986,40 @@ legacy app today:
 
 ### Implementation status (living)
 
-- **Motion feedback.** Shared animated presses use the 50ms Instant role. Navigation selection, shell actions and command carets retarget without delaying input. Toasts schedule fade wakeups instead of animating through their stationary lifetime. Model-picker hover follows pointer movement rather than a timer.
+- **Usage spend overview.** The trend and cost ring share the filtered snapshot and stack on narrow panes. Cost is the first-run metric; unavailable selections fall back to tokens or requests without overwriting preferences. Cost bars mark the peak and average (idle buckets count, unpriced activity does not). The ring ranks known costs independently of token rank, combining the tail as Other. Session rows show known cost, with a dash for unavailable pricing. Advanced reveals the remaining metrics, comparison, highlight and style controls.
+
+- **New session responsiveness.** The sidebar button, workspace + and ⌘N reset the view before pi replies. Idle local sessions reuse pi; a running session stays parked while the replacement process launches on the background executor. Navigation cancels adoption. Send stays disabled until the matching `new_session` succeeds, and cancellation or failure keeps the draft separate from the old process.
+
+- **Sidebar attention section.** Docked between the session list and the footer, a **Needs you** section lists four queues in urgency order — *Waiting on you* (approval or question), *Failed* (unread), *Needs review* (unread result) and *Running* — each with its status-lane glyph and a count. Counts are read from each session's `StatusLane` by the rule its row paints with (`app/attention.rs`), so they never disagree with the glyphs; they are taken before search or the filter narrows the list, and follow the archived filter. Only non-empty queues show; with nothing waiting the section is absent. Clicking a queue turns the list into a flat list of that queue's sessions (the same flat path search uses; reordering is off), plus the open session, so a row opened from the queue — which clears its unread mark — does not vanish under the pointer. Clicking the queue again, Escape in the sidebar, or the empty state's **Show all sessions** gives the full list back. **Show Next Attention Queue** in the command palette steps through the non-empty queues, then back to all. The filter is transient and never persisted. Local sessions only: an SSH host's rows carry status only for its active session, so they are not counted. Covered by `attention::` tests and `sidebar_attention_tests`, which draws the real view and checks the painted list and keyboard navigation narrow together (the first build filtered navigation but painted every session). The section docks *below* the list, not above it: it comes and goes as runs start and settle, and above the list that moved every session row by its height — the first live test opened the wrong session three times. The list is top-anchored, so below it the section moves only the list's bottom edge; `the_section_appearing_does_not_move_the_session_list` pins the list head's position.
+- **Sidebar B layout (2026-12-18).** The sidebar follows the design chosen in
+  Cape ("Orbit App Redesign" › Sidebar, option B), with its content unchanged.
+  Default width is 300px (minimum still 272px; a saved width is kept). Every
+  row — project header, session, Show more, remote server — is 32px
+  (`NavRowHeight` → `ButtonSize::Large`). The rail has one tile column and one
+  text edge: a header's 24px project tile, the New session tile and the "Needs
+  you" glyph slot share a column (`sidebar_tile`, `sidebar_row_inset`), and
+  project names, session titles, the New session label and queue names start
+  at the same x. A grouped session steps in by one tile and its gap
+  (`session_indent`), and the tree guide runs down the tile's centre. The
+  header's disclosure chevron moved to the trailing edge, after the count.
+  Project glyphs sit on a tile washed with their own hue (`Theme::tile_wash`,
+  `TILE_WASH_ALPHA` 0.10; logos fill the tile with no wash);
+  `tile_wash_keeps_its_glyph` holds every project tint and the untinted accent
+  ink at ≥3:1 on its wash in all fourteen palettes, and
+  `project_tiles_wash_their_glyph_and_nothing_else` replaces the old
+  boxless-mark test. New session comes first, as a full row with an accent
+  tile; search sits under it; New project and the view options (sort, grouping,
+  filters) moved onto the section row beside "Projects", which lost its
+  trailing rule. "Needs you" is a flat `surface` plate. Gaps resolve through
+  `DynamicSpacing`, so the density setting scales them. Verified by type-check,
+  clippy and the sidebar, row and theme unit tests on Linux. Not verified: the
+  rendered result (the Metal screenshot test only runs on macOS, and no one has
+  looked at the window yet), light palettes by eye, right-click menus and
+  search with no results in the new layout. A long title with "Waiting for
+  approval" can still truncate at 272–300px; the hover card shows it whole.
+- **Sidebar footer spend line.** Under the attention section the footer reads **Today $7.71 · 26.4M** — today's cost and tokens from pi's own per-request records, counted by the Usage index's rules. A cost that missed some requests' prices is shown as a floor (`≥`), and a day with no priced request shows tokens alone rather than `$0.00` (`spend_figures`, unit-tested). The line opens Usage, replacing the footer's Usage icon; Git (with its activity dot) and Settings stay on the right, with no divider. Trusting pi's truth: before today's sessions have been read, and whenever pi is offline or reconnecting, the left side is the runtime status instead. `usage::today::TodaySpend` feeds it on its own thread, apart from the Usage index: it opens only files written since local midnight, resumes each where it stopped, keeps totals rather than records, and re-reads at most every three seconds while the sidebar is open. The full-store index still waits for Usage to open; building it at launch walked every file and was the memory growth reported in issue #228.
+
+- **Motion feedback.** Every hover and press fades: 100ms in, 200ms out and 50ms for a press, from one pair of `Motion` roles. A control that already carries its resting look takes `.lift(…)` (`motion/lift.rs`), which keeps its fade in element state. Icons and hidden row actions follow the fade of the control they sit in (`motion/group.rs`), through two `Interactivity` fields the vendored GPUI now makes public. `scripts/check_hovers.py` bans gpui's one-frame `.hover(…)`, `.active(…)` and `.group_hover(…)` styles outside `src/motion/` instead of budgeting them. A menu highlight fades for the pointer and lands at once for an arrow key. Port forwarding, server transfer and the enlarged computer view enter like the other dialogs, and a dismissed toast fades over the same 180ms as a lapsed one. In a headless test window a frame of 60 rows with an icon each took about 0.28ms, 0.1ms more than with the old one-frame styles; frame rate and feel in the running app are not yet verified by hand. Navigation selection, shell actions and command carets retarget without delaying input. Toasts schedule fade wakeups instead of animating through their stationary lifetime. Model-picker hover follows pointer movement rather than a timer.
 
 - **Shared controls.** Settings and command search share keycaps; credential notices use compact banners. On macOS, `app::screenshot_tests` checks Metal-rendered buttons, switches, sidebar rows, transcript bubbles, composer and confirmation dialogs across all palettes using synthetic windows without session data. Sidebar selection is checked under both full and reduced motion.
 - **Selection and hover.** Inputs and terminal cells use paired selection colors. Opaque editor syntax ink may remain when it clears 4.5:1. Link hover keeps readable accent ink. Workbench draw tests exercise all 14 palettes without pixel comparisons.
@@ -915,7 +1054,10 @@ legacy app today:
   Review, session details, the docked terminal) are flat panes like the
   sidebar: square, flush with the window and each other, one hairline where a
   pane meets its neighbour (`SurfaceExt::page_card` / `dock_card` with a
-  `PaneEdge`), no corner radius and no inset gutter. The terminal strip frosts
+  `PaneEdge`), no corner radius and no inset gutter. **Revised 2026-12-16:** the
+  panes keep the hairlines and the single glass layer, but they now sit in one
+  rounded card inset 8px from the window, with the sidebar bare on the canvas
+  beside it — see D31. The terminal strip frosts
   like the docks (shell plane clear under glass) instead of painting an opaque
   `code_bg` over the wallpaper, docked or expanded. Page and dock frames top up to their contrast floor over
   the main column's tint (`on_page_glass_fill`) rather than stacking a second
@@ -1116,7 +1258,7 @@ Shared Settings and Usage boards use the page-scoped floating material: dark
 boards can frost the workbench without wallpaper, while full-window wallpaper
 and accessibility preferences continue to control the fallback.
 
-The shared workbench geometry uses 6px compact controls and rows, 9px standard
+The shared workbench geometry uses 6px compact controls and rows, 8px standard
 controls, 12px cards and 16px dialogs (fixed; the Corner rounding setting was removed in #166). Floating surfaces use
 soft shadows alongside their existing contrast-controlled frost and opaque
 fallbacks; the semantic palette roles remain unchanged.
@@ -1207,6 +1349,13 @@ chosen image: Hero only, Dither at 1× and 35% intensity, 40% image opacity, no
 image blur, and a bottom fade. The separate **Bottom fade** preference works in
 both Hero and Full window placements and blends into the live theme canvas at
 paint time, without modifying the source image or changing wallpaper defaults.
+
+With no wallpaper configured the new-task page is **plain** (2026-12-18): the
+workspace card's own `surface` fill, no dot field and no monogram, and the
+field's clock never starts (`new_task_backdrop` returns no layer and clears
+`backdrop_live`; `the_new_task_page_is_plain_without_a_wallpaper` pins it under
+every motion preference). The empty wallpaper preview in Settings is the same
+plain fill. The field below lives on only as a picture's artwork effect.
 
 A wallpaper with any artwork effect on (Dither, Halftone, ASCII or Scanlines,
 at any strength, Hero or Full window) carries the new-task page's living
@@ -1781,7 +1930,134 @@ The top bar's dirty-tree `+N −N` chip opens the Git page on **Changes**, so th
 counts reveal the files they name instead of opening Review; the plain
 side-panel glyph still toggles the Review dock.
 
-Opening a commit on **History** or **Graph** shows one quiet card: the message, a
+The Git page uses the shell title row for Back and **folder / Git**.
+Local tabs show the branch, ahead/behind counts and outlined Fetch, Pull
+and Push actions. On signed-in GitHub pages at least 1000px wide the account
+and the current tab's action take their place (New issue, New pull request
+or Refresh). The **…** menu holds repository information, the star control,
+the branch pull request and additional Git actions. When the list has room,
+the Issues and Pull requests filters share a row with search and the
+assignee/author scope moves to the end of the tab row. Narrow layouts keep
+creation and scope in the list. The tabs use inline counts and a short divider
+before the GitHub tabs.
+
+Git uses opaque secondary surfaces on flat themes and keeps the frosted cards over wallpaper. In Orbit dark, primary Git actions use the accent pair and the unified diff uses a continuous tint through the line numbers. Graph marks HEAD when its detail is closed. History and Graph omit Load more for lists shorter than one page.
+
+Git opens with the sessions sidebar hidden. With both sides closed, the Git page owns the window edges, replacing the workspace frame and chat controls with a 48px title bar, 44px tab row and one 8px gutter around the cards. Toggling the sidebar on the Git page leaves
+the saved chat layout alone. The list columns shrink before the cards stack:
+Changes and Stashes to 360px, History to 420px, Actions to 400px (460px preferred).
+
+On a page at least 804px wide, **Changes** is two cards on
+the page (`board_surface`, 8px gutters): a 400px column and the diff. The column
+opens with the commit card — a 144px minimum at default scale, with Generate
+and the ⌘↵ hint along its foot, then a
+full-width **Commit N files** (the staged paths, plus unstaged ones when included,
+a path in both counting once) beside **Commit and push**. The **…** menu offers the model picker and the option to include unstaged changes. When enabled, the toggle moves below the file list to keep the commit scope visible. **Staged** and **Changes** each appear
+under the shared group label
+with a text action (Unstage all; Stage all plus Discard all), and one 32px row per file:
+a plain status letter, the name, its folder in muted ink, the row's stage / unstage
+/ discard (with the pointer or on the selected row) and only the line counts that
+changed. The diff card shows one file at a time (`SidePane::set_single_file`):
+every line outside the selected file, and the file and section headers, draw at no
+height, so split view, gap expansion and keyboard file stepping work unchanged. Its
+header names the file (status letter, name, folder, counts) with a Unified / Split
+switch and **Stage file** or **Unstage file** for the copy shown. In this card,
+unified rows have separate 52px old/new number columns and a 22px line height
+at default scale. Hunk headers span the card. The stacked and docked Review
+layouts retain one number column. A row selects its
+file through `SidePane::select_path`: a path both staged and changed appears once
+per section, Staged first, so the row names which copy it means, and the page
+redraws on the pane's changes to follow its selection (`SidePane::selected_entry`).
+The design's per-hunk "Unstage hunk" is not offered: there is no hunk staging yet. A
+clean tree keeps both cards, disables Generate and commit, and shows sync or
+publish actions below the empty diff. Only a narrower page stacks the diff above
+the commit bar. The
+list rows are not yet keyboard stops; the diff's own file navigation is the keyboard
+path.
+
+On a page at least 864px wide, **History** is two cards as well: a 480px commit
+column and the 936px open commit card on a 1440px window. The column opens with a
+26px inset message search (`git log -i --grep`, applied on Enter; local and host
+checkouts alike) beside **Author** and **Path** filter triggers; Author lists the
+unique authors in the loaded history and Path lists the open commit detail's files
+(disabled with a reason until a commit detail is loaded), both using real
+dropdowns with outside-dismiss guards. All branches remains available as a
+functional toggle/filter chip, and active filters stay on a removable row. Commits
+sit under local-day labels — Today, Yesterday, then the date — read from the author
+time each `git log` line carries (`%at`, `CommitEntry::timestamp`; a missing time
+shows no label). A row is the author's 22px avatar beside the subject, with the
+short hash, clickable author, age and real refs beneath, without decorative dots;
+the open row holds the selected fill. The detail card heads the commit with a 20px
+subject, body copy capped at 760px, and its hash, author and exact date in a 28px
+inset header; **Copy hash** (and **Open on GitHub** when a remote exists) sit in
+the action row. Facts and files use the same 28px inset, with 34px status-letter
+file rows, basename + folder, and only the changed additions/deletions. Narrow
+pages keep the one-column list with inline cards and the old compact facts. The
+design's Checkout, Cherry-pick and Revert buttons and its Signed fact are not
+drawn: the panel has no such commit actions and reads no signatures yet.
+
+On a page at least 804px wide, **Stashes** is two cards: a 420px column and the
+selected stash. The column opens with the stash form on a raised card — an optional
+name (`git stash push -m`) and **Include untracked files**, then **Stash N
+changes**, counting the changed paths it would take — and lists the stack: each
+stash's name (git's `On <branch>: ` prefix dropped from a named one), its ref,
+branch and age (`%cr`, now on every `git stash list` line, local and host). The
+newest stash is shown until another is picked. The selection and its files are keyed
+by repository and stash commit (`%H`, on the same line), because a push, pop or drop
+renumbers the stack and unnamed stashes share a subject
+(`GitPanel::sync_stash_selection`). The detail card heads
+the stash with its ref, branch and age over its name, with **Drop** (danger),
+**Apply** and **Pop**, then its files with their counts — read with `git stash show
+-p --include-untracked` (`git_ops::stash_diff`, falling back to tracked files on git
+older than 2.32) and parsed by the pull-request diff parser — and the open file's
+numbered diff. A host's stash contents are not read yet: its card says so, its form
+keeps the fixed push (everything, unnamed), and Drop / Apply / Pop work there as
+before. A narrower page keeps the one-column list.
+
+**Issues** and **Pull requests** share one list/detail split, now drawn as two cards
+with 8px page gutters; the drag strip between them fills the middle gutter and
+lights only under the pointer (`ResizeLook::Seam`; the old `Border` look had no
+other user and is gone). The width reserve counts the gutters, and the list's
+built-in width is 460px, subject to the detail reserve; a width the user dragged is kept. A list row follows the Cape
+design: the state glyph in its own column, then the title, then the number with
+its byline, then a status line. An issue's byline is
+`#N opened … by author` and its status line its labels (a dot and the name) with the comment
+count at the end. A pull request's byline is `#N head-branch`, and its status line
+is its checks and its review decision, each a coloured dot and words
+(`pull_row_statuses`, from the `statusCheckRollup` and `reviewDecision` the list
+query already reads), with the opening age at the right; its labels stay in the detail. A PR row has no comment count —
+the list query reads no comments, so it shows none rather than a false zero. The repository name left the rows (every row in a repo's list shares
+it), and the open row is marked by its fill alone. The detail keeps its own header,
+facts and actions inside its card. With room for a 240px rail alongside the
+conversation, Issues shows labels and assignees there, exposes **Fix here** and
+**Work on issue** directly, and pins the comment composer below the discussion.
+Narrower panes keep inline metadata and the Agent menu. The issue query does
+not provide linked items, so there is no Linked section.
+
+Wide **Pull requests** use the Cape three-tab detail: **Conversation**, **Files**
+and **Checks**, with their real counts. A failing rollup opens on Checks; failed
+checks sort first, the tally names failed/passed/running/skipped, failed checks
+show their output excerpt, and the rerun/agent-fix actions stay available.
+Requested reviewers sit under the checks. The merge box stays pinned below the
+scrolling content with the real blocked state, the existing merge-method choice,
+update branch, auto-merge and confirmation; the conversation keeps labels,
+commits, comments, reviews and branch controls. Narrower panes keep one
+continuous detail with a back button and inline checks and merge controls. The
+wide split omits the back button on both Issues and Pull requests because the
+list stays visible. The pull
+request query does not provide check durations, reviewer-request times, exact
+behind counts or a required-check explanation, so those stay absent. A pull
+request's **Summarize** / **Review with agent** / **Checkout** actions sit in the
+header, matching the design.
+
+**Graph** is one table on a card at any width: a header (Commit, Author, Date,
+Hash) over single-line rows of a fixed height, so the lane drawing meets from row
+to row. Each row is the lane gutter — every row takes the widest row's gutter, so
+subjects line up under Commit — then the ref badges and subject, the author, the
+age and the short hash in fixed columns. The **All refs** toggle moved from a bar
+above the list to the end of the tab row, shown only on Graph.
+
+Opening a commit on **Graph**, or on a narrow **History**, shows one quiet card: the message, a
 column of labeled facts (Author and, when different, Committer, each with a relative
 time and the exact local time on hover; the short hash with copy / open-on-GitHub;
 parents), then a **GitHub** section and the changed files with their totals. The
@@ -1860,7 +2136,13 @@ earliest delivery point short of aborting the run; the leading steer therefore o
 Send now, since it is already next. The mirror is updated optimistically and the
 `clear_queue` echo is skipped for that one rebuild, so the bar never blinks through the
 empty state; `queue_update` stays authoritative and re-anchors or closes an open field
-(`app/session.rs`, `app/view.rs`).
+(`app/session.rs`, `app/view.rs`). If any queued message may carry an image, Orbit
+blocks both rebuild actions rather than silently replaying text alone. This also covers
+a nonempty queue recovered from a remote agent, whose attachment state is unknown.
+
+Turn completion requests a sidebar session scan from the watcher worker. The current
+list stays visible until the snapshot arrives; a newer refresh or optimistic rename
+invalidates an older scan result.
 
 Compaction and branch summaries are visible in the transcript: pi's
 `compactionSummary` / `branchSummary` context messages now render as boundary
@@ -2027,7 +2309,7 @@ the product; the per-item detail lives in AGENTS.md.
 | P2 | Data layer: serde models, sessions/catalog/workbench clients | ✅ Shipped |
 | P3 | Core chat: transcript, streaming, markdown, composer, tools, diff | ✅ Shipped (stream veil + explicit ≤8.3 Hz pipeline open) |
 | P4 | Workbench pages + settings persistence | ✅ Shipped (plus Explorer/Files, terminal, Git/GitHub, localization, updater) |
-| P5 | Mermaid + a11y | ◐ Native flowchart rendering + code-block fallback for the rest + reduce-motion shipped; other diagram types, screen-reader labeling open; focus rings are deliberately not painted (keyboard focus still moves) |
+| P5 | Mermaid + a11y | ◐ Native flowchart rendering + code-block fallback for the rest + reduce-motion shipped; other diagram types and screen-reader labeling open; keyboard focus now paints a 2px `focus_ring` edge on buttons and switches (WCAG 2.4.11), tree rows still unpainted |
 | P6 | Tests, perf harness, packaging/notarization, CI | ◐ Unit/live tests, 10k perf test, signed `.app`/DMG, CI shipped; on-device scroll benchmark + streaming edge coverage open |
 
 Transcript Markdown export is available from each settled response's footer and,

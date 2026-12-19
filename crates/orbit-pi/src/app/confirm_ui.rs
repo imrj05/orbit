@@ -507,7 +507,7 @@ fn session_path_row(
         .child(
             div()
                 .flex_none()
-                .child(icon(glyph, IconSize::Small.px(theme), theme.text_muted)),
+                .child(icon(glyph, IconSize::Medium.px(theme), theme.text_muted)),
         )
         .child(
             div()

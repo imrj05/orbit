@@ -728,7 +728,13 @@ impl OrbitApp {
             )
             .child(footer);
         crate::ui::dialog::modal_scrim(theme)
-            .child(card)
+            .child(crate::motion::enter(
+                card,
+                "server-transfer-in",
+                theme,
+                crate::theme::tokens::Motion::Layout,
+                None,
+            ))
             .into_any_element()
     }
 }

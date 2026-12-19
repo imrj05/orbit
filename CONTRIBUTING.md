@@ -24,27 +24,32 @@ what we expect from changes, and how to get them merged.
 
 ### Prerequisites
 
-- [Rust](https://rustup.rs/) (1.94+ preferred)
-- Xcode command line tools (the app renders with Metal on macOS). With Swift 6 and the macOS 15 SDK or newer (Xcode 16+), debug builds, including `bacon run` and `cargo check -p orbit-pi`, also build the bundled computer-use helper; without them the build prints a warning, skips the helper, and Orbit shows computer use as not installed. An unchanged helper isn't rebuilt, so macOS keeps its Screen Recording / Accessibility grants across rebuilds; set `ORBIT_DEV_SIGN_ID` to an Apple Development identity to keep them across helper changes too. Running the packaged app does not require a compiler or SDK.
+- Install [rustup](https://rustup.rs/); it selects the [pinned Rust toolchain](rust-toolchain.toml) from the checkout.
+- On macOS, install the Xcode command line tools (Orbit renders with Metal). With Swift 6 and the macOS 15 SDK or newer (Xcode 16+), debug builds, including `bacon run` and `cargo check -p orbit-pi`, also build the bundled computer-use helper; without them the build prints a warning, skips the helper, and Orbit shows computer use as not installed. An unchanged helper isn't rebuilt, so macOS keeps its Screen Recording / Accessibility grants across rebuilds; set `ORBIT_DEV_SIGN_ID` to an Apple Development identity to keep them across helper changes too. Running the packaged app does not require a compiler or SDK.
 - The [pi coding agent CLI](https://github.com/earendil-works/pi) installed and
   authenticated — Orbit drives pi as a child process, so live tests and the app
   need it. Tests that require `pi` skip cleanly when it is absent.
 
-### Run
+### First run
 
-```bash
-git clone https://github.com/imrj05/orbit.git
-cd orbit
-cargo run -p orbit-pi
-```
+1. **Check the checkout.** Clone the repo and run the package check before launching the UI:
+
+   ```bash
+   git clone https://github.com/imrj05/orbit.git
+   cd orbit
+   cargo check -p orbit-pi
+   ```
+
+2. **Open the workbench.** Install `bacon` once with `cargo install bacon`, then run `bacon run` from the repo root. Wait for the Orbit window. The [bacon configuration](bacon.toml) rebuilds and relaunches it on save. Press `c` in bacon for check-only iteration and `r` to return to the running app.
+3. **Check the pi connection.** Start a new session and send a short prompt. A streamed reply in the transcript verifies the live path; a successful build alone does not. This step uses your configured model provider.
 
 ### Verify before opening a PR
 
-```bash
-cargo build --workspace      # must stay clean: zero warnings
-cargo test --workspace       # unit tests + live pi integration tests
-cargo clippy --workspace --all-targets
+Choose checks by the files you changed; the [verification table](AGENTS.md#verification) lists commands and when to widen them. For docs only, review the diff and run `git diff --check -- <changed-files>`; skip Cargo. For an app fix, run `cargo check -p orbit-pi` and the relevant filtered test. Reserve full workspace builds and tests for broad changes or release preparation; workspace tests can send real model prompts.
 
+For native UI changes, also run the applicable design guards:
+
+```bash
 # Guards for the design system. They are checks, not lint: a violation is a
 # real defect (a component re-deciding a state colour, an animation typing its
 # own duration, a new hover that snaps instead of fading, a locale missing a
@@ -65,9 +70,8 @@ Other tests run locally.
 
 For UI changes, read `DESIGN.md` first — it is the design system, and the state,
 motion and modal contracts in it are enforced by the guards above. Then launch the
-app (`cargo run -p orbit-pi`) and confirm the affected surface works. Notifications need an app bundle — use
-`scripts/run-bundled.sh`. For a rebuild-and-relaunch loop on save,
-`cargo install bacon && bacon run`.
+app (`bacon run`) and confirm the affected surface works. Notifications need an app bundle — use
+`scripts/run-bundled.sh`.
 
 ## Project invariants
 
@@ -77,7 +81,7 @@ These are non-negotiable; a PR that breaks one will be asked to change.
    Tauri, webviews, a DOM, Tailwind, or Node tooling.
 2. **The pi CLI is the only agent runtime.** Speak its JSONL RPC over stdio
    (`crates/orbit-rpc`). There is no Node daemon.
-3. **GPUI is pinned.** `gpui = "0.2.2"`. Upgrade deliberately, never track `main`.
+3. **GPUI is pinned.** Keep the exact `gpui` and `gpui_platform` pins in the [app manifest](crates/orbit-pi/Cargo.toml). Upgrade deliberately, never track `main`.
 4. **Performance is a product requirement.** Virtualize large lists and never
    block a frame with I/O.
 5. **Trust pi's truth.** Render real RPC events and on-disk state; never fake a
@@ -128,7 +132,7 @@ section, so the credit ships with the release notes.
 1. Fork the repository and branch from `main`.
 2. Keep the change focused; unrelated cleanup belongs in its own PR.
 3. Fill in the pull-request template checklist.
-4. Make sure build, tests, and clippy pass locally.
+4. Run the [checks for your change](#verify-before-opening-a-pr) and record the results.
 5. Update the docs in the same PR: `INTENT.md` → *Implementation status* (and a `D#`
    decision if the architecture changed), the `README.md` features/roadmap, and an
    `[Unreleased]` `CHANGELOG.md` entry. A shipped feature is not done until the docs

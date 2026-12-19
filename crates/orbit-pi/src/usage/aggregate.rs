@@ -270,6 +270,17 @@ impl ChartMetric {
         }
     }
 
+    /// Keep the saved selection when a temporary filter hides its data.
+    pub fn for_summary(self, summary: &UsageSummary) -> Self {
+        if self.available(summary) {
+            self
+        } else if Self::Tokens.available(summary) {
+            Self::Tokens
+        } else {
+            Self::Requests
+        }
+    }
+
     /// The value plotted for one bucket.
     pub fn value(self, totals: &Totals) -> f64 {
         match self {

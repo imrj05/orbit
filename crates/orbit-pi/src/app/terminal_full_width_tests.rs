@@ -118,7 +118,13 @@ fn closing_the_strip_slides_its_height_away(cx: &mut gpui::TestAppContext) {
         "the strip is flush with the bottom edge"
     );
     let height = cx.update(|_, cx| app.read(cx).terminal_panel.read(cx).height());
-    assert_eq!(open.size.height, height);
+    // The panel's height is a fraction of the window; layout snaps its edges to
+    // whole device pixels.
+    assert!(
+        (open.size.height - height).abs() <= px(1.),
+        "the strip is as tall as the panel says: {:?} vs {height:?}",
+        open.size.height
+    );
 
     // ⌘J: the panel's own flag flips, and the row stays for the slide.
     cx.update(|window, cx| {

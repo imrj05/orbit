@@ -9,6 +9,7 @@
 //! Every control writes through `UsagePage`'s filter setters, so one state
 //! object drives every panel on the page (§10).
 
+use crate::motion::{Lift, LiftExt};
 use crate::ui::popover::anchored_menu;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::button::{IconButton, IconButtonVariant};
@@ -17,8 +18,7 @@ use crate::ui::field::search_field;
 use crate::ui::popover::{popover_picker, PopoverExt};
 use crate::ui::prelude::{
     button_frame, context_menu_separator, menu_section_header, picker_entry, picker_header,
-    refresh_glyph, ControlExt,
-    PressedRamp, StatefulControlExt,
+    refresh_glyph, PressedRamp,
 };
 use chrono::Datelike;
 use gpui::{
@@ -195,9 +195,9 @@ fn row(
         })
         .flex_none()
         .cursor_pointer()
+        .lift(&theme, Lift::wash(&theme))
+        .cursor(highlighted, theme.hover_wash())
         .pressed_state(&theme, PressedRamp::Wash)
-        .when(highlighted, |row| row.bg(theme.hover_wash()))
-        .when(!highlighted, |row| row.hover_state(&theme))
         .on_hover(on_hover)
         .on_mouse_down(MouseButton::Left, on_click)
         .child(
@@ -1188,13 +1188,13 @@ fn calendar(page: &UsagePage, cx: &mut gpui::Context<UsagePage>, theme: Theme) -
                     .when(in_range, |cell| {
                         cell.bg(theme.overlay).text_color(theme.text_primary)
                     })
+                    .lift(&theme, Lift::state(&theme).only_if(!selected && !in_range))
                     .when(!selected && !in_range, |cell| {
                         cell.text_color(if day_ms == today {
                             theme.accent_text
                         } else {
                             theme.text_secondary
                         })
-                        .hover_state(&theme)
                     })
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         entity.update(cx, |page, cx| page.pick_day(day_ms, cx));

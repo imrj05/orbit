@@ -17,6 +17,13 @@ pub(crate) fn ease_out_quint(delta: f32) -> f32 {
     gpui::ease_out_quint()(delta.clamp(0.0, 1.0))
 }
 
+/// A gentler deceleration, for a colour that has only 100 ms to change. The
+/// quint is most of the way there after two frames, which the eye reads as a
+/// snap; the cubic leaves enough steps in between to read as a fade.
+pub(crate) fn ease_out_cubic(delta: f32) -> f32 {
+    1.0 - (1.0 - delta.clamp(0.0, 1.0)).powi(3)
+}
+
 /// A cubic Bézier easing curve, parameterised by its two control points.
 ///
 /// `x(s)` is monotone for the curves this crate uses, so bisection finds the

@@ -694,12 +694,46 @@ fn the_folder_picker_width_excludes_visible_docks(cx: &mut gpui::TestAppContext)
     );
 }
 
-/// Focus leaves the composer's hairline unchanged; a file drag still gets an accent.
+/// "Choose folder…" is one line, so it is a single-line menu row — the
+/// branch picker's footer-action height — not the two-line folder height,
+/// which drew it as a tall, mostly empty slab under the list.
+#[gpui::test]
+fn the_choose_folder_row_is_a_single_line_entry(cx: &mut gpui::TestAppContext) {
+    let app = new_task_app(cx);
+    cx.update(|cx| {
+        let mut theme = Theme::for_id(ThemeId::Orbit);
+        theme.ui.motion = crate::theme::MotionPreference::Reduced;
+        cx.set_global(theme);
+    });
+    let cx = cx.add_empty_window();
+    draw(cx, &app, 1100., 720.);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.toggle_workspace_picker(window, cx));
+    });
+    draw(cx, &app, 1100., 720.);
+
+    let browse = cx
+        .debug_bounds("workspace-browse-row")
+        .expect("the browse row laid out");
+    let theme = cx.update(|_, cx| crate::theme::get(cx).for_floating());
+    assert_eq!(
+        browse.size.height,
+        crate::theme::tokens::picker::entry_height(&theme),
+        "a one-line action takes the single-line entry height"
+    );
+    assert!(
+        browse.size.height < crate::ui::prelude::picker_row_height(&theme),
+        "and is shorter than a two-line folder row"
+    );
+}
+
+/// The composer's edge is the card's hairline (no stronger dark-mode border),
+/// unchanged by focus; a file drag still gets an accent.
 #[test]
 fn the_composer_border_only_changes_for_file_drag() {
     let theme = Theme::for_id(ThemeId::Orbit);
     let border = OrbitApp::composer_border_color;
-    assert_eq!(border(&theme, false), theme.border_strong);
+    assert_eq!(border(&theme, false), theme.hairline());
     assert_eq!(border(&theme, true), theme.accent);
     let mut glass = theme;
     glass.wallpaper.active = true;

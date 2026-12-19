@@ -535,7 +535,7 @@ impl OrbitApp {
                 .h(row_h)
                 .cursor_pointer()
                 .when(selected, |row| row.bg(theme.selected_wash()))
-                .hover_state(&theme)
+                .lift(&theme, Lift::state(&theme))
                 .on_click(move |_, _, cx| {
                     this.update(cx, |app, cx| app.commit_entry(entry.clone(), cx))
                         .ok();
@@ -687,7 +687,7 @@ impl OrbitApp {
                 .bg(theme.overlay)
                 .child(icon(
                     "icons/file.svg",
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     theme.text_muted,
                 ))
                 .into_any_element();

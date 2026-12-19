@@ -508,7 +508,7 @@ impl OrbitApp {
                     .text_color(theme.text_secondary)
                     .child(spinner(
                         "providers-remote-loading",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         theme.text_muted,
                         theme,
                     ))
@@ -777,7 +777,6 @@ impl OrbitApp {
             .h(crate::theme::tokens::picker::entry_height(&theme))
             .flex_none()
             .cursor_pointer()
-            .when(selected, |row| row.bg(theme.selected_wash()))
             .child(crate::model_selector::provider_mark(id, theme))
             .child(
                 div()
@@ -809,7 +808,8 @@ impl OrbitApp {
                 row,
                 format!("remote-key-provider-{id}"),
                 &theme,
-                crate::motion::Hover::wash(&theme),
+                crate::motion::Hover::wash(&theme)
+                    .chosen(selected.then(|| theme.selected_wash())),
             ));
         }
 
@@ -992,7 +992,6 @@ pub(super) fn machine_menu_with(
             .h(crate::theme::tokens::picker::two_line_entry_height(&theme))
             .flex_none()
             .cursor_pointer()
-            .when(checked, |row| row.bg(theme.selected_wash()))
             .child(
                 PickerRow::new(title, theme.text_primary, theme.text_muted)
                     .icon(glyph, theme.text_muted)
@@ -1014,7 +1013,9 @@ pub(super) fn machine_menu_with(
                 let pick = pick_action.clone();
                 this.update(cx, |app, cx| pick(app, picked, cx));
             });
-        crate::motion::hover(row, id, &theme, crate::motion::Hover::wash(&theme))
+        let hover = crate::motion::Hover::wash(&theme)
+            .chosen(checked.then(|| theme.selected_wash()));
+        crate::motion::hover(row, id, &theme, hover)
     };
     let mut body = div()
         .py(crate::theme::tokens::picker::list_padding_y(&theme))

@@ -163,6 +163,10 @@ pub enum Screen {
 /// in tenths so it can key the raster cache.
 type Look = (Screen, u16);
 type Key = (u32, u32, i64, [u8; 4], [u8; 4], Look);
+// The no-wallpaper page used to paint this field; it is plain now (the
+// field stays only behind a picture's artwork effect). The look and
+// `layer` remain for the tests that measure the field engine.
+#[cfg(test)]
 const DITHER_LOOK: Look = (Screen::Dither, 10);
 #[derive(Default)]
 struct Cache {
@@ -242,12 +246,18 @@ fn color(value: gpui::Hsla) -> [u8; 4] {
 }
 
 /// The field as a full-bleed layer. `live` says whether the field is moving,
-/// so the next frame is worth rastering before it is due.
+/// so the next frame is worth rastering before it is due. Test-only since the
+/// no-wallpaper page went plain.
+#[cfg(test)]
 pub fn layer(theme: Theme, phase: f32, live: bool) -> impl IntoElement + use<> {
-    // The plane is the palette's own canvas: the backdrop never paints a wash
-    // over it. The accent is only the dots' ink.
+    // The plane is the fill of the card the field sits in — `surface`, the
+    // workspace card's and the Settings card's own (D31) — so the top bar
+    // above the field and the page around it read as one plane. The window
+    // canvas (`background`) is a step off that fill and would print the
+    // field as a band under the bar. The backdrop never paints a wash; the
+    // accent is only the dots' ink.
     field_layer(
-        color(theme.background),
+        color(theme.surface),
         color(theme.accent),
         DITHER_LOOK,
         phase,

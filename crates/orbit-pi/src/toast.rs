@@ -69,6 +69,9 @@ pub struct Toast {
     /// When the card arrived on screen (or was refreshed). Never shifted: the
     /// entrance runs on wall time even while the stack is held.
     pub shown: Instant,
+    /// When the user dismissed the card: it fades from here on its own clock,
+    /// which a hold does not freeze (the click leaves the pointer over it).
+    pub leaving: Option<Instant>,
     /// Bumped when a repeat push refreshes this card or a hold is released, so
     /// its life animation restarts instead of resuming a completed one.
     pub revision: u64,
@@ -77,9 +80,16 @@ pub struct Toast {
 }
 
 impl Toast {
+    /// Whether a dismissed card has finished fading.
+    fn has_left(&self, now: Instant, fade: Duration) -> bool {
+        self.leaving
+            .is_some_and(|left| now.saturating_duration_since(left) >= fade)
+    }
+
     /// Whether the card has finished its TTL and fade-out.
     pub fn is_expired(&self, now: Instant, fade: Duration) -> bool {
-        now.saturating_duration_since(self.created) >= self.kind.ttl() + fade
+        self.has_left(now, fade)
+            || now.saturating_duration_since(self.created) >= self.kind.ttl() + fade
     }
 }
 
@@ -131,6 +141,7 @@ impl Toasts {
         {
             existing.created = now;
             existing.shown = now;
+            existing.leaving = None;
             existing.revision += 1;
             existing.exit_scheduled = false;
             return existing.id;
@@ -147,10 +158,27 @@ impl Toasts {
             body,
             created: now,
             shown: now,
+            leaving: None,
             revision: 0,
             exit_scheduled: false,
         });
         id
+    }
+
+    /// Start a dismissed card's fade; [`Self::expire`] removes it once it is
+    /// done. Returns whether the card was there to dismiss.
+    pub fn leave(&mut self, id: u64, now: Instant) -> bool {
+        let card = self
+            .items
+            .iter_mut()
+            .find(|toast| toast.id == id && toast.leaving.is_none());
+        match card {
+            Some(toast) => {
+                toast.leaving = Some(now);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Remove a card; returns whether it was on the stack.
@@ -162,13 +190,17 @@ impl Toasts {
     }
 
     /// Drop expired cards; returns whether the stack changed. A held stack
-    /// never expires: the user is reading it.
+    /// keeps every card but the ones the user dismissed: they are reading it.
     pub fn expire(&mut self, now: Instant, fade: Duration) -> bool {
-        if self.held_since.is_some() {
-            return false;
-        }
+        let held = self.held_since.is_some();
         let before = self.items.len();
-        self.items.retain(|toast| !toast.is_expired(now, fade));
+        self.items.retain(|toast| {
+            if held {
+                !toast.has_left(now, fade)
+            } else {
+                !toast.is_expired(now, fade)
+            }
+        });
         self.settle_if_empty();
         self.items.len() != before
     }
@@ -450,6 +482,27 @@ mod tests {
         assert_eq!(exit_opacity(ttl + FADE, ttl, FADE), 0.0);
         // No fade configured: gone right at the TTL.
         assert_eq!(exit_opacity(ttl + ms(1), ttl, Duration::ZERO), 0.0);
+    }
+
+    /// The click that dismisses a card leaves the pointer on the stack, so the
+    /// fade has to run, and finish, while everything else is held.
+    #[test]
+    fn a_dismissed_card_fades_and_leaves_under_the_pointer() {
+        let mut toasts = Toasts::new();
+        let gone = toasts.push(ToastKind::Info, "a", None);
+        let kept = toasts.push(ToastKind::Info, "b", None);
+        let now = Instant::now();
+        toasts.hold(now);
+        assert!(toasts.leave(gone, now));
+        assert!(!toasts.leave(gone, now), "a second click changes nothing");
+        assert!(!toasts.expire(now + FADE / 2, FADE), "still fading");
+        assert!(toasts.expire(now + FADE, FADE));
+        assert_eq!(toasts.items()[0].id, kept);
+        assert!(toasts.is_held(), "the rest is still being read");
+
+        toasts.leave(kept, now);
+        assert_eq!(toasts.push(ToastKind::Info, "b", None), kept);
+        assert!(toasts.items()[0].leaving.is_none(), "a repeat brings it back");
     }
 
     #[test]

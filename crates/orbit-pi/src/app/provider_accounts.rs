@@ -325,7 +325,7 @@ impl OrbitApp {
             .py(DynamicSpacing::Base06.px(&theme))
             .rounded(Radius::Medium.px(&theme))
             .cursor_pointer()
-            .hover_state(&theme)
+            .lift(&theme, Lift::state(&theme))
             .tip(tr!("accounts.open_tip"))
             .child(
                 div()
