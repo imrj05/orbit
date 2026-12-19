@@ -302,6 +302,9 @@ pub struct StashEntry {
     pub message: String,
     /// How long ago it was made (`%cr`); empty when git gave none.
     pub relative: String,
+    /// The stash commit (`%H`). The index moves when another stash is pushed,
+    /// popped or dropped, and unnamed stashes share a subject; this does not.
+    pub hash: String,
 }
 
 impl StashEntry {
@@ -328,11 +331,12 @@ impl StashEntry {
 /// The stash stack, newest first.
 pub fn list_stashes(cwd: &Path) -> Vec<StashEntry> {
     parse_stash_lines(
-        &run_git(cwd, &["stash", "list", "--format=%gd%x1f%gs%x1f%cr"]).unwrap_or_default(),
+        &run_git(cwd, &["stash", "list", "--format=%gd%x1f%gs%x1f%cr%x1f%H"])
+            .unwrap_or_default(),
     )
 }
 
-/// Parse `stash@{n}<US>subject[<US>age]` lines, from this Mac or a host
+/// Parse `stash@{n}<US>subject[<US>age[<US>hash]]` lines, from this Mac or a host
 /// (whose script marks its start with an `orbit-git-` line).
 pub fn parse_stash_lines(out: &str) -> Vec<StashEntry> {
     out.lines()
@@ -347,25 +351,27 @@ pub fn parse_stash_lines(out: &str) -> Vec<StashEntry> {
                 .ok()?;
             let message = fields.next()?.to_string();
             let relative = fields.next().unwrap_or("").trim().to_string();
+            let hash = fields.next().unwrap_or("").trim().to_string();
             Some(StashEntry {
                 index,
                 message,
                 relative,
+                hash,
             })
         })
         .collect()
 }
 
 /// One stash's changes as per-file diffs, untracked files included when this
-/// git can show them (2.32+).
-pub fn stash_diff(cwd: &Path, index: usize) -> Result<Vec<crate::gh::PrDiffFile>, String> {
-    let rev = stash_rev(index);
+/// git can show them (2.32+). `hash` is the stash commit, so the read cannot
+/// land on another stash when the stack shifts first.
+pub fn stash_diff(cwd: &Path, hash: &str) -> Result<Vec<crate::gh::PrDiffFile>, String> {
     let show = |untracked: bool| {
         let mut args = vec!["stash", "show", "-p", "--no-color", "--no-ext-diff"];
         if untracked {
             args.push("--include-untracked");
         }
-        args.push(&rev);
+        args.push(hash);
         run_git(cwd, &args)
     };
     let out = show(true).or_else(|_| show(false))?;
@@ -467,9 +473,10 @@ mod tests {
         let stashes = parse_stash_lines(
             "orbit-git-stash: started\n\
              stash@{0}\u{1f}On main: before rebase\u{1f}2 hours ago\n\
-             stash@{1}\u{1f}WIP on feat/x: 1a2b3c4 tweak\n",
+             stash@{1}\u{1f}WIP on feat/x: 1a2b3c4 tweak\n\
+             stash@{2}\u{1f}WIP on main: 5d6e7f8 fix\u{1f}1 day ago\u{1f}c0ffee\n",
         );
-        assert_eq!(stashes.len(), 2, "the host's start marker is not a stash");
+        assert_eq!(stashes.len(), 3, "the host's start marker is not a stash");
         assert_eq!(stashes[0].index, 0);
         assert_eq!(stashes[0].relative, "2 hours ago");
         assert_eq!(stashes[0].branch(), Some("main"));
@@ -477,6 +484,33 @@ mod tests {
         assert_eq!(stashes[1].relative, "", "an older host gives no age");
         assert_eq!(stashes[1].branch(), Some("feat/x"));
         assert_eq!(stashes[1].title(), "WIP on feat/x: 1a2b3c4 tweak");
+        assert_eq!(stashes[2].hash, "c0ffee");
+    }
+
+    /// Two unnamed stashes on one commit carry the same subject, and popping
+    /// the newest moves the other onto its index. The commit tells them apart.
+    #[test]
+    fn unnamed_stashes_are_told_apart_by_their_commit() {
+        let root = repository();
+        for text in ["first\n", "second\n"] {
+            fs::write(root.join("a.txt"), text).unwrap();
+            stash_push(&root, None, false).unwrap();
+        }
+        let stashes = list_stashes(&root);
+        assert_eq!(stashes[0].message, stashes[1].message);
+        assert_ne!(stashes[0].hash, stashes[1].hash);
+
+        let older = stashes[1].hash.clone();
+        let before = stash_diff(&root, &older).unwrap();
+        stash_drop(&root, 0).unwrap();
+        let left = list_stashes(&root);
+        assert_eq!((left[0].index, &left[0].hash), (0, &older));
+        assert_eq!(stash_diff(&root, &older).unwrap(), before);
+        assert!(
+            before[0].lines.iter().any(|line| line.text.contains("first")),
+            "{before:?}"
+        );
+        fs::remove_dir_all(root).ok();
     }
 
     #[test]
@@ -490,7 +524,7 @@ mod tests {
         assert_eq!(stashes[0].title(), "try it");
         assert_eq!(stashes[0].branch(), Some("main"));
         assert!(!stashes[0].relative.is_empty(), "git gives the stash's age");
-        let files = stash_diff(&root, 0).unwrap();
+        let files = stash_diff(&root, &stashes[0].hash).unwrap();
         let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
         assert!(paths.contains(&"a.txt"), "{paths:?}");
         // `stash show --include-untracked` needs git 2.32; older git falls

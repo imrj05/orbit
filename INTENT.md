@@ -2002,8 +2002,10 @@ name (`git stash push -m`) and **Include untracked files**, then **Stash N
 changes**, counting the changed paths it would take — and lists the stack: each
 stash's name (git's `On <branch>: ` prefix dropped from a named one), its ref,
 branch and age (`%cr`, now on every `git stash list` line, local and host). The
-newest stash is shown until another is picked, and a pop or drop that renumbers the
-stack re-reads the files (`GitPanel::sync_stash_selection`). The detail card heads
+newest stash is shown until another is picked. The selection and its files are keyed
+by repository and stash commit (`%H`, on the same line), because a push, pop or drop
+renumbers the stack and unnamed stashes share a subject
+(`GitPanel::sync_stash_selection`). The detail card heads
 the stash with its ref, branch and age over its name, with **Drop** (danger),
 **Apply** and **Pop**, then its files with their counts — read with `git stash show
 -p --include-untracked` (`git_ops::stash_diff`, falling back to tracked files on git

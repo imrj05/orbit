@@ -59,22 +59,23 @@ pub(crate) trait ControlExt: InteractiveElement + Styled + Sized {
     /// A control reserves a 1px edge at rest, so nothing moves when the ring
     /// appears, and paints it in `focus_ring` — near-white, 18:1 on the canvas
     /// — while the keyboard is the input device (GPUI's `focus_visible` is the
-    /// `:focus-visible` rule). The ring steps the edge to 2px, which is the
-    /// area WCAG 2.4.11 asks for; a centred label does not move because the
-    /// border is symmetric. A pointer press never paints it.
+    /// `:focus-visible` rule). The ring is 2px, the area WCAG 2.4.11 asks for:
+    /// the reserved edge plus a second pixel painted inside it as an inset
+    /// shadow. A wider border would take that pixel out of the layout and push
+    /// the contents. A pointer press never paints it.
     fn focus_ring_reserved(self, theme: &Theme) -> Self {
         let ring = theme.focus_ring;
         self.border_1()
             .border_color(gpui::transparent_black())
             .focus_visible(move |mut style| {
                 style.border_color = Some(ring);
-                style.border_widths = gpui::EdgesRefinement {
-                    top: Some(px(2.).into()),
-                    right: Some(px(2.).into()),
-                    bottom: Some(px(2.).into()),
-                    left: Some(px(2.).into()),
-                };
-                style
+                style.shadow(vec![gpui::BoxShadow {
+                    color: ring,
+                    offset: gpui::point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(2.),
+                    inset: true,
+                }])
             })
     }
 }
@@ -287,3 +288,56 @@ pub(crate) trait StatefulControlExt:
 }
 
 impl<T: gpui::StatefulInteractiveElement + Styled> StatefulControlExt for T {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{div, size, FocusHandle, ParentElement, Render, Window};
+
+    struct Ring(FocusHandle);
+
+    impl Render for Ring {
+        fn render(
+            &mut self,
+            _: &mut Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            div().flex().items_start().child(
+                div()
+                    .id("ring")
+                    .debug_selector(|| "ring".into())
+                    .track_focus(&self.0)
+                    .focus_ring_reserved(&Theme::dark())
+                    .child(
+                        div()
+                            .debug_selector(|| "content".into())
+                            .size(px(20.)),
+                    ),
+            )
+        }
+    }
+
+    /// The ring is paint alone: neither the control nor what it holds moves
+    /// when keyboard focus arrives.
+    #[gpui::test]
+    fn the_focus_ring_moves_nothing(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Ring(cx.focus_handle()));
+        cx.simulate_resize(size(px(200.), px(100.)));
+        cx.run_until_parked();
+        let bounds = |cx: &mut gpui::VisualTestContext| {
+            (
+                cx.debug_bounds("ring").unwrap(),
+                cx.debug_bounds("content").unwrap(),
+            )
+        };
+        let before = bounds(cx);
+        cx.update(|window, cx| view.read(cx).0.clone().focus(window, cx));
+        cx.simulate_keystrokes("a");
+        cx.run_until_parked();
+        let keyboard = cx.update(|window, cx| {
+            window.last_input_was_keyboard() && view.read(cx).0.is_focused(window)
+        });
+        assert!(keyboard, "the ring is showing");
+        assert_eq!(bounds(cx), before);
+    }
+}

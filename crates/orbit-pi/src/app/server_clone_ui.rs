@@ -577,7 +577,6 @@ impl OrbitApp {
                 .h(crate::theme::tokens::picker::two_line_entry_height(&theme))
                 .flex_none()
                 .cursor_pointer()
-                .when(selected, |row| row.bg(theme.selected_wash()))
                 .child(
                     PickerRow::new(host.name.clone(), theme.text_primary, theme.text_muted)
                         .icon("icons/server-stack.svg", theme.text_muted)
@@ -599,7 +598,8 @@ impl OrbitApp {
                 row,
                 id,
                 &theme,
-                crate::motion::Hover::wash(&theme),
+                crate::motion::Hover::wash(&theme)
+                    .chosen(selected.then(|| theme.selected_wash())),
             ));
         }
         body = body

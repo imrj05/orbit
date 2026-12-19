@@ -159,6 +159,10 @@ impl RenderOnce for Selector {
             .track_focus(&focus)
             .rounded(Radius::Large.px(&theme))
             .focus_ring_reserved(&theme)
+            // The chip paints its own face, which would cover the ring's inner
+            // pixel; stand it off by that pixel without taking more room.
+            .p(px(1.))
+            .m(px(-1.))
             .key_context("Picker")
             .on_action({
                 let step = step.clone();

@@ -1093,8 +1093,20 @@ impl OrbitApp {
     ) {
         // An earlier session's state or history must not refill the blank page.
         if self.new_task_request.is_some()
-            && matches!(command, "get_state" | "get_messages" | "switch_session")
+            && matches!(
+                command,
+                "get_state" | "get_messages" | "switch_session" | "get_session_stats"
+            )
         {
+            // A stats reply names its session file too, and the first path
+            // claimed wins: adopting the old one would lock the new task out
+            // of its own. Release its slot so the new session can still ask.
+            if command == "get_session_stats"
+                && self.context_stats_in_flight.as_deref() == Some(id)
+            {
+                self.context_stats_in_flight = None;
+                self.context_stats_pending = false;
+            }
             return;
         }
         if command == "new_session" {

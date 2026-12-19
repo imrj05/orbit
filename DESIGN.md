@@ -871,14 +871,16 @@ press never paints it.
 
 - Pointer hover fills `surface_hover`.
 - Controls keep a 1px edge reserved and transparent at rest
-  (`focus_ring_reserved`), so geometry is identical focused or not, and the ring
-  steps that edge to 2px — the area WCAG 2.4.11 asks for. A centred label does
-  not move, because the border is symmetric.
+  (`focus_ring_reserved`), so geometry is identical focused or not. The ring is
+  2px — the area WCAG 2.4.11 asks for — made of that edge and a second pixel
+  painted inside it as an inset shadow. Never widen the border for it: a border
+  takes part in layout, so the contents would move. A child that paints its own
+  face edge to edge covers the inner pixel and must stand off by it.
 - `focus_ring` is near-white in every dark palette (18:1 on the canvas), so the
   indicator clears 1.4.11's 3:1. A palette that keys it to an accent ink must
   keep it ≥3:1 on the canvas and on raised surfaces — `theme.rs` asserts this.
 - The ring reaches the controls that attach a `FocusHandle` — buttons, icon
-  buttons and the switch. A surface that adds keyboard focus to a new control
+  buttons, the switch and Git History's filters. A surface that adds keyboard focus to a new control
   must give it `focus_ring_reserved`, or focus will move there invisibly.
 - Selection still shows through its own fill (`surface_selected` / `selected_wash`).
 - After dismissing a popover or modal, restore focus to the control that opened it.
@@ -1492,6 +1494,9 @@ because a future upgrade can reopen them:
 - **A press cannot scale.** gpui 0.2.2 has no transform for a box: `with_transformation`
   is an `Svg` method and `Style` carries no transform field. A press therefore reports
   through its ramp — a real but quiet state change — instead of shrinking by 1.5 %.
+- **A fade owns its control's background.** `motion::hover` and `motion::fade` paint
+  over a `.bg(…)` set on the same element. A chosen row passes its fill with
+  `Hover::chosen`, or it loses its selection.
 - **A focus ring cannot fade unless it is reserved.** A ring that is absent at rest
   costs a 1px border the moment it appears, which moves every sibling. A control that
   wants the fade reserves the border at rest and fades its colour.

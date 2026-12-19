@@ -152,6 +152,17 @@ impl Hover {
         }
     }
 
+    /// Keep a chosen row's own `fill`, at rest and under the pointer. A fade
+    /// paints the background itself, so a `.bg(…)` set on the row is lost;
+    /// `None` leaves the treatment as it was.
+    pub(crate) fn chosen(self, fill: Option<Hsla>) -> Self {
+        Self {
+            rest_fill: fill.or(self.rest_fill),
+            hover_fill: fill.or(self.hover_fill),
+            ..self
+        }
+    }
+
     /// The same treatment with the ink lifting as well, for a control whose
     /// label inherits its colour from the control (a quiet text button).
     pub(crate) fn with_ink(self, rest: Hsla, hover: Hsla) -> Self {
@@ -851,6 +862,22 @@ mod tests {
     /// test.
     fn frame(cx: &mut gpui::VisualTestContext) {
         cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// The fade owns the background, so a chosen row hands it its fill: the
+    /// selection shows at rest and does not vanish under the pointer.
+    #[test]
+    fn a_chosen_row_keeps_its_fill() {
+        let theme = Theme::dark();
+        let fill = theme.accent.opacity(0.13);
+        let chosen = Hover::row(&theme).chosen(Some(fill));
+        for at in [0., 0.5, 1.] {
+            assert_eq!(chosen.at(at).0, Some(fill));
+        }
+        assert_eq!(
+            Hover::row(&theme).chosen(None).at(1.),
+            Hover::row(&theme).at(1.)
+        );
     }
 
     /// `fade` is the chainable form: the treatment wraps the element, and the

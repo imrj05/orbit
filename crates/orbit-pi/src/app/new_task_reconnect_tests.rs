@@ -189,6 +189,42 @@ fn an_idle_live_session_reuses_the_process_for_the_new_task(cx: &mut gpui::TestA
     });
 }
 
+/// The old session's stats reply can still be on its way when the new task is
+/// asked for. It names the old file, and the first path claimed wins.
+#[gpui::test]
+fn a_late_stats_reply_cannot_claim_the_new_task(cx: &mut gpui::TestAppContext) {
+    let app = test_app(cx);
+    let fake = FakePi::start();
+    let cx = cx.add_empty_window();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            adopt_fake_pi(app, &fake);
+            app.refresh_context_stats();
+            let stats = app.context_stats_in_flight.clone().unwrap();
+            app.on_new_session(&crate::NewSession, window, cx);
+            // A second request queues behind the first.
+            app.refresh_context_stats();
+            let old = fake.dir.join("old.jsonl");
+            let new = fake.dir.join("new.jsonl");
+            let data = serde_json::json!({
+                "sessionFile": old,
+                "contextUsage": {"tokens": 9, "contextWindow": 10, "percent": 90.0}
+            });
+            let mut refresh = false;
+            app.on_response("get_session_stats", true, Some(&data), None, &stats, &mut refresh, cx);
+            assert_eq!(app.current_session_path, None);
+            assert!(app.context.is_none(), "the blank page shows no old usage");
+            assert!(app.context_stats_in_flight.is_none(), "the new task can ask");
+            assert!(!app.context_stats_pending);
+
+            let id = app.new_task_request.clone().unwrap();
+            let data = serde_json::json!({"sessionFile": new});
+            app.on_response("new_session", true, Some(&data), None, &id, &mut refresh, cx);
+            assert_eq!(app.current_session_path, Some(new));
+        });
+    });
+}
+
 #[gpui::test]
 fn cancelled_reset_cannot_send_to_the_old_session(cx: &mut gpui::TestAppContext) {
     let app = test_app(cx);

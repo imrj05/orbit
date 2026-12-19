@@ -63,6 +63,7 @@ use crate::ui::prelude::{
 };
 use crate::ui::resize::{resize_handle, ResizeAxis, ResizeLook};
 use crate::ui::row::{list_row, RowState};
+use crate::ui::style::control::ControlExt;
 use crate::ui::style::surface::SurfaceExt;
 use crate::ui::tab::Tab;
 use crate::ui::tooltip::Tooltip;
@@ -461,6 +462,13 @@ pub struct GitPanel {
     history_menu: Option<HistoryMenu>,
     /// Suppresses the dismissed trigger's own click-through toggle.
     history_menu_dismissed: Option<(HistoryMenu, Instant)>,
+    /// The highlighted row of the open History dropdown. The keyboard stays on
+    /// its trigger, so closing the menu leaves focus where it was opened.
+    history_menu_cursor: usize,
+    history_menu_scroll: ScrollHandle,
+    history_author_focus: FocusHandle,
+    history_path_focus: FocusHandle,
+    history_branches_focus: FocusHandle,
     /// An open per-file actions menu: (workspace-relative path, commit hash).
     file_menu: Option<(String, String)>,
 
@@ -484,12 +492,11 @@ pub struct GitPanel {
     branch_prompt: Option<BranchPrompt>,
     /// The stash stack, newest first.
     stashes: Vec<git_ops::StashEntry>,
-    /// The stash the Stashes detail card shows (`stash@{n}`).
-    selected_stash: Option<usize>,
-    /// The shown stash's files, keyed by its index and subject so a stack
-    /// that shifted under a pop or drop reads again.
-    stash_diff: Option<(usize, String, Result<Vec<gh::PrDiffFile>, String>)>,
-    stash_diff_loading: bool,
+    /// The stash the Stashes detail card shows, by its commit: `stash@{n}`
+    /// names another stash as soon as the stack moves.
+    selected_stash: Option<String>,
+    /// The shown stash's files, keyed by repository and stash commit.
+    stash_diff: Option<(PathBuf, String, Result<Vec<gh::PrDiffFile>, String>)>,
     /// The file of the shown stash whose diff is open.
     stash_file: Option<String>,
     /// The stash form's optional name (`git stash push -m`).
@@ -884,6 +891,11 @@ impl GitPanel {
             history_filter: git::HistoryFilter::default(),
             history_menu: None,
             history_menu_dismissed: None,
+            history_menu_cursor: 0,
+            history_menu_scroll: ScrollHandle::new(),
+            history_author_focus: cx.focus_handle().tab_stop(true),
+            history_path_focus: cx.focus_handle().tab_stop(true),
+            history_branches_focus: cx.focus_handle().tab_stop(true),
             file_menu: None,
             graph: Vec::new(),
             graph_loading: false,
@@ -897,7 +909,6 @@ impl GitPanel {
             stashes: Vec::new(),
             selected_stash: None,
             stash_diff: None,
-            stash_diff_loading: false,
             stash_file: None,
             stash_message,
             stash_include_untracked: true,
@@ -1262,6 +1273,10 @@ impl GitPanel {
             self.pr_diff_open.clear();
             self.runs.clear();
             self.runs_error = None;
+            self.stashes.clear();
+            self.selected_stash = None;
+            self.stash_diff = None;
+            self.stash_file = None;
             if self.open {
                 self.refresh_all(cx);
             }
@@ -1887,6 +1902,7 @@ impl GitPanel {
         let Some(cwd) = self.cwd() else {
             return;
         };
+        let target = cwd.clone();
         self.spawn_data(
             cx,
             move || {
@@ -1902,7 +1918,11 @@ impl GitPanel {
                     !git_ops::list_remotes(&cwd).is_empty(),
                 ))
             },
-            |panel, result, cx| {
+            move |panel, result, cx| {
+                // The page moved to another repository while this one was read.
+                if panel.cwd().as_ref() != Some(&target) {
+                    return;
+                }
                 if let Ok((
                     branch,
                     ahead_behind,
@@ -3001,27 +3021,54 @@ impl GitPanel {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let run_id = run.id;
-            let logs = cx
+            let (logs, branch) = cx
                 .background_executor()
                 .spawn(async move {
-                    failed
+                    let logs = failed
                         .into_iter()
                         .map(|(name, job)| {
                             let log = gh::job_log(&cwd, run_id, job, true, FIX_LOG_BYTES)
                                 .unwrap_or_else(|err| err);
                             (name, log)
                         })
-                        .collect::<Vec<_>>()
+                        .collect::<Vec<_>>();
+                    (logs, git::current_branch(&cwd))
                 })
                 .await;
             let prompt = fix_run_prompt(&run, &logs);
             Self::update_in_origin(this, cx, |panel, window, cx| {
-                panel.run_fix_busy = false;
-                cx.notify();
+                if !panel.finish_fix_run(&workspace, branch.as_deref(), &run.branch, cx) {
+                    return;
+                }
                 window.defer(cx, move |window, cx| start(workspace, prompt, window, cx));
             });
         })
         .detach();
+    }
+
+    /// Reading the logs takes a moment, and the page or the branch can move on
+    /// meanwhile. Whether the agent may still start: only in the project it was
+    /// asked for, and only while the run's branch is checked out there.
+    fn finish_fix_run(
+        &mut self,
+        workspace: &std::path::Path,
+        checked_out: Option<&str>,
+        run_branch: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.run_fix_busy = false;
+        cx.notify();
+        if self.remote.is_some() || self.workspace.as_deref() != Some(workspace) {
+            return false;
+        }
+        if checked_out != Some(run_branch) {
+            self.set_status(tr!(
+                "git_panel.fix_run_other_branch",
+                branch = run_branch.to_string()
+            ));
+            return false;
+        }
+        true
     }
 
     fn actions_tab(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -5169,9 +5216,126 @@ impl GitPanel {
         } else if self.history_menu == Some(menu) {
             self.history_menu = None;
         } else {
-            self.history_menu = Some(menu);
+            self.open_history_menu(menu);
         }
         cx.notify();
+    }
+
+    /// Open a History dropdown with the filter in force highlighted, or its
+    /// first row.
+    fn open_history_menu(&mut self, menu: HistoryMenu) {
+        let Some(rows) = self.history_menu_rows(menu) else {
+            return;
+        };
+        let active = match menu {
+            HistoryMenu::Author => self.history_filter.author.as_ref(),
+            HistoryMenu::Path => self.history_filter.path.as_ref(),
+        };
+        self.history_menu = Some(menu);
+        self.history_menu_dismissed = None;
+        self.history_menu_cursor = active
+            .and_then(|active| rows.iter().position(|row| row == active))
+            .unwrap_or(0);
+        self.history_menu_scroll.scroll_to_item(self.history_menu_cursor);
+    }
+
+    /// What a History dropdown lists; `None` while it cannot open.
+    fn history_menu_rows(&self, menu: HistoryMenu) -> Option<Vec<String>> {
+        match menu {
+            HistoryMenu::Author => Some(self.history_authors()),
+            HistoryMenu::Path => self.history_paths(),
+        }
+    }
+
+    /// Up / Down on a History filter: open its menu, or move the highlight,
+    /// wrapping at both ends.
+    fn step_history_menu(&mut self, menu: HistoryMenu, forward: bool, cx: &mut Context<Self>) {
+        if self.history_menu != Some(menu) {
+            self.open_history_menu(menu);
+        } else {
+            let len = self.history_menu_rows(menu).map_or(0, |rows| rows.len());
+            if len > 0 {
+                let step = if forward { 1 } else { len - 1 };
+                self.history_menu_cursor = (self.history_menu_cursor.min(len - 1) + step) % len;
+                self.history_menu_scroll.scroll_to_item(self.history_menu_cursor);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Enter on a History filter: open its menu, or pick the highlighted row.
+    fn confirm_history_menu(&mut self, menu: HistoryMenu, cx: &mut Context<Self>) {
+        if self.history_menu != Some(menu) {
+            self.open_history_menu(menu);
+            cx.notify();
+            return;
+        }
+        let row = self
+            .history_menu_rows(menu)
+            .and_then(|rows| rows.into_iter().nth(self.history_menu_cursor));
+        if let Some(row) = row {
+            self.pick_history_row(menu, row, cx);
+        }
+    }
+
+    fn pick_history_row(&mut self, menu: HistoryMenu, row: String, cx: &mut Context<Self>) {
+        self.history_menu = None;
+        self.history_menu_dismissed = None;
+        match menu {
+            HistoryMenu::Author => self.filter_history_author(row, cx),
+            HistoryMenu::Path => self.filter_history_path(row, true, cx),
+        }
+    }
+
+    fn history_menu_focus(&self, menu: HistoryMenu) -> &FocusHandle {
+        match menu {
+            HistoryMenu::Author => &self.history_author_focus,
+            HistoryMenu::Path => &self.history_path_focus,
+        }
+    }
+
+    /// The keys a History filter answers while its trigger holds focus. Escape
+    /// and Tab go on to the page when there is no menu to close, and Tab also
+    /// after closing one.
+    fn history_filter_keys(
+        &self,
+        menu: HistoryMenu,
+        trigger: AnyElement,
+        popup: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .relative()
+            .flex_none()
+            .key_context("Picker")
+            .on_action(cx.listener(move |this, _: &crate::PickerSelectNext, _, cx| {
+                this.step_history_menu(menu, true, cx)
+            }))
+            .on_action(cx.listener(move |this, _: &crate::PickerSelectPrev, _, cx| {
+                this.step_history_menu(menu, false, cx)
+            }))
+            .on_action(cx.listener(move |this, _: &crate::PickerConfirm, _, cx| {
+                this.confirm_history_menu(menu, cx)
+            }))
+            .on_action(cx.listener(move |this, _: &crate::PickerCancel, _, cx| {
+                if this.history_menu.take().is_none() {
+                    cx.propagate();
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &crate::FocusNext, _, cx| {
+                this.history_menu = None;
+                cx.notify();
+                cx.propagate();
+            }))
+            .on_action(cx.listener(|this, _: &crate::FocusPrev, _, cx| {
+                this.history_menu = None;
+                cx.notify();
+                cx.propagate();
+            }))
+            .child(trigger)
+            .children(popup)
+            .into_any_element()
     }
 
     fn dismiss_history_menu(&mut self, menu: HistoryMenu, cx: &mut Context<Self>) {
@@ -6744,29 +6908,32 @@ impl GitPanel {
         );
     }
 
-    /// Show `index` in the Stashes detail card and read its files.
-    fn select_stash(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.selected_stash != Some(index) {
-            self.selected_stash = Some(index);
+    /// Show the stash at commit `hash` in the detail card and read its files.
+    fn select_stash(&mut self, hash: String, cx: &mut Context<Self>) {
+        if self.selected_stash.as_ref() != Some(&hash) {
+            self.selected_stash = Some(hash);
             self.stash_file = None;
         }
         self.load_stash_diff(cx);
         cx.notify();
     }
 
+    /// The stash the detail card shows, while the stack still has it.
+    fn shown_stash(&self) -> Option<&git_ops::StashEntry> {
+        let hash = self.selected_stash.as_ref()?;
+        self.stashes.iter().find(|stash| &stash.hash == hash)
+    }
+
     /// After the stack reloads: keep the shown stash when it is still there,
-    /// else show the newest; a pop or drop renumbers the stack, so the files
-    /// are read again when the subject at that index changed.
+    /// wherever a push, pop or drop moved it, else show the newest.
     fn sync_stash_selection(&mut self, cx: &mut Context<Self>) {
-        let keep = self
-            .selected_stash
-            .filter(|index| self.stashes.iter().any(|stash| stash.index == *index));
-        match keep.or_else(|| self.stashes.first().map(|stash| stash.index)) {
-            Some(index) => {
-                if Some(index) != self.selected_stash {
+        let shown = self.shown_stash().or_else(|| self.stashes.first());
+        match shown.map(|stash| stash.hash.clone()) {
+            Some(hash) => {
+                if self.selected_stash.as_ref() != Some(&hash) {
                     self.stash_file = None;
                 }
-                self.selected_stash = Some(index);
+                self.selected_stash = Some(hash);
                 self.load_stash_diff(cx);
             }
             None => {
@@ -6780,48 +6947,54 @@ impl GitPanel {
     /// Read the shown stash's files unless they are cached for the same
     /// stash. A host's stash contents are not read.
     fn load_stash_diff(&mut self, cx: &mut Context<Self>) {
-        let Some(index) = self.selected_stash else {
+        let Some(hash) = self.shown_stash().map(|stash| stash.hash.clone()) else {
             return;
         };
-        let Some(message) = self
-            .stashes
-            .iter()
-            .find(|stash| stash.index == index)
-            .map(|stash| stash.message.clone())
-        else {
-            return;
-        };
-        if self.remote.is_some() || cfg!(test) {
-            return;
-        }
-        if self
-            .stash_diff
-            .as_ref()
-            .is_some_and(|(shown, subject, _)| *shown == index && *subject == message)
-        {
+        if self.remote.is_some() || cfg!(test) || self.shown_stash_diff().is_some() {
             return;
         }
         let Some(cwd) = self.cwd() else { return };
-        self.stash_diff_loading = true;
+        let target = cwd.clone();
+        let rev = hash.clone();
         self.spawn_data(
             cx,
-            move || Ok(git_ops::stash_diff(&cwd, index)),
+            move || Ok(git_ops::stash_diff(&cwd, &rev)),
             move |panel, result, cx| {
-                panel.stash_diff_loading = false;
-                if panel.selected_stash == Some(index) {
-                    let files = result.and_then(|files| files);
-                    if panel.stash_file.is_none() {
-                        panel.stash_file = files
-                            .as_ref()
-                            .ok()
-                            .and_then(|files| files.first())
-                            .map(|file| file.path.clone());
-                    }
-                    panel.stash_diff = Some((index, message, files));
-                }
+                panel.finish_stash_diff(target, hash, result.and_then(|files| files));
                 cx.notify();
             },
         );
+    }
+
+    /// The files read for the shown stash of the current repository.
+    fn shown_stash_diff(&self) -> Option<&Result<Vec<gh::PrDiffFile>, String>> {
+        let hash = &self.shown_stash()?.hash;
+        let cwd = self.cwd()?;
+        self.stash_diff
+            .as_ref()
+            .filter(|(repo, shown, _)| *repo == cwd && shown == hash)
+            .map(|(_, _, files)| files)
+    }
+
+    /// Keep a stash's files, unless the page moved to another repository or
+    /// another stash while they were read.
+    fn finish_stash_diff(
+        &mut self,
+        repo: PathBuf,
+        hash: String,
+        files: Result<Vec<gh::PrDiffFile>, String>,
+    ) {
+        if self.cwd().as_ref() != Some(&repo) || self.selected_stash.as_ref() != Some(&hash) {
+            return;
+        }
+        if self.stash_file.is_none() {
+            self.stash_file = files
+                .as_ref()
+                .ok()
+                .and_then(|files| files.first())
+                .map(|file| file.path.clone());
+        }
+        self.stash_diff = Some((repo, hash, files));
     }
 
     fn stash_pop(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -8365,7 +8538,6 @@ impl GitPanel {
         .gap(theme.ui_px(10.))
         .text_size(theme.ui_px(13.))
         .cursor_pointer()
-        .when(selected, |row| row.bg(theme.accent.opacity(0.13)))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.review.update(cx, |pane, cx| {
                 pane.select_path(&select_path, occurrence, cx)
@@ -8400,8 +8572,9 @@ impl GitPanel {
                 .into_any_element()
         })
         .child(line_delta(entry.additions, entry.deletions, theme));
-        // The selected row keeps its wash; the pointer's fades in over it.
-        crate::motion::hover(row, fade_key, &theme, Hover::row(&theme))
+        // The selected row keeps its accent wash under the pointer too.
+        let hover = Hover::row(&theme).chosen(selected.then(|| theme.accent.opacity(0.13)));
+        crate::motion::hover(row, fade_key, &theme, hover)
     }
 
     fn commit_bar(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -8903,12 +9076,14 @@ impl GitPanel {
             ));
         }
         for stash in &self.stashes {
-            let index = stash.index;
+            let hash = stash.hash.clone();
             list = list.child(stash_list_row(
                 stash,
-                self.selected_stash == Some(index),
+                self.selected_stash.as_ref() == Some(&hash),
                 theme,
-                cx.listener(move |this, _: &ClickEvent, _, cx| this.select_stash(index, cx)),
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.select_stash(hash.clone(), cx)
+                }),
             ));
         }
         div()
@@ -9050,10 +9225,7 @@ impl GitPanel {
     /// The selected stash: its ref, branch and age over its name, Drop /
     /// Apply / Pop, then its files and the open file's diff.
     fn stash_detail(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some(stash) = self
-            .selected_stash
-            .and_then(|index| self.stashes.iter().find(|stash| stash.index == index))
-        else {
+        let Some(stash) = self.shown_stash() else {
             return empty_note(
                 theme,
                 "icons/archive.svg",
@@ -9178,14 +9350,10 @@ impl GitPanel {
         let files = if self.remote.is_some() {
             note(tr!("git_panel.stash_files_on_host"))
         } else {
-            match self
-                .stash_diff
-                .as_ref()
-                .filter(|(shown, subject, _)| *shown == index && *subject == stash.message)
-            {
+            match self.shown_stash_diff() {
                 None => note(tr!("git_panel.diff_loading")),
-                Some((_, _, Err(err))) => note(err.clone()),
-                Some((_, _, Ok(files))) => self.stash_files(files, theme, cx),
+                Some(Err(err)) => note(err.clone()),
+                Some(Ok(files)) => self.stash_files(files, theme, cx),
             }
         };
         div()
@@ -9529,6 +9697,7 @@ impl GitPanel {
             self.history_filter.all_branches,
             false,
             None,
+            &self.history_branches_focus,
             theme,
             cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_all_branches(cx)),
         )
@@ -9544,18 +9713,14 @@ impl GitPanel {
             self.history_filter.author.is_some(),
             false,
             None,
+            &self.history_author_focus,
             theme,
             cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.toggle_history_menu(HistoryMenu::Author, cx)
             }),
         );
         let popup = open.then(|| self.history_author_menu(theme, cx));
-        div()
-            .relative()
-            .flex_none()
-            .child(trigger)
-            .children(popup)
-            .into_any_element()
+        self.history_filter_keys(HistoryMenu::Author, trigger, popup, cx)
     }
 
     fn history_path_filter(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -9587,68 +9752,26 @@ impl GitPanel {
             self.history_filter.path.is_some(),
             disabled,
             tooltip,
+            &self.history_path_focus,
             theme,
             cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.toggle_history_menu(HistoryMenu::Path, cx)
             }),
         );
         let popup = open.then(|| self.history_path_menu(paths.unwrap_or_default(), theme, cx));
-        div()
-            .relative()
-            .flex_none()
-            .child(trigger)
-            .children(popup)
-            .into_any_element()
+        self.history_filter_keys(HistoryMenu::Path, trigger, popup, cx)
     }
 
     fn history_author_menu(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let theme = theme.for_floating();
-        let authors = self.history_authors();
-        let active = self.history_filter.author.clone();
-        let mut list = div()
-            .id("git-history-author-list")
-            .w_full()
-            .max_h(px(320.))
-            .overflow_y_scroll()
-            .py(picker::list_padding_y(&theme))
-            .flex()
-            .flex_col();
-        if authors.is_empty() {
-            list = list.child(
-                picker_entry(div(), &theme)
-                    .text_color(theme.text_muted)
-                    .child(tr!("git_panel.no_commits_yet")),
-            );
-        }
-        for (ix, author) in authors.into_iter().enumerate() {
-            let selected = active.as_deref() == Some(author.as_str());
-            let key = format!("git-history-author-{ix}");
-            let click_author = author.clone();
-            list = list.child(history_menu_row(
-                gpui::ElementId::Name(key.clone().into()),
-                key,
-                author,
-                selected,
-                &theme,
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.history_menu = None;
-                    this.history_menu_dismissed = None;
-                    this.filter_history_author(click_author.clone(), cx);
-                }),
-            ));
-        }
-        let menu = popover_picker(div().id("git-history-author-menu"), &theme)
-            .w(px(240.))
-            .dismiss_on_outside(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.dismiss_history_menu(HistoryMenu::Author, cx);
-            }))
-            .child(list);
-        dropdown_below(
-            DropdownAlign::Start,
-            px(6.),
-            menu,
-            "git-history-author-popover",
-            &theme,
+        self.history_filter_menu(
+            HistoryMenu::Author,
+            "git-history-author",
+            self.history_authors(),
+            self.history_filter.author.as_deref(),
+            tr!("git_panel.no_commits_yet"),
+            px(240.),
+            theme,
+            cx,
         )
     }
 
@@ -9658,51 +9781,80 @@ impl GitPanel {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.history_filter_menu(
+            HistoryMenu::Path,
+            "git-history-path",
+            paths,
+            self.history_filter.path.as_deref(),
+            tr!("git_panel.files_count", count = 0),
+            px(300.),
+            theme,
+            cx,
+        )
+    }
+
+    /// A History filter's floating list. `name` prefixes its element ids.
+    #[allow(clippy::too_many_arguments)]
+    fn history_filter_menu(
+        &self,
+        menu: HistoryMenu,
+        name: &'static str,
+        rows: Vec<String>,
+        active: Option<&str>,
+        empty: String,
+        width: Pixels,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = theme.for_floating();
-        let active = self.history_filter.path.clone();
         let mut list = div()
-            .id("git-history-path-list")
+            .id(gpui::ElementId::Name(format!("{name}-list").into()))
             .w_full()
             .max_h(px(320.))
             .overflow_y_scroll()
+            .track_scroll(&self.history_menu_scroll)
             .py(picker::list_padding_y(&theme))
             .flex()
             .flex_col();
-        if paths.is_empty() {
+        if rows.is_empty() {
             list = list.child(
                 picker_entry(div(), &theme)
                     .text_color(theme.text_muted)
-                    .child(tr!("git_panel.files_count", count = 0)),
+                    .child(empty),
             );
         }
-        for (ix, path) in paths.into_iter().enumerate() {
-            let selected = active.as_deref() == Some(path.as_str());
-            let key = format!("git-history-path-{ix}");
-            let click_path = path.clone();
+        for (ix, row) in rows.into_iter().enumerate() {
+            let picked = row.clone();
             list = list.child(history_menu_row(
-                gpui::ElementId::Name(key.clone().into()),
-                key,
-                path,
-                selected,
+                gpui::ElementId::Name(format!("{name}-{ix}").into()),
+                row.clone(),
+                active == Some(row.as_str()),
+                ix == self.history_menu_cursor,
                 &theme,
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.history_menu = None;
-                    this.history_menu_dismissed = None;
-                    this.filter_history_path(click_path.clone(), true, cx);
+                cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered && this.history_menu_cursor != ix {
+                        this.history_menu_cursor = ix;
+                        cx.notify();
+                    }
+                }),
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    window.focus(&this.history_menu_focus(menu).clone(), cx);
+                    this.pick_history_row(menu, picked.clone(), cx);
                 }),
             ));
         }
-        let menu = popover_picker(div().id("git-history-path-menu"), &theme)
-            .w(px(300.))
-            .dismiss_on_outside(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.dismiss_history_menu(HistoryMenu::Path, cx);
+        let popup = popover_picker(div().id(gpui::ElementId::Name(format!("{name}-menu").into())), &theme)
+            .debug_selector(move || format!("{name}-menu"))
+            .w(width)
+            .dismiss_on_outside(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                this.dismiss_history_menu(menu, cx);
             }))
             .child(list);
         dropdown_below(
             DropdownAlign::Start,
             px(6.),
-            menu,
-            "git-history-path-popover",
+            popup,
+            format!("{name}-popover"),
             &theme,
         )
     }
@@ -15617,6 +15769,7 @@ fn history_filter_trigger(
     active: bool,
     disabled: bool,
     tooltip: Option<String>,
+    focus: &FocusHandle,
     theme: Theme,
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
@@ -15634,9 +15787,15 @@ fn history_filter_trigger(
     };
     let base = div()
         .id(id)
+        .debug_selector(move || id.to_string())
+        // Disabled keeps its stop: picking a path disables the Path filter,
+        // and the keyboard must not fall off the page with it.
+        .track_focus(focus)
+        .focus_ring_reserved(&theme)
         .flex_none()
         .h(theme.ui_px(26.))
-        .px(theme.ui_px(9.))
+        // Less the ring's reserved edge.
+        .px(theme.ui_px(9.) - px(1.))
         .rounded(Radius::Large.px(&theme))
         .flex()
         .items_center()
@@ -15664,13 +15823,15 @@ fn history_filter_trigger(
 }
 
 /// One row in a History filter dropdown: a truncating label and a check slot
-/// that preserves the selected row's name. `key` names the hover fade.
+/// that preserves the selected row's name. The highlight follows the keyboard
+/// and the pointer alike, which `on_hover` reports.
 fn history_menu_row(
     id: gpui::ElementId,
-    key: String,
     label: String,
     selected: bool,
+    highlighted: bool,
     theme: &Theme,
+    on_hover: impl Fn(&bool, &mut Window, &mut gpui::App) + 'static,
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let ink = if selected {
@@ -15678,9 +15839,14 @@ fn history_menu_row(
     } else {
         theme.text_secondary
     };
-    let row = picker_entry(div().id(id), theme)
+    picker_entry(div().id(id), theme)
+        .flex_none()
         .cursor_pointer()
         .text_color(ink)
+        .lift(theme, Lift::wash(theme))
+        .cursor(highlighted, theme.hover_wash())
+        .pressed_state(theme, PressedRamp::Wash)
+        .on_hover(on_hover)
         .on_click(listener)
         .child(div().flex_1().min_w_0().truncate().child(label))
         .child(
@@ -15697,9 +15863,7 @@ fn history_menu_row(
                         theme.text_primary,
                     ))
                 }),
-        );
-    crate::motion::fade(row, key, theme, Hover::row(theme).with_ink(ink, theme.text_primary))
-        .pressed()
+        )
         .into_any_element()
 }
 
@@ -18438,6 +18602,22 @@ mod tests {
         let panel = cx.update(|cx| cx.new(GitPanel::new));
         cx.update(|cx| {
             panel.update(cx, |panel, cx| {
+                // Path opens only over a commit whose files are read.
+                panel.selected_commit = Some("abc".into());
+                panel.commit_detail = Some(git::CommitDetail {
+                    hash: "abc".into(),
+                    short: "abc".into(),
+                    subject: String::new(),
+                    body: String::new(),
+                    author: "Ada".into(),
+                    author_email: String::new(),
+                    author_date: String::new(),
+                    committer: "Ada".into(),
+                    committer_date: String::new(),
+                    parents: Vec::new(),
+                    refs: Vec::new(),
+                    files: Vec::new(),
+                });
                 panel.history_menu = Some(HistoryMenu::Author);
                 panel.toggle_history_menu(HistoryMenu::Author, cx);
                 assert_eq!(panel.history_menu, None);
@@ -18549,8 +18729,8 @@ mod tests {
             panel.update(cx, |panel, cx| {
                 panel.tab = GitTab::Stashes;
                 panel.stashes = git_ops::parse_stash_lines(
-                    "stash@{0}\u{1f}On main: chart\u{1f}2 hours ago\n\
-                     stash@{1}\u{1f}WIP on main: 1a2b3c4 tweak\u{1f}1 day ago\n",
+                    "stash@{0}\u{1f}On main: chart\u{1f}2 hours ago\u{1f}aaa\n\
+                     stash@{1}\u{1f}WIP on main: 1a2b3c4 tweak\u{1f}1 day ago\u{1f}bbb\n",
                 );
                 panel.sync_stash_selection(cx);
                 panel.set_review_width(px(width), cx);
@@ -18608,6 +18788,156 @@ mod tests {
         assert_eq!(stash_file_badge(&file(vec![Hunk, Removed])), Some('D'));
         assert_eq!(stash_file_badge(&file(vec![Hunk, Context, Added])), Some('M'));
         assert_eq!(stash_file_badge(&file(Vec::new())), None, "binary: no letter");
+    }
+
+    /// A stash's files land only for the repository and stash they were read
+    /// from, and the shown stash is followed when the stack renumbers.
+    #[gpui::test]
+    fn stash_files_belong_to_one_repository_and_stash(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit)));
+        let panel = cx.update(|cx| cx.new(GitPanel::new));
+        let file = |path: &str| gh::PrDiffFile {
+            path: path.into(),
+            ..Default::default()
+        };
+        cx.update(|cx| {
+            panel.update(cx, |panel, cx| {
+                let here = PathBuf::from("/work/here");
+                panel.workspace = Some(here.clone());
+                // Two unnamed stashes on one commit share their subject.
+                panel.stashes = git_ops::parse_stash_lines(
+                    "stash@{0}\u{1f}WIP on main: 1 x\u{1f}now\u{1f}aaa\n\
+                     stash@{1}\u{1f}WIP on main: 1 x\u{1f}now\u{1f}bbb\n",
+                );
+                panel.sync_stash_selection(cx);
+                panel.finish_stash_diff(here.clone(), "aaa".into(), Ok(vec![file("a.rs")]));
+                assert!(panel.shown_stash_diff().is_some());
+
+                // `stash@{0}` popped: the other takes its index and subject.
+                panel.stashes = git_ops::parse_stash_lines(
+                    "stash@{0}\u{1f}WIP on main: 1 x\u{1f}now\u{1f}bbb\n",
+                );
+                panel.sync_stash_selection(cx);
+                assert_eq!(panel.selected_stash.as_deref(), Some("bbb"));
+                assert!(panel.shown_stash_diff().is_none(), "not the popped stash's files");
+                panel.finish_stash_diff(here.clone(), "aaa".into(), Ok(vec![file("a.rs")]));
+                assert!(panel.shown_stash_diff().is_none(), "a late read is dropped");
+                panel.finish_stash_diff(here, "bbb".into(), Ok(vec![file("b.rs")]));
+                assert_eq!(panel.stash_file.as_deref(), Some("b.rs"));
+
+                let there = PathBuf::from("/work/there");
+                panel.set_context(
+                    Some(there),
+                    String::new(),
+                    String::new(),
+                    None,
+                    Vec::new(),
+                    cx,
+                );
+                assert!(panel.stashes.is_empty() && panel.stash_diff.is_none());
+                panel.selected_stash = Some("bbb".into());
+                panel.finish_stash_diff(
+                    PathBuf::from("/work/here"),
+                    "bbb".into(),
+                    Ok(vec![file("b.rs")]),
+                );
+                assert!(panel.stash_diff.is_none(), "the old repository's read is dropped");
+            });
+        });
+    }
+
+    /// Reading a run's logs takes a moment: the agent starts only where, and
+    /// on the branch, it was asked for.
+    #[gpui::test]
+    fn a_repair_draft_waits_for_the_runs_project_and_branch(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit)));
+        let panel = cx.update(|cx| cx.new(GitPanel::new));
+        cx.update(|cx| {
+            panel.update(cx, |panel, cx| {
+                let here = std::path::Path::new("/work/here");
+                panel.workspace = Some(here.into());
+                panel.run_fix_busy = true;
+                assert!(panel.finish_fix_run(here, Some("fix"), "fix", cx));
+                assert!(!panel.run_fix_busy);
+                assert!(panel.status.is_none());
+
+                assert!(!panel.finish_fix_run(here, Some("main"), "fix", cx));
+                assert!(panel.status.is_some(), "the page says which branch to check out");
+                assert!(!panel.finish_fix_run(here, None, "fix", cx), "detached HEAD");
+
+                panel.workspace = Some("/work/there".into());
+                assert!(!panel.finish_fix_run(here, Some("fix"), "fix", cx));
+            });
+        });
+    }
+
+    /// The History filters from the keyboard: Enter and the arrows open, step
+    /// and pick, Escape closes the menu alone, and focus never leaves the
+    /// trigger until Tab moves it on.
+    #[gpui::test]
+    fn history_filters_open_step_and_close_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit));
+            crate::bind_keys(cx);
+        });
+        let commit = |n: usize, author: &str| CommitEntry {
+            hash: format!("{n:040}"),
+            short: format!("{n:07}"),
+            author: author.into(),
+            author_email: "ada@example.com".into(),
+            relative: "now".into(),
+            subject: format!("commit {n}"),
+            refs: Vec::new(),
+            timestamp: 0,
+        };
+        let (panel, cx) = cx.add_window_view(|_, cx| {
+            let mut panel = GitPanel::new(cx);
+            panel.open = true;
+            panel.tab = GitTab::History;
+            panel.history = vec![commit(1, "Ada"), commit(2, "Bob"), commit(3, "Cy")];
+            panel.set_review_width(px(1100.), cx);
+            panel
+        });
+        cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&panel.read(cx).history_author_focus.clone(), cx));
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let panel = panel.read(cx);
+                (
+                    panel.history_menu,
+                    panel.history_menu_cursor,
+                    panel.history_author_focus.is_focused(window),
+                )
+            })
+        };
+        let open = Some(HistoryMenu::Author);
+
+        cx.simulate_keystrokes("enter");
+        assert_eq!(state(cx), (open, 0, true), "Enter opens and stays open");
+        assert!(cx.debug_bounds("git-history-author-menu").is_some());
+        cx.simulate_keystrokes("up");
+        assert_eq!(state(cx), (open, 2, true), "the arrows wrap");
+        cx.simulate_keystrokes("down down");
+        assert_eq!(state(cx), (open, 1, true));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(state(cx), (None, 1, true), "Escape closes only the menu");
+
+        cx.simulate_keystrokes("down");
+        assert_eq!(state(cx), (open, 0, true), "an arrow opens it too");
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(state(cx), (None, 1, true));
+        let author = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| panel.read(cx).history_filter.author.clone())
+        };
+        assert_eq!(author(cx).as_deref(), Some("Bob"));
+
+        // Path has nothing to list before a commit's files are read.
+        cx.update(|window, cx| window.focus(&panel.read(cx).history_path_focus.clone(), cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter down");
+        assert_eq!(state(cx).0, None);
     }
 
     /// The History list's keyboard cursor: arrows and `j`/`k` step it without

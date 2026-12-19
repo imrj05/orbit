@@ -160,14 +160,26 @@ const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The workspace's mark: the best icon this project offers that exists, is
 /// non-empty, and fits [`MAX_BYTES`]. `None` means the caller keeps the folder
-/// glyph.
+/// glyph. It walks the project and reads files, so it never runs on the UI
+/// thread.
 pub fn load(workspace: &Path) -> Option<Arc<Image>> {
     let path = find(workspace)?;
-    if std::fs::metadata(&path).ok()?.len() > MAX_BYTES {
-        return None;
-    }
     let (format, bytes) = image_bytes(&path)?;
     (!bytes.is_empty()).then(|| Arc::new(Image::from_bytes(format, bytes)))
+}
+
+/// A file's bytes, or `None` when it is larger than [`MAX_BYTES`]. Every whole
+/// file this module reads goes through here, including the ones it only opens
+/// to compare candidates.
+fn read_bounded(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > MAX_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// A mark file's bytes in a format gpui decodes. A macOS `.icns` is a flat
@@ -177,7 +189,7 @@ fn image_bytes(path: &Path) -> Option<(ImageFormat, Vec<u8>)> {
     if is_icns(path) {
         return Some((ImageFormat::Png, icns_png(path)?));
     }
-    Some((image_format(path)?, std::fs::read(path).ok()?))
+    Some((image_format(path)?, read_bounded(path)?))
 }
 
 /// Whether a path is a mark file this module can turn into a decodable image.
@@ -196,7 +208,7 @@ fn is_icns(path: &Path) -> bool {
 /// type and a length; the ones with a PNG payload start with the PNG
 /// signature, so nothing here depends on Apple's type list.
 fn icns_png(path: &Path) -> Option<Vec<u8>> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = read_bounded(path)?;
     if bytes.get(..4)? != b"icns" {
         return None;
     }
@@ -448,7 +460,8 @@ fn declared(workspace: &Path) -> Vec<Candidate> {
     let mut found = Vec::new();
     for (document_index, document) in DOCUMENTS.iter().enumerate() {
         let path = workspace.join(document);
-        let Some(text) = std::fs::read_to_string(&path).ok() else {
+        let Some(text) = read_bounded(&path).and_then(|bytes| String::from_utf8(bytes).ok())
+        else {
             continue;
         };
         let html = document.ends_with(".html");
@@ -976,6 +989,23 @@ mod tests {
             format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view_box}"/>"#),
         )
         .unwrap();
+    }
+
+    /// Candidates are read to compare their shapes, before one is chosen, so
+    /// the size limit has to hold there too.
+    #[test]
+    fn an_oversized_file_is_never_read_whole() {
+        let dir = temp_dir("oversized");
+        icns(&dir, "AppIcon.icns", &[(512, 512)]);
+        let path = dir.join("AppIcon.icns");
+        assert!(icns_png(&path).is_some());
+        // Sparse, so the test writes no 4 MiB.
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(MAX_BYTES + 1).unwrap();
+        assert_eq!(read_bounded(&path), None);
+        assert!(icns_png(&path).is_none());
+        assert!(load(&dir).is_none());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

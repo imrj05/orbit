@@ -2348,7 +2348,6 @@ impl OrbitApp {
             )
         });
         let workspace = sessions::canonical_workspace_path(&workspace);
-        let workspace_logo = crate::workspace_logo::load(&workspace);
         let extensions = BundledExtensions::install();
         // Teach the installed pi's RPC mode the capabilities Orbit uses
         // (custom UI, quota, auth) before spawning it. Best-effort and cached
@@ -2866,7 +2865,7 @@ impl OrbitApp {
                 .then(Instant::now),
             current_title: None,
             current_workspace: Some(workspace),
-            workspace_logo,
+            workspace_logo: None,
             branch: None,
             branch_fetch: 0,
             git_activity: crate::git_activity::Activity::default(),
@@ -3475,6 +3474,7 @@ impl OrbitApp {
         // is open, and every listed project gets its branch for the sidebar's
         // metadata line.
         app.refresh_branch_status(cx);
+        app.refresh_workspace_logo(cx);
         app.refresh_sidebar_branches(cx);
         // Check for a newer pi in the background; a newer release installs
         // itself through pi's own updater (see `pi_update_ui`).
@@ -3704,7 +3704,6 @@ impl OrbitApp {
         // share one identity (`/tmp` and `/private/tmp` are not two folders).
         let cwd = sessions::canonical_workspace_path(&cwd);
         persist_last_workspace(&cwd);
-        self.workspace_logo = crate::workspace_logo::load(&cwd);
         // A different workspace may belong to a different repository; the
         // cached worktree root (used for name/path resolution) must not leak
         // across, and an in-flight list for the previous workspace must not
@@ -3712,6 +3711,7 @@ impl OrbitApp {
         self.worktree_repo_root = None;
         self.worktree_fetch = self.worktree_fetch.wrapping_add(1);
         self.current_workspace = Some(cwd.clone());
+        self.refresh_workspace_logo(cx);
         if self.settings_open && self.settings_section == SettingsSection::GitAccounts {
             self.refresh_git_accounts_for_workspace(cx);
         }
@@ -3719,6 +3719,32 @@ impl OrbitApp {
         // `@` ranks the new tree; start the walk now rather than on the first
         // keystroke, so the menu is not briefly empty after a folder switch.
         self.invalidate_index(true, cx);
+    }
+
+    /// Find the current workspace's mark off-thread: the search walks the
+    /// project and reads its icons. The sidebar's copy stands in meanwhile, so
+    /// a listed project does not blink through the folder glyph.
+    fn refresh_workspace_logo(&mut self, cx: &mut Context<Self>) {
+        let Some(cwd) = self.current_workspace.clone() else {
+            self.workspace_logo = None;
+            return;
+        };
+        self.workspace_logo = self.sidebar_logos.get(&cwd).cloned();
+        cx.spawn(async move |this, cx| {
+            let target = cwd.clone();
+            let logo = cx
+                .background_executor()
+                .spawn(async move { crate::workspace_logo::load(&cwd) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                // Another folder was picked while this one was searched.
+                if app.current_workspace.as_ref() == Some(&target) {
+                    app.workspace_logo = logo;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Push the workspace / session / turn context the Review pane and the

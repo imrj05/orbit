@@ -220,7 +220,7 @@ pub struct SidePane {
     /// File whose diff is highlighted.
     selected_file: Option<usize>,
     /// A file to select once the next snapshot loads (Git page → Review).
-    pending_select: Option<String>,
+    pending_select: Option<(String, usize)>,
     /// Cached visible tree rows (kept in step with `tree_list`).
     tree_rows: Vec<review::TreeRow>,
     /// Keyboard cursor within the tree.
@@ -241,6 +241,17 @@ pub(crate) struct RemoteReviewRequest {
 }
 
 impl gpui::EventEmitter<RemoteReviewRequest> for SidePane {}
+
+/// The `occurrence`-th file named `path`: a path that is both staged and
+/// changed is listed once per section, Staged first.
+fn copy_of(files: &[review::File], path: &str, occurrence: usize) -> Option<usize> {
+    files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| file.path == path)
+        .nth(occurrence)
+        .map(|(index, _)| index)
+}
 
 impl SidePane {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -728,12 +739,18 @@ impl SidePane {
     /// Open Review on the working tree and select `path` — the Git page's
     /// changed-file rows call this so a row opens its diff.
     pub fn show_file(&mut self, path: String, cx: &mut Context<Self>) {
+        self.show_copy(path, 0, cx);
+    }
+
+    /// [`Self::show_file`] for one copy of a path, counted as
+    /// [`Self::select_path`] counts them.
+    fn show_copy(&mut self, path: String, occurrence: usize, cx: &mut Context<Self>) {
         self.open = true;
         if self.source != Source::Uncommitted {
             self.source = Source::Uncommitted;
             self.clear_diff();
         }
-        self.pending_select = Some(path);
+        self.pending_select = Some((path, occurrence));
         self.review_stale = true;
         if !self.review_loading {
             self.load_review(cx);
@@ -745,21 +762,15 @@ impl SidePane {
     /// scroll to it — the Git page's changed-file list calls this. A path
     /// that is both staged and changed appears once per grouped section
     /// (Staged first), so the list says which copy it means. A path the
-    /// loaded snapshot lacks falls back to [`Self::show_file`], which reloads
-    /// and selects it once the diff arrives.
+    /// loaded snapshot lacks is reloaded, and selected once the diff arrives.
     pub fn select_path(&mut self, path: &str, occurrence: usize, cx: &mut Context<Self>) {
-        let index = self.review.as_ref().and_then(|snapshot| {
-            snapshot
-                .files
-                .iter()
-                .enumerate()
-                .filter(|(_, file)| file.path == path)
-                .nth(occurrence)
-                .map(|(index, _)| index)
-        });
+        let index = self
+            .review
+            .as_ref()
+            .and_then(|snapshot| copy_of(&snapshot.files, path, occurrence));
         match index {
             Some(index) => self.select_file(index, cx),
-            None => self.show_file(path.to_string(), cx),
+            None => self.show_copy(path.to_string(), occurrence, cx),
         }
     }
 
@@ -1232,10 +1243,10 @@ impl SidePane {
         let previous_dirs = self.review.as_ref().map_or_else(HashSet::new, |snapshot| {
             review::directory_paths(&snapshot.files)
         });
-        let previous_path = self
+        let previous = self
             .selected_file
             .and_then(|index| self.review.as_ref()?.files.get(index))
-            .map(|file| file.path.clone());
+            .map(|file| (file.path.clone(), file.section));
 
         let directories = review::directory_paths(&snapshot.files);
         if self.review.is_some() {
@@ -1247,13 +1258,20 @@ impl SidePane {
             self.expanded_paths = directories;
         }
         let pending = self.pending_select.take();
+        // A copy that is gone (its last hunk was staged, say) hands the
+        // selection to the file's other copy.
         self.selected_file = pending
-            .as_deref()
-            .and_then(|path| snapshot.files.iter().position(|file| file.path == path))
+            .and_then(|(path, occurrence)| {
+                copy_of(&snapshot.files, &path, occurrence)
+                    .or_else(|| copy_of(&snapshot.files, &path, 0))
+            })
             .or_else(|| {
-                previous_path
-                    .as_deref()
-                    .and_then(|path| snapshot.files.iter().position(|file| file.path == path))
+                let (path, section) = previous?;
+                snapshot
+                    .files
+                    .iter()
+                    .position(|file| file.path == path && file.section == section)
+                    .or_else(|| copy_of(&snapshot.files, &path, 0))
             })
             .or_else(|| (!snapshot.files.is_empty()).then_some(0));
         if let Some(index) = self.selected_file {
@@ -3767,6 +3785,58 @@ mod tests {
                 assert_eq!(pane.selected_entry(), Some(("src/both.rs".into(), 0)));
                 pane.select_path("src/other.rs", 0, cx);
                 assert_eq!(pane.selected_entry(), Some(("src/other.rs".into(), 0)));
+            });
+        });
+    }
+
+    /// Staging or editing reloads the diff. The shown copy of a file that is
+    /// both staged and changed stays put, also when the other copy appears or
+    /// goes and shifts which occurrence it is.
+    #[gpui::test]
+    fn a_reload_keeps_the_shown_copy_of_a_partially_staged_file(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+        let cx = cx.add_empty_window();
+        let pane = cx.update(|_, cx| cx.new(SidePane::new));
+        let snapshot = |staged: &[&str], changed: &[&str]| {
+            let staged = multi_file_patch(staged);
+            let changed = multi_file_patch(changed);
+            let section = |label: &str, (numstat, patch): &(String, String)| {
+                (label.to_string(), numstat.clone(), patch.clone())
+            };
+            let inputs = [section("Staged", &staged), section("Changes", &changed)];
+            let sections = inputs
+                .iter()
+                .map(|(label, numstat, patch)| review::SectionInput {
+                    label: label.clone(),
+                    icon: None,
+                    numstat,
+                    patch,
+                    complete_context: true,
+                })
+                .collect::<Vec<_>>();
+            review::parse_sections(Source::Uncommitted, &sections)
+        };
+        let both = "src/both.rs";
+        cx.update(|_, cx| {
+            pane.update(cx, |pane, cx| {
+                pane.set_embedded(true, cx);
+                pane.apply_snapshot(snapshot(&[both], &[both]));
+                pane.select_path(both, 1, cx);
+                pane.apply_snapshot(snapshot(&["src/new.rs", both], &["src/other.rs", both]));
+                assert_eq!(pane.selected_entry(), Some((both.into(), 1)), "still Changes");
+
+                pane.apply_snapshot(snapshot(&[], &["src/other.rs", both]));
+                assert_eq!(pane.selected_entry(), Some((both.into(), 0)), "now the only copy");
+                pane.apply_snapshot(snapshot(&[both], &["src/other.rs", both]));
+                assert_eq!(pane.selected_entry(), Some((both.into(), 1)), "Changes, not Staged");
+
+                pane.apply_snapshot(snapshot(&[both], &["src/other.rs"]));
+                assert_eq!(pane.selected_entry(), Some((both.into(), 0)), "all of it staged");
+
+                // A row clicked before the diff has its copy waits for it.
+                pane.pending_select = Some((both.into(), 1));
+                pane.apply_snapshot(snapshot(&[both], &[both]));
+                assert_eq!(pane.selected_entry(), Some((both.into(), 1)));
             });
         });
     }
