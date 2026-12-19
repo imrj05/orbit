@@ -19558,7 +19558,9 @@ mod tests {
     #[gpui::test]
     fn github_detail_pinned_title_paints_its_text_on_the_git_page(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit)));
-        let short = "Can Orbit directly invoke the pi on a remote server?";
+        // Fits every width below: headless text advances 0.6em per character, and
+        // the wide issue view sets its title at 21px beside a 240px rail.
+        let short = "Can Orbit invoke pi on a remote server?";
         let long =
             "chore(deps): bump the cargo group across 1 directory with 11 updates ".repeat(4);
         let long = long.trim_end();
