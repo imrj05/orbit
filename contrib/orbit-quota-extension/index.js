@@ -33,6 +33,9 @@ import {
 /** Custom session-entry type Orbit reads. */
 export const ENTRY_TYPE = "orbit:quota";
 
+/** Records that the branch it sits on was chosen, so it is never "repaired". */
+export const BRANCH_ENTRY_TYPE = "orbit:branch";
+
 /** Offered only for a session with hidden messages; Orbit runs it on open. */
 export const SHOW_LATEST_COMMAND = "orbit-show-latest";
 
@@ -116,12 +119,18 @@ export function sessionMovedOn(ctx) {
 const BOOKKEEPING = new Set([ENTRY_TYPE, "orbit:workflow"]);
 
 /**
- * The end of a newer conversation this session's tip leaves out, or `null`.
+ * The newer conversation this session's tip leaves out, or `null`: where it
+ * ends (`tip`), and whether the file proves it was hidden by accident.
  *
  * Before `sessionMovedOn`, an entry appended from an older tip could take over
  * a session that another process was still writing to. That is the one case
  * where the branch holds nothing but Orbit's bookkeeping past the point where
  * it leaves the newest message. Anything else there was put there on purpose.
+ *
+ * Going back with `/tree` used to leave the same shape. File order tells them
+ * apart when the bookkeeping started before the newest message was written: two
+ * processes were writing at once. When it only came after, the file cannot say,
+ * and the person has to. A move made since is recorded (`BRANCH_ENTRY_TYPE`).
  */
 function hiddenTip(manager) {
   const entries = manager?.getEntries?.() ?? [];
@@ -145,7 +154,8 @@ function hiddenTip(manager) {
   // pi moves to the parent of a user message, so an unanswered prompt with
   // nothing else hidden before it cannot be brought back.
   const unanswered = tip.type === "message" && tip.message?.role === "user";
-  return unanswered && branch.some((entry) => entry.id === tip.parentId) ? null : tip.id;
+  if (unanswered && branch.some((entry) => entry.id === tip.parentId)) return null;
+  return { tip: tip.id, proven: entries.indexOf(own[0]) < entries.indexOf(newest) };
 }
 
 /**
@@ -265,6 +275,14 @@ export default async function activate(pi) {
     }
   }
 
+  /** pi moves the tip in memory only, and reopens a file at its last line.
+   *  Writing the choice down keeps it, with or without a quota to report. */
+  function recordBranch(manager) {
+    if (!stopped && !sessionMovedOn({ sessionManager: manager })) {
+      pi.appendEntry(BRANCH_ENTRY_TYPE, {});
+    }
+  }
+
   /** Offer Orbit a way back to messages the opened session leaves out. Only a
    *  command may move the tip, and only an affected session gets one. */
   function offerLatest(event, manager) {
@@ -275,12 +293,22 @@ export default async function activate(pi) {
       description: "Show the latest messages of this session",
       handler: async (_args, commandCtx) => {
         if (done || !commandCtx.isIdle()) return;
-        const tip = hiddenTip(commandCtx.sessionManager);
-        if (!tip) return;
+        const manager = commandCtx.sessionManager;
+        let hidden = hiddenTip(manager);
+        if (!hidden) return;
         done = true;
-        await commandCtx.navigateTree(tip);
-        // The move itself is not written. A snapshot recorded here makes this
-        // the file's last line, so the next open starts on the right branch.
+        if (!hidden.proven) {
+          const show = await commandCtx.ui.confirm(
+            "Show the newer messages in this session?",
+            "This session has newer messages than the ones shown here. They may have been hidden by mistake, or you may have gone back to this point on purpose. Nothing is deleted either way.",
+          );
+          // A prompt sent while the question was open has settled it.
+          hidden = stopped || !commandCtx.isIdle() ? null : hiddenTip(manager);
+          if (!hidden) return;
+          if (!show) return recordBranch(manager);
+        }
+        // `session_tree` records the move, so the next open starts here too.
+        await commandCtx.navigateTree(hidden.tip);
         lastFingerprint = "";
         inflight = snapshot();
       },
@@ -303,6 +331,8 @@ export default async function activate(pi) {
     // opened the session. The entry lands moments later for Orbit's poll.
     inflight = snapshot();
   });
+
+  pi.on("session_tree", async (_event, eventCtx) => recordBranch(eventCtx.sessionManager));
 
   pi.on("session_shutdown", async () => {
     stopped = true;

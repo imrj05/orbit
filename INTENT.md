@@ -174,8 +174,11 @@ those messages. The workflow extension (D8) applies the same check when a sessio
 sent to one session from two processes still fork it. Sessions forked before this check are
 repaired on open: when only `orbit:*` entries separate the tip from the newest message, the quota
 extension registers `/orbit-show-latest`; Orbit runs it as soon as pi lists it (and keeps it out of
-the `/` menu), pi's `navigateTree` moves to the newest messages, and a fresh snapshot recorded
-there keeps the next open on that branch. Nothing already in the file is rewritten.
+the `/` menu) and pi's `navigateTree` moves to the newest messages. Going back with `/tree` left the
+same shape, so the move is automatic only when file order proves two writers (the bookkeeping began
+before the newest message was written); otherwise the command asks first. Every tree move now appends
+an `orbit:branch` entry, which keeps a repair or a deliberate rewind on the next open, with or
+without a provider to report on. Nothing already in the file is rewritten.
 The extension path needs no pi patch and degrades to `unsupported` per provider (Gemini,
 for example, has no account-quota API). **Residual:** coverage is per-provider and rate-limited.
 Every session process runs its own copy of the bridge, so reports are cached 60 s in

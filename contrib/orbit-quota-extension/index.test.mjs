@@ -15,7 +15,7 @@ import path from "node:path";
 import test, { beforeEach } from "node:test";
 
 import { resetQuotaRuntime } from "./adapters.js";
-import activate, { ENTRY_TYPE, SHOW_LATEST_COMMAND, pendingSnapshot } from "./index.js";
+import activate, { BRANCH_ENTRY_TYPE, ENTRY_TYPE, SHOW_LATEST_COMMAND, pendingSnapshot } from "./index.js";
 
 beforeEach(() => resetQuotaRuntime());
 
@@ -384,28 +384,37 @@ test("a session pi has not written yet still records quota", async () => {
 
 /** Open `file` the way Orbit does: start the bridge, then run the recovery
  *  command if the bridge asked for it. Returns whether it did. */
-async function openInOrbit(file, bridge, payload = { reason: "resume" }) {
+async function openInOrbit(file, bridge, { payload = { reason: "resume" }, answer, signedOut } = {}) {
   const session = openSession(file);
   const { pi, ctx } = await bridge(session);
+  if (signedOut) Object.assign(ctx, fakeCtx([]));
   await pi.fire("session_start", ctx, payload);
   await pendingSnapshot();
   const command = pi.commands.get(SHOW_LATEST_COMMAND);
   const navigated = [];
+  let asked = 0;
   await command?.handler("", {
     ...ctx,
     isIdle: () => true,
+    ui: {
+      confirm: async () => {
+        asked += 1;
+        return answer;
+      },
+    },
     navigateTree: async (id) => {
       // pi leaves a user message for the composer and stops at its parent.
       const entry = session.getEntry(id);
       const target = entry.message?.role === "user" ? entry.parentId : id;
       navigated.push(target);
       session.rewindTo(target);
+      await pi.fire("session_tree", ctx);
       return { cancelled: false };
     },
   });
   await pendingSnapshot();
   await pi.fire("session_shutdown");
-  return { session, offered: Boolean(command), navigated };
+  return { session, offered: Boolean(command), navigated, asked };
 }
 
 const custom = (customType) => ({ type: "custom", customType, data: {} });
@@ -420,14 +429,88 @@ test("a session an older Orbit forked shows its final answer when opened", async
     assert.deepEqual(texts(openSession(file)), ["question"], "the answer starts out hidden");
     const before = fs.readFileSync(file, "utf8");
 
-    const { session, offered } = await openInOrbit(file, bridge);
+    const { session, offered, asked } = await openInOrbit(file, bridge);
     assert.ok(offered);
+    assert.equal(asked, 0, "the file shows two processes were writing");
     assert.deepEqual(texts(session), ["question", "final answer"]);
     assert.ok(session.getBranch().some((entry) => entry.type === "session_info"));
 
     // Nothing already in the file changed, and the next open needs no repair.
     assert.ok(fs.readFileSync(file, "utf8").startsWith(before));
     const again = await openInOrbit(file, bridge);
+    assert.equal(again.offered, false);
+    assert.deepEqual(texts(again.session), ["question", "final answer"]);
+  });
+});
+
+test("going back to an earlier answer is kept when the session is reopened", async () => {
+  await withSharedSession(async ({ file, first, bridge }) => {
+    const chosen = first.append(message("assistant", "chosen"));
+    first.append(message("user", "left behind"));
+    first.append(message("assistant", "left behind too"));
+    const { pi, ctx } = await bridge(first);
+    await pi.fire("session_start", ctx);
+    await pendingSnapshot();
+    first.rewindTo(chosen);
+    await pi.fire("session_tree", ctx);
+    first.append(custom(ENTRY_TYPE));
+    await pi.fire("session_shutdown");
+
+    const { session, offered } = await openInOrbit(file, bridge);
+    assert.equal(offered, false);
+    assert.deepEqual(texts(session), ["question", "chosen"]);
+  });
+});
+
+test("a tree move never hides what another process wrote", async () => {
+  await withSharedSession(async ({ file, first, bridge }) => {
+    const second = openSession(file);
+    const { pi, ctx } = await bridge(second);
+    await pi.fire("session_start", ctx);
+    await pendingSnapshot();
+    first.append(message("assistant", "final answer"));
+    await pi.fire("session_tree", ctx);
+    assert.deepEqual(texts(openSession(file)), ["question", "final answer"]);
+    await pi.fire("session_shutdown");
+  });
+});
+
+test("a branch the file cannot explain is only moved when the person says so", async () => {
+  for (const answer of [true, false]) {
+    await withSharedSession(async ({ file, first, bridge }) => {
+      // Written by an Orbit that did not record the move yet.
+      const chosen = first.append(message("assistant", "earlier"));
+      first.append(message("user", "next"));
+      first.append(message("assistant", "later"));
+      first.rewindTo(chosen);
+      first.append(custom(ENTRY_TYPE));
+
+      const expected = answer
+        ? ["question", "earlier", "next", "later"]
+        : ["question", "earlier"];
+      const { session, asked } = await openInOrbit(file, bridge, { answer });
+      assert.equal(asked, 1);
+      assert.deepEqual(texts(session), expected);
+
+      const again = await openInOrbit(file, bridge, { answer });
+      assert.equal(again.offered, false, "the answer is remembered");
+      assert.deepEqual(texts(again.session), expected);
+    });
+  }
+});
+
+test("a repair is kept when no provider is signed in", async () => {
+  await withSharedSession(async ({ file, first, bridge }) => {
+    const stale = openSession(file);
+    stale.append(custom("orbit:workflow"));
+    first.append(message("assistant", "final answer"));
+    stale.append(custom(ENTRY_TYPE));
+    // `withSharedSession` stores a key; this session has none.
+    fs.rmSync(path.join(process.env.HOME, ".pi", "agent", "auth.json"), { force: true });
+
+    const { session } = await openInOrbit(file, bridge, { signedOut: true });
+    assert.equal(session.getBranch().at(-1).customType, BRANCH_ENTRY_TYPE);
+    const again = await openInOrbit(file, bridge, { signedOut: true });
     assert.equal(again.offered, false);
     assert.deepEqual(texts(again.session), ["question", "final answer"]);
   });
@@ -474,7 +557,7 @@ test("an extension reload does not move the branch", async () => {
     const stale = openSession(file);
     first.append(message("assistant", "answer"));
     stale.append(custom(ENTRY_TYPE));
-    const { offered } = await openInOrbit(file, bridge, { reason: "reload" });
+    const { offered } = await openInOrbit(file, bridge, { payload: { reason: "reload" } });
     assert.equal(offered, false);
   });
 });
@@ -494,6 +577,7 @@ test("recovery runs once and never during a run", async () => {
     const run = () => command.handler("", {
       ...ctx,
       isIdle: () => idle,
+      ui: { confirm: async () => true },
       navigateTree: async (id) => moves.push(id),
     });
     await run();
