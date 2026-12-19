@@ -2634,7 +2634,7 @@ git_accounts.repository_note: "Remote-Hosts und Transportwege beweisen keinen Zu
 git_accounts.environment: "Umgebung"
 git_accounts.environment_note: "Variablen werden nur in Orbits Prozessumgebung erkannt; dein Terminal kann abweichen. Werte werden nie angezeigt."
 settings.follow_up_suggestions: "Folgevorschläge"
-settings.follow_up_suggestions_hint: "Schlägt nach einem Lauf die nächsten Nachrichten vor. Sendet die aktuelle Unterhaltung und Tool-Ausgaben an das ausgewählte Modell und kann zusätzliche Kosten verursachen."
+settings.follow_up_suggestions_hint: "Schlägt nach einem Lauf im leeren Eingabefeld die nächste Nachricht vor. Mit Tab übernehmen. Sendet die aktuelle Unterhaltung und Tool-Ausgaben an das ausgewählte Modell und kann zusätzliche Kosten verursachen."
 settings.suggestions_model: "Vorschlagsmodell"
 settings.suggestions_model_hint: "Modell für Folgevorschläge; standardmäßig das Modell der aktiven Sitzung."
 mcp.notice_next_step: "Korrigiere den Eintrag oben und versuche es dann erneut."

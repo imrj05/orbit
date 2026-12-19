@@ -39,6 +39,8 @@ use crate::worktree_setup;
 /// Watcher-driven re-list throttle while the page is open (§30): a burst of
 /// file saves must not run `git worktree list` per event.
 const WATCH_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+/// The least time the header's Refresh arrow turns after a click.
+const REFRESH_FEEDBACK: Duration = Duration::from_millis(650);
 /// Page column width; matches the Settings body.
 const PAGE_MAX_W: f32 = 720.;
 /// The one-time "How worktrees work" card's key in `hints.json`.
@@ -172,10 +174,37 @@ impl OrbitApp {
                 if rerun {
                     app.refresh_worktrees(cx);
                 }
+                app.settle_worktree_refresh(cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The header's Refresh. A local list is read in a few milliseconds, so the
+    /// arrow keeps turning for a moment: the click reads as acknowledged.
+    pub(super) fn refresh_worktrees_from_button(&mut self, cx: &mut Context<Self>) {
+        self.refresh_worktrees(cx);
+        self.worktree_refresh_spin_until = Some(Instant::now() + REFRESH_FEEDBACK);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REFRESH_FEEDBACK).await;
+            let _ = this.update(cx, |app, cx| app.settle_worktree_refresh(cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Stop the header's arrow once its moment is up and the read is back;
+    /// whichever comes last calls this.
+    fn settle_worktree_refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.worktrees_busy
+            && self
+                .worktree_refresh_spin_until
+                .is_some_and(|until| Instant::now() >= until)
+        {
+            self.worktree_refresh_spin_until = None;
+            cx.notify();
+        }
     }
 
     /// Watcher-driven re-list, throttled (§30).
@@ -1723,12 +1752,10 @@ impl OrbitApp {
                     ),
             );
         } else {
-            right = right.child(worktree_icon_button(
-                "worktrees-refresh",
-                "icons/refresh.svg",
+            right = right.child(worktree_refresh_button(
+                self.worktree_refresh_spin_until.is_some(),
                 theme,
                 this.clone(),
-                |app, cx| app.refresh_worktrees(cx),
             ));
         }
         let advanced = self.worktree_advanced_control(theme, this.clone(), cx);
@@ -4601,22 +4628,20 @@ where
 }
 
 /// A quiet icon button (page refresh).
-fn worktree_icon_button<F>(
-    id: &'static str,
-    icon_path: &'static str,
+fn worktree_refresh_button(
+    spinning: bool,
     theme: Theme,
     this: Entity<OrbitApp>,
-    action: F,
-) -> AnyElement
-where
-    F: Fn(&mut OrbitApp, &mut Context<OrbitApp>) + 'static,
-{
-    Button::new(id, ButtonVariant::Secondary)
-        .icon(icon_path)
+) -> AnyElement {
+    Button::new("worktrees-refresh", ButtonVariant::Secondary)
+        .icon(REFRESH_ICON)
         .tip(tr!("common.refresh"))
-        .faded(&theme, move |button| button.on_mouse_up(MouseButton::Left, move |_, _, cx| {
-            this.update(cx, |app, cx| action(app, cx));
-        }))
+        .loading(spinning)
+        .faded(&theme, move |button| {
+            button.on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                this.update(cx, |app, cx| app.refresh_worktrees_from_button(cx));
+            })
+        })
 }
 
 /// The dialog's primary action.
@@ -4709,4 +4734,35 @@ fn shorten_home(path: &Path) -> String {
         }
     }
     raw.into_owned()
+}
+
+#[cfg(test)]
+mod refresh_feedback_tests {
+    use super::*;
+
+    /// The arrow turns until both its moment is up and the read is back.
+    #[gpui::test]
+    fn the_refresh_arrow_outlasts_a_slow_read(cx: &mut gpui::TestAppContext) {
+        let app = cx.update(|cx| {
+            cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit));
+            cx.new(OrbitApp::new)
+        });
+        app.update(cx, |app, cx| {
+            app.worktrees_busy = true;
+            app.refresh_worktrees_from_button(cx);
+            assert!(app.worktree_refresh_spin_until.is_some(), "turns at once");
+
+            app.worktree_refresh_spin_until = Some(Instant::now() - REFRESH_FEEDBACK);
+            app.settle_worktree_refresh(cx);
+            assert!(app.worktree_refresh_spin_until.is_some(), "still reading");
+
+            app.worktrees_busy = false;
+            app.settle_worktree_refresh(cx);
+            assert!(app.worktree_refresh_spin_until.is_none());
+
+            app.worktree_refresh_spin_until = Some(Instant::now() + REFRESH_FEEDBACK);
+            app.settle_worktree_refresh(cx);
+            assert!(app.worktree_refresh_spin_until.is_some(), "a quick read waits");
+        });
+    }
 }

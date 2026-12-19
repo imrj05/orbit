@@ -76,6 +76,7 @@ impl OrbitApp {
             .plugin_update_workspace
             .take()
             .unwrap_or_else(|| self.workspace_dir());
+        self.plugins_updating = updates.iter().map(|update| update.source.clone()).collect();
         let names: Vec<String> = updates.iter().map(|update| update.name.clone()).collect();
         let done = tr!(
             "settings.plugin_progress_plain",
@@ -103,6 +104,7 @@ impl OrbitApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.plugin_action = None;
+                app.plugins_updating.clear();
                 let mut updated = 0;
                 let mut failures = Vec::new();
                 for (update, result) in results {

@@ -731,12 +731,12 @@ fn an_edited_row_holds_its_inline_field(cx: &mut gpui::TestAppContext) {
     assert!((edited.right() - px(12.) - cancel.right()).abs() <= px(1.));
 }
 
-struct SuggestionsProbe {
+struct WidgetsProbe {
     app: Entity<OrbitApp>,
     width: Pixels,
 }
 
-impl Render for SuggestionsProbe {
+impl Render for WidgetsProbe {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.app.update(cx, |app, cx| {
             div()
@@ -765,7 +765,7 @@ fn extension_text_widget_height_is_bounded(cx: &mut gpui::TestAppContext) {
         })
     });
     let probe = cx.update(|_, cx| {
-        cx.new(|_| SuggestionsProbe {
+        cx.new(|_| WidgetsProbe {
             app,
             width: px(360.),
         })
@@ -779,108 +779,6 @@ fn extension_text_widget_height_is_bounded(cx: &mut gpui::TestAppContext) {
         .debug_bounds("ext-widget-long-text")
         .expect("widget laid out");
     assert_eq!(card.size.height, px(160.));
-}
-
-/// Long suggestions stay compact and inside the composer column, and the
-/// dismiss button removes only the suggestions without changing the input.
-#[gpui::test]
-fn follow_up_suggestions_stay_inside_the_composer_column(cx: &mut gpui::TestAppContext) {
-    use crate::theme::{Theme, ThemeId};
-    use crate::widgets::{ExtensionWidget, WidgetPlacement};
-
-    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
-    let cx = cx.add_empty_window();
-    let app = cx.update(|_, cx| {
-        cx.new(|cx| {
-            let mut app = OrbitApp::new(cx);
-            app.branch = None;
-            app.status_at = None;
-            app.suggestions.enabled = true;
-            app.access_mode = crate::access::AccessMode::FullAccess;
-            app.workflow_mode = crate::workflow::WorkflowMode::Build;
-            app.busy = false;
-            app.input.update(cx, |input, cx| input.set_text("", cx));
-            let payload = serde_json::json!({
-                "mode": "full-access",
-                "workflow": "build",
-                "suggestions": [
-                    "Refactor the session restore path so a parked process cannot be resumed after its worktree has been removed, then add a regression test for the missing-directory case.",
-                    "Show me every call site that writes to the settings file and group them by whether they can run concurrently with the app heartbeat.",
-                    "Tighten the composer layout so long follow-up suggestion text wraps inside the column instead of clipping at the window edge."
-                ]
-            })
-            .to_string();
-            app.extension_widgets = vec![ExtensionWidget {
-                key: "orbit-follow-up-suggestions".into(),
-                placement: WidgetPlacement::AboveEditor,
-                lines: vec![payload],
-            }];
-            app
-        })
-    });
-
-    let width = px(360.);
-    let probe = cx.update(|_, cx| {
-        cx.new(|_| SuggestionsProbe {
-            app: app.clone(),
-            width,
-        })
-    });
-    let draw = |cx: &mut gpui::VisualTestContext| {
-        cx.draw(
-            point(px(0.), px(0.)),
-            gpui::size(width, px(500.)),
-            |_, _| probe.clone().into_element(),
-        );
-    };
-    draw(cx);
-
-    let mut previous = None;
-    for (index, selector) in [
-        "follow-up-suggestion-0",
-        "follow-up-suggestion-1",
-        "follow-up-suggestion-2",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let chip = cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("suggestion {index} laid out"));
-        assert!(
-            chip.left() >= px(0.) && chip.right() <= width + px(1.),
-            "suggestion {index} must stay inside the composer column: {chip:?} vs width {width:?}"
-        );
-        assert!(
-            chip.size.height <= px(32.),
-            "suggestions stay single-line: {chip:?}"
-        );
-        let text_selector = ["follow-up-text-0", "follow-up-text-1", "follow-up-text-2"][index];
-        let text = cx
-            .debug_bounds(text_selector)
-            .expect("suggestion text laid out");
-        assert!(
-            text.size.width > px(30.),
-            "suggestion text must have readable width: {text:?}"
-        );
-        if let Some(previous) = previous {
-            let previous: gpui::Bounds<Pixels> = previous;
-            assert_eq!(chip.top(), previous.top(), "suggestions share one row");
-            assert!(
-                chip.left() >= previous.right(),
-                "suggestions do not overlap"
-            );
-        }
-        previous = Some(chip);
-    }
-    assert!(cx.debug_bounds("dismiss-follow-up-suggestions").is_some());
-    cx.update(|window, cx| {
-        app.update(cx, |app, cx| app.dismiss_suggestions(window, cx));
-    });
-    cx.update(|_, cx| {
-        assert!(app.read(cx).extension_widgets.is_empty());
-        assert!(app.read(cx).input.read(cx).text().is_empty());
-    });
 }
 
 /// The send control is a labelled pill at rest and mid-run, and both states

@@ -5648,6 +5648,7 @@ impl OrbitApp {
         let rows = queues.into_iter().map(|queue| {
             let selected = active == Some(queue);
             let lane = queue.lane();
+            let count = counts.get(queue);
             let id = format!("sidebar-attention-{}", queue.as_str());
             let row = nav_row(
                 div().id(ElementId::Name(id.clone().into())),
@@ -5671,9 +5672,11 @@ impl OrbitApp {
                     app.set_sidebar_attention(next, cx);
                 }),
             )
-            // The lane's own glyph and ink, still: the section names the
-            // state, and only a session row's spinner moves. The slot is a
-            // tile wide, so the queue's name sits on the rail's text edge.
+            // The lane's own glyph and ink. Running turns like the rows it
+            // counts, which may be folded or scrolled away; the active queue
+            // keeps its row at zero, and then nothing is running to report.
+            // The slot is a tile wide, so the queue's name sits on the rail's
+            // text edge.
             .child(
                 div()
                     .flex_none()
@@ -5682,13 +5685,21 @@ impl OrbitApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .children(status_lane_icon(lane).map(|path| {
-                        icon(
-                            path,
-                            IconSize::XSmall.px(&theme),
-                            status_lane_ink(lane, &theme),
-                        )
-                    })),
+                    .map(|slot| {
+                        let size = IconSize::XSmall.px(&theme);
+                        let ink = status_lane_ink(lane, &theme);
+                        if lane == StatusLane::Progress && count > 0 {
+                            slot.debug_selector(|| "sidebar-attention-loader".into())
+                                .child(crate::ui::prelude::running_spinner(
+                                    "sidebar-attention-loader",
+                                    size,
+                                    ink,
+                                    theme,
+                                ))
+                        } else {
+                            slot.children(status_lane_icon(lane).map(|path| icon(path, size, ink)))
+                        }
+                    }),
             )
             .child(
                 div()
@@ -5703,7 +5714,7 @@ impl OrbitApp {
                     })
                     .child(tr!(queue.label_key())),
             )
-            .child(section_count(counts.get(queue), &theme));
+            .child(section_count(count, &theme));
             crate::motion::hover(row, id, &theme, nav_row_fill(&theme, selected, false))
         });
         // The B layout's "Needs you" panel: one flat plate on the rail in the

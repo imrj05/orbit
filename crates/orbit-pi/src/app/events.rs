@@ -191,7 +191,7 @@ impl OrbitApp {
             self.git_panel.update(cx, |panel, cx| panel.refresh(cx));
             if self.remote.is_none() {
                 self.project_panel
-                    .update(cx, |panel, cx| panel.mark_stale(cx));
+                    .update(cx, |panel, cx| panel.workspace_changed(cx));
                 self.invalidate_index(false, cx);
                 if let Some(path) = self.file_viewer.read(cx).active_path() {
                     self.file_viewer
@@ -273,7 +273,7 @@ impl OrbitApp {
             }
             match event {
                 Event::AgentStart => {
-                    self.clear_follow_up_suggestions();
+                    self.clear_follow_up_suggestions(cx);
                     self.busy = true;
                 }
                 // An extension dialog blocks the run until the client answers.
@@ -1811,6 +1811,7 @@ impl OrbitApp {
         };
         self.input
             .update(cx, |input, cx| input.set_placeholder_key(key, cx));
+        self.sync_follow_up_suggestion(cx);
     }
 
     /// Post the "turn finished" notification for a settle and leave the

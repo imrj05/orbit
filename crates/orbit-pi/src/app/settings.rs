@@ -1931,7 +1931,7 @@ impl OrbitApp {
                     false,
                     PluginButtonSize::Compact,
                     Some("icons/refresh.svg"),
-                    false,
+                    self.plugins_updating.contains(&source),
                     theme,
                     this.clone(),
                     PluginAction::Update {
@@ -2113,12 +2113,15 @@ impl OrbitApp {
             )
         });
 
-        let plugin_spinner: AnyElement = crate::ui::prelude::spinner(
-            "plugin-action-spin",
-            IconSize::Medium.px(&theme),
-            theme.text_secondary,
-            theme,
-        );
+        // An update turns the arrow on its own row, so the line only names it.
+        let plugin_spinner = self.plugins_updating.is_empty().then(|| {
+            crate::ui::prelude::spinner(
+                "plugin-action-spin",
+                IconSize::Medium.px(&theme),
+                theme.text_secondary,
+                theme,
+            )
+        });
         let status: AnyElement = match &self.plugin_action {
             Some(action) => div()
                 .flex_1()
@@ -2128,7 +2131,7 @@ impl OrbitApp {
                 .gap(DynamicSpacing::Base08.px(&theme))
                 .text_size(TextSize::Small.px(&theme))
                 .text_color(theme.text_secondary)
-                .child(plugin_spinner)
+                .children(plugin_spinner)
                 .child(action.clone())
                 .into_any_element(),
             // The outcome of the last operation stays here, where the action
@@ -5656,7 +5659,7 @@ impl OrbitApp {
     pub(super) fn toggle_suggestions(&mut self, cx: &mut Context<Self>) {
         self.suggestions.enabled = !self.suggestions.enabled;
         self.suggestions.persist_suggestions();
-        self.clear_follow_up_suggestions();
+        self.clear_follow_up_suggestions(cx);
         cx.notify();
     }
 
@@ -8501,7 +8504,7 @@ impl OrbitApp {
                 };
                 self.suggestions.model = model;
                 self.suggestions.persist_suggestions();
-                self.clear_follow_up_suggestions();
+                self.clear_follow_up_suggestions(cx);
                 cx.notify();
                 return true;
             }
@@ -9085,6 +9088,9 @@ impl OrbitApp {
             source = source
         ));
         self.plugin_result = None;
+        if matches!(op, PluginOp::Update) {
+            self.plugins_updating = vec![source.clone()];
+        }
         // The fallback outcome, for the rare run whose output has no line.
         let done = tr!(
             "settings.plugin_progress_plain",
@@ -9105,6 +9111,7 @@ impl OrbitApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.plugin_action = None;
+                app.plugins_updating.clear();
                 match result {
                     Ok(output) => {
                         // The outcome lands on the page, in the toolbar's own

@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Needs you** › **Running** shows a turning loader beside the number of running sessions, so you can see work is in progress even when those sessions are folded or scrolled out of view. It holds still with Reduce Motion on.
+- Terminal tabs look like browser tabs. The active tab is a rounded shape that curves into a band under the strip; the others are faded, with thin dividers between them, and show their close button when you point at them.
+- Follow-up suggestions appear as grey text inside the empty composer instead of a row of cut-off chips above it. Press Tab, or click the Tab key shown beside the text, to write the suggestion in, then edit or send it. Typing hides it, and Esc dismisses it. Orbit now asks the model for one suggestion, not three. Suggestions are still off until you turn on Settings → Agent → Follow-up suggestions.
+- Refresh buttons turn their own arrow while they work, instead of a separate loader appearing beside them or in their place. This covers Refresh on the Git page's **Actions** tab and on the Worktrees page, re-running failed checks, a server's refresh in the sidebar, testing an MCP server, updating a plugin and **Fetch models**.
+
 ### Fixed
 
+- Orbit no longer keeps working, and taking more memory, while it sits idle on a very large folder such as your home directory. Every file written anywhere under the folder started a scan of the whole tree for the `@` menu and another for the Explorer, and slow scans piled up beside each other. The `@` menu now scans when you use it, one scan at a time, and a closed Explorer scans when you open it ([#228](https://github.com/imrj05/orbit/issues/228)).
 - A session open in two Orbit windows at once no longer loses its final answer when you reopen it. The window that wasn't running the chat kept adding provider quota and workflow mode entries to the session from where it had last read it, and pi reopens a session at its newest entry, so the answer written in between dropped out of the transcript. Those entries now wait until that window is up to date with the session. Sessions already affected get their missing messages back the next time you open them; nothing already in the session file is changed.
 
 ## [0.2.28] - 2026-12-19

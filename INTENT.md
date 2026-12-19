@@ -1000,7 +1000,7 @@ legacy app today:
 
 - **New session responsiveness.** The sidebar button, workspace + and ⌘N reset the view before pi replies. Idle local sessions reuse pi; a running session stays parked while the replacement process launches on the background executor. Navigation cancels adoption. Send stays disabled until the matching `new_session` succeeds, and cancellation or failure keeps the draft separate from the old process.
 
-- **Sidebar attention section.** Docked between the session list and the footer, a **Needs you** section lists four queues in urgency order — *Waiting on you* (approval or question), *Failed* (unread), *Needs review* (unread result) and *Running* — each with its status-lane glyph and a count. Counts are read from each session's `StatusLane` by the rule its row paints with (`app/attention.rs`), so they never disagree with the glyphs; they are taken before search or the filter narrows the list, and follow the archived filter. Only non-empty queues show; with nothing waiting the section is absent. Clicking a queue turns the list into a flat list of that queue's sessions (the same flat path search uses; reordering is off), plus the open session, so a row opened from the queue — which clears its unread mark — does not vanish under the pointer. Clicking the queue again, Escape in the sidebar, or the empty state's **Show all sessions** gives the full list back. **Show Next Attention Queue** in the command palette steps through the non-empty queues, then back to all. The filter is transient and never persisted. Local sessions only: an SSH host's rows carry status only for its active session, so they are not counted. Covered by `attention::` tests and `sidebar_attention_tests`, which draws the real view and checks the painted list and keyboard navigation narrow together (the first build filtered navigation but painted every session). The section docks *below* the list, not above it: it comes and goes as runs start and settle, and above the list that moved every session row by its height — the first live test opened the wrong session three times. The list is top-anchored, so below it the section moves only the list's bottom edge; `the_section_appearing_does_not_move_the_session_list` pins the list head's position.
+- **Sidebar attention section.** Docked between the session list and the footer, a **Needs you** section lists four queues in urgency order — *Waiting on you* (approval or question), *Failed* (unread), *Needs review* (unread result) and *Running* — each with its status-lane glyph and a count. *Running* shows the session rows' turning spinner while its count is above zero, and holds still under Reduce Motion or behind another window. Counts are read from each session's `StatusLane` by the rule its row paints with (`app/attention.rs`), so they never disagree with the glyphs; they are taken before search or the filter narrows the list, and follow the archived filter. Only non-empty queues show; with nothing waiting the section is absent. Clicking a queue turns the list into a flat list of that queue's sessions (the same flat path search uses; reordering is off), plus the open session, so a row opened from the queue — which clears its unread mark — does not vanish under the pointer. Clicking the queue again, Escape in the sidebar, or the empty state's **Show all sessions** gives the full list back. **Show Next Attention Queue** in the command palette steps through the non-empty queues, then back to all. The filter is transient and never persisted. Local sessions only: an SSH host's rows carry status only for its active session, so they are not counted. Covered by `attention::` tests and `sidebar_attention_tests`, which draws the real view and checks the painted list and keyboard navigation narrow together (the first build filtered navigation but painted every session). The section docks *below* the list, not above it: it comes and goes as runs start and settle, and above the list that moved every session row by its height — the first live test opened the wrong session three times. The list is top-anchored, so below it the section moves only the list's bottom edge; `the_section_appearing_does_not_move_the_session_list` pins the list head's position.
 - **Sidebar B layout (2026-12-18).** The sidebar follows the design chosen in
   Cape ("Orbit App Redesign" › Sidebar, option B), with its content unchanged.
   Default width is 300px (minimum still 272px; a saved width is kept). Every
@@ -2136,6 +2136,22 @@ These persistent hints, button tooltips, and the Shortcuts reference track the
 preference, with dedicated chat-only shortcut context to protect other fields.
 Non-blocking optional model questions remain outside this change.
 
+Terminal tabs wear the attached look (`Tab::attached`, `attached_strip`, `attached_band` in
+`ui/tab.rs`): the active tab is a drawn path that curves out into a band in the same fill,
+which replaces the header's hairline, and resting tabs are faded labels parted by dividers.
+Only the terminal uses it; the viewer, Git, Subagents and computer dock keep the pill tab.
+
+Follow-up suggestions (opt-in, Settings → Agent) are one next message painted as ghost
+text in the empty composer, replacing the earlier row of three chips. The bundled
+`orbit-suggestions-extension` still reports through the `orbit-follow-up-suggestions`
+widget, which the composer draws itself rather than as a widget card. The text is never
+content: Tab, or a click on the keycap beside it, inserts it as one undoable edit and
+never sends; typing hides it and emptying the field restores it; Esc declines it. Tab
+resolves in order: an open completion, the suggestion, then focus traversal. The setting,
+run state, access and workflow modes and attachments are rechecked on acceptance, so a
+stale offer is not inserted (`app/view.rs`, `composer.rs`,
+`app/follow_up_suggestion_tests.rs`).
+
 A message already queued can be changed before pi delivers it (issue #79). The queue
 bar gives each pending steer or follow-up its own **Edit** (an inline field on the row,
 ⏎ saves, Esc cancels) and **Send now**. pi's protocol has no per-message queue command —
@@ -2241,6 +2257,20 @@ on a single 20 000-file directory (57×) and 161 ms → 42 ms on a realistic 22 
 entry tree (3.9×). Covered by `tree.rs` tests for the insert order and the
 directory/file tie, and by `panel.rs` tests for the asynchronous publish and the
 superseded walk.
+
+A background file change costs no walk unless something on screen shows the
+result. The watcher fires for anything written under the workspace, which in a
+home folder never stops, and each fire used to walk the whole tree twice: once
+for the closed Explorer and once for the `@` index. The index had a two-second
+throttle but no check for a walk still running, so a walk slower than that was
+joined by another, and another, each holding its own copy of the paths (#228).
+Measured on a 200 000-entry tree: one walk 72 MB resident, sixteen at once
+898 MB, of which 765 MB stayed after they finished. Now a change only marks both
+stale. The `@` menu rebuilds its index when it asks for it, one walk at a time,
+and a closed Explorer walks when it opens. An open Explorer rests four times as
+long as its last walk took (30 s at most) between background walks. Orbit's own
+file operations skip every wait. Covered by `mention_index_tests.rs` and
+`panel.rs` tests; not yet measured on Windows.
 
 **Menu-bar usage panel (macOS, D26).** The status item shows the headline quota beside its
 mark — drawn as a template dial filled to that window's use (`menubar::dial_icon_alpha`, rebuilt

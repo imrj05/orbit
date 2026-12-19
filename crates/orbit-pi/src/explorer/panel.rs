@@ -11,6 +11,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     div, prelude::*, px, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, FontWeight,
@@ -61,6 +62,16 @@ const ROW_H: f32 = 28.;
 /// Two-line header: the workspace name over its `~/` path.
 const HEADER_H: f32 = 48.;
 const FOOTER_H: f32 = 24.;
+
+/// The longest an open tree waits before it follows a background change.
+const MAX_WALK_REST: Duration = Duration::from_secs(30);
+
+/// How long to leave a local tree alone after a walk that took `walk`: four
+/// times as long, so watching a busy folder never costs more than a fifth of
+/// one core. A normal project walks in milliseconds and never notices.
+fn walk_rest(walk: Duration) -> Duration {
+    (walk * 4).min(MAX_WALK_REST)
+}
 
 /// What a row click does when the app is told a file was picked. The string
 /// is the workspace-relative path, used to label the file in the viewer.
@@ -217,6 +228,12 @@ pub struct ProjectPanel {
     show_hidden: bool,
     /// A snapshot needs to run (workspace changed, watcher fired, hidden toggled).
     stale: bool,
+    /// The pending change is one the user just made, so it skips `rest_until`.
+    urgent: bool,
+    /// No watcher-driven walk before this instant; see [`walk_rest`].
+    rest_until: Option<Instant>,
+    /// A walk for the end of the rest is already queued.
+    rest_scheduled: bool,
     loading: bool,
     /// Guards a late snapshot from a previous request.
     generation: u64,
@@ -290,6 +307,9 @@ impl ProjectPanel {
             expanded: HashSet::new(),
             show_hidden: false,
             stale: false,
+            urgent: false,
+            rest_until: None,
+            rest_scheduled: false,
             loading: false,
             generation: 0,
             error: None,
@@ -340,6 +360,8 @@ impl ProjectPanel {
             self.menu = None;
             self.header_menu_open = false;
         } else {
+            // Changes made while it was closed only marked the tree.
+            self.urgent = self.stale;
             self.ensure_loaded(cx);
         }
         cx.notify();
@@ -390,13 +412,26 @@ impl ProjectPanel {
         self.reload(cx);
     }
 
-    /// The workspace watcher fired (or a run settled): rebuild off-thread.
+    /// One of Orbit's own file operations (or a settled remote run) changed the
+    /// tree: rebuild off-thread without resting first.
     pub fn mark_stale(&mut self, cx: &mut Context<Self>) {
         if self.remote.is_some() {
             self.reload(cx);
-        } else if self.workspace.is_some() {
+        } else {
+            self.urgent = true;
+            self.workspace_changed(cx);
+        }
+    }
+
+    /// The local workspace watcher fired. A closed panel only notes it and
+    /// walks when it next opens: anything that writes under the folder fires
+    /// the watcher, so walking here kept an idle app busy for good.
+    pub fn workspace_changed(&mut self, cx: &mut Context<Self>) {
+        if self.remote.is_none() && self.workspace.is_some() {
             self.stale = true;
-            self.ensure_loaded(cx);
+            if self.open {
+                self.ensure_loaded(cx);
+            }
         }
     }
 
@@ -408,6 +443,7 @@ impl ProjectPanel {
     /// settings, so that walk may still land and the next one corrects it.
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.stale = true;
+        self.urgent = true;
         self.generation = self.generation.wrapping_add(1);
         if self.remote.is_some() {
             self.loading = false;
@@ -513,13 +549,21 @@ impl ProjectPanel {
             self.stale = false;
             return;
         };
+        if !self.urgent {
+            if let Some(until) = self.rest_until.filter(|until| Instant::now() < *until) {
+                self.schedule_load(until, cx);
+                return;
+            }
+        }
         self.stale = false;
+        self.urgent = false;
         self.loading = true;
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let show_hidden = self.show_hidden;
 
         cx.spawn(async move |this, cx| {
+            let started = Instant::now();
             let index = cx
                 .background_executor()
                 .spawn(async move {
@@ -540,6 +584,7 @@ impl ProjectPanel {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.rest_until = Some(Instant::now() + walk_rest(started.elapsed()));
                 if this.generation != generation {
                     if this.remote.is_some() {
                         return;
@@ -557,6 +602,25 @@ impl ProjectPanel {
                 this.error = None;
                 this.refresh_rows(cx);
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Walk once the rest is over, so the last change in a burst still lands.
+    fn schedule_load(&mut self, until: Instant, cx: &mut Context<Self>) {
+        if self.rest_scheduled {
+            return;
+        }
+        self.rest_scheduled = true;
+        let wait = until.saturating_duration_since(Instant::now());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                this.rest_scheduled = false;
+                if this.open {
+                    this.ensure_loaded(cx);
+                }
             });
         })
         .detach();
@@ -2412,5 +2476,90 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(&old);
         let _ = std::fs::remove_dir_all(&new);
+    }
+
+    /// A closed Explorer has nobody to show the tree to. The watcher fires for
+    /// anything written under the folder, so walking here kept Orbit busy for
+    /// as long as it was open on a home directory.
+    #[gpui::test]
+    fn a_closed_panel_walks_only_once_it_opens(cx: &mut gpui::TestAppContext) {
+        let root = std::env::temp_dir().join("orbit-explorer-closed-change");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.rs"), "\n").unwrap();
+
+        let cx = cx.add_empty_window();
+        let panel = panel_for(cx, &root);
+        cx.run_until_parked();
+
+        std::fs::write(root.join("b.rs"), "\n").unwrap();
+        cx.update(|_, app| {
+            panel.update(app, |panel, cx| {
+                panel.workspace_changed(cx);
+                assert!(!panel.loading, "a closed panel must not walk");
+                panel.toggle(cx);
+                assert!(panel.loading, "opening it picks the change up");
+            });
+        });
+        cx.run_until_parked();
+        let paths = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, app| {
+                let rows = &panel.read(app).rows;
+                rows.iter().map(|row| row.path.clone()).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(paths(cx), vec!["a.rs", "b.rs"]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// An open tree rests between walks the watcher asks for, and the change
+    /// that arrived meanwhile still lands. The user's own change never waits.
+    #[gpui::test]
+    fn an_open_panel_rests_between_background_walks(cx: &mut gpui::TestAppContext) {
+        let root = std::env::temp_dir().join("orbit-explorer-rest");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.rs"), "\n").unwrap();
+
+        let cx = cx.add_empty_window();
+        let panel = panel_for(cx, &root);
+        cx.run_until_parked();
+        cx.update(|_, app| {
+            panel.update(app, |panel, cx| {
+                panel.toggle(cx);
+                panel.rest_until = Some(Instant::now() + Duration::from_secs(20));
+                panel.workspace_changed(cx);
+                assert!(!panel.loading, "still resting from the last walk");
+                assert!(panel.stale && panel.rest_scheduled, "the change is kept");
+
+                panel.mark_stale(cx);
+                assert!(panel.loading, "the user's own change does not wait");
+            });
+        });
+        cx.run_until_parked();
+
+        // The queued walk runs by itself when the rest ends.
+        std::fs::write(root.join("b.rs"), "\n").unwrap();
+        cx.update(|_, app| {
+            panel.update(app, |panel, cx| {
+                panel.stale = true;
+                panel.rest_until = None;
+                cx.notify();
+            });
+        });
+        cx.executor().advance_clock(Duration::from_secs(21));
+        cx.run_until_parked();
+        cx.update(|_, app| {
+            let panel = panel.read(app);
+            assert!(!panel.stale && !panel.loading && !panel.rest_scheduled);
+            assert_eq!(panel.rows.len(), 2);
+        });
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_rest_follows_the_walk_and_is_capped() {
+        assert_eq!(walk_rest(Duration::from_millis(10)), Duration::from_millis(40));
+        assert_eq!(walk_rest(Duration::from_secs(60)), MAX_WALK_REST);
     }
 }

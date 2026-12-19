@@ -8,15 +8,21 @@
 //! localized close tooltip), what selecting it does (`on_click` on the returned
 //! element) and what closing it does. [`tab_strip`] owns the row: one line,
 //! never wrapping, scrolling sideways past its edge instead of crushing tabs.
+//!
+//! [`Tab::attached`] is the browser look the terminal wears: the active tab is a
+//! shape that curves out into the [`attached_band`] under an [`attached_strip`],
+//! and the others are faded labels parted by thin dividers.
+
+use std::cell::Cell;
 
 use gpui::{
-    div, px, AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Window,
+    canvas, div, fill, point, px, AnyElement, App, Bounds, ClickEvent, ElementId, FontWeight, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Path, PathBuilder, Pixels, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
 };
 
 use crate::theme::{
-    tokens::{button, ButtonSize, DynamicSpacing, Motion, TextSize},
+    tokens::{button, ButtonSize, DynamicSpacing, Motion, Radius, TextSize},
     Theme,
 };
 use crate::ui::button::IconButton;
@@ -49,6 +55,8 @@ pub(crate) struct NavigationItem {
     hover: Hover,
     selected: bool,
     wash: gpui::Hsla,
+    /// An attached tab's content, held back so its shape paints behind it.
+    attached: Option<AnyElement>,
 }
 
 impl NavigationItem {
@@ -67,6 +75,7 @@ impl NavigationItem {
             hover,
             selected,
             wash,
+            attached: None,
         }
     }
 }
@@ -92,6 +101,28 @@ impl IntoElement for NavigationItem {
     fn into_element(self) -> AnyElement {
         let wash = self.wash;
         let hover = self.hover;
+        if let Some(content) = self.attached {
+            let content = Cell::new(Some(content));
+            let radius = Radius::Medium.px(&self.theme);
+            return crate::motion::control(
+                self.row,
+                self.name,
+                &self.theme,
+                Motion::Interaction,
+                Motion::Layout,
+                if self.selected { 1. } else { 0. },
+                move |row, pointer, selected| {
+                    let (pill, ink) = hover.at(pointer);
+                    let row = match ink {
+                        Some(ink) => row.text_color(ink),
+                        None => row,
+                    };
+                    row.child(attached_shape(wash, selected, pill, radius))
+                        .children(content.take())
+                },
+            )
+            .into_any_element();
+        }
         crate::motion::control(
             self.row,
             self.name,
@@ -140,6 +171,8 @@ pub(crate) struct Tab {
     dirty: bool,
     count: usize,
     close: Option<(ElementId, SharedString, CloseHandler)>,
+    /// `Some(divider)` for the browser look.
+    attached: Option<bool>,
 }
 
 impl Tab {
@@ -154,7 +187,16 @@ impl Tab {
             dirty: false,
             count: 0,
             close: None,
+            attached: None,
         }
+    }
+
+    /// The browser look, for a tab in an [`attached_strip`]. `divider` draws
+    /// the thin rule before this tab; leave it out beside the active one, whose
+    /// own edge already parts them.
+    pub(crate) fn attached(mut self, divider: bool) -> Self {
+        self.attached = Some(divider);
+        self
     }
 
     pub(crate) fn size(mut self, size: ButtonSize) -> Self {
@@ -209,6 +251,9 @@ impl Tab {
     ///
     /// The returned [`NavigationItem`] forwards handlers to the tab itself.
     pub(crate) fn render(self, theme: &Theme) -> NavigationItem {
+        if let Some(divider) = self.attached {
+            return self.render_attached(divider, theme);
+        }
         let active = self.active;
         // The fade's key: stable per tab and namespaced, so a strip's tab
         // ids cannot collide with another surface's transition names.
@@ -282,6 +327,172 @@ impl Tab {
         };
         NavigationItem::new(el, fade_name, *theme, hover, active, theme.pressed_wash())
     }
+
+    fn render_attached(self, divider: bool, theme: &Theme) -> NavigationItem {
+        let active = self.active;
+        let fade_name: SharedString = format!("tab:{}", self.id).into();
+        let ink = if active {
+            theme.text_primary
+        } else {
+            theme.text_muted
+        };
+        let padding = DynamicSpacing::Base12.px(theme);
+        let row = div()
+            .id(self.id)
+            .group(fade_name.clone())
+            .relative()
+            .flex_none()
+            .h_full()
+            .max_w(self.max_w)
+            .px(padding)
+            .flex()
+            .items_center()
+            .gap(DynamicSpacing::Base06.px(theme))
+            .cursor_pointer()
+            .text_size(TextSize::Small.px(theme))
+            .text_color(ink);
+        // One weight in both states, so selecting a tab never moves the others.
+        let label = div().min_w_0().truncate().child(self.label);
+        // Every tab keeps the button's room; only the active and the hovered
+        // one show it.
+        let close = self.close.map(|(id, tip, on_close)| {
+            let button = IconButton::new(id, "icons/x.svg")
+                .size(ButtonSize::None)
+                .ink(ink)
+                .tip(tip)
+                .on_click(theme, move |event, window, cx| {
+                    on_close(event, window, cx);
+                    cx.stop_propagation();
+                });
+            crate::motion::follow(
+                div().flex_none().child(button),
+                fade_name.clone(),
+                fade_name.clone(),
+                theme,
+                active,
+            )
+        });
+        // On the seam with the tab before: out past this tab's own padding.
+        let rule = divider.then(|| {
+            div()
+                .absolute()
+                .left(-padding)
+                .top_0()
+                .bottom_0()
+                .flex()
+                .items_center()
+                .child(div().w(px(1.)).h(px(14.)).bg(theme.overlay_strong))
+        });
+        let content = div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(DynamicSpacing::Base06.px(theme))
+            .children(rule)
+            .children(self.glyph)
+            .child(label)
+            .children(close)
+            .into_any_element();
+        let hover = if active {
+            Hover::none()
+        } else {
+            Hover::wash(theme).with_ink(theme.text_muted, theme.text_secondary)
+        };
+        let mut item =
+            NavigationItem::new(row, fade_name, *theme, hover, active, theme.pressed_wash());
+        item.attached = Some(content);
+        item
+    }
+}
+
+/// How far the active attached tab curves out past its own sides. The strip
+/// pads by the same amount, so the first tab's curve is not clipped.
+const FLARE: f32 = 8.;
+
+/// The band an [`attached_strip`] stands on. The active tab flows into it, so
+/// it paints the tab's own fill and the two never overlap: on glass that fill
+/// is translucent and would show the overlap.
+pub(crate) fn attached_band(theme: &Theme) -> gpui::Div {
+    div()
+        .flex_none()
+        .w_full()
+        .h(px(2.))
+        .bg(theme.pressed_wash())
+}
+
+/// What paints behind an attached tab: the shape at the selection's strength,
+/// or a small pill under the pointer.
+fn attached_shape(
+    wash: Hsla,
+    selected: f32,
+    pill: Option<Hsla>,
+    radius: Pixels,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            if let Some(pill) = pill.filter(|_| selected < 1.) {
+                let pill_bounds = Bounds::from_corners(
+                    bounds.origin + point(px(4.), px(2.)),
+                    bounds.bottom_right() - point(px(4.), px(4.)),
+                );
+                let pill = pill.opacity(1. - selected);
+                window.paint_quad(fill(pill_bounds, pill).corner_radii(radius));
+            }
+            if selected > 0. {
+                if let Ok(path) = attached_path(bounds) {
+                    window.paint_path(path, wash.opacity(selected));
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+}
+
+/// The active tab's outline, clockwise from its left foot: out to the band,
+/// up the side, round the top corners, and back down to the right foot.
+fn attached_path(bounds: Bounds<Pixels>) -> anyhow::Result<Path> {
+    let (left, right) = (bounds.left(), bounds.right());
+    let (top, bottom) = (bounds.top(), bounds.bottom());
+    let foot = px(FLARE);
+    let corner = px(FLARE);
+    let mut path = PathBuilder::fill();
+    path.move_to(point(left - foot, bottom));
+    path.arc_to(
+        point(foot, foot),
+        px(0.),
+        false,
+        false,
+        point(left, bottom - foot),
+    );
+    path.line_to(point(left, top + corner));
+    path.arc_to(
+        point(corner, corner),
+        px(0.),
+        false,
+        true,
+        point(left + corner, top),
+    );
+    path.line_to(point(right - corner, top));
+    path.arc_to(
+        point(corner, corner),
+        px(0.),
+        false,
+        true,
+        point(right, top + corner),
+    );
+    path.line_to(point(right, bottom - foot));
+    path.arc_to(
+        point(foot, foot),
+        px(0.),
+        false,
+        false,
+        point(right + foot, bottom),
+    );
+    path.close();
+    path.build()
 }
 
 /// A tab count as printed: past 99 the exact number stops being useful and
@@ -309,6 +520,21 @@ pub(crate) fn tab_strip(
         .flex()
         .items_center()
         .gap(density(size, theme).1)
+        .overflow_x_scroll()
+        .track_scroll(scroll)
+}
+
+/// The strip a run of [`Tab::attached`] tabs sits in. They touch and fill its
+/// height, so the caller leaves the room above; it scrolls like [`tab_strip`].
+pub(crate) fn attached_strip(
+    id: impl Into<ElementId>,
+    scroll: &ScrollHandle,
+) -> Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .h_full()
+        .px(px(FLARE))
+        .flex()
         .overflow_x_scroll()
         .track_scroll(scroll)
 }
@@ -409,6 +635,69 @@ mod tests {
         let reversed = show(false, 2);
         assert_eq!(reversed.to(), 0.);
         assert!(reversed.generation() > selected.generation());
+    }
+
+    /// Pixels of the attached look: the active tab curves out past its own side
+    /// into the band, in the band's exact fill, with its top corner rounded off
+    /// and nothing painted above the curve.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_active_attached_tab_flows_into_the_band() {
+        use gpui::AppContext as _;
+        use std::sync::Arc;
+
+        struct Probe(Theme);
+        impl gpui::Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let theme = &self.0;
+                let scroll = ScrollHandle::new();
+                // The tab's side is at x = FLARE; its box spans y 4..30.
+                div().size_full().bg(theme.background).child(
+                    div()
+                        .h(px(32.))
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div().flex_1().min_h_0().pt(px(4.)).child(
+                                attached_strip("strip", &scroll).child(
+                                    Tab::new("only", "            ")
+                                        .active(true)
+                                        .attached(false)
+                                        .render(theme),
+                                ),
+                            ),
+                        )
+                        .child(attached_band(theme)),
+                )
+            }
+        }
+
+        for id in [ThemeId::Orbit, ThemeId::OrbitLight] {
+            let theme = Theme::for_id(id);
+            let mut cx = gpui::HeadlessAppContext::with_platform(
+                Arc::new(gpui::NoopTextSystem::new()),
+                Arc::new(crate::assets::Assets),
+                gpui_platform::current_headless_renderer,
+            );
+            let window = cx
+                .open_window(gpui::size(px(200.), px(40.)), |_, cx| {
+                    cx.set_global(theme);
+                    cx.new(|_| Probe(theme))
+                })
+                .expect("open headless fixture");
+            let image = cx
+                .capture_screenshot(window.into())
+                .expect("Metal readback");
+            let at = |x: f32, y: f32| image.get_pixel((x * 2.) as u32, (y * 2.) as u32).0;
+            let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1);
+            let (band, canvas) = (at(150., 31.), at(150., 10.));
+            assert!(!near(band, canvas), "{id:?}: the band is visible");
+            assert!(near(at(20., 16.), band), "{id:?}: the tab is filled");
+            assert!(near(at(7., 29.), band), "{id:?}: the foot meets the band");
+            assert!(near(at(7., 15.), canvas), "{id:?}: the side is clean");
+            assert!(near(at(8.5, 4.5), canvas), "{id:?}: the corner is round");
+        }
     }
 
     #[test]

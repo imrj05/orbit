@@ -110,9 +110,10 @@ const CONTENT_MAX_W: f32 = 960.;
 /// Rows shown in the `/`-command and `@`-file autocomplete menu.
 const AUTOCOMPLETE_LIMIT: usize = 8;
 
-/// How long a watcher-driven `@` index rebuild waits before it starts. A save
-/// burst lands as several watcher fires; this collapses them. Our own file
-/// operations skip it, so a created file is in the menu that reveals it.
+/// How long the `@` index rests between rebuilds while its menu is open on a
+/// changing workspace. A save burst lands as several watcher fires; this
+/// collapses them. Our own file operations skip it, so a created file is in the
+/// menu that reveals it.
 const MENTION_REBUILD_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Attachments — images, pasted-text pills, and files, together — that may
@@ -1027,6 +1028,9 @@ pub struct OrbitApp {
     /// A list was requested while one was in flight; re-run it when the
     /// current one settles.
     worktree_refresh_pending: bool,
+    /// Manual-refresh feedback: the header's arrow turns until this instant and
+    /// for as long as the read it started takes.
+    worktree_refresh_spin_until: Option<Instant>,
     /// Repository path of the in-flight worktree mutation; guards one
     /// mutating operation per repository at a time (§31).
     worktree_mutation_repo: Option<PathBuf>,
@@ -1132,6 +1136,9 @@ pub struct OrbitApp {
     /// Bumped per build. A walk that lands after a newer one started is
     /// dropped instead of overwriting fresher results.
     mention_index_generation: u64,
+    /// A walk of `mention_index_workspace` is running. A second one never
+    /// joins it: each holds its own copy of the tree.
+    mention_index_walking: bool,
     /// Throttle: no rebuild before this instant. A change that arrives inside
     /// the window still lands, on the trailing edge.
     mention_index_due: Option<Instant>,
@@ -1532,6 +1539,8 @@ pub struct OrbitApp {
     plugin_install_project: bool,
     /// Description of the plugin operation in flight, if any.
     plugin_action: Option<String>,
+    /// Sources being updated, whose own Update buttons turn their arrows.
+    plugins_updating: Vec<String>,
     /// The outcome of the last plugin operation, shown in the page's own
     /// toolbar line instead of a corner toast.
     plugin_result: Option<String>,
@@ -3030,6 +3039,7 @@ impl OrbitApp {
             worktrees_busy: false,
             worktree_fetch: 0,
             worktree_refresh_pending: false,
+            worktree_refresh_spin_until: None,
             worktree_mutation_repo: None,
             worktree_operation: None,
             worktrees_error: None,
@@ -3083,6 +3093,7 @@ impl OrbitApp {
             mention_index_workspace: None,
             mention_index_stale: false,
             mention_index_generation: 0,
+            mention_index_walking: false,
             mention_index_due: None,
             mention_rebuild_scheduled: false,
             mention_query_memo: None,
@@ -3259,6 +3270,7 @@ impl OrbitApp {
             plugin_source_input: plugin_source_input.clone(),
             plugin_install_project: false,
             plugin_action: None,
+            plugins_updating: Vec::new(),
             plugin_result: None,
             plugin_update_prompt: None,
             plugin_update_workspace: None,
@@ -5286,6 +5298,8 @@ mod error_label_tests;
 mod first_launch_tests;
 #[cfg(test)]
 mod focus_return_tests;
+#[cfg(test)]
+mod follow_up_suggestion_tests;
 #[cfg(test)]
 mod git_activity_tests;
 #[cfg(test)]

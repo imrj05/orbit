@@ -772,6 +772,15 @@ Every component below has **one owner** in `crates/orbit-pi/src/ui/`
   gaps come from the same spacing scale, so padding and gaps scale together with
   Spacing density.
 
+### Terminal tabs
+- The active tab is a rounded shape in `pressed_wash()` that curves out at its foot into a
+  2px band of the same fill under the whole strip. The band replaces the header's hairline,
+  and the two never overlap, so translucent fills stay even on glass.
+- Resting tabs have no face: `text_muted` ink, a pill in `hover_wash()` under the pointer,
+  and a 1px divider between neighbours, left out beside the active tab.
+- The close button shows on the active and the hovered tab. Every tab keeps its room and one
+  type weight, so selecting a tab never moves the strip.
+
 ### Inputs / Fields
 - **Style:** 1px hairline, fixed 16px radius on the chat composer
   (`input::composer_radius`), 8px before preferences on inline fields (`input::RADIUS`).
@@ -779,6 +788,10 @@ Every component below has **one owner** in `crates/orbit-pi/src/ui/`
 - **Focus:** no field draws a focus ring; every field, the composer included, keeps its
   resting hairline when focused, and the caret indicates text focus.
 - **Placeholder:** `text_muted` — always a real prompt ("Search sessions…"), never a label.
+- **Suggestion:** in the chat composer a suggested next message takes the placeholder's
+  place and ink, wrapping like typed text, with a `kbd` **Tab** cap centred on its first
+  line. Tab or a click inserts it, typing hides it, Esc declines it. One suggestion, never
+  a row of chips.
 - **Tokens:** a leading `/command` and any `@file` mention paint inline in their token
   colors while typing; the caret, selection, and wrapping are unaffected (paint only).
 - **Caret & selection:** a 2px accent caret that holds solid while the field is being
@@ -1100,7 +1113,9 @@ view that gathers it groups rows the sidebar already has; it does not invent
 counts. The shipped view is the sidebar's **Needs you** section (`attention.rs`):
 four queues in the urgency order a collapsed header uses — Waiting on you,
 Failed (unread), Needs review, Running — each a navigation row with its lane
-glyph (still, never the spinner), name and `section_count`. A queue with
+glyph, name and `section_count`. Running's glyph is the rows' own spinner and
+turns while the count is above zero, because the rows it counts may be folded or
+scrolled away; the other glyphs are still. A queue with
 nothing in it is not drawn, and the section is absent when all are empty; the
 active queue keeps its row at zero so the way back never vanishes. A queue is
 a filter, not a mode: it flattens the list like search, keeps the open session
@@ -1576,6 +1591,11 @@ new-task backdrop below.
   spinner and refresh glyph (work is in flight), the streaming pulse (output is
   arriving). Each freezes or stops when the state it reports ends, and each honours
   Reduce Motion.
+- **One wait, one indicator:** a visible button that carries the refresh arrow turns
+  that arrow (`refresh_glyph`, or `Button::loading` with `REFRESH_ICON`) for as long as
+  its work runs. No second spinner appears beside it or in its place. A spinner is for
+  work with no visible refresh button, such as a refresh chosen from a menu. A read that
+  can finish within a frame keeps the arrow turning for about 650ms so the click shows.
 - **The one non-state loop:** a wallpaper's artwork effect (the dither field over a
   picture) animates in the foreground with **Full** motion; the plain page never does. The screen drifts so dots cross their Bayer thresholds
   a few at a time (~2% of the cells a second), and light crosses the monogram on a

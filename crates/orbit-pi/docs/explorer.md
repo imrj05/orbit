@@ -106,7 +106,9 @@ executor. Unlike lazy per-directory reads, one snapshot is what makes nested
 `.gitignore` correct: the walker reads every level's ignore file as it descends.
 Rebuilds are debounced through the existing `watch::WorkspaceWatcher` (already
 filters `.git` internals, `target`, `node_modules`, editor cruft), so typing in
-a file does not rebuild on every keystroke.
+a file does not rebuild on every keystroke. A closed panel only marks itself
+stale and walks when it opens; an open one rests between background walks for
+four times as long as the last walk took (`walk_rest`, 30 s at most).
 
 Directories are inserted into the tree even when they contain no visible files,
 so empty-but-real folders are not silently dropped.

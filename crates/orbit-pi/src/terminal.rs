@@ -61,7 +61,7 @@ use crate::ui::button::IconButton;
 use crate::ui::prelude::{icon, nerd_font_family, refresh_glyph, TipExt};
 use crate::ui::resize::{resize_handle, ResizeAxis, ResizeLook};
 use crate::ui::style::surface::SurfaceExt;
-use crate::ui::tab::{tab_strip, Tab};
+use crate::ui::tab::{attached_band, attached_strip, Tab};
 
 /// Emulator grid bounds, clamped so a collapsing panel never asks the PTY for
 /// a zero-sized window.
@@ -2174,8 +2174,8 @@ impl TerminalPanel {
         .into_any_element()
     }
 
-    /// One chip in the tab strip: label, and a close button that appears with
-    /// the active tab and on hover so a quiet strip stays quiet.
+    /// One tab in the strip: the shell's mark, its label, and a close button
+    /// that shows on the active tab and on hover so a quiet strip stays quiet.
     fn tab_chip(&self, index: usize, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let terminal = &self.tabs[index];
         let active = index == self.active;
@@ -2202,6 +2202,7 @@ impl TerminalPanel {
         .max_w(px(TAB_MAX_W))
         .glyph(glyph)
         .active(active)
+        .attached(index > 0 && !active && index - 1 != self.active)
         .close(
             gpui::ElementId::Name(format!("terminal-tab-close-{index}").into()),
             tr!("terminal.close_tab"),
@@ -2210,6 +2211,7 @@ impl TerminalPanel {
             }),
         )
         .render(&theme)
+        .debug_selector(move || format!("terminal-tab-{index}"))
         .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
             this.select_tab(index, window, cx);
         }))
@@ -2222,28 +2224,22 @@ impl TerminalPanel {
             .active_terminal()
             .is_some_and(|terminal| terminal.read(cx).is_exited());
 
-        let mut strip = tab_strip(
-            "terminal-tabs",
-            &self.tab_scroll,
-            ButtonSize::Default,
-            &theme,
-        )
-        .min_w_0();
+        let mut strip = attached_strip("terminal-tabs", &self.tab_scroll).min_w_0();
         for index in 0..self.tabs.len() {
             strip = strip.child(self.tab_chip(index, theme, cx));
         }
 
         let mut header = div()
             .id("terminal-panel-header")
-            .flex_none()
-            .h(px(HEADER_H))
+            .flex_1()
+            .min_h_0()
             .w_full()
-            .px_2()
+            // Room above the tabs, so the active one reads as a shape.
+            .pt(px(4.))
+            .pr_2()
             .flex()
             .items_center()
             .gap(DynamicSpacing::Base06.px(&theme))
-            .border_b_1()
-            .border_color(theme.hairline())
             // No leading panel glyph: every tab already carries its profile
             // mark, and a second terminal icon would only eat tab width.
             .child(strip.flex_1())
@@ -2303,7 +2299,7 @@ impl TerminalPanel {
                 )
             }),
         );
-        header
+        let header = header
             // Restart reads as the primary action once the shell has exited,
             // and only ever touches the active tab.
             .child(
@@ -2339,7 +2335,15 @@ impl TerminalPanel {
                             this.toggle(window, cx)
                         }),
                     ),
-            )
+            );
+        div()
+            .flex_none()
+            .h(px(HEADER_H))
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(attached_band(&theme))
             .into_any_element()
     }
 
@@ -3257,6 +3261,32 @@ mod tests {
             });
         });
         panel
+    }
+
+    /// The tabs touch, stand on the band under them, and hold their places when
+    /// the selection moves: only the shape and the ink change.
+    #[gpui::test]
+    fn selecting_a_tab_never_moves_the_strip(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|_, cx| cx.set_global(Theme::for_id(theme::ThemeId::Orbit)));
+        let panel = panel_with_tabs(cx, 3, PathBuf::from("/tmp/orbit-tab-strip"));
+        let layout = |cx: &mut gpui::VisualTestContext, active: usize| {
+            cx.update(|window, cx| {
+                panel.update(cx, |panel, cx| panel.select_tab(active, window, cx))
+            });
+            cx.draw(
+                point(px(0.), px(0.)),
+                size(px(900.), px(300.)),
+                |_, _| panel.clone().into_element(),
+            );
+            ["terminal-tab-0", "terminal-tab-1", "terminal-tab-2"]
+                .map(|tab| cx.debug_bounds(tab).expect("the tab lays out"))
+        };
+        let first = layout(cx, 0);
+        assert_eq!(first[0].right(), first[1].left());
+        assert_eq!(first[1].right(), first[2].left());
+        assert_eq!(layout(cx, 1), first);
+        assert_eq!(layout(cx, 2), first);
     }
 
     /// New tabs stack up, and the shells behind them are still held: a tab

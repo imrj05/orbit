@@ -24,7 +24,7 @@ use crate::theme::{
     tokens::{button, ButtonSize, FrameExt, RaisedExt, FRAME_WIDTH},
     Theme,
 };
-use crate::ui::feedback::spinner;
+use crate::ui::feedback::{refresh_glyph, spinner, REFRESH_ICON};
 use crate::ui::icon::{icon, BUTTON_GROUP};
 use crate::ui::style::control::{
     AccentWash, ControlExt, PressedRamp, StatefulControlExt, TipExt, PRESS_DIM,
@@ -265,7 +265,8 @@ impl Button {
         self
     }
 
-    /// Work in flight: a spinner replaces the icon (a caller-built `leading`
+    /// Work in flight: the refresh arrow turns in place, and a spinner replaces
+    /// any other icon (a caller-built `leading`
     /// stays — it is its own indicator), the label stays so the button keeps
     /// its width, and the button cannot be pressed again.
     pub(crate) fn loading(mut self, loading: bool) -> Self {
@@ -318,12 +319,12 @@ impl Button {
         let leading = if let Some(leading) = self.leading {
             Some(leading)
         } else if self.loading {
-            Some(spinner(
-                ElementId::Name(SharedString::from(format!("{id}-loading"))),
-                icon_px,
-                ink,
-                *theme,
-            ))
+            let id = ElementId::Name(SharedString::from(format!("{id}-loading")));
+            Some(if self.icon == Some(REFRESH_ICON) {
+                refresh_glyph(id, icon_px, true, ink, *theme)
+            } else {
+                spinner(id, icon_px, ink, *theme)
+            })
         } else {
             self.icon
                 .map(|path| icon(path, icon_px, ink).into_any_element())

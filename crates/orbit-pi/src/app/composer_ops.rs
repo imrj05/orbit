@@ -141,6 +141,9 @@ impl OrbitApp {
                 self.mention_index_stale = false;
                 self.mention_index_due = None;
                 self.mention_query_memo = None;
+                // Retire a walk in flight: its workspace is gone.
+                self.mention_index_generation = self.mention_index_generation.wrapping_add(1);
+                self.mention_index_walking = false;
             }
             return;
         };
@@ -152,8 +155,14 @@ impl OrbitApp {
             self.mention_query_memo = None;
             self.mention_index_stale = true;
             self.mention_index_due = None;
+            // A walk of the old workspace is superseded, not waited for.
+            self.mention_index_walking = false;
         }
-        if !self.mention_index_stale {
+        // One walk at a time. A workspace that takes longer to walk than the
+        // throttle window (a home folder) otherwise gathers walks without
+        // limit, each holding a copy of the tree. The change stays marked and
+        // is picked up when the running walk lands.
+        if !self.mention_index_stale || self.mention_index_walking {
             return;
         }
         let now = Instant::now();
@@ -169,6 +178,7 @@ impl OrbitApp {
         // Marked clean now, not when the walk lands: a change that arrives
         // during the walk must re-arm instead of being swallowed by it.
         self.mention_index_stale = false;
+        self.mention_index_walking = true;
         self.mention_index_due = Some(now + MENTION_REBUILD_INTERVAL);
         self.mention_index_generation = self.mention_index_generation.wrapping_add(1);
         let generation = self.mention_index_generation;
@@ -186,11 +196,17 @@ impl OrbitApp {
                 if this.mention_index_generation != generation {
                     return;
                 }
+                this.mention_index_walking = false;
                 this.mention_index = Some(Arc::new(index));
                 this.mention_query_memo = None;
-                // A change during the walk re-armed the flag; land it now.
-                if this.mention_index_stale {
+                if this.mention_index_stale && this.mention_index_due.is_none() {
+                    // One of our own file operations landed during the walk:
+                    // the user is waiting to see it.
                     this.ensure_mention_index(true, cx);
+                } else {
+                    // Rest from the end of the walk, so a slow one is not
+                    // followed straight away by the next.
+                    this.mention_index_due = Some(Instant::now() + MENTION_REBUILD_INTERVAL);
                 }
                 cx.notify();
             });
@@ -216,14 +232,17 @@ impl OrbitApp {
         .detach();
     }
 
-    /// Something changed the workspace. `immediate` skips the throttle for
-    /// changes the user is waiting on (our own file operations).
+    /// Something changed the workspace. `immediate` rebuilds now, for changes
+    /// the user is waiting on (our own file operations). Any other change only
+    /// marks the index: nobody reads it until an `@` menu opens, and that menu
+    /// asks for the rebuild itself ([`Self::at_paths`]). Walking on every file
+    /// save kept an idle app busy for as long as anything wrote to the folder.
     pub(super) fn invalidate_index(&mut self, immediate: bool, cx: &mut Context<Self>) {
         self.mention_index_stale = true;
         if immediate {
             self.mention_index_due = None;
+            self.ensure_mention_index(true, cx);
         }
-        self.ensure_mention_index(immediate, cx);
     }
 
     // ── per-session drafts ────────────────────────────────────────────
@@ -1349,7 +1368,7 @@ impl OrbitApp {
     /// the status line says so rather than implying it took.
     pub(super) fn set_access_mode(&mut self, mode: AccessMode, cx: &mut Context<Self>) {
         self.access_mode = mode;
-        self.clear_follow_up_suggestions();
+        self.clear_follow_up_suggestions(cx);
         // A mode the guard cannot read is not the mode in force: report the
         // write failure rather than a confident "Access mode: …".
         match mode.persist() {
@@ -1468,7 +1487,7 @@ impl OrbitApp {
     /// choice is held as pending and applied when the id arrives.
     pub(super) fn set_workflow_mode(&mut self, mode: WorkflowMode, cx: &mut Context<Self>) {
         self.workflow_mode = mode;
-        self.clear_follow_up_suggestions();
+        self.clear_follow_up_suggestions(cx);
         match self.session_id.clone() {
             Some(id) => {
                 crate::workflow::persist_for(&id, mode);
