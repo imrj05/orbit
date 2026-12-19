@@ -25,7 +25,8 @@
 //! The last two rank by shape, not just by name: the mark slot is a small
 //! square, so a square image beats a wide wordmark and a 512px icon beats a
 //! 16px favicon. Dimensions come from the file header (or an SVG's
-//! `viewBox`); nothing is decoded.
+//! `viewBox`); nothing is decoded, and a macOS `.icns` is ranked by the largest
+//! PNG frame inside it — the one thing gpui cannot read on its own.
 //!
 //! Deterministic and bounded throughout: no `read_dir` beyond a few known
 //! folders, an entry cap and depth cap on the scan, gitignored and vendored
@@ -36,18 +37,21 @@ use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::Image;
+use gpui::{Image, ImageFormat};
 
 use crate::explorer::viewer::image_format;
 
-/// Decodable extensions, preferred first (`image_format` drops the rest).
-/// gpui decodes `.ico` too, which is what most web favicons ship as.
-const EXTENSIONS: &[&str] = &["svg", "png", "webp", "ico", "jpg", "jpeg"];
+/// Mark extensions, preferred first. `.icns` is a macOS icon *container* that
+/// gpui cannot decode, so [`image_bytes`] takes the largest PNG frame out of
+/// it; every other entry decodes through [`image_format`].
+const EXTENSIONS: &[&str] = &["svg", "png", "webp", "ico", "jpg", "jpeg", "icns"];
 
 /// Stems drawn for a square slot, most specific first. A file named one of
 /// these is an icon; a file named `logo` is as often a wordmark.
 const ICON_STEMS: &[&str] = &[
     "icon",
+    // Xcode's default name, which is capitalised on disk.
+    "AppIcon",
     "app-icon",
     "app_icon",
     "appicon",
@@ -89,6 +93,7 @@ const DIRS: &[&str] = &[
 /// is an icon sprite, not a mark.
 const MARK_STEMS: &[&str] = &[
     "icon",
+    "AppIcon",
     "app-icon",
     "app_icon",
     "appicon",
@@ -161,9 +166,71 @@ pub fn load(workspace: &Path) -> Option<Arc<Image>> {
     if std::fs::metadata(&path).ok()?.len() > MAX_BYTES {
         return None;
     }
-    let format = image_format(&path)?;
-    let bytes = std::fs::read(&path).ok()?;
+    let (format, bytes) = image_bytes(&path)?;
     (!bytes.is_empty()).then(|| Arc::new(Image::from_bytes(format, bytes)))
+}
+
+/// A mark file's bytes in a format gpui decodes. A macOS `.icns` is a flat
+/// container of typed frames, and the modern frames are PNG — this is what
+/// makes an app whose only artwork is `AppIcon.icns` show its real icon.
+fn image_bytes(path: &Path) -> Option<(ImageFormat, Vec<u8>)> {
+    if is_icns(path) {
+        return Some((ImageFormat::Png, icns_png(path)?));
+    }
+    Some((image_format(path)?, std::fs::read(path).ok()?))
+}
+
+/// Whether a path is a mark file this module can turn into a decodable image.
+fn is_mark_file(path: &Path) -> bool {
+    is_icns(path) || image_format(path).is_some()
+}
+
+/// Whether a path is a macOS icon container by extension.
+fn is_icns(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("icns"))
+}
+
+/// The largest PNG frame inside a macOS `.icns`. Frames carry a four-character
+/// type and a length; the ones with a PNG payload start with the PNG
+/// signature, so nothing here depends on Apple's type list.
+fn icns_png(path: &Path) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.get(..4)? != b"icns" {
+        return None;
+    }
+    // Header: `icns`, then the total length. Frames follow, each with its own
+    // type and length.
+    let mut at = 8;
+    let mut best: Option<(u32, Vec<u8>)> = None;
+    while at + 8 <= bytes.len() {
+        let size = u32::from_be_bytes(bytes.get(at + 4..at + 8)?.try_into().ok()?) as usize;
+        if size < 8 || at + size > bytes.len() {
+            break;
+        }
+        let payload = &bytes[at + 8..at + size];
+        if payload.starts_with(b"\x89PNG\r\n\x1a\n") {
+            if let Some((width, height)) = png_dimensions(payload) {
+                let area = width * height;
+                if best.as_ref().is_none_or(|(best, _)| area > *best) {
+                    best = Some((area, payload.to_vec()));
+                }
+            }
+        }
+        at += size;
+    }
+    best.map(|(_, payload)| payload)
+}
+
+/// A PNG's pixel size, straight out of its IHDR chunk.
+fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.get(..8)? != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+    let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
+    Some((width, height))
 }
 
 /// The workspace's mark path, if it has one. Split from [`load`] so the lookup
@@ -177,8 +244,8 @@ fn find(workspace: &Path) -> Option<PathBuf> {
     candidates.extend(packaged(workspace));
     candidates.extend(conventional(workspace));
     // A wordmark letterboxes into the square slot and a 16px favicon blurs in
-    // it. When neither lookup produced a usable square, any square image the
-    // project holds is a better mark than what was found.
+    // it. When none of the lookups above produced a usable square, any square
+    // image the project holds is a better mark than what was found.
     if !candidates.iter().any(Candidate::is_settled) {
         candidates.extend(scan(workspace));
     }
@@ -218,9 +285,24 @@ fn pick(mut candidates: Vec<Candidate>) -> Option<Candidate> {
             candidate.shape.square,
             candidate.shape.resolution,
             Reverse(candidate.rank),
+            // All else equal, the format that scales: an SVG over a bitmap,
+            // a PNG over a JPEG.
+            Reverse(extension_rank(&candidate.path)),
         )
     });
     candidates.pop()
+}
+
+/// A path's position in [`EXTENSIONS`]; unknown formats rank last.
+fn extension_rank(path: &Path) -> usize {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .and_then(|ext| {
+            EXTENSIONS
+                .iter()
+                .position(|known| known.eq_ignore_ascii_case(ext))
+        })
+        .unwrap_or(EXTENSIONS.len())
 }
 
 /// A mark's shape as its header states it, without decoding a pixel.
@@ -250,10 +332,7 @@ impl Shape {
             e if e >= 48 => 1,
             _ => 0,
         };
-        Self {
-            square,
-            resolution,
-        }
+        Self { square, resolution }
     }
 }
 
@@ -265,19 +344,30 @@ fn shape(path: &Path) -> Shape {
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
-    let dimensions = if is_svg {
-        svg_dimensions(path)
-    } else {
-        image::image_dimensions(path).ok()
-    };
-    match dimensions {
-        Some((width, height)) => Shape::from_dimensions(width, height),
-        // Vector art is sharp at any slot size; an unreadable header is not.
-        None if is_svg => Shape {
-            square: 1,
-            resolution: 2,
-        },
-        None => Shape::default(),
+    if is_svg {
+        // A viewBox's units are arbitrary: vector art is sharp at every slot
+        // size, so only its proportions decide.
+        return match svg_dimensions(path) {
+            Some((width, height)) => Shape {
+                resolution: 2,
+                ..Shape::from_dimensions(width, height)
+            },
+            None => Shape {
+                square: 1,
+                resolution: 2,
+            },
+        };
+    }
+    if is_icns(path) {
+        return icns_png(path)
+            .and_then(|png| png_dimensions(&png))
+            .map_or_else(Shape::default, |(width, height)| {
+                Shape::from_dimensions(width, height)
+            });
+    }
+    match image::image_dimensions(path) {
+        Ok((width, height)) => Shape::from_dimensions(width, height),
+        Err(_) => Shape::default(),
     }
 }
 
@@ -345,7 +435,10 @@ fn pixels(value: &str) -> Option<u32> {
         .chars()
         .take_while(|c| c.is_ascii_digit() || *c == '.')
         .collect();
-    number.parse::<f32>().ok().map(|pixels| pixels.max(0.0) as u32)
+    number
+        .parse::<f32>()
+        .ok()
+        .map(|pixels| pixels.max(0.0) as u32)
 }
 
 /// What the project says its icon is, when it says anything: the first
@@ -454,6 +547,9 @@ fn tag_end(tag: &str) -> Option<usize> {
 }
 
 /// A tag's attributes, lowercased names, quoted or unquoted values.
+///
+/// Every pass consumes at least one character: a self-closing tag's `/` is not
+/// a name, and stepping over it is what keeps `<link … />` from looping.
 fn attributes(tag: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
     let mut rest = tag;
@@ -465,9 +561,12 @@ fn attributes(tag: &str) -> Vec<(String, String)> {
         let name_end = rest
             .find(|c: char| c.is_whitespace() || c == '=' || c == '>' || c == '/')
             .unwrap_or(rest.len());
+        if name_end == 0 {
+            rest = &rest[rest.chars().next().map_or(1, char::len_utf8)..];
+            continue;
+        }
         let name = rest[..name_end].to_ascii_lowercase();
-        rest = &rest[name_end..];
-        rest = rest.trim_start();
+        rest = rest[name_end..].trim_start();
         let Some(after) = rest.strip_prefix('=') else {
             // A valueless attribute (`<link rel=icon crossorigin>`).
             if !name.is_empty() {
@@ -521,7 +620,10 @@ fn resolve_href(workspace: &Path, document: &str, href: &str) -> Vec<PathBuf> {
         return Vec::new();
     }
     let mut candidates = vec![workspace.join("public").join(clean), workspace.join(clean)];
-    if let Some(parent) = Path::new(document).parent().filter(|p| !p.as_os_str().is_empty()) {
+    if let Some(parent) = Path::new(document)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
         candidates.push(workspace.join(parent).join("public").join(clean));
         candidates.push(workspace.join(parent).join(clean));
     }
@@ -757,10 +859,18 @@ fn scan(workspace: &Path) -> Vec<Candidate> {
             if entry.depth() == 0 {
                 return true;
             }
-            entry
-                .file_name()
-                .to_str()
-                .is_none_or(|name| !NO_MARKS.iter().any(|skip| skip.eq_ignore_ascii_case(name)))
+            let Some(name) = entry.file_name().to_str() else {
+                return true;
+            };
+            if NO_MARKS.iter().any(|skip| skip.eq_ignore_ascii_case(name)) {
+                return false;
+            }
+            // A nested repository is its own project: borrowing its mark would
+            // paint a folder of projects with whichever child sorts first.
+            // (A monorepo package has no `.git` of its own, so it is still
+            // searched.)
+            let is_directory = entry.file_type().is_some_and(|kind| kind.is_dir());
+            !(is_directory && entry.path().join(".git").exists())
         });
     let mut found = Vec::new();
     for entry in builder.build().flatten().take(SCAN_ENTRIES) {
@@ -777,7 +887,7 @@ fn scan(workspace: &Path) -> Vec<Candidate> {
         else {
             continue;
         };
-        if image_format(path).is_none() {
+        if !is_mark_file(path) {
             continue;
         }
         found.push(Candidate {
@@ -827,8 +937,35 @@ mod tests {
     fn png(dir: &Path, rel: &str, width: u32, height: u32) {
         let path = dir.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, png_bytes(width, height)).unwrap();
+    }
+
+    fn png_bytes(width: u32, height: u32) -> Vec<u8> {
+        use image::ImageEncoder;
+        let mut out = Vec::new();
         let pixels = vec![0u8; (width * height * 4) as usize];
-        image::save_buffer(&path, &pixels, width, height, image::ColorType::Rgba8).unwrap();
+        image::codecs::png::PngEncoder::new(&mut out)
+            .write_image(&pixels, width, height, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        out
+    }
+
+    /// A minimal macOS icon container: the `icns` header, then type/length
+    /// tagged frames as PNGs.
+    fn icns(dir: &Path, rel: &str, frames: &[(u32, u32)]) {
+        let path = dir.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut body = Vec::new();
+        for (width, height) in frames {
+            let png = png_bytes(*width, *height);
+            body.extend_from_slice(b"ic08");
+            body.extend_from_slice(&((png.len() + 8) as u32).to_be_bytes());
+            body.extend_from_slice(&png);
+        }
+        let mut file = b"icns".to_vec();
+        file.extend_from_slice(&((body.len() + 8) as u32).to_be_bytes());
+        file.extend_from_slice(&body);
+        std::fs::write(path, file).unwrap();
     }
 
     fn svg(dir: &Path, rel: &str, view_box: &str) {
@@ -996,8 +1133,18 @@ mod tests {
         let dir = temp_dir("xcode");
         std::fs::create_dir_all(dir.join("App.xcodeproj")).unwrap();
         png(&dir, "web/public/favicon.png", 32, 32);
-        png(&dir, "App/Assets.xcassets/AppIcon.appiconset/32.png", 32, 32);
-        png(&dir, "App/Assets.xcassets/AppIcon.appiconset/1024.png", 256, 256);
+        png(
+            &dir,
+            "App/Assets.xcassets/AppIcon.appiconset/32.png",
+            32,
+            32,
+        );
+        png(
+            &dir,
+            "App/Assets.xcassets/AppIcon.appiconset/1024.png",
+            256,
+            256,
+        );
         touch(&dir, "App/Assets.xcassets/AppIcon.appiconset/Contents.json");
         assert_eq!(
             find(&dir),
@@ -1019,7 +1166,12 @@ mod tests {
     fn an_android_project_takes_the_densest_launcher_icon() {
         let dir = temp_dir("android");
         png(&dir, "app/src/main/res/mipmap-mdpi/ic_launcher.png", 48, 48);
-        png(&dir, "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png", 192, 192);
+        png(
+            &dir,
+            "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+            192,
+            192,
+        );
         assert_eq!(
             find(&dir),
             Some(dir.join("app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"))
@@ -1045,6 +1197,69 @@ mod tests {
     }
 
     #[test]
+    fn a_self_closing_link_is_read_and_never_stalls() {
+        // The attribute scanner used to sit on the `/` of `<link … />` forever,
+        // freezing whichever thread loaded the mark — every app shipped with a
+        // self-closing icon link.
+        assert_eq!(
+            icon_hrefs(r#"<link rel="icon" href="/a.svg" />"#, true),
+            vec!["/a.svg".to_string()]
+        );
+        assert_eq!(
+            icon_hrefs(r#"<link rel="icon" href="/a.svg"/>"#, false),
+            vec!["/a.svg".to_string()]
+        );
+        assert_eq!(
+            icon_hrefs("<link rel=icon href=/a.svg />", true),
+            vec!["/a.svg".to_string()]
+        );
+    }
+
+    #[test]
+    fn the_scan_does_not_borrow_a_nested_repositorys_icon() {
+        // A folder of projects is not a project: `~/code` must not wear the mark
+        // of whichever child happens to sort first.
+        let dir = temp_dir("nested-repo");
+        std::fs::create_dir_all(dir.join("other/.git")).unwrap();
+        png(&dir, "other/icon.png", 512, 512);
+        assert_eq!(find(&dir), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_scan_still_searches_a_monorepo_package() {
+        let dir = temp_dir("monorepo");
+        png(&dir, "apps/web/public/icon.png", 512, 512);
+        assert_eq!(find(&dir), Some(dir.join("apps/web/public/icon.png")));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_macos_icon_container_becomes_the_largest_frame_inside_it() {
+        // An app whose only artwork is `AppIcon.icns` (Xcode's default without
+        // an asset catalogue) still gets its real icon: the largest PNG frame,
+        // extracted because gpui cannot read the container.
+        let dir = temp_dir("icns");
+        icns(&dir, "AppIcon.icns", &[(32, 32), (512, 512), (128, 128)]);
+        assert_eq!(find(&dir), Some(dir.join("AppIcon.icns")));
+        let image = load(&dir).expect("decodable mark");
+        assert_eq!(image.format, ImageFormat::Png);
+        assert_eq!(png_dimensions(&image.bytes), Some((512, 512)));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_icon_container_is_ranked_by_its_frame_not_its_name() {
+        // `logo.icns` is a 512 square, `icon.png` a 2000x400 banner: the shape
+        // decides, the same rule the bitmap formats follow.
+        let dir = temp_dir("icns-shape");
+        png(&dir, "assets/icon.png", 2000, 400);
+        icns(&dir, "assets/logo.icns", &[(512, 512)]);
+        assert_eq!(find(&dir), Some(dir.join("assets/logo.icns")));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn percent_escapes_and_trailing_queries_are_resolved() {
         let dir = temp_dir("escape");
         svg(&dir, "public/team mark.svg", "0 0 64 64");
@@ -1056,26 +1271,14 @@ mod tests {
 
     #[test]
     fn an_attribute_name_must_stand_alone() {
-        assert_eq!(attribute(r#"<svg stroke-width="4" width="512">"#, "width"), Some("512"));
-        assert_eq!(attribute(r#"<svg viewBox='0 0 8 8'>"#, "viewBox"), Some("0 0 8 8"));
+        assert_eq!(
+            attribute(r#"<svg stroke-width="4" width="512">"#, "width"),
+            Some("512")
+        );
+        assert_eq!(
+            attribute(r#"<svg viewBox='0 0 8 8'>"#, "viewBox"),
+            Some("0 0 8 8")
+        );
         assert_eq!(attribute(r#"<svg height="10">"#, "width"), None);
-    }
-}
-
-#[cfg(test)]
-mod scan_real {
-    #[test]
-    fn zz_scan() {
-        let home = std::env::var("HOME").unwrap();
-        let raw = std::fs::read_to_string(format!("{home}/.orbit-pi/workspaces.json")).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        for w in v["workspaces"].as_array().unwrap() {
-            let path = std::path::PathBuf::from(w["path"].as_str().unwrap());
-            let started = std::time::Instant::now();
-            match super::load(&path) {
-                Some(image) => println!("OK   {:?} {:?} {}B {}ms", path.file_name().unwrap(), image.format, image.bytes.len(), started.elapsed().as_millis()),
-                None => println!("NONE {} {}ms", path.file_name().unwrap().to_string_lossy(), started.elapsed().as_millis()),
-            }
-        }
     }
 }
