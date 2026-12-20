@@ -384,9 +384,11 @@ fn queued_row(index: usize, rows: &QueuedRows, theme: Theme) -> AnyElement {
         .into_any_element()
 }
 
+type ClearQueueHandler = Rc<dyn Fn(&gpui::MouseUpEvent, &mut Window, &mut App)>;
+
 pub(crate) struct QueuedRows {
     pub previews: Vec<String>,
-    pub clear: Rc<dyn Fn(&gpui::MouseUpEvent, &mut Window, &mut App)>,
+    pub clear: ClearQueueHandler,
 }
 
 pub(crate) struct TranscriptView {
