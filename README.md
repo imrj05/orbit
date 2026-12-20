@@ -54,14 +54,15 @@ slots; catalog additions/removals can reassign them):
 
 - **New session** (⌘N) opens the composer immediately. Type while pi starts; Send becomes available when pi confirms the new session.
 
-- Command disclosures and contextual controls animate without moving log text. Reduce Motion switches directly to the final state.
+- Command disclosures and contextual controls animate without moving log text, and content you open in the chat fades in with its arrow. Reduce Motion switches directly to the final state.
 
 - **Shell commands** share a panel. Expand a purpose row to see the command and its output. Orbit uses the agent’s description when available, otherwise a local summary or the command itself. Hover or Tab to switch between formatted and raw output or copy the original text.
 
 - [Computer use on macOS](docs/computer-use.md) is bundled with Orbit and off by default: enable it in **Settings → Permissions → Computer use**, grant the macOS permissions it needs, then choose **+ → Start a computer-use task…** in a local chat to review a window, inspect or press a labeled button, or save a short silent recording. You choose the target each time. An opt-in **App control** switch in the same place lets the agent screenshot, click, type, press keys, scroll, drag and use menus in an app you approve for the chat (browsers view-only, terminals click-only), in the background, while a live band above the composer shows the agent's window, with Enlarge, Open app and Stop. Two more opt-in switches add **full-screen control** (the agent uses your real mouse and keyboard on the whole display, with an always-visible badge, Stop, Esc Esc and pause when you move the mouse) and **clipboard** text access; only one chat can hold an app or the screen at a time. **Active grants** on the same page lists what every chat holds, with Revoke and Stop all, and switching a capability off ends its grants in every chat.
 
 - Chat-style agent sessions — composer with model selection, thinking effort, follow-up queueing, mid-run steering, cancel, and streaming replies
-- The idle send control expands to name its action when a draft is ready; Reduce Motion shows the final state immediately.
+- Send expands when a draft is ready. Its paper plane folds into a Stop square during a run and back when the run ends. Reduce Motion makes both changes instant.
+- Live counters roll each changing digit into place. Live token rates, slider values and chart hover values update instantly. Reduce Motion makes all updates instant.
 - Tooltips and update-notice actions use subtle transitions that respect Reduce Motion.
 - **Pages and Settings sections arrive instead of appearing.** Files, Git, Usage, Worktrees, an expanded terminal and each Settings section fade their content in over the card's own canvas; the card and the Settings nav never move, and Reduce Motion paints the page at once.
 - **One workspace card.** The chat, pages, terminal and docks share a single rounded card beside a flat, borderless sidebar; opening a panel moves a divider inside the card, never its outline.
@@ -86,6 +87,7 @@ slots; catalog additions/removals can reassign them):
   preview
 - In-transcript find (⌘F) and a full-window image lightbox
 - **Usage in the menu bar (macOS)** — the menu-bar icon shows the headline quota (`62%`); click it for a two-tab panel — an Overview of spend, a seven-day chart, every provider's tightest limit and spend by provider, and a Providers tab where each provider's session limit sits on an animated dial and its weekly/monthly limits on segmented bars marked with today's norm, reset countdowns and balances, today's and this week's spend with a seven-day bar strip, and a pace line where the provider states the window's length ("Runs out in 1h 40m at this pace") — over any app and with the main window closed. Right-click keeps Show Orbit / New task / Quit. **Usage alerts** notify you when a limit passes your threshold (75–95 %) and when it runs out, once per limit per reset (Settings → General → Usage)
+- The session title bar shows the local project logo beside the folder name, trimming transparent padding when available.
 - **Session details side panel** — the top bar's `ⓘ` chip opens an inspector in the right dock — rename (or generate a title), the machine, folder and branch, model and thinking level, context usage, activity (prompts sent, replies received, tool calls and failures), session token and cost totals, working-tree changes with Review / Commit, and the copyable session id and file shown in full — beside the chat, sharing it with Review and the Explorer
 - Save any settled response as Markdown from its footer, or export the **visible transcript** from the command palette. Both use a native save dialog and refuse to overwrite files. Exports omit thinking, tool output, and image data; the visible transcript may omit earlier history after compaction
 - **Compressed image attachments** — images you attach or paste are downscaled and re-encoded at ingest (1400 px longest edge, 512 KiB base64, JPEG; transparency keeps lossless WebP), so a large screenshot no longer bloats the prompt or the session history; the status line reports the before/after size
@@ -120,6 +122,7 @@ slots; catalog additions/removals can reassign them):
 - **Delete Session** uses the centered confirmation card and shows the full title, session file path, and workspace path if known. Scroll long details with the wheel or Page Up / Page Down; Cancel is focused first.
 - Address sessions by position — **⌘1…⌘9** (**Ctrl+1…9**) opens the Nth visible session; hold ⌘ (Ctrl on Windows/Linux) to reveal its shortcut in the sidebar. **Ctrl+Tab / Ctrl+Shift+Tab** cycle them
 - Sessions written by the CLI or another window refresh the sidebar live
+- Choose **Continue** under **Settings → Runtime → Parked processes** to return to a running or idle chat.
 - Execution status for sessions observed during this app launch — Running, Waiting for approval/input, Retrying, Compacting, Completed, Failed, Stopped, Disconnected, or Idle. Open and background sessions use the same real pi events; outcomes remain after reading and switching. Historical or externally written sessions get no guessed status
 - A turn that ends while you are elsewhere leaves a separate unread mark on its row (a green eye plus "Needs review", or a red cross with a corner dot when it failed) until you open it in the foreground. Reading spends the mark and leaves the Completed/Failed state behind; a collapsed project shows only its header, which carries the most urgent state of the sessions it hides
 - Native approvals and input dialogs stay pending when you switch sessions, and return with their answers intact when you reopen the session
@@ -198,6 +201,7 @@ Settings → **Git Accounts** inspects local Git author settings, generic and ho
 - Appearance — **Light / Dark / System** as a segmented control, one design system whose fourteen palettes (the Orbit family including the neutral **Orbit Carbon**, Flexoki, Onyx and the near-black, lime-accented **Operational** pair) are picked from compact **Dark theme** and **Light theme** dropdowns (each option previewed by a small swatch in your accent) with one remembered choice each, an **Accent color** dropdown with colour dots, **built-in backgrounds** (gradients, a nature photo, anime-style illustrations and Hokusai / Hiroshige woodblock prints, one click each), **your backgrounds** (the pictures in your own `~/.orbit-pi/wallpapers/library/` folder, listed beside them and never bundled or uploaded), a customizable background (hero or full-window, with artwork effects, effect-intensity and pixel-size controls, and translucent surfaces), bundled interface fonts (including Onest), code fonts, sizes, spacing density, and **interface language** (English, 简体中文, 日本語, 한국어, Español, Français, Deutsch, Português do Brasil, Русский, Italiano, or the system language)
 - The workbench uses softly rounded shared controls and cards, with frosted floating surfaces where supported and opaque fallbacks for accessibility and platform preferences.
 - **Desktop background** — a frosted-glass window: the system blurs your desktop behind Orbit (macOS vibrancy, Windows Acrylic) with contrast-floored translucent panes on top; dark palettes only
+- **Time format** in Settings → Appearance puts every time in Orbit on a 12-hour or 24-hour clock, or follows your computer.
 - **Dithered Hero** in Settings → Appearance → Background applies a fine dither and a bottom fade to your chosen image on the new-task screen. **Bottom fade** also works with Full window wallpapers.
 - Wallpaper artwork effects come alive: with **Dither**, **Halftone**, **ASCII** or **Scanlines** on, the new-task page's drifting field, monogram and sweeping light move over the picture in that effect's own style (flowing grain, breathing dots, changing glyphs, lines that swell and thin) on the new-task page. The field is kept light: 10 frames a second, still behind chats and pages, paused while Orbit is in the background, and frozen under Reduce Motion
 - In dark palettes on macOS, floating surfaces (menus, pickers, popovers, tooltips, notifications, modals) are frosted glass over the workbench even with no wallpaper; Reduce Transparency or Increase Contrast restores solid cards
@@ -346,7 +350,7 @@ Orbit leans on a lot of other people's work. The full license texts ship in
 
 **Icons**
 
-- [Tabler Icons](https://tabler.io/icons) (MIT): the interface icon set.
+- [Hugeicons Stroke Rounded](https://hugeicons.com/icons/stroke-rounded) and [Tabler Icons](https://tabler.io/icons) (MIT): [interface icons](crates/orbit-pi/assets/icons/LICENSE.md).
 - [Bootstrap Icons](https://icons.getbootstrap.com) (MIT): the sidebar and side-panel toggles.
 - [Simple Icons](https://simpleicons.org) (CC0-1.0): the zsh, bash, and fish
   marks on terminal tabs.

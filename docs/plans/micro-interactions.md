@@ -134,7 +134,8 @@ the instant end state under Reduce Motion.
 
 **Non-goals, restated as rules** (`DESIGN.md` §Motion Rules):
 
-* No entry animation on the transcript. Streaming is the motion there.
+* No entry animation on the transcript. Streaming is the motion there. A card the reader
+  opens fades its content in place; that is a disclosure, not an entry.
 * No decorative loops, no parallax, no overshoot, no stagger-in on existing content.
 * No animation that gates an action or delays a state commit.
 * No per-call-site duration, easing, or threshold.

@@ -9,15 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Continue** opens a running or idle chat directly from Settings → Runtime → Parked processes.
+
+- The session title bar now shows the project logo when available and trims transparent padding so icons appear at a consistent size.
+- Counts, percentages, standalone timers and costs roll as their values change. Live token rates, slider values and chart hover values stay instant, as do all values with Reduce Motion.
+
+- **Settings → Appearance → Time format** shows every time in Orbit on a 12-hour or 24-hour clock. **System**, the default, follows your computer.
+
 - Quick Open File (⌘O or Ctrl+O), folder depth controls and a clickable pinned parent path in Explorer ([#148](https://github.com/imrj05/orbit/issues/148)).
 
 - Queued follow-ups now appear at the end of the transcript until pi takes them. **Clear queue** removes all queued follow-ups and steering messages ([#145](https://github.com/imrj05/orbit/issues/145)).
 
 ### Changed
 
+- Updated navigation, controls and tool icons to Hugeicons Stroke Rounded, retaining the custom New Session icon.
+- The composer’s Send plane folds into a Stop square and returns when the run ends. Reduce Motion skips the transition.
+- The `/`-command and `@`-file list takes the highlighted entry with `→` as well as Tab and Enter, and `→` in the empty composer takes the suggested next message the way Tab does. A plain `→` still moves the caret when there is nothing on offer, and modified arrows are untouched.
+
 - Long conversations scroll more smoothly in wide windows. The navigation rail now renders only the visible turns and a small buffer ([#149](https://github.com/imrj05/orbit/issues/149)).
 
 - The composer now stacks full-width cards for queued messages, permissions, questions, run status, errors and widgets. Requests for input sit closest to the editor.
+
+- Cards, thoughts and folded lines you open in the chat fade in together with their arrow instead of appearing all at once. They take their full height straight away, so nothing under them slides. Copying a code block now fades the copy icon into the tick, as copying tool output already did. Reduce Motion shows both at once.
+
+- The macOS install window has a new look: larger icons, a line saying to drag Orbit Pi to Applications, and soft color around the edges. It is now sharp on Retina displays.
+
+### Fixed
+
+- A message you send keeps its line breaks. New lines, indentation and empty lines were joined into one paragraph in the chat, although pi always received them as typed.
+- Times no longer mix clocks: a message showed 14:05 while the card under the same answer showed 2:05 PM.
 
 ## [0.2.29] - 2026-12-20
 

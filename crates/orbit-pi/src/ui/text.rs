@@ -28,13 +28,24 @@ const ELLIPSIS: &str = "\u{2026}";
 /// One line of inherited-style text, ellipsized at its painted width.
 pub(crate) struct EllipsizedLine {
     text: SharedString,
+    number_id: Option<ElementId>,
     painted: Rc<RefCell<SharedString>>,
+}
+
+/// A single-line readout keyed by its metric within the surrounding row.
+/// Use a stable key independent of the displayed value.
+pub(crate) fn number(id: impl Into<ElementId>, text: impl Into<SharedString>) -> EllipsizedLine {
+    EllipsizedLine {
+        number_id: Some(id.into()),
+        ..EllipsizedLine::new(text)
+    }
 }
 
 impl EllipsizedLine {
     pub(crate) fn new(text: impl Into<SharedString>) -> Self {
         Self {
             text: text.into(),
+            number_id: None,
             painted: Default::default(),
         }
     }
@@ -52,7 +63,7 @@ impl Element for EllipsizedLine {
     type PrepaintState = Option<ShapedLine>;
 
     fn id(&self) -> Option<ElementId> {
-        None
+        self.number_id.clone()
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -70,7 +81,9 @@ impl Element for EllipsizedLine {
         let mut style = gpui::Style::default();
         // The final layout gives the line its parent's width; only the
         // intrinsic pass (no definite width) asks the measure below.
-        style.size.width = gpui::relative(1.).into();
+        if self.number_id.is_none() {
+            style.size.width = gpui::relative(1.).into();
+        }
         style.size.height = line_height.into();
         let text_style = window.text_style();
         let font_size = text_style.font_size.to_pixels(window.rem_size());
@@ -118,7 +131,7 @@ impl Element for EllipsizedLine {
 
     fn paint(
         &mut self,
-        _: Option<&GlobalElementId>,
+        id: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
@@ -129,7 +142,11 @@ impl Element for EllipsizedLine {
         let Some(line) = line else { return };
         let line_height = window.line_height();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            line.paint(bounds.origin, line_height, gpui::TextAlign::Left, None, window, cx).ok();
+            if let Some(id) = id {
+                crate::motion::number::paint(id, line, bounds, window, cx);
+            } else {
+                line.paint(bounds.origin, line_height, gpui::TextAlign::Left, None, window, cx).ok();
+            }
         });
     }
 }

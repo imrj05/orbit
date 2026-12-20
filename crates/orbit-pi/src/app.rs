@@ -200,6 +200,8 @@ const RENAME_FEEDBACK: Duration = Duration::from_millis(1400);
 /// resumes exactly where the stream left off.
 struct ParkedSession {
     client: PiClient,
+    /// A run can be parked before its session file reaches the sidebar index.
+    workspace: Option<PathBuf>,
     /// The app-control host paired with `client` (parking keeps its grants).
     #[cfg(target_os = "macos")]
     computer: Option<crate::computer_use::host::ComputerUseHost>,
@@ -622,6 +624,7 @@ pub struct OrbitApp {
     /// Logo found at a conventional path in the current workspace, shown in
     /// the new-task page's folder field; `None` keeps the folder glyph.
     workspace_logo: Option<Arc<Image>>,
+    title_logo: Option<Arc<Image>>,
     /// Status-bar branch chip: the checked-out branch and its divergence from
     /// upstream, fetched off-thread so render never shells out to git.
     branch: Option<BranchStatus>,
@@ -1236,6 +1239,8 @@ pub struct OrbitApp {
     /// and may flip what the app-level chrome shows (a live send control, the
     /// attachment tray, the follow-up chips).
     _input_sub: Subscription,
+    /// Keeps the `→` completion interceptor alive (see `CompletionIntent`).
+    _autocomplete_right_sub: Subscription,
     /// The composer facts that chrome was last built from. An edit that leaves
     /// this key alone is drawn by the composer itself and needs no repaint.
     composer_chrome: composer_ops::ComposerChrome,
@@ -2513,6 +2518,57 @@ impl OrbitApp {
             })
         };
 
+        // → takes the highlighted `/`-command or `@`-file entry the way Tab
+        // does, and with no menu open it takes the offered next message. It
+        // cannot be a key binding: in the `Composer` context "right" already
+        // means "move the caret", and the composer's own handler cannot
+        // accept either — the ranked list lives here, and updating the
+        // composer from inside its own update would re-enter it. So the
+        // keystroke is caught before dispatch, like copy above. A completion
+        // that would change nothing is left to the caret (see
+        // `CompletionIntent`).
+        let autocomplete_right_sub = {
+            let app = cx.entity().downgrade();
+            cx.intercept_keystrokes(move |event, window, cx| {
+                let keystroke = &event.keystroke;
+                let modifiers = keystroke.modifiers;
+                if keystroke.key != "right"
+                    || modifiers.control
+                    || modifiers.alt
+                    || modifiers.shift
+                    || modifiers.platform
+                {
+                    return;
+                }
+                let _ = app.update(cx, |app, cx| {
+                    let menu_open = app.autocomplete.borrow().open;
+                    if !menu_open && app.input.read(cx).visible_suggestion().is_none() {
+                        return;
+                    }
+                    // Only the main composer owns both offers; every other form
+                    // field keeps its ordinary →.
+                    let (composing, focused) = {
+                        let input = app.input.read(cx);
+                        (
+                            input.is_composing(),
+                            input.focus_handle(cx).is_focused(window),
+                        )
+                    };
+                    if composing || !focused {
+                        return;
+                    }
+                    let taken = if menu_open {
+                        app.commit_autocomplete_if_open(composer_ops::CompletionIntent::Send, cx)
+                    } else {
+                        app.accept_follow_up_suggestion(window, cx)
+                    };
+                    if taken {
+                        cx.stop_propagation();
+                    }
+                });
+            })
+        };
+
         // Find the runtime pieces we need (pi, node, git) so the setup page
         // can show install commands when something is missing. Their versions
         // load off the UI thread right after (`load_dependency_versions`).
@@ -2878,6 +2934,7 @@ impl OrbitApp {
             current_title: None,
             current_workspace: Some(workspace),
             workspace_logo: None,
+            title_logo: None,
             branch: None,
             branch_fetch: 0,
             git_activity: crate::git_activity::Activity::default(),
@@ -3130,6 +3187,7 @@ impl OrbitApp {
             open_in_save_task: None,
             _theme_sub: theme_sub,
             _input_sub: input_sub,
+            _autocomplete_right_sub: autocomplete_right_sub,
             composer_chrome: composer_ops::ComposerChrome::default(),
             _copy_selection_sub: copy_selection_sub,
             deps,
@@ -3535,7 +3593,11 @@ impl OrbitApp {
             // active is the moment to re-read them. A repaint picks up the new
             // values on the next frame.
             if app.window_active {
+                let clock = crate::clock::is_24h();
                 theme::refresh_os_display_prefs();
+                if clock != crate::clock::is_24h() {
+                    app.usage.update(cx, |usage, cx| usage.relabel(cx));
+                }
                 // Issues and pull requests may have arrived while the user
                 // was elsewhere; the Git button catches up on return.
                 app.check_github_on_focus(cx);
@@ -3741,6 +3803,7 @@ impl OrbitApp {
     /// project and reads its icons. The sidebar's copy stands in meanwhile, so
     /// a listed project does not blink through the folder glyph.
     fn refresh_workspace_logo(&mut self, cx: &mut Context<Self>) {
+        self.title_logo = None;
         let Some(cwd) = self.current_workspace.clone() else {
             self.workspace_logo = None;
             return;
@@ -3748,14 +3811,19 @@ impl OrbitApp {
         self.workspace_logo = self.sidebar_logos.get(&cwd).cloned();
         cx.spawn(async move |this, cx| {
             let target = cwd.clone();
-            let logo = cx
+            let (logo, title_logo) = cx
                 .background_executor()
-                .spawn(async move { crate::workspace_logo::load(&cwd) })
+                .spawn(async move {
+                    let logo = crate::workspace_logo::load(&cwd);
+                    let title_logo = logo.as_deref().and_then(crate::workspace_logo::title_crop);
+                    (logo, title_logo)
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 // Another folder was picked while this one was searched.
                 if app.current_workspace.as_ref() == Some(&target) {
                     app.workspace_logo = logo;
+                    app.title_logo = title_logo;
                     cx.notify();
                 }
             });
@@ -5030,7 +5098,11 @@ impl ProviderView {
 fn format_epoch_ms(ms: i64) -> String {
     use chrono::{Local, TimeZone};
     match Local.timestamp_millis_opt(ms).single() {
-        Some(datetime) => datetime.format("%b %-d %H:%M").to_string(),
+        Some(datetime) => format!(
+            "{} {}",
+            datetime.format("%b %-d"),
+            crate::clock::time(&datetime)
+        ),
         None => "—".to_string(),
     }
 }

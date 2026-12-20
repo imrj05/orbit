@@ -1158,7 +1158,7 @@ impl OrbitApp {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(tr!("mcp.server_count", count = self.mcp.servers().len())),
+                        .child(crate::ui::text::number("server-count", tr!("mcp.server_count", count = self.mcp.servers().len()))),
                 )
             })
             .when(!self.mcp.servers().is_empty(), |row| {
@@ -1460,10 +1460,10 @@ impl OrbitApp {
                 })
                 .when(
                     server.def.enabled && runtime.status == McpServerStatus::Connected,
-                    |line| line.child(tr!("mcp.tool_count", count = runtime.tools.len())),
+                    |line| line.child(crate::ui::text::number("tool-count", tr!("mcp.tool_count", count = runtime.tools.len()))),
                 )
                 .when(runtime.resources > 0, |line| {
-                    line.child(tr!("mcp.resource_count", count = runtime.resources))
+                    line.child(crate::ui::text::number("resource-count", tr!("mcp.resource_count", count = runtime.resources)))
                 }),
         );
         if let Some(error) = &runtime.error {
@@ -2667,7 +2667,7 @@ impl OrbitApp {
                     .font(crate::usage::view::num_font())
                     .text_size(TextSize::XSmall.px(&theme))
                     .text_color(theme.text_secondary)
-                    .child(tr!("mcp.popup_tools", count = runtime.tools.len()))
+                    .child(crate::ui::text::number("popup-tools", tr!("mcp.popup_tools", count = runtime.tools.len())))
                     .into_any_element(),
                 McpServerStatus::NeedsAuth => mcp_popup_action(
                     format!("quota-mcp-sign-in-{name}"),

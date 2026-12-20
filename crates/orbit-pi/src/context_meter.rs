@@ -346,21 +346,21 @@ pub fn compact_card(
                 .text_size(TextSize::Default.px(&theme))
                 .text_color(theme.text_primary)
                 .whitespace_nowrap()
-                .child(title),
+                .child(crate::ui::text::number("context-title", title)),
         )
         .child(
             div()
                 .text_size(TextSize::Small.px(&theme))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
-                .child(subtitle),
+                .child(crate::ui::text::number("context-subtitle", subtitle)),
         )
         .children(cost.map(|cost| {
             div()
                 .text_size(TextSize::Small.px(&theme))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
-                .child(tr!("context_meter.spent", cost = cost))
+                .child(crate::ui::text::number("context-spent", tr!("context_meter.spent", cost = cost)))
         }))
 }
 
@@ -455,17 +455,18 @@ pub fn details_card(
                         .flex_1()
                         .text_size(TextSize::Default.px(&theme))
                         .text_color(theme.text_primary)
-                        .child(
+                        .child(crate::ui::text::number(
+                            "context-full",
                             percent
                                 .map(|p| tr!("context_meter.percent_full", percent = p))
                                 .unwrap_or_else(|| tr!("context_meter.unknown")),
-                        ),
+                        )),
                 )
                 .children(totals.map(|label| {
                     div()
                         .text_size(TextSize::Small.px(&theme))
                         .text_color(theme.text_muted)
-                        .child(label)
+                        .child(crate::ui::text::number("context-totals", label))
                 })),
         )
         .child(segmented_bar(slices, window_tokens, theme))
@@ -545,7 +546,7 @@ fn legend(slices: &[ContextSlice], theme: Theme) -> impl IntoElement + use<> {
                     div()
                         .text_size(TextSize::Small.px(&theme))
                         .text_color(theme.text_primary)
-                        .child(format_tokens(slice.tokens)),
+                        .child(crate::ui::text::number(slice.label.clone(), format_tokens(slice.tokens))),
                 )
         }))
         .into_any_element()
@@ -656,7 +657,7 @@ fn session_row(
                 .text_size(TextSize::Small.px(&theme))
                 .text_color(theme.text_primary)
                 .whitespace_nowrap()
-                .child(value),
+                .child(crate::ui::text::number(icon_path, value)),
         )
 }
 
@@ -786,7 +787,7 @@ pub fn context_control<V: 'static>(
                 .text_size(TextSize::Small.px(&theme))
                 .text_color(label_ink)
                 .whitespace_nowrap()
-                .child(label)
+                .child(crate::ui::text::number("context-percent", label))
         }))
         .child(
             div()

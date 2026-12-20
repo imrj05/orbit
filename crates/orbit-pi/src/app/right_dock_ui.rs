@@ -512,7 +512,7 @@ impl OrbitApp {
                     .font(crate::ui::style::text::num_font())
                     .text_size(TextSize::XSmall.px(&theme))
                     .text_color(theme.text_muted)
-                    .child(elapsed)
+                    .child(crate::ui::text::number("task-time", elapsed))
             }))
     }
 }

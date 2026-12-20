@@ -132,7 +132,7 @@ impl ToastCard {
                 .text_size(toast_tokens::BODY.px(theme))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_secondary)
-                .child(count.to_string())
+                .child(crate::ui::text::number("toast-count", count.to_string()))
         });
         let footer = (!self.actions.is_empty()).then(|| {
             div()

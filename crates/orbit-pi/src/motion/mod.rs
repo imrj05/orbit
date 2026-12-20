@@ -26,6 +26,7 @@ pub(crate) mod ease;
 pub(crate) mod group;
 pub(crate) mod interactive;
 pub(crate) mod lift;
+pub(crate) mod number;
 pub(crate) mod panel;
 pub(crate) mod registry;
 pub(crate) mod reveal;
@@ -33,7 +34,7 @@ pub(crate) mod transition;
 
 // The front door.
 pub(crate) use interactive::{
-    blend, control, fade, follow, hover, state, Hover, Hovered,
+    blend, control, fade, follow, hover, state, state_value, Hover, Hovered,
 };
 pub(crate) use group::{follow_group, Follow, GroupFade};
 pub(crate) use lift::{Lift, LiftExt, Lifted};

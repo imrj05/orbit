@@ -869,6 +869,7 @@ impl OrbitApp {
         }
         let parked = ParkedSession {
             client,
+            workspace: self.current_workspace.clone(),
             #[cfg(target_os = "macos")]
             computer,
             #[cfg(target_os = "macos")]
@@ -2919,12 +2920,12 @@ impl OrbitApp {
                     .child(
                         div()
                             .text_color(theme.success)
-                            .child(format!("+{}", self.added)),
+                            .child(crate::ui::text::number("session-add", format!("+{}", self.added))),
                     )
                     .child(
                         div()
                             .text_color(theme.error)
-                            .child(format!("−{}", self.removed)),
+                            .child(crate::ui::text::number("session-remove", format!("−{}", self.removed))),
                     )
                     .into_any_element()
             } else {
@@ -3139,7 +3140,7 @@ impl OrbitApp {
                                 .text_size(TextSize::Small.px(&theme))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(tint)
-                                .child(format!("{}%", (fraction * 100.0).round() as i32)),
+                                .child(crate::ui::text::number("session-percent", format!("{}%", (fraction * 100.0).round() as i32))),
                         )
                         .child(context_ring(
                             fraction,
@@ -3162,7 +3163,7 @@ impl OrbitApp {
                         .text_size(TextSize::Small.px(&theme))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text_primary)
-                        .child(text),
+                        .child(crate::ui::text::number("session-balance", text)),
                 );
             }
             // Nothing metered anywhere (notes, errors): the chip keeps the
@@ -3283,7 +3284,7 @@ impl OrbitApp {
                         div()
                             .text_size(TextSize::Small.px(&theme))
                             .text_color(theme.text_secondary)
-                            .child(tr!("session.provider_count", count = count)),
+                            .child(crate::ui::text::number("provider-count", tr!("session.provider_count", count = count))),
                     )
                     .child(refresh_button)
                     .into_any_element(),
@@ -3537,7 +3538,7 @@ impl OrbitApp {
                             .text_size(TextSize::XSmall.px(&theme))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_muted)
-                            .child(tr!("session.hidden_providers", count = reports.len())),
+                            .child(crate::ui::text::number("hidden-providers", tr!("session.hidden_providers", count = reports.len()))),
                     ),
             );
         if open {
@@ -3831,7 +3832,7 @@ impl OrbitApp {
                     .flex_none()
                     .font(crate::ui::style::text::num_font())
                     .text_color(theme.text_primary)
-                    .child(value),
+                    .child(crate::ui::text::number("session-stat", value)),
             )
     }
 
@@ -4736,7 +4737,7 @@ pub(super) fn quota_provider_card(
                         .text_size(TextSize::Small.px(&theme))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text_primary)
-                        .child(value),
+                        .child(crate::ui::text::number(gpui::SharedString::from(format!("quota-{}", window.label)), value)),
                 ),
         );
 

@@ -379,7 +379,7 @@ impl Render for RewindPicker {
                             .items_center()
                             .text_size(list::SUB_HEADER_TEXT.px(&theme))
                             .text_color(theme.text_muted)
-                            .child(rows.len().to_string()),
+                            .child(crate::ui::text::number("rewind-count", rows.len().to_string())),
                     )
                 }),
             )

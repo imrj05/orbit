@@ -64,7 +64,7 @@ pub(crate) fn section_label(text: impl AsRef<str>, theme: &theme::Theme) -> gpui
 
 /// The count a [`section_label`] carries on its row: the label's size and
 /// ink with tabular figures, so a changing count does not shift the row.
-pub(crate) fn section_count(count: usize, theme: &theme::Theme) -> gpui::Div {
+pub(crate) fn section_count(key: impl AsRef<str>, count: usize, theme: &theme::Theme) -> gpui::Div {
     use gpui::{div, ParentElement, Styled};
 
     use crate::theme::tokens::TextSize;
@@ -74,7 +74,10 @@ pub(crate) fn section_count(count: usize, theme: &theme::Theme) -> gpui::Div {
         .text_size(TextSize::XSmall.px(theme))
         .font(num_font())
         .text_color(theme.text_muted)
-        .child(count.to_string())
+        .child(crate::ui::text::number(
+            gpui::SharedString::from(format!("count-{}", key.as_ref())),
+            count.to_string(),
+        ))
 }
 
 #[cfg(test)]

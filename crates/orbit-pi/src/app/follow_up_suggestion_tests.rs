@@ -1,6 +1,6 @@
-//! The suggested next message is ghost text in the empty composer: Tab or a
-//! click on its keycap writes it in, Escape declines it, and it never shows
-//! once what it was generated for has changed.
+//! The suggested next message is ghost text in the empty composer: Tab, `→`,
+//! or a click on its keycap writes it in, Escape declines it, and it never
+//! shows once what it was generated for has changed.
 
 use super::*;
 use crate::widgets::{ExtensionWidget, WidgetPlacement};
@@ -87,6 +87,27 @@ fn tab_writes_the_suggestion_into_the_composer_without_sending(cx: &mut gpui::Te
         let input = app.read(cx).input.read(cx);
         assert!(!input.focus_handle(cx).is_focused(window));
     });
+}
+
+/// `→` takes the offer the way Tab does. In an empty field the caret has
+/// nowhere to go, so the key is free; typing anything replaces the offer with
+/// ordinary ghost-free text, and the arrow goes back to moving the caret.
+#[gpui::test]
+fn right_arrow_writes_the_suggestion_into_the_composer(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = open_app(cx);
+    cx.simulate_keystrokes("right");
+    assert_eq!(draft(&app, cx), SUGGESTION);
+    assert_eq!(ghost(&app, cx), None);
+    cx.update(|window, cx| {
+        let app = app.read(cx);
+        assert!(app.input.read(cx).focus_handle(cx).is_focused(window));
+        assert!(!app.busy && !app.is_running(), "accepting never sends");
+    });
+    // Undo takes it back out; nothing is on offer again, so `→` is a caret move.
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(draft(&app, cx), "");
+    cx.simulate_keystrokes("right");
+    assert_eq!(draft(&app, cx), "");
 }
 
 #[gpui::test]

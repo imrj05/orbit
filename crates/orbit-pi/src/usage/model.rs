@@ -1045,7 +1045,7 @@ pub fn next_bucket(start_ms: i64, granularity: Granularity) -> i64 {
     }
 }
 
-/// Bucket label for the chart axis and table (`09:00`, `Sep 4`, `Wk of Sep 4`,
+/// Bucket label for the chart axis and table (`09:00` or `9 AM`, `Sep 4`, `Wk of Sep 4`,
 /// `Sep 2026`).
 pub fn bucket_label(start_ms: i64, granularity: Granularity) -> String {
     let Some(dt) = local_datetime(start_ms) else {
@@ -1053,7 +1053,7 @@ pub fn bucket_label(start_ms: i64, granularity: Granularity) -> String {
     };
     let now = Local::now();
     match granularity {
-        Granularity::Hour => dt.format("%H:%M").to_string(),
+        Granularity::Hour => crate::clock::hour(&dt),
         Granularity::Day => {
             if dt.year() == now.year() {
                 dt.format("%b %-d").to_string()
@@ -1078,7 +1078,9 @@ pub fn stamp_label(ms: i64, granularity: Granularity) -> String {
         return String::new();
     };
     match granularity {
-        Granularity::Hour => dt.format("%b %-d, %H:%M").to_string(),
+        Granularity::Hour => {
+            format!("{}, {}", dt.format("%b %-d"), crate::clock::time(&dt))
+        }
         Granularity::Day => dt.format("%b %-d, %Y").to_string(),
         Granularity::Week => tr!("usage.week_of", date = dt.format("%b %-d, %Y").to_string()),
         Granularity::Month => dt.format("%B %Y").to_string(),

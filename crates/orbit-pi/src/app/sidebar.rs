@@ -713,7 +713,7 @@ fn date_section_row(bucket: DateBucket, count: usize, theme: &Theme) -> AnyEleme
         div()
             .text_size(TextSize::XSmall.px(theme))
             .text_color(theme.text_muted)
-            .child(count.to_string()),
+            .child(crate::ui::text::number("date-count", count.to_string())),
     );
     div()
         .w_full()
@@ -2019,7 +2019,7 @@ pub(crate) fn render_side_row(
                                 .justify_end()
                                 .text_size(TextSize::XSmall.px(&theme))
                                 .text_color(theme.text_muted)
-                                .child(format!("{count}")),
+                                .child(crate::ui::text::number(("project-count", row_ix), format!("{count}"))),
                         )
                     })
                     // The disclosure rides the trailing edge, so the tile —
@@ -2087,7 +2087,7 @@ pub(crate) fn render_side_row(
                     div()
                         .text_size(TextSize::Small.px(&theme))
                         .text_color(theme.text_muted)
-                        .child(tr!("sidebar.show_count_more", count = count)),
+                        .child(crate::ui::text::number(gpui::SharedString::from(format!("more-{label}")), tr!("sidebar.show_count_more", count = count))),
                 );
             let mut row = nav_row(
                 div().id(ElementId::Name(format!("sidebar-show-more-{label}").into())),
@@ -3648,7 +3648,7 @@ fn workspace_picker_width(theme: &Theme) -> Pixels {
 }
 
 /// The icon-and-color picker shown in place of the workspace menu: a row of
-/// semantic tint dots over a grid of curated Tabler icons. Picking either writes
+/// semantic tint dots over a grid of curated icons. Picking either writes
 /// the mark and persists it; `Reset` clears both back to the folder default.
 fn workspace_appearance_picker(
     menu: &WorkspaceMenu,
@@ -5714,7 +5714,7 @@ impl OrbitApp {
                     })
                     .child(tr!(queue.label_key())),
             )
-            .child(section_count(count, &theme));
+            .child(section_count(queue.label_key(), count, &theme));
             crate::motion::hover(row, id, &theme, nav_row_fill(&theme, selected, false))
         });
         // The B layout's "Needs you" panel: one flat plate on the rail in the

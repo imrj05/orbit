@@ -4267,7 +4267,7 @@ impl OrbitApp {
                                         .font(crate::ui::style::text::num_font())
                                         .text_size(TextSize::Small.px(theme))
                                         .text_color(theme.text_muted)
-                                        .child(count.to_string()),
+                                        .child(crate::ui::text::number("worktree-count", count.to_string())),
                                 )
                                 .child(icon(
                                     "icons/chevron-right.svg",

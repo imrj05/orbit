@@ -168,6 +168,44 @@ pub fn load(workspace: &Path) -> Option<Arc<Image>> {
     (!bytes.is_empty()).then(|| Arc::new(Image::from_bytes(format, bytes)))
 }
 
+/// Background only. Trim launcher padding before the title applies its corner
+/// mask. Keep the original for full-bleed, transparent or unsupported images.
+pub(crate) fn title_crop(logo: &Image) -> Option<Arc<Image>> {
+    use image::ImageEncoder;
+    let reader = || {
+        image::ImageReader::new(std::io::Cursor::new(&logo.bytes)).with_guessed_format()
+    };
+    let (w, h) = reader().ok()?.into_dimensions().ok()?;
+    if u64::from(w) * u64::from(h) > 4096 * 4096 {
+        return None;
+    }
+    let pixels = reader().ok()?.decode().ok()?.into_rgba8();
+    let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+    for (x, y, pixel) in pixels.enumerate_pixels() {
+        // Ignore faint launcher shadows around the visible tile.
+        if pixel[3] >= 64 {
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + 1);
+            bottom = bottom.max(y + 1);
+        }
+    }
+    if right == 0 || (left, top, right, bottom) == (0, 0, w, h) {
+        return None;
+    }
+    let crop = image::imageops::crop_imm(&pixels, left, top, right - left, bottom - top).to_image();
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes)
+        .write_image(
+            &crop,
+            crop.width(),
+            crop.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .ok()?;
+    Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)))
+}
+
 /// A file's bytes, or `None` when it is larger than [`MAX_BYTES`]. Every whole
 /// file this module reads goes through here, including the ones it only opens
 /// to compare candidates.
@@ -930,6 +968,27 @@ mod tests {
     use super::*;
 
     /// Unique scratch directory per call — tests share a process id.
+    #[test]
+    fn title_logo_trims_padding_and_shadow_without_stretching() {
+        use image::ImageEncoder;
+        let mut pixels = image::RgbaImage::from_pixel(12, 12, image::Rgba([0, 0, 0, 12]));
+        for y in 2..8 {
+            for x in 1..11 {
+                pixels.put_pixel(x, y, image::Rgba([255; 4]));
+            }
+        }
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(&pixels, 12, 12, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let logo = Image::from_bytes(ImageFormat::Png, bytes);
+        let cropped = title_crop(&logo).unwrap();
+        assert_eq!(png_dimensions(&cropped.bytes), Some((10, 6)));
+        assert!(title_crop(&cropped).is_none());
+        let blank = Image::from_bytes(ImageFormat::Png, png_bytes(8, 8));
+        assert!(title_crop(&blank).is_none());
+    }
+
     fn temp_dir(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

@@ -74,6 +74,6 @@ pub(super) fn failure_kind_register(kind: super::model::ErrorKind, theme: Theme)
 /// Format a failure timestamp for its column.
 pub(super) fn failure_when(ts_ms: i64) -> String {
     super::model::local_datetime(ts_ms)
-        .map(|dt| dt.format("%b %-d, %H:%M").to_string())
+        .map(|dt| format!("{}, {}", dt.format("%b %-d"), crate::clock::time(&dt)))
         .unwrap_or_default()
 }

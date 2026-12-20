@@ -13,6 +13,7 @@ use std::{
     cell::{Cell, RefCell},
     ops::Range,
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -27,6 +28,10 @@ use crate::ui::prelude::{button_frame, icon_button_frame, PressedRamp, TipExt, B
 use crate::ui::style::surface::SurfaceExt;
 
 const LIST_OVERDRAW: f32 = 400.0;
+
+/// How long after a toggle its row counts as just toggled. Not a motion
+/// duration: it only has to outlast one, including a slow first frame.
+const TOGGLE_WINDOW: Duration = Duration::from_secs(1);
 
 /// Entity-owned scrolling state for the transcript list.
 #[derive(Clone)]
@@ -55,6 +60,8 @@ pub struct MessageScrollerState {
     /// the streaming answer as most of the transcript, a reader scrolled up
     /// lost both on every heartbeat (PR #221 review).
     extent_before_remeasure: Rc<Cell<Option<Pixels>>>,
+    /// The row the reader last opened or closed something in, and when.
+    last_toggle: Rc<Cell<Option<(usize, Instant)>>>,
 }
 
 impl MessageScrollerState {
@@ -80,6 +87,7 @@ impl MessageScrollerState {
             unread: Rc::new(Cell::new(false)),
             pending_remeasure: Rc::new(RefCell::new(None)),
             extent_before_remeasure: Rc::new(Cell::new(None)),
+            last_toggle: Rc::new(Cell::new(None)),
         }
     }
 
@@ -95,6 +103,17 @@ impl MessageScrollerState {
     /// True when content changed while the reader was scrolled up.
     pub fn has_unread(&self) -> bool {
         self.unread.get()
+    }
+
+    /// Whether the reader opened or closed something in row `ix` just now.
+    ///
+    /// Opened content fades in only when this holds. Rows are rebuilt as they
+    /// scroll into view, when another session is shown and while an answer
+    /// streams, and none of those is the reader opening something.
+    pub fn just_toggled(&self, ix: usize) -> bool {
+        self.last_toggle
+            .get()
+            .is_some_and(|(row, at)| row == ix && at.elapsed() < TOGGLE_WINDOW)
     }
 
     /// First row currently in view (viewport-top hint for the rail).
@@ -243,6 +262,7 @@ impl MessageScrollerState {
     /// card in the message I'm reading" case). Restoring the captured pair
     /// leaves the row under the reader fixed and lets the card open in place.
     pub fn remeasure_toggle(&self, ix: usize) -> bool {
+        self.last_toggle.set(Some((ix, Instant::now())));
         if ix >= self.item_count() {
             return false;
         }

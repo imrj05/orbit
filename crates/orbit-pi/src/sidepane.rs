@@ -1815,10 +1815,10 @@ impl SidePane {
                             .debug_selector(|| "review-file-count".to_string())
                             .whitespace_nowrap()
                             .text_color(theme.text_secondary)
-                            .child(file_count_label(files))
+                            .child(crate::ui::text::number("pane-files", file_count_label(files)))
                     }))
-                    .child(div().text_color(theme.success).child(format!("+{added}")))
-                    .child(div().text_color(theme.error).child(format!("-{removed}")))
+                    .child(div().text_color(theme.success).child(crate::ui::text::number("pane-added", format!("+{added}"))))
+                    .child(div().text_color(theme.error).child(crate::ui::text::number("pane-removed", format!("-{removed}"))))
             }))
             .children(show_file_nav.then(|| {
                 let current = self
@@ -2008,7 +2008,7 @@ impl SidePane {
                     .whitespace_nowrap()
                     .text_size(TextSize::Small.px(&theme))
                     .text_color(theme.text_muted)
-                    .child(format!("{}/{count}", current + 1)),
+                    .child(crate::ui::text::number("search-position", format!("{}/{count}", current + 1))),
             )
             .child(self.file_step_button(
                 format!("{prefix}-file-next"),

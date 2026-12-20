@@ -52,6 +52,7 @@ mod branch_picker;
 mod bug_report;
 mod bundled_extensions;
 mod checkpoint;
+mod clock;
 mod command_palette;
 mod commands;
 mod commit_message;

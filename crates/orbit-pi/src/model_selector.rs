@@ -704,7 +704,7 @@ impl ModelSelector {
                 ChipButton::new(format!("scope-chip-{ix}"), ChipStyle::Outlined { inset: false })
                     .leading(lead)
                     .label(label)
-                    .trailing(div().text_color(theme.text_muted).child(count.to_string()))
+                    .trailing(div().text_color(theme.text_muted).child(crate::ui::text::number("model-count", count.to_string())))
                     .selected(active)
                     .on_click(&theme, move |_, _, cx| {
                     this.update(cx, |selector, cx| {

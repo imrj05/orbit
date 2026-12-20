@@ -663,7 +663,7 @@ impl OrbitApp {
                         div()
                             .text_size(TextSize::Small.px(&theme))
                             .text_color(theme.text_muted)
-                            .child(tr!("providers_remote.model_count", count = models.len())),
+                            .child(crate::ui::text::number(gpui::SharedString::from(format!("models-{provider}")), tr!("providers_remote.model_count", count = models.len()))),
                     ),
             )
             .child(

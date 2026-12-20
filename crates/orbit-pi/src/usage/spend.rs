@@ -358,7 +358,7 @@ pub(super) fn card(
                         .truncate()
                         .text_right()
                         .font(num_font())
-                        .child(format::cost(part.cost)),
+                        .child(crate::ui::text::number(("cost", i), format::cost(part.cost))),
                 )
                 .child(
                     div()
@@ -367,7 +367,7 @@ pub(super) fn card(
                         .text_right()
                         .font(num_font())
                         .text_color(theme.text_muted)
-                        .child(percent),
+                        .child(crate::ui::text::number(("share", i), percent)),
                 ),
         );
     }
@@ -394,7 +394,7 @@ pub(super) fn card(
                 } else {
                     theme.ui_px(25.)
                 })
-                .child(value),
+                .child(crate::ui::text::number("donut-percent", value)),
         )
         .when(!name.is_empty(), |ring| {
             ring.child(

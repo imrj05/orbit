@@ -1186,7 +1186,7 @@ impl UsagePage {
                         .line_height(theme.ui_px(size) * 1.1)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(model_color)
-                        .child(value),
+                        .child(crate::ui::text::number(gpui::SharedString::from(caption.clone()), value)),
                 )
                 .child(ellipsis_line(
                     caption,
@@ -1559,6 +1559,14 @@ impl UsagePage {
                 } else {
                     theme.text_secondary
                 };
+                // A hovered bucket must track the pointer without delay.
+                let readout = |id: &'static str, value: String| {
+                    if cell.scope.is_some() {
+                        value.into_any_element()
+                    } else {
+                        crate::ui::text::number(id, value).into_any_element()
+                    }
+                };
                 let change = cell.change.map(|pct| {
                     let color = if pct.abs() < 0.05 {
                         theme.text_muted
@@ -1652,14 +1660,14 @@ impl UsagePage {
                                     .text_size(theme.ui_px(24.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(tint)
-                                    .child(cell.value.clone()),
+                                    .child(readout("kpi", cell.value.clone())),
                             )
                             .children(change.map(|(text, color)| {
                                 div()
                                     .font(num_font())
                                     .text_size(TextSize::Small.px(&theme))
                                     .text_color(color)
-                                    .child(text)
+                                    .child(readout("kpi-change", text))
                             })),
                     )
                     // The board's active metric keeps its tick as well as the
@@ -2154,7 +2162,7 @@ impl UsagePage {
                     .text_color(theme.text_primary)
                     .text_size(theme.ui_px(36.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(value),
+                    .child(crate::ui::text::number("trend", value)),
             )
             .children(comparison);
         if let Some(avg) = chart::cost_average(&snapshot.series)
@@ -2762,7 +2770,7 @@ impl UsagePage {
                         div()
                             .font(num_font())
                             .text_color(theme.text_secondary)
-                            .child(value),
+                            .child(crate::ui::text::number(label, value)),
                     )
                     .into_any_element()
             }))
@@ -3539,7 +3547,7 @@ impl UsagePage {
                             .font(num_font())
                             .text_size(TextSize::Small.px(&theme))
                             .text_color(theme.text_muted)
-                            .child(format::count(count as u64))
+                            .child(crate::ui::text::number("detail-count", format::count(count as u64)))
                     }));
                 let entity = cx.entity();
                 div()
@@ -4884,7 +4892,7 @@ fn table_pager(
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(TextSize::Small.px(&theme))
                 .text_color(theme.text_primary)
-                .child(page.to_string())
+                .child(crate::ui::text::number("page", page.to_string()))
                 .into_any_element(),
             Some(page) => {
                 let on_page = on_page.clone();
@@ -4969,7 +4977,7 @@ fn totals_row(filtered: &str, page: &str, theme: Theme) -> AnyElement {
         .child(
             div()
                 .text_color(theme.text_muted)
-                .child(filtered.to_string()),
+                .child(crate::ui::text::number("filtered", filtered.to_string())),
         )
         .child(div().flex_1())
         .child(div().text_color(theme.text_muted).child(page.to_string()))
@@ -5118,7 +5126,7 @@ fn rank_tile(
                         .text_size(theme.ui_px(22.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text_primary)
-                        .child(tile.value),
+                        .child(crate::ui::text::number("rank-value", tile.value)),
                 )
                 .child(
                     div()
@@ -5132,7 +5140,7 @@ fn rank_tile(
                         .font(num_font())
                         .text_size(TextSize::XSmall.px(&theme))
                         .text_color(theme.text_muted)
-                        .child(format::share(tile.share)),
+                        .child(crate::ui::text::number("rank-share", format::share(tile.share))),
                 ),
         )
         .child(
@@ -5412,7 +5420,7 @@ fn strip_hero(value: String, caption: String, theme: Theme) -> AnyElement {
                 .text_size(theme.ui_px(20.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text_primary)
-                .child(value),
+                .child(crate::ui::text::number("strip-total", value)),
         )
         .child(ellipsis_line(
             caption,
@@ -5478,7 +5486,7 @@ fn share_row(
                         .flex_none()
                         .font(num_font())
                         .text_color(theme.text_primary)
-                        .child(format::compact(value)),
+                        .child(crate::ui::text::number(gpui::SharedString::from(format!("amount-{key}")), format::compact(value))),
                 )
                 .child(
                     div()
@@ -5488,7 +5496,7 @@ fn share_row(
                         .justify_end()
                         .font(num_font())
                         .text_color(theme.text_muted)
-                        .child(format::percent(fraction * 100.0)),
+                        .child(crate::ui::text::number(gpui::SharedString::from(format!("share-{key}")), format::percent(fraction * 100.0))),
                 ),
         )
         // Quiet ink, not accent: the board's one accent belongs to the metric

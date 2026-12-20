@@ -661,7 +661,7 @@ impl OrbitApp {
                         div()
                             .text_size(TextSize::XSmall.px(&theme))
                             .text_color(theme.text_muted)
-                            .child(tr!("composer.attachments", count = total)),
+                            .child(crate::ui::text::number("attachments", tr!("composer.attachments", count = total))),
                     )
                     .child(
                         Button::keyed("attachments-clear", ButtonVariant::Ghost)

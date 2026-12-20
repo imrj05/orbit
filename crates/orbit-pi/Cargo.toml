@@ -162,9 +162,12 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSArray",
     "NSBundle",
     "NSData",
+    # `os_uses_24h_clock` asks it how the reader's locale writes an hour.
+    "NSDateFormatter",
     "NSDictionary",
     "NSError",
     "NSFileManager",
+    "NSFormatter",
     "NSLocale",
     "NSProcessInfo",
     "NSString",

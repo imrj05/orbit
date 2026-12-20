@@ -225,9 +225,10 @@ existing components before creating a new primitive.
 
 ## Icon policy
 
-- Orbit's UI icons are primarily embedded **Tabler Icons outline SVGs, redrawn
-  at a 1.5px stroke** (Tabler's default is 2px) in `crates/orbit-pi/assets/icons/`
-  (MIT). New icons from the set must take the same 1.5 stroke. The directory's `LICENSE.md` also
+- Orbit's UI icons are primarily embedded **Hugeicons Stroke Rounded SVGs
+  (1.5px stroke)** in `crates/orbit-pi/assets/icons/`, alongside Tabler outlines
+  (both MIT). Preserve the custom New Session and Send/Stop glyphs.
+  The directory's `LICENSE.md` also
   identifies `zsh.svg`, `bash.svg` and `fish.svg` as Simple Icons (CC0).
   Check each asset's provenance, license and attribution requirements rather than
   assuming one license covers the directory. `crates/orbit-pi/src/assets.rs`
@@ -260,7 +261,7 @@ has adopted each treatment.
 | --- | --- |
 | Hover, press and focus | A control that already carries its resting look takes `.lift(&theme, Lift::…)`, then `.pressed_state(&theme, PressedRamp::…)` or `.pressed()`; one whose two ends you name takes `motion::hover` / `motion::fade` with a stable, unique name. Menu rows add `.cursor(highlighted, fill)`, which fades for the pointer and lands at once for an arrow key. A child that answers its row's hover takes `motion::follow_group`. Never gpui's own `.hover(…)`, `.active(…)` or `.group_hover(…)`, which swap on one frame (`scripts/check_hovers.py`). Retarget from the painted value and never delay the action. |
 | Selection | `motion::control` or `NavigationItem` on `Motion::Interaction`. |
-| Disclosure and switch | Existing disclosure and switch helpers; keep layout and indicator state consistent. |
+| Disclosure and switch | Existing disclosure and switch helpers; keep layout and indicator state consistent. Content opened in the transcript takes its final height at once and fades through `fold_arrival`, which plays only for the reader's own toggle; never animate its height. |
 | Menu, popover and dialog | `anchored_popover` applies entrance motion; `modal_card` supplies the frame, not animation. See `dialog.rs` for composing the card with `motion::enter`. Preserve the spatial relationship to the trigger. |
 | New-task composer dock | One `Motion::Travel`: the gap under the composer closes, the column widens to the session's, the folder row collapses and the transcript's ink fades in, all from `new_task::settle`. Its cubic ease-out softens the long slide; the clock starts on the first visible chat frame. A resumed session never replays it. |
 | Send control | The idle send button grows from a disabled square into a labelled action when the draft becomes sendable, and reverses from its current width if cleared. Width and label share `Motion::Travel`; the action responds immediately and Reduce Motion resolves the final shape. During a run, Stop and the explicit queue/steer lanes retain their existing behavior. |

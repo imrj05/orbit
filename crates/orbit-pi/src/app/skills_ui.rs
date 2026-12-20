@@ -93,7 +93,7 @@ impl OrbitApp {
                 div()
                     .text_size(TextSize::Small.px(&theme))
                     .text_color(theme.text_muted)
-                    .child(self.skills.len().to_string()),
+                    .child(crate::ui::text::number("skill-total", self.skills.len().to_string())),
             );
 
         let mut list = div()
@@ -152,7 +152,7 @@ impl OrbitApp {
             .border_color(theme.hairline())
             .text_size(TextSize::Small.px(&theme))
             .text_color(theme.text_muted)
-            .child(tr!("skills_ui.skill_count", count = filtered.len()));
+            .child(crate::ui::text::number("skill-filtered", tr!("skills_ui.skill_count", count = filtered.len())));
 
         div()
             .w(px(320.))
@@ -187,7 +187,7 @@ impl OrbitApp {
             .items_center()
             .gap_2()
             .child(section_label(scope.label(), &theme))
-            .child(section_count(count, &theme))
+            .child(section_count(scope.label(), count, &theme))
             .into_any_element()
     }
 

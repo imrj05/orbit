@@ -151,7 +151,7 @@ impl Badge {
 /// - **faced** ([`Pill::face`]) — a fully rounded capsule at a button height,
 ///   XSmall label, tighter gap (the composer's queued-messages count).
 pub(crate) struct Pill {
-    label: SharedString,
+    label: AnyElement,
     ink: Hsla,
     leading: Option<AnyElement>,
     face: Option<(Hsla, ButtonSize)>,
@@ -159,8 +159,16 @@ pub(crate) struct Pill {
 
 impl Pill {
     pub(crate) fn new(label: impl Into<SharedString>, ink: Hsla) -> Self {
+        Self::with_content(label.into().into_any_element(), ink)
+    }
+
+    pub(crate) fn count(count: usize, ink: Hsla) -> Self {
+        Self::with_content(crate::ui::text::number("pill-count", count.to_string()).into_any_element(), ink)
+    }
+
+    fn with_content(label: AnyElement, ink: Hsla) -> Self {
         Self {
-            label: label.into(),
+            label,
             ink,
             leading: None,
             face: None,
