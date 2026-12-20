@@ -16,6 +16,9 @@ use crate::ui::prelude::*;
 use crate::ui::style::surface::SurfaceExt;
 use gpui::{Div, Stateful};
 
+/// The quota extension's recovery command (`SHOW_LATEST_COMMAND` there).
+const SHOW_LATEST_COMMAND: &str = "orbit-show-latest";
+
 /// A workspace-relative `/`-separated path for the Files toolbar. Falls back
 /// to the absolute path when the file lies outside the workspace.
 fn relative_display(root: &std::path::Path, path: &std::path::Path) -> String {
@@ -949,8 +952,8 @@ impl OrbitApp {
         self.submit_composer_as(theme::get(cx).ui.composer_send_mode, window, cx);
     }
 
-    /// Tab accepts the highlighted autocomplete entry; with the menu closed
-    /// it is a no-op (gpui binds no tab navigation in the Composer context).
+    /// Tab accepts the highlighted autocomplete entry, then the suggested next
+    /// message; with neither on offer it moves focus.
     pub(super) fn on_autocomplete_accept(
         &mut self,
         _: &crate::AutocompleteAccept,
@@ -978,10 +981,12 @@ impl OrbitApp {
         if self.input.read(cx).is_composing() {
             return;
         }
-        // With the menu open, Tab accepts the highlighted entry; with it
-        // closed, Tab is the workbench's focus-traversal key and must not be
-        // swallowed by this binding.
-        if !self.commit_autocomplete_if_open(CompletionIntent::Accept, cx) {
+        // With the menu open, Tab accepts the highlighted entry, and an empty
+        // composer offering a suggestion takes it. Otherwise Tab is the
+        // workbench's focus-traversal key and must not be swallowed here.
+        if !self.commit_autocomplete_if_open(CompletionIntent::Accept, cx)
+            && !self.accept_follow_up_suggestion(window, cx)
+        {
             window.focus_next(cx);
         }
     }
@@ -1166,6 +1171,13 @@ impl OrbitApp {
         if self.sidepane.read(cx).is_source_menu_open() {
             self.sidepane
                 .update(cx, |pane, cx| pane.close_source_menu(cx));
+            return;
+        }
+        // An idle composer offering a suggestion has no run to stop: Escape
+        // declines the offer. The suggestion never shows during a run.
+        if self.input.read(cx).focus_handle(cx).is_focused(window)
+            && self.dismiss_follow_up_suggestion(cx)
+        {
             return;
         }
         // Interactive Esc: drop the pending queue first so its text can be
@@ -2170,6 +2182,34 @@ impl OrbitApp {
                         })
                 })
         })
+    }
+
+    /// Bring back messages that the opened session's branch leaves out.
+    ///
+    /// Orbit used to let a second pi process append its bookkeeping from an
+    /// older tip, which hid the newest messages on reopen. The quota extension
+    /// registers [`SHOW_LATEST_COMMAND`] only for such a session, so this runs
+    /// when pi lists it and never sends it to the model as a prompt. It is not
+    /// something to pick from the `/` menu, so it leaves the list here.
+    pub(super) fn recover_latest_branch(&mut self) {
+        let before = self.slash_commands.len();
+        self.slash_commands
+            .retain(|command| command.name != SHOW_LATEST_COMMAND);
+        if self.slash_commands.len() == before
+            || self.branch_recovery.is_some()
+            || self.rewind_fork_id.is_some()
+            || self.is_running()
+        {
+            return;
+        }
+        self.branch_recovery = self.send_tracked(
+            CommandBody::Prompt {
+                message: format!("/{SHOW_LATEST_COMMAND}"),
+                images: None,
+                streaming_behavior: None,
+            },
+            "show_latest",
+        );
     }
 
     /// Whether the bundled title extension registered its command with pi.

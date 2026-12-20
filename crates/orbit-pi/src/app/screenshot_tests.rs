@@ -454,3 +454,72 @@ fn a_full_window_wallpaper_is_dimmed_evenly_across_the_shell() {
         assert_eq!(at(1196., 400.), gutter, "right gutter, settings {settings}");
     }
 }
+
+/// "Needs you" › Running reports live work, so its loader turns while sessions
+/// run. It holds still under Reduce Motion, and when the queue is open with
+/// nothing left running. The section is drawn alone: a pixel that changes
+/// between two frames is the loader's.
+#[test]
+fn the_running_queues_loader_turns_only_while_sessions_run() {
+    use super::attention::{AttentionCounts, AttentionQueue};
+    use crate::app::sidebar::StatusLane;
+
+    struct Section {
+        app: Entity<OrbitApp>,
+        running: usize,
+        theme: Theme,
+    }
+    impl Render for Section {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            // Process-wide, and a test in another thread may have left it off.
+            crate::theme::set_window_frontmost(true);
+            let counts =
+                AttentionCounts::tally(std::iter::repeat_n(StatusLane::Progress, self.running));
+            let theme = self.theme;
+            let section = self.app.update(cx, |app, cx| {
+                app.sidebar_attention_section(counts, theme, cx)
+            });
+            div().size_full().bg(theme.background).children(section)
+        }
+    }
+
+    for (running, motion, turns) in [
+        (2, MotionPreference::Full, true),
+        (2, MotionPreference::Reduced, false),
+        (0, MotionPreference::Full, false),
+    ] {
+        let mut theme = Theme::for_id(ThemeId::Orbit);
+        theme.ui.motion = motion;
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(NoopTextSystem::new()),
+            Arc::new(crate::assets::Assets),
+            gpui_platform::current_headless_renderer,
+        );
+        let window = cx
+            .open_window(size(px(300.), px(90.)), |_, cx| {
+                cx.set_global(theme);
+                let app = cx.new(OrbitApp::new);
+                // An open queue keeps its row at zero.
+                app.update(cx, |app, _| {
+                    app.sidebar_attention = Some(AttentionQueue::Running)
+                });
+                cx.new(|_| Section {
+                    app,
+                    running,
+                    theme,
+                })
+            })
+            .expect("open headless fixture");
+        let before = cx.capture_screenshot(window.into()).expect("Metal readback");
+        // A quarter of the loader's turn.
+        cx.advance_clock(crate::theme::tokens::looping::SPIN / 4);
+        window.update(&mut cx, |_, _, cx| cx.notify()).unwrap();
+        let after = cx.capture_screenshot(window.into()).expect("Metal readback");
+        let moved = before
+            .pixels()
+            .zip(after.pixels())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(moved > 0, turns, "{running} running, {motion:?}: {moved} px");
+    }
+}

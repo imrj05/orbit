@@ -2634,7 +2634,7 @@ git_accounts.repository_note: "Hosts e transportes remotos não comprovam acesso
 git_accounts.environment: "Ambiente"
 git_accounts.environment_note: "A presença das variáveis se limita ao ambiente do processo Orbit; seu terminal pode ser diferente. Os valores nunca são exibidos."
 settings.follow_up_suggestions: "Sugestões de acompanhamento"
-settings.follow_up_suggestions_hint: "Sugere as próximas mensagens após uma execução. Envia a conversa recente e a saída de ferramentas ao modelo selecionado e pode gerar custo extra."
+settings.follow_up_suggestions_hint: "Sugere a próxima mensagem no campo vazio após uma execução. Pressione Tab para usá-la. Envia a conversa recente e a saída de ferramentas ao modelo selecionado e pode gerar custo extra."
 settings.suggestions_model: "Modelo de sugestões"
 settings.suggestions_model_hint: "Modelo usado para sugestões de acompanhamento; por padrão, o modelo da sessão ativa."
 mcp.notice_next_step: "Corrija a entrada acima e tente novamente."

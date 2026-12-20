@@ -14,7 +14,7 @@ pub(crate) use crate::ui::dialog::{
     modal_card, modal_footer, modal_header, modal_scrim, ModalSubtitle, ModalWidthExt,
 };
 pub(crate) use crate::ui::feedback::{
-    empty_state, empty_state_glyph, error_state, refresh_glyph, running_spinner, spinner, EmptyFill,
+    empty_state, empty_state_glyph, error_state, refresh_glyph, running_spinner, spinner, EmptyFill, REFRESH_ICON,
 };
 pub(crate) use crate::ui::field::{input_field_frame, input_label, picker_search_frame};
 pub(crate) use crate::ui::glyph::{

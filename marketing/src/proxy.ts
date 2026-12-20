@@ -86,6 +86,6 @@ export const config = {
   // that prefix on every English page — a permanent 307 (or, before the
   // `[locale]` card existed, a 404) in the og:image URL crawlers fetch.
   matcher: [
-    "/((?!api|_next|_vercel|(?:.*/)?opengraph-image$|(?:.*/)?twitter-image$|.*\\.(?:png|svg|ico|xml|txt|webmanifest|json|jpg|jpeg|webp|gif|css|js|wasm|woff2?|map)$).*)",
+    "/((?!api|_next|_vercel|(?:.*/)?opengraph-image$|(?:.*/)?twitter-image$|.*\\.(?:png|svg|ico|xml|txt|webmanifest|json|jpg|jpeg|webp|gif|mp4|css|js|wasm|woff2?|map)$).*)",
   ],
 };

@@ -693,18 +693,15 @@ pub(super) fn render_remote_host_row(
             .child(label)
             .into_any_element()
     };
+    let loading = matches!(status, RemoteListStatus::Loading(_));
     let trailing = match status {
         RemoteListStatus::Cached => detail(
             tr!("remote_sessions.cached"),
             tr!("remote_sessions.refresh"),
             theme.text_muted,
         ),
-        RemoteListStatus::Loading(_) => spinner(
-            ElementId::Name(format!("remote-host-group-loading-{name}").into()),
-            IconSize::XSmall.px(&theme),
-            theme.text_muted,
-            theme,
-        ),
+        // The refresh button beside it turns, and stays in view, while it reads.
+        RemoteListStatus::Loading(_) => div().into_any_element(),
         RemoteListStatus::Synced(elapsed) => {
             let ms = elapsed.as_millis();
             detail(
@@ -791,9 +788,15 @@ pub(super) fn render_remote_host_row(
                         .child(crate::ui::text::EllipsizedLine::new(name.to_string())),
                 )
                 .child({
-                    let button = IconButton::new(
+                    let button = IconButton::glyph(
                         ElementId::Name(format!("remote-host-refresh-{name}").into()),
-                        "icons/refresh.svg",
+                        refresh_glyph(
+                            ElementId::Name(format!("remote-host-refresh-spin-{name}").into()),
+                            ButtonSize::Compact.icon_size().px(&theme),
+                            loading,
+                            theme.text_muted,
+                            theme,
+                        ),
                     )
                     .size(ButtonSize::Compact)
                     .tip(tr!("remote_sessions.refresh"))
@@ -808,7 +811,7 @@ pub(super) fn render_remote_host_row(
                             },
                         )
                     });
-                    if status_only || cursor {
+                    if status_only || cursor || loading {
                         button
                     } else {
                         follow_group(div(), "remote-host-row", Follow::Reveal)

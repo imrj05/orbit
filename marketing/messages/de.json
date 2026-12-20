@@ -619,6 +619,13 @@
       "reference": "Referenz {digest}"
     }
   },
+  "demo": {
+    "eyebrow": "In Aktion",
+    "title": "Eine echte Aufgabe, vom Prompt bis zur Commit-Nachricht.",
+    "copy": "pi findet einen Fehler im Checkout, ergänzt einen fehlschlagenden Test und behebt ihn. Danach wird der Diff geprüft und die Commit-Nachricht erstellt, alles im selben Fenster.",
+    "note": "Eine echte Aufnahme von Orbit. Der 15-sekündige Lauf des Agenten läuft mit 1,5-facher Geschwindigkeit, die Wartezeit auf die Commit-Nachricht ist gekürzt.",
+    "label": "Bildschirmaufnahme von Orbit ohne Ton: Eine Aufgabe wird eingegeben und gesendet, pi führt Befehle aus, ergänzt einen Test und behebt den Fehler, der Diff öffnet sich neben der Unterhaltung, und die Git-Seite erzeugt eine Commit-Nachricht."
+  },
   "tour": {
     "eyebrow": "Einblick in Orbit",
     "title": "Jede Oberfläche von pi in einem nativen Fenster.",

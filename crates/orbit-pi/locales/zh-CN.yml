@@ -2634,7 +2634,7 @@ git_accounts.repository_note: "远程主机和传输方式不能证明访问权�
 git_accounts.environment: "环境"
 git_accounts.environment_note: "只检查 Orbit 进程环境中的变量是否存在；终端环境可能不同。绝不会显示变量值。"
 settings.follow_up_suggestions: "后续建议"
-settings.follow_up_suggestions_hint: "在运行结束后建议下一条消息。会将最近的对话和工具输出发送到所选模型，可能产生额外费用。"
+settings.follow_up_suggestions_hint: "运行结束后，在空白输入框中建议下一条消息，按 Tab 键即可填入。会将最近的对话和工具输出发送到所选模型，可能产生额外费用。"
 settings.suggestions_model: "建议模型"
 settings.suggestions_model_hint: "用于后续建议的模型；默认使用当前会话的模型。"
 mcp.notice_next_step: "请修正上方条目后重试。"

@@ -78,6 +78,9 @@ fn spinning_icon(
     .into_any_element()
 }
 
+/// The refresh arrow. A button that carries it turns it while it works.
+pub(crate) const REFRESH_ICON: &str = "icons/refresh.svg";
+
 /// The app's one refresh affordance: the refresh glyph itself turning in
 /// place while `active`, rather than swapping to a different loader, so the
 /// control keeps its shape through the click. Active, it wears the accent —
@@ -95,10 +98,10 @@ pub(crate) fn refresh_glyph(
 ) -> AnyElement {
     let size: Pixels = size.into();
     if !active {
-        return icon("icons/refresh.svg", size, idle_color).into_any_element();
+        return icon(REFRESH_ICON, size, idle_color).into_any_element();
     }
     let svg = gpui::svg()
-        .path("icons/refresh.svg")
+        .path(REFRESH_ICON)
         .flex_none()
         .size(size)
         .text_color(theme.accent_text);

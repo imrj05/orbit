@@ -51,7 +51,7 @@ use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::chip::{ChipButton, ChipStyle};
 use crate::ui::confirm::ConfirmPrompt;
 use crate::ui::diff::{DiffGutter, DiffRow, DiffTone};
-use crate::ui::feedback::{empty_state_with_action, EmptyFill};
+use crate::ui::feedback::{empty_state_with_action, refresh_glyph, EmptyFill};
 use crate::ui::field::TextField;
 use crate::ui::popover::{dropdown_below, DropdownAlign};
 use crate::ui::popover::{popover_list, popover_picker, PopoverExt};
@@ -549,6 +549,10 @@ pub struct GitPanel {
     /// A fix-with-agent handoff is reading the run's logs.
     run_fix_busy: bool,
     runs_loading: bool,
+    /// The run whose failed jobs are being restarted right now.
+    run_rerunning: Option<u64>,
+    /// The busy pull request action is a rerun of its failed checks.
+    checks_rerunning: bool,
     runs_error: Option<String>,
     /// Every branch's runs instead of the current branch's.
     runs_all_branches: bool,
@@ -934,6 +938,8 @@ impl GitPanel {
             run_log: None,
             run_fix_busy: false,
             runs_loading: false,
+            run_rerunning: None,
+            checks_rerunning: false,
             runs_error: None,
             runs_all_branches: false,
             release_draft: false,
@@ -1663,6 +1669,12 @@ impl GitPanel {
         // The manual refresh re-probes `gh` (auth may have changed since).
         self.gh_probed = false;
         self.refresh_all(cx);
+        self.hold_refresh_arrow(cx);
+    }
+
+    /// Keep the refresh arrow turning for a moment after a click, so a read
+    /// that returns at once still shows it was asked for.
+    fn hold_refresh_arrow(&mut self, cx: &mut Context<Self>) {
         self.refresh_spin_until = Some(Instant::now() + REFRESH_FEEDBACK);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(REFRESH_FEEDBACK).await;
@@ -1692,6 +1704,14 @@ impl GitPanel {
             GitTab::Actions => self.runs_loading,
             GitTab::Stashes => false,
         }
+    }
+
+    /// Whether the top bar shows its own spinner. Never for a read the visible
+    /// Refresh button already reports: one wait gets one indicator.
+    fn header_spinner(&self) -> bool {
+        // The button is there only where the page is wide enough for it.
+        let refresh_shown = self.tab == GitTab::Actions && self.github_title_actions();
+        self.network_step.is_some() || (self.tab_loading() && !refresh_shown)
     }
 
     fn refresh_status(&mut self, cx: &mut Context<Self>) {
@@ -2144,6 +2164,7 @@ impl GitPanel {
             },
             cx,
         );
+        self.checks_rerunning = true;
     }
 
     /// Start an agent task that fixes the failing checks, seeded with the
@@ -2854,11 +2875,21 @@ impl GitPanel {
         );
     }
 
-    fn run_actions_op<F>(&mut self, work: F, cx: &mut Context<Self>)
+    ///
+    /// `rerun` names the run whose failed jobs are restarting, so its own arrow
+    /// turns until GitHub answers.
+    fn run_actions_op<F>(&mut self, rerun: Option<u64>, work: F, cx: &mut Context<Self>)
     where
         F: FnOnce() -> Result<String, String> + Send + 'static,
     {
-        self.spawn_data(cx, work, |panel, result, cx| {
+        if rerun.is_some() {
+            self.run_rerunning = rerun;
+            cx.notify();
+        }
+        self.spawn_data(cx, work, move |panel, result, cx| {
+            if rerun.is_some() && panel.run_rerunning == rerun {
+                panel.run_rerunning = None;
+            }
             match result {
                 Ok(note) => {
                     panel.clear_failure();
@@ -3278,7 +3309,7 @@ impl GitPanel {
                         &theme,
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
                             let Some(cwd) = this.cwd() else { return };
-                            this.run_actions_op(move || gh::cancel_run(&cwd, id), cx);
+                            this.run_actions_op(None, move || gh::cancel_run(&cwd, id), cx);
                         }),
                     ),
             );
@@ -3293,6 +3324,7 @@ impl GitPanel {
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
                             let Some(cwd) = this.cwd() else { return };
                             this.run_actions_op(
+                            Some(id),
                                 move || {
                                     gh::rerun_failed(&cwd, id)
                                         .map(|()| tr!("git_panel.checks_rerun_started"))
@@ -3640,14 +3672,15 @@ impl GitPanel {
                     .child(label),
             )
             .children((run.bucket() == gh::CheckBucket::Failed).then(|| {
-                row_button(
+                widgets::row_refresh_button(
                     format!("git-run-rerun-{id}"),
-                    "icons/refresh.svg",
+                    self.run_rerunning == Some(id),
                     "git_panel.checks_rerun_failed",
                     theme,
                     cx.listener(move |this, _: &ClickEvent, _, cx| {
                         let Some(cwd) = this.cwd() else { return };
                         this.run_actions_op(
+                            Some(id),
                             move || {
                                 gh::rerun_failed(&cwd, id)
                                     .map(|()| tr!("git_panel.checks_rerun_started"))
@@ -3665,7 +3698,7 @@ impl GitPanel {
                     theme,
                     cx.listener(move |this, _: &ClickEvent, _, cx| {
                         let Some(cwd) = this.cwd() else { return };
-                        this.run_actions_op(move || gh::cancel_run(&cwd, id), cx);
+                        this.run_actions_op(None, move || gh::cancel_run(&cwd, id), cx);
                     }),
                 )
             }))
@@ -4624,9 +4657,11 @@ impl GitPanel {
         F: FnOnce() -> Result<String, String> + Send + 'static,
     {
         self.pr_busy = true;
+        self.checks_rerunning = false;
         cx.notify();
         self.spawn_data(cx, work, |panel, result, cx| {
             panel.pr_busy = false;
+            panel.checks_rerunning = false;
             match result {
                 Ok(note) => {
                     panel.clear_failure();
@@ -7295,8 +7330,9 @@ impl GitPanel {
                     }),
             )
             // The refresh lives in "…" now; while a tab reads or an action
-            // talks to the remote, a quiet spinner says so.
-            .children((self.network_step.is_some() || self.tab_loading()).then(|| {
+            // talks to the remote, a quiet spinner says so. Actions has its own
+            // Refresh button, whose arrow turns instead.
+            .children(self.header_spinner().then(|| {
                 spinner(
                     "git-top-loading",
                     IconSize::Medium.px(&theme),
@@ -7366,10 +7402,13 @@ impl GitPanel {
                         Button::new("git-runs-refresh", ButtonVariant::Outline)
                             .icon("icons/refresh.svg")
                             .label(tr!("common.refresh"))
-                            .disabled(self.runs_loading)
+                            .loading(self.runs_loading || self.refresh_spin_until.is_some())
                             .on_click(
                                 &theme,
-                                cx.listener(|this, _: &ClickEvent, _, cx| this.refresh_runs(cx)),
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.refresh_runs(cx);
+                                    this.hold_refresh_arrow(cx);
+                                }),
                             ),
                     ),
                     _ => bar,
@@ -13553,7 +13592,13 @@ impl GitPanel {
                 .child(action_button(
                     "git-checks-rerun",
                     &tr!("git_panel.checks_rerun_failed"),
-                    Some(icon("icons/refresh.svg", size, theme.text_secondary).into_any_element()),
+                    Some(refresh_glyph(
+                        "git-checks-rerun-spin",
+                        size,
+                        self.checks_rerunning,
+                        theme.text_secondary,
+                        theme,
+                    )),
                     false,
                     self.pr_busy || !rerunnable || (wide && self.pr_detail.is_none()),
                     theme,
@@ -19951,6 +19996,30 @@ mod tests {
             self.0
                 .update(cx, |panel, cx| panel.top_bar_trailing(theme, cx))
         }
+    }
+
+    /// Actions shows a Refresh button, so its arrow reports the read; the other
+    /// tabs refresh from the "…" menu and keep the top bar's spinner.
+    #[gpui::test]
+    fn one_wait_gets_one_indicator(cx: &mut gpui::TestAppContext) {
+        let panel = cx.update(|cx| cx.new(GitPanel::new));
+        panel.update(cx, |panel, _| {
+            panel.gh_authenticated = true;
+            panel.page_width = px(1200.);
+            panel.runs_loading = true;
+            panel.issues_loading = true;
+            panel.tab = GitTab::Issues;
+            assert!(panel.header_spinner());
+            panel.tab = GitTab::Actions;
+            assert!(panel.tab_loading() && !panel.header_spinner());
+            // A narrow page has no Refresh button, so the spinner stays.
+            panel.page_width = px(900.);
+            assert!(panel.header_spinner());
+            panel.page_width = px(1200.);
+            // A fetch or push is not what that button reports.
+            panel.network_step = GitAction::Pull.first_step();
+            assert!(panel.header_spinner());
+        });
     }
 
     /// Issue #231: a running network action says what it is doing.

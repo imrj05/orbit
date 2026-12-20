@@ -14,6 +14,7 @@ use crate::ui::button::{Button, ButtonVariant, IconButton};
 use crate::ui::chip::{Badge, BadgeFill};
 use crate::ui::prelude::empty_state_glyph;
 use crate::ui::prelude::icon;
+use crate::ui::prelude::refresh_glyph;
 
 /// The color for a `git status` porcelain badge byte.
 pub fn status_color(badge: char, theme: Theme) -> Hsla {
@@ -96,6 +97,34 @@ pub fn row_button(
         .on_click(&theme, move |event, window, cx| {
             cx.stop_propagation();
             listener(event, window, cx);
+        })
+        .into_any_element()
+}
+
+/// A [`row_button`] wearing the refresh arrow, which turns while `active`. A
+/// click during that time does nothing: the request is already out.
+pub fn row_refresh_button(
+    id: impl Into<gpui::SharedString>,
+    active: bool,
+    tip_key: &'static str,
+    theme: Theme,
+    listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let id: gpui::SharedString = id.into();
+    let glyph = refresh_glyph(
+        gpui::ElementId::Name(format!("{id}-spin").into()),
+        ButtonSize::Default.icon_size().px(&theme),
+        active,
+        theme.text_muted,
+        theme,
+    );
+    IconButton::glyph(gpui::ElementId::Name(id), glyph)
+        .tip(tr!(tip_key))
+        .on_click(&theme, move |event, window, cx| {
+            cx.stop_propagation();
+            if !active {
+                listener(event, window, cx);
+            }
         })
         .into_any_element()
 }

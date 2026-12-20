@@ -1084,7 +1084,8 @@ impl OrbitApp {
             refresh_glyph(
                 "mcp-refresh-spin",
                 ButtonSize::Large.icon_size().px(&theme),
-                self.mcp.is_probing(),
+                // A test of one server turns that row's arrow, not this one.
+                self.mcp.is_probing() && self.mcp_test_target.is_none(),
                 theme.text_secondary,
                 theme,
             ),
@@ -1618,9 +1619,15 @@ impl OrbitApp {
                     this.clone(),
                     move |app, cx| app.mcp_toggle_server(name_toggle.clone(), cx),
                 ))
-                .child(mcp_icon_action(
+                .child(mcp_glyph_action(
                     format!("mcp-test-{name}"),
-                    "icons/refresh.svg",
+                    refresh_glyph(
+                        ElementId::Name(format!("mcp-test-spin-{name}").into()),
+                        IconSize::Medium.px(&theme),
+                        self.mcp_test_target.as_deref() == Some(name.as_str()),
+                        theme.text_muted,
+                        theme,
+                    ),
                     tr!("mcp.test_connection"),
                     theme,
                     this.clone(),
@@ -2914,6 +2921,19 @@ pub(super) fn mcp_icon_action(
     this: Entity<OrbitApp>,
     action: impl Fn(&mut OrbitApp, &mut Window, &mut Context<OrbitApp>) + 'static,
 ) -> AnyElement {
+    let glyph = icon(glyph_path, IconSize::Medium.px(&theme), theme.text_muted);
+    mcp_glyph_action(id, glyph.into_any_element(), tip, theme, this, action)
+}
+
+/// [`mcp_icon_action`] with a caller-built glyph, for one that turns.
+fn mcp_glyph_action(
+    id: String,
+    glyph: AnyElement,
+    tip: String,
+    theme: Theme,
+    this: Entity<OrbitApp>,
+    action: impl Fn(&mut OrbitApp, &mut Window, &mut Context<OrbitApp>) + 'static,
+) -> AnyElement {
     let action = std::rc::Rc::new(action);
         div()
             .id(ElementId::Name(id.into()))
@@ -2927,11 +2947,7 @@ pub(super) fn mcp_icon_action(
             .lift(&theme, Lift::state(&theme))
             .pressed()
     .tip(tip)
-    .child(icon(
-        glyph_path,
-        IconSize::Medium.px(&theme),
-        theme.text_muted,
-    ))
+    .child(glyph)
     .on_mouse_up(MouseButton::Left, move |_, window, cx| {
         this.update(cx, |app, cx| action(app, window, cx));
     })

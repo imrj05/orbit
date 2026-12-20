@@ -191,7 +191,7 @@ impl OrbitApp {
             self.git_panel.update(cx, |panel, cx| panel.refresh(cx));
             if self.remote.is_none() {
                 self.project_panel
-                    .update(cx, |panel, cx| panel.mark_stale(cx));
+                    .update(cx, |panel, cx| panel.workspace_changed(cx));
                 self.invalidate_index(false, cx);
                 if let Some(path) = self.file_viewer.read(cx).active_path() {
                     self.file_viewer
@@ -273,7 +273,7 @@ impl OrbitApp {
             }
             match event {
                 Event::AgentStart => {
-                    self.clear_follow_up_suggestions();
+                    self.clear_follow_up_suggestions(cx);
                     self.busy = true;
                 }
                 // An extension dialog blocks the run until the client answers.
@@ -1201,6 +1201,16 @@ impl OrbitApp {
             self.title_generation = None;
             cx.notify();
         }
+        // pi now stands on the branch with the newest messages; read them. A
+        // run that started meanwhile keeps its live transcript.
+        if success
+            && command == "prompt"
+            && self.branch_recovery.as_deref() == Some(id)
+            && !self.is_running()
+        {
+            self.send(CommandBody::GetMessages, "get_messages");
+            self.send(CommandBody::GetState, "get_state");
+        }
         // Error handling (docs #error-handling): a failed command carries an
         // `error` string. Surface it, unwind command-specific optimistic
         // state, and stop — success paths below assume `data` is valid.
@@ -1574,6 +1584,7 @@ impl OrbitApp {
                             .collect()
                     })
                     .unwrap_or_default();
+                self.recover_latest_branch();
                 // A `/` menu already open picks up the fresh command list.
                 self.sync_autocomplete(cx);
             }
@@ -1800,6 +1811,7 @@ impl OrbitApp {
         };
         self.input
             .update(cx, |input, cx| input.set_placeholder_key(key, cx));
+        self.sync_follow_up_suggestion(cx);
     }
 
     /// Post the "turn finished" notification for a settle and leave the

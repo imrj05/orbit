@@ -2634,7 +2634,7 @@ git_accounts.repository_note: "リモートのホストと通信方式はアク�
 git_accounts.environment: "環境"
 git_accounts.environment_note: "変数の有無は Orbit プロセスの環境のみを示します。ターミナルとは異なる場合があります。値は表示しません。"
 settings.follow_up_suggestions: "フォローアップ候補"
-settings.follow_up_suggestions_hint: "実行後に次のメッセージを提案します。直近の会話とツール出力を選択したモデルに送信するため、追加料金が発生する場合があります。"
+settings.follow_up_suggestions_hint: "実行後、空の入力欄に次のメッセージを提案します。Tab キーで入力できます。直近の会話とツール出力を選択したモデルに送信するため、追加料金が発生する場合があります。"
 settings.suggestions_model: "提案モデル"
 settings.suggestions_model_hint: "フォローアップ候補に使用するモデル。既定ではアクティブなセッションのモデルを使用します。"
 mcp.notice_next_step: "上のエントリーを修正してから再試行してください。"

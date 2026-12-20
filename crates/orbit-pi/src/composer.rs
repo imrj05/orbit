@@ -174,6 +174,10 @@ pub struct ComposerInput {
     /// Named `%{…}` values substituted into [`Self::placeholder_key`] at paint
     /// time. Empty for keys without interpolation.
     placeholder_vars: Vec<(SharedString, SharedString)>,
+    /// A suggested next message, painted in the placeholder's place and ink
+    /// while the field is empty. It is not content: nothing sends or copies it
+    /// until the app inserts it. See [`Self::set_suggestion`].
+    suggestion: Option<SharedString>,
     /// Element id used in `render`. Defaults to `composer-input`; form
     /// fields override it so several inputs can coexist as siblings.
     element_id: SharedString,
@@ -314,6 +318,7 @@ impl ComposerInput {
             placeholder: "".into(),
             placeholder_key: None,
             placeholder_vars: Vec::new(),
+            suggestion: None,
             element_id: "composer-input".into(),
             key_context: "Composer".into(),
             selected_range: 0..0,
@@ -406,10 +411,36 @@ impl ComposerInput {
         cx.notify();
     }
 
-    /// The placeholder text to paint in the current locale. Keyed and literal
-    /// placeholders both converge here so the paint path and tests share one
-    /// implementation.
+    /// Offer `suggestion` in the empty field, or take the offer back. A no-op
+    /// when unchanged, so the heartbeat can call it every tick.
+    pub fn set_suggestion(&mut self, suggestion: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.suggestion != suggestion {
+            self.suggestion = suggestion;
+            cx.notify();
+        }
+    }
+
+    /// Height of one painted text row, for a control that sits beside the first
+    /// line and centres on it.
+    pub fn line_height(&self) -> Pixels {
+        self.last_line_height
+    }
+
+    /// The suggestion on screen right now: typing hides it, and emptying the
+    /// field brings it back.
+    pub fn visible_suggestion(&self) -> Option<SharedString> {
+        (self.content.is_empty() && !self.composing)
+            .then(|| self.suggestion.clone())
+            .flatten()
+    }
+
+    /// The placeholder text to paint in the current locale. A suggestion, a
+    /// key and a literal all converge here so the paint path and tests share
+    /// one implementation.
     pub(crate) fn resolved_placeholder(&self) -> SharedString {
+        if let Some(suggestion) = self.visible_suggestion() {
+            return suggestion;
+        }
         resolve_placeholder(
             self.placeholder_key.as_ref().map(|key| key.as_ref()),
             &self.placeholder,

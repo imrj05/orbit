@@ -1736,7 +1736,7 @@ impl Render for OrbitApp {
                                                         )
                                                         .children(self.annotations_row(composer_theme.for_floating(), cx))
                                                         .children(self.attachments_row(composer_theme.for_floating(), cx))
-                                                        .child(self.input.clone())
+                                                        .child(self.composer_field(composer_theme.for_floating(), cx))
                                                         .child(self.composer_row(
                                                             composer_theme.for_floating(),
                                                             composer_compact,
@@ -2264,6 +2264,10 @@ fn extension_widget_surface(el: gpui::Div, theme: &Theme) -> gpui::Div {
     el.floating_card_surface(theme, theme.hairline(), theme.code_bg)
 }
 
+/// The widget key the bundled suggestions extension reports under. The composer
+/// draws it as ghost text, so it never becomes a widget card.
+const FOLLOW_UP_WIDGET: &str = "orbit-follow-up-suggestions";
+
 impl OrbitApp {
     /// The extension widgets placed above the composer, if any.
     pub(super) fn extension_widgets_above(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -2287,6 +2291,8 @@ impl OrbitApp {
             .extension_widgets
             .iter()
             .filter(|widget| widget.placement == placement && !widget.lines.is_empty())
+            // Drawn inside the empty composer, not as a card around it.
+            .filter(|widget| widget.key != FOLLOW_UP_WIDGET)
             .collect();
         if items.is_empty() {
             return None;
@@ -2299,125 +2305,6 @@ impl OrbitApp {
             .flex_col()
             .gap(DynamicSpacing::Base06.px(&theme));
         for widget in items {
-            if widget.key == "orbit-follow-up-suggestions" {
-                if !self.suggestions.enabled
-                    || self.busy
-                    || !self.input.read(cx).text().is_empty()
-                    || self.attachment_slots_used() > 0
-                    || !self.annotations.is_empty()
-                {
-                    continue;
-                }
-                let Some(payload) = widget
-                    .lines
-                    .first()
-                    .and_then(|line| serde_json::from_str::<Value>(line).ok())
-                else {
-                    continue;
-                };
-                if payload.get("mode").and_then(Value::as_str) != Some(self.access_mode.as_wire())
-                    || payload.get("workflow").and_then(Value::as_str)
-                        != Some(self.workflow_mode.as_wire())
-                {
-                    continue;
-                }
-                let Some(suggestions) = payload.get("suggestions").and_then(Value::as_array) else {
-                    continue;
-                };
-                // One row of chips, side by side: a suggestion is a prompt
-                // the user scans and picks, not something to read in place.
-                let mut list = div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_row()
-                    .gap(DynamicSpacing::Base04.px(&theme));
-                let mut count = 0;
-                for (index, suggestion) in suggestions.iter().take(3).enumerate() {
-                    let Some(text) = suggestion
-                        .as_str()
-                        .filter(|text| !text.is_empty() && text.len() <= 180)
-                    else {
-                        continue;
-                    };
-                    let text = text.to_owned();
-                    let selected = text.clone();
-                    let keyboard_text = text.clone();
-                    count += 1;
-                    list = list.child(
-                        div()
-                            .id(ElementId::Name(format!("suggestion-{index}").into()))
-                            .debug_selector(move || format!("follow-up-suggestion-{index}"))
-                            .focusable()
-                            .on_key_down(cx.listener(
-                                move |app, event: &gpui::KeyDownEvent, window, cx| {
-                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                        cx.stop_propagation();
-                                        app.insert_suggestion(&keyboard_text, window, cx);
-                                    }
-                                },
-                            ))
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .px(DynamicSpacing::Base08.px(&theme))
-                            .py(DynamicSpacing::Base04.px(&theme))
-                            .rounded(panel::RADIUS.px(&theme))
-                            .border_1()
-                            .border_color(theme.hairline())
-                            .text_size(TextSize::Small.px(&theme))
-                            .text_color(theme.text_secondary)
-                            .tip(text.clone())
-                            .cursor_pointer()
-                            .lift(&theme, Lift::overlay(&theme))
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                app.insert_suggestion(&selected, window, cx);
-                            }))
-                            // The chip shows the start of the suggestion;
-                            // the complete text stays on hover, and the
-                            // suggestion is inserted unchanged on activation.
-                            .child(
-                                div()
-                                    .debug_selector(move || format!("follow-up-text-{index}"))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(text),
-                            ),
-                    );
-                }
-                if count > 0 {
-                    let close = IconButton::new("dismiss-follow-up-suggestions", "icons/x.svg")
-                        .size(ButtonSize::Compact)
-                        .variant(IconButtonVariant::Glass)
-                        .tip(tr!("common.dismiss"))
-                        .render(&theme)
-                        .debug_selector(|| "dismiss-follow-up-suggestions".to_string())
-                        .focusable()
-                        .on_key_down(cx.listener(|app, event: &gpui::KeyDownEvent, window, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                cx.stop_propagation();
-                                app.dismiss_suggestions(window, cx);
-                            }
-                        }))
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            app.dismiss_suggestions(window, cx);
-                        }));
-                    column = column.child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_start()
-                            .gap(DynamicSpacing::Base04.px(&theme))
-                            .pb(DynamicSpacing::Base04.px(&theme))
-                            .child(list)
-                            .child(close),
-                    );
-                }
-                continue;
-            }
             let selector = format!("ext-widget-{}", widget.key);
             let mut card = extension_widget_surface(div(), &theme)
                 .id(ElementId::Name(selector.clone().into()))
@@ -2443,36 +2330,119 @@ impl OrbitApp {
         Some(column.into_any_element())
     }
 
-    /// Drop the follow-up suggestion chips. Every path that changes what they
-    /// were generated for (a new run, a mode switch, a settings toggle) calls
-    /// this, so the key lives here alone.
-    pub(super) fn clear_follow_up_suggestions(&mut self) {
-        self.extension_widgets
-            .retain(|widget| widget.key != "orbit-follow-up-suggestions");
+    /// The next message the suggestions extension offers for this session, or
+    /// `None` once anything it was generated for has changed: the setting, a
+    /// live run, the access or workflow mode, or what is already attached.
+    fn follow_up_suggestion(&self) -> Option<SharedString> {
+        if !self.suggestions.enabled
+            || self.busy
+            || self.is_running()
+            || self.attachment_slots_used() > 0
+            || !self.annotations.is_empty()
+        {
+            return None;
+        }
+        let line = self
+            .extension_widgets
+            .iter()
+            .find(|widget| widget.key == FOLLOW_UP_WIDGET)?
+            .lines
+            .first()?;
+        let payload = serde_json::from_str::<Value>(line).ok()?;
+        if payload.get("mode").and_then(Value::as_str) != Some(self.access_mode.as_wire())
+            || payload.get("workflow").and_then(Value::as_str) != Some(self.workflow_mode.as_wire())
+        {
+            return None;
+        }
+        payload
+            .get("suggestions")?
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|text| !text.trim().is_empty() && text.chars().count() <= 180)
+            .map(|text| SharedString::from(text.to_owned()))
     }
 
-    pub(super) fn dismiss_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_follow_up_suggestions();
+    /// Hand the current suggestion to the composer, which paints it in place
+    /// of its placeholder while it is empty.
+    pub(super) fn sync_follow_up_suggestion(&mut self, cx: &mut Context<Self>) {
+        let suggestion = self.follow_up_suggestion();
+        self.input
+            .update(cx, |input, cx| input.set_suggestion(suggestion, cx));
+    }
+
+    /// Drop the follow-up suggestion. Every path that changes what it was
+    /// generated for (a new run, a mode switch, a settings toggle) calls this,
+    /// so the key lives here alone.
+    pub(super) fn clear_follow_up_suggestions(&mut self, cx: &mut Context<Self>) {
+        self.extension_widgets
+            .retain(|widget| widget.key != FOLLOW_UP_WIDGET);
+        self.input
+            .update(cx, |input, cx| input.set_suggestion(None, cx));
+    }
+
+    /// Escape takes the offer back, leaving the ordinary placeholder. Returns
+    /// whether there was one to dismiss.
+    pub(super) fn dismiss_follow_up_suggestion(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.input.read(cx).visible_suggestion().is_none() {
+            return false;
+        }
+        self.clear_follow_up_suggestions(cx);
+        cx.notify();
+        true
+    }
+
+    /// Write the suggestion into the composer as an ordinary, undoable edit.
+    /// It is never sent from here. Returns whether there was one to accept.
+    pub(super) fn accept_follow_up_suggestion(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // The heartbeat may not have caught up with a mode switch yet.
+        self.sync_follow_up_suggestion(cx);
+        let Some(text) = self.input.read(cx).visible_suggestion() else {
+            return false;
+        };
+        self.clear_follow_up_suggestions(cx);
+        self.input
+            .update(cx, |input, cx| input.insert_at_caret(&text, cx));
         window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
+        true
     }
 
-    fn insert_suggestion(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.suggestions.enabled
-            && !self.busy
-            && self.input.read(cx).text().is_empty()
-            && self.attachment_slots_used() == 0
-            && self.annotations.is_empty()
-            && self
-                .extension_widgets
-                .iter()
-                .any(|widget| widget.key == "orbit-follow-up-suggestions")
-        {
-            self.input.update(cx, |input, cx| input.set_text(text, cx));
-            self.clear_follow_up_suggestions();
-            window.focus(&self.input.read(cx).focus_handle(cx), cx);
-            cx.notify();
-        }
+    /// The composer's text field, with a Tab keycap after it while it offers a
+    /// suggestion. The cap names the key and is the pointer's way to accept.
+    fn composer_field(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let input = self.input.read(cx);
+        let hint = input.visible_suggestion().map(|_| {
+            let cap = div()
+                .id("accept-follow-up-suggestion")
+                .debug_selector(|| "accept-follow-up-suggestion".to_string())
+                .rounded(Radius::Small.px(&theme))
+                .cursor_pointer()
+                .tip(tr!("shortcut.accept"))
+                .lift(&theme, Lift::overlay(&theme))
+                .on_click(cx.listener(|app, _, window, cx| {
+                    app.accept_follow_up_suggestion(window, cx);
+                }))
+                .child(kbd_shortcut(platform::shortcuts::ACCEPT, &theme));
+            // Centred on the first line, however many the suggestion takes.
+            div()
+                .flex_none()
+                .h(input.line_height())
+                .flex()
+                .items_center()
+                .child(cap)
+        });
+        div()
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(DynamicSpacing::Base08.px(&theme))
+            .child(self.input.clone())
+            .children(hint)
     }
 
     /// Composer controls: access and workflow stay visible at every width.

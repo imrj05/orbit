@@ -420,3 +420,57 @@ test("a foreign App_Screenshot beside Orbit's app_screenshot is blocked in Plan"
     else process.env.ORBIT_COMPUTER_USE_EXTENSION = saved;
   }
 });
+
+/** pi's session manager as far as the tree goes: an in-memory leaf over an
+ *  append-only file whose last line becomes the leaf when it is opened. */
+function openSession(file) {
+  const entries = fs.readFileSync(file, "utf8").trim().split("\n").map(JSON.parse)
+    .filter((entry) => entry.type !== "session");
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  let leafId = entries.at(-1)?.id ?? null;
+  return {
+    getSessionId: () => "s1",
+    getSessionFile: () => file,
+    getEntry: (id) => byId.get(id),
+    append(entry) {
+      const id = `e${fs.readFileSync(file, "utf8").split("\n").length}`;
+      const full = { ...entry, id, parentId: leafId };
+      byId.set(id, full);
+      leafId = id;
+      fs.appendFileSync(file, `${JSON.stringify(full)}\n`);
+    },
+    getBranch() {
+      const out = [];
+      for (let entry = byId.get(leafId); entry; entry = byId.get(entry.parentId)) out.unshift(entry);
+      return out;
+    },
+  };
+}
+
+test("a process that opened a running session records its mode without hiding the answer", () => {
+  writeStore({ s1: "plan" });
+  const file = path.join(home, "session.jsonl");
+  fs.writeFileSync(file, '{"type":"session","id":"s1"}\n');
+  const first = openSession(file);
+  first.append({ type: "message", message: { role: "user", content: "question" } });
+  const second = openSession(file);
+  // The run finishes while the second process is still booting.
+  first.append({ type: "message", message: { role: "assistant", content: "final answer" } });
+
+  const pi = fakePi();
+  pi.appendEntry = (customType, data) => second.append({ type: "custom", customType, data });
+  activate(pi);
+  const ctx = { hasUI: true, sessionManager: second };
+  pi.fire("session_start", {}, ctx);
+
+  const texts = openSession(file).getBranch().map((entry) => entry.message?.content);
+  assert.deepEqual(texts, ["question", "final answer"]);
+  assert.deepEqual(pi.state.tools, ["read", "bash", "grep"], "Plan still applies");
+
+  // A prompt sent here branches the session anyway, so the mode is recorded
+  // with it: a resumed session must still know it was scoped read-only.
+  pi.fire("before_agent_start", {}, ctx);
+  pi.fire("before_agent_start", {}, ctx);
+  const modes = second.getBranch().filter((entry) => entry.customType === "orbit:workflow");
+  assert.deepEqual(modes.map((entry) => entry.data.mode), ["plan"]);
+});

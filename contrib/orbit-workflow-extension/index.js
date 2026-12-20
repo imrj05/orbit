@@ -67,6 +67,60 @@ function branchEntries(ctx) {
   }
 }
 
+/** The last line of `file`, read from its end: session files reach many MB. */
+function lastLine(file) {
+  const fd = fs.openSync(file, "r");
+  try {
+    let start = fs.fstatSync(fd).size;
+    let tail = Buffer.alloc(0);
+    while (start > 0) {
+      const chunk = Buffer.alloc(Math.min(start, Math.max(tail.length, 64 * 1024)));
+      start -= chunk.length;
+      fs.readSync(fd, chunk, 0, chunk.length, start);
+      tail = Buffer.concat([chunk, tail]);
+      // The final byte is the newline that ends the last line.
+      const newline = tail.lastIndexOf("\n", -2);
+      if (newline >= 0) return tail.toString("utf8", newline + 1).trim();
+    }
+    return tail.toString("utf8").trim();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Whether another pi process has written to this session since this one last
+ * did: the file ends in an entry this process has never seen.
+ *
+ * pi keeps the branch tip in memory and appends without reading the file, but
+ * opening a session takes the file's last line as the tip. So with a session
+ * open in two processes (two Orbit instances, say), an entry appended here
+ * would hang off the older tip and, as the new last line, hide the messages
+ * the other process wrote. A rewind is not that: the last line is still known.
+ *
+ * The quota extension carries the same check; each is installed on its own.
+ */
+export function sessionMovedOn(ctx) {
+  const manager = ctx?.sessionManager;
+  const file = manager?.getSessionFile?.();
+  if (!file) return false;
+  let line;
+  try {
+    line = lastLine(file);
+  } catch (error) {
+    // pi creates the file with the first reply; until then nobody else has it.
+    return error?.code !== "ENOENT";
+  }
+  if (!line) return false;
+  let entry;
+  try {
+    entry = JSON.parse(line);
+  } catch {
+    return true; // The other process is mid-write.
+  }
+  return entry.type !== "session" && !manager.getEntry(entry.id);
+}
+
 /** The newest custom entry of `customType` in `entries`, or `undefined`. */
 export function lastCustom(entries, customType) {
   for (let i = entries.length - 1; i >= 0; i -= 1) {
@@ -177,8 +231,11 @@ export default function activate(pi) {
    * active, so `edit`/`write` are gone with nothing in memory to restore. The
    * session's own `orbit:workflow` entry says this extension took them away,
    * which is what lets Build put them back (issue #109).
+   *
+   * `record: false` applies the mode without writing that entry; the next call
+   * that may record it does.
    */
-  function applyMode(mode, entries) {
+  function applyMode(mode, entries, { record = true } = {}) {
     let current;
     try {
       current = pi.getActiveTools();
@@ -198,7 +255,7 @@ export default function activate(pi) {
     } catch {
       // A tool-set change is best-effort; the tool_call hook still blocks.
     }
-    if (mode !== appliedMode) {
+    if (record && mode !== appliedMode) {
       appliedMode = mode;
       try {
         pi.appendEntry(WORKFLOW_ENTRY_TYPE, { mode });
@@ -209,7 +266,12 @@ export default function activate(pi) {
   }
 
   pi.on("session_start", (_event, ctx) => {
-    applyMode(resolveMode(ctx, branchEntries(ctx)), branchEntries(ctx));
+    // Opening a session must not hide what another process is writing to it.
+    // A prompt sent from here branches the session itself, so the mode is
+    // recorded then, in `before_agent_start`.
+    applyMode(resolveMode(ctx, branchEntries(ctx)), branchEntries(ctx), {
+      record: !sessionMovedOn(ctx),
+    });
   });
 
   pi.on("before_agent_start", (_event, ctx) => {

@@ -1920,3 +1920,72 @@ fn a_pending_fork_refuses_rename_and_title_generation(cx: &mut gpui::TestAppCont
     );
     assert!(!commands.contains("/generate-title"), "{commands}");
 }
+
+/// A session an older Orbit forked lists the recovery command: Orbit runs it
+/// once, keeps it out of the `/` menu, and rereads the messages pi now shows.
+#[gpui::test]
+fn opening_a_session_with_hidden_messages_brings_them_back(cx: &mut gpui::TestAppContext) {
+    fn list(names: &[&str]) -> Value {
+        let commands: Vec<_> = names
+            .iter()
+            .map(|name| serde_json::json!({"name": name, "source": "extension"}))
+            .collect();
+        serde_json::json!({ "commands": commands })
+    }
+    fn respond(
+        app: &mut OrbitApp,
+        command: &str,
+        data: Value,
+        id: &str,
+        cx: &mut gpui::Context<OrbitApp>,
+    ) {
+        app.on_response(command, true, Some(&data), None, id, &mut false, cx);
+    }
+
+    let fake = FakePi::start();
+    let app = test_app(cx);
+    let cx = cx.add_empty_window();
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            adopt_fake_pi(app, &fake);
+            respond(app, "get_commands", list(&["generate-title"]), "c0", cx);
+            assert!(
+                app.branch_recovery.is_none(),
+                "an ordinary session is left alone"
+            );
+
+            for id in ["c1", "c2"] {
+                let commands = list(&["generate-title", "orbit-show-latest"]);
+                respond(app, "get_commands", commands, id, cx);
+                assert_eq!(
+                    app.slash_commands.len(),
+                    1,
+                    "not offered in the `/` menu"
+                );
+            }
+        });
+    });
+    pump_until(&app, cx, |_| fake.commands().contains("/orbit-show-latest"));
+    assert!(
+        !fake.commands().contains("get_messages"),
+        "not before pi has moved"
+    );
+
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let id = app
+                .branch_recovery
+                .clone()
+                .expect("the command is tracked");
+            let handled = serde_json::json!({"disposition": "handled"});
+            respond(app, "prompt", handled, &id, cx);
+        });
+    });
+    pump_until(&app, cx, |app| app.transcript.message_count() == 6);
+    let commands = fake.commands();
+    assert_eq!(
+        commands.matches("/orbit-show-latest").count(),
+        1,
+        "{commands}"
+    );
+}

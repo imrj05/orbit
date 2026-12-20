@@ -195,3 +195,54 @@ fn a_retyped_query_is_served_from_the_memo(cx: &mut gpui::TestAppContext) {
     });
     let _ = fs::remove_dir_all(&root);
 }
+
+/// A walk slower than the rebuild interval must not be joined by another. On a
+/// workspace as large as a home folder every file save started one more walk
+/// beside the ones still running, each holding its own copy of the tree.
+#[gpui::test]
+fn changes_during_a_walk_never_start_a_second_one(cx: &mut gpui::TestAppContext) {
+    let root = workspace("overlap", &["alpha.rs"]);
+    let app = app(cx);
+    open_workspace(&app, cx, &root);
+    // The executor has not run, so the first walk is still in flight.
+    let walks = app.update(cx, |app, cx| {
+        let first = app.mention_index_generation;
+        for _ in 0..20 {
+            // The throttle window has passed and the menu is asking.
+            app.mention_index_due = Some(Instant::now() - Duration::from_secs(1));
+            app.invalidate_index(false, cx);
+            app.at_paths("alpha", cx);
+        }
+        app.mention_index_generation - first
+    });
+    assert_eq!(walks, 0, "{walks} more walks started beside the first");
+
+    // Nothing is lost: the change made meanwhile is in the next menu.
+    fs::write(root.join("beta.rs"), "").expect("create beta");
+    app.update(cx, |app, cx| app.invalidate_index(true, cx));
+    wait_for_entry(&app, cx, "beta", "beta.rs");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// With no `@` menu open nobody reads the index, so a background file change
+/// only marks it stale. The next `@` is what pays for the walk.
+#[gpui::test]
+fn a_background_change_walks_nothing_until_the_menu_asks(cx: &mut gpui::TestAppContext) {
+    let root = workspace("lazy", &["alpha.rs"]);
+    let app = app(cx);
+    open_workspace(&app, cx, &root);
+    wait_for_entry(&app, cx, "alpha", "alpha.rs");
+
+    fs::write(root.join("beta.rs"), "").expect("create beta");
+    app.update(cx, |app, cx| {
+        app.mention_index_due = Some(Instant::now() - Duration::from_secs(1));
+        let before = app.mention_index_generation;
+        app.invalidate_index(false, cx);
+        assert_eq!(
+            app.mention_index_generation, before,
+            "an idle app must not walk the workspace"
+        );
+    });
+    wait_for_entry(&app, cx, "beta", "beta.rs");
+    let _ = fs::remove_dir_all(&root);
+}
