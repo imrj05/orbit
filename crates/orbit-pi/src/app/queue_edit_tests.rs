@@ -474,3 +474,60 @@ fn a_shifted_message_reanchors_instead_of_closing(cx: &mut gpui::TestAppContext)
         });
     });
 }
+
+#[gpui::test]
+fn queued_follow_ups_render_until_consumed_without_inventing_turns(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
+    let fake = LoggingPi::start("inline-clear");
+    let size = gpui::size(px(960.), px(820.));
+    cx.simulate_resize(size);
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), size, |_, _| {
+            app.clone().into_element()
+        });
+    };
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            for dependency in &mut app.deps {
+                dependency.installed = true;
+            }
+            app.setup_open = false;
+            app.layout_restored = true;
+            app.sidebar_visible = false;
+            app.current_workspace = Some(std::env::temp_dir());
+            let client =
+                PiClient::spawn_with_bin(fake.bin.to_str().unwrap(), &fake.dir, None).unwrap();
+            app.adopt_client(client);
+            app.busy = true;
+            app.transcript.append_user_message("first", vec![]);
+            app.queue = queue(&["steer"], &["next"]);
+            assert_eq!(app.queued_transcript_rows(cx).unwrap().previews, ["next"]);
+            cx.notify();
+        });
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("queued-follow-up-0").is_some());
+    assert!(cx.debug_bounds("queued-follow-up-1").is_none());
+    let clear = cx.debug_bounds("transcript-clear-queue").unwrap().center();
+    cx.simulate_mouse_move(clear, None, gpui::Modifiers::none());
+    cx.simulate_click(clear, gpui::Modifiers::none());
+    assert!(wire_types(&fake.wait_for(1)).contains(&"clear_queue".to_string()));
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            assert_eq!(app.transcript.user_turn_texts(), ["first"]);
+            app.queue.follow_up.clear();
+            app.transcript.load_from(&serde_json::json!({"messages":[
+                {"role":"user","content":"first"},
+                {"role":"assistant","content":"done"},
+                {"role":"user","content":"next"}
+            ]}));
+            cx.notify();
+        });
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("queued-follow-up-0").is_none());
+    cx.update(|_, cx| {
+        assert_eq!(app.read(cx).transcript.user_turn_texts(), ["first", "next"]);
+    });
+}

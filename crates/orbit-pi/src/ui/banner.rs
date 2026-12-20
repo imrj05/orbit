@@ -6,6 +6,7 @@
 //! detail → next step → action). The tone picks the glyph and the tint; the
 //! caller supplies localized text and the action, and keeps any outer margin.
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     div, AnyElement, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     SharedString, Styled,
@@ -217,16 +218,21 @@ impl Banner {
     }
 
     pub(crate) fn render(self, theme: &Theme) -> AnyElement {
-        self.render_card(theme, false)
+        self.render_card(theme, false, true)
     }
 
     /// A notice among settings rows, with its glyph and action centred on
     /// the shorter text stack.
     pub(crate) fn render_compact(self, theme: &Theme) -> AnyElement {
-        self.render_card(theme, true)
+        self.render_card(theme, true, true)
     }
 
-    fn render_card(self, theme: &Theme, compact: bool) -> AnyElement {
+    /// The enclosing composer layer already supplies the surface and border.
+    pub(crate) fn render_content(self, theme: &Theme) -> AnyElement {
+        self.render_card(theme, false, false)
+    }
+
+    fn render_card(self, theme: &Theme, compact: bool, framed: bool) -> AnyElement {
         let (padding, gap, title_size) = if compact {
             (DynamicSpacing::Base08, DynamicSpacing::Base02, TextSize::Small)
         } else {
@@ -251,10 +257,12 @@ impl Banner {
         let card = div()
             .w_full()
             .min_w_0()
-            .bg(fill)
-            .border_1()
-            .border_color(border)
-            .rounded(panel::RADIUS.px(&theme))
+            .when(framed, |el| {
+                el.bg(fill)
+                    .border_1()
+                    .border_color(border)
+                    .rounded(panel::RADIUS.px(&theme))
+            })
             .px(DynamicSpacing::Base12.px(&theme))
             .py(padding.px(&theme))
             .flex();

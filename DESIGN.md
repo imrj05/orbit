@@ -694,9 +694,13 @@ these pages. Without wallpaper, light palettes and reduced-transparency or
 unsupported renderers keep an opaque board. The page beneath stays opaque
 without full-window glass.
 
-Queue, run-status, approval and inline-question cards above the composer use
-the shared floating-card treatment and keep their existing semantic edges, and so
-do extension widget cards above or below it. A card or chip inside the frosted composer
+The composer and its notices share both edges and the same corner radius.
+Each active notice has a rounded top, a hairline and the floating material.
+The next card overlaps one composer radius of empty padding, leaving the
+previous card's controls exposed. Queue rows share a card. Questions and
+permissions sit closer to the input than queued work. Errors and widgets
+above the editor join the stack. Widgets below it retain their own frame.
+A card or chip inside the frosted composer
 (a quote card, an attachment chip) adds no blur of its own: its face is a wash from the composer's
 floating-scoped theme, so the composer's frost shows through it. The composer's
 toolbar controls take that theme too, so their hover and open washes are ink on the

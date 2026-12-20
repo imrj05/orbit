@@ -668,8 +668,13 @@ fn queued_messages_survive_a_switch_away_and_back(cx: &mut gpui::TestAppContext)
                 "the target shows its own (empty) queue"
             );
             assert!(!app.queue_images.blocks_rebuild());
+            assert!(app.queued_transcript_rows(cx).is_none());
 
             app.switch_to_session(running_session.clone(), true, cx);
+            assert_eq!(
+                app.queued_transcript_rows(cx).unwrap().previews,
+                ["summarize when done"]
+            );
             assert_eq!(
                 app.queue.follow_up,
                 vec!["summarize when done".to_string()],

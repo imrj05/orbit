@@ -74,6 +74,7 @@ slots; catalog additions/removals can reassign them):
 - **Suggested next message** — after a run, the empty composer can show a likely next message in grey. Press Tab to write it in, then edit or send it; typing hides it and Esc dismisses it. Off by default (Settings → Agent → Follow-up suggestions), because each suggestion is an extra model request
 - **Spelling marks in the composer** — misspelled words get a wavy underline once you pause typing, the way a native text view marks them, and right-clicking one offers the checker's suggestions plus **Learn spelling** (Settings → Agent → Check spelling turns it off). The checker skips what is not prose: fenced and inline code, paths, identifiers, commands and `@`-mentions, so a prompt is only marked where it reads as English. No auto-correction, and no grammar checking — a prompt is mostly imperatives and code, which Apple's grammar checker flags even when it is right. macOS only
 - Compact hints immediately left of the context-window indicator show both sending modes while the agent is working. Steering takes effect after the current response and tools finish; idle Enter sends normally, and Shift+Enter inserts a new line
+- **Composer cards** stack above the input, with permission requests and questions closest to it. Queued follow-ups also appear at the end of the transcript until pi takes them. **Clear queue** removes all pending follow-ups and steering messages. Steering stays in the composer.
 - **Edit queued messages, or send one now** — the queue bar above the composer gives every pending steer and follow-up its own **Edit** (inline field, ⏎ saves, Esc cancels) and **Send now**, which moves that message to the front of the steering lane so pi delivers it before the next model call. If the queue may contain images, Orbit leaves it untouched: pi returns queued text but not the attachments needed to rebuild it.
 - **Workflow modes** — scope a session to **Plan**, **Build**, or **Ask**: Plan and Ask are read-only (write tools disabled, bash gated), so you can explore and plan before switching to Build
 - GPU-rendered transcript — virtualized so cost is independent of message count, with stick-to-latest streaming and coalesced commits
@@ -276,7 +277,7 @@ for shipped work.
 
 | Issue | Area | Planned work |
 | --- | --- | --- |
-| [#145](https://github.com/imrj05/orbit/issues/145) | Transcript | Show queued follow-ups in the transcript when a run ends. |
+| [#145](https://github.com/imrj05/orbit/issues/145) | Transcript | Show queued follow-ups inline until pi takes them (pending review). |
 | [#146](https://github.com/imrj05/orbit/issues/146) | Composer | Show context usage and warn before sending oversized requests. |
 | [#148](https://github.com/imrj05/orbit/issues/148) | Explorer | Add quick-open, directory folding and a sticky parent path to Explorer. |
 | [#149](https://github.com/imrj05/orbit/issues/149) | Performance | Measure and publish a baseline for transcript scrolling performance. |

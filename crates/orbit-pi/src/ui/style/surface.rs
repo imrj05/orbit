@@ -58,16 +58,17 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
             .bg(theme.floating_fill(base))
     }
 
-    /// The tray layered onto the composer's top edge: its own raised surface
-    /// (`surface_elevated` under the floating material, so it reads as a
-    /// layer distinct from the composer's fill), rounded at the top, and open
-    /// at the bottom, where it sits on the composer's top border instead of
-    /// drawing one of its own. The caller insets it by the composer's corner
-    /// so its square bottom corners land on the composer's straight edge.
-    fn composer_tray(self, theme: &Theme) -> Self {
-        let radius = crate::theme::tokens::panel::RADIUS.px(theme);
+    /// Extend the empty foot behind the next rounded card. The matching
+    /// negative margin keeps controls above the overlap at every density.
+    fn composer_layer(self, theme: &Theme, base: Hsla) -> Self {
+        let radius = crate::theme::tokens::input::composer_radius(theme);
         let edge = theme.hairline();
-        let el = self.relative().rounded_t(radius);
+        let el = self
+            .relative()
+            .w_full()
+            .rounded_t(radius)
+            .pb(radius)
+            .mb(-radius);
         let el = match theme.floating_glass_sigma() {
             // The border channel carries the blur request, so the visible
             // edge is an overlay: top and sides only.
@@ -86,7 +87,7 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
                 ),
             None => el.border_t_1().border_l_1().border_r_1().border_color(edge),
         };
-        el.bg(theme.floating_fill(theme.surface_elevated))
+        el.bg(theme.floating_fill(base))
     }
 
     /// A settings or Usage board: the page-scoped wallpaper treatment, or
