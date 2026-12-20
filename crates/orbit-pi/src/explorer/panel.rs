@@ -8,6 +8,8 @@
 //! Clicking a file calls the [`OpenHandler`] the app installed at
 //! construction — the panel does not know about the file viewer.
 
+mod quick_open;
+
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -222,6 +224,8 @@ pub struct ProjectPanel {
     remote_mentions: Option<crate::mentions::MentionIndex>,
     remote_query: Option<(String, Vec<String>)>,
     index: TreeIndex,
+    search: Option<quick_open::FileSearch>,
+    fold_depth: Option<usize>,
     /// Visible rows flattened from `index` + `expanded` + filter.
     rows: Vec<Row>,
     expanded: HashSet<String>,
@@ -303,6 +307,8 @@ impl ProjectPanel {
             remote_mentions: None,
             remote_query: None,
             index: TreeIndex::default(),
+            search: None,
+            fold_depth: None,
             rows: Vec::new(),
             expanded: HashSet::new(),
             show_hidden: false,
@@ -357,6 +363,7 @@ impl ProjectPanel {
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
         self.open = !self.open;
         if !self.open {
+            self.search = None;
             self.menu = None;
             self.header_menu_open = false;
         } else {
@@ -372,6 +379,7 @@ impl ProjectPanel {
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if self.open {
             self.open = false;
+            self.search = None;
             self.menu = None;
             cx.notify();
         }
@@ -400,6 +408,8 @@ impl ProjectPanel {
         self.menu = None;
         self.header_menu_open = false;
         self.expanded.clear();
+        self.search = None;
+        self.fold_depth = None;
         self.index = TreeIndex::default();
         self.rows.clear();
         self.cursor = None;
@@ -525,7 +535,15 @@ impl ProjectPanel {
                 self.error = Some(error);
             }
         }
+        self.snapshot_changed(cx);
+    }
+
+    fn snapshot_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(depth) = self.fold_depth {
+            self.expanded = self.index.dirs_to_depth(depth);
+        }
         self.refresh_rows(cx);
+        self.refresh_search(cx);
         cx.notify();
     }
 
@@ -600,8 +618,7 @@ impl ProjectPanel {
                 this.index = index;
                 this.loading = false;
                 this.error = None;
-                this.refresh_rows(cx);
-                cx.notify();
+                this.snapshot_changed(cx);
             });
         })
         .detach();
@@ -646,6 +663,7 @@ impl ProjectPanel {
     }
 
     fn toggle_dir(&mut self, path: String, cx: &mut Context<Self>) {
+        self.fold_depth = None;
         if !self.expanded.remove(&path) {
             self.expanded.insert(path);
         }
@@ -654,13 +672,23 @@ impl ProjectPanel {
     }
 
     fn expand_all(&mut self, cx: &mut Context<Self>) {
-        self.expanded = self.index.all_dir_paths();
-        self.refresh_rows(cx);
-        cx.notify();
+        self.set_depth(usize::MAX, cx);
     }
 
     fn collapse_all(&mut self, cx: &mut Context<Self>) {
-        self.expanded.clear();
+        self.set_depth(0, cx);
+    }
+
+    fn set_depth(&mut self, depth: usize, cx: &mut Context<Self>) {
+        self.header_menu_open = false;
+        self.fold_depth = Some(depth);
+        self.expanded = if depth == usize::MAX {
+            self.index.all_dir_paths()
+        } else {
+            self.index.dirs_to_depth(depth)
+        };
+        self.filter.update(cx, |input, cx| input.clear(cx));
+        self.cursor = None;
         self.refresh_rows(cx);
         cx.notify();
     }
@@ -692,7 +720,9 @@ impl ProjectPanel {
     /// Expand every ancestor of `path` so its row becomes visible.
     fn reveal_path(&mut self, path: &str) {
         for ancestor in tree::ancestors(path) {
-            self.expanded.insert(ancestor);
+            if self.expanded.insert(ancestor) {
+                self.fold_depth = None;
+            }
         }
     }
 
@@ -741,6 +771,13 @@ impl ProjectPanel {
                 cx.stop_propagation();
             }
             return;
+        }
+        if event.keystroke.modifiers == gpui::Modifiers::none() && key.len() == 1 {
+            if let Ok(depth) = key.parse::<usize>() {
+                self.set_depth(depth, cx);
+                cx.stop_propagation();
+                return;
+            }
         }
         let count = self.rows.len();
         if count == 0 {
@@ -1257,7 +1294,7 @@ impl ProjectPanel {
                         )
                     })),
             )
-            .when(self.remote.is_none(), |row| {
+            .when(self.remote.is_none() && self.search.is_none(), |row| {
                 row.child(ghost_icon(
                     &theme,
                     "explorer-new-file",
@@ -1279,7 +1316,9 @@ impl ProjectPanel {
                     }),
                 ))
             })
-            .child(self.header_menu(theme, cx))
+            .when(self.search.is_none(), |row| {
+                row.child(self.header_menu(theme, cx))
+            })
             .child(ghost_icon(
                 &theme,
                 "explorer-close",
@@ -1298,8 +1337,8 @@ impl ProjectPanel {
             .into_any_element()
     }
 
-    /// The header's "…" button and the menu it anchors: Refresh, Collapse
-    /// All Folders, and the hidden-files toggle (checked while shown).
+    /// The header's "…" button and the menu it anchors: Quick Open, refresh,
+    /// folder expansion controls and the hidden-files toggle.
     fn header_menu(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme.for_floating();
         let open = self.header_menu_open;
@@ -1325,6 +1364,14 @@ impl ProjectPanel {
                 }))
                 .child(menu_row(
                     theme,
+                    "icons/search.svg",
+                    tr!("explorer.quick_open"),
+                    crate::commands::spec(crate::commands::CommandId::QuickOpen).shortcut(),
+                    false,
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.quick_open(window, cx)),
+                ))
+                .child(menu_row(
+                    theme,
                     "icons/refresh.svg",
                     tr!("common.refresh"),
                     None,
@@ -1344,6 +1391,27 @@ impl ProjectPanel {
                         this.header_menu_open = false;
                         this.collapse_all(cx);
                     }),
+                ))
+                .children((1..=3).map(|depth| {
+                    menu_row(
+                        theme,
+                        "icons/folder-open.svg",
+                        tr!("explorer.expand_depth", depth = depth),
+                        Some(depth.to_string()),
+                        false,
+                        cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.set_depth(depth, cx);
+                            window.focus(&this.focus, cx);
+                        }),
+                    )
+                }))
+                .child(menu_row(
+                    theme,
+                    "icons/expand-all.svg",
+                    tr!("sidepane.expand_all"),
+                    None,
+                    false,
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.expand_all(cx)),
                 ))
                 .child(separator(theme))
                 .child(menu_row(
@@ -1447,7 +1515,77 @@ impl ProjectPanel {
             .into_any_element()
     }
 
-    fn tree(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn sticky_parent(
+        &self,
+        theme: Theme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let top = self.list.logical_scroll_top();
+        let row = self.rows.get(top.item_ix)?;
+        if self.cursor == Some(top.item_ix) && self.focus.is_focused(window) {
+            return None;
+        }
+        if top.item_ix == 0 && top.offset_in_item == px(0.) {
+            return None;
+        }
+        let path = if row.expanded() {
+            if top.offset_in_item == px(0.) {
+                return None;
+            }
+            row.path.as_str()
+        } else {
+            row.path.rsplit_once('/')?.0
+        };
+        // Fixed-height rows mean only the next row can push the pinned path.
+        let next = top.item_ix + 1;
+        let boundary = self.rows.get(next).is_some_and(|candidate| {
+            candidate.expanded() || candidate.path.rsplit_once('/').map(|p| p.0) != Some(path)
+        });
+        let push = crate::ui::list::sticky_push_offset(&self.list, boundary.then_some(next));
+        let path = path.to_owned();
+        Some(
+            div()
+                .id("explorer-parent")
+                .debug_selector(|| "explorer-parent".into())
+                .absolute()
+                .top(push)
+                .left_0()
+                .w_full()
+                .h(px(ROW_H))
+                .bg(theme.page_fill(theme.surface))
+                .page_sticky_frost(&theme)
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base06.px(&theme))
+                .px(DynamicSpacing::Base08.px(&theme))
+                .text_size(TextSize::Small.px(&theme))
+                .text_color(theme.text_secondary)
+                .child(icon(
+                    "icons/folder-open.svg",
+                    IconSize::Medium.px(&theme),
+                    theme.text_muted,
+                ))
+                .child(div().flex_1().min_w_0().truncate().child(path.clone()))
+                .tip(path.clone())
+                .cursor_pointer()
+                .block_mouse_except_scroll()
+                .on_click(cx.listener(move |panel, _: &ClickEvent, window, cx| {
+                    if let Some(ix) = panel.rows.iter().position(|row| row.path == path) {
+                        panel.list.scroll_to(gpui::ListOffset {
+                            item_ix: ix,
+                            offset_in_item: px(0.),
+                        });
+                        panel.cursor = Some(ix);
+                        window.focus(&panel.focus, cx);
+                        cx.notify();
+                    }
+                }))
+                .into_any_element(),
+        )
+    }
+
+    fn tree(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let entity = cx.entity().downgrade();
         let list = virtual_list(self.list.clone(), move |index, _window, cx| {
             entity
@@ -1510,7 +1648,15 @@ impl ProjectPanel {
             .on_action(cx.listener(Self::on_entry_cancel))
             .children(self.entry_row(theme))
             .children(self.notice_banner(theme))
-            .child(div().flex_1().min_h_0().relative().child(body))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .overflow_hidden()
+                    .child(body)
+                    .children(self.sticky_parent(theme, window, cx)),
+            )
             .into_any_element()
     }
 
@@ -1952,8 +2098,13 @@ impl Render for ProjectPanel {
                             .flex()
                             .flex_col()
                             .child(self.header(theme, cx))
-                            .child(self.filter_row(theme, cx))
-                            .child(self.tree(theme, cx))
+                            .when(self.search.is_some(), |el| {
+                                el.child(self.search_view(theme, cx))
+                            })
+                            .when(self.search.is_none(), |el| {
+                                el.child(self.filter_row(theme, cx))
+                                    .child(self.tree(theme, window, cx))
+                            })
                             .child(self.footer(theme, cx)),
                     ),
             )
@@ -1967,6 +2118,79 @@ impl Render for ProjectPanel {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[gpui::test]
+    fn sticky_parent_pins_only_inside_a_scrolled_folder(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|_, app| theme::init(app));
+        let panel = cx.new(|cx| {
+            ProjectPanel::new(
+                Rc::new(|_, _, _| {}),
+                Rc::new(|_, _| {}),
+                Rc::new(|_| {}),
+                cx,
+            )
+        });
+        panel.update(cx, |panel, cx| {
+            panel.index = TreeIndex::build(
+                walk::Snapshot {
+                    files: (0..100).map(|i| format!("src/file{i}.rs")).collect(),
+                    ..Default::default()
+                },
+                HashMap::new(),
+            );
+            panel.expand_all(cx);
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.draw(
+                gpui::point(px(0.), px(0.)),
+                gpui::size(px(280.), px(500.)),
+                |_, _| panel.clone().into_element(),
+            );
+        };
+        draw(cx);
+        assert!(cx.debug_bounds("explorer-parent").is_none());
+        panel.update(cx, |panel, cx| {
+            panel.list.scroll_to(gpui::ListOffset {
+                item_ix: 10,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("explorer-parent").is_some());
+    }
+
+    #[gpui::test]
+    fn fold_depth_reapplies_to_new_directories_after_refresh(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|_, app| theme::init(app));
+        let panel = cx.new(|cx| {
+            ProjectPanel::new(
+                Rc::new(|_, _, _| {}),
+                Rc::new(|_, _| {}),
+                Rc::new(|_| {}),
+                cx,
+            )
+        });
+        panel.update(cx, |panel, cx| {
+            panel.set_depth(1, cx);
+            panel.index = TreeIndex::build(
+                walk::Snapshot {
+                    files: vec!["src/core/main.rs".into(), "tests/basic.rs".into()],
+                    ..Default::default()
+                },
+                HashMap::new(),
+            );
+            panel.snapshot_changed(cx);
+            assert!(panel.expanded.contains("src") && panel.expanded.contains("tests"));
+            assert!(!panel.expanded.contains("src/core"));
+            panel.set_depth(2, cx);
+            assert!(panel.rows.iter().any(|row| row.path == "src/core/main.rs"));
+            panel.collapse_all(cx);
+            assert_eq!(panel.rows.len(), 2);
+        });
+    }
 
     #[gpui::test]
     fn remote_index_is_shared_and_late_replies_cannot_replace_it(cx: &mut gpui::TestAppContext) {

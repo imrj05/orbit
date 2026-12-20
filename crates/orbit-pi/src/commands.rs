@@ -84,6 +84,7 @@ pub enum CommandId {
     CloseTerminalTab,
     NextTerminalTab,
     PrevTerminalTab,
+    QuickOpen,
     ToggleProjectPanel,
     // Review pane (context: `ReviewDiffTree`)
     ReviewTreeNext,
@@ -674,6 +675,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         ),
         shortcuts::PREV_TERMINAL_TAB,
     ),
+    with_chord(
+        command(
+            CommandId::QuickOpen,
+            Panels,
+            "icons/search.svg",
+            "explorer.quick_open",
+            "quick open file finder explorer fuzzy path workspace",
+        ),
+        shortcuts::QUICK_OPEN,
+    ),
     with_alt_title(
         with_chord(
             command(
@@ -1143,6 +1154,11 @@ pub static BINDINGS: &[Binding] = &[
         id: CommandId::ToggleSidebar,
     },
     Binding {
+        chord: shortcuts::QUICK_OPEN,
+        context: None,
+        id: CommandId::QuickOpen,
+    },
+    Binding {
         chord: shortcuts::PROJECT_PANEL,
         context: None,
         id: CommandId::ToggleProjectPanel,
@@ -1322,6 +1338,7 @@ fn action_binding(cx: &gpui::App, binding: &Binding) -> Option<KeyBinding> {
         CommandId::NextTerminalTab => key_binding(cx, chord, NextTerminalTab, context),
         CommandId::PrevTerminalTab => key_binding(cx, chord, PrevTerminalTab, context),
         CommandId::ToggleSidebar => key_binding(cx, chord, ToggleSidebar, context),
+        CommandId::QuickOpen => key_binding(cx, chord, crate::QuickOpen, context),
         CommandId::ToggleProjectPanel => key_binding(cx, chord, ToggleProjectPanel, context),
         CommandId::GitTabChanges => key_binding(cx, chord, GitTabChanges, context),
         CommandId::GitTabHistory => key_binding(cx, chord, GitTabHistory, context),

@@ -23,6 +23,20 @@ pub(crate) fn virtual_list(
     list(state, render_item).h_full()
 }
 
+/// How far a sticky row `next_index` pushes the current one up as it
+/// enters the viewport: zero until it overlaps, then negative by the
+/// overlap. `None` when there is no following row.
+pub(crate) fn sticky_push_offset(list: &ListState, next_index: Option<usize>) -> gpui::Pixels {
+    next_index
+        .and_then(|next_index| {
+            let bounds = list.bounds_for_item(next_index)?;
+            let viewport = list.viewport_bounds();
+            let y_in_viewport = bounds.origin.y - viewport.origin.y;
+            (y_in_viewport < bounds.size.height).then_some(y_in_viewport - bounds.size.height)
+        })
+        .unwrap_or(gpui::px(0.))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

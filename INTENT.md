@@ -999,6 +999,8 @@ legacy app today:
 
 ### Implementation status (living)
 
+- **Explorer navigation ([#148](https://github.com/imrj05/orbit/issues/148)).** Quick Open File uses a file-only fuzzy index built with the local or remote Explorer snapshot. Background results are scoped to the snapshot, picker and query. Enter and pointer selection follow the same viewer route as the tree. The tree keeps a chosen expansion depth through refreshes until a manual expansion change or workspace switch. Pinned parent paths use the same push-off calculation as Review.
+
 - **Queued follow-ups ([#145](https://github.com/imrj05/orbit/issues/145)).** The virtualized transcript adds one preview per session follow-up after the working or changed-files row. The queue owns these previews across history reloads and session switches. Only real messages enter search, export and turn navigation. Steering stays in the composer. Both clear controls use pi’s queue-wide `clear_queue`.
 
 - **Usage spend overview.** The trend and cost ring share the filtered snapshot and stack on narrow panes. Cost is the first-run metric; unavailable selections fall back to tokens or requests without overwriting preferences. Cost bars mark the peak and average (idle buckets count, unpriced activity does not). The ring ranks known costs independently of token rank, combining the tail as Other. Session rows show known cost, with a dash for unavailable pricing. Advanced reveals the remaining metrics, comparison, highlight and style controls.

@@ -1055,6 +1055,7 @@ pub mod shortcuts {
     /// The session-number span; `⌘1…⌘9` bound by `commands::BINDINGS`.
     pub const FIRST_SESSION_SLOT: &str = "secondary-1";
     pub const LAST_SESSION_SLOT: &str = "secondary-9";
+    pub const QUICK_OPEN: &str = "secondary-o";
     pub const PROJECT_PANEL: &str = "secondary-shift-e";
     pub const SETTINGS: &str = "secondary-,";
     pub const PALETTE: &str = "secondary-p";
