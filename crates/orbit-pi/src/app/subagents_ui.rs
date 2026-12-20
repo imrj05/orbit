@@ -63,6 +63,7 @@ pub(super) enum SubagentAction {
     OpenPlugins,
     NavigateSettings(SettingsSection),
     CloseSettings,
+    QuickOpen,
     OpenWorktrees,
     OpenFile(PathBuf, String),
     NewSession,
@@ -2383,6 +2384,10 @@ impl OrbitApp {
                 self.close_settings_unchecked(cx);
                 self.start_github_task(cwd, prompt, window, cx);
             }
+            Some(SubagentAction::QuickOpen) => {
+                self.close_settings_unchecked(cx);
+                self.on_quick_open(&crate::QuickOpen, window, cx);
+            }
             Some(SubagentAction::CloseSettings) => {
                 self.close_settings_unchecked(cx);
                 window.focus(&self.input.read(cx).focus_handle(cx), cx);
@@ -2458,7 +2463,8 @@ impl OrbitApp {
             }
             SubagentAction::CloseSettings => self.close_settings_unchecked(cx),
             // These require the window and are resumed by confirm_subagent_discard.
-            SubagentAction::NewSession
+            SubagentAction::QuickOpen
+            | SubagentAction::NewSession
             | SubagentAction::NewSessionInWorkspace(_)
             | SubagentAction::NewGithubTask(_, _) => {}
             SubagentAction::OpenWorktrees => {
@@ -3459,6 +3465,33 @@ mod tests {
                 assert!(!app.settings_open);
                 app.run_command(crate::commands::CommandId::ManageSubagents, window, cx);
                 assert_ne!(app.subagent_editor.as_ref().unwrap().name, previous_name);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn quick_open_resumes_only_after_confirmed_discard(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+        let cx = cx.add_empty_window();
+        let app = cx.update(|_, cx| cx.new(OrbitApp::new));
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.settings_open = true;
+                app.settings_section = SettingsSection::Subagents;
+                app.start_new_subagent(cx);
+                let prompt = app.subagent_editor.as_ref().unwrap().prompt.clone();
+                prompt.update(cx, |input, cx| input.set_text("draft", cx));
+                app.on_quick_open(&crate::QuickOpen, window, cx);
+                app.apply_subagent_action(SubagentAction::CancelDiscard, cx);
+                assert!(app.settings_open);
+                assert_eq!(prompt.read(cx).text(), "draft");
+                assert!(!app.project_panel.read(cx).quick_open_focused(window, cx));
+
+                app.on_quick_open(&crate::QuickOpen, window, cx);
+                app.confirm_subagent_discard(window, cx);
+                assert!(!app.settings_open);
+                assert!(app.project_panel.read(cx).is_open());
+                assert!(app.project_panel.read(cx).quick_open_focused(window, cx));
             });
         });
     }

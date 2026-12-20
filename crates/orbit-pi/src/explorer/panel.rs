@@ -1569,6 +1569,7 @@ impl ProjectPanel {
                 .child(div().flex_1().min_w_0().truncate().child(path.clone()))
                 .tip(path.clone())
                 .cursor_pointer()
+                .block_mouse_except_scroll()
                 .on_click(cx.listener(move |panel, _: &ClickEvent, window, cx| {
                     if let Some(ix) = panel.rows.iter().position(|row| row.path == path) {
                         panel.list.scroll_to(gpui::ListOffset {

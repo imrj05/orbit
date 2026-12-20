@@ -17,6 +17,13 @@ pub(super) struct FileSearch {
 }
 
 impl ProjectPanel {
+    #[cfg(test)]
+    pub(crate) fn quick_open_focused(&self, window: &Window, cx: &App) -> bool {
+        self.search.as_ref().is_some_and(|search| {
+            search.input.read(cx).focus_handle(cx).is_focused(window)
+        })
+    }
+
     pub(crate) fn quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.entry.is_some() || self.pending_delete.is_some() {
             return;
@@ -152,7 +159,9 @@ impl ProjectPanel {
     }
 
     pub(super) fn search_view(&self, theme: Theme, cx: &Context<Self>) -> AnyElement {
-        let search = self.search.as_ref().expect("picker is open");
+        let Some(search) = self.search.as_ref() else {
+            return div().into_any_element();
+        };
         let entity = cx.weak_entity();
         let body = if let Some(error) = &self.error {
             empty_state(
