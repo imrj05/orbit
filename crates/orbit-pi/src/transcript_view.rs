@@ -333,7 +333,66 @@ pub(crate) type CollapsedThoughts = Rc<RefCell<HashMap<(usize, usize), bool>>>;
 /// and the card stops chasing the stream until they return to the bottom.
 pub(crate) type ThinkingDetached = Rc<RefCell<HashSet<(usize, usize)>>>;
 
+fn queued_row(index: usize, rows: &QueuedRows, theme: Theme) -> AnyElement {
+    let clear = rows.clear.clone();
+    div()
+        .id(ElementId::NamedInteger(
+            "queued-follow-up".into(),
+            index as u64,
+        ))
+        .debug_selector(move || format!("queued-follow-up-{index}"))
+        .w_full()
+        .flex()
+        .justify_center()
+        .px(DynamicSpacing::Base20.px(&theme))
+        .pb(DynamicSpacing::Base08.px(&theme))
+        .child(
+            div()
+                .w_full()
+                .max_w(px(CONTENT_MAX_WIDTH))
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .child(
+                    Badge::new(
+                        tr!("view.queue_queued"),
+                        theme.text_secondary,
+                        BadgeFill::Solid(theme.overlay_strong),
+                    )
+                    .render(&theme),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(TextSize::Small.px(&theme))
+                        .text_color(theme.text_secondary)
+                        .child(rows.previews[index].clone()),
+                )
+                .when(index == 0, |row| {
+                    row.child(
+                        Button::new("transcript-clear-queue", ButtonVariant::Secondary)
+                            .size(ButtonSize::Compact)
+                            .label(tr!("view.clear_queue"))
+                            .on_mouse_up(&theme, move |event, window, cx| clear(event, window, cx))
+                            .debug_selector(|| "transcript-clear-queue".to_string()),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+type ClearQueueHandler = Rc<dyn Fn(&gpui::MouseUpEvent, &mut Window, &mut App)>;
+
+pub(crate) struct QueuedRows {
+    pub previews: Vec<String>,
+    pub clear: ClearQueueHandler,
+}
+
 pub(crate) struct TranscriptView {
+    pub queued: Option<QueuedRows>,
     pub messages: Rc<RefCell<Vec<ChatMessage>>>,
     /// Cross-block text selection + the right-click copy menu.
     pub text_selection: TextSelectionState,
@@ -2232,6 +2291,7 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
     // Devicons resolve once per frame: every file row in the list shares the
     // same Nerd Fonts family (or falls back to extension badges).
     let nerd = nerd_font_family(cx);
+    let queued = view.queued;
     let list_el =
         crate::ui::list::virtual_list(view.scroller.list_state_for_frame(), move |ix, _window, cx| {
             let live = streaming.get() == Some(ix);
@@ -2277,6 +2337,13 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
             // same centered column as every other row.
             if ix >= row_count {
                 let theme = *theme::get(cx);
+                let start =
+                    row_count + usize::from(awaiting_reply.get() || summary_files.is_some());
+                if let (Some(rows), Some(index)) = (&queued, ix.checked_sub(start)) {
+                    if index < rows.previews.len() {
+                        return queued_row(index, rows, theme);
+                    }
+                }
                 // The prompt is out; the answer has not started. Show the same live
                 // row the streaming turn will wear, so pressing Enter is answered by
                 // the transcript itself and not only by the composer's Stop button.
@@ -15053,6 +15120,7 @@ mod tests {
                 .collect::<Vec<usize>>(),
         );
         TranscriptView {
+            queued: None,
             scroller,
             messages,
             user_turns,

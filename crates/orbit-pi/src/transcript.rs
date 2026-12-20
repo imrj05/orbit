@@ -1311,6 +1311,8 @@ pub struct Transcript {
     /// extra slot after the last message). Shown once the latest turn has
     /// settled with files behind it; removed when the next turn opens.
     tail_summary: Rc<Cell<bool>>,
+    // Presentation only. The session queue owns the text and delivery state.
+    queued_rows: Rc<Cell<usize>>,
     /// Message index where the latest turn starts. `None` until the app's
     /// turn clock says which turn the card should describe.
     review_card_start: Option<usize>,
@@ -1392,6 +1394,7 @@ impl Transcript {
             seed_text: Rc::new(Cell::new(false)),
             seed_thinking: Rc::new(Cell::new(false)),
             tail_summary: Rc::new(Cell::new(false)),
+            queued_rows: Rc::new(Cell::new(0)),
             review_card_start: None,
             review_turn_open: false,
             review_workspace: None,
@@ -1721,9 +1724,9 @@ impl Transcript {
                 }
             }
         }
-        let count = parsed.len();
+        let count = parsed.len() + self.queued_rows.get();
         // Drop the pending-reply or changed-files slot while the old message
-        // list is still in place, so the list length below is a message count.
+        // list is still in place. Queued slots survive the snapshot.
         // Comparing against the slot still attached mismatches by one and
         // either rebuilds the list or keeps a stale row.
         self.retire_pending_row();
@@ -1824,6 +1827,7 @@ impl Transcript {
         *self.messages.borrow_mut() = Vec::new();
         self.invalidate_user_turns();
         self.text_selection.borrow_mut().clear();
+        self.queued_rows.set(0);
         self.scroller.reset(0);
         self.streaming.set(None);
         self.seed_text.set(false);
@@ -2844,9 +2848,23 @@ impl Transcript {
 
     /// Recover if stream updates previously inserted extra list slots.
     fn resync_list(&self) {
-        let count = self.messages.borrow().len() + self.wants_tail_row() as usize;
+        let count =
+            self.messages.borrow().len() + self.wants_tail_row() as usize + self.queued_rows.get();
         if self.scroller.item_count() != count {
             self.scroller.reset(count);
+        }
+    }
+
+    /// Queue previews follow both the real messages and the optional working
+    /// or summary row. Only splice the suffix so a reader keeps their place.
+    fn sync_queued_rows(&self, count: usize) {
+        let old = self.queued_rows.replace(count);
+        // Every preview is one line, even after an edit or promotion.
+        if count > old {
+            self.scroller.append(count - old);
+        } else if count < old {
+            let end = self.scroller.item_count();
+            self.scroller.splice(end - (old - count)..end, 0);
         }
     }
 
@@ -2862,11 +2880,11 @@ impl Transcript {
     /// the message rows alone (a pending reply must not re-scroll the reader).
     fn sync_tail_row(&self) {
         let present = self.wants_tail_row();
-        let count = self.scroller.item_count();
+        let count = self.scroller.item_count() - self.queued_rows.get();
         let occupied = count > self.messages.borrow().len();
         match (present, occupied) {
             (true, false) => {
-                self.scroller.append(1);
+                self.scroller.splice(count..count, 1);
             }
             (false, true) => {
                 self.scroller.splice(count.saturating_sub(1)..count, 0);
@@ -3399,8 +3417,10 @@ impl Transcript {
         quote: Option<crate::transcript_view::QuoteOpener>,
         search_hits: Option<HashSet<usize>>,
         search_active: Option<usize>,
+        queued: Option<transcript_view::QueuedRows>,
         cx: &gpui::App,
     ) -> impl IntoElement + use<> {
+        self.sync_queued_rows(queued.as_ref().map_or(0, |rows| rows.previews.len()));
         self.resync_list();
         // The tail slot exists only when a settled run left changed files.
         let summary_files = if self.tail_summary.get() {
@@ -3423,6 +3443,7 @@ impl Transcript {
         };
         transcript_view::render_transcript(
             TranscriptView {
+                queued,
                 messages: self.messages.clone(),
                 user_turns: self.cached_user_turns(),
                 text_selection: self.text_selection.clone(),
@@ -3700,6 +3721,25 @@ mod tests {
         t.load_from(&json!({"messages": [{"role":"user", "content":"only"}]}));
         assert_eq!(t.scroller.item_count(), 1);
         assert!(t.scroller.is_following_tail());
+    }
+
+    #[test]
+    fn queued_rows_survive_reloads_and_leave_only_real_turns_on_delivery() {
+        let mut t = Transcript::new();
+        let snapshot = json!({"messages":[{"role":"user","content":"first"}]});
+        t.load_from(&snapshot);
+        t.sync_queued_rows(2);
+        t.expect_reply();
+        assert_eq!(t.scroller.item_count(), 4);
+        t.load_from(&snapshot);
+        assert_eq!(t.scroller.item_count(), 3);
+        assert_eq!(t.user_turn_texts(), ["first"]);
+        t.sync_queued_rows(1);
+        t.append_user_message("next", vec![]);
+        assert_eq!(t.scroller.item_count(), 3);
+        t.sync_queued_rows(0);
+        assert_eq!(t.scroller.item_count(), 2);
+        assert_eq!(t.user_turn_texts(), ["first", "next"]);
     }
 
     /// A pending-reply slot must come off before the counts are compared, or

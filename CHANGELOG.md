@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Queued follow-ups now appear at the end of the transcript until pi takes them. **Clear queue** removes all queued follow-ups and steering messages ([#145](https://github.com/imrj05/orbit/issues/145)).
+
+### Changed
+
+- The composer now stacks full-width cards for queued messages, permissions, questions, run status, errors and widgets. Requests for input sit closest to the editor.
+
 ## [0.2.29] - 2026-12-20
 
 ### Changed

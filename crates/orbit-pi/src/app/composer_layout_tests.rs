@@ -952,16 +952,17 @@ fn the_model_picker_never_covers_its_chip(cx: &mut gpui::TestAppContext) {
     }
 }
 
-/// The queue rides on a tray layered onto the composer: its own surface,
-/// inset by the composer's corner on both sides, sitting directly on the
-/// composer's top edge with no gap — a layer docked to the card, not a
-/// separate card floating above it and not the same card.
+/// Only the empty foot of each layer may sit behind the next card.
 #[gpui::test]
 fn the_queue_tray_is_layered_onto_the_composer(cx: &mut gpui::TestAppContext) {
     use crate::theme::{tokens::input, Theme, ThemeId};
     use orbit_rpc::PendingQueue;
 
-    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    cx.update(|cx| {
+        let mut theme = Theme::for_id(ThemeId::Orbit);
+        theme.ui.motion = crate::theme::MotionPreference::Reduced;
+        cx.set_global(theme);
+    });
     let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
     let size = gpui::size(px(1000.), px(720.));
     cx.simulate_resize(size);
@@ -973,6 +974,12 @@ fn the_queue_tray_is_layered_onto_the_composer(cx: &mut gpui::TestAppContext) {
             app.setup_open = false;
             app.layout_restored = true;
             app.sidebar_visible = false;
+            app.approval = Some(crate::dialog::ApprovalRequest {
+                id: "fixture".into(),
+                tool: "edit".into(),
+                detail: "README.md".into(),
+                options: vec!["Allow".into(), "Deny".into()],
+            });
             app.queue = PendingQueue {
                 steering: vec![],
                 follow_up: vec!["tidy the sidebar next".into()],
@@ -983,19 +990,19 @@ fn the_queue_tray_is_layered_onto_the_composer(cx: &mut gpui::TestAppContext) {
 
     let tray = cx.debug_bounds("composer-tray").expect("tray drawn");
     let queue = cx.debug_bounds("queue-bar").expect("queue drawn");
+    let approval = cx.debug_bounds("approval-bar").expect("approval drawn");
     let composer = cx.debug_bounds("composer-box").expect("composer drawn");
     let radius = cx.update(|_, cx| input::composer_radius(crate::theme::get(cx)));
     let near = |a: Pixels, b: Pixels| (a - b).abs() <= px(1.5);
-    assert!(
-        queue.top() >= tray.top() && queue.bottom() <= tray.bottom() + px(0.5),
-        "the queue sits on the tray: {queue:?} in {tray:?}"
-    );
-    assert!(
-        near(tray.left(), composer.left() + radius) && near(tray.right(), composer.right() - radius),
-        "the tray is inset by the composer's corner: {tray:?} over {composer:?}"
-    );
-    assert!(
-        near(tray.bottom(), composer.top()),
-        "the tray rests on the composer's top edge: {tray:?} then {composer:?}"
-    );
+    assert!(near(tray.left(), composer.left()) && near(tray.right(), composer.right()));
+    assert!(near(tray.bottom(), composer.top()));
+    assert!(queue.bottom() <= approval.top() && approval.bottom() <= composer.top());
+    for (selector, next) in [
+        ("composer-layer-0", approval.top()),
+        ("composer-layer-1", composer.top()),
+    ] {
+        let card = cx.debug_bounds(selector).unwrap();
+        assert!(near(card.left(), composer.left()) && near(card.right(), composer.right()));
+        assert!(card.bottom() > next && card.bottom() <= next + radius + px(1.5));
+    }
 }

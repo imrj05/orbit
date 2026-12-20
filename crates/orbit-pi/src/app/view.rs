@@ -632,7 +632,7 @@ impl Render for OrbitApp {
         // The new-task page: no transcript yet. That one fact decides where the
         // composer sits, how wide it is, and whether the folder row above it
         // asks where the task runs (see `new_task`).
-        let empty = self.transcript.is_empty();
+        let empty = self.transcript.is_empty() && self.queue.follow_up.is_empty();
         // Scale the wrapping threshold with the controls' UI size, so large
         // text cannot crowd Send or hide the mode controls.
         let page_column = f32::from(new_task::column_width(main_width));
@@ -1572,6 +1572,7 @@ impl Render for OrbitApp {
                                 Some(self.quote_opener(cx)),
                                 self.search_hits(),
                                 self.search_active(),
+                                self.queued_transcript_rows(cx),
                                 cx,
                             ))
                             // In-transcript find bar (⌘F), floating over the
@@ -1690,25 +1691,10 @@ impl Render for OrbitApp {
                                         // above the composer box (same deferred
                                         // + anchored pattern as the chip pickers)
                                         .children(self.autocomplete_popup(cx))
-                                        // Command/protocol failures, above the
-                                        // queue and composer.
-                                        .children(self.error_banner(theme, cx))
-                                        // In-flight retry / compaction state —
-                                        // persistent while active, never a
-                                        // transient status line.
-                                        // Extension `setWidget` blocks placed
-                                        // above the editor.
+                                        // Each card covers only the empty foot of the previous one.
+                                        .children(self.composer_error(&composer_theme, cx))
                                         .children(self.extension_widgets_above(cx))
-                                        // The run status, a question, an inline
-                                        // dialog, the approval bar and the queue
-                                        // ride on one tray layered onto the
-                                        // composer's top edge: its own surface,
-                                        // inset by the composer's corner and
-                                        // open at the bottom where it meets the
-                                        // composer, so it reads as a layer
-                                        // docked to the composer rather than a
-                                        // separate card or the same one.
-                                        .children(self.composer_tray(&theme, cx))
+                                        .children(self.composer_tray(&composer_theme, cx))
                                         // Composer and its context share one surface.
                                         // Picker popups remain anchored to their chips.
                                         .child(
@@ -2303,10 +2289,15 @@ impl OrbitApp {
             .w_full()
             .flex()
             .flex_col()
-            .gap(DynamicSpacing::Base06.px(&theme));
+            .when(placement == WidgetPlacement::BelowEditor, |el| {
+                el.gap(DynamicSpacing::Base06.px(&theme))
+            });
         for widget in items {
             let selector = format!("ext-widget-{}", widget.key);
-            let mut card = extension_widget_surface(div(), &theme)
+            let mut card = div()
+                .when(placement == WidgetPlacement::BelowEditor, |el| {
+                    extension_widget_surface(el, &theme)
+                })
                 .id(ElementId::Name(selector.clone().into()))
                 .debug_selector(move || selector.clone())
                 .w_full()
@@ -2325,7 +2316,12 @@ impl OrbitApp {
                 let (text, runs) = ext_widgets::styled_line(line, &theme, &font);
                 card = card.child(StyledText::new(text).with_runs(runs));
             }
-            column = column.child(card);
+            column = match placement {
+                WidgetPlacement::AboveEditor => {
+                    column.child(div().composer_layer(&theme, theme.code_bg).child(card))
+                }
+                WidgetPlacement::BelowEditor => column.child(card),
+            };
         }
         Some(column.into_any_element())
     }
@@ -5275,7 +5271,6 @@ impl OrbitApp {
                     .w_full()
                     .px(px(10.))
                     .py(px(7.))
-                    // A band on the composer's tray (`composer_tray`).
                     .flex()
                     .items_center()
                     .gap(DynamicSpacing::Base08.px(&theme))
@@ -5365,7 +5360,6 @@ impl OrbitApp {
         let mut card = div()
             .id("ask-panel")
             .w_full()
-            // A band on the composer's tray (`composer_tray`).
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -5669,7 +5663,6 @@ impl OrbitApp {
         /// Fixed row height — a single-line prompt, so the reveal can animate
         /// a known height and the surrounding layout can never reflow abruptly.
         const BAR_H: f32 = 48.;
-        const GAP: f32 = 8.;
 
         let request = self.approval.as_ref()?;
         let theme = *theme::get(cx);
@@ -5735,6 +5728,7 @@ impl OrbitApp {
 
         let bar = div()
             .id("approval-bar")
+            .debug_selector(|| "approval-bar".to_string())
             .w_full()
             .h(px(BAR_H))
             .px(DynamicSpacing::Base12.px(&theme))
@@ -5790,7 +5784,7 @@ impl OrbitApp {
             )
             .child(buttons);
 
-        // Reveal by easing the bar's own height (and its gap) from zero, so the
+        // Reveal by easing the bar's own height from zero, so the
         // prompt unfolds in place instead of the page snapping down a row.
         let bar: AnyElement = if theme::reduce_motion(cx) {
             bar.into_any_element()
@@ -5799,26 +5793,14 @@ impl OrbitApp {
                 "approval-in",
                 Animation::new(Motion::Layout.duration(&theme))
                     .with_easing(Motion::Layout.easing()),
-                move |el, d| el.max_h(px(BAR_H * d)).mb(px(GAP * d)).opacity(d),
+                move |el, d| el.max_h(px(BAR_H * d)).opacity(d),
             )
             .into_any_element()
         };
         Some(bar)
     }
 
-    /// The pending queue pi is holding, shown as a bar directly above the
-    /// composer. While a task is running, messages sent from the composer are
-    /// queued as follow-ups here and delivered once the task finishes;
-    /// `queue_update` mirrors the list live. One raised card in the sibling
-    /// strips' shape, a quiet label header, and flat hairline-separated rows.
-    ///
-    /// Each row can be edited in place or promoted ahead of the rest of the
-    /// queue (issue #79); one row at a time is open in an inline field.
-    /// The tray layered onto the composer's top edge: the strips that belong
-    /// to the next send (run status, question, inline dialog, approval,
-    /// queue), stacked as bands on one [`SurfaceExt::composer_tray`] surface
-    /// with quiet rules between them. `None` when no strip shows, so
-    /// the composer stands alone.
+    /// One layer per active surface, with requests for input nearest the editor.
     pub(super) fn composer_tray(&self, theme: &Theme, cx: &Context<Self>) -> Option<AnyElement> {
         let strips: Vec<AnyElement> = [
             // The live computer-use view first: it stays while the agent
@@ -5827,12 +5809,12 @@ impl OrbitApp {
             #[cfg(target_os = "macos")]
             self.computer_live_band(cx),
             self.run_status_strip(cx),
+            self.queue_bar(cx),
             self.ask_panel(cx),
             self.inline_dialog(cx),
             self.approval_bar(cx),
             #[cfg(target_os = "macos")]
             self.computer_access_card(cx),
-            self.queue_bar(cx),
         ]
         .into_iter()
         .flatten()
@@ -5840,38 +5822,30 @@ impl OrbitApp {
         if strips.is_empty() {
             return None;
         }
-        // Quiet rules between bands only: the tray's top edge closes the
-        // first, and the composer's own top border closes the last.
-        let count = strips.len();
-        let mut bands = Vec::with_capacity(count * 2);
-        for (ix, strip) in strips.into_iter().enumerate() {
-            bands.push(strip);
-            if ix + 1 < count {
-                bands.push(
-                    div()
-                        .flex_none()
-                        .h(crate::theme::tokens::BORDER_WIDTH)
-                        .bg(theme.hairline_subtle())
-                        .into_any_element(),
-                );
-            }
-        }
         Some(
             div()
                 .id("composer-tray")
                 .debug_selector(|| "composer-tray".to_string())
-                // Inset by the composer's corner, so the tray's square bottom
-                // corners land on the composer's straight top edge.
-                .mx(input::composer_radius(theme))
-                .composer_tray(theme)
+                .w_full()
                 .flex()
                 .flex_col()
-                .overflow_hidden()
-                .children(bands)
+                .children(strips.into_iter().enumerate().map(|(index, strip)| {
+                    div()
+                        .debug_selector(move || format!("composer-layer-{index}"))
+                        .composer_layer(theme, theme.surface_elevated)
+                        .flex_none()
+                        .child(
+                            div()
+                                .py(DynamicSpacing::Base04.px(theme))
+                                .px(DynamicSpacing::Base04.px(theme))
+                                .child(strip),
+                        )
+                }))
                 .into_any_element(),
         )
     }
 
+    /// One queue card keeps all messages, their editors and the shared clear action together.
     pub(super) fn queue_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if self.queue.is_empty() {
             return None;
@@ -5911,7 +5885,6 @@ impl OrbitApp {
                 .id("queue-bar")
                 .debug_selector(|| "queue-bar".to_string())
                 .w_full()
-                // A band on the composer's tray (`composer_tray`).
                 .flex()
                 .flex_col()
                 .overflow_hidden()
@@ -6232,7 +6205,32 @@ impl OrbitApp {
         cx.notify();
     }
 
+    fn composer_error(&self, theme: &Theme, cx: &Context<Self>) -> Option<AnyElement> {
+        let banner = self.runtime_error_notice(*theme, cx)?;
+        Some(
+            div()
+                .composer_layer(theme, theme.surface_elevated)
+                .child(banner.render_content(theme))
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn error_banner(&self, theme: Theme, cx: &Context<Self>) -> Option<AnyElement> {
+        let banner = self.runtime_error_notice(theme, cx)?;
+        Some(
+            div()
+                .w_full()
+                .mb(DynamicSpacing::Base08.px(&theme))
+                .child(banner.render(&theme))
+                .into_any_element(),
+        )
+    }
+
+    fn runtime_error_notice(
+        &self,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<crate::ui::banner::Banner> {
         let message = self.error.clone()?;
         let copy_text = message.clone();
         let reconnect = self.runtime.exited || self.remote_detached();
@@ -6283,18 +6281,35 @@ impl OrbitApp {
                     }),
             );
         Some(
-            div()
-                .w_full()
-                .mb(DynamicSpacing::Base08.px(&theme))
-                .child(error_state(
-                    theme,
-                    &message,
-                    None,
-                    Some(&tr!("view.error_hint")),
-                    Some(actions.into_any_element()),
-                ))
-                .into_any_element(),
+            crate::ui::banner::Banner::new(crate::ui::banner::BannerTone::Error)
+                .title(message)
+                .hint(tr!("view.error_hint"))
+                .action(actions),
         )
+    }
+
+    // Steering belongs to the running turn. Only follow-ups have a future
+    // transcript position, and pi clears both lanes with one command.
+    pub(super) fn queued_transcript_rows(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<crate::transcript_view::QueuedRows> {
+        if self.queue.follow_up.is_empty() {
+            return None;
+        }
+        Some(crate::transcript_view::QueuedRows {
+            previews: self
+                .queue
+                .follow_up
+                .iter()
+                .map(|text| {
+                    // Bound work per frame even for a pasted file.
+                    let prefix: String = text.chars().take(512).collect();
+                    queue_preview(&prefix)
+                })
+                .collect(),
+            clear: Rc::new(cx.listener(Self::on_clear_queue)),
+        })
     }
 
     /// Discard the pending queue without aborting the run. The composer text
