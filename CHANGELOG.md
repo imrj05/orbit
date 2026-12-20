@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Long conversations scroll more smoothly in wide windows. The navigation rail now renders only the visible turns and a small buffer ([#149](https://github.com/imrj05/orbit/issues/149)).
+
 - The composer now stacks full-width cards for queued messages, permissions, questions, run status, errors and widgets. Requests for input sit closest to the editor.
 
 ## [0.2.29] - 2026-12-20

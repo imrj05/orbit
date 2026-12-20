@@ -2591,6 +2591,14 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
     panel
 }
 
+/// Keep one extra tick on either side for partial rows and rounding.
+/// Spacer heights preserve the full scroll range without laying out every turn.
+fn visible_rail_ticks(count: usize, offset: Pixels, height: Pixels) -> std::ops::Range<usize> {
+    let first = (f32::from(offset) / NAVIGATION_RAIL_TURN_HEIGHT).floor() as usize;
+    let end = (f32::from(offset + height) / NAVIGATION_RAIL_TURN_HEIGHT).ceil() as usize;
+    first.saturating_sub(1).min(count)..end.saturating_add(1).min(count)
+}
+
 /// The conversation rail: ticks per user turn, vertically centered,
 /// capped at 80% of the viewport, wheel-scrollable with edge fades. Tick
 /// widths fan out around the *hovered* turn only; the active turn is the
@@ -2614,11 +2622,13 @@ fn render_navigation_rail(
     let content_height = px(user_turns.len() as f32 * NAVIGATION_RAIL_TURN_HEIGHT);
     let rail_height = content_height.min(viewport_height * NAVIGATION_RAIL_MAX_HEIGHT);
     let scrollable = content_height > rail_height + px(1.);
-    let scroll_offset = rail_scroll.offset().y;
+    // GPUI stores the content translation, negative as the reader scrolls down.
+    let max_offset = (content_height - rail_height).max(px(0.));
+    let mut scroll_offset = (-rail_scroll.offset().y).clamp(px(0.), max_offset);
 
     // Scroll the active tick into view whenever it changes.
     let active_pos =
-        active_turn.and_then(|ix| user_turns.iter().position(|candidate| *candidate == ix));
+        active_turn.and_then(|ix| user_turns.binary_search(&ix).ok());
     if scrollable {
         if let Some(pos) = active_pos {
             let top = px(pos as f32 * NAVIGATION_RAIL_TURN_HEIGHT);
@@ -2626,14 +2636,12 @@ fn render_navigation_rail(
             if rail_autoscroll.get() != Some(pos)
                 && (top < scroll_offset || top + pitch > visible_bottom)
             {
-                let target = (top + pitch / 2. - rail_height / 2.)
-                    .clamp(px(0.), content_height - rail_height);
-                rail_scroll.set_offset(point(px(0.), target));
+                scroll_offset = (top + pitch / 2. - rail_height / 2.).clamp(px(0.), max_offset);
+                rail_scroll.set_offset(point(px(0.), -scroll_offset));
             }
             rail_autoscroll.set(Some(pos));
         }
     }
-    let scroll_offset = rail_scroll.offset().y;
     let at_top = !scrollable || scroll_offset <= px(0.5);
     let at_bottom = !scrollable || scroll_offset >= content_height - rail_height - px(0.5);
 
@@ -2641,7 +2649,7 @@ fn render_navigation_rail(
     // hovered every tick rests at the 0.25 scale.
     let emphasized_turn = hovered.get();
     let emphasized_pos =
-        emphasized_turn.and_then(|ix| user_turns.iter().position(|candidate| *candidate == ix));
+        emphasized_turn.and_then(|ix| user_turns.binary_search(&ix).ok());
     // The card's position comes from the hovered tick; its text was snapshotted
     // by the caller for that one turn only.
     let hover_info = match (emphasized_pos, hover_info) {
@@ -2649,17 +2657,9 @@ fn render_navigation_rail(
         _ => None,
     };
 
-    let ticks: Vec<(usize, f32, Hsla)> = user_turns
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(turn_pos, user_ix)| {
-            let width =
-                crate::ui::rail::tick_width(emphasized_pos.map(|pos| pos.abs_diff(turn_pos)));
-            let prominent = emphasized_turn == Some(user_ix) || active_turn == Some(user_ix);
-            (user_ix, width, crate::ui::rail::tick_ink(prominent, &theme))
-        })
-        .collect();
+    let visible = visible_rail_ticks(user_turns.len(), scroll_offset, rail_height);
+    let before = pitch * visible.start as f32;
+    let after = pitch * (user_turns.len() - visible.end) as f32;
 
     let shell_hover = hovered.clone();
     // The ticks map consumes one clone of the hint cells; the hint card at
@@ -2682,7 +2682,12 @@ fn render_navigation_rail(
                 .track_scroll(&rail_scroll)
                 .flex()
                 .flex_col()
-                .children(ticks.into_iter().map(move |(user_ix, width, color)| {
+                .child(div().flex_none().h(before))
+                .children(visible.map(move |pos| {
+                    let user_ix = user_turns[pos];
+                    let width = crate::ui::rail::tick_width(emphasized_pos.map(|i| i.abs_diff(pos)));
+                    let prominent = emphasized_turn == Some(user_ix) || active_turn == Some(user_ix);
+                    let color = crate::ui::rail::tick_ink(prominent, &theme);
                     let scroller = scroller.clone();
                     let hover_state = hovered.clone();
                     let tick_hint_dismissed = tick_hint_dismissed.clone();
@@ -2732,7 +2737,8 @@ fn render_navigation_rail(
                             color,
                             &theme,
                         ))
-                })),
+                }))
+                .child(div().flex_none().h(after)),
         )
         .when(!at_top, |rail| rail.child(render_rail_fade(true, theme)))
         .when(!at_bottom, |rail| {
@@ -13773,6 +13779,15 @@ mod tests {
             Some("boom".to_string())
         );
         assert_eq!(first_error_line(&serde_json::json!(null)), None);
+    }
+
+    #[test]
+    fn rail_work_is_bounded_at_the_start_middle_and_tail() {
+        let height = px(120.);
+        assert_eq!(visible_rail_ticks(3, px(0.), height), 0..3);
+        assert_eq!(visible_rail_ticks(5000, px(0.), height), 0..11);
+        assert_eq!(visible_rail_ticks(5000, px(1201.), height), 99..112);
+        assert_eq!(visible_rail_ticks(5000, px(59880.), height), 4989..5000);
     }
 
     #[test]

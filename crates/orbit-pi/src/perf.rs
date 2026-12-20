@@ -100,6 +100,7 @@ struct Capture {
     warmup_until: Instant,
     /// Frame intervals in milliseconds.
     samples: Vec<f32>,
+    inactive_frames: usize,
     /// Keystroke-to-paint latency in milliseconds, one per frame that followed
     /// an input. Unfiltered: a stall that hides from [`samples`] lands here.
     latencies: Vec<f32>,
@@ -116,6 +117,8 @@ struct Capture {
 pub struct Summary {
     pub label: String,
     pub frames: usize,
+    /// Sampled intervals ending while GPUI could throttle an inactive window.
+    pub inactive_frames: usize,
     pub seconds: f64,
     pub mean_ms: f64,
     pub p50_ms: f64,
@@ -198,6 +201,7 @@ pub fn start(label: &str) -> bool {
         deadline: None,
         warmup_until: started,
         samples: Vec::new(),
+        inactive_frames: 0,
         latencies: Vec::new(),
         long_gaps: Vec::new(),
         slow: Vec::new(),
@@ -323,7 +327,7 @@ pub fn arm(window: &mut gpui::Window) {
 }
 
 fn frame(window: &mut gpui::Window, _cx: &mut gpui::App) {
-    if tick(Instant::now()) {
+    if tick_window(Instant::now(), window.is_window_active()) {
         window.on_next_frame(frame);
     } else {
         ARMED.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -333,7 +337,12 @@ fn frame(window: &mut gpui::Window, _cx: &mut gpui::App) {
 /// Record one frame. Called from the frame hook while a capture is running.
 ///
 /// Returns true while the capture should keep its frame loop armed.
-pub fn tick(now: Instant) -> bool {
+#[cfg(test)]
+fn tick(now: Instant) -> bool {
+    tick_window(now, true)
+}
+
+fn tick_window(now: Instant, active: bool) -> bool {
     let over = {
         let mut slot = CAPTURE
             .lock()
@@ -364,6 +373,7 @@ pub fn tick(now: Instant) -> bool {
                         if is_missed_frame(ms) {
                             capture.slow.push(capture.samples.len());
                         }
+                        capture.inactive_frames += usize::from(!active);
                         capture.samples.push(ms);
                     }
                 }
@@ -399,7 +409,7 @@ pub fn finish() -> Option<Summary> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .take()?;
-    let summary = summarize(
+    let mut summary = summarize(
         &capture.label,
         &capture.samples,
         &capture.slow,
@@ -407,6 +417,7 @@ pub fn finish() -> Option<Summary> {
         &capture.long_gaps,
         capture.started.elapsed().as_secs_f64(),
     )?;
+    summary.inactive_frames = capture.inactive_frames;
     append(&summary);
     Some(summary)
 }
@@ -432,6 +443,7 @@ pub(crate) fn summarize(
     Some(Summary {
         label: label.to_owned(),
         frames: sorted.len(),
+        inactive_frames: 0,
         seconds,
         mean_ms: (sum / sorted.len() as f32) as f64,
         p50_ms: percentile(&sorted, 0.50) as f64,
@@ -492,6 +504,7 @@ fn append(summary: &Summary) {
     let line = serde_json::json!({
         "label": summary.label,
         "frames": summary.frames,
+        "inactive_frames": summary.inactive_frames,
         "seconds": summary.seconds,
         "mean_ms": summary.mean_ms,
         "p50_ms": summary.p50_ms,
@@ -557,6 +570,19 @@ mod tests {
         assert_eq!(summary.max_ms, 24.0);
         assert_eq!(summary.p50_ms, 12.0);
         assert!(summary.line().starts_with("scroll: 4 frames over 1.5s"));
+    }
+
+    #[test]
+    fn inactive_count_excludes_idle_gaps_and_keeps_slow_samples() {
+        let _guard = take_capture();
+        let _ = finish();
+        assert!(start("inactive"));
+        let base = Instant::now();
+        for (ms, active) in [(0, false), (33, false), (233, false), (249, true)] {
+            assert!(tick_window(base + Duration::from_millis(ms), active));
+        }
+        let result = finish().expect("two sampled intervals");
+        assert_eq!((result.frames, result.inactive_frames, result.slow_frames), (2, 1, 1));
     }
 
     /// A timed capture stops at its deadline even though the global cap is two
