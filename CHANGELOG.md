@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.29] - 2026-12-20
+
 ### Changed
 
 - **Needs you** › **Running** shows a turning loader beside the number of running sessions, so you can see work is in progress even when those sessions are folded or scrolled out of view. It holds still with Reduce Motion on.
@@ -3954,7 +3956,7 @@ not asked on every turn.
 - In-transcript find (⌘F) and a full-window image lightbox.
 - Native macOS app bundle, Developer-ID signed and notarizable.
 
-[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.28...HEAD
+[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.29...HEAD
 [0.0.1]: https://github.com/imrj05/orbit/releases/tag/v0.0.1
 [0.0.2]: https://github.com/imrj05/orbit/releases/tag/v0.0.2
 [0.0.3]: https://github.com/imrj05/orbit/releases/tag/v0.0.3
@@ -4003,3 +4005,4 @@ not asked on every turn.
 [0.2.26]: https://github.com/imrj05/orbit/releases/tag/v0.2.26
 [0.2.27]: https://github.com/imrj05/orbit/releases/tag/v0.2.27
 [0.2.28]: https://github.com/imrj05/orbit/releases/tag/v0.2.28
+[0.2.29]: https://github.com/imrj05/orbit/releases/tag/v0.2.29
