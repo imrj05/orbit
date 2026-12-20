@@ -675,6 +675,8 @@ on both crates.
 | `cmd-,` | Settings | global |
 | `cmd-p` | Command palette (sessions / commands / settings) | global |
 | `cmd-shift-e` | Toggle project panel (Explorer) | global |
+| `cmd-o` / `ctrl-o` | Quick Open File | global |
+| `0` / `1`–`9` | Collapse all / expand folders to depth | Explorer tree |
 | `cmd-w` | Close the active file tab (last tab closes the Files surface) | `Files` |
 | `cmd-shift-w` | Close the Files surface | `Files` |
 | `cmd-s` | Save the active file now (autosave is on anyway) | `Editor` |

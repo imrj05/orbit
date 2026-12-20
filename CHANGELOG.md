@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Quick Open File (⌘O or Ctrl+O), folder depth controls and a clickable pinned parent path in Explorer ([#148](https://github.com/imrj05/orbit/issues/148)).
+
 - Queued follow-ups now appear at the end of the transcript until pi takes them. **Clear queue** removes all queued follow-ups and steering messages ([#145](https://github.com/imrj05/orbit/issues/145)).
 
 ### Changed

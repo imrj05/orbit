@@ -4054,6 +4054,24 @@ impl OrbitApp {
     }
 
     /// Flip the left project-panel dock (⌘⇧E / Ctrl+Shift+E).
+    pub(super) fn on_quick_open(
+        &mut self,
+        _: &crate::QuickOpen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_open && !self.close_settings(cx) {
+            return;
+        }
+        self.command_palette = None;
+        if !self.project_panel.read(cx).is_open() {
+            self.toggle_project_panel(cx);
+        }
+        self.project_panel
+            .update(cx, |panel, cx| panel.quick_open(window, cx));
+        cx.notify();
+    }
+
     pub(super) fn on_toggle_project_panel(
         &mut self,
         _: &crate::ToggleProjectPanel,

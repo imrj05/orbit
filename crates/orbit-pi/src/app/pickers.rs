@@ -712,6 +712,7 @@ impl OrbitApp {
             }
             // Route through the app so opening the tree also closes Review;
             // the two docks are mutually exclusive.
+            CommandId::QuickOpen => self.on_quick_open(&crate::QuickOpen, window, cx),
             CommandId::ToggleProjectPanel => self.toggle_project_panel(cx),
             CommandId::GitTabChanges => self.on_git_tab(0, window, cx),
             CommandId::GitTabHistory => self.on_git_tab(1, window, cx),

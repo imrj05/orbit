@@ -77,6 +77,8 @@ pub struct TreeIndex {
     pub badges: HashMap<String, StatusBadge>,
     /// Directories that contain a changed descendant (Zed's dot on folders).
     pub dirty_dirs: HashSet<String>,
+    /// Built with the snapshot so opening the picker only clones a handle.
+    pub files: std::sync::Arc<crate::mentions::MentionIndex>,
     pub file_count: usize,
     /// The walker hit its entry cap; the tree is incomplete.
     pub truncated: bool,
@@ -88,6 +90,7 @@ impl TreeIndex {
     /// ancestors even if the walker's directory list is sparse.
     pub fn build(snapshot: Snapshot, badges: HashMap<String, StatusBadge>) -> Self {
         let file_count = snapshot.files.len();
+        let files = std::sync::Arc::new(crate::mentions::MentionIndex::build(&[], &snapshot.files));
         // One merged list rather than directories then files. The order matters,
         // not only for the tree but for `insert`: see the comment on the sort.
         let mut entries: Vec<(String, bool)> = snapshot
@@ -129,6 +132,7 @@ impl TreeIndex {
             root,
             badges,
             dirty_dirs,
+            files,
             file_count,
             truncated: snapshot.truncated,
         }
@@ -136,8 +140,12 @@ impl TreeIndex {
 
     /// Every directory path in the tree — "expand all".
     pub fn all_dir_paths(&self) -> HashSet<String> {
+        self.dirs_to_depth(usize::MAX)
+    }
+
+    pub fn dirs_to_depth(&self, depth: usize) -> HashSet<String> {
         let mut out = HashSet::new();
-        collect_dirs(&self.root, &mut out);
+        collect_dirs(&self.root, depth, &mut out);
         out
     }
 }
@@ -195,11 +203,14 @@ fn sort_children(node: &mut Node) {
     }
 }
 
-fn collect_dirs(node: &Node, out: &mut HashSet<String>) {
+fn collect_dirs(node: &Node, depth: usize, out: &mut HashSet<String>) {
+    if depth == 0 {
+        return;
+    }
     for child in &node.children {
         if child.is_dir {
             out.insert(child.path.clone());
-            collect_dirs(child, out);
+            collect_dirs(child, depth - 1, out);
         }
     }
 }

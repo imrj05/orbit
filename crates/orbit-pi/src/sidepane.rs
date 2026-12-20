@@ -2266,7 +2266,9 @@ impl SidePane {
                 || (section_index == scroll_top.item_ix && scroll_top.offset_in_item > px(0.))
         });
         let section_push = section
-            .map(|(_, next_section)| self.sticky_push_offset(next_section))
+            .map(|(_, next_section)| {
+                crate::ui::list::sticky_push_offset(&self.diff_list, next_section)
+            })
             .unwrap_or(px(0.));
         // Once the next divider starts pushing this section off, its file
         // header goes with it — pinning one would leave it hovering over the
@@ -2287,7 +2289,9 @@ impl SidePane {
                     || (header_index == scroll_top.item_ix && scroll_top.offset_in_item > px(0.));
                 if file_needs {
                     if let Some(line) = snapshot.lines.get(header_index) {
-                        let push = self.sticky_push_offset(next_header_index).min(section_push);
+                        let push =
+                            crate::ui::list::sticky_push_offset(&self.diff_list, next_header_index)
+                                .min(section_push);
                         let section_height = if snapshot.is_grouped() {
                             px(crate::diff_view::REVIEW_SECTION_HEADER_HEIGHT)
                         } else {
@@ -2387,20 +2391,6 @@ impl SidePane {
                 )
                 .into_any_element(),
         )
-    }
-
-    /// How far a sticky row `next_index` pushes the current one up as it
-    /// enters the viewport: zero until it overlaps, then negative by the
-    /// overlap. `None` when there is no following row.
-    fn sticky_push_offset(&self, next_index: Option<usize>) -> Pixels {
-        next_index
-            .and_then(|next_index| {
-                let bounds = self.diff_list.bounds_for_item(next_index)?;
-                let viewport = self.diff_list.viewport_bounds();
-                let y_in_viewport = bounds.origin.y - viewport.origin.y;
-                (y_in_viewport < bounds.size.height).then_some(y_in_viewport - bounds.size.height)
-            })
-            .unwrap_or(px(0.))
     }
 
     /// One changed file's header, made actionable: its chevron says whether

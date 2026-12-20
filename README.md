@@ -166,6 +166,9 @@ Settings → **Git Accounts** inspects local Git author settings, generic and ho
 
 **Explorer and Files**
 
+- **Quick Open File** (⌘O on macOS, Ctrl+O on Windows and Linux) searches workspace paths, including files inside collapsed folders. Use ↑/↓ to select, Enter to open, or Escape to return to the tree.
+- **Folder depth** — focus the tree and press 1–9 to expand that many levels or 0 to collapse all folders. The Explorer menu offers depths 1–3 and expand/collapse all. Click the pinned parent path to jump back to that folder.
+
 - Project panel (⌘⇧E, or its own folder button in the top bar) — a gitignore-aware workspace tree with indent guides, expand/collapse, filter, hidden-files toggle, devicons, `M/A/D/R/U` git badges, and keyboard navigation
 - The tree is walked *and* built on a background executor, so opening a very large workspace — including a folder with tens of thousands of files in one directory — never blocks a frame; a workspace switch retires a walk still in flight and its result is never shown over the newer one
 - File operations from the tree: new file, new folder, rename, and delete to Trash, plus open / reveal / copy path actions
@@ -279,7 +282,7 @@ for shipped work.
 | --- | --- | --- |
 | [#145](https://github.com/imrj05/orbit/issues/145) | Transcript | Show queued follow-ups inline until pi takes them (pending review). |
 | [#146](https://github.com/imrj05/orbit/issues/146) | Composer | Show context usage and warn before sending oversized requests. |
-| [#148](https://github.com/imrj05/orbit/issues/148) | Explorer | Add quick-open, directory folding and a sticky parent path to Explorer. |
+| [#148](https://github.com/imrj05/orbit/issues/148) | Explorer | Find files by fuzzy path, expand folders to a chosen depth and keep the parent path visible while scrolling. |
 | [#149](https://github.com/imrj05/orbit/issues/149) | Performance | Measure and publish a baseline for transcript scrolling performance. |
 | [#150](https://github.com/imrj05/orbit/issues/150) | Transcript | Give edit, todo, plan, search and MCP tool calls dedicated transcript views. |
 
