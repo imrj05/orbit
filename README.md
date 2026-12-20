@@ -267,57 +267,52 @@ PRIVACY.md            What Orbit does and does not send
 
 ## Roadmap
 
-Orbit is a workbench, not just a chat window. The confirmed direction lives in
-[PRODUCT.md](PRODUCT.md), architecture decisions in [INTENT.md](INTENT.md), and
-shipped work in [CHANGELOG.md](CHANGELOG.md). Every unchecked item below is open
-for a pull request — read [CONTRIBUTING.md](CONTRIBUTING.md) and claim the linked
-issue before starting.
+The [Orbit GitHub project](https://github.com/users/imrj05/projects/3) tracks priorities
+and progress. To contribute, read [CONTRIBUTING.md](CONTRIBUTING.md) and claim the
+linked issue before starting. See [Features](#features) and the [changelog](CHANGELOG.md)
+for shipped work.
 
-### Planned features
+### Next
 
-| Feature | Area | Description | Status | Tracking |
-| --- | --- | --- | --- | --- |
-| Workflow modes | Composer | Start a session scoped to **Plan Mode**, **Build Mode**, or **Ask Mode** instead of one undifferentiated chat. | Shipped | — |
-| Follow-up on settle | Transcript | Show a queued follow-up inline once a run ends, not only in the compose queue. | Planned | — |
-| Suggested follow-ups | Composer | Offer a context-grounded next prompt in the empty composer after a run settles. | Shipped — opt-in; Tab accepts | [#10](https://github.com/imrj05/orbit/issues/10) |
-| GitHub client | Workbench | Browse and manage remote commits, graph, issues, and pull requests in-app. | In progress — Issues and Pull requests ship with comments, reviews, merges, and branch checkouts; a remote-commits view remains open ([#8](https://github.com/imrj05/orbit/issues/8) closed for the issues/PRs half) | — |
-| Pi extension support | Workbench | First-class list / install / enable / configure / debug of pi extensions, including community ones. | In progress — Plugins installs, updates, removes, and enables/disables packages; a dedicated extensions surface with configure/debug is still open | [#7](https://github.com/imrj05/orbit/issues/7) |
-| Global default model | Models | Pin pi's global default model and thinking effort from within Orbit. | Shipped — Settings → Providers & models or Agent sets the model and thinking level every new session starts on (Orbit's own store; pi's global settings are untouched) | [#9](https://github.com/imrj05/orbit/issues/9) |
-| Voice dictation | Composer | Dictate prompts into the composer. | Planned | — |
-| Diff review and terminal | Workbench | Inline diff review and an integrated terminal. | Shipped — Review pane with per-turn checkpoints and view controls, plus a login-shell terminal (⌘J) | — |
-| Terminal tabs | Terminal | Run several shells in the bottom panel without losing the ones in the background. | Shipped — ⌘T / ⌘W / ⌘⇧] / ⌘⇧[, each tab holding its own PTY | — |
-| Git worktrees | Workbench | List, create, open, move, lock, repair, and prune worktrees, and work in one as the active workspace. | Shipped — Worktrees page, this-device / remote-host **Work in** on the status bar and the new-task page, plus an optional per-repository setup script. Clone from URL is implemented (Worktrees page), with the Windows job-object cancellation path covered on the Windows CI leg; manual GUI verification remains. | — |
-| Session retention | Workbench | Keep pi's session store from growing without bound. | Shipped — Settings → Privacy archives or deletes idle sessions on a schedule, alongside Orbit and pi scratch-file cleanup | — |
-| Remote agent over SSH | Sessions | Run the agent on a VPS while Orbit stays local. | Experimental — host picker, guarded launch, remote-aware chrome, Plan/Build/Ask and the default model on the host; each server's sessions in the sidebar with offline metadata, refresh timing and reconnect refresh (inside the local project's group when linked), resumed on the server; read-only Explorer, file previews, `@` mentions, Git status and Review, interactive SSH terminals, auto-title, quota meters and host-defined subagents on the server, in-app host-key fingerprint verification, remote pin/rename/archive/delete history, detached-agent states with reattach, disconnect and stop, per-machine Permissions/Skills/Plugins/MCP pages with a previewed, host-preserving permission import, confirmed bounded remote file attachments uploaded into a private session directory, previewed commit/working-change transfers to fresh or existing host checkouts with safe rollback and secret/ignored files excluded by default, one Git page for local and remote sessions (the same changes list, commit bar, diff, History, Graph and stashes, sourced from the host) with staging/commit/fast-forward push and a visible write target, and per-host loopback port forwards with conflict reporting, Close, and confirmed previews for detected ports (no URL from command output is auto-opened). Remote file editing and merge/rebase/force-push remain open. Manual GUI verification remains | — |
-| Private-tunnel and container targets | Sessions | Reach remote agents through Tailscale, ZeroTier, Cloudflare Tunnel or a container's own sshd, and document what each needs. | Documented — private tunnels work today through `~/.ssh/config`; containers with `sshd` and WSL via `sshd` are documented targets, native WSL transport is open; see [the comparison](docs/plans/remote-targets.md) (OPI-77) | — |
-| Remote turn notifications | Sessions | Get a turn-finished, waiting or failed notice on another device while the agent runs on a server or in a long local run. | Designed — opt-in relay, generic content by default, per-device pairing and revocation; see [the design](docs/plans/remote-turn-notifications.md) (OPI-76) | — |
-| Parallel sessions | Sessions | Run multiple agents / sessions side by side. | Planned | — |
-| Explorer gaps | Explorer | Quick-open, sticky scroll, and directory folding in the file tree. | Planned — expand/collapse, filter, hidden toggle, and git badges ship today | — |
-| Markdown export | Transcript | Save the visible transcript or an individual response as Markdown. | In progress — response footer and transcript palette actions are implemented; GUI verification remains | — |
-| Conversation fork/rewind | Sessions | Branch and rewind a conversation. | In progress — user-message rewind, response-footer fork picker, and a palette action create a new session and leave the old one in the sidebar. The response footer opens a chooser because pi forks before user messages; GUI verification remains | — |
-| Background runs at full speed | Performance | Keep a run going behind other apps from being slowed by macOS App Nap, and stop redrawing the window at the display rate while it is not in front. | Shipped — an App Nap activity is held only while a run is live; unfocused, the window repaints at most once a second for clocks and pauses its spinners, and an idle background Orbit wakes four times a second instead of eleven. Streaming replies no longer evict settled Markdown parses, tool-output bursts are coalesced per refresh, and the branch picker and launch version probes run off the UI thread | — |
-| Scroll-perf measurement | Performance | On-device measurement of transcript scroll performance. | Planned | — |
-| Design-system unification | Design | One token layer (colour, geometry, state, motion) across every surface, with the interaction-state and motion contracts enforced by scripts. | Done — see [DESIGN.md](DESIGN.md) and [docs/design-system-audit.md](docs/design-system-audit.md) | — |
+| Issue | Area | Planned work |
+| --- | --- | --- |
+| [#145](https://github.com/imrj05/orbit/issues/145) | Transcript | Show queued follow-ups in the transcript when a run ends. |
+| [#146](https://github.com/imrj05/orbit/issues/146) | Composer | Show context usage and warn before sending oversized requests. |
+| [#148](https://github.com/imrj05/orbit/issues/148) | Explorer | Add quick-open, directory folding and a sticky parent path to Explorer. |
+| [#149](https://github.com/imrj05/orbit/issues/149) | Performance | Measure and publish a baseline for transcript scrolling performance. |
+| [#150](https://github.com/imrj05/orbit/issues/150) | Transcript | Give edit, todo, plan, search and MCP tool calls dedicated transcript views. |
 
-### Contributor checklist
+### In review
 
-- [x] **Workflow modes** — Plan Mode / Build Mode / Ask Mode
-- [ ] **Follow-up on settle** — show a queued follow-up inline when a run ends
-- [x] **Suggested follow-ups** — context-grounded next prompts ([#10](https://github.com/imrj05/orbit/issues/10))
-- [ ] **GitHub client** — remote commits view (issues and PRs ship today)
-- [ ] **Pi extension support** — a dedicated extensions surface; Plugins manages packages today ([#7](https://github.com/imrj05/orbit/issues/7))
-- [ ] **Remote turn notifications** — opt-in, content-blind delivery to a paired device ([design](docs/plans/remote-turn-notifications.md))
-- [ ] **Native WSL transport** — a local Linux-environment target, not a remote host ([comparison](docs/plans/remote-targets.md))
-- [x] **Global default model** — set the default model and thinking level for new sessions ([#9](https://github.com/imrj05/orbit/issues/9))
-- [ ] **Voice dictation** — dictate prompts into the composer
-- [x] **Diff review and terminal** — inline review plus an integrated terminal
-- [x] **Terminal tabs** — several shells in one panel, background PTYs kept alive
-- [x] **Git worktrees** — open a worktree as the active workspace
-- [x] **Session retention** — archive or delete idle sessions on a schedule
-- [ ] **Parallel sessions** — multiple agents / sessions at once
-- [ ] **Explorer gaps** — quick-open, sticky scroll, directory folding
-- [x] **Conversation fork/rewind** — branch and rewind a session
-- [ ] **Scroll-perf measurement** — on-device transcript scroll benchmark
+These features are implemented and awaiting manual verification.
+
+| Issue | Area | What to verify |
+| --- | --- | --- |
+| [#236](https://github.com/imrj05/orbit/issues/236) | Sessions | Verify conversation rewind and fork, Markdown export and SSH sessions on a real VPS. |
+| [#237](https://github.com/imrj05/orbit/issues/237) | Design system | Check shared UI components across every color palette. |
+| [#238](https://github.com/imrj05/orbit/issues/238) | Platform | Test worktree clone cancellation and the installer on Windows. |
+
+### Backlog
+
+| Issue | Area | Planned work |
+| --- | --- | --- |
+| [#7](https://github.com/imrj05/orbit/issues/7) | Settings | Add a dedicated view for configuring and debugging pi extensions. |
+| [#147](https://github.com/imrj05/orbit/issues/147) | Sessions | Run two sessions side by side. |
+| [#151](https://github.com/imrj05/orbit/issues/151) | Accessibility | Improve keyboard focus indicators, accessible labels and screen-reader support. |
+| [#152](https://github.com/imrj05/orbit/issues/152) | Platform | Add notification banners and alert sounds on Windows and Linux. |
+| [#153](https://github.com/imrj05/orbit/issues/153) | Transcript | Render Mermaid sequence, state, class and entity-relationship diagrams natively. |
+| [#239](https://github.com/imrj05/orbit/issues/239) | Transcript | Add a streaming text veil and limit display updates during streaming to 8.3 Hz. |
+| [#240](https://github.com/imrj05/orbit/issues/240) | Sessions | Connect remaining pi RPC actions for sessions, shell commands, exports and model controls. |
+| [#241](https://github.com/imrj05/orbit/issues/241) | Settings | Let users inspect individual subagent runs and their transcripts. |
+| [#242](https://github.com/imrj05/orbit/issues/242) | Settings | Remove obsolete per-session authentication routing. |
+| [#243](https://github.com/imrj05/orbit/issues/243) | Settings | Support multiple accounts for custom providers defined in `models.json`. |
+| [#244](https://github.com/imrj05/orbit/issues/244) | Review & Git | Browse remote GitHub commits and their graph. |
+| [#245](https://github.com/imrj05/orbit/issues/245) | Composer | Dictate prompts into the composer. |
+| [#246](https://github.com/imrj05/orbit/issues/246) | Remote | Send [turn notifications](docs/plans/remote-turn-notifications.md) to paired devices. |
+| [#247](https://github.com/imrj05/orbit/issues/247) | Platform | Run pi [directly in WSL](docs/plans/remote-targets.md) without an SSH server. |
+| [#248](https://github.com/imrj05/orbit/issues/248) | Remote | Edit and save files on the SSH host. |
+| [#249](https://github.com/imrj05/orbit/issues/249) | Remote | Support Git merge, rebase and guarded force-push over SSH. |
+| [#250](https://github.com/imrj05/orbit/issues/250) | Design system | Export theme tokens and fonts from Orbit’s design system. |
 
 ---
 
