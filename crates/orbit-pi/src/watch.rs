@@ -91,10 +91,11 @@ pub struct WorkspaceWatcher {
     dirty: Vec<Receiver<()>>,
 }
 
+const WORKSPACE_DIRECTORY_LIMIT: usize = 4096;
+
 impl WorkspaceWatcher {
-    /// Watch `dir` recursively, plus the repository's Git metadata when that
-    /// lives outside `dir` (linked worktrees). `None` when no backend can
-    /// start; the existing manual refresh buttons still cover that case.
+    /// Watch the workspace and its Git metadata. Large trees and the home
+    /// directory get a root-only workspace watch. Call this off the UI thread.
     pub fn start(dir: &Path) -> Option<Self> {
         Self::watch(dir, Duration::from_millis(500))
     }
@@ -102,24 +103,50 @@ impl WorkspaceWatcher {
     fn watch(dir: &Path, debounce: Duration) -> Option<Self> {
         let mut debouncers = Vec::new();
         let mut dirty = Vec::new();
-        if let Some((debouncer, rx)) = debounced_watch(dir, debounce, workspace_relevant) {
-            debouncers.push(debouncer);
-            dirty.push(rx);
-        }
-        // The per-worktree Git dir is inside the workspace for the main
-        // worktree (already covered by the recursive watch) and outside it
-        // for linked worktrees (needs its own watch).
-        let workspace = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-        for git_dir in git_metadata_dirs(dir) {
-            if git_dir.starts_with(&workspace) {
-                continue;
-            }
-            let root = git_dir.canonicalize().unwrap_or_else(|_| git_dir.clone());
-            if let Some((debouncer, rx)) =
-                debounced_watch(&git_dir, debounce, git_metadata_relevant(root))
-            {
+        let mut add = |watch| {
+            if let Some((debouncer, rx)) = watch {
                 debouncers.push(debouncer);
                 dirty.push(rx);
+            }
+        };
+
+        let workspace = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        let is_home = crate::platform::home_dir_opt()
+            .and_then(|home| home.canonicalize().ok())
+            .is_some_and(|home| home == workspace);
+        let mode = if is_home {
+            RecursiveMode::NonRecursive
+        } else {
+            bounded_watch_mode(&workspace, WORKSPACE_DIRECTORY_LIMIT)
+        };
+        add(debounced_watch_mode(
+            &workspace,
+            debounce,
+            mode,
+            workspace_relevant,
+        ));
+
+        // Root-only workspaces still need Git events. Linked worktrees keep
+        // their metadata outside the workspace and always need separate watches.
+        for git_dir in git_metadata_dirs(&workspace) {
+            if mode == RecursiveMode::Recursive && git_dir.starts_with(&workspace) {
+                continue;
+            }
+            let metadata_mode = bounded_watch_mode(&git_dir, WORKSPACE_DIRECTORY_LIMIT);
+            add(debounced_watch_mode(
+                &git_dir,
+                debounce,
+                metadata_mode,
+                git_metadata_relevant(git_dir.clone()),
+            ));
+            if metadata_mode == RecursiveMode::NonRecursive {
+                let refs = git_dir.join("refs");
+                add(debounced_watch_mode(
+                    &refs,
+                    debounce,
+                    bounded_watch_mode(&refs, WORKSPACE_DIRECTORY_LIMIT),
+                    git_metadata_relevant(git_dir),
+                ));
             }
         }
         if debouncers.is_empty() {
@@ -142,6 +169,103 @@ impl WorkspaceWatcher {
         }
         dirty
     }
+}
+
+/// The active workspace's watcher, started off the UI thread and adopted on
+/// the heartbeat once it is ready.
+#[derive(Default)]
+pub struct WorkspaceWatch {
+    /// The last directory attempted, so a backend that failed to start is
+    /// retried on the next workspace change, not every heartbeat.
+    dir: Option<PathBuf>,
+    watcher: Option<WorkspaceWatcher>,
+    pending: Option<Receiver<Option<WorkspaceWatcher>>>,
+}
+
+impl WorkspaceWatch {
+    /// Point at `dir`. Returns the blocking work to run on a background
+    /// thread, or `None` when the workspace has not moved.
+    pub fn repoint(&mut self, dir: Option<&Path>) -> Option<WatchStart> {
+        if self.dir.as_deref() == dir {
+            return None;
+        }
+        self.dir = dir.map(Path::to_path_buf);
+        let (ready, pending) = mpsc::channel();
+        // Replacing the receiver discards a result for a workspace we left.
+        self.pending = Some(pending);
+        Some(WatchStart {
+            dir: self.dir.clone(),
+            previous: self.watcher.take(),
+            ready,
+        })
+    }
+
+    /// Whether the workspace may have changed since the last call. Adopting a
+    /// watcher counts: an edit made after the first read but before the watch
+    /// was registered produced no event.
+    pub fn take_dirty(&mut self) -> bool {
+        match self.pending.as_ref().map(Receiver::try_recv) {
+            Some(Ok(watcher)) => {
+                self.pending = None;
+                self.watcher = watcher;
+                if let Some(watcher) = &self.watcher {
+                    // The refresh below covers anything already queued.
+                    watcher.take_dirty();
+                    return true;
+                }
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => self.pending = None,
+            Some(Err(mpsc::TryRecvError::Empty)) | None => {}
+        }
+        self.watcher
+            .as_ref()
+            .is_some_and(WorkspaceWatcher::take_dirty)
+    }
+}
+
+/// Watcher startup and teardown, both of which can block on a large tree.
+pub struct WatchStart {
+    dir: Option<PathBuf>,
+    previous: Option<WorkspaceWatcher>,
+    ready: mpsc::Sender<Option<WorkspaceWatcher>>,
+}
+
+impl WatchStart {
+    pub fn run(self) {
+        drop(self.previous);
+        let watcher = self.dir.as_deref().and_then(WorkspaceWatcher::start);
+        // Fails only when the workspace moved again; the watcher drops here.
+        let _ = self.ready.send(watcher);
+    }
+}
+
+/// Notify allocates one inotify watch per directory for recursive Linux
+/// watches. Stop the preflight as soon as the tree exceeds the budget. Count
+/// ignored paths too because the backend still traverses them.
+fn bounded_watch_mode(root: &Path, limit: usize) -> RecursiveMode {
+    let mut pending = vec![root.to_path_buf()];
+    let mut count = 1;
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return RecursiveMode::NonRecursive;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return RecursiveMode::NonRecursive;
+            };
+            let Ok(kind) = entry.file_type() else {
+                return RecursiveMode::NonRecursive;
+            };
+            if kind.is_dir() {
+                count += 1;
+                if count > limit {
+                    return RecursiveMode::NonRecursive;
+                }
+                pending.push(entry.path());
+            }
+        }
+    }
+    RecursiveMode::Recursive
 }
 
 /// Git metadata directories a workspace watch must follow: the worktree's own
@@ -299,6 +423,66 @@ mod tests {
         assert!(!batch_wants_refresh(&batch(&["/ws/notes.txt"]), keep));
         assert!(!batch_wants_refresh(&batch(&[]), keep));
         assert!(batch_wants_refresh(&DebouncedEventBatch::Rescan, keep));
+    }
+
+    #[test]
+    fn a_background_watcher_refreshes_once_when_adopted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut watch = WorkspaceWatch::default();
+        let start = watch.repoint(Some(dir.path())).expect("workspace moved");
+        assert!(watch.repoint(Some(dir.path())).is_none());
+        assert!(!watch.take_dirty(), "nothing to adopt before startup ends");
+
+        // An edit in this gap has no event, so adoption itself must refresh.
+        start.run();
+        assert!(watch.take_dirty());
+        assert!(watch.watcher.is_some() && watch.pending.is_none());
+        assert!(!watch.take_dirty());
+    }
+
+    #[test]
+    fn a_late_watcher_for_a_workspace_we_left_is_discarded() {
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut watch = WorkspaceWatch::default();
+        let stale = watch.repoint(Some(first.path())).unwrap();
+        let current = watch.repoint(Some(second.path())).unwrap();
+
+        stale.run();
+        assert!(!watch.take_dirty());
+        assert!(watch.watcher.is_none() && watch.pending.is_some());
+
+        current.run();
+        assert!(watch.take_dirty());
+        assert_eq!(watch.dir.as_deref(), Some(second.path()));
+
+        // Leaving hands the live watcher to the background for teardown.
+        let leave = watch.repoint(None).unwrap();
+        assert!(leave.previous.is_some() && watch.watcher.is_none());
+        leave.run();
+        assert!(!watch.take_dirty());
+    }
+
+    #[test]
+    fn a_failed_start_waits_for_the_next_workspace_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let mut watch = WorkspaceWatch::default();
+        watch.repoint(Some(&missing)).unwrap().run();
+        assert!(!watch.take_dirty());
+        assert!(watch.pending.is_none());
+        assert!(watch.repoint(Some(&missing)).is_none());
+    }
+
+    #[test]
+    fn large_workspace_watches_only_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src/nested")).unwrap();
+        fs::create_dir_all(dir.path().join("target")).unwrap();
+        assert_eq!(bounded_watch_mode(dir.path(), 4), RecursiveMode::Recursive);
+        assert_eq!(
+            bounded_watch_mode(dir.path(), 3),
+            RecursiveMode::NonRecursive
+        );
     }
 
     #[test]

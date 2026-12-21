@@ -177,11 +177,7 @@ impl OrbitApp {
         ) {
             cx.notify();
         }
-        let workspace_dirty = self
-            .workspace_watcher
-            .as_ref()
-            .is_some_and(watch::WorkspaceWatcher::take_dirty);
-        if workspace_dirty {
+        if self.workspace_watch.take_dirty() {
             // Last Turn is the conversation's edit/write calls. A file save
             // must not rebuild it or throw away the reader's scroll position.
             if self.remote.is_none() {
@@ -1965,20 +1961,17 @@ impl OrbitApp {
         }
     }
 
-    /// Re-point the workspace watcher when the active workspace moves.
-    /// Comparing the last-attempted dir (rather than the live watcher) means
-    /// a backend that failed to start is retried on the next workspace
-    /// change, not every heartbeat. The branch chip belongs to the workspace,
-    /// so it refetches here too.
+    /// Re-point the workspace watcher when the active workspace moves. The
+    /// branch chip belongs to the workspace, so it refetches here too.
     pub(super) fn sync_workspace_watcher(&mut self, cx: &mut Context<Self>) {
-        if self.workspace_watch_dir == self.current_workspace {
+        let Some(start) = self
+            .workspace_watch
+            .repoint(self.current_workspace.as_deref())
+        else {
             return;
-        }
-        self.workspace_watch_dir = self.current_workspace.clone();
-        self.workspace_watcher = self
-            .current_workspace
-            .as_deref()
-            .and_then(watch::WorkspaceWatcher::start);
+        };
+        // Both the tree scan and notify's watch registration can block.
+        cx.background_spawn(async move { start.run() }).detach();
         self.refresh_branch_status(cx);
         // The status bar's "Work in" chip and the Worktrees page both read the
         // repository's worktree list, so keep it current on every workspace

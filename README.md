@@ -225,6 +225,15 @@ Settings → **Git Accounts** inspects local Git author settings, generic and ho
 - A first-run dependency check for `pi`, `node`, and `git` that reports anything missing with its install command
 - Signed releases: macOS `.dmg` (signed + notarized, universal) and `.tar.gz`, Windows `.exe` / `.zip`, Linux `.deb` / `.tar.gz`, with signed in-app updates on every platform
 
+- Workspace file watches start in the background. Orbit watches only the root
+  for home directories and large trees. Use Refresh for nested file changes in
+  those workspaces.
+
+### Linux graphics
+
+On Wayland, the compositor controls Orbit’s initial placement and window state,
+including the gaps and borders defined by tiling window managers.
+
 ### Linux updates
 
 Extract the release tarball into its own `orbit-pi` or `orbit-pi-*` directory and run `bin/orbit-pi` there. Do not merge it into a shared prefix such as `~/.local` or `/usr`. The in-app installer only replaces a dedicated directory with the known release layout and no extra files or symlinks; on unsupported layouts the updater is normally disabled, so update manually or through your package manager. `ORBIT_FORCE_UPDATER=1` enables checking without installation for development. Existing tarball layouts remain supported. Keep personal files outside the install directory. Linux updates retain the old directory as a hidden `.orbit-pi*.rollback-*` sibling; after checking the new version, you may remove that backup yourself. Release packaging changes must update the updater's layout validation before adding files.

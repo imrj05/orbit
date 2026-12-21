@@ -36,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Orbit stays responsive while opening large workspaces. File watching starts in the background, and the home directory and very large trees watch only their top level.
+
+- On Wayland, Orbit opens with the compositor's window layout, keeping desktop gaps and borders visible.
+
 - A message you send keeps its line breaks. New lines, indentation and empty lines were joined into one paragraph in the chat, although pi always received them as typed. Extra empty lines are kept before code blocks, headings, lists, quotes and tables too.
 - Times no longer mix clocks: a message showed 14:05 while the card under the same answer showed 2:05 PM.
 

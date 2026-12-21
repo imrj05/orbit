@@ -1002,6 +1002,14 @@ legacy app today:
 Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
 (1.5px). New Session, the Send/Stop morph and provider marks keep their own artwork.
 
+- **Workspace watches.** `watch::WorkspaceWatch` starts watchers off the UI
+  thread; the heartbeat adopts them and refreshes once, covering edits made
+  before the watch was registered. The home directory and trees over 4,096
+  directories watch only the root, with separate Git metadata watches.
+
+- **Wayland startup window.** Orbit supplies a windowed restore size and lets
+  the compositor apply its tiling rules, gaps and borders.
+
 - **Live counters.** Usage, spend, quotas, context, queue counts, standalone timers, settings and Git summaries use the shared sliding number renderer. GPUI measures the final label and clips rolling digits at paint time. New rows start settled, and Reduce Motion skips interpolation. Live throughput labels, sliders and chart hover values update immediately.
 
 - **Explorer navigation ([#148](https://github.com/imrj05/orbit/issues/148)).** Quick Open File uses a file-only fuzzy index built with the local or remote Explorer snapshot. Background results are scoped to the snapshot, picker and query. Enter and pointer selection follow the same viewer route as the tree. Results stay up while a new query runs, a file change on disk keeps the selected row, and Escape returns focus to where it was. Quick Open and the tree filter share one search box. The tree keeps a chosen expansion depth through refreshes until a manual expansion change or workspace switch. Pinned parent paths use the same push-off calculation as Review.
