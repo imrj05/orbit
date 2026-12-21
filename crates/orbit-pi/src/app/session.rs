@@ -4065,6 +4065,8 @@ impl OrbitApp {
         }
         if self.settings_open {
             self.close_settings_unchecked(cx);
+            // Its fields leave the window, so Escape must not return to one.
+            window.blur(cx);
         }
         self.command_palette = None;
         if !self.project_panel.read(cx).is_open() {

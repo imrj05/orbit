@@ -1,15 +1,20 @@
 //! A separate picker keeps the tree's filter, expansion and scroll position
 //! intact while the user searches the complete file snapshot.
 use super::*;
-use gpui::Focusable;
-use crate::ui::field::search_field;
-use crate::ui::row::{picker_entry, picker_row_height, PickerRow};
+use crate::theme::tokens::picker;
+use crate::ui::row::{picker_entry, picker_row_height, picker_title_slot, PickerRow};
+use gpui::{Focusable, WeakFocusHandle};
 use std::sync::Arc;
 
 pub(super) struct FileSearch {
     input: Entity<ComposerInput>,
     _subscription: Subscription,
+    /// What had the keyboard before, so Escape hands it back.
+    return_focus: Option<WeakFocusHandle>,
     query: Option<String>,
+    /// The query `hits` answer. They stay up while the next one runs, so the
+    /// list never blinks between keystrokes.
+    shown: Option<String>,
     hits: Vec<String>,
     selected: usize,
     list: ListState,
@@ -40,11 +45,14 @@ impl ProjectPanel {
                 .with_key_context("Composer Picker")
         });
         let subscription = cx.observe(&input, |panel, _, cx| panel.search_files(cx));
+        let return_focus = window.focused(cx).map(|focus| focus.downgrade());
         window.focus(&input.read(cx).focus_handle(cx), cx);
         self.search = Some(FileSearch {
             input,
             _subscription: subscription,
+            return_focus,
             query: None,
+            shown: None,
             selected: 0,
             hits: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(200.)),
@@ -70,9 +78,6 @@ impl ProjectPanel {
         }
         search.query = Some(query.clone());
         search.pending = true;
-        search.selected = 0;
-        search.hits.clear();
-        search.list.reset(0);
         cx.notify();
         let files = self.index.files.clone();
         let input = search.input.entity_id();
@@ -95,8 +100,26 @@ impl ProjectPanel {
                     return;
                 }
                 search.pending = false;
-                search.list.reset(hits.len());
-                search.hits = hits;
+                // Files changing on disk rerun the same query: keep the
+                // reader's place. A new query starts from its best match.
+                let same_query = search.shown.as_ref() == Some(&query);
+                search.shown = Some(query);
+                if !same_query || search.hits != hits {
+                    let top = search.list.logical_scroll_top();
+                    search.selected = if same_query {
+                        let path = search.hits.get(search.selected);
+                        path.and_then(|path| hits.iter().position(|hit| hit == path))
+                            .unwrap_or(search.selected)
+                            .min(hits.len().saturating_sub(1))
+                    } else {
+                        0
+                    };
+                    search.list.reset(hits.len());
+                    if same_query {
+                        search.list.scroll_to(top);
+                    }
+                    search.hits = hits;
+                }
                 cx.notify();
             });
         })
@@ -118,9 +141,23 @@ impl ProjectPanel {
         cx.notify();
     }
 
+    /// The file Enter opens. While a new query is still running the rows on
+    /// screen answer the old one, so ask the index for its best match.
+    fn search_choice(&self) -> Option<String> {
+        let search = self.search.as_ref()?;
+        if search.shown == search.query {
+            return search.hits.get(search.selected).cloned();
+        }
+        self.index.files.query(search.query.as_deref()?, 1).pop()
+    }
+
     fn finish_search(&mut self, file: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.search = None;
-        window.focus(&self.focus, cx);
+        let return_focus = self
+            .search
+            .take()
+            .filter(|_| file.is_none())
+            .and_then(|search| search.return_focus?.upgrade());
+        window.focus(return_focus.as_ref().unwrap_or(&self.focus), cx);
         if let Some(path) = file {
             self.reveal_path(&path);
             self.refresh_rows(cx);
@@ -141,20 +178,51 @@ impl ProjectPanel {
             return div().into_any_element();
         };
         let theme = theme::get(cx);
-        let (dir, name) = path.rsplit_once('/').unwrap_or((".", path));
+        // A file at the root sits in the workspace folder itself.
+        let (dir, name) = match path.rsplit_once('/') {
+            Some((dir, name)) => (dir.to_owned(), name),
+            None => (self.title(), path.as_str()),
+        };
+        let glyph = file_glyph(
+            path,
+            theme.mode == ThemeMode::Dark,
+            nerd_font_family(cx).as_ref(),
+            IconSize::Medium.px(theme),
+            file_badge(path, *theme),
+        );
         let label = PickerRow::new(name, theme.text_primary, theme.text_muted)
             .detail(dir)
             .into_element(theme);
         let path = path.clone();
-        picker_entry(div().id(("quick-file", ix)), theme)
+        let row = picker_entry(div().id(("quick-file", ix)), theme)
+            .debug_selector(move || format!("quick-file-{ix}"))
             .h(picker_row_height(theme))
+            .items_start()
             .cursor_pointer()
             .lift(theme, Lift::wash(theme))
-            .cursor(search.selected == ix, theme.hover_wash())
+            .cursor(search.selected == ix, theme.selected_wash())
+            // The pointer moves the one highlight, so two rows never look
+            // chosen. Not `on_hover`: rows sliding under a still pointer must
+            // not take it from the arrow keys.
+            .on_mouse_move(cx.listener(move |panel, _, _, cx| {
+                if let Some(search) = &mut panel.search {
+                    if search.selected != ix {
+                        search.selected = ix;
+                        cx.notify();
+                    }
+                }
+            }))
+            .child(picker_title_slot(theme).child(glyph))
             .child(label)
             .on_click(cx.listener(move |panel, _: &ClickEvent, window, cx| {
                 panel.finish_search(Some(path.clone()), window, cx);
-            }))
+            }));
+        // A bare flex row in a list sizes to its content; this gives it the
+        // panel's width to fill and to ellipsize in (see `render_row`).
+        div()
+            .w_full()
+            .pb(picker::row_gap(theme))
+            .child(row)
             .into_any_element()
     }
 
@@ -171,10 +239,10 @@ impl ProjectPanel {
                 Some(error),
                 EmptyFill::Full,
             )
-        } else if search.pending || (self.loading && search.hits.is_empty()) {
+        } else if search.hits.is_empty() && (search.shown.is_none() || self.loading) {
             loading_state(&theme)
         } else if search.hits.is_empty() {
-            let query = search.query.as_deref().unwrap_or_default();
+            let query = search.shown.as_deref().unwrap_or_default();
             let title = if query.is_empty() {
                 tr!("explorer.no_files")
             } else {
@@ -189,6 +257,7 @@ impl ProjectPanel {
                     .unwrap_or_else(|| div().into_any_element())
             })
             .w_full()
+            .py(picker::list_padding_y(&theme))
             .into_any_element()
         };
         div()
@@ -211,20 +280,24 @@ impl ProjectPanel {
                 if search.input.read(cx).is_composing() {
                     return;
                 }
-                if let Some(path) = search.hits.get(search.selected).cloned() {
+                if let Some(path) = panel.search_choice() {
                     panel.finish_search(Some(path), window, cx);
                 }
             }))
-            .child(search_field(search.input.clone(), &theme).child(ghost_icon(
-                &theme,
-                "quick-close",
-                "icons/x.svg",
-                theme.text_muted,
-                tr!("explorer.cancel"),
-                cx.listener(|panel, _: &ClickEvent, window, cx| {
-                    panel.finish_search(None, window, cx)
-                }),
-            )))
+            .child(search_box(
+                theme,
+                &search.input,
+                Some(ghost_icon(
+                    &theme,
+                    "quick-close",
+                    "icons/x.svg",
+                    theme.text_muted,
+                    tr!("explorer.cancel"),
+                    cx.listener(|panel, _: &ClickEvent, window, cx| {
+                        panel.finish_search(None, window, cx)
+                    }),
+                )),
+            ))
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
@@ -319,5 +392,150 @@ mod tests {
                 assert_eq!(hits.len(), files.len());
             }
         }
+    }
+
+    /// A panel over `files` in a 300px window, with Quick Open showing.
+    fn searching<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        files: &[&str],
+    ) -> (Entity<ProjectPanel>, &'a mut gpui::VisualTestContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(theme::ThemeId::Orbit)));
+        let (panel, cx) = cx.add_window_view(|_, cx| {
+            ProjectPanel::new(
+                Rc::new(|_, _, _| {}),
+                Rc::new(|_, _| {}),
+                Rc::new(|_| {}),
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(px(300.), px(500.)));
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open = true;
+                panel.width = px(300.);
+                set_files(panel, files);
+                panel.quick_open(window, cx);
+            })
+        });
+        cx.run_until_parked();
+        (panel, cx)
+    }
+
+    fn set_files(panel: &mut ProjectPanel, files: &[&str]) {
+        panel.index = TreeIndex::build(
+            walk::Snapshot {
+                files: files.iter().map(|file| file.to_string()).collect(),
+                ..Default::default()
+            },
+            Default::default(),
+        );
+    }
+
+    fn type_query(panel: &Entity<ProjectPanel>, query: &str, cx: &mut gpui::VisualTestContext) {
+        cx.update(|_, cx| {
+            let input = panel.read(cx).search.as_ref().unwrap().input.clone();
+            input.update(cx, |input, cx| input.set_text(query, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn every_result_fills_the_panel_whatever_its_path(cx: &mut gpui::TestAppContext) {
+        let long = format!("{}/main.rs", ["a_long_folder_name"; 8].join("/"));
+        let (_, cx) = searching(cx, &["a.rs", "src/lib.rs", &long]);
+        let panel = cx.debug_bounds("project-panel").unwrap();
+        let first = cx.debug_bounds("quick-file-0").unwrap();
+        assert!(first.size.width > panel.size.width - px(16.), "{first:?}");
+        for row in ["quick-file-1", "quick-file-2"] {
+            let row = cx.debug_bounds(row).unwrap();
+            assert_eq!(row.size.width, first.size.width);
+            assert!(row.right() <= panel.right(), "{row:?} leaves {panel:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_search_box_keeps_the_filters_place(cx: &mut gpui::TestAppContext) {
+        let (panel, cx) = searching(cx, &["a.rs"]);
+        let quick = cx.debug_bounds("explorer-search-box").unwrap();
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.finish_search(None, window, cx))
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("explorer-search-box").unwrap(), quick);
+    }
+
+    #[gpui::test]
+    fn typing_keeps_the_results_up_and_enter_answers_the_new_query(cx: &mut gpui::TestAppContext) {
+        let (panel, cx) = searching(cx, &["alpha.rs", "beta.rs"]);
+        // Not parked: the new query is still running.
+        type_query(&panel, "beta", cx);
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let search = panel.search.as_ref().unwrap();
+            assert!(search.pending);
+            assert_eq!(search.hits, ["alpha.rs", "beta.rs"]);
+            assert_eq!(panel.search_choice().as_deref(), Some("beta.rs"));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(panel.read(cx).search.as_ref().unwrap().hits, ["beta.rs"]));
+    }
+
+    #[gpui::test]
+    fn a_refresh_keeps_the_selected_file_and_a_new_query_does_not(cx: &mut gpui::TestAppContext) {
+        let (panel, cx) = searching(cx, &["b.rs", "c.rs", "d.rs"]);
+        let selected = |panel: &Entity<ProjectPanel>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| panel.read(cx).search_choice())
+        };
+        panel.update(cx, |panel, cx| {
+            panel.step_search(1, cx);
+            // A file appears above it on disk.
+            set_files(panel, &["a.rs", "b.rs", "c.rs", "d.rs"]);
+            panel.refresh_search(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(selected(&panel, cx).as_deref(), Some("c.rs"));
+        panel.update(cx, |panel, cx| {
+            set_files(panel, &["a.rs"]);
+            panel.refresh_search(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(selected(&panel, cx).as_deref(), Some("a.rs"));
+        panel.update(cx, |panel, cx| {
+            set_files(panel, &["a.rs", "b.rs"]);
+            panel.refresh_search(cx);
+        });
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| panel.step_search(1, cx));
+        type_query(&panel, "rs", cx);
+        cx.run_until_parked();
+        assert_eq!(selected(&panel, cx).as_deref(), Some("a.rs"));
+    }
+
+    #[gpui::test]
+    fn the_pointer_moves_the_one_highlight(cx: &mut gpui::TestAppContext) {
+        let (panel, cx) = searching(cx, &["a.rs", "b.rs"]);
+        let row = cx.debug_bounds("quick-file-1").unwrap();
+        cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+        cx.update(|_, cx| assert_eq!(panel.read(cx).search.as_ref().unwrap().selected, 1));
+    }
+
+    #[gpui::test]
+    fn cancelling_returns_the_keyboard_and_opening_moves_it_to_the_tree(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, cx) = searching(cx, &["a.rs"]);
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.finish_search(None, window, cx);
+                assert!(panel.focus.is_focused(window), "nothing to return to");
+                let before = panel.filter.read(cx).focus_handle(cx);
+                window.focus(&before, cx);
+                panel.quick_open(window, cx);
+                panel.finish_search(None, window, cx);
+                assert!(before.is_focused(window));
+                panel.quick_open(window, cx);
+                panel.finish_search(Some("a.rs".into()), window, cx);
+                assert!(panel.focus.is_focused(window));
+            })
+        });
     }
 }
