@@ -723,17 +723,10 @@ where
     }
 
     let name = name.into();
-    let key = ElementId::Name(name.clone());
-    let now = Instant::now();
-    let generation = Transitions::update(key.clone(), |current| {
-        let mut transition =
-            current.unwrap_or_else(|| Transition::settled(target, now).easing(role.easing()));
-        transition.retarget(target, role.duration(&theme), now);
-        let generation = transition.generation();
-        (transition, generation)
-    });
+    let value_key = ElementId::Name(name.clone());
+    let generation =
+        retarget_state(value_key.clone(), &theme, role, target, Instant::now()).generation();
 
-    let value_key = key;
     element
         .with_animation(
             ElementId::NamedInteger(name, generation),
@@ -747,6 +740,40 @@ where
             },
         )
         .into_any_element()
+}
+
+/// Point the state transition named `key` at `target`, and return it.
+fn retarget_state(
+    key: ElementId,
+    theme: &Theme,
+    role: Motion,
+    target: f32,
+    now: Instant,
+) -> Transition {
+    Transitions::update(key, |current| {
+        let mut transition =
+            current.unwrap_or_else(|| Transition::settled(target, now).easing(role.easing()));
+        transition.retarget(target, role.duration(theme), now);
+        (transition, transition)
+    })
+}
+
+/// The value [`state`] paints for the same `name`, for an element that follows
+/// another one's transition — a fold-out's content following its chevron.
+///
+/// It requests no frames of its own: the [`state`] element it follows has to be
+/// mounted in the same view, with the same `role` and `target`.
+pub(crate) fn state_value(
+    name: impl Into<SharedString>,
+    theme: &Theme,
+    role: Motion,
+    target: f32,
+) -> f32 {
+    if role.duration(theme).is_zero() {
+        return target;
+    }
+    let now = Instant::now();
+    retarget_state(ElementId::Name(name.into()), theme, role, target, now).value_at(now)
 }
 
 /// A control with two live states: the pointer's hover and whether it is

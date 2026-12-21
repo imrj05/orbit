@@ -7,6 +7,7 @@ use crate::theme::tokens::{
     button, context_menu, input, modal, panel, picker, popover, BufferLineHeight, ButtonSize,
     DynamicSpacing, HeadlineSize, IconSize, Radius, TextSize, BORDER_WIDTH,
 };
+use crate::clock::TimeFormat;
 use crate::theme::MotionPreference;
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::button::{Button, ButtonVariant};
@@ -479,6 +480,11 @@ const SETTINGS_SEARCH_INDEX: &[(SettingsSection, &str, &str)] = &[
         SettingsSection::Appearance,
         "language.title",
         "language locale translation interface",
+    ),
+    (
+        SettingsSection::Appearance,
+        "settings.time_format",
+        "time clock format 12 24 hour am pm",
     ),
     (
         SettingsSection::Appearance,
@@ -1744,8 +1750,8 @@ impl OrbitApp {
             .flex()
             .items_center()
             .gap(DynamicSpacing::Base06.px(&theme))
-            .child(section_label(label, &theme))
-            .child(section_count(count, &theme))
+            .child(section_label(&label, &theme))
+            .child(section_count(label, count, &theme))
             .into_any_element()
     }
 
@@ -2150,7 +2156,7 @@ impl OrbitApp {
                     .min_w_0()
                     .text_size(TextSize::Small.px(&theme))
                     .text_color(theme.text_muted)
-                    .child(tr!("settings.n_packages", count = self.plugins.len()))
+                    .child(crate::ui::text::number("packages", tr!("settings.n_packages", count = self.plugins.len())))
                     .into_any_element(),
             },
         };
@@ -3521,7 +3527,7 @@ impl OrbitApp {
                 div()
                     .text_size(TextSize::Small.px(&theme))
                     .text_color(theme.text_muted)
-                    .child(tr!("settings.n_models", count = models.len())),
+                    .child(crate::ui::text::number(gpui::SharedString::from(format!("models-{}", view.id)), tr!("settings.n_models", count = models.len()))),
             );
         }
         trailing = trailing.children(cta).child(disclosure_chevron(
@@ -5092,6 +5098,32 @@ impl OrbitApp {
 
     // ── Settings → Runtime ─────────────────────────────────────────────
 
+    pub(super) fn continue_parked_session(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(parked) = self.lives.get(path) else {
+            return;
+        };
+        let session = self
+            .sessions
+            .iter()
+            .find(|s| s.path == path)
+            .cloned()
+            .or_else(|| {
+                sessions_with_placeholder(
+                    &[],
+                    Some(path),
+                    None,
+                    parked.transcript.first_user_message().as_deref(),
+                    parked.workspace.as_deref(),
+                    true,
+                )
+                .pop()
+            });
+        let Some(session) = session else { return };
+        if self.close_settings(cx) {
+            self.on_open_session(session, cx);
+        }
+    }
+
     /// The Runtime section: the live pi process, its details, and
     /// start/stop/restart controls. Orbit has no socket server — the
     /// transport is stdio, so there is no host or port to report.
@@ -5270,27 +5302,42 @@ impl OrbitApp {
                 None,
             )];
             for (path, parked) in &self.lives {
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                let name = self
+                    .sessions
+                    .iter()
+                    .find(|s| s.path == *path)
+                    .map(|s| s.title.trim())
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or_else(|| {
+                        path.file_name().and_then(|n| n.to_str()).unwrap_or_default()
+                    });
+                let pid = parked.client.child_pid();
+                let state = if parked.busy {
+                    tr!("settings.busy")
+                } else {
+                    tr!("settings.idle")
+                };
+                let this = this.clone();
+                let target = path.clone();
+                let button = Button::new(format!("continue-parked-{pid}"), ButtonVariant::Secondary)
+                    .label(tr!("settings.continue_session"))
+                    .tip(path.to_string_lossy().into_owned())
+                    .on_click(&theme, move |_, window, cx| {
+                        this.update(cx, |app, cx| {
+                            app.continue_parked_session(&target, cx);
+                            if !app.settings_open {
+                                window.focus(&app.input.read(cx).focus_handle(cx), cx);
+                            }
+                        });
+                    })
+                    .focusable()
+                    .tab_stop(true);
                 background.push(self.setting_row(
                     theme,
-                    &name,
+                    name,
                     None,
-                    None,
-                    Some(runtime_text(
-                        theme,
-                        tr!(
-                            "settings.pid_state",
-                            pid = parked.client.child_pid(),
-                            state = if parked.busy {
-                                tr!("settings.busy")
-                            } else {
-                                tr!("settings.idle")
-                            }
-                        ),
-                    )),
+                    Some(&tr!("settings.pid_state", pid = pid, state = state)),
+                    Some(button.into_any_element()),
                 ));
             }
             rows.push(self.settings_section(theme, &tr!("settings.background"), background));
@@ -5889,6 +5936,33 @@ impl OrbitApp {
             );
         }
         group.render(&theme).into_any_element()
+    }
+
+    /// Appearance → Time format: which clock every time in the app is on.
+    fn time_format_control(&self, theme: Theme, this: Entity<OrbitApp>) -> AnyElement {
+        let mut group = ButtonGroup::new(SegmentFill::Active);
+        for (index, format) in TimeFormat::ALL.into_iter().enumerate() {
+            let this = this.clone();
+            group = group.segment(
+                ("time-format", index),
+                match format {
+                    TimeFormat::System => tr!("settings.motion_system"),
+                    TimeFormat::Hour12 => tr!("settings.time_format_12h"),
+                    TimeFormat::Hour24 => tr!("settings.time_format_24h"),
+                },
+                format == theme.ui.time_format,
+                move |_, _, cx| this.update(cx, |app, cx| app.set_time_format(format, cx)),
+            );
+        }
+        group.render(&theme).into_any_element()
+    }
+
+    pub(super) fn set_time_format(&mut self, format: TimeFormat, cx: &mut Context<Self>) {
+        let mut ui = theme::get(cx).ui;
+        ui.time_format = format;
+        theme::set_ui_prefs(cx, ui);
+        self.usage.update(cx, |usage, cx| usage.relabel(cx));
+        cx.notify();
     }
 
     /// Two-button segmented control for the follow-up delivery mode.
@@ -6567,13 +6641,27 @@ impl OrbitApp {
             self.settings_section(
                 theme,
                 &tr!("language.title"),
-                vec![self.setting_row(
-                    theme,
-                    &tr!("language.interface"),
-                    Some(&tr!("language.description")),
-                    None,
-                    Some(self.language_select(theme, this, cx)),
-                )],
+                vec![
+                    self.setting_row(
+                        theme,
+                        &tr!("language.interface"),
+                        Some(&tr!("language.description")),
+                        None,
+                        Some(self.language_select(theme, this.clone(), cx)),
+                    ),
+                    self.setting_row(
+                        theme,
+                        &tr!("settings.time_format"),
+                        Some(&tr!("settings.time_format_description")),
+                        // An example, so `System` is never a guess.
+                        Some(if crate::clock::is_24h() {
+                            "14:05"
+                        } else {
+                            "2:05 PM"
+                        }),
+                        Some(self.time_format_control(theme, this)),
+                    ),
+                ],
             ),
         ]);
         sections
@@ -7360,15 +7448,9 @@ impl OrbitApp {
             _ => format!("{}%", (value * 100.).round() as u32),
         };
 
-        let events = canvas(
-            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            move |bounds, hitbox, window, _cx| {
-                register_wallpaper_slider(this, kind, bounds, hitbox, window);
-            },
-        )
-        .absolute()
-        .inset_0()
-        .cursor_pointer();
+        let events = wallpaper_slider_events(slider_id, move |bounds, x, cx| {
+            apply_wallpaper_slider_at(&this, kind, bounds, x, cx);
+        });
 
         div()
             .flex()
@@ -10046,50 +10128,110 @@ fn wallpaper_effect_label(effect: crate::wallpaper_fx::Effect) -> String {
     }
 }
 
-/// The wallpaper sliders' pointer handling: a press inside the track jumps
-/// the value to that point and begins a scrub; moves keep updating even
-/// outside the track; release ends it.
+fn wallpaper_slider_events(
+    id: &'static str,
+    apply: impl Fn(Bounds<Pixels>, Pixels, &mut App) + Clone + 'static,
+) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            // Updating the wallpaper rebuilds the theme and repaints the track.
+            // Keep the gesture alive across those frames, scoped to this slider.
+            let scrubbing = window.use_keyed_state(id, cx, |_, _| Cell::new(false));
+            (window.insert_hitbox(bounds, HitboxBehavior::Normal), scrubbing)
+        },
+        move |bounds, (hitbox, scrubbing), window, _| {
+            register_wallpaper_slider(apply, bounds, hitbox, scrubbing, window);
+        },
+    )
+    .absolute()
+    .inset_0()
+    .cursor_pointer()
+}
+
 fn register_wallpaper_slider(
-    this: Entity<OrbitApp>,
-    kind: WallpaperSlider,
+    apply: impl Fn(Bounds<Pixels>, Pixels, &mut App) + Clone + 'static,
     bounds: Bounds<Pixels>,
     hitbox: Hitbox,
+    scrubbing: Entity<Cell<bool>>,
     window: &mut Window,
 ) {
-    let scrubbing = Rc::new(Cell::new(false));
     window.on_mouse_event({
         let scrubbing = scrubbing.clone();
-        let this = this.clone();
+        let apply = apply.clone();
         move |event: &MouseDownEvent, phase, window, cx| {
-            if phase != DispatchPhase::Capture
-                || event.button != MouseButton::Left
-                || !hitbox.is_hovered(window)
-            {
+            if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
                 return;
             }
-            scrubbing.set(true);
-            apply_wallpaper_slider_at(&this, kind, bounds, event.position.x, cx);
+            let pressed = hitbox.is_hovered(window);
+            scrubbing.read(cx).set(pressed);
+            if pressed {
+                apply(bounds, event.position.x, cx);
+            }
         }
     });
     window.on_mouse_event({
         let scrubbing = scrubbing.clone();
-        let this = this.clone();
+        let apply = apply.clone();
         move |event: &MouseMoveEvent, phase, _window, cx| {
-            if phase != DispatchPhase::Capture || !scrubbing.get() {
+            if phase != DispatchPhase::Capture || !scrubbing.read(cx).get() {
                 return;
             }
-            apply_wallpaper_slider_at(&this, kind, bounds, event.position.x, cx);
+            if event.pressed_button != Some(MouseButton::Left) {
+                scrubbing.read(cx).set(false);
+                return;
+            }
+            apply(bounds, event.position.x, cx);
         }
     });
-    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, _cx| {
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
         if phase != DispatchPhase::Capture
             || event.button != MouseButton::Left
-            || !scrubbing.replace(false)
+            || !scrubbing.read(cx).replace(false)
         {
             return;
         }
-        window.refresh();
+        apply(bounds, event.position.x, cx);
     });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn wallpaper_drag_survives_repaint_and_stops_on_release(cx: &mut gpui::TestAppContext) {
+    struct Probe(Rc<Cell<Pixels>>);
+
+    impl gpui::Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let last = self.0.clone();
+            div()
+                .relative()
+                .w(px(SLIDER_TRACK_W))
+                .h(px(SLIDER_ROW_H))
+                .child(wallpaper_slider_events("test-slider", move |_, x, _| last.set(x)))
+        }
+    }
+
+    let last = Rc::new(Cell::new(px(0.)));
+    let (_, cx) = cx.add_window_view(|_, _| Probe(last.clone()));
+    let frame = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    let mods = gpui::Modifiers::none();
+    let left = MouseButton::Left;
+    let start = gpui::point(px(20.), px(12.));
+    frame(cx);
+    cx.simulate_mouse_move(start, None, mods);
+    cx.simulate_mouse_down(start, left, mods);
+    assert_eq!(last.get(), start.x);
+    frame(cx);
+    let outside = gpui::point(px(140.), px(46.));
+    cx.simulate_mouse_move(outside, Some(left), mods);
+    assert_eq!(last.get(), outside.x);
+    frame(cx);
+    let end = gpui::point(px(160.), px(46.));
+    cx.simulate_mouse_up(end, left, mods);
+    assert_eq!(last.get(), end.x);
+    cx.simulate_mouse_move(start, Some(left), mods);
+    assert_eq!(last.get(), end.x);
 }
 
 fn apply_wallpaper_slider_at(

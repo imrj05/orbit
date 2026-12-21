@@ -1212,6 +1212,13 @@ impl UsagePage {
         }
     }
 
+    /// The clock format changed: the snapshot's bucket labels are text, so they
+    /// are rebuilt with the next paint.
+    pub fn relabel(&mut self, cx: &mut Context<Self>) {
+        self.dirty = true;
+        cx.notify();
+    }
+
     /// Recompute the snapshot. Only ever called when `dirty` (§51).
     fn recompute(&mut self) {
         self.dirty = false;

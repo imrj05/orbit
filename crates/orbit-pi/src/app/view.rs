@@ -1103,7 +1103,7 @@ impl Render for OrbitApp {
                                             // in the label's own quiet ink.
                                             .when(listed_sessions > 0, |label| {
                                                 label.child(
-                                                    section_count(listed_sessions, &theme)
+                                                    section_count("sessions", listed_sessions, &theme)
                                                         .debug_selector(|| {
                                                             "sidebar-session-count".into()
                                                         }),
@@ -1450,9 +1450,12 @@ impl Render for OrbitApp {
                                         .gap(DynamicSpacing::Base06.px(&theme))
                                         .text_size(TextSize::Default.px(&theme))
                                         .when_some(folder, |line, folder| {
-                                            line.child(icon(
-                                                "icons/folder.svg",
-                                                IconSize::Medium.px(&theme),
+                                            let size = IconSize::Medium.px(&theme);
+                                            let logo = self.title_logo.as_ref().or(self.workspace_logo.as_ref());
+                                            line.child(Self::workspace_mark(
+                                                logo.filter(|_| self.remote.is_none()),
+                                                size,
+                                                button::RADIUS.px(&theme),
                                                 theme.text_muted,
                                             ))
                                             .child(
@@ -3380,7 +3383,12 @@ impl OrbitApp {
             .child(if remote {
                 icon("icons/server-stack.svg", glyph, theme.text_muted).into_any_element()
             } else {
-                self.workspace_mark(&theme, glyph)
+                Self::workspace_mark(
+                    self.workspace_logo.as_ref(),
+                    glyph,
+                    Radius::Small.px(&theme),
+                    theme.text_secondary,
+                )
             })
             .child(
                 div()
@@ -3452,15 +3460,20 @@ impl OrbitApp {
     /// The folder row's leading mark: the project's own logo when one was
     /// found, the folder glyph otherwise. One size for both, so the name's
     /// leading edge never shifts between projects.
-    pub(super) fn workspace_mark(&self, theme: &Theme, size: Pixels) -> AnyElement {
-        match &self.workspace_logo {
+    fn workspace_mark(
+        logo: Option<&Arc<Image>>,
+        size: Pixels,
+        radius: Pixels,
+        folder_color: gpui::Hsla,
+    ) -> AnyElement {
+        match logo {
             Some(logo) => img(ImageSource::Image(logo.clone()))
                 .size(size)
                 .flex_none()
-                .rounded(Radius::Small.px(theme))
+                .rounded(radius)
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
-            None => icon("icons/folder.svg", size, theme.text_secondary).into_any_element(),
+            None => icon("icons/folder.svg", size, folder_color).into_any_element(),
         }
     }
 
@@ -4375,13 +4388,13 @@ impl OrbitApp {
                     div()
                         .text_size(TextSize::Small.px(&theme))
                         .text_color(theme.success)
-                        .child(format!("+{}", self.added)),
+                        .child(crate::ui::text::number("additions", format!("+{}", self.added))),
                 )
                 .child(
                     div()
                         .text_size(TextSize::Small.px(&theme))
                         .text_color(theme.error)
-                        .child(format!("-{}", self.removed)),
+                        .child(crate::ui::text::number("deletions", format!("-{}", self.removed))),
                 )
         }));
         let chip = if pane_visible {
@@ -4615,7 +4628,7 @@ impl OrbitApp {
                     .truncate()
                     .font(crate::usage::view::num_font())
                     .text_color(theme.text_secondary)
-                    .child(figures),
+                    .child(crate::ui::text::number("today-spend", figures)),
             )
     }
 
@@ -5000,7 +5013,7 @@ impl OrbitApp {
             return None;
         }
         Some(
-            crate::ui::chip::Pill::new(count.to_string(), theme.text_muted)
+            crate::ui::chip::Pill::count(count, theme.text_muted)
                 .leading(icon(
                     "icons/clock.svg",
                     IconSize::XSmall.px(&theme),
@@ -5031,16 +5044,16 @@ impl OrbitApp {
         let mode = theme.ui.composer_send_mode;
         let (icon_path, action, label) = match (running, mode) {
             (true, SendMode::FollowUp) => (
-                "icons/arrow-up.svg",
+                Some("icons/arrow-up.svg"),
                 tr!("composer.queue_follow_up"),
                 tr!("composer.queue"),
             ),
             (true, SendMode::Steer) => (
-                "icons/arrow-up-right.svg",
+                Some("icons/arrow-up-right.svg"),
                 tr!("composer.steer_task"),
                 tr!("composer.steer"),
             ),
-            (false, _) => ("icons/send.svg", tr!("composer.send"), tr!("composer.send")),
+            (false, _) => (None, tr!("composer.send"), tr!("composer.send")),
         };
         let shortcut = if running {
             mode.shortcut_label(mode)
@@ -5114,10 +5127,12 @@ impl OrbitApp {
                         theme.overlay
                     })
                     .w(square + (labelled - square) * morphed)
-                    .child(
-                        icon(icon_path, icon_size, label_color)
-                            .debug_selector(|| "send-btn-icon".to_string()),
-                    )
+                    .child(match icon_path {
+                        Some(path) => icon(path, icon_size, label_color)
+                            .debug_selector(|| "send-btn-icon".to_string())
+                            .into_any_element(),
+                        None => crate::ui::icon::send_stop_icon(false, icon_size, label_color, &theme),
+                    })
                     // The label owns its share of the width, so an icon-only
                     // morph collapses it to nothing: a hidden label that kept
                     // its space pushed the glyph off the circle's centre.
@@ -5238,19 +5253,11 @@ impl OrbitApp {
             .cursor_pointer()
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_abort_mouse))
             .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tooltip.clone())).into())
-            // A filled square inside its 24-unit box, so it carries the same
-            // optical weight as Send's glyph beside it. The old `stop-run`
-            // mark was a full disc with a square cut out: it filled the whole
-            // box edge to edge and read as a heavier circle inside the round
-            // button, larger than Send at the same 28px (#166).
-            .child(icon(
-                "icons/stop-square.svg",
+            .child(crate::ui::icon::send_stop_icon(
+                true,
                 ButtonSize::Medium.icon_size().px(&theme),
-                if stopping {
-                    theme.text_muted
-                } else {
-                    theme.text_primary
-                },
+                if stopping { theme.text_muted } else { theme.text_primary },
+                &theme,
             ))
             .into_any_element()
     }
@@ -5418,7 +5425,7 @@ impl OrbitApp {
                     .flex_none()
                     .text_size(TextSize::Small.px(&theme))
                     .text_color(theme.text_muted)
-                    .child(tr!("ask.question_of", current = cursor + 1, total = total)),
+                    .child(crate::ui::text::number("question-index", tr!("ask.question_of", current = cursor + 1, total = total))),
             );
         }
         // A visible dismiss affordance beside the keyboard hint.

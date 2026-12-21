@@ -1028,7 +1028,7 @@ fn limit_row(
                                 .font(num_font())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text_primary)
-                                .child(money(balance)),
+                                .child(crate::ui::text::number(gpui::SharedString::from(format!("balance-{}", balance.label)), money(balance))),
                         )
                 }))
                 .into_any_element(),
@@ -1084,7 +1084,7 @@ fn provider_line(
                 .text_size(TextSize::Small.px(&theme))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_primary)
-                .child(figure),
+                .child(crate::ui::text::number(gpui::SharedString::from(format!("quota-{provider}")), figure)),
         );
     div()
         .flex()
@@ -1148,6 +1148,7 @@ pub(super) fn usage_card(
     };
     div()
         .w_full()
+        .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector.clone())
         .child(card)
         .into_any_element()
@@ -1215,7 +1216,7 @@ fn limit_card(
         } else {
             theme.text_primary
         })
-        .child(format!("{}%", (gauge_used * 100.).round() as u8))
+        .child(crate::ui::text::number("quota-percent", format!("{}%", (gauge_used * 100.).round() as u8)))
         .into_any_element();
     let reset = windows.gauge.resets_at.map(|resets_at| {
         div()
@@ -1384,7 +1385,7 @@ fn balance_card(
         .text_size(TextSize::Small.px(&theme))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.text_primary)
-        .child(money(head))
+        .child(crate::ui::text::number("balance-total", money(head)))
         .into_any_element();
     let header = block_header(report, status, hidden, Some(total), action, theme);
 
@@ -1567,7 +1568,7 @@ fn meter_row(
             .text_size(TextSize::Small.px(&theme))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.text_primary)
-            .child(value)
+            .child(crate::ui::text::number(gpui::SharedString::from(format!("meter-{id}")), value))
     }))
 }
 

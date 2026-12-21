@@ -96,7 +96,7 @@ pub fn render_file_header(
                 } else {
                     theme.text_muted
                 })
-                .child(format!("+{}", file.additions)),
+                .child(crate::ui::text::number(gpui::SharedString::from(format!("add-{}", file.path)), format!("+{}", file.additions))),
         )
         .child(
             div()
@@ -106,7 +106,7 @@ pub fn render_file_header(
                 } else {
                     theme.text_muted
                 })
-                .child(format!("-{}", file.deletions)),
+                .child(crate::ui::text::number(gpui::SharedString::from(format!("delete-{}", file.path)), format!("-{}", file.deletions))),
         )
 }
 
@@ -162,7 +162,7 @@ pub fn render_section_header(
                 .text_size(TextSize::XSmall.px(&theme))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_secondary)
-                .child(count.to_string()),
+                .child(crate::ui::text::number(gpui::SharedString::from(format!("count-{label}")), count.to_string())),
         )
         .child(div().flex_1())
         .when_some(actions, |row, actions| row.child(actions))
@@ -178,7 +178,7 @@ pub fn render_section_header(
                 } else {
                     theme.text_muted
                 })
-                .child(format!("+{additions}")),
+                .child(crate::ui::text::number(gpui::SharedString::from(format!("add-{label}")), format!("+{additions}"))),
         )
         .child(
             div()
@@ -191,7 +191,7 @@ pub fn render_section_header(
                 } else {
                     theme.text_muted
                 })
-                .child(format!("-{deletions}")),
+                .child(crate::ui::text::number(gpui::SharedString::from(format!("delete-{label}")), format!("-{deletions}"))),
         )
 }
 

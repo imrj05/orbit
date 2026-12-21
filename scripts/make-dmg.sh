@@ -33,24 +33,26 @@ APP_NAME="Orbit Pi"
 EXEC_NAME="orbit-pi"
 BUNDLE_ID="dev.orbit.pi"
 ICON="assets/icons/icon.icns"
-# DMG window styling. The background art is 660x400 at 72 dpi and Finder draws
-# a folder background at natural size from the top-left of the content area, so
-# the window frame has to be one title bar taller than the art to avoid
-# trimming its bottom edge.
+# DMG window styling. The art (drawn by scripts/make-dmg-background.swift) is
+# 800x400 points, in 1x and 2x. Finder draws a folder background at natural size
+# from the top-left of the content area, so the art is taller than that area: a
+# macOS with a taller title bar trims plain colour, and none shows white below.
 # Finder draws icon labels in black whenever a background picture is set (it
 # only adapts to Dark Mode for the default background), and no .DS_Store or
 # AppleScript field controls the label colour — so the art has to be light
 # where "Orbit Pi.app" and "Applications" print their labels, roughly
-# y 267..278 under the icon coordinates below.
-DMG_BG="assets/icons/background_660x400.tiff"
+# y 295..320 under the icon coordinates below. The chevrons and instruction in
+# the art are placed for these numbers; move them together.
+DMG_BG="assets/icons/dmg-background.tiff"
 DMG_BG_NAME="background.tiff"
-DMG_CONTENT_W=660
-DMG_CONTENT_H=400
+DMG_CONTENT_W=800
+DMG_CONTENT_H=372
 DMG_TITLEBAR_H=28
-DMG_ICON_SIZE=128
-DMG_APP_X=180
-DMG_DROP_X=480
-DMG_ICON_Y=190
+DMG_ICON_SIZE=212
+DMG_LABEL_SIZE=16
+DMG_APP_X=190
+DMG_DROP_X=610
+DMG_ICON_Y=180
 # `SIGNING=0` ad-hoc signs the bundle — what CI builds when the Apple secrets
 # are absent. Otherwise default to the maintainer's Developer ID identity.
 if [ "${SIGNING:-1}" = "0" ]; then
@@ -274,10 +276,13 @@ tell application "Finder"
     set current view of container window to icon view
     set toolbar visible of container window to false
     set statusbar visible of container window to false
+    -- Leave the path bar alone: "pathbar visible" flips Finder's own setting
+    -- for every window on this Mac, and .DS_Store does not record it.
     set the bounds of container window to {200, 120, $((200 + DMG_CONTENT_W)), $((120 + DMG_CONTENT_H + DMG_TITLEBAR_H))}
     set opts to the icon view options of container window
     set arrangement of opts to not arranged
     set icon size of opts to $DMG_ICON_SIZE
+    set text size of opts to $DMG_LABEL_SIZE
     set position of item "$APP_NAME.app" of container window to {$DMG_APP_X, $DMG_ICON_Y}
     set position of item "Applications" of container window to {$DMG_DROP_X, $DMG_ICON_Y}
     try

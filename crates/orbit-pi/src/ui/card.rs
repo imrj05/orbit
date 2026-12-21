@@ -125,7 +125,7 @@ pub(crate) fn stat_tile(
         .flex()
         .flex_col()
         .gap(DynamicSpacing::Base02.px(theme))
-        .child(section_label(label, theme))
+        .child(section_label(label.as_ref(), theme))
         .child(
             div()
                 .min_w_0()
@@ -134,7 +134,7 @@ pub(crate) fn stat_tile(
                 .text_size(TextSize::Large.px(theme))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_primary)
-                .child(EllipsizedLine::new(value)),
+                .child(crate::ui::text::number(SharedString::from(label.as_ref().to_owned()), value)),
         )
         .children(detail.map(|detail| {
             div()

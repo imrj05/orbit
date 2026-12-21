@@ -224,8 +224,8 @@ pub struct ComposerInput {
     last_caret: usize,
     max_lines: usize,
     /// Shared `/`-command and `@`-mention menu state. When the menu is
-    /// open, ↑/↓ move the highlight instead of the caret (Enter/Escape are
-    /// intercepted by the app, which owns those actions).
+    /// open, ↑/↓ move the highlight instead of the caret (Enter, Tab, → and
+    /// Escape are intercepted by the app, which owns those actions).
     autocomplete: Option<SharedAutocomplete>,
     /// Shared sent-prompt log: ↑ on the first row recalls the previous
     /// prompt, ↓ moves newer (or restores the in-progress text).

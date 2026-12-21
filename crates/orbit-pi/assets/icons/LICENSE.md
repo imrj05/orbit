@@ -1,6 +1,37 @@
-UI icons (this directory and `tools/`) from Tabler Icons 3.59.0
+# Hugeicons Stroke Rounded
+
+Standard controls and tool icons use [Hugeicons Stroke Rounded](https://hugeicons.com/icons/stroke-rounded)
+from `@hugeicons/core-free-icons` 4.5.0, converted to SVG with their 1.5px
+strokes. `star-filled.svg` fills the same star outline for the selected state.
+`task-edit-01.svg` is the separately supplied New Session glyph.
+
+MIT License
+
+Copyright (c) 2025 Hugeicons
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+# Other icons
+
+Additional UI icons from Tabler Icons 3.59.0
 (https://tabler.io/icons), outline set, redrawn at a 1.5px stroke instead of
-Tabler's default 2px. `star-filled.svg` is from the filled set.
+Tabler's default 2px.
 License: MIT (https://github.com/tabler/tabler-icons/blob/main/LICENSE),
 Copyright (c) 2020-2026 Paweł Kuna.
 
@@ -13,8 +44,8 @@ in the same stroke style, same license.
 
 `sidebar-toggle.svg` and `sidebar-toggle-right.svg` are `layout-sidebar-inset`
 and `layout-sidebar-inset-reverse` from Bootstrap Icons
-(https://icons.getbootstrap.com), with a margin added so they sit at the size of
-the icons beside them; the `-hidden` pair is Orbit's variant with the panel
+(https://icons.getbootstrap.com) with margins added. `sidebar-toggle-hidden.svg`
+and `sidebar-toggle-right-hidden.svg` are Orbit variants of them with the panel
 hollowed out. License: MIT
 (https://github.com/twbs/icons/blob/main/LICENSE), Copyright (c) 2019-2024 The
 Bootstrap Authors.

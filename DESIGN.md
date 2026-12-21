@@ -1459,7 +1459,8 @@ them per component. A control that already carries its resting look takes
 | Release | the same | settle | back to rest, no overshoot | snap to rest |
 | Focus | field, row, card, dialog | `Instant` (not built) | the ring appears at once; the control reserves that 1px border at rest so no layout moves | ring appears at once |
 | Selection | row, tab, segment | `Interaction` | selected wash and ink crossfade, on top of the hover's own fade (`motion::control` owns both) | swap |
-| Disclosure | chevron, expandable section | `Interaction` | the chevron turns a quarter turn (`helpers::disclosure_chevron`); the section's height snaps | rotation completes instantly, height snaps |
+| Disclosure | chevron, expandable section | `Interaction` | the chevron turns a quarter turn (`helpers::disclosure_chevron`); the section's height snaps. In the transcript the opened content fades in on the chevron's own clock (`fold_arrival`), and a "show more" fold fades only the lines it adds; closing is immediate | rotation completes instantly, content and height land at once |
+| Copy confirmation | transcript copy controls | `Interaction` | the copy glyph and the check cross-fade in one fixed slot (`copy_confirm_icon`) | the glyph swaps at once |
 | Picker caret | chip, dropdown trigger | `Interaction` | the trailing caret points down at rest and turns a half turn to point up while the menu is open (`helpers::dropdown_chevron`); the menu opens below the trigger | rotation completes instantly |
 | Switch | settings toggle (`helpers::switch`) | `Interaction` | the knob travels 18px (the track's inner span) and the track crossfades `surface_elevated` → `accent` | the knob jumps |
 | Menu / popover open | anchored card, context menu | `Interaction` + travel | fade plus a 6px travel out of the anchor edge, as one card; `anchored_popover_at` (a context menu at the pointer) fades only, because it has no edge | the card appears at once |
@@ -1626,7 +1627,10 @@ new-task backdrop below.
 - **Nothing animates on first paint of existing content.** No stagger-in, no list
   entrance, no scroll-triggered reveal.
 - **The transcript is exempt from every entry animation.** Its motion is the stream;
-  a word-level fade on arriving text is part of the stream, not an entrance.
+  a word-level fade on arriving text is part of the stream, not an entrance. Content the
+  reader opens there is a disclosure, not an entry: it fades in place at its final height,
+  and only after their own toggle (`MessageScrollerState::just_toggled`). A row scrolled
+  back into view, a session switch and a streaming answer never replay it.
 
 ## Agent Interaction States
 
@@ -2131,7 +2135,7 @@ them.
 | Row / menu-entry radius | 6px | `list_item::RADIUS` |
 | Badge radius | Full | `Badge` capsule |
 | Control heights | 16 / 18 / 22 / 28 / 32px | `ButtonSize` |
-| Icons | 16px; 14px for chevrons and compact buttons, 12px for status marks | `IconSize`, or `ButtonSize::icon_size` inside a button |
+| Icons | Hugeicons Stroke Rounded (1.5px stroke) for standard controls; 16px; 14px for chevrons and compact buttons, 12px for status marks | `IconSize`, or `ButtonSize::icon_size` inside a button |
 | Type | 11 / 12 / 14 / 16px | `TextSize` |
 | Spacing | 1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48px | `DynamicSpacing` |
 | Separators | 1px | `BORDER_WIDTH` |

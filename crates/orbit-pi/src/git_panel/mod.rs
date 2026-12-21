@@ -8953,12 +8953,12 @@ impl GitPanel {
                                             .child(
                                                 div()
                                                     .text_color(theme.success)
-                                                    .child(format!("+{additions}")),
+                                                    .child(crate::ui::text::number("included-add", format!("+{additions}"))),
                                             )
                                             .child(
                                                 div()
                                                     .text_color(theme.error)
-                                                    .child(format!("-{deletions}")),
+                                                    .child(crate::ui::text::number("included-delete", format!("-{deletions}"))),
                                             )
                                     }))
                             }))
@@ -10357,7 +10357,7 @@ impl GitPanel {
                 .child(
                     div()
                         .text_color(theme.text_muted)
-                        .child(tr!("git_panel.files_count", count = detail.files.len())),
+                        .child(crate::ui::text::number("detail-files", tr!("git_panel.files_count", count = detail.files.len()))),
                 )
                 .child(div().flex_1())
                 .child(delta_stats(additions, deletions, theme))
@@ -10377,6 +10377,10 @@ impl GitPanel {
                 let hash = detail.hash.clone();
                 files = files.child(
                     div()
+                        // Scopes the row's counters, which key by metric alone.
+                        .id(gpui::ElementId::Name(
+                            format!("git-detail-file-{path}").into(),
+                        ))
                         .flex()
                         .items_center()
                         .gap(theme.ui_px(10.))
@@ -10449,6 +10453,10 @@ impl GitPanel {
                 let hash = detail.hash.clone();
                 files = files.child(
                     div()
+                        // Scopes the row's counters, which key by metric alone.
+                        .id(gpui::ElementId::Name(
+                            format!("git-detail-file-{path}").into(),
+                        ))
                         .flex()
                         .items_center()
                         .gap(DynamicSpacing::Base08.px(&theme))
@@ -12462,7 +12470,7 @@ impl GitPanel {
                 div()
                     .text_size(TextSize::Small.px(&theme))
                     .text_color(theme.text_muted)
-                    .child(tr!("git_panel.files_count", count = pull.changed_files)),
+                    .child(crate::ui::text::number("pull-files", tr!("git_panel.files_count", count = pull.changed_files))),
             );
         let header = github_detail_header(back, &pull.title, theme);
         let details = github_detail_details(theme)
@@ -12609,7 +12617,7 @@ impl GitPanel {
                 div()
                     .flex_none()
                     .text_color(theme.text_muted)
-                    .child(tr!("git_panel.files_count", count = pull.changed_files)),
+                    .child(crate::ui::text::number("header-files", tr!("git_panel.files_count", count = pull.changed_files))),
             );
         let tabs = [
             (
@@ -15059,12 +15067,12 @@ fn line_delta(additions: u64, deletions: u64, theme: Theme) -> AnyElement {
         .children((additions > 0).then(|| {
             div()
                 .text_color(theme.success)
-                .child(format!("+{additions}"))
+                .child(crate::ui::text::number("git-add", format!("+{additions}")))
         }))
         .children((deletions > 0).then(|| {
             div()
                 .text_color(theme.error)
-                .child(format!("\u{2212}{deletions}"))
+                .child(crate::ui::text::number("git-delete", format!("\u{2212}{deletions}")))
         }))
         .into_any_element()
 }
@@ -17328,9 +17336,7 @@ fn person_line(name: &str, email: &str, iso: &str, theme: Theme) -> AnyElement {
 fn absolute_time(iso: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(iso)
         .map(|when| {
-            when.with_timezone(&chrono::Local)
-                .format("%b %-d, %Y %H:%M")
-                .to_string()
+            absolute_time_local(&when.with_timezone(&chrono::Local))
         })
         .unwrap_or_else(|_| iso.to_string())
 }
@@ -17342,7 +17348,11 @@ fn absolute_time_unix(timestamp: i64) -> Option<String> {
         return None;
     }
     let when = chrono::DateTime::from_timestamp(timestamp, 0)?.with_timezone(&chrono::Local);
-    Some(when.format("%b %-d, %Y %H:%M").to_string())
+    Some(absolute_time_local(&when))
+}
+
+fn absolute_time_local(when: &chrono::DateTime<chrono::Local>) -> String {
+    format!("{} {}", when.format("%b %-d, %Y"), crate::clock::time(when))
 }
 
 /// The label, colour and glyph of a commit's pull request, matching the
@@ -18062,7 +18072,7 @@ fn section_title(label: &str, count: usize, theme: Theme) -> AnyElement {
         .gap(DynamicSpacing::Base08.px(&theme))
         .flex_none()
         .child(crate::ui::style::text::section_label(label, &theme).flex_none())
-        .child(crate::ui::style::text::section_count(count, &theme))
+        .child(crate::ui::style::text::section_count(label, count, &theme))
         .into_any_element()
 }
 
@@ -18107,7 +18117,7 @@ fn delta_stats(additions: u64, deletions: u64, theme: Theme) -> AnyElement {
                 } else {
                     theme.text_muted
                 })
-                .child(format!("+{additions}")),
+                .child(crate::ui::text::number("delta-add", format!("+{additions}"))),
         )
         .child(
             div()
@@ -18118,7 +18128,7 @@ fn delta_stats(additions: u64, deletions: u64, theme: Theme) -> AnyElement {
                 } else {
                     theme.text_muted
                 })
-                .child(format!("-{deletions}")),
+                .child(crate::ui::text::number("delta-delete", format!("-{deletions}"))),
         )
         .into_any_element()
 }
@@ -18637,6 +18647,70 @@ mod tests {
                 );
             });
         });
+    }
+
+    /// Draws only a commit's details: inline under its row, or in the pane.
+    struct CommitDetailProbe {
+        panel: Entity<GitPanel>,
+        detail: git::CommitDetail,
+        in_pane: bool,
+    }
+
+    impl Render for CommitDetailProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = *theme::get(cx);
+            self.panel.update(cx, |panel, cx| {
+                panel.commit_detail_body(&self.detail, None, self.in_pane, theme, cx)
+            })
+        }
+    }
+
+    /// Every file's counts keep their own roll. Sharing one would send it from
+    /// row to row on each paint, so it would never settle.
+    #[gpui::test]
+    fn a_commits_file_counts_hold_still(cx: &mut gpui::TestAppContext) {
+        let file = |path: &str, additions, deletions| git::CommitFile {
+            path: path.into(),
+            status: 'M',
+            additions,
+            deletions,
+        };
+        for in_pane in [false, true] {
+            let detail = git::CommitDetail {
+                hash: "abc".into(),
+                short: "abc".into(),
+                subject: "commit".into(),
+                body: String::new(),
+                author: "Ada".into(),
+                author_email: "ada@example.com".into(),
+                author_date: String::new(),
+                committer: "Ada".into(),
+                committer_date: String::new(),
+                parents: Vec::new(),
+                refs: Vec::new(),
+                files: vec![file("src/a.rs", 1, 2), file("src/b.rs", 34, 56)],
+            };
+            let (_, cx) = cx.add_window_view(|_, cx| {
+                let mut theme = Theme::for_id(crate::theme::ThemeId::Orbit);
+                theme.ui.motion = crate::theme::MotionPreference::Full;
+                cx.set_global(theme);
+                CommitDetailProbe {
+                    panel: cx.new(GitPanel::new),
+                    detail,
+                    in_pane,
+                }
+            });
+            for _ in 0..3 {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+            }
+            assert!(cx.debug_bounds("git-commit-detail").is_some());
+            assert_eq!(
+                cx.update(|window, cx| window.simulate_next_frame(cx)),
+                0,
+                "in_pane {in_pane}: unchanged counts ask for no frames"
+            );
+        }
     }
 
     #[gpui::test]

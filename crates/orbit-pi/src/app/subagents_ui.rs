@@ -282,7 +282,7 @@ impl OrbitApp {
                         },
                         &theme,
                     ))
-                    .child(section_count(group.len(), &theme)),
+                    .child(section_count(match source { Source::Builtin => "builtin", Source::User => "user" }, group.len(), &theme)),
             );
             for agent in group {
                 list = list.child(self.subagent_row(agent, theme, this.clone()));
@@ -969,7 +969,7 @@ impl OrbitApp {
             } else {
                 theme.text_muted
             })
-            .child(tr!("subagents_ui.description_count", count = count));
+            .child(crate::ui::text::number("description-count", tr!("subagents_ui.description_count", count = count)));
 
         let rows = vec![
             self.subagent_field(

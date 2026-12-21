@@ -490,7 +490,7 @@ pub(crate) fn text_cell(column: &Column, text: String, color: Hsla, theme: Theme
                     .whitespace_nowrap()
                     .text_size(TextSize::Default.px(&theme))
                     .text_color(color)
-                    .child(text),
+                    .child(crate::ui::text::number(column.id, text)),
             )
             .into_any_element();
     }

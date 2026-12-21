@@ -1211,23 +1211,27 @@ fn badge_color(badge: StatusBadge, theme: &Theme) -> Hsla {
 }
 
 impl ProjectPanel {
+    /// What the panel is showing: the remote host, or the workspace folder.
+    fn title(&self) -> String {
+        if let Some(host) = &self.remote {
+            return host.name.clone();
+        }
+        self.workspace
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| tr!("explorer.files"))
+    }
+
     /// The panel's header: the workspace's name over its `~/` path on the
     /// left; New File, New Folder, a "…" menu for the occasional actions
     /// (refresh, collapse all, hidden files) and the close button on the
     /// right. A spinner beside the name says a snapshot is loading.
     fn header(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
-        let title = self
-            .workspace
-            .as_ref()
-            .and_then(|path| path.file_name())
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| tr!("explorer.files"));
-        let (title, subtitle) = match &self.remote {
-            Some(host) => (host.name.clone(), Some(host.location())),
-            None => (
-                title,
-                self.workspace.as_deref().map(crate::skills::display_path),
-            ),
+        let title = self.title();
+        let subtitle = match &self.remote {
+            Some(host) => Some(host.location()),
+            None => self.workspace.as_deref().map(crate::skills::display_path),
         };
         div()
             .h(px(HEADER_H))
@@ -1472,47 +1476,24 @@ impl ProjectPanel {
     /// rows' chevrons start in, so the panel reads as two edges, not four.
     fn filter_row(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let has_text = !self.filter.read(cx).text().is_empty();
-        div()
-            .flex_none()
-            .px(DynamicSpacing::Base04.px(&theme))
-            .pb(DynamicSpacing::Base06.px(&theme))
-            .child(
-                div()
-                    .h(ButtonSize::Medium.height(&theme))
-                    .pl(DynamicSpacing::Base06.px(&theme))
-                    .pr(DynamicSpacing::Base02.px(&theme))
-                    .flex()
-                    .items_center()
-                    .gap(DynamicSpacing::Base06.px(&theme))
-                    .rounded(input::RADIUS.px(&theme))
-                    .bg(theme.page_fill(theme.surface_secondary))
-                    .border_1()
-                    .border_color(theme.hairline_subtle())
-                    .overflow_hidden()
-                    // The filter matches the names it filters.
-                    .text_size(TextSize::Default.px(&theme))
-                    .child(icon(
-                        "icons/search.svg",
-                        IconSize::Medium.px(&theme),
-                        theme.text_muted,
-                    ))
-                    .child(div().flex_1().min_w_0().child(self.filter.clone()))
-                    .when(has_text, |row| {
-                        row.child(ghost_icon(
-                            &theme,
-                            "explorer-filter-clear",
-                            "icons/x.svg",
-                            theme.text_muted,
-                            tr!("view.clear_filters"),
-                            cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.filter.update(cx, |input, cx| input.clear(cx));
-                                this.refresh_rows(cx);
-                                cx.notify();
-                            }),
-                        ))
+        search_box(
+            theme,
+            &self.filter,
+            has_text.then(|| {
+                ghost_icon(
+                    &theme,
+                    "explorer-filter-clear",
+                    "icons/x.svg",
+                    theme.text_muted,
+                    tr!("view.clear_filters"),
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.filter.update(cx, |input, cx| input.clear(cx));
+                        this.refresh_rows(cx);
+                        cx.notify();
                     }),
-            )
-            .into_any_element()
+                )
+            }),
+        )
     }
 
     fn sticky_parent(
@@ -1960,6 +1941,45 @@ fn ghost_icon(
         .ink(color)
         .tip(label)
         .faded(theme, |el| el.on_click(listener))
+}
+
+/// The panel's search box: the tree's filter and Quick Open share it, so one
+/// replaces the other without the field moving or changing shape.
+fn search_box(
+    theme: Theme,
+    input: &Entity<ComposerInput>,
+    trailing: Option<AnyElement>,
+) -> AnyElement {
+    div()
+        .flex_none()
+        .px(DynamicSpacing::Base04.px(&theme))
+        .pb(DynamicSpacing::Base06.px(&theme))
+        .child(
+            div()
+                .debug_selector(|| "explorer-search-box".into())
+                .h(ButtonSize::Medium.height(&theme))
+                .pl(DynamicSpacing::Base06.px(&theme))
+                .pr(DynamicSpacing::Base02.px(&theme))
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base06.px(&theme))
+                .rounded(input::RADIUS.px(&theme))
+                .bg(theme.page_fill(theme.surface_secondary))
+                .border_1()
+                .border_color(theme.hairline_subtle())
+                .overflow_hidden()
+                // The query matches the names it searches.
+                .text_size(TextSize::Default.px(&theme))
+                .text_color(theme.text_primary)
+                .child(icon(
+                    "icons/search.svg",
+                    IconSize::Medium.px(&theme),
+                    theme.text_muted,
+                ))
+                .child(div().flex_1().min_w_0().child(input.clone()))
+                .children(trailing),
+        )
+        .into_any_element()
 }
 
 fn separator(theme: Theme) -> AnyElement {

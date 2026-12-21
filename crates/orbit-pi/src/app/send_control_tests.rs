@@ -82,6 +82,20 @@ fn send_morph_tracks_payload_in_both_directions(cx: &mut gpui::TestAppContext) {
     });
     draw(cx);
     assert_eq!(Transitions::get(key).unwrap().to(), 0.0);
+
+    // The glyph follows the run, not the draft or the mid-run Queue button.
+    let glyph = ElementId::Name("composer-send-stop".into());
+    assert_eq!(Transitions::get(glyph.clone()).unwrap().to(), 0.0);
+    for (busy, draft, target) in [(true, "", 1.0), (true, "next", 1.0), (false, "next", 0.0)] {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.busy = busy;
+                app.input.update(cx, |input, cx| input.set_text(draft, cx));
+            });
+        });
+        draw(cx);
+        assert_eq!(Transitions::get(glyph.clone()).unwrap().to(), target);
+    }
 }
 
 /// A collapsed paste is a sendable message on its own. The control used to
@@ -237,6 +251,84 @@ fn a_partial_mention_is_still_completed(cx: &mut gpui::TestAppContext) {
             );
             assert_eq!(app.input.read(cx).text(), "@src/main.rs ");
         });
+    });
+}
+
+/// A real window with the real key bindings, so a keystroke resolves through
+/// the same interceptor and action path the app uses.
+fn open_window(cx: &mut gpui::TestAppContext) -> (Entity<OrbitApp>, &mut gpui::VisualTestContext) {
+    cx.update(|cx| {
+        cx.set_global(Theme::for_id(ThemeId::Orbit));
+        cx.set_global(crate::theme::AppearancePrefs::default());
+        crate::bind_keys(cx);
+    });
+    let (app, cx) = cx.add_window_view(|window, cx| {
+        let mut app = OrbitApp::new(cx);
+        for dependency in &mut app.deps {
+            dependency.installed = true;
+        }
+        app.setup_open = false;
+        app.settings_open = false;
+        app.input.read(cx).focus_handle(cx).focus(window, cx);
+        app
+    });
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(640.)));
+    cx.run_until_parked();
+    (app, cx)
+}
+
+/// `→` takes the highlighted entry, the same way Tab and Enter do, instead of
+/// moving the caret into the half-typed token.
+#[gpui::test]
+fn right_arrow_accepts_the_highlighted_completion(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = open_window(cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            open_menu_on(app, "@src/mai", cx);
+            app.input.read(cx).focus_handle(cx).focus(window, cx);
+        });
+    });
+
+    cx.simulate_keystrokes("right");
+    cx.update(|_, cx| {
+        let app = app.read(cx);
+        assert_eq!(app.input.read(cx).text(), "@src/main.rs ");
+        assert!(!app.autocomplete.borrow().open, "the menu closes on accept");
+    });
+}
+
+/// With the menu closed, `→` is still a caret move, and a modified arrow is
+/// never an accept.
+#[gpui::test]
+fn a_plain_right_arrow_only_accepts_while_the_menu_is_open(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = open_window(cx);
+
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.input.update(cx, |input, cx| input.set_text("hi", cx));
+        });
+    });
+    cx.simulate_keystrokes("home right");
+    cx.update(|_, cx| {
+        assert_eq!(
+            app.read(cx).input.read(cx).selection_start(),
+            1,
+            "no menu: the caret moved one character right"
+        );
+    });
+
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| open_menu_on(app, "@src/mai", cx));
+    });
+    cx.simulate_keystrokes("alt-right");
+    cx.update(|_, cx| {
+        let app = app.read(cx);
+        assert_eq!(
+            app.input.read(cx).text(),
+            "@src/mai",
+            "alt-→ is a word move"
+        );
+        assert!(app.autocomplete.borrow().open, "the menu stays open");
     });
 }
 

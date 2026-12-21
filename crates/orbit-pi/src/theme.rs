@@ -543,6 +543,9 @@ pub struct UiPrefs {
     pub spell_check: bool,
     /// What the window's close button does (#131).
     pub close_behavior: crate::tray::CloseBehavior,
+    /// The 12- or 24-hour clock. Labels read the resolved answer through
+    /// [`crate::clock`], never this field.
+    pub time_format: crate::clock::TimeFormat,
 }
 
 /// The interface text size authored against, px. Chrome sizes scale relative
@@ -568,6 +571,7 @@ impl Default for UiPrefs {
             // English.
             spell_check: true,
             close_behavior: crate::tray::CloseBehavior::platform_default(),
+            time_format: crate::clock::TimeFormat::default(),
         }
     }
 }
@@ -672,6 +676,13 @@ impl UiPrefs {
         {
             prefs.close_behavior = behavior;
         }
+        if let Some(format) = value
+            .get("time_format")
+            .and_then(Value::as_str)
+            .and_then(crate::clock::TimeFormat::parse)
+        {
+            prefs.time_format = format;
+        }
         if let Some(on) = value.get("spell_check").and_then(Value::as_bool) {
             prefs.spell_check = on;
         }
@@ -700,6 +711,7 @@ impl UiPrefs {
             "composer_send_mode": self.composer_send_mode.as_str(),
             "spell_check": self.spell_check,
             "close_behavior": self.close_behavior.as_str(),
+            "time_format": self.time_format.as_str(),
         })
     }
 }
@@ -2398,6 +2410,7 @@ pub fn init(cx: &mut App) {
 /// an accent extraction, and a wallpaper opacity change all land on the same
 /// base palette instead of stacking overrides on an already-decorated theme.
 pub fn rebuild_theme_with_ui(cx: &mut App, ui: UiPrefs) {
+    crate::clock::set_preference(ui.time_format);
     let system = cx.window_appearance();
     rebuild_theme_for(cx, ui, system);
 }
@@ -2474,10 +2487,12 @@ pub fn os_reduce_motion() -> bool {
 static OS_REDUCE_TRANSPARENCY: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Re-read both OS display preferences that change how surfaces paint.
+/// Re-read the OS preferences that change how surfaces paint, and the clock
+/// their times are written on.
 /// Called at launch and whenever a window becomes active.
 pub fn refresh_os_display_prefs() {
     refresh_os_reduce_motion();
+    crate::clock::refresh_os_clock();
     OS_REDUCE_TRANSPARENCY.store(
         crate::platform::os_reduce_transparency(),
         std::sync::atomic::Ordering::Relaxed,
@@ -2574,6 +2589,25 @@ mod tests {
             );
         }
         assert_eq!(MotionPreference::parse("nonsense"), None);
+    }
+
+    #[test]
+    fn the_time_format_survives_a_restart() {
+        use crate::clock::TimeFormat;
+        for time_format in TimeFormat::ALL {
+            let ui = UiPrefs {
+                time_format,
+                ..UiPrefs::default()
+            };
+            assert_eq!(UiPrefs::from_value(&ui.to_value()).time_format, time_format);
+        }
+        // A file from before the setting, or from a newer Orbit.
+        for value in [
+            serde_json::json!({}),
+            serde_json::json!({ "time_format": "swatch beats" }),
+        ] {
+            assert_eq!(UiPrefs::from_value(&value).time_format, TimeFormat::System);
+        }
     }
 
     /// A `ui.json` written before the three-way preference existed must keep

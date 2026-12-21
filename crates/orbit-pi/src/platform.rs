@@ -188,6 +188,31 @@ pub fn os_reduce_transparency() -> bool {
     false
 }
 
+/// Whether the OS writes times on the 24-hour clock. `j` is the template for
+/// "the hour, as this locale writes it", so the answer includes the reader's
+/// own 24-Hour Time switch, not only their region's habit.
+#[cfg(target_os = "macos")]
+pub fn os_uses_24h_clock() -> bool {
+    use objc2_foundation::{ns_string, NSDateFormatter, NSLocale};
+    NSDateFormatter::dateFormatFromTemplate_options_locale(
+        ns_string!("j"),
+        0,
+        Some(&NSLocale::currentLocale()),
+    )
+    .is_some_and(|format| !format.to_string().contains('a'))
+}
+
+/// Elsewhere the time locale's region decides; without one (Windows sets no
+/// such variable) times read on the 24-hour clock until the reader picks.
+#[cfg(not(target_os = "macos"))]
+pub fn os_uses_24h_clock() -> bool {
+    let locale = ["LC_ALL", "LC_TIME", "LANG"]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+        .unwrap_or_default();
+    !crate::clock::locale_uses_12h(&locale)
+}
+
 /// Resolve which catalog apps are installed, with their icons.
 #[cfg(target_os = "macos")]
 pub fn detect_open_in_apps() -> Vec<ExternalApp> {
