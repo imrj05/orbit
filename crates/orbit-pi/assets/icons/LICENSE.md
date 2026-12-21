@@ -42,10 +42,11 @@ same license as the rest of Orbit. The `thinking-*.svg` level meter (four
 bars with faint unlit tracks, and a spark for Max and Auto) is drawn by Orbit
 in the same stroke style, same license.
 
-`sidebar-toggle.svg` is `layout-sidebar-inset` from Bootstrap Icons
+`sidebar-toggle.svg` and `sidebar-toggle-right.svg` are `layout-sidebar-inset`
+and `layout-sidebar-inset-reverse` from Bootstrap Icons
 (https://icons.getbootstrap.com) with margins added. `sidebar-toggle-hidden.svg`
-and `sidebar-toggle-right-hidden.svg` are Orbit variants of that icon and
-`layout-sidebar-inset-reverse` with the panel hollowed out. License: MIT
+and `sidebar-toggle-right-hidden.svg` are Orbit variants of them with the panel
+hollowed out. License: MIT
 (https://github.com/twbs/icons/blob/main/LICENSE), Copyright (c) 2019-2024 The
 Bootstrap Authors.
 
