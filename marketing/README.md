@@ -35,6 +35,7 @@ src/components/ui/          shadcn primitives (button, card, badge,
 src/lib/changelog.ts        changelog + release parsing and formatting
 src/lib/downloads.ts        release assets → per-platform download lists
 public/screens/             real app screenshots (window-only)
+public/demo/                product recording: clean for the site, captioned for the repo README
 ```
 
 The copy describes the **app** — its features (chat, tools, sessions, find,
@@ -68,7 +69,7 @@ end up on the public site.
 |---|---|
 | `new-task` | ⌘N, the new-task page with a workspace picked |
 | `review` | a session with the Review pane open on a diff |
-| `models` | Settings → Models |
+| `models` | Settings → Providers & models |
 | `skills` | Settings → Skills, one skill selected |
 | `mcp` | Settings → MCP |
 | `plugins` | Settings → Plugins |

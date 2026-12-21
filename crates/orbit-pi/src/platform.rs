@@ -188,6 +188,31 @@ pub fn os_reduce_transparency() -> bool {
     false
 }
 
+/// Whether the OS writes times on the 24-hour clock. `j` is the template for
+/// "the hour, as this locale writes it", so the answer includes the reader's
+/// own 24-Hour Time switch, not only their region's habit.
+#[cfg(target_os = "macos")]
+pub fn os_uses_24h_clock() -> bool {
+    use objc2_foundation::{ns_string, NSDateFormatter, NSLocale};
+    NSDateFormatter::dateFormatFromTemplate_options_locale(
+        ns_string!("j"),
+        0,
+        Some(&NSLocale::currentLocale()),
+    )
+    .is_some_and(|format| !format.to_string().contains('a'))
+}
+
+/// Elsewhere the time locale's region decides; without one (Windows sets no
+/// such variable) times read on the 24-hour clock until the reader picks.
+#[cfg(not(target_os = "macos"))]
+pub fn os_uses_24h_clock() -> bool {
+    let locale = ["LC_ALL", "LC_TIME", "LANG"]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+        .unwrap_or_default();
+    !crate::clock::locale_uses_12h(&locale)
+}
+
 /// Resolve which catalog apps are installed, with their icons.
 #[cfg(target_os = "macos")]
 pub fn detect_open_in_apps() -> Vec<ExternalApp> {
@@ -1055,6 +1080,7 @@ pub mod shortcuts {
     /// The session-number span; `⌘1…⌘9` bound by `commands::BINDINGS`.
     pub const FIRST_SESSION_SLOT: &str = "secondary-1";
     pub const LAST_SESSION_SLOT: &str = "secondary-9";
+    pub const QUICK_OPEN: &str = "secondary-o";
     pub const PROJECT_PANEL: &str = "secondary-shift-e";
     pub const SETTINGS: &str = "secondary-,";
     pub const PALETTE: &str = "secondary-p";
@@ -1885,6 +1911,15 @@ mod windows_chrome {
 /// the window's right edge keep their content clear of it.
 pub const WINDOW_CONTROLS_W: f32 = 46. * 3.;
 
+/// Where AppKit puts the close button so the 14px traffic lights are centred on
+/// `header_center`, the header row's line measured from the window's top. 20px
+/// from the edge keeps them inside the workspace card's rounded corner when the
+/// sidebar is collapsed, and clear of [`WINDOW_CONTROLS_CLEARANCE`].
+#[cfg(target_os = "macos")]
+pub fn traffic_light_position(header_center: gpui::Pixels) -> gpui::Point<gpui::Pixels> {
+    point(px(20.), header_center - px(7.))
+}
+
 /// The window's titlebar configuration.
 ///
 /// macOS gets the transparent titlebar the app draws its own controls into,
@@ -1905,9 +1940,9 @@ pub fn titlebar_options() -> TitlebarOptions {
         // Transparent titlebar: the sidebar extends to the top and the native
         // traffic lights sit inside it.
         appears_transparent: true,
-        // Center the lights in the 44px titlebar row so they share a line with
-        // the window controls beside them.
-        traffic_light_position: Some(point(px(12.), px(16.))),
+        // The default density's header line; `OrbitApp` moves the lights when
+        // the theme's gutter puts the row somewhere else.
+        traffic_light_position: Some(traffic_light_position(px(31.))),
     }
 }
 

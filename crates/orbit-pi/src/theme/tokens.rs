@@ -56,7 +56,7 @@ impl Theme {
     }
 }
 
-// ── Corner radius + borders (`gpui_macros/src/styles.rs`) ───────────────
+// ── Anchor radius + borders (`gpui_macros/src/styles.rs`) ───────────────
 
 /// Orbit's corner scale, in pixels. Fixed: there is no user rounding setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +65,7 @@ pub enum Radius {
     Small,
     /// 6px — compact buttons and list items.
     Medium,
-    /// 9px — standard buttons and input fields.
+    /// 8px — standard buttons and input fields.
     Large,
     /// 12px — panels and elevated surfaces.
     XLarge,
@@ -82,7 +82,7 @@ impl Radius {
             Self::Full => px(9999.),
             Self::Small => px(4.),
             Self::Medium => px(6.),
-            Self::Large => px(9.),
+            Self::Large => px(8.),
             Self::XLarge => px(12.),
         }
     }
@@ -247,17 +247,17 @@ impl BufferLineHeight {
 
 // ── Icons (`ui/src/components/icon.rs`) ─────────────────────────────────
 
-/// Zed's `IconSize`. There is no `Large`: the scale jumps from Medium (16px)
-/// to XLarge (48px).
+/// Orbit's icon scale. One size, [`IconSize::Medium`], covers every button,
+/// menu entry, row and header, so the same icon looks the same wherever it
+/// appears; the two smaller steps are for what sits beside an icon, not for
+/// icons that ran out of room.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum IconSize {
-    /// 10px.
+    /// 12px — status marks and tree disclosure.
     Indicator,
-    /// 12px.
+    /// 14px — chevrons, and the icon of an 18px `Compact` button.
     XSmall,
-    /// 14px — context menu entries.
-    Small,
-    /// 16px.
+    /// 16px — the standard icon.
     #[default]
     Medium,
     /// 48px.
@@ -270,9 +270,8 @@ pub enum IconSize {
 impl IconSize {
     pub fn px(self, theme: &Theme) -> Pixels {
         match self {
-            Self::Indicator => theme.ui_px(10.),
-            Self::XSmall => theme.ui_px(12.),
-            Self::Small => theme.ui_px(14.),
+            Self::Indicator => theme.ui_px(12.),
+            Self::XSmall => theme.ui_px(14.),
             Self::Medium => theme.ui_px(16.),
             Self::XLarge => theme.ui_px(48.),
             Self::Custom(rems) => theme.rems(rems),
@@ -324,17 +323,16 @@ impl ButtonSize {
     /// through, so icon buttons, labeled buttons, and chips share one scale
     /// instead of each surface picking its own glyph size.
     ///
-    /// The icon grows with the frame: `None` 16px → Indicator 10px, `Compact`
-    /// 18px → XSmall 12px, `Default` 22px and `Medium` 28px → Small 14px, and
-    /// `Large` 32px → Medium 16px. A chevron or other disclosure glyph inside
+    /// Every full-size frame (`Default` 22px, `Medium` 28px, `Large` 32px) draws
+    /// the standard 16px icon. Only frames too short for it step down:
+    /// `Compact` 18px → XSmall 14px and `None` 16px → Indicator 12px. A chevron or other disclosure glyph inside
     /// a button is not its icon: those take `IconSize::XSmall` (see the fold
     /// rows), and dense tree rows keep `IconSize::Indicator`.
     pub fn icon_size(self) -> IconSize {
         match self {
             Self::None => IconSize::Indicator,
             Self::Compact => IconSize::XSmall,
-            Self::Default | Self::Medium => IconSize::Small,
-            Self::Large => IconSize::Medium,
+            Self::Default | Self::Medium | Self::Large => IconSize::Medium,
         }
     }
 }
@@ -584,7 +582,7 @@ pub mod context_menu {
     pub const LINE_HEIGHT: BufferLineHeight = BufferLineHeight::Comfortable;
 
     /// Default entry icon.
-    pub const ICON: IconSize = IconSize::Small;
+    pub const ICON: IconSize = IconSize::Medium;
 
     /// Between an entry's icon and its label (`gap_1p5`).
     pub fn icon_gap(theme: &Theme) -> Pixels {
@@ -822,11 +820,13 @@ pub mod input {
 
     pub const RADIUS: Radius = Radius::Large;
     pub const LABEL: TextSize = TextSize::Small;
-    pub const ICON: IconSize = IconSize::Small;
+    pub const ICON: IconSize = IconSize::Medium;
 
-    /// The chat composer has its own fixed corner, independent of UI rounding.
+    /// The chat composer has its own fixed corner, independent of UI rounding:
+    /// 16px, a step rounder than the 12px panel it floats in, so the field
+    /// reads as the softest object in the card rather than another panel.
     pub fn composer_radius(_theme: &Theme) -> Pixels {
-        px(12.)
+        px(16.)
     }
 }
 
@@ -845,23 +845,20 @@ impl ElevationIndex {
     /// Soft separation for floating glass and opaque fallback surfaces.
     /// Structural chrome is not an elevation and casts nothing.
     pub fn shadow(self, theme: &Theme) -> Vec<BoxShadow> {
-        match self {
-            Self::ElevatedSurface => vec![drop_shadow(8., 20., 0.12)],
-            Self::ModalSurface => vec![drop_shadow(
-                20.,
-                40.,
-                if theme.mode == crate::theme::ThemeMode::Light {
-                    0.12
-                } else {
-                    0.24
-                },
-            )],
-        }
+        let dark = theme.mode == crate::theme::ThemeMode::Dark;
+        let ambient = match self {
+            Self::ElevatedSurface => drop_shadow(8., 20., 0.10),
+            Self::ModalSurface => drop_shadow(20., 40., if dark { 0.20 } else { 0.10 }),
+        };
+        vec![ambient, drop_shadow(1., 3., if dark { 0.12 } else { 0.06 })]
     }
 }
 
-fn drop_shadow(offset_y: f32, blur: f32, alpha: f32) -> BoxShadow {
+/// One soft black layer: the shape every elevation and the card's contact
+/// shadow are built from.
+pub(crate) fn drop_shadow(offset_y: f32, blur: f32, alpha: f32) -> BoxShadow {
     BoxShadow {
+        inset: false,
         color: hsla(0., 0., 0., alpha),
         offset: point(px(0.), px(offset_y)),
         blur_radius: px(blur),
@@ -943,7 +940,7 @@ pub enum InteractionState {
     Disabled,
     /// Not a state: the translucent treatment a control takes when it floats
     /// over the wallpaper. Ink at low alpha, so the surface behind it stays
-    /// visible. Painted by `ControlExt::hover_on_glass`.
+    /// visible. Painted by `Lift::glass`.
     Glass,
 }
 
@@ -982,7 +979,7 @@ impl InteractionState {
     pub fn control_ink(self, theme: &Theme) -> Hsla {
         match self {
             Self::Disabled => theme.text_disabled,
-            _ => theme.text_primary,
+            _ => theme.foreground(),
         }
     }
 
@@ -1005,7 +1002,7 @@ fn elevated<E: Styled + ParentElement>(
     // Every elevation floats, and floating layers frost over a wallpaper and,
     // in dark palettes, over the workbench itself (`floating_glass_sigma`).
     // Zed's `elevated_surface_background` is Orbit's `surface_elevated`.
-    let fill = theme.floating_fill(theme.surface_elevated);
+    let fill = theme.floating_fill(theme.popover());
     let el = el.bg(fill).rounded(radius).shadow(index.shadow(theme));
     if let Some(sigma) = theme.floating_glass_sigma() {
         let el = el.border_color(gpui::backdrop_blur_marker(sigma));
@@ -1027,13 +1024,37 @@ fn elevated<E: Styled + ParentElement>(
 /// as a ring on top of that fill: the quad's border channel is carrying the
 /// blur request, so its border colour is spoken for.
 pub(crate) fn frosted_edge(color: Hsla, radius: Pixels) -> impl IntoElement {
+    // The visible frame of a frosted surface — the composer, a popover, a
+    // dialog — is the same sub-pixel line as a plain card's: `FRAME_WIDTH`.
     div()
         .absolute()
         .inset_0()
         .rounded(radius)
-        .border_1()
+        .border(FRAME_WIDTH)
         .border_color(color)
 }
+
+/// The frame width of a card, button, input or composer, in logical pixels.
+///
+/// A fifth of a pixel is 0.4 device pixels at 2× — below one physical pixel, so
+/// the quad shader paints it as partial coverage rather than a whole-pixel line.
+/// That needs Orbit's gpui patch in `vendor/gpui/src/window.rs`
+/// (`snap_border_widths`): upstream clamps every non-zero stroke up to one
+/// device pixel, which is why 0.2pt and 0.5pt used to draw the same line. Layout
+/// still snaps to device pixels, so only the painted ring goes sub-pixel.
+/// [`BORDER_WIDTH`] keeps the 1px channel that region seams, pane edges and blur
+/// requests use.
+pub const FRAME_WIDTH: Pixels = px(0.2);
+
+/// A sub-pixel frame at the ink the caller gives it. A symmetric border, so a
+/// centred label does not move.
+pub(crate) trait FrameExt: Styled + Sized {
+    fn frame_half(self, color: Hsla) -> Self {
+        self.border(FRAME_WIDTH).border_color(color)
+    }
+}
+
+impl<E: Styled> FrameExt for E {}
 
 // ── Motion (`ui/src/styles/animation.rs`) ───────────────────────────────
 
@@ -1071,15 +1092,15 @@ impl From<AnimationDuration> for Duration {
 ///
 /// | Role | Duration | Band | Used for |
 /// | -- | --: | -- | -- |
-/// | `Interaction` | 150 ms | 120–160 | Hover, selection, menu appearance |
-/// | `Layout` | 200 ms | 160–220 | Panel open/close, disclosure |
+/// | `Instant` | 50 ms | 0–80 | Press feedback |
+/// | `Interaction` | 150 ms | 120–160 | Hover in, selection, menu appearance |
+/// | `Layout` | 200 ms | 160–220 | Hover out, panel open/close, disclosure |
 /// | `Travel` | 260 ms | 220–320 | A card moving as a whole: popover travel, dialog entrance, send morph |
 ///
 /// `Interaction` is Zed's own value ([`AnimationDuration::Fast`]). `Layout` and `Travel` are
 /// Orbit's: Zed's `Slow` is 300 ms, which reads as hesitation on a workbench
 /// panel, and a card crossing 200 px in 150 ms reads as a teleport rather than
-/// travel. `Travel` moves a card, never a row — hover, press, focus and
-/// selection stay inside `Interaction`.
+/// travel. `Travel` moves a card, never a row.
 ///
 /// **Reduce Motion is a property of the role, not of each call site.**
 /// [`Motion::duration`] returns zero when the setting is on, so a transition
@@ -1089,7 +1110,14 @@ impl From<AnimationDuration> for Duration {
 /// their glyph while dropping the motion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Motion {
-    /// 150 ms: the pointer or keyboard moved; the surface follows immediately.
+    /// 50 ms: linear press feedback, independent of the hover fade.
+    Instant,
+    /// 100 ms: the pointer arrived over a control.
+    HoverIn,
+    /// 200 ms: the pointer left. Softer than the way in: nothing is waiting on
+    /// it, and a wash that snaps off behind the pointer reads as a flicker.
+    HoverOut,
+    /// 150 ms: the keyboard moved, a menu opened or a choice changed.
     Interaction,
     /// 200 ms: a region of the layout changed size or presence.
     Layout,
@@ -1100,11 +1128,30 @@ pub enum Motion {
 
 impl Motion {
     #[cfg(test)]
-    pub const ALL: [Self; 3] = [Self::Interaction, Self::Layout, Self::Travel];
+    pub const ALL: [Self; 6] = [
+        Self::Instant,
+        Self::HoverIn,
+        Self::HoverOut,
+        Self::Interaction,
+        Self::Layout,
+        Self::Travel,
+    ];
+
+    /// The role for a hover fading toward `hovered`.
+    pub const fn hover(hovered: bool) -> Self {
+        if hovered {
+            Self::HoverIn
+        } else {
+            Self::HoverOut
+        }
+    }
 
     /// The role's duration before Reduce Motion is considered.
     pub const fn nominal(self) -> Duration {
         match self {
+            Self::Instant => AnimationDuration::Instant.duration(),
+            Self::HoverIn => Duration::from_millis(100),
+            Self::HoverOut => Duration::from_millis(200),
             Self::Interaction => AnimationDuration::Fast.duration(),
             Self::Layout => Duration::from_millis(200),
             Self::Travel => Duration::from_millis(260),
@@ -1121,10 +1168,14 @@ impl Motion {
         }
     }
 
-    /// The role's easing. Orbit does not bounce: every role decelerates out of
-    /// the transition, through the motion layer's one curve.
+    /// Press feedback is linear, a hover's colours ease on a gentle cubic, and
+    /// everything that moves shares one deceleration.
     pub fn easing(self) -> fn(f32) -> f32 {
-        crate::motion::ease::ease_out_quint
+        match self {
+            Self::Instant => crate::motion::ease::linear,
+            Self::HoverIn | Self::HoverOut => crate::motion::ease::ease_out_cubic,
+            Self::Interaction | Self::Layout | Self::Travel => crate::motion::ease::ease_out_quint,
+        }
     }
 }
 
@@ -1223,7 +1274,7 @@ mod tests {
         for theme in [Theme::dark(), theme_with(20., 120)] {
             assert_eq!(Radius::Small.px(&theme), px(4.));
             assert_eq!(Radius::Medium.px(&theme), px(6.));
-            assert_eq!(Radius::Large.px(&theme), px(9.));
+            assert_eq!(Radius::Large.px(&theme), px(8.));
             assert_eq!(Radius::XLarge.px(&theme), px(12.));
             assert_eq!(Radius::Full.px(&theme), px(9999.));
         }
@@ -1277,7 +1328,7 @@ mod tests {
         assert!(close(ButtonSize::Default.height(&theme), 22.));
         assert!(close(ButtonSize::Medium.height(&theme), 28.));
         assert!(close(Radius::Small.px(&theme), 4.));
-        assert!(close(Radius::Large.px(&theme), 9.));
+        assert!(close(Radius::Large.px(&theme), 8.));
         assert!(close(tooltip::max_width(&theme), 288.));
         assert!(close(HeadlineSize::Small.px(&theme), 16.));
     }
@@ -1316,7 +1367,7 @@ mod tests {
         let scale = 16. / 14.;
         assert!(close(DynamicSpacing::Base08.px(&theme), 8. * scale));
         assert!(close(TextSize::Default.px(&theme), 14. * scale));
-        assert!(close(IconSize::Small.px(&theme), 14. * scale));
+        assert!(close(IconSize::Medium.px(&theme), 16. * scale));
         assert!(close(theme.rems(1.), 16. * scale));
         // Fixed-px tokens do not move.
         assert_eq!(context_menu::MIN_WIDTH, px(200.));
@@ -1335,8 +1386,8 @@ mod tests {
         let theme = default_theme();
         assert!(close(panel::RADIUS.px(&theme), 12.));
         assert!(close(modal::radius(&theme), 16.));
-        assert!(close(input::RADIUS.px(&theme), 9.));
-        assert_eq!(input::composer_radius(&theme), px(12.));
+        assert!(close(input::RADIUS.px(&theme), 8.));
+        assert_eq!(input::composer_radius(&theme), px(16.));
         assert_eq!(list_item::RADIUS, Radius::Medium);
     }
 
@@ -1387,29 +1438,29 @@ mod tests {
             let theme = Theme::for_id(id);
             assert!(close(Radius::Small.px(&theme), 4.), "{id:?}");
             assert!(close(Radius::Medium.px(&theme), 6.), "{id:?}");
-            assert!(close(Radius::Large.px(&theme), 9.), "{id:?}");
+            assert!(close(Radius::Large.px(&theme), 8.), "{id:?}");
             assert!(close(Radius::XLarge.px(&theme), 12.), "{id:?}");
             assert!(close(TextSize::XSmall.px(&theme), 11.), "{id:?}");
             assert_eq!(
                 ElevationIndex::ElevatedSurface.shadow(&theme).len(),
-                1,
-                "{id:?}: one restrained popover layer"
+                2,
+                "{id:?}: ambient and contact popover shadows"
             );
             assert_eq!(
                 ElevationIndex::ModalSurface.shadow(&theme).len(),
-                1,
-                "{id:?}: one restrained modal layer"
+                2,
+                "{id:?}: ambient and contact modal shadows"
             );
         }
     }
 
     #[test]
-    fn button_icons_grow_with_the_frame() {
+    fn every_full_size_button_draws_the_standard_icon() {
         let scale = [
             (ButtonSize::None, IconSize::Indicator),
             (ButtonSize::Compact, IconSize::XSmall),
-            (ButtonSize::Default, IconSize::Small),
-            (ButtonSize::Medium, IconSize::Small),
+            (ButtonSize::Default, IconSize::Medium),
+            (ButtonSize::Medium, IconSize::Medium),
             (ButtonSize::Large, IconSize::Medium),
         ];
         for (button, icon) in scale {
@@ -1449,15 +1500,19 @@ mod tests {
         let light = Theme::light();
         for theme in [dark, light] {
             let elevated = ElevationIndex::ElevatedSurface.shadow(&theme);
-            assert_eq!(elevated.len(), 1);
+            assert_eq!(elevated.len(), 2);
             assert_eq!(elevated[0].offset, point(px(0.), px(8.)));
             assert_eq!(elevated[0].blur_radius, px(20.));
 
             let modal = ElevationIndex::ModalSurface.shadow(&theme);
-            assert_eq!(modal.len(), 1);
+            assert_eq!(modal.len(), 2);
             assert_eq!(modal[0].offset, point(px(0.), px(20.)));
             assert_eq!(modal[0].blur_radius, px(40.));
 
+            for layers in [&elevated, &modal] {
+                assert!(layers[1].blur_radius < layers[0].blur_radius);
+                assert!(layers[1].offset.y < layers[0].offset.y);
+            }
             for shadow in elevated.iter().chain(&modal) {
                 assert_eq!(shadow.spread_radius, px(0.));
                 assert_eq!(shadow.offset.x, px(0.));
@@ -1490,6 +1545,9 @@ mod tests {
         let ms = |motion: Motion| motion.nominal().as_millis() as u64;
         // DESIGN.md §Motion System: interaction 120–160, layout 160–220,
         // travel 220–320. The bands are a contract, not a suggestion.
+        assert_eq!(ms(Motion::Instant), 50);
+        assert_eq!(Motion::Instant.easing()(0.5), 0.5);
+        assert_eq!((ms(Motion::HoverIn), ms(Motion::HoverOut)), (100, 200));
         assert!((120..=160).contains(&ms(Motion::Interaction)));
         assert!((160..=220).contains(&ms(Motion::Layout)));
         assert!((220..=320).contains(&ms(Motion::Travel)));
@@ -1588,7 +1646,7 @@ mod tests {
         let theme = Theme::dark();
         assert_eq!(
             InteractionState::Disabled.border(&theme),
-            Some(theme.border_subtle)
+            Some(theme.hairline_subtle())
         );
         for state in [InteractionState::Hover, InteractionState::Pressed] {
             assert_eq!(state.border(&theme), None, "{state:?} draws no frame");

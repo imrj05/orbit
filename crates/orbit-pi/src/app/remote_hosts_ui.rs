@@ -168,17 +168,19 @@ pub(crate) fn host_from_fields(
 
 impl OrbitApp {
     /// Re-read `remote-hosts.json` into the page's state.
-    pub(super) fn reload_remote_hosts(&mut self) {
+    pub(super) fn reload_remote_hosts(&mut self, cx: &mut Context<Self>) {
         let (hosts, skipped) = remote_hosts::load();
         // A check describes a host by name; drop the ones for hosts that left.
         self.remote_host_checks
             .retain(|name, _| hosts.iter().any(|host| &host.name == name));
-        self.remote_hosts = hosts;
         self.remote_hosts_skipped = skipped;
+        if self.remote_hosts != hosts {
+            self.update_remote_session_hosts(hosts, cx);
+        }
     }
 
     pub(super) fn remote_hosts_section_opened(&mut self, cx: &mut Context<Self>) {
-        self.reload_remote_hosts();
+        self.reload_remote_hosts(cx);
         cx.notify();
     }
 
@@ -354,7 +356,7 @@ impl OrbitApp {
                     self.remote_host_checks.insert(host.name.clone(), check);
                 }
                 self.remote_host_editor = None;
-                self.reload_remote_hosts();
+                self.reload_remote_hosts(cx);
                 self.toast_success(tr!("remote_hosts.saved", host = host.name));
             }
             Err(error) => {
@@ -435,7 +437,7 @@ impl OrbitApp {
                 if let Some(active) = self.remote.as_mut().filter(|active| active.name == name) {
                     *active = host.clone();
                 }
-                self.reload_remote_hosts();
+                self.reload_remote_hosts(cx);
                 self.remote_host_checks.remove(&name);
                 self.remote_host_test(name, cx);
             }
@@ -485,7 +487,7 @@ impl OrbitApp {
         };
         host.enabled = !host.enabled;
         match remote_hosts::upsert(Some(&name), &host) {
-            Ok(()) => self.reload_remote_hosts(),
+            Ok(()) => self.reload_remote_hosts(cx),
             Err(err) => self.toast_error(format!("{err:#}")),
         }
         cx.notify();
@@ -501,7 +503,7 @@ impl OrbitApp {
     pub(super) fn remote_host_confirm_remove(&mut self, name: String, cx: &mut Context<Self>) {
         match remote_hosts::remove(&name) {
             Ok(()) => {
-                self.reload_remote_hosts();
+                self.reload_remote_hosts(cx);
                 self.toast_info(tr!("remote_hosts.removed", host = name));
             }
             Err(err) => self.toast_error(format!("{err:#}")),
@@ -846,6 +848,26 @@ impl OrbitApp {
                 )));
             }
         }
+        let transfer_host = host.name.clone();
+        detail = detail.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .child(mcp_text_button(
+                    format!("remote-host-transfer-{}", host.name),
+                    tr!("transfer.open"),
+                    theme,
+                    false,
+                    this.clone(),
+                    move |app, _, cx| app.open_server_transfer(transfer_host.clone(), cx),
+                )),
+        );
+        detail = detail.child(self.remote_ports_section(host, theme, this.clone()));
+        let agent_runs = self.remote_runs_for(host);
+        if !agent_runs.is_empty() {
+            detail = detail.child(self.remote_agent_list(host, &agent_runs, theme, this.clone()));
+        }
         if let Some(HostCheck::Reachable(version)) = check {
             if !version.is_empty() {
                 detail = detail.child(
@@ -882,6 +904,168 @@ impl OrbitApp {
                     .border_color(theme.hairline())
                     .child(detail),
             )
+            .into_any_element()
+    }
+
+    /// Durable runs owned by this host's supervisor. A state word is always
+    /// shown: Orbit never presents an unprobed run as running.
+    fn remote_agent_list(
+        &self,
+        host: &RemoteHost,
+        runs: &[remote_ui::SupervisedRun],
+        theme: Theme,
+        this: Entity<OrbitApp>,
+    ) -> AnyElement {
+        let mut rows = div()
+            .flex()
+            .flex_col()
+            .gap(DynamicSpacing::Base06.px(&theme));
+        for run in runs {
+            let state = self.remote_agent_state(run);
+            let ink = match state {
+                remote_recovery::RemoteAgentState::Running => theme.success,
+                remote_recovery::RemoteAgentState::Disconnected => theme.warning,
+                remote_recovery::RemoteAgentState::Stopped
+                | remote_recovery::RemoteAgentState::Unknown => theme.text_muted,
+            };
+            let workspace = run.workspace.display().to_string();
+            let session = run
+                .path
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| tr!("remote_agents.no_session"));
+            let mut actions = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(DynamicSpacing::Base04.px(&theme));
+            let reattach_host = host.clone();
+            let reattach_run = run.clone();
+            actions = actions.child(mcp_text_button(
+                format!("remote-agent-reattach-{}", run.run_id),
+                tr!("remote_agents.reattach"),
+                theme,
+                true,
+                this.clone(),
+                move |app, _, cx| {
+                    app.reattach_remote_agent(&reattach_host, &reattach_run, cx);
+                    cx.notify();
+                },
+            ));
+            if self
+                .supervised_run
+                .as_ref()
+                .is_some_and(|current| current.run_id == run.run_id)
+                && self.client.is_some()
+            {
+                let disconnect_run = run.clone();
+                actions = actions.child(mcp_text_button(
+                    format!("remote-agent-disconnect-{}", run.run_id),
+                    tr!("remote_agents.disconnect"),
+                    theme,
+                    false,
+                    this.clone(),
+                    move |app, _, cx| {
+                        app.disconnect_remote_agent(&disconnect_run, cx);
+                        cx.notify();
+                    },
+                ));
+            }
+            if state != remote_recovery::RemoteAgentState::Stopped {
+                let stop_host = host.clone();
+                let stop_run = run.clone();
+                actions = actions.child(mcp_text_button(
+                    format!("remote-agent-stop-{}", run.run_id),
+                    tr!("remote_agents.stop"),
+                    theme,
+                    false,
+                    this.clone(),
+                    move |app, _, cx| {
+                        app.stop_remote_agent(&stop_host, &stop_run, cx);
+                        cx.notify();
+                    },
+                ));
+            }
+            rows = rows.child(
+                div()
+                    .debug_selector({
+                        let run = run.run_id.clone();
+                        move || format!("remote-agent-row-{run}")
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(DynamicSpacing::Base08.px(&theme))
+                    .py(DynamicSpacing::Base04.px(&theme))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(DynamicSpacing::Base02.px(&theme))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(DynamicSpacing::Base06.px(&theme))
+                                    .child(
+                                        div()
+                                            .text_size(TextSize::Small.px(&theme))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(ink)
+                                            .child(state.label()),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(theme::code_font_family())
+                                            .text_size(TextSize::XSmall.px(&theme))
+                                            .text_color(theme.text_muted)
+                                            .tip(session.clone())
+                                            .child(session),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(TextSize::XSmall.px(&theme))
+                                    .text_color(theme.text_muted)
+                                    .tip(workspace.clone())
+                                    .child(workspace),
+                            ),
+                    )
+                    .child(actions),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(DynamicSpacing::Base04.px(&theme))
+            .pt(DynamicSpacing::Base08.px(&theme))
+            .border_t_1()
+            .border_color(theme.hairline())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(DynamicSpacing::Base02.px(&theme))
+                    .child(
+                        div()
+                            .text_size(TextSize::Small.px(&theme))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text_secondary)
+                            .child(tr!("remote_agents.title")),
+                    )
+                    .child(
+                        div()
+                            .text_size(TextSize::XSmall.px(&theme))
+                            .text_color(theme.text_muted)
+                            .child(tr!("remote_agents.hint")),
+                    ),
+            )
+            .child(rows)
             .into_any_element()
     }
 
@@ -1408,7 +1592,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(1200.), px(820.)),
-            |_, _| app.clone(),
+            |_, _| app.clone().into_element(),
         );
         assert!(
             cx.debug_bounds("settings-nav-settings.remote_hosts").is_some(),
@@ -1475,7 +1659,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(1200.), px(820.)),
-                |_, _| app.clone(),
+                |_, _| app.clone().into_element(),
             );
         };
         draw(cx);

@@ -459,7 +459,7 @@ impl OrbitApp {
             .text_size(button::label_size(ButtonSize::Compact).px(&theme))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
-            .hover_dimmed()
+            .lift(&theme, Lift::dimmed())
             .tooltip({
                 let label = label.clone();
                 move |_, cx| cx.new(|_| Tooltip::new(label.clone())).into()
@@ -622,7 +622,7 @@ impl OrbitApp {
                 .group(BUTTON_GROUP)
                 .raised(theme.action, &theme)
                 .cursor_pointer()
-                .hover_action(&theme)
+                .lift(&theme, Lift::action(&theme))
                 .pressed_state(&theme, PressedRamp::Action)
                 .tooltip(move |_, cx| cx.new(|_| Tooltip::new(label.clone())).into())
                 .on_mouse_up(MouseButton::Left, move |_, _, cx| {
@@ -1453,7 +1453,7 @@ mod tests {
         let _ = cx.draw(
             gpui::point(px(0.), px(0.)),
             gpui::size(px(800.), px(400.)),
-            |_, cx| cx.new(|_| Probe),
+            |_, cx| cx.new(|_| Probe).into_element(),
         );
         let card = cx
             .debug_bounds("probe-version-card")
@@ -1487,7 +1487,7 @@ mod tests {
         let _ = cx.draw(
             gpui::point(px(0.), px(0.)),
             gpui::size(px(800.), px(400.)),
-            |_, cx| cx.new(|_| Probe),
+            |_, cx| cx.new(|_| Probe).into_element(),
         );
         assert!(
             cx.debug_bounds("update-version-row").is_some(),
@@ -1538,7 +1538,7 @@ mod tests {
         let _ = cx.draw(
             gpui::point(px(0.), px(0.)),
             gpui::size(px(800.), px(400.)),
-            |_, cx| cx.new(|_| Probe),
+            |_, cx| cx.new(|_| Probe).into_element(),
         );
         let card = cx.debug_bounds("probe-update-card").expect("card laid out");
         let copy = cx.debug_bounds("probe-update-copy").expect("copy laid out");
@@ -1620,7 +1620,7 @@ mod tests {
         let _ = cx.draw(
             gpui::point(px(0.), px(0.)),
             gpui::size(px(800.), px(600.)),
-            |_, cx| cx.new(|_| Probe),
+            |_, cx| cx.new(|_| Probe).into_element(),
         );
         let card = cx.debug_bounds("probe-update-card").expect("card laid out");
         let footer = cx

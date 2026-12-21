@@ -1,4 +1,4 @@
-//! App assets — embedded HugeIcons SVGs (free set, MIT) plus the app mark
+//! App assets — embedded SVGs (see assets/icons/LICENSE.md) plus the app mark
 //! and the Zed-bundled typefaces (IBM Plex Sans for UI, Lilex for code).
 //!
 //! `Assets` implements gpui's `AssetSource` over a compile-time-embedded

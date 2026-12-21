@@ -17,7 +17,7 @@ work, also check its current state, run instructions, keybindings and plan.
 | Touching | Read first |
 |---|---|
 | Any GPUI UI, component, styling, interaction, motion or accessibility | `.agents/skills/orbit-design/SKILL.md`, then this file › *Hard rules* — native app UI only, not backend or `marketing/` |
-| `crates/orbit-pi` Rust | *Repo layout* (file map), plus *GPUI 0.2.2 API notes* when the change touches GPUI |
+| `crates/orbit-pi` Rust | *Repo layout* (file map), plus *GPUI 0.3.0 API notes* when the change touches GPUI |
 | Anything that spawns, drives or parses `pi` | *Pi CLI RPC protocol* |
 | An unfamiliar crate or library API | *Library reference* — resolve the version from `Cargo.lock`, never from memory |
 | User-visible strings | *Localization* — `locales/en.yml` is the source of truth |
@@ -49,7 +49,7 @@ backend or marketing changes.
 
 1. **No web anywhere in the UI.** Do not reintroduce React, Vite, Tauri, webviews, DOM, Tailwind, or Node tooling. New UI is GPUI only. The legacy `src-tauri/` tree has been deleted; never rebuild it.
 2. **The pi CLI is the only agent runtime.** Spawn `pi --mode rpc` as a child process per open session and speak newline-delimited JSON over stdio (`crates/orbit-rpc`). There is no Node daemon.
-3. **GPUI is pre-1.0 and pinned.** `crates/orbit-pi` uses `gpui = { version = "0.2.2", features = ["runtime_shaders"] }`. Upgrade deliberately on a schedule, never track `main`.
+3. **GPUI is pre-1.0 and pinned.** Use Rust 1.100.1 and keep `gpui` and `gpui_platform` at `=0.3.0` (D4). Native features belong on `gpui_platform`; check the workspace vendor patches before consulting upstream. Upgrade deliberately on a schedule, never track `main`.
 4. **Performance is a product requirement.** The transcript and sidebar are virtualized (`list()`). The UI drains RPC events on a ~90 ms heartbeat — never block a frame with I/O. Syntax highlighting, when it lands, must be paint-only so streaming never reflows.
 5. **Trust pi's truth.** Render real RPC events and on-disk state; nothing decorative pretending to be functional. Access modes the protocol can't deliver are shown as unavailable (or as a static fact), not faked. The sidebar **Search** row opens the command palette (sessions/commands/settings) — it is not a transcript-content search; do not wire a fake one.
 6. **A new library API is looked up, not remembered.** Resolve the version from `Cargo.lock` (or `marketing/package-lock.json`), then read that version's docs or source before introducing an unfamiliar API — see *Library reference* in the project reference. Reuse established repo patterns without re-researching the same API on every edit. If both the source and repo leave you guessing, ask instead of inventing.
@@ -138,11 +138,12 @@ tests; a successful run with zero selected tests is not coverage.
   targets in the edit loop. Live tests skip when `pi` is missing; session-store
   tests can skip when `~/.pi/agent/sessions` is empty. Report skipped coverage.
 - CI (`.github/workflows/ci.yml`) builds on macOS, Linux (ubuntu-22.04), and
-  Windows, runs workspace clippy on macOS, and runs focused platform tests
-  for `repository_clone::`, `working_folder::` and `worktree::` on all three
-  platforms. Linux also runs `wayland_presentation_recovery`. **CI does not
-  run the rest of the test suite**; execute the relevant tests locally.
-  A local check does not prove other platforms pass.
+  Windows, runs workspace clippy on macOS, and runs the two platform-specific
+  modules whose behavior a maintainer machine cannot cover: `repository_clone::`
+  (process-group kill on Unix, job-object kill on Windows), `working_folder::`, and
+  `worktree::` (real temp repositories and worktrees). **CI does not run the rest of
+  the test suite**; execute the relevant tests locally. A local check does not prove
+  other platforms pass.
 
 ### Avoid duplicate work and cache churn
 
@@ -173,5 +174,5 @@ Exercise the affected flow for a localized UI change. Use the full smoke checkli
 below for broad app changes or release preparation.
 
 - Run the app: `bacon run` (`cargo install bacon` once). `bacon.toml` defines the live-reload loop: `default_job = "run"` compiles `orbit-pi` and relaunches the window on every save, and `c` / `r` rebind to `check` / `run` inside the bacon TUI. Do not launch with `cargo run -p orbit-pi` when testing. Check: sessions list from disk, new session (`cmd-n`), prompt streams into the transcript, model/thinking pickers, abort (`escape`), settings (`cmd-,`), sidebar toggle. Notifications need an app bundle — `scripts/run-bundled.sh` builds the debug binary into the ad-hoc-signed `Orbit Pi Alpha` (bundle id `dev.orbit.pi.alpha`, Alpha icon) and opens it.
-- Windows: the same `bacon run` builds and runs (GPUI renders through DXGI here). `gpui`'s default `windows-manifest` feature is off in `crates/orbit-pi/Cargo.toml` — it links a second `RT_MANIFEST` resource beside the one `build.rs` embeds, and CVTRES fails the link with `CVT1100: duplicate resource`. `scripts/bundle-windows.ps1` builds the Inno Setup installer (`scripts/installer/orbit-pi.iss`); it needs Inno Setup 6 (`ISCC.exe`) and, per-user under `%LocalAppData%\Programs`, no elevation. Desktop notifications and the alert sound are still macOS-only stubs. Window chrome is the app's own: the header row carries minimize / maximize / close, drawing a restore glyph when `window.is_maximized()`, and the header strips drag the window through `platform::start_window_drag`. Check them by clicking — `IsIconic`/`IsZoomed` flip, closing exits the process — and check dragging by pressing a header strip and moving the pointer; both were broken while the presses were routed through GPUI's `WindowControlArea` path, which this app's focusable root makes unusable (see the Shell row).
+- Windows: the same `bacon run` builds and runs (GPUI renders through DXGI here). `gpui_platform` enables `windows-manifest`; `vendor/gpui/build.rs` skips embedding it so only Orbit's `build.rs` supplies `RT_MANIFEST` (avoids `CVT1100: duplicate resource`). `scripts/bundle-windows.ps1` builds the Inno Setup installer (`scripts/installer/orbit-pi.iss`); it needs Inno Setup 6 (`ISCC.exe`) and, per-user under `%LocalAppData%\Programs`, no elevation. Desktop notifications and the alert sound are still macOS-only stubs. Window chrome is the app's own: the header row carries minimize / maximize / close, drawing a restore glyph when `window.is_maximized()`, and the header strips drag the window through `platform::start_window_drag`. Check them by clicking — `IsIconic`/`IsZoomed` flip, closing exits the process — and check dragging by pressing a header strip and moving the pointer; both were broken while the presses were routed through GPUI's `WindowControlArea` path, which this app's focusable root makes unusable (see the Shell row).
 - No `unsafe` without a comment; no new dependencies without a stated reason.

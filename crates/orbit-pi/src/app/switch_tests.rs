@@ -21,7 +21,7 @@ impl Render for SwitchProbe {
         div()
             .size_full()
             .track_focus(&self.root)
-            .on_action(|_: &crate::FocusNext, window, _| window.focus_next())
+            .on_action(|_: &crate::FocusNext, window, cx| window.focus_next(cx))
             .child(switch(
                 "probe-switch",
                 flips.get() % 2 == 1,
@@ -44,7 +44,7 @@ fn tab_reaches_the_switch_and_space_or_enter_flips_it(cx: &mut gpui::TestAppCont
         let flips = flips.clone();
         move |window, cx| {
             let root = cx.focus_handle();
-            window.focus(&root);
+            window.focus(&root, cx);
             SwitchProbe { root, flips }
         }
     });

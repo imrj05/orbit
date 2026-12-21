@@ -21,10 +21,11 @@ use gpui::{
     Hsla, IntoElement, MouseButton, Pixels, Render, SharedString, Window,
 };
 
+use crate::motion::{Lift, LiftExt, Lifted};
 use crate::theme::tokens::{panel, DynamicSpacing, IconSize, Radius, TextSize};
 use crate::theme::Theme;
 use crate::ui::icon::icon;
-use crate::ui::style::control::{ControlExt, TipExt};
+use crate::ui::style::control::TipExt;
 use crate::ui::style::text::num_font;
 
 /// A body row's height. Every table height is a whole number of these plus the
@@ -60,10 +61,16 @@ pub(crate) fn columns_width(columns: &[Column]) -> f32 {
 
 /// A body row's frame: [`ROW_H`] tall, at least as wide as its columns, a
 /// hairline under every row but the `last`, and the shared hover. The caller
-/// adds the id, the selected fill, the cursor and the handlers, then one cell
-/// per column.
-pub(crate) fn table_row(columns: &[Column], last: bool, theme: &Theme) -> gpui::Div {
+/// adds the selected fill, the cursor and the handlers, then one cell per
+/// column.
+pub(crate) fn table_row(
+    id: impl Into<ElementId>,
+    columns: &[Column],
+    last: bool,
+    theme: &Theme,
+) -> Lifted {
     div()
+        .id(id)
         .h(px(ROW_H))
         .w_full()
         .min_w(px(columns_width(columns)))
@@ -72,7 +79,7 @@ pub(crate) fn table_row(columns: &[Column], last: bool, theme: &Theme) -> gpui::
         .when(!last, |row| {
             row.border_b_1().border_color(theme.hairline_subtle())
         })
-        .hover_state(theme)
+        .lift(theme, Lift::state(theme))
 }
 
 /// The sort state drawn on a column header. Three states, like a desktop grid:
@@ -347,13 +354,12 @@ fn header_cell(
         .gap(DynamicSpacing::Base06.px(&theme))
         .px(px(CELL_PADDING))
         .when(column.numeric, |cell| cell.justify_end())
+        .lift(&theme, Lift::state(&theme).only_if(column.sortable))
         .when(column.sortable, |cell| {
-            cell.cursor_pointer().hover_state(&theme).on_mouse_down(
-                MouseButton::Left,
-                move |_, window, cx| {
+            cell.cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     sort(ix, sort_next, window, cx);
-                },
-            )
+                })
         })
         .child(
             div()
@@ -398,10 +404,11 @@ fn header_cell(
                 .cursor(CursorStyle::ResizeLeftRight)
                 .child(
                     div()
+                        .id("rule")
                         .h_full()
                         .w(px(1.))
                         .bg(theme.hairline().opacity(0.))
-                        .hover_divider(&theme),
+                        .lift(&theme, Lift::divider(&theme)),
                 )
                 .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                     // A divider drag is not a sort click.
@@ -483,7 +490,7 @@ pub(crate) fn text_cell(column: &Column, text: String, color: Hsla, theme: Theme
                     .whitespace_nowrap()
                     .text_size(TextSize::Default.px(&theme))
                     .text_color(color)
-                    .child(text),
+                    .child(crate::ui::text::number(column.id, text)),
             )
             .into_any_element();
     }
@@ -650,9 +657,9 @@ mod tests {
             Column::new("b", "B").width(60.),
         ];
         assert_eq!(columns_width(&columns), 160.);
-        let mut inner = table_row(&columns, false, &theme);
-        let mut last = table_row(&columns, true, &theme);
-        assert_eq!(inner.style().border_color, Some(theme.border_subtle));
+        let mut inner = table_row("inner", &columns, false, &theme);
+        let mut last = table_row("last", &columns, true, &theme);
+        assert_eq!(inner.style().border_color, Some(theme.hairline_subtle()));
         assert!(last.style().border_color.is_none());
     }
 }

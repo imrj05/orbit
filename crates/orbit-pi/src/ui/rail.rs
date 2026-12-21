@@ -9,11 +9,11 @@
 
 use gpui::{
     div, linear_color_stop, linear_gradient, px, ElementId, Hsla, InteractiveElement, Pixels,
-    Stateful, Styled,
+    Styled,
 };
 
+use crate::motion::{Lift, LiftExt, Lifted};
 use crate::theme::{tokens::StyledExt, Theme};
-use crate::ui::style::control::ControlExt;
 
 /// The rail column's width; ticks are left-aligned inside it.
 pub(crate) const WIDTH: f32 = 44.0;
@@ -23,8 +23,6 @@ pub(crate) const TICK_WIDTH: f32 = 32.0;
 pub(crate) const TICK_HEIGHT: f32 = 2.0;
 /// The vertical pitch of one stop: a tick plus the hit area around it.
 pub(crate) const STOP_HEIGHT: f32 = 12.0;
-/// Rest ink for a tick that is neither active nor hovered.
-const INACTIVE_OPACITY: f32 = 0.45;
 /// Length scale by distance from the hovered tick: the hovered one full, its
 /// neighbours stepping down, everything else at the rest scale.
 const EMPHASIS_SCALE: [f32; 4] = [1.0, 0.68, 0.44, 0.25];
@@ -47,25 +45,20 @@ pub(crate) fn tick_ink(prominent: bool, theme: &Theme) -> Hsla {
     if prominent {
         theme.text_primary
     } else {
-        theme.text_muted.opacity(INACTIVE_OPACITY)
+        theme.text_muted
     }
 }
 
 /// The tick's visible bar, `width` long (see [`tick_width`]). The caller
 /// wraps it in the stop's hit area and attaches the jump.
-pub(crate) fn tick_bar(
-    id: impl Into<ElementId>,
-    width: f32,
-    ink: Hsla,
-    theme: &Theme,
-) -> Stateful<gpui::Div> {
+pub(crate) fn tick_bar(id: impl Into<ElementId>, width: f32, ink: Hsla, theme: &Theme) -> Lifted {
     div()
         .id(id.into())
         .h(px(TICK_HEIGHT))
         .w(px(width))
         .rounded_full()
         .bg(ink)
-        .hover_inverse(theme)
+        .lift(theme, Lift::inverse(theme))
 }
 
 /// An edge fade over the rail's scroller, 20px from `page` to `clear`, so
@@ -117,6 +110,6 @@ mod tests {
     fn only_the_active_or_hovered_tick_takes_primary_ink() {
         let theme = Theme::for_id(crate::theme::ThemeId::ALL[0]);
         assert_eq!(tick_ink(true, &theme), theme.text_primary);
-        assert_ne!(tick_ink(false, &theme), theme.text_primary);
+        assert_eq!(tick_ink(false, &theme), theme.text_muted);
     }
 }

@@ -1,9 +1,8 @@
 //! Shared tinted SVG icon primitives.
 
-use gpui::{
-    radians, AnyElement, Hsla, InteractiveElement, Pixels, SharedString, Styled, Transformation,
-};
+use gpui::{radians, AnyElement, Hsla, Pixels, SharedString, Styled, Transformation};
 
+use crate::motion::{follow_group, Follow, GroupFade};
 use crate::theme::{tokens::Motion, Theme};
 
 /// Hover group every action button opts into with `.group(BUTTON_GROUP)`.
@@ -25,38 +24,139 @@ fn icon_hover_ink(color: Hsla) -> Hsla {
     }
 }
 
-/// Render an embedded HugeIcons SVG tinted with the given color.
+/// A tinted glyph whose ink follows its button's hover.
+pub(crate) type Icon = GroupFade<gpui::Svg>;
+
+/// Render an embedded SVG tinted with the given color.
 ///
 /// `flex_none` is load-bearing: an SVG defaults to `flex-shrink: 1`, so in a
 /// flex row beside wide text it collapses to zero width (the "icons render
 /// tiny" bug). Icons must always keep their declared size.
 ///
 /// Every icon also lifts its ink toward white while an ancestor wearing
-/// [`BUTTON_GROUP`] is hovered. GPUI resolves a hover group through a balanced
+/// [`BUTTON_GROUP`] is hovered, on that button's own fade. GPUI resolves a hover group through a balanced
 /// push/pop stack, so one shared group name is safe across siblings and nested
 /// buttons — the nearest opt-in button wins. An icon outside any such button
 /// sees no group and stays inert, so decorative glyphs never react.
 ///
-/// `size` is px: a literal, or a token such as `IconSize::Small.px(&theme)`.
-pub(crate) fn icon(path: &'static str, size: impl Into<Pixels>, color: Hsla) -> gpui::Svg {
-    let hover = icon_hover_ink(color);
-    gpui::svg()
+/// `size` is px: a literal, or a token such as `IconSize::Medium.px(&theme)`.
+pub(crate) fn icon(path: &'static str, size: impl Into<Pixels>, color: Hsla) -> Icon {
+    let svg = gpui::svg()
         .path(path)
         .flex_none()
         .size(size.into())
-        .text_color(color)
-        .group_hover(BUTTON_GROUP, move |style| style.text_color(hover))
+        .text_color(color);
+    follow_group(svg, BUTTON_GROUP, Follow::Ink(icon_hover_ink(color)))
+}
+
+/// The SVGs own the resting states. Between them, draw one continuous
+/// silhouette so the plane's fold closes without a ghost or a dip in opacity.
+pub(crate) fn send_stop_icon(
+    running: bool,
+    size: Pixels,
+    color: Hsla,
+    theme: &Theme,
+) -> AnyElement {
+    use gpui::{InteractiveElement, ParentElement};
+
+    let selector = if running {
+        "stop-btn-icon"
+    } else {
+        "send-btn-icon"
+    };
+    let slot = gpui::div()
+        .flex_none()
+        .size(size)
+        .debug_selector(move || selector.to_string());
+    crate::motion::state(
+        slot,
+        "composer-send-stop",
+        theme,
+        Motion::Travel,
+        if running { 1.0 } else { 0.0 },
+        move |slot, stop| {
+            if stop <= 0.0 || stop >= 1.0 {
+                let path = if stop <= 0.0 {
+                    "icons/composer-send.svg"
+                } else {
+                    "icons/stop-square.svg"
+                };
+                return slot.child(icon(path, size, color));
+            }
+            slot.child(follow_group(
+                gpui::div().size(size).text_color(color).child(
+                    gpui::canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            if let Ok(path) = send_stop_path(bounds, stop) {
+                                window.paint_path(path, window.text_style().color);
+                            }
+                        },
+                    )
+                    .size(size),
+                ),
+                BUTTON_GROUP,
+                Follow::Ink(icon_hover_ink(color)),
+            ))
+        },
+    )
+}
+
+/// Pair points in the two 24-unit SVGs clockwise from the plane's tip.
+/// The two sides of the notch become the rounded lower-left corner.
+fn send_stop_path(bounds: gpui::Bounds<Pixels>, stop: f32) -> anyhow::Result<gpui::Path> {
+    let unit = bounds.size.width / 24.0;
+    let p = |x: f32, y: f32, sx: f32, sy: f32| {
+        bounds.origin + gpui::point(unit * (x + (sx - x) * stop), unit * (y + (sy - y) * stop))
+    };
+    let mut path = gpui::PathBuilder::fill();
+    path.move_to(p(18.38, 1.44, 16., 5.));
+    path.cubic_bezier_to(
+        p(22.562, 5.641, 19., 8.),
+        p(20.986, 0.522, 17.657, 5.),
+        p(23.464, 3.045, 19., 6.343),
+    );
+    path.line_to(p(17.384, 20.541, 19., 16.));
+    path.cubic_bezier_to(
+        p(11.222, 20.624, 16., 19.),
+        p(16.374, 23.445, 19., 17.657),
+        p(12.308, 23.5, 17.657, 19.),
+    );
+    path.line_to(p(9.298, 15.764, 8., 19.));
+    path.curve_to(
+        p(14.03, 11.03, 5.879, 18.121),
+        p(11.664, 13.397, 6.757, 19.),
+    );
+    // Collapse the rounded end of the slit into the midpoint of the corner.
+    path.cubic_bezier_to(
+        p(14.03, 9.97, 5.879, 18.121),
+        p(14.323, 10.737, 5.879, 18.121),
+        p(14.323, 10.263, 5.879, 18.121),
+    );
+    path.cubic_bezier_to(
+        p(12.97, 9.97, 5.879, 18.121),
+        p(13.737, 9.677, 5.879, 18.121),
+        p(13.263, 9.677, 5.879, 18.121),
+    );
+    path.curve_to(p(8.23, 14.709, 5., 16.), p(10.6, 12.3395, 5., 17.243));
+    path.line_to(p(3.324, 12.885, 5., 8.));
+    path.cubic_bezier_to(
+        p(3.444, 6.705, 8., 5.),
+        p(0.5, 11.762, 5., 6.343),
+        p(0.578, 7.716, 6.343, 5.),
+    );
+    path.close();
+    path.build()
 }
 
 /// Same as [`icon`] but for runtime-computed paths (per-provider marks).
-pub(crate) fn icon_dyn(path: SharedString, size: impl Into<Pixels>, color: Hsla) -> gpui::Svg {
-    let hover = icon_hover_ink(color);
-    gpui::svg()
+pub(crate) fn icon_dyn(path: SharedString, size: impl Into<Pixels>, color: Hsla) -> Icon {
+    let svg = gpui::svg()
         .path(path)
         .flex_none()
         .size(size.into())
-        .text_color(color)
-        .group_hover(BUTTON_GROUP, move |style| style.text_color(hover))
+        .text_color(color);
+    follow_group(svg, BUTTON_GROUP, Follow::Ink(icon_hover_ink(color)))
 }
 
 /// The app's one disclosure chevron: `chevron-right`, turning a quarter turn to
@@ -139,6 +239,18 @@ fn dropdown_angle(value: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn send_stop_outline_builds_throughout_the_fold() {
+        use gpui::{point, px, size, Bounds};
+
+        for edge in [14., 16., 24.] {
+            let bounds = Bounds::new(point(px(8.), px(12.)), size(px(edge), px(edge)));
+            for frame in 0..=60 {
+                send_stop_path(bounds, frame as f32 / 60.).unwrap();
+            }
+        }
+    }
 
     /// The chevron's turn is a quarter turn and nothing else: the same glyph in
     /// the same place, so the row does not appear to swap icons.

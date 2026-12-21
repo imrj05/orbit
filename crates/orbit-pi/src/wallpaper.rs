@@ -1234,9 +1234,9 @@ fn desktop_surfaces(
         // workbench under floating layers and the composer, under the same
         // Glass panes switch as an image.
         glass: settings.glass && gpui::backdrop_blur_supported(),
-        // An edge fade has to end on something opaque; the palette canvas is
+        // An edge fade has to end on something opaque; the card's own fill is
         // the nearest honest stand-in for an unknown desktop.
-        page: Some(theme.background),
+        page: Some(theme.surface),
         floating: false,
         desktop: true,
     }
@@ -1269,7 +1269,9 @@ fn page_appearance(
         treatment.image_opacity,
         treatment.dim,
     );
-    let page = surface_over(backdrop, rgb_of(theme.background), treatment.panel_alpha);
+    // The card's tint over the picture: the workspace card is `surface` at
+    // the panel alpha (D31), so a fade ending here meets it exactly.
+    let page = surface_over(backdrop, rgb_of(theme.surface), treatment.panel_alpha);
     Some(
         gpui::Rgba {
             r: page[0],

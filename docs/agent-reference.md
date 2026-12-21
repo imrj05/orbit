@@ -107,6 +107,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/auth.rs           non-sensitive provider-auth state machine for the auth.* RPC namespace (login/cancel/timeout/restart recovery)
   src/transcript.rs     virtualized messages (snapshot + stream)
   src/transcript_view.rs Waku-style transcript paint (rail, activity cards, copy); plain-GPUI message rows (no component library)
+  src/clock.rs          every clock time: the 12/24-hour setting and the OS default
   src/message_scroller.rs tail-following list + jump-to-latest (original, plain gpui ListState)
   src/mermaid/          native Mermaid subset renderer: flowchart parse (incl. subgraph groups)
                         + layered layout (flowchart.rs), gpui painting (render.rs), text metrics
@@ -132,8 +133,16 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/wallpaper_library.rs "Your backgrounds": lists the user's own pictures in
                         ~/.orbit-pi/wallpapers/library/ (read-only, never bundled), cached
                         240×150 thumbnails, and the debounced folder watch
-  src/workspace_logo.rs workspace logo lookup for the new-task folder field (conventional paths, `.orbit-pi/icon.*` override, folder glyph fallback)
-  src/workspace_mark.rs per-workspace sidebar mark: curated HugeIcons + semantic tints, persisted in workspaces.json
+  src/workspace_logo.rs project mark lookup for the sidebar header and the new-task folder field, in order:
+                        `.orbit-pi/icon.*` override; the icon the project declares in `index.html` or its
+                        root component (`<link rel="icon">`, hrefs resolved through `public/`, the root
+                        and a nested root's `public/`); the icon its toolchain packages (Xcode
+                        `AppIcon.appiconset`, Android `mipmap-*` `ic_launcher`, Tauri/Electron icon
+                        dirs); conventional folders with icon-named files ahead of wordmarks; then a
+                        bounded 4-level walk for any mark-named image. Candidates rank by shape
+                        (square, then resolution) before name, and a macOS `AppIcon.icns` is read
+                        from the largest PNG frame inside it; folder glyph when nothing is found
+  src/workspace_mark.rs per-workspace sidebar mark: curated icons + semantic tints, persisted in workspaces.json
   src/worktree.rs       Git worktree lifecycle: `WorktreeManager` (list/create/remove/move/lock/unlock/prune/repair), porcelain parsing, name validation, worktree root + `.orbit/worktree.json`
   src/worktree_setup.rs optional worktree setup script: resolution, `ORBIT_ROOT_PATH`/`ORBIT_WORKTREE_PATH`, captured stdout/stderr/exit code (async host in app/worktrees.rs)
   src/right_dock.rs     the Subagents dock's entry model (no Review entry), per session on the
@@ -235,7 +244,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/subagent.rs       the delegation card's pure half: parses the `subagent/1` details payload leniently and exposes the run's facts (live activity, counts, usage, elapsed); unknown shapes degrade to the generic activity card
   src/bundled_extensions.rs  materializes the bundled pi extensions (quota bridge + access guard + auto-title + workflow + subagents) under `~/.orbit-pi/`, spawns every session with `--extension`, and exports the entry points as `ORBIT_BUNDLED_EXTENSIONS` for child sessions
   src/commit_message.rs one-shot, tool-free `pi -p` conventional-commit generation
-  assets/icons/         HugeIcons SVGs (MIT) + provider brand marks
+  assets/icons/         Hugeicons Stroke Rounded and Tabler SVGs (MIT, 1.5px stroke) + provider brand marks
   assets/fonts/         SymbolsNerdFont-Regular.ttf
   assets/wallpapers/    bundled built-in backgrounds (2560 px JPEGs) + thumbs/ (240 px) + CREDITS.md
   assets/app-icon.png   512px app mark (from assets/icons/logo-icon.png)
@@ -345,7 +354,7 @@ assets/icons/           logo-icon.png app-icon source + icon.icns / icon.ico / i
 PRODUCT.md  INTENT.md  README.md  AGENTS.md  PRIVACY.md
 ```
 
-Workspace edition is **2021**. Prefer **Rust 1.94+**. Root `Cargo.lock` is the lockfile; ignore a nested `crates/orbit-pi/Cargo.lock` if present.
+Workspace edition is **2021**. Use the [pinned Rust toolchain](../rust-toolchain.toml) and the exact GPUI pins in the [app manifest](../crates/orbit-pi/Cargo.toml). The root [`Cargo.lock`](../Cargo.lock) is the lockfile; ignore a nested `crates/orbit-pi/Cargo.lock` if present.
 
 Override the pi binary with `PI_BIN` (default: `pi` on `PATH`).
 
@@ -371,7 +380,7 @@ Look-up order:
 
 | Crate | Owns here | Docs | Repo rules |
 |---|---|---|---|
-| `gpui` 0.2.2 | every element, window, input, list, popover | https://docs.rs/gpui/0.2.2 · Zed `crates/gpui` | Pinned pre-1.0: read the 0.2.2 source, never `main`. See *GPUI 0.2.2 API notes*. `list()` needs a definite height; rows are plain flex trees, no component library. |
+| `gpui`, `gpui_platform` 0.3.0 | elements, windows, input, lists, native backends | `vendor/gpui` · https://docs.rs/gpui_platform/0.3.0 | Exact pins (D4). See *GPUI 0.3.0 API notes*. `list()` needs a definite height; rows are plain flex trees, no component library. |
 | `rust-i18n` 4.2 | `t!` lookups, YAML locales | https://docs.rs/rust-i18n/4.2.0 | `locales/en.yml` is the source of truth; other locales are generated. Placeholder binding names must match the key exactly. Never hard-code user-facing English. |
 | `rfd` 0.18 | file pickers (attach, screenshots, export) | https://docs.rs/rfd/0.18.0 | Use `AsyncFileDialog`, or gpui's `prompt_for_paths` for folders. **Never** the blocking `FileDialog`: it runs a nested main-thread modal loop that re-enters the app and panics with `already borrowed`. |
 | `include_dir` 0.7 | `assets/` as a `gpui::AssetSource` | https://docs.rs/include_dir/0.7.0 | Packaged builds must not read assets from cwd. |
@@ -402,7 +411,7 @@ Look-up order:
 | `objc2` 0.6 + `objc2-app-kit` / `objc2-foundation` / `objc2-user-notifications` 0.3 + `block2` 0.6 | window chrome, "open in" icons, notification banners, locale | https://docs.rs/objc2/0.6 | One objc2 generation across the tree; enable only the framework features actually used; every `unsafe` block carries a comment. |
 | `windows-sys` 0.61 | Win32 shell, GDI, window messages | https://docs.rs/windows-sys/0.61 | `#[cfg(windows)]`; features are opt-in. |
 | `raw-window-handle` 0.6 | HWND for window drag and the caption | https://docs.rs/raw-window-handle/0.6 | Must stay on gpui's version. |
-| `embed-resource` 3 (build) | exe icon, version metadata, manifest | https://docs.rs/embed-resource/3 | gpui's `windows-manifest` feature stays off — a second `RT_MANIFEST` fails CVTRES with `CVT1100`. |
+| `embed-resource` 3 (build) | exe icon, version metadata, manifest | https://docs.rs/embed-resource/3 | `gpui_platform` enables `windows-manifest`; `vendor/gpui/build.rs` skips embedding a second `RT_MANIFEST` to avoid `CVT1100`. |
 
 `crates/orbit-rpc` depends on `serde`, `serde_json`, and `anyhow` only. Keep it
 that way: it is a transport, not a place for UI, HTTP, or runtime helpers.
@@ -590,21 +599,31 @@ stack is gone; do not resurrect it.
 
 1. `OrbitApp::new` spawns `PiClient::spawn(cwd, None)` so sessions land in pi's default store (`~/.pi/agent/sessions/`), shared with the CLI. Tests pass `Some("/tmp/…")` via `--session-dir`.
 2. On connect it sends `get_state`, `get_available_models`, `get_available_thinking_levels`.
-3. `main_window.rs` opens the one window and starts its `spawn` loop: every **90 ms** call `OrbitApp::tick` → `PiClient::drain_events` (`try_recv`, never blocking). The loop is bound to the window, so a reopen restarts it; the `OrbitApp` entity itself is parked in the `Shell` global so the pi process and transcript outlive a close.
+3. [`main_window.rs`](../crates/orbit-pi/src/main_window.rs) spawns one heartbeat on the **app**, not the window. `OrbitApp::tick` drains queued pi events without blocking, even after the window closes; reopening does not start another loop. The next delay is 16 ms for a frontmost window showing a live run, 90 ms otherwise if the window is frontmost or any session is running, and 250 ms when idle in the background.
 4. Transcript data has two inlets into the same model: `get_messages` rebuilds; `message_start` / `message_update` / `message_end` mutate live.
 5. One `PiClient` = one child. Drop kills the process. `ProcessExited` respawns pi on its own (three tries, refilled only by a run that stayed up — see `AUTO_RESTART_LIMIT`), so the app never sits on a dead transport; when the tryouts are spent it raises the banner and the Reconnect button is the way back.
 6. A few seconds after launch the pi self-update check runs off-thread (`pi_update.rs`): a newer pi installs through `pi update self` and reports via toasts; up-to-date or offline stays quiet.
 
-## GPUI 0.2.2 API notes (learned on this repo — save re-deriving them)
+## GPUI 0.3.0 API notes (learned on this repo — save re-deriving them)
 
-> **Reference: Zed.** Use Zed source code as a reference when a task concerns GPUI implementation — layout and styling idioms, focus and key dispatch, virtualized lists, menus and popovers, window and platform behavior — or when an in-house `src/ui` primitive needs a proven native precedent. Zed is the canonical GPUI codebase; read its crates, and read the gpui revision pinned in `Cargo.toml` so the APIs match what Waku builds against.
+> **Reference: Zed.** Use Zed source code as a reference when a task concerns GPUI implementation — layout and styling idioms, focus and key dispatch, virtualized lists, menus and popovers, window and platform behavior — or when an in-house `src/ui` primitive needs a proven native precedent. Zed is the canonical GPUI codebase; read its crates, and read the gpui revision pinned in `Cargo.toml` so the APIs match Orbit.
 
-These compiled and ran against the pinned version. When in doubt, check
-`~/.cargo/registry/src/.../gpui-0.2.2/` (source is the docs) and `examples/` inside it.
+Read `vendor/gpui`, `vendor/gpui_platform_apple` and `vendor/gpui_platform_windows`
+for patched code; use the locked registry sources for the factory and Linux.
+Both direct dependencies disable defaults. `gpui_platform` enables `font-kit`,
+`runtime_shaders`, `wayland` and `x11`; dev dependencies enable `test-support`
+on both crates.
+
+- **Lifecycle:** `cx.on_window_closed` takes a two-argument callback. On Linux,
+  `tray.rs` uses `cx.set_quit_mode`: `QuitMode::Explicit` with a working tray,
+  `QuitMode::LastWindowClosed` without one. No vendor keep-alive flag is needed.
+- **Focus and shortcuts:** use `focus_handle(cx).focus(window, cx)` and
+  `modifiers.secondary(cx)`. For `secondary-` chords use `main.rs`'s `key_binding`
+  helper (`KeyBinding::load` resolves the host OS), not `KeyBinding::new`.
 
 - **Bootstrap** (`main.rs`):
   ```rust
-  Application::new().with_assets(assets::Assets).run(|cx: &mut App| {
+  gpui_platform::application().with_assets(assets::Assets).run(|cx: &mut App| {
       cx.text_system().add_fonts(vec![/* Cow<[u8]> font bytes */]).unwrap();
       let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
       cx.open_window(WindowOptions {
@@ -621,26 +640,27 @@ These compiled and ran against the pinned version. When in doubt, check
   });
   ```
   Size the window from `cx.primary_display()` (a hardcoded 1240×840 gets clamped top-left on small/scaled screens). `open_window`'s callback is `FnOnce(&mut Window, &mut App) -> Entity<V>`; create entities with `cx.new(|cx| …)`.
-- **App icon:** source is `assets/icons/logo-icon.png`. `icon.icns` is for bundled `.app`s (`package.metadata.bundle`); `scripts/make-dmg.sh` ships it under `dev.orbit.pi`. `cargo run` has no bundle, so `app_icon::set_dock_icon()` calls AppKit `setApplicationIconImage` with the embedded 512 PNG, and Settings → About paints the same PNG via `img(app_icon::ASSET)`. **macOS debug builds swap in the Alpha mark** (`assets/icons/alpha-logo.png` → derived `alpha-logo.icns` + `crates/orbit-pi/dev-assets/alpha-app-icon.png`, regenerated by `scripts/make-alpha-icon.sh`; a debug-only asset overlay, so release binaries do not embed it): `debug_assertions` selects `alpha-app-icon.png` for the Dock and About, and `scripts/run-bundled.sh` builds the separate `Orbit Pi Alpha` / `dev.orbit.pi.alpha` bundle from the Alpha icns. Release builds, DMG, and CI still take the production branches (Windows/Linux debug builds keep the production mark).
-- **DMG background:** `assets/icons/background_660x400.tiff` is the checked-in DMG window art (660x400 at 72 dpi, RGB, no alpha), copied into the image as `.background/background.tiff` by `scripts/make-dmg.sh`. Finder draws icon-view labels in **black** whenever the window has a background picture or colour (only the default background adapts to Dark Mode; no `.DS_Store`/AppleScript field controls label colour), so the art must stay light where the labels print — roughly y 267..278 under the icons at `DMG_APP_X`/`DMG_DROP_X`/`DMG_ICON_Y` in `scripts/make-dmg.sh`.
+- **App icon:** source is `assets/icons/logo-icon.png`. `icon.icns` is for bundled `.app`s (`package.metadata.bundle`); `scripts/make-dmg.sh` ships it under `dev.orbit.pi`. `bacon run` launches without a bundle, so `app_icon::set_dock_icon()` calls AppKit `setApplicationIconImage` with the embedded 512 PNG, and Settings → About paints the same PNG via `img(app_icon::ASSET)`. **macOS debug builds swap in the Alpha mark** (`assets/icons/alpha-logo.png` → derived `alpha-logo.icns` + `crates/orbit-pi/dev-assets/alpha-app-icon.png`, regenerated by `scripts/make-alpha-icon.sh`; a debug-only asset overlay, so release binaries do not embed it): `debug_assertions` selects `alpha-app-icon.png` for the Dock and About, and `scripts/run-bundled.sh` builds the separate `Orbit Pi Alpha` / `dev.orbit.pi.alpha` bundle from the Alpha icns. Release builds, DMG, and CI still take the production branches (Windows/Linux debug builds keep the production mark).
+- **DMG background:** `assets/icons/dmg-background.tiff` is the checked-in DMG window art (800x400 points, 1x and 2x in one TIFF), drawn by `swift scripts/make-dmg-background.swift` — edit the script and re-run it, never the TIFF — and copied into the image as `.background/background.tiff` by `scripts/make-dmg.sh`. It carries the instruction line, the chevrons and the edge colour; the instruction is set in Sora, the website's article face (`scripts/fonts/`, OFL; not shipped in the app). Finder draws the icons and their names on top, in the system font, so move the art and the `DMG_*` positions together. A DMG cannot hide Finder's path bar: it is the reader's own setting, not part of `.DS_Store`, and scripting `pathbar visible` only flips it on the Mac that builds the DMG. With it on, about 340pt of the window stays visible, so keep the labels above that. The window is 800x400 with its title bar, so the art's bottom rows are spare for taller title bars. Finder draws icon-view labels in **black** whenever the window has a background picture or colour (only the default background adapts to Dark Mode; no `.DS_Store`/AppleScript field controls label colour), so the art must stay light where the labels print — roughly y 295..320 under the icons at `DMG_APP_X`/`DMG_DROP_X`/`DMG_ICON_Y` in `scripts/make-dmg.sh`.
 - **DMG header icon:** `scripts/make-dmg.sh` copies `assets/icons/icon.icns` to `.VolumeIcon.icns` on the image root and sets the volume's custom-icon bit with `SetFile -a C`. Both must run **after** the Finder layout AppleScript: Finder rewrites the volume's icon state while laying out the window and deletes `.VolumeIcon.icns` if it is already there, which leaves the generic disk in the title bar.
-- **macOS chrome:** `appears_transparent` + `traffic_light_position` — no objc2. Drag regions: `.window_control_area(WindowControlArea::Drag)` on the sidebar strip and the top-bar spacer. When the sidebar is hidden, pad the top bar so controls clear the traffic lights (`pl` ≈ 76 px). **`WindowControlArea` is inert on macOS in 0.2.2** — `on_hit_test_window_control` is a no-op there and only the Windows backend reads the registered hitboxes, so the drag itself is AppKit's titlebar; anything the system normally does with a titlebar press has to be asked for. Double-click-to-zoom is the case that matters: the second `on_mouse_down` (`click_count == 2`) on a drag strip calls `window.titlebar_double_click()`, which reads `AppleActionOnDoubleClick` and runs the user's own Zoom / Minimize / Fill / Do-nothing choice — do not hardcode `zoom_window()` there, and do not add the same call on platforms where AppKit already handles it.
+- **macOS chrome:** `appears_transparent` + `traffic_light_position` — no objc2. Drag regions: `.window_control_area(WindowControlArea::Drag)` on the sidebar strip and the top-bar spacer. When the sidebar is hidden, pad the top bar so controls clear the traffic lights (`pl` ≈ 76 px). **`WindowControlArea` is inert on macOS** — `on_hit_test_window_control` is a no-op there and only the Windows backend reads the registered hitboxes, so the drag itself is AppKit's titlebar; anything the system normally does with a titlebar press has to be asked for. Double-click-to-zoom is the case that matters: the second `on_mouse_down` (`click_count == 2`) on a drag strip calls `window.titlebar_double_click()`, which reads `AppleActionOnDoubleClick` and runs the user's own Zoom / Minimize / Fill / Do-nothing choice — do not hardcode `zoom_window()` there, and do not add the same call on platforms where AppKit already handles it.
 - **Virtualized lists** (transcript **and** sidebar):
-  - Transcript uses `message_scroller.rs` (`ListAlignment::Bottom`, 400px overdraw) — 0.2.2 has no `FollowMode::Tail`, so a past-the-end `scroll_to` is the equivalent. Append while following sticks to the live edge; `remeasure_items` grows the streaming row; scroll away shows **Jump to latest**.
+  - Transcript uses `message_scroller.rs` (`ListAlignment::Bottom`, 400px overdraw) — Orbit follows the tail with a past-the-end `scroll_to`. Append while following sticks to the live edge; `remeasure_items` grows the streaming row; scroll away shows **Jump to latest**.
   - Rows are plain GPUI flex trees in `transcript_view.rs` (the `Message` component port was removed — no component library anywhere): Start/End alignment, avatar disc, content column, footer. The footer sits outside the avatar row so the 32px disc stays flush with content; the footer is indented `avatar + row gap` to line up with the content column.
   - Sidebar: `ListState::new(count, ListAlignment::Top, overdraw_px)`.
   - `list(state.clone(), move |ix, window, cx| … .into_any_element())` — the closure is `'static`, so capture `Rc<RefCell<_>>` / `Rc<Vec<_>>`, never `&self`.
   - Stick-to-latest: `scroll_to(ListOffset { item_ix: len, offset_in_item: px(0.) })` (past-the-end).
   - Pin tracking: `set_scroll_handler` — for `Bottom` alignment, `is_scrolled` is "not at bottom", and it only fires for real user scrolls, not programmatic `scroll_to`.
 - **`list()` needs a definite height:** default `ListSizingBehavior` is **`Auto`** (no intrinsic height). As a plain block child it lays out at height 0 → `prepaint_items` clears its item list → **nothing paints** (while request_layout's overdraw probe still renders ~3 items — the telltale symptom). Fix: `.h_full()` on the list inside a `flex_1` + `min_h_0` parent. Never wrap a `list()` in an outer `overflow_y_scroll()` div — the list scrolls itself.
-- **Heartbeat / async:** `window.spawn(cx, async move |cx: &mut AsyncWindowContext| { loop { Timer::after(dur).await; view.update(cx, |this, cx| this.tick(cx)).ok(); } }).detach()`. `AsyncWindowContext` derefs to `AsyncApp` and implements `AppContext`. `pub use smol::Timer` is at the gpui crate root.
+- **Async:** use `cx.spawn(async move |this, cx| { … })` for entity tasks and `cx.background_executor().timer(dur).await` for delays. Retain the task for cancellation or detach it.
 - **Rendering:** `impl Render { fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement }`.
 - **Events:** handlers are `cx.listener(Self::method)`; the listener bound is `Fn(&Event, &mut Window, &mut App)` (not `Context<T>`). `.hover(|s| …)` for hover styles.
-- **Text wrapping:** `.whitespace_normal()` exists in 0.2.2 and is what the assistant transcript uses. There is still **no `WhiteSpace::PreWrap`**. For preformatted blocks (thinking, code), render **one `div()` per line** with a fixed height (e.g. `div().h(px(17.)).child(line)`).
+- **Simulated clicks stop at the composer tray:** in a `#[gpui::test]`, `cx.simulate_click` reaches controls in the window chrome and the composer row (`.debug_bounds("access-chip")` + click works), but **not** anything inside `composer_tray` — `clear-queue` and the queue row's Edit/Send now ignore it whether the app is busy or not, while calling the same handler directly works. A test that drives those controls by click will fail for that reason, not because the control is broken; assert the handler's effect directly, or verify by hand in `bacon run`.
+- **Text wrapping:** The assistant transcript uses `.whitespace_normal()`. There is still **no `WhiteSpace::PreWrap`**. For preformatted blocks (thinking, code), render **one `div()` per line** with a fixed height (e.g. `div().h(px(17.)).child(line)`).
 - **Any-elements:** `.into_any()` is on `Element` (concrete types); on an opaque `impl IntoElement` return use `.into_any_element()`.
 - **Custom text input:** there is no multi-line editor widget we use. `ComposerInput` is an `EntityInputHandler` adapted from gpui's `input` example (grapheme-aware caret, clipboard, IME stubbed). Keep it single-line until a deliberate composer upgrade (INTENT.md risk #3).
 - **Key-binding precedence:** bindings are ordered by dispatch-tree depth (deepest/focused node first); ties at the same depth break by **registration order (later wins)**. Bindings with no context count as the deepest depth. The picker filter uses `.with_key_context("Composer Picker")` so backspace still edits, and picker `enter`/`escape`/`arrows` are registered **after** composer bindings in `main.rs` so they win over `Submit` / `AbortRun`.
-- **Popovers:** `anchored().position_mode(AnchoredPositionMode::Local).anchor(Corner::BottomLeft).offset(…).snap_to_window()` + `deferred(entity)` paints a floating popup (`ui::popover::anchored_popover`). Dismiss with `PopoverExt::dismiss_on_outside` (occlude + `on_mouse_down_out`; never call `on_mouse_down_out` directly). **Click-through:** the same click's mouse-up would re-open the chip — the owner's `DismissGuard` is `arm()`ed on dismiss and the trigger returns early when `swallows()`. Layered `BoxShadow`es (`vec![contact, ambient]`) read as a real modal surface.
+- **Popovers:** `anchored().position_mode(AnchoredPositionMode::Local).anchor(Anchor::BottomLeft).offset(…).snap_to_window()` + `deferred(entity)` paints a floating popup (`ui::popover::anchored_popover`). Dismiss with `PopoverExt::dismiss_on_outside` (occlude + `on_mouse_down_out`; never call `on_mouse_down_out` directly). **Click-through:** the same click's mouse-up would re-open the chip — the owner's `DismissGuard` is `arm()`ed on dismiss and the trigger returns early when `swallows()`. Layered `BoxShadow`es (`vec![contact, ambient]`) read as a real modal surface.
 - **Picker widths are definite:** give a picker popover a fixed (rem-token) width such as `picker::compact_width`, never `min_w`/`max_w` alone. A shrink-to-fit popover leaves a row's `flex_1` text column no room to grow, so the trailing check or tag collapses onto the label (`the_status_bar_picker_rows_tile_at_one_two_line_height` guards it). Long titles and details truncate and show in full on hover through `PickerRow`'s own tooltip.
 - **Picker lists:** **do not use `uniform_list` inside a `deferred` + `anchored` popover** — measured layout can collapse to height 0. Use `max_h` + `overflow_y_scroll` + `ScrollHandle` (Zed `ContextMenu` shape). Keyboard nav must `set_offset` to keep the highlighted row in view. `.on_hover` / `.on_click` live on *stateful* elements (`.id(...)` required).
 - **Assets:** implement `gpui::AssetSource` over `include_dir!` so packaged builds don't depend on cwd. SVG icons: `img("icons/….svg")` via helpers in `app.rs`. Provider marks live under `assets/icons/providers/`.
@@ -656,6 +676,8 @@ These compiled and ran against the pinned version. When in doubt, check
 | `cmd-,` | Settings | global |
 | `cmd-p` | Command palette (sessions / commands / settings) | global |
 | `cmd-shift-e` | Toggle project panel (Explorer) | global |
+| `cmd-o` / `ctrl-o` | Quick Open File | global |
+| `0` / `1`–`9` | Collapse all / expand folders to depth | Explorer tree |
 | `cmd-w` | Close the active file tab (last tab closes the Files surface) | `Files` |
 | `cmd-shift-w` | Close the Files surface | `Files` |
 | `cmd-s` | Save the active file now (autosave is on anyway) | `Editor` |
@@ -703,14 +725,14 @@ current implementation; do not use this section as a changelog.
 
 ### P3 — Core chat (bulk done)
 - ✅ Virtualized transcript, stick-to-latest. ⬜ stream veil (Waku `md/veil.rs`).
-- ✅ Event drain on the ~90 ms heartbeat coalesces commits. ⬜ explicit ≤8.3 Hz streaming pipeline.
+- ✅ Event drain on the [adaptive app heartbeat](#how-the-app-runs) coalesces commits. ⬜ explicit ≤8.3 Hz streaming pipeline.
 - ✅ Markdown: GFM tables/lists/alerts, one `StyledText` per block, highlight-as-paint, copyable code blocks.
 - ✅ Multi-line composer, file attach → base64 images, `/`-command + `@`-file autocomplete, **steer**.
 - ✅ Extension dialogs (`select`/`confirm`/`input`/`editor`) as a native modal. ⬜ richer per-tool renderers (bash/thinking dedicated; edit/todo/plan/search/mcp are generic). ✅ tool approval via the access guard's confirm dialog.
 - ✅ Diff viewer + per-turn `Last Turn` (that turn's `edit` / `write` calls; the app appends worktree changes the turn made with no call behind them); ✅ image lightbox. Changed files render in the tail summary card **by design** (not per message). ✅ ⌘F transcript find.
 
 ### P4 — Workbench (substantially done)
-- ✅ Git page (Changes / History / Graph + commit bar, commit-message generation). ✅ Providers: built-in catalog, API-key + OAuth, models.json CRUD, refresh. ✅ Skills, ✅ Plugins (+ search), ✅ **Models** page, ✅ Usage charts + filters + export. ✅ Theme/UI persistence (Orbit store). ✅ Explorer: left project panel (gitignore-aware tree, git badges, filter, hidden toggle) + full-page Files editor (editable, syntax-highlighted code/text with debounced autosave; markdown/image; binary/size guards) + file operations (New File/Folder, Rename, Delete-to-Trash).
+- ✅ Git page (Changes / History / Graph + commit bar, commit-message generation). ✅ Providers: built-in catalog, API-key + OAuth, models.json CRUD, refresh. ✅ Skills, ✅ Plugins (+ search), ✅ **Models** page, ✅ Usage charts + filters + export. ✅ Theme/UI persistence (Orbit store). ✅ Explorer: project panel in the shared right-dock slot (gitignore-aware tree, git badges, filter, hidden toggle) + full-page Files editor (editable, syntax-highlighted code/text with debounced autosave; markdown/image; binary/size guards) + file operations (New File/Folder, Rename, Delete-to-Trash).
 
 ### P5 — Mermaid + accessibility (partial)
 - ✅ Mermaid `flowchart`/`graph` fences render natively (GPUI paths + text, D2 revised); other

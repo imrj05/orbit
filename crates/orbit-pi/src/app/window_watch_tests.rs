@@ -9,27 +9,27 @@ use gpui::{point, px, size, Bounds, TestAppContext, WindowBounds, WindowOptions}
 
 /// A closed window must not keep swallowing notifications.
 #[gpui::test]
-fn closing_the_window_clears_the_notification_gate(cx: &mut TestAppContext) {
+async fn closing_the_window_clears_the_notification_gate(cx: &mut TestAppContext) {
     let (app, window) = cx.update(|cx| {
         cx.set_global(Theme::for_id(ThemeId::Orbit));
         let app = cx.new(OrbitApp::new);
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        point(px(0.), px(0.)),
-                        size(px(1280.), px(800.)),
-                    ))),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    app.update(cx, |app, cx| app.watch_window_activation(window, cx));
-                    app.clone()
-                },
-            )
-            .expect("open a window");
+        let root = app.clone();
+        let window = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(1280.), px(800.)),
+                ))),
+                ..Default::default()
+            },
+            move |window, cx| {
+                root.update(cx, |app, cx| app.watch_window_activation(window, cx));
+                root
+            },
+        );
         (app, window)
     });
+    let window = window.await.expect("open a window");
 
     // The test platform reports a fresh window as inactive, so stand in for
     // the case that matters: the user closes a frontmost window.

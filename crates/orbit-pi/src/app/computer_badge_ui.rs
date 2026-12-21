@@ -129,14 +129,18 @@ impl OrbitApp {
                 }
                 slot.opening = true;
                 slot.shown = Some(state);
-                let shell = cx.entity().downgrade();
-                // Opened after this update: the window's first frame must not
-                // find the shell already borrowed.
-                cx.defer(move |cx| {
-                    let logged = shell
-                        .read_with(cx, |app, _| app.computer_badge.failed)
-                        .unwrap_or(true);
-                    let handle = open_badge(shell.clone(), state, logged, cx);
+                let logged = slot.failed;
+                let opened = open_badge(cx.entity().downgrade(), state, cx);
+                cx.spawn(async move |shell, cx| {
+                    let handle = match opened.await {
+                        Ok(handle) => Some(handle),
+                        Err(err) => {
+                            if !logged {
+                                eprintln!("Orbit: could not open the full-control badge: {err}");
+                            }
+                            None
+                        }
+                    };
                     shell
                         .update(cx, |app, cx| {
                             let slot = &mut app.computer_badge;
@@ -153,7 +157,8 @@ impl OrbitApp {
                             }
                         })
                         .ok();
-                });
+                })
+                .detach();
             }
             (None, Some(handle)) => {
                 slot.window = None;
@@ -175,14 +180,12 @@ impl OrbitApp {
     }
 }
 
-/// Open the badge on the main display; `logged`: a failure was already
-/// reported, so a retry that fails again stays quiet.
+/// Open the badge on the main display.
 fn open_badge(
     shell: WeakEntity<OrbitApp>,
     state: FullControlState,
-    logged: bool,
     cx: &mut App,
-) -> Option<WindowHandle<ComputerBadge>> {
+) -> gpui::Task<anyhow::Result<WindowHandle<ComputerBadge>>> {
     let display = cx.primary_display();
     let display_w = display
         .as_ref()
@@ -207,23 +210,14 @@ fn open_badge(
         app_id: Some("dev.orbit.pi".into()),
         ..Default::default()
     };
-    let opened = cx.open_window(options, |window, cx| {
+    cx.open_window(options, move |window, cx| {
         configure_native(window);
         cx.new(|_| ComputerBadge {
             shell,
             state,
             fitted: Rc::new(Cell::new(OPEN_W)),
         })
-    });
-    match opened {
-        Ok(handle) => Some(handle),
-        Err(err) => {
-            if !logged {
-                eprintln!("Orbit: could not open the full-control badge: {err}");
-            }
-            None
-        }
-    }
+    })
 }
 
 /// Never key, status level, every Space, never captured, and placed under
@@ -345,7 +339,7 @@ impl Render for ComputerBadge {
         });
         let stop = Button::new("computer-badge-stop", ButtonVariant::Danger)
             .size(ButtonSize::Default)
-            .icon("icons/stop.svg")
+            .icon("icons/stop-square.svg")
             .label(tr!("computer_use.badge_stop"))
             .on_click(&theme, move |_, _, cx| {
                 stop.update(cx, |app, cx| app.stop_full_control_from_badge(cx))
@@ -395,7 +389,7 @@ impl Render for ComputerBadge {
             .font_family(theme::ui_font_family())
             .child(icon(
                 "icons/monitor.svg",
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 theme.accent_text,
             ))
             .child(
@@ -661,7 +655,7 @@ pub(crate) mod tests {
             vcx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(620.), px(1400.)),
-                |_, cx| cx.new(|_| SectionProbe(app.clone())),
+                |_, cx| cx.new(|_| SectionProbe(app.clone())).into_element(),
             );
             assert_eq!(
                 vcx.debug_bounds("computer-input-monitoring-off").is_some(),

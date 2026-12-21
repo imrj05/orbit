@@ -16,11 +16,12 @@ fn window_app(cx: &mut gpui::TestAppContext) -> (Entity<OrbitApp>, &mut gpui::Vi
         cx.set_global(Theme::for_id(ThemeId::Orbit));
         crate::bind_keys(cx);
     });
-    let cx = cx.add_empty_window();
-    let app = cx.update(|_, cx| cx.new(OrbitApp::new));
-    // `OrbitApp::new` starts the real pi; nothing here may ever reach it.
-    cx.update(|_, cx| app.update(cx, |app, _| app.client = None));
-    (app, cx)
+    cx.add_window_view(|_, cx| {
+        let mut app = OrbitApp::new(cx);
+        // `OrbitApp::new` starts the real pi; nothing here may ever reach it.
+        app.client = None;
+        app
+    })
 }
 
 /// A quote, and the comment typed beside it, belong to the session they were
@@ -110,20 +111,16 @@ fn the_comment_field_answers_enter_escape_and_backspace(cx: &mut gpui::TestAppCo
     let (app, cx) = window_app(cx);
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
+            // Keep onboarding from replacing the composer on hosts missing pi.
+            for dependency in &mut app.deps {
+                dependency.installed = true;
+            }
+            app.setup_open = false;
             app.add_annotation(quote("passage"), QuoteSource::Assistant, Some(window), cx);
         });
     });
-    // The window's root is empty, so every refresh drops the app from the
-    // dispatch tree: draw it before each key, as a real frame would.
-    let draw = |app: &Entity<OrbitApp>, cx: &mut gpui::VisualTestContext| {
-        let app = app.clone();
-        cx.draw(
-            gpui::point(px(0.), px(0.)),
-            gpui::size(px(1000.), px(800.)),
-            move |_, _| app,
-        );
-    };
-    draw(&app, cx);
+    cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+    cx.run_until_parked();
     let focused = |app: &Entity<OrbitApp>, cx: &mut gpui::VisualTestContext| {
         cx.update(|window, cx| {
             let app = app.read(cx);
@@ -138,7 +135,6 @@ fn the_comment_field_answers_enter_escape_and_backspace(cx: &mut gpui::TestAppCo
     assert_eq!(focused(&app, cx), (true, false), "the new quote's comment has focus");
 
     cx.simulate_input("too vague");
-    draw(&app, cx);
     cx.simulate_keystrokes("enter");
     assert_eq!(focused(&app, cx), (false, true), "Enter returns to the composer");
     cx.update(|_, cx| {
@@ -148,10 +144,9 @@ fn the_comment_field_answers_enter_escape_and_backspace(cx: &mut gpui::TestAppCo
     });
 
     // An edit Escape undoes; the quote stays.
-    cx.update(|window, cx| app.read(cx).annotations[0].comment.read(cx).focus(window));
-    draw(&app, cx);
+    cx.update(|window, cx| app.read(cx).annotations[0].comment.read(cx).focus_handle(cx).focus(window, cx));
+    cx.run_until_parked();
     cx.simulate_input("!!");
-    draw(&app, cx);
     cx.simulate_keystrokes("escape");
     assert_eq!(focused(&app, cx), (false, true));
     cx.update(|_, cx| {
@@ -167,10 +162,10 @@ fn the_comment_field_answers_enter_escape_and_backspace(cx: &mut gpui::TestAppCo
             app.annotations[0]
                 .comment
                 .update(cx, |input, cx| input.set_text("x", cx));
-            app.annotations[0].comment.read(cx).focus(window);
+            app.annotations[0].comment.read(cx).focus_handle(cx).focus(window, cx);
         });
     });
-    draw(&app, cx);
+    cx.run_until_parked();
     cx.simulate_keystrokes("backspace");
     cx.update(|window, cx| {
         let app = app.read(cx);
@@ -178,7 +173,6 @@ fn the_comment_field_answers_enter_escape_and_backspace(cx: &mut gpui::TestAppCo
         assert_eq!(app.annotations[0].comment.read(cx).text(), "");
         assert!(app.annotations[0].comment.read(cx).focus_handle(cx).is_focused(window));
     });
-    draw(&app, cx);
     cx.simulate_keystrokes("backspace");
     cx.update(|_, cx| assert!(app.read(cx).annotations.is_empty()));
     assert_eq!(focused(&app, cx), (false, true));

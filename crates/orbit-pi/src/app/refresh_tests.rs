@@ -11,6 +11,20 @@ fn test_app(cx: &mut gpui::TestAppContext) -> Entity<OrbitApp> {
     })
 }
 
+/// Issue #228: launching Orbit used to warm the Usage page, which walked every
+/// session file and kept a parsed copy of all of them. On a large store that
+/// grew the process while the user sat in one chat. The scan waits for Usage
+/// to open.
+#[gpui::test]
+fn launch_does_not_scan_the_usage_store(cx: &mut gpui::TestAppContext) {
+    let app = test_app(cx);
+    let requests = cx.update(|cx| app.read(cx).usage.read(cx).scan_requests());
+    assert_eq!(
+        requests, 0,
+        "constructing the app must not scan pi's session store"
+    );
+}
+
 #[gpui::test]
 fn refresh_reaches_every_open_surface(cx: &mut gpui::TestAppContext) {
     let app = test_app(cx);

@@ -3,6 +3,7 @@ import Script from "next/script";
 import { Architecture } from "@/components/sections/architecture";
 import { Capabilities } from "@/components/sections/capabilities";
 import { Closer } from "@/components/sections/closer";
+import { Demo } from "@/components/sections/demo";
 import { Faq } from "@/components/sections/faq";
 import { Hero } from "@/components/sections/hero";
 import { Highlights } from "@/components/sections/highlights";
@@ -28,6 +29,7 @@ export async function Landing({ locale }: { locale: Locale }) {
       <main className="flex-1">
         <Hero locale={locale} />
         <Trust locale={locale} />
+        <Demo locale={locale} />
         <Highlights locale={locale} />
         <Tour locale={locale} />
         <Capabilities locale={locale} />

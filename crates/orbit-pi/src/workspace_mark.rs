@@ -1,4 +1,4 @@
-//! Per-workspace sidebar marks: the curated HugeIcons and the semantic tints a
+//! Per-workspace sidebar marks: the curated icons and the semantic tints a
 //! project header can wear. Orbit-owned, persisted inside
 //! `~/.orbit-pi/workspaces.json` beside the project list, and resolved against
 //! the active [`Theme`] at render time so a mark never fights a palette.
@@ -11,7 +11,7 @@ use crate::theme::Theme;
 /// folder glyph, muted ink, the folder's own name) apply when one is unset.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct WorkspaceMark {
-    /// Embedded HugeIcons file stem, e.g. `rocket-01`.
+    /// Embedded icon file stem, e.g. `rocket-01`.
     pub icon: Option<String>,
     /// Stable tint key — see [`TINTS`].
     pub tint: Option<String>,
@@ -42,7 +42,7 @@ pub(crate) fn custom_name(typed: &str, folder: &str) -> Option<String> {
     (!typed.is_empty() && typed != folder).then(|| typed.to_string())
 }
 
-/// A curated subset of the embedded HugeIcons set that reads as a project
+/// A curated subset of the embedded icon set that reads as a project
 /// mark. Kept to a compact grid in the picker; the folder-open / sync /
 /// archive glyphs double as the automatic status marks below.
 pub(crate) const PROJECT_ICONS: &[&str] = &[

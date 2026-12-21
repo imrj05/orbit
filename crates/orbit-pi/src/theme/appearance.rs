@@ -181,10 +181,16 @@ pub(crate) fn with_accent(mut theme: Theme, base: gpui::Hsla) -> Theme {
             break;
         }
     }
-    let mut hover = base;
-    hover.l = (hover.l + 0.05).min(1.0);
-    let mut pressed = base;
-    pressed.l = (pressed.l + 0.09).min(1.0);
+    // Move toward white at constant OKLCH hue, easing chroma near white.
+    let rgb = gpui::Rgba::from(base);
+    let [l, c, h, a] = csscolorparser::Color::new(rgb.r, rgb.g, rgb.b, rgb.a).to_oklcha();
+    let lift = |t: f32| {
+        let color = csscolorparser::Color::from_oklcha(l + (1. - l) * t, c * (1. - t), h, a);
+        let [r, g, b, a] = color.to_rgba8();
+        gpui::rgba(u32::from_be_bytes([r, g, b, a])).into()
+    };
+    let hover = lift(0.12);
+    let pressed = lift(0.24);
     let foreground = gpui::rgb(0x000000).into();
     theme.accent = base;
     theme.accent_hover = hover;
@@ -781,6 +787,9 @@ mod tests {
                         contrast(theme.accent_text, surface)
                     );
                 }
+                let step = |fill| contrast(theme.action_fg, fill);
+                assert!(step(theme.action_hover) > step(theme.action), "{color:?} {id:?}");
+                assert!(step(theme.action_pressed) > step(theme.action_hover), "{color:?} {id:?}");
                 for fill in [theme.action, theme.action_hover, theme.action_pressed] {
                     assert!(
                         contrast(theme.action_fg, fill) >= 4.5,

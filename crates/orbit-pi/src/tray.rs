@@ -202,7 +202,7 @@ pub fn drain() -> Vec<TrayEvent> {
 /// Put the icon up (`Some(labels)`) or take it down (`None`); returns whether
 /// it is up afterwards. Idempotent: an icon already up only has its labels
 /// refreshed, so a language change reaches the menu.
-pub fn set_icon(labels: Option<&TrayLabels>) -> bool {
+pub fn set_icon(labels: Option<&TrayLabels>, _cx: &mut gpui::App) -> bool {
     #[cfg(target_os = "macos")]
     return macos::set_icon(labels);
     #[cfg(windows)]
@@ -212,7 +212,11 @@ pub fn set_icon(labels: Option<&TrayLabels>) -> bool {
         let up = linux::set_icon(labels);
         // A closed window may only leave the app running while the icon can
         // bring it back.
-        gpui::set_keep_alive_without_windows(up);
+        _cx.set_quit_mode(if up {
+            gpui::QuitMode::Explicit
+        } else {
+            gpui::QuitMode::LastWindowClosed
+        });
         up
     }
     #[cfg(not(any(

@@ -117,7 +117,7 @@ impl OrbitApp {
             self.open_in_filter
                 .update(cx, |filter, cx| filter.clear(cx));
             let handle = self.open_in_filter.read(cx).focus_handle(cx);
-            window.focus(&handle);
+            window.focus(&handle, cx);
         }
         cx.notify();
     }
@@ -148,6 +148,7 @@ impl OrbitApp {
             .rounded_tl(header_ctrl_radius(&theme))
             .rounded_bl(header_ctrl_radius(&theme))
             .cursor_pointer()
+            .lift(&theme, Lift::default())
             .pressed_state(&theme, PressedRamp::Wash)
             .child(
                 img(ImageSource::Image(preferred_icon))
@@ -188,14 +189,18 @@ impl OrbitApp {
         // rest ghost, so it shows only while the split is lifted (hovered or
         // its menu open) and never floats as a stray rule in the bar.
         let menu_open = self.open_in_menu_open;
-        let seam = div()
-            .w(px(1.))
-            .h_full()
-            .flex_none()
-            .when(menu_open, |seam| seam.bg(theme.hairline()))
-            .group_hover(OPEN_IN_SPLIT, |seam| seam.bg(theme.hairline()));
+        let seam = crate::motion::follow_group(
+            div(),
+            OPEN_IN_SPLIT,
+            crate::motion::Follow::Fill(theme.hairline()),
+        )
+        .w(px(1.))
+        .h_full()
+        .flex_none()
+        .when(menu_open, |seam| seam.bg(theme.hairline()));
         let split = header_chip(
             div()
+                .id("header-open-in-split")
                 .group(OPEN_IN_SPLIT)
                 .h(px(HEADER_CTRL_H))
                 .rounded(header_ctrl_radius(&theme))
@@ -258,7 +263,7 @@ impl OrbitApp {
                 .flex_none()
                 .cursor_pointer()
                 .when(selected, |row| row.bg(theme.selected_wash()))
-                .hover_state(&theme)
+                .lift(&theme, Lift::state(&theme))
                 .child(
                     img(ImageSource::Image(app_icon))
                         .size(APP_ICON.px(&theme))

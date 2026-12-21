@@ -39,6 +39,8 @@ use crate::worktree_setup;
 /// Watcher-driven re-list throttle while the page is open (§30): a burst of
 /// file saves must not run `git worktree list` per event.
 const WATCH_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+/// The least time the header's Refresh arrow turns after a click.
+const REFRESH_FEEDBACK: Duration = Duration::from_millis(650);
 /// Page column width; matches the Settings body.
 const PAGE_MAX_W: f32 = 720.;
 /// The one-time "How worktrees work" card's key in `hints.json`.
@@ -172,10 +174,37 @@ impl OrbitApp {
                 if rerun {
                     app.refresh_worktrees(cx);
                 }
+                app.settle_worktree_refresh(cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The header's Refresh. A local list is read in a few milliseconds, so the
+    /// arrow keeps turning for a moment: the click reads as acknowledged.
+    pub(super) fn refresh_worktrees_from_button(&mut self, cx: &mut Context<Self>) {
+        self.refresh_worktrees(cx);
+        self.worktree_refresh_spin_until = Some(Instant::now() + REFRESH_FEEDBACK);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REFRESH_FEEDBACK).await;
+            let _ = this.update(cx, |app, cx| app.settle_worktree_refresh(cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Stop the header's arrow once its moment is up and the read is back;
+    /// whichever comes last calls this.
+    fn settle_worktree_refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.worktrees_busy
+            && self
+                .worktree_refresh_spin_until
+                .is_some_and(|until| Instant::now() >= until)
+        {
+            self.worktree_refresh_spin_until = None;
+            cx.notify();
+        }
     }
 
     /// Watcher-driven re-list, throttled (§30).
@@ -293,7 +322,7 @@ impl OrbitApp {
             .update(cx, |input, cx| input.clear(cx));
         let url_focus = self.clone_url_input.read(cx).focus_handle(cx);
         self.clone_return_focus.capture(&url_focus, window, cx);
-        window.focus(&url_focus);
+        window.focus(&url_focus, cx);
         self.load_clone_repos(cx);
         cx.notify();
     }
@@ -359,7 +388,7 @@ impl OrbitApp {
                 } else {
                     "icons/github.svg"
                 },
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 theme.text_muted,
             ))
             .child(
@@ -419,7 +448,7 @@ impl OrbitApp {
             return;
         }
         if self.clone_operation.is_some() {
-            window.focus(&self.clone_cancel_focus);
+            window.focus(&self.clone_cancel_focus, cx);
             return;
         }
         let fields = [
@@ -429,7 +458,7 @@ impl OrbitApp {
             self.clone_confirm_focus.clone(),
             self.clone_cancel_focus.clone(),
         ];
-        crate::ui::dialog::focus_ring(&fields, backwards, window);
+        crate::ui::dialog::focus_ring(&fields, backwards, window, cx);
     }
 
     fn on_clone_next(
@@ -469,7 +498,7 @@ impl OrbitApp {
             }
             self.submit_clone(cx);
             if self.clone_operation.is_some() {
-                window.focus(&self.clone_cancel_focus);
+                window.focus(&self.clone_cancel_focus, cx);
             }
         }
     }
@@ -497,7 +526,9 @@ impl OrbitApp {
             let Some(parent) = paths.into_iter().next() else {
                 return;
             };
-            let _ = this.update_in(cx, |app, _, cx| app.finish_clone_parent(parent, cx));
+            let _ = cx.update(|_, cx| {
+                let _ = this.update(cx, |app, cx| app.finish_clone_parent(parent, cx));
+            });
         })
         .detach();
     }
@@ -615,7 +646,7 @@ impl OrbitApp {
                 .unwrap_or(false);
             if opened {
                 if let Some(window) = clone_window {
-                    let _ = cx.update_window(window, |_, window, _| window.focus(&composer_focus));
+                    let _ = cx.update_window(window, |_, window, cx| window.focus(&composer_focus, cx));
                 }
             }
         })
@@ -1110,8 +1141,8 @@ impl OrbitApp {
             let Some(folder) = folder else {
                 return;
             };
-            let _ = this.update_in(cx, |app, window, cx| {
-                app.adopt_worktree(folder, window, cx);
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |app, cx| app.adopt_worktree(folder, window, cx));
             });
         })
         .detach();
@@ -1709,7 +1740,7 @@ impl OrbitApp {
                     .gap(DynamicSpacing::Base06.px(&theme))
                     .child(spinner(
                         "worktree-op-spinner",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         theme.text_muted,
                         theme,
                     ))
@@ -1721,12 +1752,10 @@ impl OrbitApp {
                     ),
             );
         } else {
-            right = right.child(worktree_icon_button(
-                "worktrees-refresh",
-                "icons/refresh.svg",
+            right = right.child(worktree_refresh_button(
+                self.worktree_refresh_spin_until.is_some(),
                 theme,
                 this.clone(),
-                |app, cx| app.refresh_worktrees(cx),
             ));
         }
         let advanced = self.worktree_advanced_control(theme, this.clone(), cx);
@@ -1830,7 +1859,7 @@ impl OrbitApp {
                         // Bespoke: window-space and unsnapped on purpose — snapping slid it over its own button.
                         anchored()
                             .position_mode(AnchoredPositionMode::Window)
-                            .anchor(Corner::TopRight)
+                            .anchor(Anchor::TopRight)
                             .offset(point(
                                 px(0.),
                                 ButtonSize::Medium.height(&theme) + popover::MENU_OFFSET,
@@ -1863,7 +1892,7 @@ impl OrbitApp {
                                             .h(picker::entry_height(&theme))
                                             .flex_none()
                                             .cursor_pointer()
-                                            .hover_state(&theme)
+                                            .lift(&theme, Lift::state(&theme))
                                             .child(icon(
                                                 "icons/folder-open.svg",
                                                 context_menu::ICON.px(&theme),
@@ -2096,7 +2125,7 @@ impl OrbitApp {
                         .gap(DynamicSpacing::Base08.px(&theme))
                         .child(icon(
                             "icons/info.svg",
-                            IconSize::Small.px(&theme),
+                            IconSize::Medium.px(&theme),
                             theme.text_muted,
                         ))
                         .child(
@@ -2263,7 +2292,8 @@ impl OrbitApp {
                 let menu_this = this.clone();
                 let path_for_menu = path.clone();
                 let row_menu = menu_open.clone();
-                IconButton::new(
+                let held = row_menu.is_some();
+                let button = IconButton::new(
                     ElementId::Name(format!("worktree-more-{}", path.to_string_lossy()).into()),
                     "icons/more.svg",
                 )
@@ -2276,10 +2306,22 @@ impl OrbitApp {
                     });
                 })
                 .relative()
+                .children(
+                    row_menu.map(|menu| worktree_row_menu(&menu, worktree, theme, menu_this)),
+                );
                 // Revealed on row hover, or while its menu is open.
-                .opacity(if row_menu.is_some() { 1.0 } else { 0.0 })
-                .group_hover("worktree-row", |style| style.opacity(1.))
-                .children(row_menu.map(|menu| worktree_row_menu(&menu, worktree, theme, menu_this)))
+                if held {
+                    button.into_any_element()
+                } else {
+                    crate::motion::follow_group(
+                        div(),
+                        "worktree-row",
+                        crate::motion::Follow::Reveal,
+                    )
+                    .flex_none()
+                    .child(button)
+                    .into_any_element()
+                }
             });
         crate::motion::hover(
             row,
@@ -2509,7 +2551,7 @@ impl OrbitApp {
                             |app, window, cx| {
                                 app.submit_clone(cx);
                                 if app.clone_operation.is_some() {
-                                    window.focus(&app.clone_cancel_focus);
+                                    window.focus(&app.clone_cancel_focus, cx);
                                 }
                             },
                         )),
@@ -2622,14 +2664,14 @@ impl OrbitApp {
                         .gap(DynamicSpacing::Base08.px(&theme))
                         .cursor_pointer()
                         .when(selected, |row| row.bg(theme.selected_wash()))
-                        .hover_state(&theme)
+                        .lift(&theme, Lift::state(&theme))
                         .child(icon(
                             if selected {
                                 "icons/check.svg"
                             } else {
                                 "icons/branch.svg"
                             },
-                            IconSize::Small.px(&theme),
+                            IconSize::Medium.px(&theme),
                             if selected {
                                 theme.accent_text
                             } else {
@@ -3315,7 +3357,7 @@ impl OrbitApp {
         self.work_in_flyout_highlight = crate::ui::menu::MenuState::default();
         self.work_in_flyout_highlight.highlight(active);
         self.work_in_flyout_scroll.set_offset(point(px(0.), px(0.)));
-        self.work_in_worktree_filter.read(cx).focus(window);
+        window.focus(&self.work_in_worktree_filter.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -3333,7 +3375,7 @@ impl OrbitApp {
         self.work_in_flyout_open = false;
         self.work_in_flyout_bounds.set(None);
         if refocus {
-            window.focus(&self.work_in_menu_focus);
+            window.focus(&self.work_in_menu_focus, cx);
         }
         cx.notify();
     }
@@ -3486,7 +3528,7 @@ impl OrbitApp {
         // revision behind; refresh once on open (a background list, not a
         // blocking call).
         self.refresh_worktrees(cx);
-        window.focus(&self.work_in_menu_focus);
+        window.focus(&self.work_in_menu_focus, cx);
         cx.notify();
     }
 
@@ -3502,7 +3544,7 @@ impl OrbitApp {
         self.work_in_flyout_bounds.set(None);
         if self.work_in_menu_open {
             self.work_in_menu_open = false;
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
         }
     }
@@ -3687,7 +3729,7 @@ impl OrbitApp {
         self.worktree_name_input
             .update(cx, |input, cx| input.set_text(suggestion, cx));
         let handle = self.worktree_name_input.read(cx).focus_handle(cx);
-        window.focus(&handle);
+        window.focus(&handle, cx);
         cx.notify();
     }
 
@@ -3730,7 +3772,13 @@ impl OrbitApp {
     /// control. Present in a repository in every state — at the main checkout
     /// it names the project, and inside a worktree it names that worktree.
     /// Absent outside a repository.
-    pub(super) fn work_in_chip(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    ///
+    /// `opens_below` says where the menu has room: the new-task composer's
+    /// header sits at the top of the composer, so its menu hangs below the
+    /// chip; the session status row sits under the composer, so its menu
+    /// rises above. Opening upward from the header pushed a ~330px menu to
+    /// the top of the window, far from the chip that opened it.
+    pub(super) fn work_in_chip(&self, opens_below: bool, cx: &Context<Self>) -> Option<AnyElement> {
         let label = self.work_in_label()?;
         let theme = *theme::get(cx);
         let open = self.work_in_menu_open;
@@ -3743,30 +3791,38 @@ impl OrbitApp {
             Some(crate::working_folder::Location::Broken(_)) => "icons/alert-circle.svg",
             None => "icons/monitor.svg",
         };
-        Some(
+        let chip = ChipButton::new("status-work-in", ChipStyle::Quiet)
+            .selector("status-work-in")
+            .icon(icon_path)
+            .label(label.clone())
+            .label_max_w(px(120.))
+            .label_tip(label)
+            .tip(tr!("working_folder.title"))
+            .open(open)
+            .on_mouse_up(&theme, cx.listener(Self::on_work_in_trigger_click));
+        let popup = self.work_in_popup(opens_below, cx);
+        Some(if opens_below {
+            // The menu hangs from the chip's bottom-right corner, so it grows
+            // back into the composer from the header's trailing edge.
+            div()
+                .relative()
+                .child(chip)
+                .children(popup)
+                .into_any_element()
+        } else {
             div()
                 .flex()
                 .flex_col()
                 .items_start()
-                .children(self.work_in_popup(cx))
-                .child(
-                    ChipButton::new("status-work-in", ChipStyle::Quiet)
-                        .selector("status-work-in")
-                        .icon(icon_path)
-                        .label(label.clone())
-                        .label_max_w(px(120.))
-                        .label_tip(label)
-                        .tip(tr!("working_folder.title"))
-                        .open(open)
-                        .on_mouse_up(&theme, cx.listener(Self::on_work_in_trigger_click)),
-                )
-                .into_any_element(),
-        )
+                .children(popup)
+                .child(chip)
+                .into_any_element()
+        })
     }
 
     /// The "Work in" popover, while open: this device's working folder, then
     /// one row per configured remote host.
-    pub(super) fn work_in_popup(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn work_in_popup(&self, opens_below: bool, cx: &Context<Self>) -> Option<AnyElement> {
         if !self.work_in_menu_open {
             return None;
         }
@@ -3832,7 +3888,10 @@ impl OrbitApp {
                 app.menu_dismissed_at.arm();
                 app.close_work_in_menu(window, cx);
             }))
-            .child(picker_header(tr!("working_folder.title"), &theme))
+            // No "Work in" title (quiet chrome, D32): the chip that opened
+            // the picker already says it, and "This device" — the first
+            // section label — starts the list. Two stacked headings read
+            // as chrome before the first choice.
             .child(list);
         // No "starts a new task there" note: in a session the picker lists
         // only the place the task runs in, and on the new-task page there is
@@ -3841,11 +3900,18 @@ impl OrbitApp {
         // The flyout is the picker's sibling, not its child: the picker's
         // surface clips to its rounded rectangle, which would cut it off.
         let flyout = self.work_in_flyout(&theme, cx);
-        Some(crate::ui::popover::column_menu(
-            div().child(popup).children(flyout),
-            "anchored_popover-in-9",
-            &theme,
-        ))
+        let menu = div().child(popup).children(flyout);
+        Some(if opens_below {
+            crate::ui::popover::dropdown_below(
+                crate::ui::popover::DropdownAlign::End,
+                crate::theme::tokens::popover::MENU_OFFSET,
+                menu,
+                "anchored_popover-in-9",
+                &theme,
+            )
+        } else {
+            crate::ui::popover::column_menu(menu, "anchored_popover-in-9", &theme)
+        })
     }
 
     /// The "Existing worktrees" flyout: a search field over the repository's
@@ -3948,8 +4014,8 @@ impl OrbitApp {
             theme,
         )
         .debug_selector(move || format!("work-in-worktree-{ix}"))
-        .when(highlighted, |entry| entry.bg(theme.selected_wash()))
-        .when(!highlighted, |entry| entry.hover_state(theme))
+        .lift(theme, Lift::wash(theme))
+        .cursor(highlighted, theme.selected_wash())
         .on_mouse_move(move |_, _, cx| {
             hover
                 .update(cx, |app, cx| {
@@ -4123,8 +4189,8 @@ impl OrbitApp {
                 .debug_selector(move || format!("work-in-row-{ix}"))
                 // Only the highlight fills a row; the place in force is said
                 // by its check and Medium ink, not by a second filled slab.
-                .when(highlighted, |row| row.bg(theme.selected_wash()))
-                .when(!highlighted, |row| row.hover_state(theme))
+                .lift(theme, Lift::wash(theme))
+                .cursor(highlighted, theme.selected_wash())
                 // Scrolling rows under a stationary pointer must not change
                 // the keyboard highlight or trigger a rebuild. Moving onto
                 // another row puts the flyout away.
@@ -4167,7 +4233,14 @@ impl OrbitApp {
                         },
                     )
                     .icon(icon_path, theme.text_muted)
-                    .weight(FontWeight::MEDIUM);
+                    // Normal weight at rest, Medium for the place in force
+                    // and the highlight — the folder picker's ramp. Every
+                    // row at Medium read as a wall of headings.
+                    .weight(if selected || highlighted {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    });
                     if let Some(detail) = detail {
                         body = body.detail(detail);
                         if mono {
@@ -4194,7 +4267,7 @@ impl OrbitApp {
                                         .font(crate::ui::style::text::num_font())
                                         .text_size(TextSize::Small.px(theme))
                                         .text_color(theme.text_muted)
-                                        .child(count.to_string()),
+                                        .child(crate::ui::text::number("worktree-count", count.to_string())),
                                 )
                                 .child(icon(
                                     "icons/chevron-right.svg",
@@ -4352,7 +4425,7 @@ fn worktree_row_menu(
             }
         })
         .child(body);
-    row_menu(menu.at, Corner::TopRight, ButtonSize::Compact.height(&theme) + popover::MENU_OFFSET, popup)
+    row_menu(menu.at, Anchor::TopRight, ButtonSize::Compact.height(&theme) + popover::MENU_OFFSET, popup)
 }
 
 /// The worktree state marker: locked / prunable / main / linked.
@@ -4366,13 +4439,13 @@ fn worktree_markers(worktree: &Worktree, theme: Theme) -> AnyElement {
     if worktree.locked {
         row = row.child(icon(
             "icons/lock.svg",
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_secondary,
         ));
     } else if worktree.prunable {
         row = row.child(icon(
             "icons/circle-x.svg",
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.error,
         ));
     } else if worktree.is_main {
@@ -4528,7 +4601,7 @@ where
         .label(label)
         .on_mouse_up(&theme, move |_, window, cx| {
             cx.stop_propagation();
-            window.focus(&focus_target);
+            window.focus(&focus_target, cx);
             this.update(cx, |app, cx| action(app, window, cx));
         })
         .key_context("CloneDialog CloneDialogButton")
@@ -4555,22 +4628,20 @@ where
 }
 
 /// A quiet icon button (page refresh).
-fn worktree_icon_button<F>(
-    id: &'static str,
-    icon_path: &'static str,
+fn worktree_refresh_button(
+    spinning: bool,
     theme: Theme,
     this: Entity<OrbitApp>,
-    action: F,
-) -> AnyElement
-where
-    F: Fn(&mut OrbitApp, &mut Context<OrbitApp>) + 'static,
-{
-    Button::new(id, ButtonVariant::Secondary)
-        .icon(icon_path)
+) -> AnyElement {
+    Button::new("worktrees-refresh", ButtonVariant::Secondary)
+        .icon(REFRESH_ICON)
         .tip(tr!("common.refresh"))
-        .faded(&theme, move |button| button.on_mouse_up(MouseButton::Left, move |_, _, cx| {
-            this.update(cx, |app, cx| action(app, cx));
-        }))
+        .loading(spinning)
+        .faded(&theme, move |button| {
+            button.on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                this.update(cx, |app, cx| app.refresh_worktrees_from_button(cx));
+            })
+        })
 }
 
 /// The dialog's primary action.
@@ -4663,4 +4734,35 @@ fn shorten_home(path: &Path) -> String {
         }
     }
     raw.into_owned()
+}
+
+#[cfg(test)]
+mod refresh_feedback_tests {
+    use super::*;
+
+    /// The arrow turns until both its moment is up and the read is back.
+    #[gpui::test]
+    fn the_refresh_arrow_outlasts_a_slow_read(cx: &mut gpui::TestAppContext) {
+        let app = cx.update(|cx| {
+            cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit));
+            cx.new(OrbitApp::new)
+        });
+        app.update(cx, |app, cx| {
+            app.worktrees_busy = true;
+            app.refresh_worktrees_from_button(cx);
+            assert!(app.worktree_refresh_spin_until.is_some(), "turns at once");
+
+            app.worktree_refresh_spin_until = Some(Instant::now() - REFRESH_FEEDBACK);
+            app.settle_worktree_refresh(cx);
+            assert!(app.worktree_refresh_spin_until.is_some(), "still reading");
+
+            app.worktrees_busy = false;
+            app.settle_worktree_refresh(cx);
+            assert!(app.worktree_refresh_spin_until.is_none());
+
+            app.worktree_refresh_spin_until = Some(Instant::now() + REFRESH_FEEDBACK);
+            app.settle_worktree_refresh(cx);
+            assert!(app.worktree_refresh_spin_until.is_some(), "a quick read waits");
+        });
+    }
 }

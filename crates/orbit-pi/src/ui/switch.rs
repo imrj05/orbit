@@ -15,6 +15,7 @@ use crate::theme::{
     tokens::{DynamicSpacing, Motion},
     Theme,
 };
+use crate::ui::style::control::ControlExt;
 
 /// The app's one switch: a rounded-rectangle track (3.5 × 2 em, with `em` half
 /// the track height) and a rounded-square knob (1.4 em, inset 0.3 em) that
@@ -85,11 +86,10 @@ impl RenderOnce for Switch {
             .w(geometry.width)
             .h(geometry.height)
             .rounded(geometry.track_radius)
-            // The 1px edge only shows the focus ring; the inset is measured
-            // from the outer edge, so the padding gives that pixel back.
+            // The edge only shows the focus ring; the inset is measured from
+            // the outer edge, so the padding gives those pixels back.
             .p(geometry.inset - px(1.))
-            .border_1()
-            .border_color(gpui::transparent_black())
+            .focus_ring_reserved(&theme)
             .flex()
             .items_center()
             .cursor_pointer()

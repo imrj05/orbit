@@ -27,6 +27,7 @@ fn file(path: &str, size: u64) -> AttachedFile {
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_default(),
         size,
+        remote: None,
     }
 }
 
@@ -72,7 +73,7 @@ fn draw(cx: &mut gpui::VisualTestContext, app: &Entity<OrbitApp>) {
     let _ = cx.draw(
         point(px(0.), px(0.)),
         gpui::size(px(720.), px(400.)),
-        |_, cx| cx.new(|_| TrayProbe { app: app.clone() }),
+        |_, cx| cx.new(|_| TrayProbe { app: app.clone() }).into_element(),
     );
 }
 

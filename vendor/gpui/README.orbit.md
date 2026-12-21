@@ -1,157 +1,121 @@
-# Vendored gpui 0.2.2 — frosted-glass backdrop pass
+# Orbit’s GPUI 0.3.0 patches (#219)
 
-This directory is the published `gpui` 0.2.2 crate from crates.io, vendored so
-Orbit can add one capability upstream does not have: a **backdrop blur**, the
-Primitive that CSS calls `backdrop-filter: blur()`.
+The workspace patches three crates.io packages: `gpui`, `gpui_platform_apple`
+and `gpui_platform_windows`. Start a refresh from the published sources of all
+three, then replay the changes below. Paths are relative to each crate under
+`vendor/`. The manifests are unchanged; the old 0.2.2 Clippy and `taffy.rs`
+workarounds are gone. Orbit omits the core crate’s `examples/` and Cargo’s
+registry-local `.cargo-ok` files.
 
-Orbit's wallpaper system paints one image layer and gives every surface above it
-a translucent fill. That alone shows the photograph *sharp* through a pane. Glass
-is the other half — the picture goes soft where a pane sits over it — and it
-cannot be faked with a pre-blurred image copy, because a popover must blur what
-is actually behind it (a transcript, a diff, another pane), not just the
-photograph.
+**No Linux patch.** For hide-to-tray (#131), `crates/orbit-pi/src/tray.rs`
+uses upstream `App::set_quit_mode`: `QuitMode::Explicit` while the tray icon
+is available, `QuitMode::LastWindowClosed` otherwise. Do not replay the old
+X11 and Wayland event-loop changes.
 
-Four places differ from the crates.io source to add the glass pass. Everything
-else is untouched, so re-vendoring a 0.2.x release means replaying these files.
+## `gpui` — shared code
 
-Two further changes are lint cleanliness, not features, and must be replayed
-too:
+### Frosted glass: replay together with the Apple renderer
 
-- `src/taffy.rs`'s grid-repeat helper spells its float literals `0.0_f32` /
-  `1.0_f32`. `length()`/`fr()` take `Into<f32>`, and an untyped literal used to
-  fall back from `f64` silently; newer toolchains warn (future-incompatible),
-  which fails `-D warnings` builds.
-- `Cargo.toml`'s `[lints.clippy]` table allows `derivable_impls`,
-  `unnecessary_unwrap` and `approx_constant`. This release trips them, upstream's
-  workspace policy silences them, and they are style nits in code Orbit does not
-  own — the flagged constant is the frost marker's hue sentinel, not a
-  mathematical constant. With these, the vendored crate lints clean on its own
-  instead of only through the app.
+- `src/scene.rs`: `backdrop_blur_marker(sigma)` and
+  `backdrop_blur_fade_marker(sigma)` encode a blur radius in a transparent
+  border colour. Export the decoding and sample-bounds helpers for the separate
+  renderer crate. Isolate glass quads within shared layers and reserve the
+  entire sampled region (including `ceil(3σ) + 2` pixels of bleed) when ordering
+  primitives. Otherwise batching can move content across a backdrop read.
+- `src/style.rs`: pass the marker to the fill quad, even for a transparent or
+  absent fill, and suppress the separate border. Draw visible hairlines as an
+  overlay instead.
+- `src/window.rs`: scale the marker’s sigma from logical points to device
+  pixels in `paint_quad`.
 
-A third change is unrelated to glass: Linux can keep running with no windows
-open, for Orbit's tray icon (#131). `src/platform.rs` adds
-`set_keep_alive_without_windows(bool)`, and the X11 and Wayland clients
-(`src/platform/linux/{x11,wayland}/client.rs`) skip `signal.stop()` when their
-last window closes while it is set. Upstream always stops there, which made
-"hide to tray" impossible on Linux; macOS and Windows are untouched.
+### Borders
 
-## 1. `src/scene.rs` — the marker
+- `src/window.rs`: `snap_border_widths` keeps a border's fractional device
+  pixel value instead of rounding it and clamping every non-zero stroke up to
+  one device pixel. Both quad shaders already antialias the inner edge
+  (`saturate(antialias_threshold - inner_sdf)` in
+  `gpui_platform_apple/src/shaders.metal` and the same SDF in
+  `gpui_renderer_d3d11`'s `shaders.hlsl`), so a sub-pixel width paints as
+  partial coverage. Layout is deliberately untouched: `src/taffy.rs` still snaps
+  stroke widths, so element geometry stays on whole device pixels and only the
+  painted ring goes sub-pixel. Without this patch `FrameExt::frame_half`'s
+  0.2pt frame renders the same as 0.5pt on a 2x display. Check by comparing a
+  0.2pt frame with `px(0.5)` on a Retina display: the thinner one is fainter and
+  softer-edged, and no edge drops out at fractional positions.
 
-A quad asks for frost in its border colour, because that field is per-quad,
-carries no layout, and is transparent at rest:
+### Text
 
-```rust
-div().bg(tint).rounded(radius).border_color(gpui::backdrop_blur_marker(12.))
-```
+- `src/text_system.rs`, `src/text_system/line_layout.rs`: replace the scalar
+  `force_width` in `shape_line` and `layout_line` with
+  `force_widths: Option<&[Pixels]>`. Include the advances in the layout cache
+  key. Orbit’s terminal supplies one advance per character: a wide character
+  owns two cells, a combining mark anchors to the preceding cell, and glyphs
+  in a cluster share a column. `None` preserves natural shaping. Replay the
+  updated layout tests too.
+- `src/text_system/line.rs`, `src/elements/text.rs`: add `TextBackgroundChip`,
+  `WrappedLine::paint_background_with_chips` and `StyledText::with_background_chips`
+  for inline code (#168). Round and pad only matching background colours at
+  paint time. Other runs keep rectangular backgrounds; glyphs do not move.
 
-`backdrop_blur_marker(sigma)` encodes `sigma` (logical points) in the colour's
-lightness behind a hue/saturation sentinel with `a == 0`. `is_backdrop_marker`
-recognises it, `backdrop_blur_sigma` decodes it once the quad is in device
-pixels, and `backdrop_blur_supported()` reports whether the build can honour it
-(macOS only — the pass lives in the Metal renderer).
+### Scrolling
 
-## 2. `src/style.rs` — the marker reaches the quad
+- `src/elements/div.rs`: `shift_wheel_to_horizontal()` lets nested scrollers
+  use the native X delta or fall back to Y. Consume Shift+wheel only when the
+  clamped horizontal offset actually changes.
+- `src/elements/list.rs`: apply each wheel delta once to the live scroll
+  anchor and viewport, not accumulated deltas against a captured position.
+  Clamp the bottom-aligned tail sentinel before applying the first notch,
+  skip empty viewports and bound the reported visible range by the item count.
 
-`Style::paint` used to derive the fill quad's `border_color` from the
-background and force its alpha to zero, so a style's own `border_color` never
-reached it. A marked style now hands the marker to that quad instead, and drops
-the separate 1px border quads (their colour is the marker, which is invisible
-anyway). A surface that wants both a frost and a visible hairline draws the
-hairline as an overlay ring — see `frosted_edge` in the app's
-`theme/tokens.rs`.
+### Visual tests
 
-## 3. `src/window.rs` — points to device pixels
+- `src/app/test_context.rs` and `src/window.rs`: finish deferred draws inside
+  `VisualTestContext::draw` before its arena is cleared. Otherwise the refresh
+  dereferences stale popover elements.
 
-`paint_quad` already converts bounds and corner radii by the scale factor; it
-now converts the marker's sigma the same way, so a call site passes points and
-never threads a `Window` through a style helper.
+### Hover groups
 
-## 4. `src/platform/mac/{metal_renderer.rs,shaders.metal}` — the pass
+- `src/elements/div.rs`: make `Interactivity::group` and
+  `Interactivity::group_hover_style` public. `orbit-pi`'s `motion/group.rs`
+  reads a control's group name and replaces a child's one-frame group style
+  with the control's own fade. No behaviour changes in GPUI itself.
 
-`draw_primitives` splits a quad batch at each marked quad: everything before it
-is drawn, the backdrop is blurred in place, and drawing resumes on top of the
-frost (starting with the marked quad's own tint).
+### Windows linking
 
-The blur itself copies the region around the glass — 3σ of bleed so the edges
-average the backdrop beyond them instead of fading — through Apple's
-`MPSImageGaussianBlur` at full resolution with clamped edges, then composites
-the result back through `backdrop_composite_fragment`, which keeps the sharp
-backdrop outside the rounded bounds. A downsampled or sparse-tap blur would be
-cheaper and would ghost any text under the glass.
+- `build.rs`: skip GPUI’s Windows resource embedding. `gpui_platform` enables
+  `windows-manifest` unconditionally, but Orbit embeds its own `RT_MANIFEST`.
+  Linking both causes `CVT1100`.
 
-Scratch textures are reused across glass frames and cleared on a glass-free
-frame or the first draw after a two-second gap. Gaussian kernels remain cached
-(up to four) until eviction or renderer destruction; an idle window does not
-run a timer to release either cache.
+## `gpui_platform_apple` — Metal backdrop pass
 
-## 5. `src/text_system.rs` + `src/text_system/line_layout.rs` — per-character advances
+- `src/metal_renderer.rs`: allow reads from the drawable even in release
+  builds. Split rendering at marked quads, including the reverse opaque pass,
+  so each blur samples only earlier content. Composite before drawing the
+  marked quad’s tint.
+- `src/metal_renderer/backdrop.rs` **(new file)**: capture the expanded region,
+  run `MPSImageGaussianBlur` at full resolution with clamped edges and pass
+  the sharp and blurred textures to the composite. Cache kernels and scratch
+  textures; a glass-free frame more than two seconds after last use clears both.
+- `src/shaders.metal`: keep the composite parameter layout in sync with
+  `backdrop.rs`. Preserve sharp pixels outside the rounded bounds. For the
+  fade marker, transition from clear at the top to frosted at the bottom over
+  the original bounds, so clipping does not restart the fade.
 
-Upstream's `shape_line`/`layout_line` take `force_width: Option<Pixels>`: one
-scalar pitch, snapped per *glyph*. Orbit's terminal renders from a cell grid, so
-it needs a pitch per *character* — a wide glyph owns two cells and a combining
-mark owns none. Both entry points take `force_widths: Option<&[Pixels]>` (one
-advance per char, `None` keeps upstream's natural shaping), and the cache key
-stores the widths so the same text at two pitches cannot share a layout. Zero
-widths anchor to the preceding cell; every glyph takes its cluster's column.
-Replay these two files when re-vendoring.
+## `gpui_platform_windows` — IME composition
 
-## 6. `src/text_system/line.rs` + `src/elements/text.rs` — background chips
+- `src/events.rs`: call `unmark_text` on both `WM_IME_ENDCOMPOSITION` and
+  `WM_INPUTLANGCHANGE`. Return `None` for the former so `DefWindowProc` still
+  runs. An empty preedit need not end a composition (#100), but switching
+  languages must release Backspace and shortcuts from the old IME (#206).
 
-Upstream paints a run's `background_color` as a hard rectangle the full line
-height tall, from the run's first glyph to the next run. Inline code (#168)
-wants a chip instead: rounded, a little wider than the glyphs, fitted to the
-text's own height. `TextBackgroundChip` (`line.rs`) carries the radius, the
-padding and the one background colour it applies to; `paint_line_background`
-takes it as an option and turns only runs with exactly that colour into chips,
-so a text selection, a terminal cell or any other wash keeps the plain
-rectangle. `WrappedLine::paint_background_with_chips` and
-`StyledText::with_background_chips` (`text.rs`) are the opt-in entry points;
-every existing call passes no chip and paints exactly as upstream. Paint-only:
-glyph positions never move. Replay these two files when re-vendoring.
+## Checking a refresh
 
-## 7. `src/platform/windows/events.rs` — the end of an IME composition
+Compare each tree with its matching `~/.cargo/registry/src/*/<crate>-0.3.0`
+source (adjust the version on upgrade). Include newly added files, not just
+changes to existing files. Run the app tests with `glass`, `background_chip`,
+`inline_code_chip` and `shift_wheel` as separate filters.
 
-Upstream handles `WM_IME_COMPOSITION` but never `WM_IME_ENDCOMPOSITION`, and its
-`WM_INPUTLANGCHANGE` handler only reloads the keyboard layout. A view that keeps
-an IME session open across an empty preedit (Orbit's composer does, for Sogou,
-issue #100) therefore never learns the session ended when the user switched
-input language mid-composition. It went on reporting a marked span, so
-`handle_keydown_msg` sent every key to `TranslateMessage`: Backspace, Ctrl+C
-and Ctrl+V came back as control characters and were dropped until a committed
-character reached `replace_text_in_range` (issue #206). Both messages now call
-`unmark_text` on the input handler; `WM_IME_ENDCOMPOSITION` still returns
-`None` so `DefWindowProc` runs as before. Replay this file when re-vendoring.
-
-## 8. `src/elements/{div,list}.rs` — Shift+wheel with nested scrollables
-
-Transcript tables and tool output opt in with `shift_wheel_to_horizontal()`.
-On those scrollers, Shift+wheel prefers the native X delta (Windows already
-translates the gesture), falls back to Y, and pans only on X. It stops bubbling
-only when the clamped X offset changes. The virtual list registers its wheel
-listener before painting its rows so nested scrollers can handle it first.
-Replay both files when re-vendoring; `cargo test -p orbit-pi --bin orbit-pi
-shift_wheel` exercises dispatch.
-
-## Re-verifying a re-vendor
-
-- `cargo clippy --lib -p gpui --no-deps -- -D warnings` is clean, so the
-  vendored crate can be checked on its own rather than only through the app.
-- `cargo test -p orbit-pi glass` covers the marker contract and the theme gate.
-- `cargo test -p orbit-pi --bin orbit-pi background_chip inline_code_chip`
-  covers the chip geometry and which runs take it.
-- Launch with a wallpaper (Settings → Appearance) and confirm the sidebar and
-  composer smear the image behind them, with the wallpaper beside them sharp.
-- The pass is macOS-only by construction: `backdrop_blur_supported()` is false
-  elsewhere, so `Theme::glass_sigma()` returns `None` and panes keep the
-  plain translucent fill they had before.
-
-## Wayland swapchain recovery
-
-Wayland uses the workspace-patched Blade 0.7.1 Vulkan methods to detect
-`VK_ERROR_OUT_OF_DATE_KHR` from acquire and present. It rebuilds the swapchain
-at the current device-pixel size and uses a one-shot timer to retry the latest
-scene. The timer also works before the compositor sends a frame callback.
-
-Run `cargo test -p orbit-pi --test wayland_presentation_recovery` from the
-workspace root to exercise the retry logic without a GPU or a Wayland
-compositor. The Linux CI job runs the same target.
+On macOS Metal, check that glass blurs both wallpaper and overlapping content;
+other renderers should retain plain translucent fills. On Windows, check the
+app links and shortcuts work after switching input languages mid-composition.
+On Linux, close the last window with and without a working tray icon.

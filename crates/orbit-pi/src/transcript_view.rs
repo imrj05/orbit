@@ -28,7 +28,7 @@ use gpui::{
     AnyElement, App, Bounds, ClipboardItem, CursorStyle, DispatchPhase, Element, ElementId, Font,
     FontFeatures, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla, Image,
     ImageSource, InspectorElementId, InteractiveText, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, ScrollHandle, ScrollWheelEvent, SharedString,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, ScrollHandle, ScrollEvent, SharedString,
     StrikethroughStyle, StyledText, TextAlign, TextLayout, TextRun, TransformationMatrix,
     UnderlineStyle, Window,
 };
@@ -36,6 +36,8 @@ use gpui::{
 use std::ops::Range;
 
 mod color_swatches;
+mod shell_output;
+mod shell_purpose;
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -43,6 +45,7 @@ use serde_json::Value;
 
 use orbit_rpc::MessageUsage;
 
+use crate::motion::{Lift, LiftExt, Lifted};
 use crate::ui::button::disclosure_toggle;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::agent_call_display::AgentCallDisplay;
@@ -65,7 +68,7 @@ use crate::ui::glyph::{icon_tile, TileLook};
 use crate::ui::popover::{popover_list, PopoverExt};
 use crate::ui::prelude::{
     anchored_popover_at, disclosure_chevron, file_badge, file_glyph, file_icon_tile,
-    icon_button_frame, nerd_font_family, picker_entry, press, ControlExt, TipExt, BUTTON_GROUP,
+    icon_button_frame, nerd_font_family, picker_entry, TipExt, BUTTON_GROUP,
 };
 use crate::ui::style::surface::{inspector_inner_radius, SurfaceExt};
 use crate::ui::banner::{Banner, BannerTone};
@@ -282,7 +285,7 @@ impl SectionHover {
         } else {
             (elapsed.as_secs_f32() / self.duration.as_secs_f32()).clamp(0.0, 1.0)
         };
-        let eased = 1.0 - (1.0 - progress).powi(3);
+        let eased = Motion::Interaction.easing()(progress);
         self.from + (self.to - self.from) * eased
     }
 
@@ -330,7 +333,66 @@ pub(crate) type CollapsedThoughts = Rc<RefCell<HashMap<(usize, usize), bool>>>;
 /// and the card stops chasing the stream until they return to the bottom.
 pub(crate) type ThinkingDetached = Rc<RefCell<HashSet<(usize, usize)>>>;
 
+fn queued_row(index: usize, rows: &QueuedRows, theme: Theme) -> AnyElement {
+    let clear = rows.clear.clone();
+    div()
+        .id(ElementId::NamedInteger(
+            "queued-follow-up".into(),
+            index as u64,
+        ))
+        .debug_selector(move || format!("queued-follow-up-{index}"))
+        .w_full()
+        .flex()
+        .justify_center()
+        .px(DynamicSpacing::Base20.px(&theme))
+        .pb(DynamicSpacing::Base08.px(&theme))
+        .child(
+            div()
+                .w_full()
+                .max_w(px(CONTENT_MAX_WIDTH))
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .child(
+                    Badge::new(
+                        tr!("view.queue_queued"),
+                        theme.text_secondary,
+                        BadgeFill::Solid(theme.overlay_strong),
+                    )
+                    .render(&theme),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(TextSize::Small.px(&theme))
+                        .text_color(theme.text_secondary)
+                        .child(rows.previews[index].clone()),
+                )
+                .when(index == 0, |row| {
+                    row.child(
+                        Button::new("transcript-clear-queue", ButtonVariant::Secondary)
+                            .size(ButtonSize::Compact)
+                            .label(tr!("view.clear_queue"))
+                            .on_mouse_up(&theme, move |event, window, cx| clear(event, window, cx))
+                            .debug_selector(|| "transcript-clear-queue".to_string()),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+type ClearQueueHandler = Rc<dyn Fn(&gpui::MouseUpEvent, &mut Window, &mut App)>;
+
+pub(crate) struct QueuedRows {
+    pub previews: Vec<String>,
+    pub clear: ClearQueueHandler,
+}
+
 pub(crate) struct TranscriptView {
+    pub queued: Option<QueuedRows>,
     pub messages: Rc<RefCell<Vec<ChatMessage>>>,
     /// Cross-block text selection + the right-click copy menu.
     pub text_selection: TextSelectionState,
@@ -567,7 +629,7 @@ pub(crate) fn open_selection_menu_from_keyboard(
     let items = menu.items();
     menu.highlight
         .first(items.len(), |ix| items[ix].enabled(true, can_quote));
-    window.focus(&focus);
+    window.focus(&focus, cx);
     state.borrow_mut().menu = Some(menu);
     window.refresh();
     true
@@ -666,10 +728,10 @@ impl TextMenuItem {
 }
 
 /// Close the text menu and give focus back to whatever held it before.
-fn close_text_menu(state: &TextSelectionState, window: &mut Window) {
+fn close_text_menu(state: &TextSelectionState, window: &mut Window, cx: &mut App) {
     let restore = state.borrow_mut().menu.take().and_then(|menu| menu.restore);
     if let Some(restore) = restore {
-        window.focus(&restore);
+        window.focus(&restore, cx);
     }
     window.refresh();
 }
@@ -690,7 +752,7 @@ fn run_text_menu_item(
                 .and_then(|menu| menu.file.clone())
                 .zip(state.files.clone())
         };
-        close_text_menu(state, window);
+        close_text_menu(state, window, cx);
         if let Some((path, files)) = target {
             files(path, action, window, cx);
         }
@@ -713,7 +775,7 @@ fn run_text_menu_item(
         };
         // Close first: the menu hands focus back, then the composer takes it
         // for the new quote's comment.
-        close_text_menu(state, window);
+        close_text_menu(state, window, cx);
         if let Some((quote, source, opener)) = quote {
             opener(quote, source, window, cx);
         }
@@ -734,7 +796,7 @@ fn run_text_menu_item(
     if let Some(text) = text {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
-    close_text_menu(state, window);
+    close_text_menu(state, window, cx);
 }
 
 /// The keys the open text menu answers.
@@ -743,7 +805,7 @@ const TEXT_MENU_KEYS: [&str; 7] = ["escape", "up", "down", "home", "end", "enter
 /// Keys while the text menu is open. Disabled entries are skipped.
 fn text_menu_key(state: &TextSelectionState, key: &str, window: &mut Window, cx: &mut App) {
     if key == "escape" {
-        close_text_menu(state, window);
+        close_text_menu(state, window, cx);
         return;
     }
     let (has_selection, can_quote, items) = {
@@ -1692,6 +1754,7 @@ fn paint_link_mark(
     let _ = window.paint_svg(
         bounds,
         "icons/arrow-up-right.svg".into(),
+        None,
         TransformationMatrix::unit(),
         color,
         cx,
@@ -1780,14 +1843,6 @@ impl Element for SelectableText {
     }
 }
 
-impl IntoElement for SelectableText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 /// Register the transcript panel's mouse handlers: drag-select (cross-block),
 /// right-click menu, link clicks, and click-outside clearing. The canvas
 /// listener receives every window mouse event, so a drag that leaves the
@@ -1841,7 +1896,7 @@ fn register_text_selection(
                         .selected_message_ix()
                         .and_then(|ix| messages.borrow().get(ix).map(quote_source));
                     let file = state.borrow().file_at(event.position);
-                    window.focus(&focus);
+                    window.focus(&focus, cx);
                     state.borrow_mut().menu = Some(TextMenu {
                         position: event.position,
                         message_text,
@@ -1999,7 +2054,7 @@ fn text_selection_menu(menu: &TextMenu, state: TextSelectionState, theme: Theme)
             .w(px(220.))
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .dismiss_on_outside(move |_, window, _| close_text_menu(&dismiss, window))
+            .dismiss_on_outside(move |_, window, cx| close_text_menu(&dismiss, window, cx))
             .children(items),
         "anchored_popover_at-in-1",
         &theme,
@@ -2020,14 +2075,15 @@ fn selection_menu_item(
         .h(picker::entry_height(&theme))
         .flex_none()
         // The keyboard cursor reads as the pointer's hover.
-        .when(highlighted, |item| item.bg(theme.hover_wash()))
+        .lift(&theme, Lift::state(&theme).only_if(enabled))
+        .cursor(highlighted, theme.hover_wash())
         .text_color(if enabled {
             theme.text_secondary
         } else {
             theme.text_muted
         })
         .when(enabled, |item| {
-            item.cursor_pointer().hover_state(&theme).on_mouse_down(
+            item.cursor_pointer().on_mouse_down(
                 MouseButton::Left,
                 move |_, window, cx| {
                     on_click(window, cx);
@@ -2235,6 +2291,7 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
     // Devicons resolve once per frame: every file row in the list shares the
     // same Nerd Fonts family (or falls back to extension badges).
     let nerd = nerd_font_family(cx);
+    let queued = view.queued;
     let list_el =
         crate::ui::list::virtual_list(view.scroller.list_state_for_frame(), move |ix, _window, cx| {
             let live = streaming.get() == Some(ix);
@@ -2280,6 +2337,13 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
             // same centered column as every other row.
             if ix >= row_count {
                 let theme = *theme::get(cx);
+                let start =
+                    row_count + usize::from(awaiting_reply.get() || summary_files.is_some());
+                if let (Some(rows), Some(index)) = (&queued, ix.checked_sub(start)) {
+                    if index < rows.previews.len() {
+                        return queued_row(index, rows, theme);
+                    }
+                }
                 // The prompt is out; the answer has not started. Show the same live
                 // row the streaming turn will wear, so pressing Enter is answered by
                 // the transcript itself and not only by the composer's Stop button.
@@ -2527,6 +2591,14 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
     panel
 }
 
+/// Keep one extra tick on either side for partial rows and rounding.
+/// Spacer heights preserve the full scroll range without laying out every turn.
+fn visible_rail_ticks(count: usize, offset: Pixels, height: Pixels) -> std::ops::Range<usize> {
+    let first = (f32::from(offset) / NAVIGATION_RAIL_TURN_HEIGHT).floor() as usize;
+    let end = (f32::from(offset + height) / NAVIGATION_RAIL_TURN_HEIGHT).ceil() as usize;
+    first.saturating_sub(1).min(count)..end.saturating_add(1).min(count)
+}
+
 /// The conversation rail: ticks per user turn, vertically centered,
 /// capped at 80% of the viewport, wheel-scrollable with edge fades. Tick
 /// widths fan out around the *hovered* turn only; the active turn is the
@@ -2550,11 +2622,13 @@ fn render_navigation_rail(
     let content_height = px(user_turns.len() as f32 * NAVIGATION_RAIL_TURN_HEIGHT);
     let rail_height = content_height.min(viewport_height * NAVIGATION_RAIL_MAX_HEIGHT);
     let scrollable = content_height > rail_height + px(1.);
-    let scroll_offset = rail_scroll.offset().y;
+    // GPUI stores the content translation, negative as the reader scrolls down.
+    let max_offset = (content_height - rail_height).max(px(0.));
+    let mut scroll_offset = (-rail_scroll.offset().y).clamp(px(0.), max_offset);
 
     // Scroll the active tick into view whenever it changes.
     let active_pos =
-        active_turn.and_then(|ix| user_turns.iter().position(|candidate| *candidate == ix));
+        active_turn.and_then(|ix| user_turns.binary_search(&ix).ok());
     if scrollable {
         if let Some(pos) = active_pos {
             let top = px(pos as f32 * NAVIGATION_RAIL_TURN_HEIGHT);
@@ -2562,14 +2636,12 @@ fn render_navigation_rail(
             if rail_autoscroll.get() != Some(pos)
                 && (top < scroll_offset || top + pitch > visible_bottom)
             {
-                let target = (top + pitch / 2. - rail_height / 2.)
-                    .clamp(px(0.), content_height - rail_height);
-                rail_scroll.set_offset(point(px(0.), target));
+                scroll_offset = (top + pitch / 2. - rail_height / 2.).clamp(px(0.), max_offset);
+                rail_scroll.set_offset(point(px(0.), -scroll_offset));
             }
             rail_autoscroll.set(Some(pos));
         }
     }
-    let scroll_offset = rail_scroll.offset().y;
     let at_top = !scrollable || scroll_offset <= px(0.5);
     let at_bottom = !scrollable || scroll_offset >= content_height - rail_height - px(0.5);
 
@@ -2577,7 +2649,7 @@ fn render_navigation_rail(
     // hovered every tick rests at the 0.25 scale.
     let emphasized_turn = hovered.get();
     let emphasized_pos =
-        emphasized_turn.and_then(|ix| user_turns.iter().position(|candidate| *candidate == ix));
+        emphasized_turn.and_then(|ix| user_turns.binary_search(&ix).ok());
     // The card's position comes from the hovered tick; its text was snapshotted
     // by the caller for that one turn only.
     let hover_info = match (emphasized_pos, hover_info) {
@@ -2585,17 +2657,9 @@ fn render_navigation_rail(
         _ => None,
     };
 
-    let ticks: Vec<(usize, f32, Hsla)> = user_turns
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(turn_pos, user_ix)| {
-            let width =
-                crate::ui::rail::tick_width(emphasized_pos.map(|pos| pos.abs_diff(turn_pos)));
-            let prominent = emphasized_turn == Some(user_ix) || active_turn == Some(user_ix);
-            (user_ix, width, crate::ui::rail::tick_ink(prominent, &theme))
-        })
-        .collect();
+    let visible = visible_rail_ticks(user_turns.len(), scroll_offset, rail_height);
+    let before = pitch * visible.start as f32;
+    let after = pitch * (user_turns.len() - visible.end) as f32;
 
     let shell_hover = hovered.clone();
     // The ticks map consumes one clone of the hint cells; the hint card at
@@ -2618,7 +2682,12 @@ fn render_navigation_rail(
                 .track_scroll(&rail_scroll)
                 .flex()
                 .flex_col()
-                .children(ticks.into_iter().map(move |(user_ix, width, color)| {
+                .child(div().flex_none().h(before))
+                .children(visible.map(move |pos| {
+                    let user_ix = user_turns[pos];
+                    let width = crate::ui::rail::tick_width(emphasized_pos.map(|i| i.abs_diff(pos)));
+                    let prominent = emphasized_turn == Some(user_ix) || active_turn == Some(user_ix);
+                    let color = crate::ui::rail::tick_ink(prominent, &theme);
                     let scroller = scroller.clone();
                     let hover_state = hovered.clone();
                     let tick_hint_dismissed = tick_hint_dismissed.clone();
@@ -2668,7 +2737,8 @@ fn render_navigation_rail(
                             color,
                             &theme,
                         ))
-                })),
+                }))
+                .child(div().flex_none().h(after)),
         )
         .when(!at_top, |rail| rail.child(render_rail_fade(true, theme)))
         .when(!at_bottom, |rail| {
@@ -2948,7 +3018,7 @@ fn render_summary_card(row: &SummaryRow, paint: &RowPaint) -> AnyElement {
             header.rounded_b(inspector_inner_radius(&theme))
         })
         .cursor_pointer()
-        .hover_on_glass(&theme)
+        .lift(&theme, Lift::glass(&theme))
         .on_click({
             let expanded_turns = paint.expanded_turns.clone();
             let scroller = paint.scroller.clone();
@@ -2996,9 +3066,17 @@ fn render_summary_card(row: &SummaryRow, paint: &RowPaint) -> AnyElement {
         .overflow_hidden()
         .inspector_card(&theme, frosted_transcript_fill(theme))
         .child(header);
+    let arrival = fold_arrival(
+        format!("summary-caret-{ix}"),
+        expanded,
+        ix,
+        &paint.scroller,
+        &theme,
+    );
     if expanded {
         card = card.child(
             div()
+                .opacity(arrival)
                 .w_full()
                 .min_w_0()
                 .border_t_1()
@@ -3007,6 +3085,7 @@ fn render_summary_card(row: &SummaryRow, paint: &RowPaint) -> AnyElement {
                 .py(DynamicSpacing::Base08.px(&theme))
                 .child(render_prose(
                     &row.summary,
+                    LineBreaks::Markdown,
                     ix,
                     4096,
                     theme,
@@ -3079,9 +3158,8 @@ fn render_user_bubble(message: &ChatMessage, paint: &RowPaint, cx: &gpui::App) -
                             .border_color(theme.hairline())
                             .overflow_hidden()
                             .bg(theme.surface_elevated)
-                            .when(opener.is_some(), |tile| {
-                                tile.cursor_pointer().hover_border(&theme)
-                            })
+                            .when(opener.is_some(), |tile| tile.cursor_pointer())
+                            .lift(&theme, Lift::edge(&theme).only_if(opener.is_some()))
                             .child(
                                 img(ImageSource::Image(image.clone()))
                                     .size_full()
@@ -3100,6 +3178,7 @@ fn render_user_bubble(message: &ChatMessage, paint: &RowPaint, cx: &gpui::App) -
                 user_message_bubble(body, theme, Some(paint.table_breakout.column_width)).child(
                     render_prose(
                         body,
+                        LineBreaks::Typed,
                         ix,
                         0,
                         theme,
@@ -3212,12 +3291,16 @@ fn user_quote_card(
         .into_any_element()
 }
 
-fn user_message_bubble(body: &str, theme: Theme, column_width: Option<Pixels>) -> gpui::Div {
+pub(crate) fn user_message_bubble(
+    body: &str,
+    theme: Theme,
+    column_width: Option<Pixels>,
+) -> gpui::Div {
     div()
         // A definite width ensures wrapped text is measured at the bubble's
         // actual width, rather than the wider transcript column.
         .when(
-            parse_blocks_cached(body)
+            parse_blocks_cached(body, LineBreaks::Typed)
                 .iter()
                 .any(|block| matches!(block, Block::Code(..) | Block::Table { .. })),
             |bubble| match column_width {
@@ -3328,6 +3411,14 @@ fn render_assistant(message: &ChatMessage, paint: &RowPaint) -> impl IntoElement
         ));
     }
 
+    let turn_arrival = fold_arrival(
+        format!("turn-fold-caret-{ix}"),
+        paint.fold_open,
+        ix,
+        &paint.scroller,
+        &theme,
+    );
+
     // Every thought and tool call of the turn collects into ONE collapsible
     // activity group: a tool-heavy turn reads as a single summary line
     // ("Ran 2 commands · 3 file reads · 4 thoughts") that expands into all
@@ -3391,6 +3482,12 @@ fn render_assistant(message: &ChatMessage, paint: &RowPaint) -> impl IntoElement
                     .iter()
                     .any(|step| !step.thinking.is_empty() || !step.tools.is_empty());
                 if group_has_work {
+                    // Work the turn fold was hiding arrives with its chevron.
+                    let arrival = if before_answer && !paint.live {
+                        turn_arrival
+                    } else {
+                        1.
+                    };
                     content = content.child(render_activity_group(
                         ix,
                         0..group_end,
@@ -3413,7 +3510,8 @@ fn render_assistant(message: &ChatMessage, paint: &RowPaint) -> impl IntoElement
                         paint.image_opener.clone(),
                         paint.dock_opener.clone(),
                         paint.workspace.as_deref(),
-                    ));
+                    )
+                    .opacity(arrival));
                 }
             }
         }
@@ -3429,9 +3527,14 @@ fn render_assistant(message: &ChatMessage, paint: &RowPaint) -> impl IntoElement
                     .pt(DynamicSpacing::Base04.px(&theme))
                     .child(render_prose(
                         prose,
+                        LineBreaks::Markdown,
                         ix,
                         (step_ix as u64 + 1) * 4096,
-                        theme,
+                        if paint.live || message.error.is_some() {
+                            theme
+                        } else {
+                            theme.for_settled_answer()
+                        },
                         paint.copied_sections.clone(),
                         paint.expanded_blocks.clone(),
                         !paint.live,
@@ -3758,7 +3861,7 @@ fn render_activity_group(
     image_opener: Option<ImageOpener>,
     dock_opener: Option<DockOpener>,
     workspace: Option<&Path>,
-) -> impl IntoElement {
+) -> gpui::Div {
     let steps = &all_steps[range.clone()];
     let title = activity_title(steps, live);
     let any_failed = steps
@@ -3793,7 +3896,7 @@ fn render_activity_group(
             )
             .into_any_element(),
             ActivityGroupState::Failed => {
-                glyph("icons/stop.svg", IconSize::XSmall.px(&theme), theme.error)
+                glyph("icons/circle-x.svg", IconSize::XSmall.px(&theme), theme.error)
                     .into_any_element()
             }
         });
@@ -3808,7 +3911,7 @@ fn render_activity_group(
         // instead of a full-width band across the answer column.
         .items_start()
         .child({
-            // A quiet text control, not a framed chip: muted ink at rest, the
+            // A quiet text control, not a framed chip: muted when folded, the
             // shared hover wash under the pointer, and the same `›` disclosure
             // the rows inside use. `open(false)` keeps an expanded group from
             // holding a filled pill — the turned chevron and the rail below
@@ -3818,7 +3921,6 @@ fn render_activity_group(
                 ChipStyle::Quiet,
             )
             .shrink()
-            .subdued()
             .caret(false)
             .label(title)
             .trailing(disclosure_chevron(
@@ -3828,6 +3930,11 @@ fn render_activity_group(
                 theme.text_muted,
                 &theme,
             ));
+            let chip = if open && !live && !any_failed && !theme.wallpaper.active {
+                chip
+            } else {
+                chip.subdued()
+            };
             let chip = match state_glyph {
                 Some(state) => chip.leading(state),
                 None => chip,
@@ -3847,6 +3954,7 @@ fn render_activity_group(
             });
             ActivityToggleKeys {
                 focus_id: format!("activity-toggle-focus-{ix}-{}", key.1).into(),
+                reveal: None,
                 row: div()
                     .id(ElementId::NamedInteger(
                         "activity-toggle-keys".into(),
@@ -3855,13 +3963,22 @@ fn render_activity_group(
                     .debug_selector(move || format!("activity-toggle-keys-{ix}-{}", key.1))
                     .min_w_0()
                     .max_w_full()
+                    .lift(&theme, Lift::default())
                     .child(chip),
                 toggle,
             }
         });
 
+    let arrival = fold_arrival(
+        format!("activity-toggle-caret-{}-{}", ix, key.1),
+        open,
+        ix,
+        &scroller,
+        &theme,
+    );
     if open {
         let mut body = div()
+            .opacity(arrival)
             .w_full()
             .min_w_0()
             .ml(DynamicSpacing::Base06.px(&theme))
@@ -3874,7 +3991,13 @@ fn render_activity_group(
             // Flat rows sit close; the rail is the group, not the gaps.
             .gap(DynamicSpacing::Base04.px(&theme));
         let mut tool_base = tool_base;
+        // A shell run can cross work-only steps, but never a thought, an answer
+        // or a different tool. The commands keep their original flat keys.
+        let mut run: Option<gpui::Div> = None;
         for (step_ix, step) in steps.iter().enumerate() {
+            if !step.thinking.is_empty() || (step_ix > 0 && !steps[step_ix - 1].text.is_empty()) {
+                body = body.children(run.take());
+            }
             if !step.thinking.is_empty() {
                 let duration = step_thinking_duration(all_steps, range.start + step_ix);
                 // Only the turn's last step can still be streaming; earlier
@@ -3899,18 +4022,17 @@ fn render_activity_group(
                     thinking_detached.clone(),
                 ));
             }
-            body = body.children(step.tools.iter().enumerate().map(|(tool_ix, tool)| {
+            for (tool_ix, tool) in step.tools.iter().enumerate() {
                 let flat = tool_base + tool_ix;
-                // Only the turn's newest call can still be running; every
-                // earlier call is done and shows its check even while a
-                // later step streams.
                 let pulse = live && flat == last_tool;
-                // An explicit open wins; otherwise the reader's preference
-                // decides (a tool card has no run state of its own, so
-                // `follow_run` means closed — the pre-#80 behavior).
+                let shell = tool_command(tool).is_some();
                 let explicit_open = expanded_tools.borrow().contains(&(ix, flat));
-                let tool_open = explicit_open || agent_calls.open_by_default(false);
-                render_activity_card(
+                let closed = shell
+                    && expanded_sections
+                        .borrow()
+                        .contains(&(ix, flat, shell_output::CLOSED));
+                let tool_open = explicit_open || (!closed && agent_calls.open_by_default(false));
+                let row = render_activity_card(
                     tool,
                     pulse,
                     theme,
@@ -3926,11 +4048,28 @@ fn render_activity_group(
                     image_opener.clone(),
                     dock_opener.clone(),
                     workspace,
-                )
-            }));
+                );
+                if shell {
+                    let panel = match run.take() {
+                        Some(panel) => {
+                            panel.child(div().w_full().h(BORDER_WIDTH).bg(theme.hairline()))
+                        }
+                        None => div()
+                            .debug_selector(move || format!("shell-group-{ix}-{flat}"))
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .inspector_card(&theme, frosted_transcript_fill(theme)),
+                    };
+                    run = Some(panel.child(row));
+                } else {
+                    body = body.children(run.take()).child(row);
+                }
+            }
             tool_base += step.tools.len();
         }
-        group = group.child(body);
+        group = group.child(body.children(run));
     }
 
     group
@@ -4116,7 +4255,7 @@ fn render_thinking_body(
                 .cursor_pointer()
                 .text_size(TextSize::Default.px(&theme))
                 .line_height(theme.ui_px(17.))
-                .hover_ink(&theme)
+                .lift(&theme, Lift::ink(&theme))
                 .child(thought_icon)
                 .child(
                     div()
@@ -4132,8 +4271,10 @@ fn render_thinking_body(
                                 // Accent is a state: only the live thought.
                                 .text_color(if live {
                                     theme.accent_text
-                                } else {
+                                } else if collapsed {
                                     theme.text_secondary
+                                } else {
+                                    theme.text_primary
                                 })
                                 .child(label),
                         )
@@ -4177,9 +4318,17 @@ fn render_thinking_body(
                 toggle,
             )),
         ));
+    let arrival = fold_arrival(
+        format!("thought-caret-{}-{}", key.0, key.1),
+        !collapsed,
+        key.0,
+        &scroller,
+        &theme,
+    );
     if !collapsed {
         card = card.child(
             div()
+                .opacity(arrival)
                 // A stable id lets GPUI remember the scroll offset across
                 // re-renders (element-state keyed scrolling).
                 .id(ElementId::NamedInteger("thinking-scroll".into(), id))
@@ -4201,7 +4350,7 @@ fn render_thinking_body(
                 // the card is at its end, so hand the leftover wheel back to
                 // the transcript (a card too short to scroll forwards the
                 // whole delta, so the page still moves normally).
-                .on_scroll_wheel({
+                .on_scroll({
                     let handle = handle.clone();
                     let scroller = scroller.clone();
                     let thinking_detached = thinking_detached.clone();
@@ -4275,7 +4424,7 @@ fn chain_thinking_scroll(
     scroller: &MessageScrollerState,
     thinking_detached: &ThinkingDetached,
     key: (usize, usize),
-    event: &ScrollWheelEvent,
+    event: &ScrollEvent,
     line_height: Pixels,
     cx: &mut App,
 ) {
@@ -4287,7 +4436,7 @@ fn chain_thinking_scroll(
         return;
     }
     let offset = handle.offset();
-    let max = handle.max_offset().height;
+    let max = handle.max_offset().y;
     // The built-in listener already added `delta_y` without clamping, so the
     // pre-event offset is this event's offset minus the delta it applied.
     let previous = offset.y - delta_y;
@@ -4381,7 +4530,7 @@ fn render_ask_card(tool: &ToolCall, theme: Theme, key: (usize, usize)) -> AnyEle
         .line_height(BufferLineHeight::Standard.relative())
         .child(glyph(
             "icons/task.svg",
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_muted,
         ))
         .child(
@@ -4412,7 +4561,7 @@ fn render_ask_card(tool: &ToolCall, theme: Theme, key: (usize, usize)) -> AnyEle
         );
     } else if tool.failed {
         header = header.child(div().flex_1().flex().justify_end().child(glyph(
-            "icons/stop.svg",
+            "icons/circle-x.svg",
             IconSize::XSmall.px(&theme),
             theme.error,
         )));
@@ -4580,7 +4729,7 @@ type SubagentRowCloseFn = Rc<dyn Fn(&mut App) -> bool>;
 #[derive(IntoElement)]
 struct SubagentRowKeys {
     focus_id: SharedString,
-    row: gpui::Stateful<gpui::Div>,
+    row: Lifted,
     toggle: SubagentRowToggleFn,
     close: SubagentRowCloseFn,
 }
@@ -4630,7 +4779,8 @@ type ActivityToggleFn = Rc<dyn Fn(&mut App)>;
 #[derive(IntoElement)]
 struct ActivityToggleKeys {
     focus_id: SharedString,
-    row: gpui::Stateful<gpui::Div>,
+    reveal: Option<(Theme, f32)>,
+    row: Lifted,
     toggle: ActivityToggleFn,
 }
 
@@ -4638,6 +4788,7 @@ impl RenderOnce for ActivityToggleKeys {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let ActivityToggleKeys {
             focus_id,
+            reveal,
             row,
             toggle,
         } = self;
@@ -4647,24 +4798,38 @@ impl RenderOnce for ActivityToggleKeys {
             })
             .read(cx)
             .clone();
-        row.track_focus(&focus)
+        let row = row.track_focus(&focus)
             .key_context("ActivityToggle")
             // A click is pointer work: keep focus where the reader left it.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_action(move |_: &crate::ActivityToggle, _, cx| toggle(cx))
-            .relative()
+            .relative();
+        if let Some((theme, target)) = reveal {
+            let role = if target > 0. { Motion::Interaction } else { Motion::Layout };
+            crate::motion::state(
+                row.focus(|s| s.opacity(1.)),
+                format!("action-fade-{focus_id}"),
+                &theme,
+                role,
+                target,
+                |row, opacity| row.opacity(opacity),
+            )
+        } else {
+            row.into_any_element()
+        }
     }
 }
 
 /// `row` as an [`ActivityToggleKeys`] stop when it has something to fold;
 /// otherwise the plain row, which is no tab stop (nothing to activate).
 fn activity_keys(
-    row: gpui::Stateful<gpui::Div>,
+    row: Lifted,
     keys: Option<(SharedString, ActivityToggleFn)>,
 ) -> AnyElement {
     match keys {
         Some((focus_id, toggle)) => ActivityToggleKeys {
             focus_id,
+            reveal: None,
             row,
             toggle,
         }
@@ -4706,8 +4871,8 @@ pub(crate) fn subagent_status_mark(
         )
         .into_any_element(),
         Status::Done => glyph("icons/check.svg", size, theme.success).into_any_element(),
-        Status::Failed => glyph("icons/stop.svg", size, theme.error).into_any_element(),
-        Status::Aborted => glyph("icons/circle-x.svg", size, theme.text_muted).into_any_element(),
+        Status::Failed => glyph("icons/circle-x.svg", size, theme.error).into_any_element(),
+        Status::Aborted => glyph("icons/stop.svg", size, theme.text_muted).into_any_element(),
     }
 }
 
@@ -4819,7 +4984,7 @@ fn render_subagent_card(
             // The open child's row is the index to the log below it, so it
             // carries the selected fill (DESIGN.md §The State Contract).
             .when(open_child == Some(ix), |row| row.bg(theme.selected_wash()))
-            .hover_on_glass(&theme);
+            .lift(&theme, Lift::glass(&theme));
         // One activation, two consequences: open that child's log, and open
         // the card that holds it. Activating the open child closes both. The
         // pointer and the keyboard share this one path (§9.8).
@@ -4875,7 +5040,7 @@ fn render_subagent_card(
             child,
             pulse,
             ElementId::NamedInteger("subagent-spin".into(), id << 8 | ix as u64),
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme,
         );
         // A chain runs in order, so its rows carry their step number: the
@@ -4901,7 +5066,7 @@ fn render_subagent_card(
                 // chevron do: at most 40% of the row, truncated, with the full
                 // name in the child's log one click down.
                 div()
-                    .flex_shrink()
+                    .flex_shrink(1.)
                     .min_w_0()
                     .max_w(relative(0.4))
                     .truncate()
@@ -5099,7 +5264,7 @@ fn render_subagent_card(
             div()
                 .flex_none()
                 .font(crate::ui::style::text::num_font())
-                .child(elapsed),
+                .child(crate::ui::text::number("run-time", elapsed)),
         );
     }
     if matches!(run.mode, crate::subagent::Mode::Chain) && !run.children.is_empty() {
@@ -5128,15 +5293,25 @@ fn render_subagent_card(
         card = card.child(footer);
     }
 
+    // Every row's caret is asked, not only the open one's: a closed row is what
+    // the next log opened from it fades in from.
+    let arrivals: Vec<f32> = (0..children_len)
+        .map(|ix| {
+            fold_arrival(
+                format!("subagent-row-caret-{}-{}-{ix}", key.0, key.1),
+                open && open_child == Some(ix),
+                key.0,
+                &scroller,
+                &theme,
+            )
+        })
+        .collect();
     if open {
         if let Some(ix) = open_child {
-            card = card.child(render_subagent_detail(
-                run,
-                ix,
-                key,
-                copied_sections,
-                theme,
-            ));
+            card = card.child(
+                render_subagent_detail(run, ix, key, copied_sections, theme)
+                    .opacity(arrivals.get(ix).copied().unwrap_or(1.)),
+            );
         }
     }
 
@@ -5439,11 +5614,11 @@ pub(crate) fn render_subagent_panel(
             theme.success,
         ),
         Status::Failed => (
-            glyph("icons/stop.svg", IconSize::Medium.px(&theme), theme.error).into_any_element(),
+            glyph("icons/circle-x.svg", IconSize::Medium.px(&theme), theme.error).into_any_element(),
             theme.error,
         ),
         Status::Aborted => (
-            glyph("icons/circle-x.svg", IconSize::Medium.px(&theme), theme.text_muted)
+            glyph("icons/stop.svg", IconSize::Medium.px(&theme), theme.text_muted)
                 .into_any_element(),
             theme.text_muted,
         ),
@@ -5774,7 +5949,7 @@ fn render_subagent_detail(
     key: (usize, usize),
     copied_sections: CopiedSections,
     theme: Theme,
-) -> impl IntoElement {
+) -> gpui::Div {
     let mut body = div()
         .w_full()
         .min_w_0()
@@ -6105,8 +6280,8 @@ fn subagent_report_section(
         // wash fades in under the pointer, and once copied the success tint
         // holds through the hover instead of fighting it.
         let copied_wash = theme.success.opacity(0.10);
-        let copy = crate::motion::hover(
-            press(copy),
+        let copy = crate::motion::fade(
+            copy,
             format!("copy-subagent-report-{}-{}-{section}", key.0, key.1),
             &theme,
             if copied {
@@ -6114,7 +6289,8 @@ fn subagent_report_section(
             } else {
                 Hover::wash_in(theme.overlay_strong)
             },
-        );
+        )
+        .pressed();
         let mut section_el = div()
             .w_full()
             .min_w_0()
@@ -6132,6 +6308,8 @@ fn subagent_report_section(
             )
             .child(div().w_full().min_w_0().child(render_markdown_document(
                 &cap_chars(report, DETAIL_TEXT_CAP),
+                key.0,
+                section as u64,
                 theme,
             )));
         // The card keeps the whole report; the parent model got a prefix.
@@ -6152,6 +6330,60 @@ fn subagent_report_section(
 /// `4 KiB`, rounded up so a report a byte over the cap never reads as equal.
 fn format_kib(bytes: usize) -> String {
     format!("{} KiB", bytes.div_ceil(1024))
+}
+
+/// The detail mounts or unmounts at its final height on the toggle. Only the
+/// header's fixed-size glyph travels, so a virtualized message needs no further
+/// remeasurement and a closing detail cannot cover the next command.
+#[derive(IntoElement)]
+struct CommandChevron {
+    id: SharedString,
+    open: bool,
+    size: Pixels,
+    color: Hsla,
+    duration: Duration,
+}
+
+impl CommandChevron {
+    fn frame(
+        &self,
+        previous: Option<crate::motion::transition::Transition>,
+        now: Instant,
+    ) -> crate::motion::transition::Transition {
+        use crate::motion::transition::Transition;
+
+        let target = if self.open { 1. } else { 0. };
+        let mut turn = previous.unwrap_or_else(|| {
+            Transition::settled(target, now).easing(Motion::Layout.easing())
+        });
+        if self.duration.is_zero() || turn.to() != target {
+            turn.retarget(target, self.duration, now);
+        }
+        turn
+    }
+}
+
+impl RenderOnce for CommandChevron {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Keyed state lasts only while mounted. A remount starts settled, and
+        // streamed output does not restart a turn already in progress.
+        let state = window.use_keyed_state(ElementId::Name(self.id.clone()), cx, |_, _| {
+            Cell::new(None)
+        });
+        let now = Instant::now();
+        let turn = self.frame(state.read(cx).get(), now);
+        state.read(cx).set(Some(turn));
+        if !turn.is_done(now) {
+            window.request_animation_frame();
+        }
+        let angle = std::f32::consts::FRAC_PI_2 * turn.value_at(now);
+        gpui::svg()
+            .path("icons/chevron-right.svg")
+            .flex_none()
+            .size(self.size)
+            .text_color(self.color)
+            .with_transformation(gpui::Transformation::rotate(gpui::radians(angle)))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6256,15 +6488,25 @@ fn render_activity_card(
     // the rounded border. The first and last children carry the card's own
     // radius instead.
     let detail_shown = tool_open && has_detail;
-    // An open command card reads its full command in the detail, so the
-    // header leaves its truncated preview out.
-    let command_in_detail = is_command && detail_shown;
-    let header_is_only_child = !detail_shown && !tool.failed;
+    let purpose = shell_purpose::caption(tool);
+    let completed = is_command && !tool.failed && !pulse && tool.output.is_some();
+    let error_strip = tool.failed && !is_command;
+    let header_is_only_child = !detail_shown && !error_strip;
     let toggle: ActivityToggleFn = Rc::new({
         let scroller = scroller.clone();
+        let sections = expanded_sections.clone();
         move |cx| {
             let mut open = expanded_tools.borrow_mut();
-            if !open.remove(&key) {
+            if is_command {
+                let closed = (key.0, key.1, shell_output::CLOSED);
+                if tool_open {
+                    open.remove(&key);
+                    sections.borrow_mut().insert(closed);
+                } else {
+                    sections.borrow_mut().remove(&closed);
+                    open.insert(key);
+                }
+            } else if !open.remove(&key) {
                 open.insert(key);
             }
             drop(open);
@@ -6285,14 +6527,14 @@ fn render_activity_card(
         .w_full()
         .min_w_0()
         .overflow_hidden()
-        .map(|card| {
+        .when(!is_command, |card| {
             if carded {
                 card.inspector_card(&theme, frosted_transcript_fill(theme))
             } else {
                 flat_activity_row(card, &theme)
             }
         })
-        .inspector_lift(&theme, detail_shown)
+        .inspector_lift(&theme, detail_shown && !is_command)
         .child(activity_keys(
             div()
                 .id(ElementId::NamedInteger(
@@ -6316,53 +6558,58 @@ fn render_activity_card(
                     row.rounded_b(inspector_inner_radius(&theme))
                 })
                 .when(has_detail, |row| row.cursor_pointer())
-                .hover_on_glass(&theme)
-                .child(activity_glyph(icon, tone, &theme))
-                .child(
-                    div()
-                        .flex_none()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_secondary)
-                        .child(action),
-                )
-                // Open, a command card shows the full command as the first
-                // line of its detail; repeating a truncated copy in the
-                // header only doubled it. The spacer keeps the chevron put.
-                .when(command_in_detail, |row| row.child(div().flex_1().min_w_0()))
-                .when(!detail.is_empty() && !command_in_detail, |row| {
-                    if is_command {
-                        // Terminal preview: a muted prompt sigil then the
-                        // command in the code face, in one settled ink. A
-                        // folded row is an index line; syntax color belongs
-                        // to the open detail, where the command is read —
-                        // across a long turn it outshouted the answer.
-                        row.child(
-                            div()
+                .lift(&theme, Lift::glass(&theme))
+                .when(is_command, |row| {
+                    let mut row = row
+                        .h(DynamicSpacing::Base40.px(&theme))
+                        .px(DynamicSpacing::Base12.px(&theme))
+                        .gap(DynamicSpacing::Base04.px(&theme))
+                        .text_color(theme.text_secondary);
+                    let title = div().min_w_0().truncate();
+                    if let Some(caption) = purpose {
+                        let hint = if completed {
+                            format!("{} · {caption}", tr!("transcript.shell_completed"))
+                        } else {
+                            caption.clone()
+                        };
+                        row = row.tip(hint);
+                        row = row.child(
+                            title
+                                .debug_selector(move || {
+                                    format!("shell-purpose-{}-{}", key.0, key.1)
+                                })
+                                .child(caption),
+                        );
+                    } else if detail_shown {
+                        row = row.child(title.child(action.clone()));
+                    } else {
+                        row = row.child(
+                            title
                                 .debug_selector(move || {
                                     format!("tool-command-preview-{}-{}", key.0, key.1)
                                 })
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .flex()
-                                .items_center()
-                                .gap(DynamicSpacing::Base06.px(&theme))
                                 .font_family(theme::code_font_family())
                                 .text_size(theme.code_px(12.))
-                                .child(div().flex_none().text_color(theme.text_muted).child("$"))
-                                .child(
-                                    // `truncate` ellipsizes at the painted
-                                    // width; gpui shapes styled runs through
-                                    // the same `truncate_line`.
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(theme.text_secondary)
-                                        .child(detail),
-                                ),
-                        )
-                    } else if let Some(url) = tool_url(tool) {
+                                .child(format!("$ {detail}")),
+                        );
+                    }
+                    row
+                })
+                .when(!is_command, |row| {
+                    row.child(activity_glyph(icon, tone, &theme)).child(
+                        div()
+                            .flex_none()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if carded {
+                                theme.text_primary
+                            } else {
+                                theme.text_secondary
+                            })
+                            .child(action),
+                    )
+                })
+                .when(!detail.is_empty() && !is_command, |row| {
+                    if let Some(url) = tool_url(tool) {
                         // A fetch tool's preview is the URL itself: a link
                         // that opens the browser without toggling the card
                         // (the row's own click expands the detail).
@@ -6394,7 +6641,7 @@ fn render_activity_card(
                                 path,
                                 dark,
                                 nerd,
-                                IconSize::Small.px(&theme),
+                                IconSize::Medium.px(&theme),
                                 file_badge(path, theme),
                             ));
                         }
@@ -6414,7 +6661,11 @@ fn render_activity_card(
                                         div()
                                             .flex_none()
                                             .font(crate::ui::style::text::num_font())
-                                            .text_color(theme.text_muted)
+                                            .text_color(if !pulse && !tool.failed && !theme.wallpaper.active {
+                                                theme.text_secondary
+                                            } else {
+                                                theme.text_muted
+                                            })
                                             .child(range),
                                     )
                                 }),
@@ -6480,28 +6731,39 @@ fn render_activity_card(
                         theme,
                     ))
                 })
-                // Only the exception is marked: a running spinner or a failure.
-                // A check on every settled call said nothing ten times a turn.
-                .when(tool.failed, |row| {
+                .when(is_command && tool.failed, |row| {
+                    row.child(shell_output::status(tool, key, theme))
+                })
+                .when(error_strip, |row| {
                     row.child(glyph(
-                        "icons/stop.svg",
+                        "icons/circle-x.svg",
                         IconSize::XSmall.px(&theme),
                         theme.error,
                     ))
                 })
                 // Always drawn, so the row height is stable either way; with no
                 // detail it is simply invisible.
-                .child(disclosure_chevron(
-                    format!("activity-card-caret-{}-{}", key.0, key.1),
-                    has_detail && tool_open,
-                    IconSize::XSmall.px(&theme),
-                    if has_detail {
+                .child({
+                    let id = format!("activity-card-caret-{}-{}", key.0, key.1);
+                    let size = IconSize::XSmall.px(&theme);
+                    let color = if has_detail {
                         theme.text_muted
                     } else {
                         theme.text_muted.opacity(0.)
-                    },
-                    &theme,
-                )),
+                    };
+                    if is_command {
+                        CommandChevron {
+                            id: id.into(),
+                            open: detail_shown,
+                            size,
+                            color,
+                            duration: Motion::Layout.duration(&theme),
+                        }
+                        .into_any_element()
+                    } else {
+                        disclosure_chevron(id, detail_shown, size, color, &theme)
+                    }
+                }),
             has_detail.then(|| {
                 (
                     SharedString::from(format!("tool-toggle-focus-{}-{}", key.0, key.1)),
@@ -6509,22 +6771,33 @@ fn render_activity_card(
                 )
             }),
         ));
-    // A failed run carries its first error line right on the card — the
-    // fact a user scanning the turn needs, without opening the detail.
-    if tool.failed {
+    // Mixed shell output often starts with ordinary stdout, not a diagnostic.
+    if error_strip {
         card = card.child(render_tool_error_strip(tool, !detail_shown, theme));
     }
-    if tool_open && has_detail {
-        card = card.child(render_tool_detail(
-            tool,
-            key,
-            copied_sections,
-            hovered_sections,
-            expanded_sections,
-            scroller.clone(),
-            theme,
-            image_opener,
-        ));
+    // A command's chevron keeps its own clock (`CommandChevron`), which outlasts
+    // this one and so drives its frames too.
+    let arrival = fold_arrival(
+        format!("activity-card-caret-{}-{}", key.0, key.1),
+        detail_shown,
+        key.0,
+        &scroller,
+        &theme,
+    );
+    if detail_shown {
+        card = card.child(
+            render_tool_detail(
+                tool,
+                key,
+                copied_sections,
+                hovered_sections,
+                expanded_sections,
+                scroller.clone(),
+                theme,
+                image_opener,
+            )
+            .opacity(arrival),
+        );
     }
     card.into_any_element()
 }
@@ -6598,7 +6871,7 @@ fn render_tool_error_strip(tool: &ToolCall, round_bottom: bool, theme: Theme) ->
         .gap(DynamicSpacing::Base06.px(&theme))
         .flex_none()
         .child(glyph(
-            "icons/stop.svg",
+            "icons/circle-x.svg",
             IconSize::XSmall.px(&theme),
             theme.error,
         ))
@@ -6628,7 +6901,7 @@ fn render_tool_detail(
     scroller: MessageScrollerState,
     theme: Theme,
     image_opener: Option<ImageOpener>,
-) -> impl IntoElement {
+) -> gpui::Div {
     // An edit/write tool shows its change as an inline diff — the arguments
     // JSON would just be the same text, unread. Everything else: a command
     // tool shows its shell command as terminal input, and the rest show the
@@ -6640,11 +6913,11 @@ fn render_tool_detail(
     let listing = read_listing(tool);
     // A shell command's output is terminal text: one row per line, scrolled
     // sideways rather than wrapped, with grep-style locations dimmed.
-    let command_output = tool_command(tool).is_some();
-    let first = match tool_command(tool) {
+    let command = tool_command(tool);
+    let first = match command {
         Some(command) => Some((
             tr!("transcript.command"),
-            command,
+            command.to_owned(),
             Some(highlight::Lang::Shell),
             true,
         )),
@@ -6680,7 +6953,10 @@ fn render_tool_detail(
         None => output.as_ref().map(|output| {
             (
                 tr!("transcript.output"),
-                display_value_capped(output, OUTPUT_TEXT_CAP),
+                match (command.as_ref(), output) {
+                    (Some(_), Value::String(text)) => text.clone(),
+                    _ => display_value_capped(output, OUTPUT_TEXT_CAP),
+                },
                 section_lang(Some(output)),
                 false,
             )
@@ -6719,36 +6995,28 @@ fn render_tool_detail(
         );
     }
     if has_sections {
-        // One recessed terminal surface holds every section, divided by a
-        // hairline: a command reads top-to-bottom — input, then output — the
-        // way a shell transcript does, instead of two blocks whose only
-        // boundary is a gap. The surface is a code plane (`code_bg`), the
-        // same treatment a markdown code block takes.
-        // On glass the plane takes the card tint instead of covering the
-        // card's frost with an opaque slab; the card already blurs the
-        // backdrop, so it adds no second blur.
-        let mut surface = div()
-            .w_full()
-            .min_w_0()
-            // A recessed well, not a second faint layer of glass: the code
-            // face holds its contrast over any wallpaper or workbench. On the
-            // page glass the column and the card already carry most of that
-            // coverage, so the well tops it up instead of stacking a slab.
-            .bg(transcript_well_fill(theme))
-            .flex()
-            .flex_col()
-            // The surface is always the card's last child, so it carries the
-            // card's bottom radius (gpui clips children to a rectangle).
-            .when(images.is_empty(), |s| s.rounded_b(inspector_inner_radius(&theme)))
-            // Without a diff above it, the surface owns the rule that
-            // separates it from the card header.
-            .when(diff.is_none(), |s| {
-                s.border_t_1().border_color(theme.hairline())
-            });
+        // Shell input gets its own inset well. Output sits directly on the
+        // shared panel; other tools keep their recessed section surface.
+        let mut surface = div().w_full().min_w_0().flex().flex_col();
+        if command.is_some() {
+            surface = surface
+                .px(DynamicSpacing::Base12.px(&theme))
+                .pb(DynamicSpacing::Base08.px(&theme))
+                .gap(DynamicSpacing::Base08.px(&theme));
+        } else {
+            surface = surface
+                .bg(transcript_well_fill(theme))
+                .when(images.is_empty(), |s| {
+                    s.rounded_b(inspector_inner_radius(&theme))
+                })
+                .when(diff.is_none(), |s| {
+                    s.border_t_1().border_color(theme.hairline())
+                });
+        }
         for (section_ix, (section, label, content, lang, prompt)) in
             sections.into_iter().enumerate()
         {
-            if section_ix > 0 {
+            if section_ix > 0 && command.is_none() {
                 surface =
                     surface.child(div().w_full().h(BORDER_WIDTH).flex_none().bg(theme.hairline()));
             }
@@ -6759,7 +7027,7 @@ fn render_tool_detail(
                 content,
                 lang,
                 prompt,
-                command_output && section == 1,
+                command.filter(|_| section == 1),
                 listing.clone().filter(|_| section == 1),
                 copied_sections.clone(),
                 hovered_sections.clone(),
@@ -6894,7 +7162,7 @@ fn render_detail_section(
     content: String,
     lang: Option<highlight::Lang>,
     prompt: bool,
-    command_output: bool,
+    command: Option<&str>,
     listing: Option<Rc<ReadListing>>,
     copied_sections: CopiedSections,
     hovered_sections: HoveredSections,
@@ -6909,7 +7177,8 @@ fn render_detail_section(
     let first_line = listing.as_ref().map(|listing| listing.first_line);
     // The command is bare as well: its `$` prompt already says what it is,
     // so a "Command" label row only spent a line above it.
-    let bare = listing.is_some() || prompt;
+    let shell = prompt || command.is_some();
+    let bare = listing.is_some() || shell;
     let hover = hovered_sections
         .borrow()
         .get(&hover_key)
@@ -6922,9 +7191,30 @@ fn render_detail_section(
     let copy_content = listing
         .as_ref()
         .map_or_else(|| content.clone(), |listing| listing.code.clone());
-    // Tall sections (a test run's log, a big edit's arguments) collapse to a
-    // prefix preview; the toggle remeasures the row. Copy always carries the
-    // full captured text, folded or not.
+    // Keep copy independent of display formatting and local paint limits.
+    let raw = command.is_some()
+        && expanded_sections
+            .borrow()
+            .contains(&(key.0, key.1, shell_output::RAW));
+    let clipped = command.is_some() && content.len() > OUTPUT_TEXT_CAP;
+    let (content, lang) = if let Some(cmd) = command {
+        let text = if clipped {
+            // A build's final diagnostic matters as much as the start of its log.
+            let half = OUTPUT_TEXT_CAP / 2;
+            let start = content.floor_char_boundary(half);
+            let end = content.ceil_char_boundary(content.len() - half);
+            format!("{}\n…\n{}", &content[..start], &content[end..])
+        } else {
+            content
+        };
+        if raw {
+            (text, None)
+        } else {
+            shell_output::presentation(cmd, &text, lang)
+        }
+    } else {
+        (content, lang)
+    };
     let lines: Vec<&str> = content.split('\n').collect();
     let line_count = lines.len();
     let foldable = lines.len() > OUTPUT_COLLAPSE_LINES;
@@ -6932,14 +7222,23 @@ fn render_detail_section(
         && expanded_sections
             .borrow()
             .contains(&(key.0, key.1, section));
-    let visible: &[&str] = if foldable && !expanded {
-        &lines[..OUTPUT_PREVIEW_LINES]
-    } else if lines.len() > OUTPUT_EXPANDED_PAINT_LINES {
-        &lines[..OUTPUT_EXPANDED_PAINT_LINES]
+    let limit = if foldable && !expanded {
+        OUTPUT_PREVIEW_LINES
     } else {
-        &lines
+        OUTPUT_EXPANDED_PAINT_LINES
     };
-    let paint_clipped = expanded && lines.len() > OUTPUT_EXPANDED_PAINT_LINES;
+    let paint_clipped = expanded && line_count > limit && command.is_none();
+    let arrival = fold_arrival(
+        format!("section-fold-caret-{}-{}-{section}", key.0, key.1),
+        expanded,
+        key.0,
+        &scroller,
+        &theme,
+    );
+    let summary = command
+        .filter(|_| !raw && !clipped)
+        .and_then(|cmd| shell_output::summary(cmd, &lines))
+        .or_else(|| (line_count > 1).then(|| tr!("transcript.line_count", count = line_count)));
 
     // The copy affordance is quiet at rest and brightens while the pointer is
     // over this section. Copy/Copied share a stable seed: a hover generation
@@ -6975,24 +7274,23 @@ fn render_detail_section(
     // and trip its delta assertion, so the animation element is never mounted.
     // The copied confirmation is a swap, not a fade, so it never animates.
     let animate_copy = !copied && !copy_role.duration(&theme).is_zero();
-    let copy_icon = div().flex_none().child(glyph(
-        if copied {
-            "icons/check.svg"
-        } else {
-            "icons/copy.svg"
-        },
-        ButtonSize::Default.icon_size().px(&theme),
-        if copied {
-            theme.success
-        } else {
-            theme.text_muted
-        },
-    ));
-    let copy_icon: AnyElement = if animate_copy {
+    // Crossfade within a fixed icon slot. Shell actions fade at their
+    // focusable parent, never twice via a second inner opacity animation.
+    let size = ButtonSize::Default.icon_size().px(&theme);
+    let copy_icon = copy_confirm_icon(
+        format!("copy-confirm-{}-{}-{section}", key.0, key.1),
+        copied,
+        size,
+        theme,
+    );
+    let copy_icon = div().flex_none().child(copy_icon);
+    let copy_icon: AnyElement = if shell {
+        copy_icon.into_any_element()
+    } else if animate_copy {
         copy_icon
             .with_animation(
                 ElementId::NamedInteger("copy-section-icon".into(), copy_seed as u64),
-                Animation::new(copy_role.duration(&theme)),
+                Animation::new(copy_role.duration(&theme)).with_easing(copy_role.easing()),
                 move |icon, delta| icon.opacity(icon_from + (icon_to - icon_from) * delta),
             )
             .into_any_element()
@@ -7019,13 +7317,21 @@ fn render_detail_section(
         copy_label
             .with_animation(
                 ElementId::NamedInteger("copy-section-label".into(), copy_seed as u64),
-                Animation::new(copy_role.duration(&theme)),
+                Animation::new(copy_role.duration(&theme)).with_easing(copy_role.easing()),
                 move |label, delta| label.opacity(label_from + (label_to - label_from) * delta),
             )
             .into_any_element()
     } else {
         copy_label.opacity(label_to).into_any_element()
     };
+    let copy_action: ActivityToggleFn = Rc::new(move |cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(copy_content.clone()));
+        copied_sections
+            .borrow_mut()
+            .insert(hover_key, Instant::now());
+        cx.refresh_windows();
+    });
+    let click_copy = copy_action.clone();
     let copied_wash = theme.success.opacity(0.10);
     // Bespoke: the copied acknowledgement owns this button's hover (the
     // success tint holds through it), which `IconButton` does not model.
@@ -7045,13 +7351,7 @@ fn render_detail_section(
     .cursor_pointer()
     .when(copied, |button| button.bg(copied_wash))
     .child(copy_icon)
-    .on_click(move |_, _, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(copy_content.clone()));
-        copied_sections
-            .borrow_mut()
-            .insert((key.0, key.1, section), Instant::now());
-        cx.refresh_windows();
-    });
+    .on_click(move |_, _, cx| click_copy(cx));
     // The acknowledgement wash is the button's own state, so the hover fades
     // the glass in at rest and holds the tint once copied; the press is the
     // shared dim rather than a second fill that would fight the fade.
@@ -7060,12 +7360,13 @@ fn render_detail_section(
     } else {
         Hover::wash_in(theme.overlay_strong)
     };
-    let copy_button = crate::motion::hover(
-        press(copy_button),
+    let copy_button = crate::motion::fade(
+        copy_button,
         format!("copy-section-{}-{}-{section}", key.0, key.1),
         &theme,
         hover,
-    );
+    )
+    .pressed();
     // The label sits in the row's flow, not floated over it: a long
     // (translated) section label truncates before it instead of running
     // underneath. Its slot is reserved at rest, so the fade never shifts
@@ -7076,8 +7377,33 @@ fn render_detail_section(
         .flex()
         .items_center()
         .gap(DynamicSpacing::Base06.px(&theme))
-        .child(copy_label)
-        .child(copy_button);
+        .when(!shell, |row| row.child(copy_label))
+        .when(command.is_some(), |row| {
+            // The view switch and Copy stay in the reserved right inset.
+            row.child(shell_output::mode_switch(
+                key,
+                raw,
+                expanded_sections.clone(),
+                scroller.clone(),
+                theme,
+                label_to,
+                summary.as_deref(),
+            ))
+        })
+        .child(if shell {
+            let id = SharedString::from(format!("shell-copy-{}-{}-{section}", key.0, key.1));
+            ActivityToggleKeys {
+                row: div()
+                    .id(id.clone())
+                    .lift(&theme, Lift::default())
+                    .child(copy_button),
+                focus_id: id,
+                reveal: Some((theme, label_to)),
+                toggle: copy_action,
+            }.into_any_element()
+        } else {
+            copy_button.into_any_element()
+        });
     let hovered_sections_for_event = hovered_sections.clone();
     let mut section_hasher = DefaultHasher::new();
     hover_key.hash(&mut section_hasher);
@@ -7102,6 +7428,18 @@ fn render_detail_section(
         .min_w_0()
         .flex()
         .flex_col()
+        .when(prompt, |card| {
+            card.rounded(Radius::Large.px(&theme))
+                .bg(transcript_well_fill(theme))
+        })
+        .when(clipped, |card| {
+            card.child(
+                div()
+                    .text_color(theme.warning)
+                    .text_size(TextSize::XSmall.px(&theme))
+                    .child(tr!("transcript.truncated")),
+            )
+        })
         .map(|card| {
             if bare {
                 // Floated over the code's top-right corner; the body keeps
@@ -7118,55 +7456,63 @@ fn render_detail_section(
                 // with the copy control pinned right so every section's
                 // action shares one axis.
                 card.child(
-            div()
-                .w_full()
-                .min_w_0()
-                .h(ButtonSize::Default.height(&theme))
-                .px(DynamicSpacing::Base12.px(&theme))
-                .flex()
-                .items_center()
-                .gap(DynamicSpacing::Base08.px(&theme))
-                .child(
                     div()
-                        .debug_selector(move || {
-                            format!("tool-section-label-{}-{}-{section}", key.0, key.1)
-                        })
+                        .w_full()
                         .min_w_0()
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(TextSize::Small.px(&theme))
-                        .line_height(theme.ui_px(15.))
-                        .text_color(theme.text_muted)
-                        .child(label.to_string()),
-                )
-                // How much the section holds, before anyone expands it: the
-                // payload's own line count, in tabular figures.
-                .when(line_count > 1, |row| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .font(crate::ui::style::text::num_font())
-                            .text_size(TextSize::XSmall.px(&theme))
-                            .line_height(theme.ui_px(15.))
-                            .text_color(theme.text_muted)
-                            .child(tr!("transcript.line_count", count = line_count)),
-                    )
-                })
-                .child(div().flex_1().min_w_0())
-                .child(copy_control),
+                        .h(ButtonSize::Default.height(&theme))
+                        .px(DynamicSpacing::Base12.px(&theme))
+                        .flex()
+                        .items_center()
+                        .gap(DynamicSpacing::Base08.px(&theme))
+                        .child(
+                            div()
+                                .debug_selector(move || {
+                                    format!("tool-section-label-{}-{}-{section}", key.0, key.1)
+                                })
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(TextSize::Small.px(&theme))
+                                .line_height(theme.ui_px(15.))
+                                .text_color(theme.text_muted)
+                                .child(label.to_string()),
                         )
+                        // How much the section holds, before anyone expands it: the
+                        // payload's own line count, in tabular figures.
+                        .when_some(summary, |row, summary| {
+                            row.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font(crate::ui::style::text::num_font())
+                                    .text_size(TextSize::XSmall.px(&theme))
+                                    .line_height(theme.ui_px(15.))
+                                    .text_color(theme.text_muted)
+                                    .child(summary),
+                            )
+                        })
+                        .child(div().flex_1().min_w_0())
+                        .child(copy_control),
+                )
             }
         })
         .child(
             div()
                 .w_full()
                 .min_w_0()
-                .px(DynamicSpacing::Base12.px(&theme))
+                .when(command.is_none(), |row| {
+                    row.px(DynamicSpacing::Base12.px(&theme))
+                })
                 .pb(DynamicSpacing::Base08.px(&theme))
                 .when(bare, |row| {
-                    row.pt(DynamicSpacing::Base08.px(&theme)).pr(
-                        ButtonSize::Default.height(&theme) + DynamicSpacing::Base12.px(&theme),
-                    )
+                    let inset =
+                        ButtonSize::Default.height(&theme) + DynamicSpacing::Base12.px(&theme);
+                    row.pt(DynamicSpacing::Base08.px(&theme))
+                        .pr(if command.is_some() {
+                            inset + inset
+                        } else {
+                            inset
+                        })
                 })
                 .flex()
                 .items_start()
@@ -7184,10 +7530,13 @@ fn render_detail_section(
                 })
                 .child(render_detail_body(
                     &content,
-                    visible,
+                    &lines,
+                    limit,
                     lang,
                     first_line,
-                    command_output,
+                    command,
+                    raw,
+                    arrival,
                     key,
                     section,
                     theme,
@@ -7197,6 +7546,8 @@ fn render_detail_section(
         let total = lines.len();
         let toggle_label = if expanded {
             tr!("transcript.show_less")
+        } else if command.is_some() && total > OUTPUT_EXPANDED_PAINT_LINES {
+            tr!("explorer.expand")
         } else {
             // The key's placeholder is `%{count}` — binding `total` left the
             // literal `%{count}` printed in the fold label.
@@ -7254,42 +7605,51 @@ fn render_detail_section(
     }
 }
 
-/// Highlighted, wrapping tool text: one line per row so a long command or
-/// blob wraps inside the card rather than forcing it wide. `visible` is the
-/// prefix slice actually painted (collapse preview / paint cap); token
-/// ranges index lines absolutely, and a prefix slice keeps them aligned.
+/// The lines a folded tool section shows: the first ones, or for a command the
+/// two ends of its output with the middle skipped.
+fn previewed_lines(total: usize, command: bool) -> [Range<usize>; 2] {
+    let shown = total.min(OUTPUT_PREVIEW_LINES);
+    let head = if command && total > shown {
+        shown / 2
+    } else {
+        shown
+    };
+    [0..head, total - (shown - head)..total]
+}
+
+/// Preserve absolute token indices when a shell preview skips the middle.
 #[allow(clippy::too_many_arguments)]
 fn render_detail_body(
     content: &str,
-    visible: &[&str],
+    lines: &[&str],
+    limit: usize,
     lang: Option<highlight::Lang>,
     first_line: Option<usize>,
-    command_output: bool,
+    command: Option<&str>,
+    raw: bool,
+    arrival: f32,
     key: (usize, usize),
     section: u8,
     theme: Theme,
 ) -> AnyElement {
-    let tokens = match lang {
-        Some(lang) => Some(highlight::tokenize_cached(lang, content)),
-        // Plain command output: a `path:line:` location (grep, rg, compiler
-        // diagnostics) takes the comment ink, so the matched text leads.
-        None if command_output => Some(Rc::new(
-            visible
-                .iter()
-                .map(|line| {
-                    location_prefix_len(line)
-                        .map(|len| {
-                            vec![Token {
-                                range: 0..len,
-                                class: TokenClass::Comment,
-                            }]
-                        })
-                        .unwrap_or_default()
-                })
-                .collect::<Vec<_>>(),
-        )),
-        None => None,
+    // The lines the folded preview was already showing hold still; only the
+    // ones "Show all" adds fade in.
+    let previewed = previewed_lines(lines.len(), command.is_some());
+    let line_arrival = move |source: usize| {
+        if previewed.iter().any(|shown| shown.contains(&source)) {
+            1.
+        } else {
+            arrival
+        }
     };
+    let tokens = lang.map(|lang| highlight::tokenize_cached(lang, content));
+    let hidden = if command.is_some() {
+        lines.len().saturating_sub(limit)
+    } else {
+        0
+    };
+    let head = limit / 2;
+    let visible = &lines[..lines.len().min(limit)];
     // A file listing numbers its lines from where the read started. The
     // gutter is as wide as the largest number painted, in the code face so
     // every digit is one width and the numbers right-align.
@@ -7304,7 +7664,17 @@ fn render_detail_body(
         .text_color(theme.code_text)
         .flex()
         .flex_col()
-        .children(visible.iter().enumerate().map(move |(line_ix, line)| {
+        .children((0..visible.len()).map(move |line_ix| {
+            let gap = hidden > 0 && line_ix == head;
+            let source = if line_ix >= head {
+                line_ix + hidden
+            } else {
+                line_ix
+            };
+            let line = lines[source];
+            let marks = command
+                .filter(|_| !raw && tokens.is_none())
+                .map(|cmd| shell_output::line_tokens(cmd, line));
             let line_id = ElementId::NamedInteger(
                 "detail-line".into(),
                 ((key.0 as u64) << 34)
@@ -7316,14 +7686,16 @@ fn render_detail_body(
                 line,
                 tokens
                     .as_deref()
-                    .and_then(|lines| lines.get(line_ix))
-                    .map(Vec::as_slice),
+                    .and_then(|lines| lines.get(source))
+                    .map(Vec::as_slice)
+                    .or(marks.as_deref()),
                 line_id,
                 theme.code_text,
                 theme,
             );
             match (first_line, gutter_width) {
                 (Some(first), Some(width)) => div()
+                    .opacity(line_arrival(source))
                     .w_full()
                     .min_w_0()
                     .flex()
@@ -7339,10 +7711,22 @@ fn render_detail_body(
                             .child((first + line_ix).to_string()),
                     )
                     .child(div().flex_1().min_w_0().child(code)),
-                _ => div().w_full().min_w_0().child(code),
+                _ => div()
+                    .opacity(line_arrival(source))
+                    .w_full()
+                    .min_w_0()
+                    .when(gap, |row| {
+                        row.child(
+                            div()
+                                .text_color(theme.text_muted)
+                                .text_size(TextSize::XSmall.px(&theme))
+                                .child(tr!("transcript.shell_hidden", count = hidden)),
+                        )
+                    })
+                    .child(code),
             }
         }));
-    if command_output {
+    if command.is_some() {
         // One row per output line, as a terminal prints it: a long line
         // scrolls sideways instead of wrapping into a ragged block where its
         // continuation lost the line's indentation.
@@ -7582,18 +7966,37 @@ fn render_edit_diff(
         EDIT_DIFF_PAINT_LINES.min(total)
     };
     let clipped = expanded && total > EDIT_DIFF_PAINT_LINES;
+    let arrival = fold_arrival(
+        format!("edit-diff-caret-{}-{}", key.0, key.1),
+        expanded,
+        key.0,
+        &scroller,
+        &theme,
+    );
+    let mut painted = rows
+        .iter()
+        .take(visible)
+        .enumerate()
+        .map(|(line_ix, row)| render_edit_diff_row(row, line_ix, key, theme));
     let mut body = div()
         .w_full()
         .min_w_0()
         .py(DynamicSpacing::Base04.px(&theme))
         .flex()
         .flex_col()
-        .children(
-            rows.iter()
-                .take(visible)
-                .enumerate()
-                .map(|(line_ix, row)| render_edit_diff_row(row, line_ix, key, theme)),
+        .children(painted.by_ref().take(EDIT_DIFF_PREVIEW_LINES));
+    // The rows past the preview fade in as one block; the preview holds still.
+    if visible > EDIT_DIFF_PREVIEW_LINES {
+        body = body.child(
+            div()
+                .opacity(arrival)
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .children(painted),
         );
+    }
     if foldable {
         let label = if expanded {
             tr!("transcript.show_less")
@@ -8066,7 +8469,7 @@ fn usage_metric_row(
         .gap(DynamicSpacing::Base06.px(&theme))
         .child(glyph(
             icon_path,
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_muted,
         ))
         .child(
@@ -8116,16 +8519,81 @@ fn format_message_cost(cost: f64) -> String {
     }
 }
 
-/// Local `HH:MM` for an epoch-millis stamp; `None` when it cannot be resolved.
+/// The local clock time of an epoch-millis stamp; `None` when it cannot be
+/// resolved.
 fn format_time(millis: i64) -> Option<String> {
     chrono::DateTime::from_timestamp_millis(millis)
-        .map(|dt| dt.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .map(|dt| crate::clock::time(&dt.with_timezone(&chrono::Local)))
 }
 
 fn glyph(path: &'static str, size: impl Into<Pixels>, color: Hsla) -> impl IntoElement {
     // The shared icon carries the button hover ink-lift, so every control in
     // the transcript that opts into `BUTTON_GROUP` brightens its glyph.
     crate::ui::prelude::icon(path, size, color)
+}
+
+/// A copy control's glyph: copy and check share one fixed slot and cross-fade
+/// as `copied` changes, so confirming moves nothing. `id` keys the transition.
+fn copy_confirm_icon(
+    id: impl Into<SharedString>,
+    copied: bool,
+    size: Pixels,
+    theme: Theme,
+) -> AnyElement {
+    crate::motion::state(
+        div().relative().flex_none().size(size),
+        id,
+        &theme,
+        Motion::Interaction,
+        if copied { 1. } else { 0. },
+        move |slot, progress| {
+            slot.child(
+                div()
+                    .absolute()
+                    .opacity(1. - progress)
+                    .child(glyph("icons/copy.svg", size, theme.text_muted)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .opacity(progress)
+                    .child(glyph("icons/check.svg", size, theme.success)),
+            )
+        },
+    )
+}
+
+/// The opacity of what a fold-out in row `ix` shows now, on the clock of the
+/// chevron named `caret`, so the glyph's turn and the content land together.
+///
+/// Opacity only: the content takes its final height on the toggle, because a
+/// height that moved would remeasure the virtualized row on every frame. It is
+/// 1 unless the reader just toggled something in this row, so scrolling back to
+/// an open card, switching session and streaming never replay the fade.
+///
+/// Call it whether or not the fold-out is open: the closed frame is what the
+/// opening one fades from.
+fn fold_arrival(
+    caret: impl Into<SharedString>,
+    open: bool,
+    ix: usize,
+    scroller: &MessageScrollerState,
+    theme: &Theme,
+) -> f32 {
+    let turn = crate::motion::state_value(
+        caret,
+        theme,
+        Motion::Interaction,
+        if open { 1. } else { 0. },
+    );
+    if !scroller.just_toggled(ix) {
+        return 1.;
+    }
+    if open {
+        turn
+    } else {
+        1. - turn
+    }
 }
 
 fn fold_label(elapsed: Option<Duration>) -> String {
@@ -8326,8 +8794,15 @@ fn render_working_indicator(
             .child(label)
             .into_any_element()
     } else {
-        ShimmerText::new(label, theme.text_muted, theme.accent)
-            .with_animation(
+        // The localized label combines elapsed time and throughput. Keep
+        // both readable when the rate changes faster than a digit can roll.
+        let text = ShimmerText::new(label, theme.text_muted, theme.accent);
+        let text = if tps.is_some() {
+            text
+        } else {
+            text.with_number("working-time")
+        };
+        text.with_animation(
                 ElementId::NamedInteger("working-shimmer".into(), 0),
                 Animation::new(looping::SHIMMER).repeat(),
                 |mut text, delta| {
@@ -8355,6 +8830,7 @@ fn render_working_indicator(
                 .text_size(label_size)
                 .line_height(label_line)
                 .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text_muted)
                 .child(label_el),
         )
 }
@@ -8703,11 +9179,11 @@ fn activity_preview(tool: &ToolCall) -> String {
     }
     // A command tool's pi summary is the raw JSON arguments; show the shell
     // command itself in the header instead of `{"command":"…"}`.
-    let summary = tool_command(tool).unwrap_or_else(|| tool.summary.clone());
+    let summary = tool_command(tool).unwrap_or(&tool.summary);
     // Headers are single-line. A literal newline in a heredoc would make
     // the fixed-height preview paint several clipped lines; full arguments
     // and copy still use the original command.
-    snippet(&summary, HEADER_PREVIEW_CAP)
+    snippet(summary, HEADER_PREVIEW_CAP)
 }
 
 /// Upper bound on a tool header's preview, in graphemes. It only bounds the
@@ -8717,18 +9193,14 @@ const HEADER_PREVIEW_CAP: usize = 400;
 
 /// The shell command a command-running tool was invoked with, when the tool
 /// carries one in its arguments. `None` for edit/read/other tools.
-fn tool_command(tool: &ToolCall) -> Option<String> {
+fn tool_command(tool: &ToolCall) -> Option<&str> {
     if !matches!(
         tool.name.as_str(),
         "bash" | "shell" | "terminal" | "exec" | "run"
     ) {
         return None;
     }
-    tool.args
-        .as_ref()?
-        .get("command")
-        .and_then(Value::as_str)
-        .map(str::to_string)
+    tool.args.as_ref()?.get("command").and_then(Value::as_str)
 }
 
 /// A command's header preview without its boilerplate prelude: a leading
@@ -8839,13 +9311,13 @@ fn render_line_delta(added: u64, removed: u64, theme: Theme, size: f32) -> impl 
             div()
                 .flex_none()
                 .text_color(theme.success)
-                .child(format!("+{added}")),
+                .child(crate::ui::text::number("tool-added", format!("+{added}"))),
         )
         .child(
             div()
                 .flex_none()
                 .text_color(theme.error)
-                .child(format!("-{removed}")),
+                .child(crate::ui::text::number("tool-removed", format!("-{removed}"))),
         )
 }
 
@@ -9101,11 +9573,13 @@ fn inline_runs(
             };
         }
         // Only links take the accent — they are the interactive token. Inline
-        // code keeps the body ink and is marked by the mono face and its wash
+        // code keeps its original ink and is marked by the mono face and its wash
         // instead; tinting it too made a code-heavy answer a field of accent
         // (violating DESIGN.md's One Accent Rule) and blurred it into links.
         let color = if span.link.is_some() {
             theme.accent_text
+        } else if span.code && base_color == theme.assistant_text {
+            theme.code_text
         } else {
             base_color
         };
@@ -9433,7 +9907,7 @@ fn paragraph_text_live(
                     links,
                     Some(scope),
                 )
-                .with_marks(marks, theme.accent_text, IconSize::Small.px(&theme)),
+                .with_marks(marks, theme.accent_text, IconSize::Medium.px(&theme)),
             )
             .into_any_element()
     } else {
@@ -9481,6 +9955,9 @@ enum Block {
     /// GitHub-style alert (`> [!NOTE]` …): a labeled, tinted callout.
     Alert(AlertKind, Vec<String>),
     Rule,
+    /// Empty lines typed before a block, past the one every gap stands for.
+    /// A paragraph carries its own instead. Only [`LineBreaks::Typed`] has them.
+    Space(usize),
     Table {
         header: Vec<String>,
         rows: Vec<Vec<String>>,
@@ -9540,7 +10017,7 @@ impl AlertKind {
         match self {
             Self::Note | Self::Important | Self::Warning => "icons/info.svg",
             Self::Tip => "icons/spark.svg",
-            Self::Caution => "icons/stop.svg",
+            Self::Caution => "icons/alert-circle.svg",
         }
     }
 
@@ -9782,15 +10259,45 @@ fn alert_marker(body: &[String]) -> Option<AlertKind> {
     })
 }
 
+#[cfg(test)]
 fn parse_blocks(text: &str) -> Vec<Block> {
+    parse_blocks_with(text, LineBreaks::Markdown)
+}
+
+/// What a single line break inside a paragraph means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum LineBreaks {
+    /// Markdown's rule: the lines are one flowing paragraph.
+    Markdown,
+    /// The writer pressed the key: the lines, their indentation and the empty
+    /// lines between them stay as they were typed. For a message the reader
+    /// wrote, who saw those lines in the composer.
+    Typed,
+}
+
+fn parse_blocks_with(text: &str, breaks: LineBreaks) -> Vec<Block> {
+    let typed = breaks == LineBreaks::Typed;
     let mut blocks: Vec<Block> = Vec::new();
     let mut paragraph: Vec<String> = Vec::new();
     let lines: Vec<&str> = text.lines().collect();
+    let mut empty_lines = 0usize;
     let mut i = 0;
 
     while i < lines.len() {
         let line = lines[i];
         let trimmed = line.trim_start();
+        // How many empty lines led here; one is the gap any two blocks have.
+        let extra_lines = if trimmed.is_empty() {
+            empty_lines += 1;
+            0
+        } else {
+            std::mem::take(&mut empty_lines).saturating_sub(1)
+        };
+        // An empty line already flushed the paragraph, so this lands between
+        // the block before it and the one this line starts.
+        if typed && extra_lines > 0 && !blocks.is_empty() {
+            blocks.push(Block::Space(extra_lines));
+        }
 
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             flush_paragraph(&mut paragraph, &mut blocks);
@@ -9940,7 +10447,7 @@ fn parse_blocks(text: &str) -> Vec<Block> {
                     i += 1;
                 } else if l.starts_with("  ") || l.starts_with('\t') {
                     // Indented continuation of the pending item.
-                    pending.text.push(' ');
+                    pending.text.push(if typed { '\n' } else { ' ' });
                     pending.text.push_str(l.trim());
                     i += 1;
                 } else {
@@ -9952,10 +10459,28 @@ fn parse_blocks(text: &str) -> Vec<Block> {
             continue;
         }
 
-        paragraph.push(line.trim().to_string());
+        if typed {
+            // Part of the paragraph's text, so selecting it copies them too.
+            if let Some(&Block::Space(lines)) = blocks.last() {
+                if paragraph.is_empty() {
+                    blocks.pop();
+                    paragraph.extend(std::iter::repeat_n(String::new(), lines));
+                }
+            }
+            paragraph.push(line.trim_end().replace('\t', "    "));
+        } else {
+            paragraph.push(line.trim().to_string());
+        }
         i += 1;
     }
     flush_paragraph(&mut paragraph, &mut blocks);
+    if typed {
+        for block in &mut blocks {
+            if let Block::Paragraph(lines) = block {
+                *lines = vec![lines.join("\n")];
+            }
+        }
+    }
     blocks
 }
 
@@ -9968,7 +10493,7 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
-/// The parse caches' key: the text's full 64-bit hash.
+/// The live slots' key: the text's full 64-bit hash.
 fn text_key(text: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     std::hash::Hash::hash(text, &mut hasher);
@@ -10003,7 +10528,7 @@ fn parse_blocks_live(slot: (usize, u64), text: &str) -> Rc<Vec<Block>> {
                 return blocks.clone();
             }
         }
-        let blocks = Rc::new(parse_blocks(text));
+        let blocks = Rc::new(parse_blocks_with(text, LineBreaks::Markdown));
         let mut slots = slots.borrow_mut();
         if slots.len() >= LIVE_PARSE_SLOT_CAP && !slots.contains_key(&slot) {
             slots.clear();
@@ -10015,15 +10540,17 @@ fn parse_blocks_live(slot: (usize, u64), text: &str) -> Rc<Vec<Block>> {
 
 /// Parse markdown into blocks, memoized by content. The cache is small and
 /// cleared when full — a stale-entry miss costs one reparse, never a wrong
-/// render (keyed by the text's full 64-bit hash). Text that is still
+/// render (keyed by the full 64-bit hash of the text and its line-break rule). Text that is still
 /// streaming goes through [`parse_blocks_live`] instead.
-fn parse_blocks_cached(text: &str) -> Rc<Vec<Block>> {
-    let key = text_key(text);
+fn parse_blocks_cached(text: &str, breaks: LineBreaks) -> Rc<Vec<Block>> {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&(text, breaks), &mut hasher);
+    let key = std::hash::Hasher::finish(&hasher);
     BLOCK_PARSE_CACHE.with(|cache| {
         if let Some(hit) = cache.borrow().get(&key) {
             return hit.clone();
         }
-        let blocks = Rc::new(parse_blocks(text));
+        let blocks = Rc::new(parse_blocks_with(text, breaks));
         let mut cache = cache.borrow_mut();
         if cache.len() >= 64 {
             cache.clear();
@@ -10054,6 +10581,7 @@ struct TableBreakout {
 #[allow(clippy::too_many_arguments)]
 fn render_prose(
     text: &str,
+    breaks: LineBreaks,
     ix: usize,
     id_namespace: u64,
     theme: Theme,
@@ -10065,7 +10593,7 @@ fn render_prose(
     table_breakout: Option<TableBreakout>,
 ) -> impl IntoElement + use<> {
     let blocks = if settled {
-        parse_blocks_cached(text)
+        parse_blocks_cached(text, breaks)
     } else {
         parse_blocks_live((ix, id_namespace), text)
     };
@@ -10073,10 +10601,13 @@ fn render_prose(
         .iter()
         .enumerate()
         .map(|(i, block)| {
-            if i == 0 {
-                0.0
-            } else {
-                block_gap(&blocks[i - 1], block)
+            // Space adds to the gap between its neighbours; it has none itself.
+            let prev = blocks[..i]
+                .iter()
+                .rfind(|prev| !matches!(prev, Block::Space(_)));
+            match (prev, block) {
+                (None, _) | (_, Block::Space(_)) => 0.0,
+                (Some(prev), _) => block_gap(prev, block),
             }
         })
         .collect();
@@ -10126,7 +10657,19 @@ fn render_prose(
 /// Render a standalone markdown document — a skill's `SKILL.md` body — with
 /// the transcript's block renderer and no transcript-specific state, so the
 /// two surfaces can never drift.
-pub(crate) fn render_markdown_document(text: &str, theme: Theme) -> impl IntoElement + use<> {
+///
+/// `ix` and `id_namespace` identify the document among the ones sharing a
+/// parent in this frame, exactly as they identify a transcript message. Every
+/// block id is derived from the pair, so two documents given the same pair
+/// compute the same element ids — which GPUI rejects as duplicate
+/// accessibility nodes ("Duplicate a11y node id") as soon as a screen reader
+/// is attached.
+pub(crate) fn render_markdown_document(
+    text: &str,
+    ix: usize,
+    id_namespace: u64,
+    theme: Theme,
+) -> impl IntoElement + use<> {
     let copied: CopiedSections = Rc::new(RefCell::new(HashMap::new()));
     let expanded: ExpandedBlocks = Rc::new(RefCell::new(HashSet::new()));
     // Not collapsible: the page has no persistent fold state for a document
@@ -10134,8 +10677,9 @@ pub(crate) fn render_markdown_document(text: &str, theme: Theme) -> impl IntoEle
     // a broken affordance.
     render_prose(
         text,
-        0,
-        0,
+        LineBreaks::Markdown,
+        ix,
+        id_namespace,
         theme,
         copied,
         expanded,
@@ -10227,6 +10771,10 @@ fn render_block(
         )
         .into_any_element(),
         Block::Rule => div().w_full().h(px(1.)).bg(theme.hairline()).into_any_element(),
+        // A paragraph's line height, so the rows match the ones it keeps.
+        Block::Space(lines) => div()
+            .h(theme.ui_px(26.) * *lines as f32)
+            .into_any_element(),
         Block::Alert(kind, lines) => {
             render_alert(*kind, lines, ix, id_namespace, block_ix, theme).into_any_element()
         }
@@ -10586,7 +11134,7 @@ fn render_alert(
                 .flex()
                 .items_center()
                 .gap(DynamicSpacing::Base08.px(&theme))
-                .child(glyph(kind.icon(), IconSize::Small.px(&theme), color))
+                .child(glyph(kind.icon(), IconSize::Medium.px(&theme), color))
                 .child(
                     div()
                         .text_size(TextSize::Small.px(&theme))
@@ -10845,6 +11393,13 @@ fn render_code_block(
         lines
     };
 
+    let arrival = fold_arrival(
+        format!("code-caret-{ix}-{block_key}"),
+        expanded,
+        ix,
+        &scroller,
+        &theme,
+    );
     let mut card = code_block_surface(div().w_full().min_w_0(), theme)
         .overflow_hidden()
         .child(header)
@@ -10854,6 +11409,7 @@ fn render_code_block(
             ix,
             id_namespace,
             block_ix,
+            arrival,
             theme,
         ));
 
@@ -10876,6 +11432,8 @@ fn render_code_block(
             .w_full()
             .h(px(30.))
             .px(DynamicSpacing::Base12.px(&theme))
+            // The card ends here; a rectangle clip squares its lower corners.
+            .rounded_b(inspector_inner_radius(&theme))
             .border_t_1()
             .border_color(theme.hairline())
             .flex()
@@ -10898,14 +11456,14 @@ fn render_code_block(
         card = card.child(
             crate::motion::fade(
                 fold,
-                format!("code-fold-{ix}-{block_ix}"),
+                format!("code-fold-{ix}-{block_key}"),
                 &theme,
                 Hover::row(&theme),
             )
             .child(label)
             .child(div().flex_1())
             .child(disclosure_chevron(
-                format!("code-caret-{ix}-{block_ix}"),
+                format!("code-caret-{ix}-{block_key}"),
                 expanded,
                 IconSize::XSmall.px(&theme),
                 theme.text_muted,
@@ -10935,18 +11493,11 @@ fn code_copy_button(
         .is_some_and(|at| at.elapsed() < COPY_FEEDBACK);
     IconButton::glyph(
         ElementId::NamedInteger("copy-code".into(), (ix as u64) << 32 | block_key as u64),
-        glyph(
-            if copied {
-                "icons/check.svg"
-            } else {
-                "icons/copy.svg"
-            },
+        copy_confirm_icon(
+            format!("code-copy-confirm-{ix}-{block_key}"),
+            copied,
             CODE_COPY_BUTTON.icon_size().px(&theme),
-            if copied {
-                theme.success
-            } else {
-                theme.text_muted
-            },
+            theme,
         ),
     )
     .size(CODE_COPY_BUTTON)
@@ -10964,15 +11515,17 @@ fn code_copy_button(
 
 /// One code block's body: syntax-highlighted monospace lines that scroll
 /// horizontally rather than wrapping or clipping. Shared by the code block
-/// and a diagram's source disclosure.
+/// and a diagram's source disclosure. `arrival` fades the lines past the folded
+/// preview; the ones the reader could already see hold still.
 fn code_lines_body(
     lines: &[String],
     tokens: Option<&Vec<Vec<Token>>>,
     ix: usize,
     id_namespace: u64,
     block_ix: usize,
+    arrival: f32,
     theme: Theme,
-) -> impl IntoElement {
+) -> gpui::Stateful<gpui::Div> {
     let block_key = id_namespace as usize + block_ix;
     div()
         .id(ElementId::NamedInteger(
@@ -11010,6 +11563,11 @@ fn code_lines_body(
                         line_id,
                         theme,
                     )
+                    .opacity(if line_ix < CODE_PREVIEW_LINES {
+                        1.
+                    } else {
+                        arrival
+                    })
                 })),
         )
 }
@@ -11074,10 +11632,19 @@ fn render_mermaid_block(
         )
         .child(copy_button);
 
+    // The diagram and its source replace each other, so whichever arrives fades.
+    let arrival = fold_arrival(
+        format!("mermaid-caret-{ix}-{block_key}"),
+        showing_source,
+        ix,
+        &scroller,
+        &theme,
+    );
     let body: AnyElement = if showing_source {
         let tokens =
             highlight::lang_for_tag("mermaid").map(|lang| highlight::tokenize_cached(lang, &code));
-        code_lines_body(lines, tokens.as_deref(), ix, id_namespace, block_ix, theme)
+        code_lines_body(lines, tokens.as_deref(), ix, id_namespace, block_ix, 1., theme)
+            .opacity(arrival)
             .into_any_element()
     } else {
         div()
@@ -11085,6 +11652,7 @@ fn render_mermaid_block(
                 "diagram-scroll".into(),
                 (ix as u64) << 32 | block_key as u64,
             ))
+            .opacity(arrival)
             .w_full()
             .min_w_0()
             .flex()
@@ -11113,6 +11681,8 @@ fn render_mermaid_block(
         .min_w_0()
         .h(px(30.))
         .px(DynamicSpacing::Base12.px(&theme))
+        // The card ends here; a rectangle clip squares its lower corners.
+        .rounded_b(inspector_inner_radius(&theme))
         .border_t_1()
         .border_color(theme.hairline())
         .flex()
@@ -11134,14 +11704,14 @@ fn render_mermaid_block(
         });
     let toggle = crate::motion::fade(
         toggle_body,
-        format!("diagram-source-{ix}-{block_ix}"),
+        format!("diagram-source-{ix}-{block_key}"),
         &theme,
         Hover::row(&theme),
     )
     .child(toggle_label)
     .child(div().flex_1())
     .child(disclosure_chevron(
-        format!("mermaid-caret-{ix}-{block_ix}"),
+        format!("mermaid-caret-{ix}-{block_key}"),
         showing_source,
         IconSize::XSmall.px(&theme),
         theme.text_muted,
@@ -11198,12 +11768,11 @@ fn code_block_label(language: Option<&str>) -> String {
 /// One code line as syntax-colored `TextRun`s over the monospace face.
 /// `whitespace_nowrap` keeps indentation exact and lets the block scroll
 /// instead of wrap; an empty line carries a space so its row keeps height.
-fn code_line(text: &str, tokens: Option<&[Token]>, key: ElementId, theme: Theme) -> AnyElement {
+fn code_line(text: &str, tokens: Option<&[Token]>, key: ElementId, theme: Theme) -> gpui::Div {
     div()
         .flex_none()
         .whitespace_nowrap()
         .child(syntax_line(text, tokens, key, theme.code_text, theme))
-        .into_any_element()
 }
 
 /// A selectable syntax-highlighted line; the selection wash rides the line's
@@ -11301,6 +11870,9 @@ fn mono_font() -> Font {
 
 /// Shared sizing policy for both the cells and the strip-breakout decision.
 /// Columns follow their content, with a readable baseline and a wrapping cap.
+/// The narrowest a Markdown table column shrinks to before the table scrolls.
+const TABLE_MIN_COLUMN_WIDTH: f32 = 96.;
+
 fn table_column_widths(header: &[String], rows: &[Vec<String>]) -> Vec<f32> {
     let columns = header
         .len()
@@ -11338,6 +11910,10 @@ fn render_table(
         return div().into_any_element();
     }
     let table_width: f32 = widths.iter().sum();
+    // Columns shrink toward this floor (in proportion to their natural
+    // width) so a wide table wraps to fit the pane; only a table whose
+    // floors still overflow scrolls sideways.
+    let min_table_width = TABLE_MIN_COLUMN_WIDTH * columns as f32;
     let make_cell = |text: &str,
                      col: usize,
                      strong: bool,
@@ -11346,9 +11922,10 @@ fn render_table(
                      id_namespace: u64,
                      theme: Theme| {
         div()
-            .flex_none()
-            .w(px(widths[col]))
-            .min_w_0()
+            .flex_grow_0()
+            .flex_shrink(1.)
+            .flex_basis(px(widths[col]))
+            .min_w(px(TABLE_MIN_COLUMN_WIDTH))
             .px(DynamicSpacing::Base12.px(&theme))
             .py(DynamicSpacing::Base08.px(&theme))
             .text_align(align.text_align())
@@ -11378,9 +11955,11 @@ fn render_table(
     let align_at = |col: usize| aligns.get(col).copied().unwrap_or_default();
     let mut inner = div()
         .flex_none()
-        // Keep the actual content extent for horizontal scrolling. Neither
-        // the table nor its last column should grow into unused space.
-        .w(px(table_width))
+        // Fit the pane, never past the natural content width, and never
+        // below the column floors (beyond that it scrolls horizontally).
+        .w_full()
+        .max_w(px(table_width))
+        .min_w(px(min_table_width))
         .flex()
         .flex_col();
     inner = inner.child(
@@ -11469,22 +12048,26 @@ fn table_surface(el: gpui::Div, theme: Theme) -> gpui::Div {
 }
 
 /// Footer stamp for the changed-files summary: `Today 1:15 PM`,
-/// `Yesterday 6:07 PM`, then a short date (`Sep 6`) once past yesterday.
+/// `Yesterday 6:07 PM` (or `18:07`, see [`crate::clock`]), then a short date (`Sep 6`) once past yesterday.
 fn summary_time_label(millis: i64) -> String {
-    summary_time_label_at(millis, chrono::Local::now())
+    summary_time_label_at(millis, chrono::Local::now(), crate::clock::is_24h())
 }
 
-fn summary_time_label_at(millis: i64, now: chrono::DateTime<chrono::Local>) -> String {
+fn summary_time_label_at(
+    millis: i64,
+    now: chrono::DateTime<chrono::Local>,
+    hour24: bool,
+) -> String {
     use chrono::{DateTime, Local, TimeZone};
     let Some(utc) = DateTime::from_timestamp_millis(millis) else {
         return String::new();
     };
     let dt: DateTime<Local> = Local.from_utc_datetime(&utc.naive_local());
     let days = (now.date_naive() - dt.date_naive()).num_days();
-    let clock = dt.format("%-I:%M %p");
+    let clock = crate::clock::time_in(&dt, hour24);
     match days {
-        0 => tr!("transcript_view.today_clock", clock = clock.to_string()),
-        1 => tr!("transcript_view.yesterday_clock", clock = clock.to_string()),
+        0 => tr!("transcript_view.today_clock", clock = clock),
+        1 => tr!("transcript_view.yesterday_clock", clock = clock),
         _ => dt.format("%b %-d").to_string(),
     }
 }
@@ -11559,10 +12142,23 @@ pub(crate) fn render_changed_files(
         .flex()
         .flex_col()
         .pb(DynamicSpacing::Base04.px(&theme));
-    for (path, added, removed) in files.iter().take(visible) {
+    let arrival = fold_arrival(
+        format!("files-caret-{message_ix}"),
+        expanded,
+        message_ix,
+        &scroller,
+        &theme,
+    );
+    for (file_ix, (path, added, removed)) in files.iter().take(visible).enumerate() {
         let label = workspace_relative_path(path, workspace);
         rows = rows.child(
             div()
+                // Only the files "Show more" adds fade in.
+                .opacity(if file_ix < CHANGED_FILES_PREVIEW_LIMIT {
+                    1.
+                } else {
+                    arrival
+                })
                 .h(px(32.))
                 .px(px(14.))
                 .flex()
@@ -11572,7 +12168,7 @@ pub(crate) fn render_changed_files(
                     path,
                     theme.mode == ThemeMode::Dark,
                     nerd,
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     file_badge(path, theme),
                 ))
                 .child(
@@ -11590,14 +12186,14 @@ pub(crate) fn render_changed_files(
                         .flex_none()
                         .text_size(TextSize::XSmall.px(&theme))
                         .text_color(theme.success)
-                        .child(format!("+{added}")),
+                        .child(crate::ui::text::number(("file-added", file_ix), format!("+{added}"))),
                 )
                 .child(
                     div()
                         .flex_none()
                         .text_size(TextSize::XSmall.px(&theme))
                         .text_color(theme.error)
-                        .child(format!("-{removed}")),
+                        .child(crate::ui::text::number(("file-removed", file_ix), format!("-{removed}"))),
                 ),
         );
     }
@@ -11632,7 +12228,7 @@ pub(crate) fn render_changed_files(
         .gap(DynamicSpacing::Base08.px(&theme))
         .child(glyph(
             "icons/file-diff.svg",
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_muted,
         ))
         .child(
@@ -11661,9 +12257,9 @@ pub(crate) fn render_changed_files(
                         .child(
                             div()
                                 .text_color(theme.success)
-                                .child(format!("+{additions}")),
+                                .child(crate::ui::text::number("summary-added", format!("+{additions}"))),
                         )
-                        .child(div().text_color(theme.error).child(format!("-{deletions}"))),
+                        .child(div().text_color(theme.error).child(crate::ui::text::number("summary-removed", format!("-{deletions}")))),
                 ),
         );
     if let Some(review) = review {
@@ -11698,6 +12294,9 @@ pub(crate) fn render_changed_files(
                 "changed-files-toggle".into(),
                 message_ix as u64,
             ))
+            // The card ends here, and GPUI clips to a rectangle: without the
+            // inner radius the hover wash squares off the card's lower corners.
+            .rounded_b(inspector_inner_radius(&theme))
             .h(px(34.))
             .px(px(14.))
             .flex()
@@ -11754,7 +12353,7 @@ fn toggle_index(set: &Rc<RefCell<HashSet<usize>>>, ix: usize) {
     }
 }
 
-/// The leading glyph for a tool card — a HugeIcons stroke-rounded SVG from
+/// The leading glyph for a tool card — an outline SVG from
 /// `assets/icons/tools/`. Tools are grouped by the kind of work so a turn
 /// scans by shape: explore (read/search/find/list), mutate (edit/write),
 /// execute (bash), delegate (task/skill/mcp/web), and a wrench fallback so
@@ -11919,7 +12518,7 @@ fn computer_tool_line(name: &str, args: Option<&Value>) -> Option<String> {
 /// kind's tint once it settles (see `work_tint`).
 fn activity_badge(icon: &'static str, tone: Hsla, theme: &Theme) -> gpui::Div {
     icon_tile(
-        glyph(icon, IconSize::Small.px(theme), tone),
+        glyph(icon, IconSize::Medium.px(theme), tone),
         TileLook::Tinted(tone),
         theme,
     )
@@ -11939,7 +12538,7 @@ fn activity_glyph(icon: &'static str, tone: Hsla, theme: &Theme) -> gpui::Div {
 }
 
 fn activity_glyph_size(theme: &Theme) -> Pixels {
-    IconSize::Small.px(theme)
+    IconSize::Medium.px(theme)
 }
 
 /// One row height for thoughts and tool calls inside an activity group, so
@@ -12104,8 +12703,9 @@ mod tests {
         assert!(!body.contains(".inspector_card("));
         assert!(!body.contains(".bg(theme.overlay)"));
         let start = source.find("fn render_activity_card(").expect("tool card");
-        let card = &source[start..start + 6000];
+        let (card, _) = source[start..].split_once("\nfn ").expect("end of tool card");
         assert!(card.contains("if carded {"));
+        assert!(card.contains("card.inspector_card(&theme, frosted_transcript_fill(theme))"));
     }
 
     /// A code block frosts exactly where the inspector glass does, on the
@@ -12788,7 +13388,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(700.), px(400.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let header = cx
             .debug_bounds("changed-files-header-0")
@@ -12957,16 +13557,20 @@ mod tests {
             .with_minute(7)
             .unwrap();
         assert_eq!(
-            summary_time_label_at(millis(yesterday), now),
+            summary_time_label_at(millis(yesterday), now, false),
             "Yesterday 6:07 PM"
+        );
+        assert_eq!(
+            summary_time_label_at(millis(yesterday), now, true),
+            "Yesterday 18:07"
         );
         // Same day → Today + 12-hour clock, no leading zero on the hour.
         let today = now.with_hour(13).unwrap().with_minute(5).unwrap();
-        assert_eq!(summary_time_label_at(millis(today), now), "Today 1:05 PM");
+        assert_eq!(summary_time_label_at(millis(today), now, false), "Today 1:05 PM");
         // Older than yesterday falls back to a short date.
         let older = now - Duration::days(3);
         assert_eq!(
-            summary_time_label_at(millis(older), now),
+            summary_time_label_at(millis(older), now, false),
             older.format("%b %-d").to_string()
         );
     }
@@ -13194,7 +13798,7 @@ mod tests {
             facts: Default::default(),
             details: None,
         };
-        assert_eq!(tool_command(&bash).as_deref(), Some("ls -la"));
+        assert_eq!(tool_command(&bash), Some("ls -la"));
         // The header preview shows the command, not the raw JSON summary.
         assert_eq!(activity_preview(&bash), "ls -la");
         // Non-command tools do not fabricate a command.
@@ -13323,7 +13927,7 @@ mod tests {
             activity_preview(&tool),
             "python3 - <<'PY' print('hello') PY"
         );
-        assert_eq!(tool_command(&tool).as_deref(), Some(command));
+        assert_eq!(tool_command(&tool), Some(command));
     }
 
     #[test]
@@ -13457,6 +14061,15 @@ mod tests {
             Some("boom".to_string())
         );
         assert_eq!(first_error_line(&serde_json::json!(null)), None);
+    }
+
+    #[test]
+    fn rail_work_is_bounded_at_the_start_middle_and_tail() {
+        let height = px(120.);
+        assert_eq!(visible_rail_ticks(3, px(0.), height), 0..3);
+        assert_eq!(visible_rail_ticks(5000, px(0.), height), 0..11);
+        assert_eq!(visible_rail_ticks(5000, px(1201.), height), 99..112);
+        assert_eq!(visible_rail_ticks(5000, px(59880.), height), 4989..5000);
     }
 
     #[test]
@@ -13662,6 +14275,8 @@ mod tests {
             fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
                 div().w(px(360.)).child(render_markdown_document(
                     "```mermaid\ngraph TD\n  A[Ask] --> B{Ready?}\n  B -->|yes| C[Ship]\n  B -->|no| A\n```",
+                    0,
+                    0,
                     theme::Theme::for_id(theme::ThemeId::Orbit),
                 ))
             }
@@ -13671,7 +14286,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(420.), px(420.)),
-            move |_, _| view.clone(),
+            move |_, _| view.clone().into_element(),
         );
         cx.run_until_parked();
 
@@ -13693,6 +14308,104 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_typed_message_keeps_its_lines_as_they_were_typed() {
+        let typed = |text: &str| -> Vec<String> {
+            parse_blocks_with(text, LineBreaks::Typed)
+                .iter()
+                .map(|block| match block {
+                    Block::Paragraph(lines) => lines.join(" "),
+                    Block::List(items) => items
+                        .iter()
+                        .map(|item| item.text.clone())
+                        .collect::<Vec<_>>()
+                        .join(" | "),
+                    Block::Code(_, lines) => lines.join("\n"),
+                    _ => "other".into(),
+                })
+                .collect()
+        };
+        assert_eq!(typed("one\ntwo\n  three"), ["one\ntwo\n  three"]);
+        assert_eq!(typed("\tindented"), ["    indented"]);
+        // One empty line is the gap between two blocks; more are kept.
+        assert_eq!(typed("one\n\ntwo"), ["one", "two"]);
+        assert_eq!(typed("one\n\n\n\ntwo"), ["one", "\n\ntwo"]);
+        assert_eq!(typed("\n\none\n\n"), ["one"]);
+        assert_eq!(typed("- a\n  more\n- b"), ["a\nmore | b"]);
+        // A fence still starts a code block in the middle of it.
+        assert_eq!(
+            typed("run:\n```\n  x\n\n\n  y\n```\ndone"),
+            ["run:", "  x\n\n\n  y", "done"]
+        );
+
+        // An answer is Markdown: its source may be wrapped at any column.
+        assert!(matches!(
+            &parse_blocks("one\ntwo")[..],
+            [Block::Paragraph(lines)] if lines.join(" ") == "one two"
+        ));
+        // The cache holds both readings of one text apart.
+        let markdown = parse_blocks_cached("x\ny", LineBreaks::Markdown);
+        let typed = parse_blocks_cached("x\ny", LineBreaks::Typed);
+        assert!(matches!(&markdown[0], Block::Paragraph(lines) if lines.len() == 2));
+        assert!(matches!(&typed[0], Block::Paragraph(lines) if lines == &["x\ny".to_string()]));
+    }
+
+    #[gpui::test]
+    fn a_sent_message_paints_one_row_per_typed_line(cx: &mut gpui::TestAppContext) {
+        struct Sent(&'static str);
+        impl gpui::Render for Sent {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let theme = theme::Theme::for_id(theme::ThemeId::Orbit);
+                div().w_full().flex().flex_col().items_end().child(
+                    user_message_bubble(self.0, theme, None)
+                        .debug_selector(|| "sent-bubble".into())
+                        .child(render_prose(
+                            self.0,
+                            LineBreaks::Typed,
+                            0,
+                            0,
+                            theme,
+                            Default::default(),
+                            Default::default(),
+                            true,
+                            true,
+                            MessageScrollerState::new(1),
+                            None,
+                        )),
+                )
+            }
+        }
+        let cx = cx.add_empty_window();
+        cx.update(|_, cx| cx.set_global(theme::Theme::for_id(theme::ThemeId::Orbit)));
+        let mut height = |text: &'static str| {
+            let view = cx.update(|_, cx| cx.new(|_| Sent(text)));
+            cx.draw(
+                point(px(0.), px(0.)),
+                gpui::size(px(700.), px(600.)),
+                |_, _| view.clone().into_element(),
+            );
+            f32::from(cx.debug_bounds("sent-bubble").expect("bubble").size.height)
+        };
+        let one = height("a b c");
+        let line = height("a\nb") - one;
+        assert!(line > 10., "a second line takes a row, not {line}px");
+        assert_eq!(height("a\nb\nc") - one, line * 2.);
+        // Empty lines past the first take a row each, whatever block follows.
+        for (near, far) in [
+            ("a\n\nb", "a\n\n\n\nb"),
+            ("a\n\n```\nx\n```", "a\n\n\n\n```\nx\n```"),
+            ("a\n\n# x", "a\n\n\n\n# x"),
+            ("a\n\n---", "a\n\n\n\n---"),
+            ("a\n\n> x", "a\n\n\n\n> x"),
+            ("a\n\n> [!NOTE]\n> x", "a\n\n\n\n> [!NOTE]\n> x"),
+            ("a\n\n- x", "a\n\n\n\n- x"),
+            ("a\n\n|x|y|\n|-|-|\n|1|2|", "a\n\n\n\n|x|y|\n|-|-|\n|1|2|"),
+            ("```\nx\n```\n\n# x", "```\nx\n```\n\n\n\n# x"),
+        ] {
+            assert_eq!(height(far) - height(near), line * 2., "{far:?}");
+        }
+    }
+
     #[gpui::test]
     fn user_message_code_block_stays_inside_bubble(cx: &mut gpui::TestAppContext) {
         struct UserMessageView;
@@ -13705,6 +14418,7 @@ mod tests {
                         .debug_selector(|| "test-bubble".into())
                         .child(render_prose(
                             text,
+                            LineBreaks::Typed,
                             0,
                             0,
                             theme,
@@ -13726,7 +14440,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width), px(600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             let bubble = cx.debug_bounds("test-bubble").expect("message bubble");
             let code = cx.debug_bounds("code-scroll-0-3").expect("code block");
@@ -13773,7 +14487,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(420.), px(420.)),
-                move |_, _| view.clone(),
+                move |_, _| view.clone().into_element(),
             );
             cx.run_until_parked();
         };
@@ -14054,6 +14768,19 @@ mod tests {
     }
 
     #[test]
+    fn settled_answer_keeps_inline_code_and_link_ink() {
+        for id in theme::ThemeId::ALL {
+            let base = Theme::for_id(id);
+            let theme = base.for_settled_answer();
+            let spans = parse_inline("Run `cargo` [here](https://pi.dev)");
+            let (_, runs, _, _) = inline_runs(&spans, FontWeight::NORMAL, theme.assistant_text, theme);
+            assert_eq!(runs[0].color, theme.assistant_text);
+            assert_eq!(runs[1].color, base.assistant_text);
+            assert_eq!(runs.last().unwrap().color, base.accent_text);
+        }
+    }
+
+    #[test]
     fn inline_runs_pairs_link_ranges_with_urls() {
         let theme = Theme::dark();
         let spans = parse_inline("see [docs](https://pi.dev) now");
@@ -14200,7 +14927,7 @@ mod tests {
         let selection = Rc::new(RefCell::new(state));
         cx.update(|window, cx| {
             let focus = cx.focus_handle();
-            window.focus(&focus);
+            window.focus(&focus, cx);
             selection.borrow_mut().menu = Some(TextMenu {
                 position: gpui::point(px(10.), px(10.)),
                 message_text: "the whole message".to_string(),
@@ -14268,9 +14995,9 @@ mod tests {
         let selection = Rc::new(RefCell::new(TextSelection::new()));
         let opener = cx.update(|window, cx| {
             let opener = cx.focus_handle();
-            window.focus(&opener);
+            window.focus(&opener, cx);
             let focus = cx.focus_handle();
-            window.focus(&focus);
+            window.focus(&focus, cx);
             selection.borrow_mut().menu = Some(TextMenu {
                 position: gpui::point(px(10.), px(10.)),
                 message_text: "the whole message".to_string(),
@@ -14324,7 +15051,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(600.), px(200.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let position = {
             let state = selection.borrow();
@@ -14385,7 +15112,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(600.), px(200.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let state = selection.borrow();
         assert_eq!(state.blocks.len(), 1);
@@ -14414,7 +15141,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(600.), px(200.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let (link_position, card_position) = {
             let state = selection.borrow();
@@ -14596,7 +15323,7 @@ mod tests {
 
     #[test]
     fn a_streaming_block_keeps_settled_parses_cached() {
-        let settled = parse_blocks_cached("# Settled\n\nkept\n");
+        let settled = parse_blocks_cached("# Settled\n\nkept\n", LineBreaks::Markdown);
         // Far more live versions than the content cache holds.
         let mut text = String::from("Streaming");
         for _ in 0..200 {
@@ -14604,7 +15331,7 @@ mod tests {
             parse_blocks_live((7, 4096), &text);
         }
         assert!(
-            Rc::ptr_eq(&settled, &parse_blocks_cached("# Settled\n\nkept\n")),
+            Rc::ptr_eq(&settled, &parse_blocks_cached("# Settled\n\nkept\n", LineBreaks::Markdown)),
             "live versions must not evict a settled parse"
         );
         // An unchanged live frame reuses its slot instead of reparsing.
@@ -14616,13 +15343,13 @@ mod tests {
     #[test]
     fn parse_cache_returns_the_same_blocks_for_the_same_text() {
         let text = "# Title\n\nSome **bold** prose.\n\n- one\n- two\n";
-        let first = parse_blocks_cached(text);
-        let second = parse_blocks_cached(text);
+        let first = parse_blocks_cached(text, LineBreaks::Markdown);
+        let second = parse_blocks_cached(text, LineBreaks::Markdown);
         // Same content, shared allocation — the streaming hot path must not
         // re-parse an unchanged message every frame.
         assert!(Rc::ptr_eq(&first, &second));
         assert!(matches!(first[0], Block::Heading(1, _)));
-        let third = parse_blocks_cached("# Title\n\nchanged\n");
+        let third = parse_blocks_cached("# Title\n\nchanged\n", LineBreaks::Markdown);
         assert!(!Rc::ptr_eq(&first, &third));
     }
 
@@ -14789,6 +15516,7 @@ mod tests {
                 .collect::<Vec<usize>>(),
         );
         TranscriptView {
+            queued: None,
             scroller,
             messages,
             user_turns,
@@ -15216,7 +15944,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         selectors.map(|selector| cx.debug_bounds(selector).is_some())
     }
@@ -15309,7 +16037,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(800.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         draw(cx);
@@ -15351,7 +16079,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(800.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         assert!(cx.debug_bounds("subagent-report-capped").is_some());
         assert_eq!(format_kib(SUBAGENT_PARENT_REPORT_BYTES), "4 KiB");
@@ -15389,7 +16117,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let first = cx
             .debug_bounds("subagent-row-clock-0-0-0")
@@ -15539,7 +16267,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         draw(cx);
@@ -15591,7 +16319,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         draw(cx);
@@ -15613,7 +16341,7 @@ mod tests {
         assert!(!open.borrow().contains(&(0, 0)));
 
         // Tab reaches the first row and paints its ring over the row.
-        cx.update(|window, _| window.focus_next());
+        cx.update(|window, cx| window.focus_next(cx));
         draw(cx);
         // Tab still reaches the row; Orbit just paints no ring on it.
         assert!(
@@ -15662,7 +16390,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(600.), px(1200.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         draw(cx);
@@ -15679,7 +16407,7 @@ mod tests {
         draw(cx);
         assert!(!open.borrow().contains(&(0, 0)));
 
-        cx.update(|window, _| window.focus_next());
+        cx.update(|window, cx| window.focus_next(cx));
         draw(cx);
         // Tab still reaches the row; Orbit just paints no ring on it.
         assert!(
@@ -15730,7 +16458,7 @@ mod tests {
                 cx.draw(
                     point(px(0.), px(0.)),
                     gpui::size(px(900.), px(600.)),
-                    |_, _| view.clone(),
+                    |_, _| view.clone().into_element(),
                 );
             }
         }
@@ -15796,7 +16524,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             assert_eq!(
                 cx.debug_bounds("subagent-strip-stderr").is_some(),
@@ -15872,7 +16600,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(300.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         assert!(
             cx.debug_bounds("rewind-turn-0").is_some(),
@@ -15890,7 +16618,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(300.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         cx.simulate_click(position, gpui::Modifiers::none());
         assert_eq!(
@@ -15903,7 +16631,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(300.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         cx.simulate_click(pdf, gpui::Modifiers::none());
         assert_eq!(exported.borrow()[1], ("first answer".to_string(), true));
@@ -15912,7 +16640,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(300.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         cx.simulate_click(fork, gpui::Modifiers::none());
         assert_eq!(&*forked.borrow(), &[1]);
@@ -15928,7 +16656,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(300.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         cx.simulate_click(regenerate, gpui::Modifiers::none());
         assert_eq!(&*regenerated.borrow(), &[1]);
@@ -15997,7 +16725,7 @@ mod tests {
             let _ = cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(300.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         draw(cx);
@@ -16054,7 +16782,7 @@ mod tests {
         let _ = text_cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(300.)),
-            |_, _| text_view.clone(),
+            |_, _| text_view.clone().into_element(),
         );
         assert!(
             text_cx.debug_bounds("retry-response-1").is_none(),
@@ -16081,7 +16809,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(150.), px(1200.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         // The fixture has no arguments: its one section is the Output
         // (section 1).
@@ -16144,7 +16872,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(600.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         assert!(cx.debug_bounds("tool-section-label-0-0-0").is_none(), "no Arguments");
         assert!(cx.debug_bounds("tool-section-label-0-0-1").is_none(), "no Output label");
@@ -16167,15 +16895,32 @@ mod tests {
         }
     }
 
-    /// An open command card says its command once: the header drops its
-    /// truncated preview, the command block has no "Command" label (its `$`
-    /// names it) and keeps one copy control, and the output keeps its label
-    /// and line count. Its long lines scroll sideways instead of wrapping.
+    #[test]
+    fn shell_failure_uses_only_reported_exit_status() {
+        let mut tool = bash_tool("which a b", "/usr/local/bin/a\n\nCommand exited with code 1\n");
+        assert_eq!(shell_output::exit_code(&tool), None);
+        tool.failed = true;
+        assert_eq!(shell_output::exit_code(&tool), Some(1));
+        tool.output = Some(Value::String("/usr/local/bin/a".into()));
+        assert_eq!(shell_output::exit_code(&tool), None);
+        tool.details = Some(serde_json::json!({"exitCode": 127}));
+        assert_eq!(shell_output::exit_code(&tool), Some(127));
+    }
+
+    /// No duplicated command or permanent section labels. Both sections
+    /// keep copy actions and the output scrolls horizontally.
     #[gpui::test]
     fn an_open_command_card_shows_the_command_once(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(theme::Theme::for_id(theme::ThemeId::Orbit));
+            crate::bind_keys(cx);
+        });
         let long = format!("src/app/remote_ui_tests.rs:181:{}", "x".repeat(400));
-        let tool = bash_tool("rg -n workflow_mode src/app", &format!("{long}\nshort.rs:3:ok"));
-        struct Column(ToolCall);
+        let tool = bash_tool(
+            "rg -n workflow_mode src/app",
+            &format!("{long}\nshort.rs:3:ok\n\n"),
+        );
+        struct Column(ToolCall, ExpandedSections);
         impl gpui::Render for Column {
             fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
                 div().w(px(500.)).min_w_0().flex().flex_col().child(render_activity_card(
@@ -16189,7 +16934,7 @@ mod tests {
                     Rc::new(RefCell::new(HashMap::new())),
                     Rc::new(RefCell::new(HashMap::new())),
                     Rc::new(RefCell::new(HashMap::new())),
-                    Rc::new(RefCell::new(HashSet::new())),
+                    self.1.clone(),
                     MessageScrollerState::new(1),
                     None,
                     None,
@@ -16197,11 +16942,12 @@ mod tests {
                 ))
             }
         }
-        let (view, cx) = cx.add_window_view(|_, _| Column(tool));
+        let sections = Rc::new(RefCell::new(HashSet::new()));
+        let (view, cx) = cx.add_window_view(|_, _| Column(tool, sections.clone()));
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(600.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         assert!(
             cx.debug_bounds("tool-command-preview-0-0").is_none(),
@@ -16209,17 +16955,375 @@ mod tests {
         );
         assert!(cx.debug_bounds("tool-section-label-0-0-0").is_none(), "no Command label");
         assert!(cx.debug_bounds("tool-section-copy-0-0-0").is_some(), "the command copies");
-        assert!(cx.debug_bounds("tool-section-label-0-0-1").is_some(), "Output keeps its label");
+        assert!(cx.debug_bounds("tool-section-label-0-0-1").is_none(), "bare output");
         // Two output lines are two rows: the 400-character one did not wrap.
         // Inside a 500px column (the transcript's role), the 400-character
         // line scrolls inside its block: neither copy control is pushed out.
         for copy in ["tool-section-copy-0-0-0", "tool-section-copy-0-0-1"] {
             let bounds = cx.debug_bounds(copy).expect("copy control");
-            assert!(bounds.right() <= px(500.), "{copy} at {bounds:?} left the column");
+            assert!(
+                bounds.right() <= px(500.),
+                "{copy} at {bounds:?} left the column"
+            );
+        }
+        assert!(cx.debug_bounds("shell-status-0-0").is_none(), "quiet success");
+        let height = cx.debug_bounds("tool-card-0-0").unwrap().size.height;
+        for (name, raw) in [("shell-raw-0-0", true), ("shell-formatted-0-0", false)] {
+            let button = cx.debug_bounds(name).unwrap();
+            cx.simulate_click(button.center(), gpui::Modifiers::none());
+            cx.draw(
+                point(px(0.), px(0.)),
+                gpui::size(px(600.), px(600.)),
+                |_, _| view.clone().into_element(),
+            );
+            assert_eq!(sections.borrow().contains(&(0, 0, shell_output::RAW)), raw);
+            let current = cx.debug_bounds("tool-card-0-0").unwrap().size.height;
+            assert_eq!(
+                current > height,
+                raw,
+                "only Raw preserves trailing blank lines"
+            );
+        }
+        // Header, command copy, output mode.
+        for _ in 0..3 {
+            cx.update(|window, cx| window.focus_next(cx));
+        }
+        cx.simulate_keystrokes("space");
+        assert!(sections.borrow().contains(&(0, 0, shell_output::RAW)));
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("enter");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied, Some(format!("{long}\nshort.rs:3:ok\n\n")));
+    }
+
+    #[test]
+    fn opened_content_fades_in_only_when_the_reader_opened_it() {
+        let mut theme = Theme::dark();
+        theme.ui.motion = theme::MotionPreference::Full;
+        let scroller = MessageScrollerState::new(4);
+
+        // Open the first time it is seen: a row scrolled back into view.
+        assert_eq!(fold_arrival("arrival-seen", true, 1, &scroller, &theme), 1.);
+
+        // Opened by something other than the reader: a session switch, a turn
+        // starting to stream.
+        fold_arrival("arrival-other", false, 1, &scroller, &theme);
+        assert_eq!(fold_arrival("arrival-other", true, 1, &scroller, &theme), 1.);
+
+        // Opened by the reader, in that row only.
+        fold_arrival("arrival-click", false, 1, &scroller, &theme);
+        fold_arrival("arrival-neighbour", false, 2, &scroller, &theme);
+        scroller.remeasure_toggle(1);
+        assert!(fold_arrival("arrival-click", true, 1, &scroller, &theme) < 1.);
+        assert_eq!(
+            fold_arrival("arrival-neighbour", true, 2, &scroller, &theme),
+            1.
+        );
+        // A card that was already open beside it does not blink.
+        assert_eq!(fold_arrival("arrival-seen", true, 1, &scroller, &theme), 1.);
+
+        std::thread::sleep(Motion::Interaction.duration(&theme));
+        assert_eq!(fold_arrival("arrival-click", true, 1, &scroller, &theme), 1.);
+
+        theme.ui.motion = theme::MotionPreference::Reduced;
+        fold_arrival("arrival-reduced", false, 1, &scroller, &theme);
+        scroller.remeasure_toggle(1);
+        assert_eq!(
+            fold_arrival("arrival-reduced", true, 1, &scroller, &theme),
+            1.
+        );
+    }
+
+    /// Two prose steps of one answer both start at block 0. Their folds must
+    /// not share a clock: an open one and a closed one would pull it back and
+    /// forth on every paint, so neither would settle.
+    #[gpui::test]
+    fn folds_in_two_prose_steps_keep_their_own_clocks(cx: &mut gpui::TestAppContext) {
+        struct Steps {
+            texts: [String; 2],
+            expanded: ExpandedBlocks,
+        }
+        impl gpui::Render for Steps {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let theme = *theme::get(cx);
+                let expanded = self.expanded.clone();
+                div().w(px(500.)).children(self.texts.iter().enumerate().map(
+                    move |(step, text)| {
+                        render_prose(
+                            text,
+                            LineBreaks::Markdown,
+                            0,
+                            (step as u64 + 1) * 4096,
+                            theme,
+                            Default::default(),
+                            expanded.clone(),
+                            true,
+                            true,
+                            MessageScrollerState::new(1),
+                            None,
+                        )
+                    },
+                ))
+            }
+        }
+        let long = format!("```\n{}```", "line\n".repeat(CODE_COLLAPSE_LINES + 5));
+        let diagram = "```mermaid\ngraph TD\nA --> B\n```".to_string();
+        for texts in [
+            [long, "```\nshort\n```".to_string()],
+            [diagram.clone(), diagram],
+        ] {
+            // The first step's block is open, the second's is not.
+            let expanded: ExpandedBlocks = Default::default();
+            expanded.borrow_mut().insert((0, 4096, 0));
+            let (_, cx) = cx.add_window_view(|_, cx| {
+                let mut theme = Theme::dark();
+                theme.ui.motion = theme::MotionPreference::Full;
+                cx.set_global(theme);
+                Steps { texts, expanded }
+            });
+            // Every chevron runs its clock once on mount; let that finish.
+            let wait = Motion::Interaction.duration(&cx.update(|_, cx| *theme::get(cx)));
+            for _ in 0..3 {
+                std::thread::sleep(wait);
+                cx.executor().advance_clock(wait);
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.refresh();
+                });
+                cx.run_until_parked();
+            }
+            assert!(cx.debug_bounds("code-scroll-0-4096").is_some());
+            assert_eq!(
+                cx.update(|window, cx| window.simulate_next_frame(cx)),
+                0,
+                "settled folds ask for no frames"
+            );
         }
     }
 
-    /// Folded, the header still previews the command.
+    #[test]
+    fn unfolding_a_section_holds_the_previewed_lines_still() {
+        let shown = |total, command| {
+            previewed_lines(total, command)
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(5, false), (0..5).collect::<Vec<_>>());
+        assert_eq!(shown(5, true), (0..5).collect::<Vec<_>>());
+        assert_eq!(shown(40, false), (0..12).collect::<Vec<_>>());
+        // A command keeps both ends of its output.
+        assert_eq!(shown(40, true), (0..6).chain(34..40).collect::<Vec<_>>());
+    }
+
+    /// The fade must never move the transcript: the card takes its final height
+    /// on the frame it opens and keeps it until the fade is over.
+    #[gpui::test]
+    fn an_opening_detail_is_full_height_from_its_first_frame(cx: &mut gpui::TestAppContext) {
+        struct Row {
+            open: Rc<Cell<bool>>,
+            scroller: MessageScrollerState,
+            theme: Theme,
+        }
+        impl gpui::Render for Row {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let tool = ToolCall {
+                    name: "read".into(),
+                    summary: "a.rs".into(),
+                    path: None,
+                    added: 0,
+                    removed: 0,
+                    id: None,
+                    args: Some(serde_json::json!({ "path": "a.rs" })),
+                    output: None,
+                    failed: false,
+                    facts: Default::default(),
+                    details: Default::default(),
+                };
+                div().w(px(500.)).child(render_activity_card(
+                    &tool,
+                    false,
+                    self.theme,
+                    None,
+                    (0, 7),
+                    self.open.get(),
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                    self.scroller.clone(),
+                    None,
+                    None,
+                    None,
+                ))
+            }
+        }
+        let mut theme = Theme::dark();
+        theme.ui.motion = theme::MotionPreference::Full;
+        let open = Rc::new(Cell::new(false));
+        let scroller = MessageScrollerState::new(1);
+        let cx = cx.add_empty_window();
+        let view = cx.update(|_, cx| {
+            cx.new(|_| Row {
+                open: open.clone(),
+                scroller: scroller.clone(),
+                theme,
+            })
+        });
+        let mut height = || {
+            cx.draw(
+                point(px(0.), px(0.)),
+                gpui::size(px(600.), px(600.)),
+                |_, _| view.clone().into_element(),
+            );
+            cx.debug_bounds("tool-card-0-7").unwrap().size.height
+        };
+        let closed = height();
+        open.set(true);
+        scroller.remeasure_toggle(0);
+        let first = height();
+        assert!(first > closed, "the detail takes its room at once");
+        std::thread::sleep(Motion::Interaction.duration(&theme));
+        assert_eq!(height(), first, "the fade moved the row");
+    }
+
+    #[test]
+    fn command_chevron_reverses_without_replaying_on_stream_or_remount() {
+        let mut theme = Theme::dark();
+        theme.ui.motion = theme::MotionPreference::Full;
+        let duration = Motion::Layout.duration(&theme);
+        let mut caret = CommandChevron {
+            id: "test-command".into(),
+            open: false,
+            size: IconSize::XSmall.px(&theme),
+            color: theme.text_muted,
+            duration,
+        };
+        let start = Instant::now();
+        let closed = caret.frame(None, start);
+        assert!(closed.is_done(start));
+        caret.open = true;
+        let opening = caret.frame(Some(closed), start);
+        let mid = start + duration / 2;
+        let streamed = caret.frame(Some(opening), mid);
+        assert_eq!(streamed.generation(), opening.generation());
+        assert!(streamed.is_done(start + duration));
+        let painted = streamed.value_at(mid);
+        assert!(painted > 0. && painted < 1.);
+        caret.open = false;
+        let closing = caret.frame(Some(streamed), mid);
+        assert_eq!(closing.value_at(mid), painted);
+        assert!(!closing.is_done(mid + duration / 2));
+        assert!(closing.is_done(mid + duration));
+        assert_eq!(closing.value_at(mid + duration), 0.);
+        theme.ui.motion = theme::MotionPreference::Reduced;
+        caret.duration = Motion::Layout.duration(&theme);
+        let snapped = caret.frame(Some(closing), mid);
+        assert!(snapped.is_done(mid));
+        assert_eq!(snapped.value_at(mid), 0.);
+        caret.open = true;
+        caret.duration = duration;
+        let remounted = caret.frame(None, mid);
+        assert!(remounted.is_done(mid));
+        assert_eq!(remounted.value_at(mid), 1.);
+    }
+
+    #[gpui::test]
+    fn shell_groups_keep_independent_disclosures_and_break_at_other_work(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Group {
+            steps: Vec<Step>,
+            view: TranscriptView,
+        }
+        impl gpui::Render for Group {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let v = &self.view;
+                render_activity_group(
+                    0,
+                    0..self.steps.len(),
+                    &self.steps,
+                    true,
+                    false,
+                    Theme::dark(),
+                    None,
+                    AgentCallDisplay::Expanded,
+                    v.expanded_activities.clone(),
+                    v.expanded_tools.clone(),
+                    v.open_child_logs.clone(),
+                    v.copied_sections.clone(),
+                    v.hovered_sections.clone(),
+                    v.expanded_sections.clone(),
+                    v.scroller.clone(),
+                    v.thinking_scrolls.clone(),
+                    v.collapsed_thoughts.clone(),
+                    v.thinking_detached.clone(),
+                    None,
+                    None,
+                    None,
+                )
+            }
+        }
+        let mut first = bash_tool("custom-command", "one");
+        first.args.as_mut().unwrap()["description"] = serde_json::json!("Check the release notes");
+        let mut failed = bash_tool("cargo test", "Command exited with code 1");
+        failed.failed = true;
+        let mut other = bash_tool("ignored", "file");
+        other.name = "grep".into();
+        let steps = vec![
+            Step {
+                tools: vec![first],
+                ..Step::default()
+            },
+            Step {
+                tools: vec![failed, other, bash_tool("ls", "a")],
+                ..Step::default()
+            },
+            Step {
+                thinking: "Review".into(),
+                tools: vec![bash_tool("git diff", "b")],
+                ..Step::default()
+            },
+        ];
+        let (view, cx) = cx.add_window_view(|_, _| Group {
+            steps,
+            view: test_view(
+                Rc::new(RefCell::new(TextSelection::new())),
+                test_messages(),
+                MessageScrollerState::new(2),
+            ),
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.draw(
+                point(px(0.), px(0.)),
+                gpui::size(px(600.), px(1400.)),
+                |_, _| view.clone().into_element(),
+            );
+        };
+        draw(cx);
+        for selector in [
+            "shell-group-0-0",
+            "shell-group-0-3",
+            "shell-group-0-4",
+            "shell-status-0-1",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+        }
+        assert!(cx.debug_bounds("shell-group-0-1").is_none());
+        assert!(cx.debug_bounds("shell-group-0-2").is_none());
+        let first = cx.debug_bounds("tool-header-0-0").unwrap();
+        let next = cx.debug_bounds("tool-header-0-1").unwrap();
+        assert!(next.top() > first.bottom());
+        cx.simulate_click(first.center(), gpui::Modifiers::none());
+        draw(cx);
+        assert!(cx.debug_bounds("shell-purpose-0-0").is_some());
+        assert!(cx.debug_bounds("tool-section-copy-0-0-0").is_none());
+        assert!(cx.debug_bounds("tool-section-copy-0-1-0").is_some());
+        assert!(cx.debug_bounds("tool-header-0-1").unwrap().top() < next.top());
+    }
+
+    /// Unrecognized commands retain the actual command preview.
     #[gpui::test]
     fn a_folded_command_card_previews_its_command(cx: &mut gpui::TestAppContext) {
         struct Folded(ToolCall);
@@ -16245,11 +17349,11 @@ mod tests {
             }
         }
         let (view, cx) =
-            cx.add_window_view(|_, _| Folded(bash_tool("cargo test", "ok")));
+            cx.add_window_view(|_, _| Folded(bash_tool("custom-tool --list", "ok")));
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(600.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         assert!(cx.debug_bounds("tool-command-preview-0-0").is_some());
     }
@@ -16282,7 +17386,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(600.), px(1200.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         draw(cx);
@@ -16348,7 +17452,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(600.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let bounds = cx.debug_bounds("tool-image-0-0-0").expect("tool image");
         let position = point(bounds.left() + px(30.), bounds.top() + px(30.));
@@ -16410,7 +17514,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn table_cells_keep_readable_wrapping_when_the_pane_narrows(cx: &mut gpui::TestAppContext) {
+    fn table_columns_shrink_and_wrap_to_fit_the_pane(cx: &mut gpui::TestAppContext) {
         let cx = cx.add_empty_window();
         let selection = Rc::new(RefCell::new(TextSelection::new()));
         let prose =
@@ -16427,23 +17531,22 @@ mod tests {
             })
         });
         let mut narrow_height = None;
-        for width in [300., 600.] {
+        for width in [600., 300.] {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width), px(1600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             let state = selection.borrow();
             assert_eq!(state.blocks.len(), 6);
             let prose = &state.blocks[2];
             let identifier = &state.blocks[3];
+            // Both columns are capped at 340px; the table shrinks them
+            // equally to fit the pane instead of overflowing it.
+            assert!(identifier.bounds.right() <= px(width));
             for cell in [prose, identifier] {
                 assert!(cell.bounds.left() >= px(0.));
-                assert_eq!(
-                    cell.bounds.size.width,
-                    px(316.),
-                    "340 px column minus padding"
-                );
+                assert_eq!(cell.bounds.size.width, px((width.min(680.) - 2.) / 2. - 24.));
                 assert!(cell.layout.wrapped_text().lines().count() > 1);
                 assert!(cell.bounds.size.height > px(22.));
                 assert!(state.blocks[4].bounds.top() >= cell.bounds.bottom());
@@ -16454,9 +17557,9 @@ mod tests {
                 "wrapping preserves copy text"
             );
             if let Some(height) = narrow_height {
-                assert_eq!(
-                    prose.bounds.size.height, height,
-                    "narrowing the viewport must not squeeze the columns"
+                assert!(
+                    prose.bounds.size.height > height,
+                    "narrower columns wrap to more lines"
                 );
             } else {
                 narrow_height = Some(prose.bounds.size.height);
@@ -16465,7 +17568,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn five_prose_columns_overflow_instead_of_squeezing_into_the_chat(
+    fn five_prose_columns_wrap_to_fit_and_scroll_only_past_their_floor(
         cx: &mut gpui::TestAppContext,
     ) {
         let cx = cx.add_empty_window();
@@ -16477,19 +17580,36 @@ mod tests {
                 selection: selection.clone(),
             })
         });
+        let scale = cx.update(|window, _| window.scale_factor());
         for width in [600., 960.] {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width), px(800.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             let state = selection.borrow();
             assert_eq!(state.blocks.len(), 10);
-            for cell in &state.blocks[5..] {
-                assert_eq!(cell.bounds.size.width, px(316.));
+            // 5 × 340px does not fit either pane; columns share the width
+            // equally down to their 96px floor (5 × 96 = 480px).
+            let column = ((width - 2.) / 5.).max(TABLE_MIN_COLUMN_WIDTH);
+            // GPUI snaps absolute edges, not widths. Adjacent columns can
+            // differ by a device pixel while still sharing the pane exactly.
+            let edge = |i: usize| px(((1. + i as f32 * column) * scale).round() / scale);
+            for (i, cell) in state.blocks[5..].iter().enumerate() {
+                assert_eq!(cell.bounds.left(), edge(i) + px(12.));
+                assert_eq!(cell.bounds.right(), edge(i + 1) - px(12.));
             }
-            assert!(state.blocks[9].bounds.right() > px(width));
+            assert!(state.blocks[9].bounds.right() <= px(width));
         }
+        // Below the floor the table keeps 96px columns and scrolls instead.
+        cx.draw(
+            point(px(0.), px(0.)),
+            gpui::size(px(300.), px(800.)),
+            |_, _| view.clone().into_element(),
+        );
+        let state = selection.borrow();
+        assert_eq!(state.blocks[5].bounds.size.width, px(TABLE_MIN_COLUMN_WIDTH - 24.));
+        assert!(state.blocks[9].bounds.right() > px(300.));
     }
 
     #[gpui::test]
@@ -16508,7 +17628,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(300.), px(300.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         draw(cx);
@@ -16519,7 +17639,7 @@ mod tests {
             selection.borrow().blocks[6].bounds.left()
         );
 
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: point(px(150.), px(20.)),
             delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-60.))),
             ..Default::default()
@@ -16527,7 +17647,7 @@ mod tests {
         draw(cx);
         assert_eq!(selection.borrow().blocks[5].bounds.left(), last_before.left());
 
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: point(px(150.), px(20.)),
             delta: gpui::ScrollDelta::Pixels(point(px(-1000.), px(0.))),
             ..Default::default()
@@ -16561,7 +17681,7 @@ mod tests {
             let bubbled = self.bubbled.clone();
             div()
                 .size_full()
-                .on_scroll_wheel(move |_, _, _| bubbled.set(bubbled.get() + 1))
+                .on_scroll(move |_, _, _| bubbled.set(bubbled.get() + 1))
                 .child(
                     crate::ui::list::virtual_list(self.list.clone(), move |ix, _, _| {
                         if ix != 0 {
@@ -16598,7 +17718,7 @@ mod tests {
     }
 
     fn shift_wheel(cx: &mut gpui::VisualTestContext, delta: gpui::ScrollDelta) {
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: point(px(50.), px(50.)),
             delta,
             modifiers: gpui::Modifiers {
@@ -16721,7 +17841,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
 
         let chip = cx
@@ -16848,7 +17968,7 @@ mod tests {
                 cx.draw(
                     point(px(0.), px(0.)),
                     gpui::size(px(width), px(900.)),
-                    |_, _| view.clone(),
+                    |_, _| view.clone().into_element(),
                 );
                 let selection = state.borrow();
                 let last_user = selection
@@ -16908,7 +18028,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width), px(1000.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             let selection = state.borrow();
             let last_user = selection
@@ -16986,7 +18106,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
 
         let bounds = cx
@@ -17037,7 +18157,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(800.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         }
     }
@@ -17085,7 +18205,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width), px(1600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             let selection = state.borrow();
             let bounds = |text: &str| {
@@ -17108,11 +18228,12 @@ mod tests {
                 );
             }
             // Four short columns need 4 × 96px; three prose columns cap at
-            // 3 × 340px. The measured text excludes 12px padding at each end.
+            // 3 × 340px, shrinking to the pane when it is narrower. The
+            // measured text excludes 12px padding at each end.
             assert_eq!(bounds("Four").right() - bounds("One").left(), px(360.));
             assert_eq!(
                 bounds("Reservations").right() - bounds("Skill").left(),
-                px(996.)
+                px(1022f32.min(width - 40.) - 26.)
             );
             if width > CONTENT_MAX_WIDTH + 40. {
                 assert!(bounds("Skill").left() < paragraph.left());
@@ -17169,7 +18290,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width), px(1600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             let selection = state.borrow();
             let before = selection
@@ -17276,7 +18397,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width), px(1600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             let column_width = px(CONTENT_MAX_WIDTH.min(width - 40.));
             let column_left = (px(width) - column_width) / 2.;
@@ -17403,7 +18524,7 @@ mod tests {
                 cx.draw(
                     point(px(0.), px(0.)),
                     gpui::size(px(width), height),
-                    |_, _| view.clone(),
+                    |_, _| view.clone().into_element(),
                 );
                 let indicator = cx.debug_bounds("working-indicator").unwrap();
                 // The row's `pb` is `DynamicSpacing::Base24`; only that final
@@ -17446,7 +18567,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(1800.), height),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let last_tool = cx.debug_bounds("tool-card-0-11").unwrap();
         assert!(
@@ -17724,7 +18845,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let position = {
             let state = state.borrow();
@@ -17744,7 +18865,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         for click_count in 1..=2 {
@@ -17797,7 +18918,7 @@ mod tests {
         });
         let composer = cx.update(|window, cx| {
             let composer = cx.focus_handle();
-            window.focus(&composer);
+            window.focus(&composer, cx);
             composer
         });
         toolbar_paint(cx, &view);
@@ -17830,7 +18951,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(600.)),
-            move |_, _| view,
+            move |_, _| view.into_element(),
         );
     }
 
@@ -18016,7 +19137,7 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(900.), px(600.)),
-            |_, _| view.clone(),
+            |_, _| view.clone().into_element(),
         );
         let position = {
             let state = state.borrow();
@@ -18036,7 +19157,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(600.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
         };
         let line = {
@@ -18115,7 +19236,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(600.)),
-                move |_, _| view.clone(),
+                move |_, _| view.clone().into_element(),
             );
         };
         paint(cx);
@@ -18168,10 +19289,6 @@ mod tests {
     }
 
     impl gpui::http_client::HttpClient for PngHttpClient {
-        fn type_name(&self) -> &'static str {
-            "PngHttpClient"
-        }
-
         fn user_agent(&self) -> Option<&gpui::http_client::http::HeaderValue> {
             None
         }
@@ -18219,6 +19336,8 @@ mod tests {
                     .debug_selector(|| "list-doc".to_string())
                     .child(render_markdown_document(
                         "- **edit / write** — the change as a diff (reuse `src/diff_view.rs` and the paint-only lexer in `highlight.rs`), with the file path and a one-line summary.\n- **todo** — the checklist with its state.",
+                        0,
+                        0,
                         theme::Theme::for_id(theme::ThemeId::Orbit),
                     ))
             }
@@ -18230,7 +19349,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(800.), px(4000.)),
-                move |_, _| view.clone(),
+                move |_, _| view.clone().into_element(),
             );
         };
         paint(cx);
@@ -18256,10 +19375,6 @@ mod tests {
     }
 
     impl gpui::http_client::HttpClient for NotFoundHttpClient {
-        fn type_name(&self) -> &'static str {
-            "NotFoundHttpClient"
-        }
-
         fn user_agent(&self) -> Option<&gpui::http_client::http::HeaderValue> {
             None
         }
@@ -18304,6 +19419,8 @@ mod tests {
                     .debug_selector(|| "image-doc".to_string())
                     .child(render_markdown_document(
                         self.0,
+                        0,
+                        0,
                         theme::Theme::for_id(theme::ThemeId::Orbit),
                     ))
             }
@@ -18320,7 +19437,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(width + 200.), px(600.)),
-                move |_, _| view.clone(),
+                move |_, _| view.clone().into_element(),
             );
             cx.run_until_parked();
         }
@@ -18582,7 +19699,7 @@ mod tests {
             cx.draw(
                 point(px(0.), px(0.)),
                 gpui::size(px(900.), px(1200.)),
-                |_, _| view.clone(),
+                |_, _| view.clone().into_element(),
             );
             cx.debug_bounds("tool-card-0-0").is_some()
         };

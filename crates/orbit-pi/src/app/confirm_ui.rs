@@ -18,6 +18,7 @@ use crate::ui::{confirm::ConfirmPrompt, icon::icon};
 /// wording and the one call that finally runs it.
 #[derive(Clone)]
 pub(crate) enum PendingConfirm {
+    TrustHost(Box<ssh_auth_ui::HostTrust>),
     /// Settings → Skills → Delete: the skill's directory on disk.
     DeleteSkill {
         /// The skill's folder — what the prompt removes.
@@ -52,11 +53,47 @@ pub(crate) enum PendingConfirm {
         /// The captured working directory, if known.
         cwd: Option<PathBuf>,
     },
+    /// Sidebar → remote session row menu → Delete session…: the session file
+    /// on the host. Never a local session.
+    DeleteRemoteSession {
+        host: crate::remote_hosts::RemoteHost,
+        path: String,
+        title: String,
+    },
+    /// A detected remote loopback port: start a forward and open the local
+    /// preview only after this confirmation.
+    PreviewPort {
+        host: crate::remote_hosts::RemoteHost,
+        remote_port: u16,
+        local_port: u16,
+    },
+    /// A non-image attachment batch waiting to be uploaded to a remote host.
+    UploadRemoteFiles {
+        host: crate::remote_hosts::RemoteHost,
+        token: String,
+        files: Vec<super::remote_attachments_ui::UploadRequestFile>,
+        total: u64,
+    },
+    /// Settings → Permissions → Import: this Mac's rules merged into the
+    /// selected host's policy, after a preview.
+    ImportPermissions {
+        host: crate::remote_hosts::RemoteHost,
+        document: serde_json::Value,
+        /// The host rules file's revision the preview read; the write refuses
+        /// a file that changed since.
+        revision: Option<String>,
+        added_rules: Vec<String>,
+        added: usize,
+        skipped: usize,
+        host_rules: usize,
+        merged_rules: usize,
+    },
     /// Sidebar → project menu → Delete project & files: the folder on disk.
     DeleteWorkspaceFiles { cwd: PathBuf, label: String },
     /// Settings → Privacy → Clean up now, while the policy is set to delete:
     /// every old session file goes in one pass.
     RunSessionRetention,
+    UnstarOrbit,
     /// Settings → Subagents → Delete: the agent file on disk.
     DeleteSubagent {
         path: PathBuf,
@@ -74,12 +111,18 @@ impl PendingConfirm {
         match self {
             Self::DeleteSkill { .. } => "skill-delete-confirm",
             Self::DeleteSession { .. } => "session-delete-confirm",
+            Self::DeleteRemoteSession { .. } => "remote-session-delete-confirm",
+            Self::ImportPermissions { .. } => "permissions-import-confirm",
+            Self::PreviewPort { .. } => "remote-port-preview-confirm",
+            Self::UploadRemoteFiles { .. } => "remote-upload-confirm",
             Self::DeleteWorkspaceFiles { .. } => "workspace-delete-files-confirm",
             Self::RemoveProvider { .. } => "provider-remove-confirm",
             Self::RemovePlugin { .. } => "plugin-remove-confirm",
             Self::RemoveMcpServer { .. } => "mcp-remove-confirm",
+            Self::TrustHost(_) => "remote-host-trust-confirm",
             Self::RemoveRemoteHost { .. } => "remote-host-remove-confirm",
             Self::RemoveAccount { .. } => "provider-account-remove-confirm",
+            Self::UnstarOrbit => "about-unstar-confirm",
             Self::RunSessionRetention => "session-retention-confirm",
             Self::DeleteSubagent { .. } => "subagent-delete-confirm",
         }
@@ -90,14 +133,25 @@ impl PendingConfirm {
     fn title(&self) -> String {
         match self {
             Self::DeleteSkill { .. } => tr!("skills_ui.delete_confirm"),
-            Self::DeleteSession { .. } => tr!("sidebar.delete_this_session"),
+            Self::DeleteSession { .. } | Self::DeleteRemoteSession { .. } => {
+                tr!("sidebar.delete_this_session")
+            }
+            Self::ImportPermissions { .. } => tr!("remote_machine.import_title"),
+            Self::PreviewPort { remote_port, .. } => {
+                tr!("remote_ports.preview_title", port = *remote_port)
+            }
+            Self::UploadRemoteFiles { host, .. } => {
+                tr!("remote_attachments.confirm_title", host = host.name.clone())
+            }
             Self::DeleteWorkspaceFiles { label, .. } => {
                 tr!("sidebar.delete_project_confirm", name = label)
             }
+            Self::UnstarOrbit => tr!("settings.unstar_confirm"),
             Self::RunSessionRetention => tr!("settings.session_retention_confirm"),
             Self::RemoveProvider { .. } => tr!("settings.remove_this_provider"),
             Self::RemovePlugin { .. } => tr!("settings.remove_this_plugin"),
             Self::RemoveMcpServer { .. } => tr!("mcp.remove_confirm"),
+            Self::TrustHost(_) => tr!("remote_hosts.verify_title"),
             Self::RemoveRemoteHost { .. } => tr!("remote_hosts.remove_confirm"),
             Self::RemoveAccount { .. } => tr!("accounts.remove_confirm"),
             Self::DeleteSubagent { .. } => tr!("subagents_ui.delete_confirm"),
@@ -109,6 +163,47 @@ impl PendingConfirm {
         match self {
             Self::DeleteSkill { .. } => tr!("skills_ui.delete_confirm_body"),
             Self::DeleteSession { .. } => tr!("sidebar.removes_the_session_file_from_disk"),
+            Self::DeleteRemoteSession { host, .. } => tr!(
+                "remote_sessions.delete_confirm_body",
+                host = host.name.clone()
+            ),
+            Self::PreviewPort {
+                host,
+                remote_port,
+                local_port,
+            } => tr!(
+                "remote_ports.preview_body",
+                host = host.name.clone(),
+                remote = *remote_port,
+                local = *local_port
+            ),
+            Self::UploadRemoteFiles {
+                host,
+                token,
+                files,
+                total,
+            } => tr!(
+                "remote_attachments.confirm_body",
+                host = host.name.clone(),
+                count = files.len(),
+                total = crate::attachments::human_bytes(*total as usize),
+                destination = format!("~/.orbit-pi/attachments/{token}/")
+            ),
+            Self::ImportPermissions {
+                host,
+                added,
+                skipped,
+                host_rules,
+                merged_rules,
+                ..
+            } => tr!(
+                "remote_machine.import_body",
+                host = host.name.clone(),
+                added = *added,
+                skipped = *skipped,
+                host_rules = *host_rules,
+                merged_rules = *merged_rules
+            ),
             Self::DeleteWorkspaceFiles { .. } => {
                 if crate::platform::TRASH_IS_RECOVERABLE {
                     tr!("sidebar.delete_project_body_trash")
@@ -116,10 +211,12 @@ impl PendingConfirm {
                     tr!("sidebar.delete_project_body_permanent")
                 }
             }
+            Self::UnstarOrbit => tr!("settings.unstar_tip"),
             Self::RunSessionRetention => tr!("settings.session_retention_confirm_body"),
             Self::RemoveProvider { .. } => tr!("settings.remove_provider_body"),
             Self::RemovePlugin { .. } => tr!("settings.remove_plugin_body"),
             Self::RemoveMcpServer { .. } => tr!("mcp.remove_confirm_body"),
+            Self::TrustHost(_) => tr!("remote_hosts.verify_body"),
             Self::RemoveRemoteHost { .. } => tr!("remote_hosts.remove_confirm_body"),
             Self::RemoveAccount { .. } => tr!("accounts.remove_confirm_body"),
             Self::DeleteSubagent {
@@ -140,7 +237,18 @@ impl PendingConfirm {
     /// question and the target is still readable when a path is long.
     fn target(&self, theme: &Theme) -> Option<AnyElement> {
         match self {
+            Self::UnstarOrbit => None,
             Self::RunSessionRetention => None,
+            Self::TrustHost(trust) => Some(object_line(
+                &format!("{}-host", self.id()),
+                trust.key.fingerprint.clone(),
+                Some(format!(
+                    "{} · {}",
+                    trust.key.algorithm,
+                    ssh_auth_ui::ssh_command(&trust.host)
+                )),
+                theme,
+            )),
             Self::DeleteSkill { dir, name } => Some(object_line(
                 self.id(),
                 name.clone(),
@@ -171,6 +279,98 @@ impl PendingConfirm {
             Self::RemoveMcpServer { name } | Self::RemoveRemoteHost { name } => {
                 Some(object_line(self.id(), name.clone(), None, theme))
             }
+            Self::UploadRemoteFiles {
+                host,
+                token,
+                files,
+                ..
+            } => {
+                let mut block = div()
+                    .flex()
+                    .flex_col()
+                    .gap(DynamicSpacing::Base04.px(theme))
+                    .child(object_line(
+                        self.id(),
+                        host.name.clone(),
+                        Some(format!("~/.orbit-pi/attachments/{token}/")),
+                        theme,
+                    ));
+                for file in files.iter().take(8) {
+                    block = block.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(DynamicSpacing::Base08.px(theme))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(TextSize::Small.px(theme))
+                                    .text_color(theme.text_secondary)
+                                    .child(file.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_family(theme::code_font_family())
+                                    .text_size(TextSize::XSmall.px(theme))
+                                    .text_color(theme.text_muted)
+                                    .child(crate::attachments::human_bytes(file.size as usize)),
+                            ),
+                    );
+                }
+                Some(block.into_any_element())
+            }
+            Self::PreviewPort {
+                host, remote_port, ..
+            } => Some(object_line(
+                self.id(),
+                format!("{} · {remote_port}", host.name),
+                Some(host.connection_label()),
+                theme,
+            )),
+            Self::ImportPermissions {
+                host,
+                added_rules,
+                added,
+                ..
+            } => {
+                let mut block = div()
+                    .flex()
+                    .flex_col()
+                    .gap(DynamicSpacing::Base04.px(theme))
+                    .child(object_line(
+                        self.id(),
+                        format!("{} · {added}", host.name),
+                        Some(host.connection_label()),
+                        theme,
+                    ));
+                for rule in added_rules.iter().take(8) {
+                    block = block.child(
+                        div()
+                            .font_family(theme::code_font_family())
+                            .text_size(TextSize::XSmall.px(theme))
+                            .text_color(theme.text_muted)
+                            .child(rule.clone()),
+                    );
+                }
+                if added_rules.len() > 8 {
+                    block = block.child(
+                        div()
+                            .text_size(TextSize::XSmall.px(theme))
+                            .text_color(theme.text_muted)
+                            .child(format!("+{}", added_rules.len() - 8)),
+                    );
+                }
+                Some(block.into_any_element())
+            }
+            Self::DeleteRemoteSession { host, path, title } => Some(object_line(
+                self.id(),
+                title.clone(),
+                Some(format!("{} · {}", host.name, path)),
+                theme,
+            )),
             Self::RemoveAccount { label, alias, .. } => Some(object_line(
                 self.id(),
                 label.clone(),
@@ -190,11 +390,17 @@ impl PendingConfirm {
         match self {
             Self::DeleteSkill { .. }
             | Self::DeleteSession { .. }
+            | Self::DeleteRemoteSession { .. }
             | Self::DeleteWorkspaceFiles { .. } => tr!("sidebar.delete"),
+            Self::ImportPermissions { .. } => tr!("remote_machine.import_accept"),
+            Self::PreviewPort { .. } => tr!("remote_ports.preview_accept"),
+            Self::UploadRemoteFiles { .. } => tr!("remote_attachments.confirm_accept"),
+            Self::UnstarOrbit => tr!("settings.remove"),
             Self::RunSessionRetention => tr!("settings.session_retention_mode_delete"),
             Self::RemoveProvider { .. } => tr!("settings.remove"),
             Self::RemovePlugin { .. } => tr!("settings.remove"),
             Self::RemoveMcpServer { .. } => tr!("mcp.remove"),
+            Self::TrustHost(_) => tr!("remote_hosts.verify_accept"),
             Self::RemoveRemoteHost { .. } => tr!("remote_hosts.remove"),
             Self::RemoveAccount { .. } => tr!("settings.remove"),
             Self::DeleteSubagent { .. } => tr!("subagents_ui.delete"),
@@ -205,7 +411,13 @@ impl PendingConfirm {
     /// naming a provider.
     fn width(&self, theme: &Theme) -> Pixels {
         match self {
-            Self::DeleteSession { .. } | Self::DeleteWorkspaceFiles { .. } => px(480.),
+            Self::TrustHost(_) => theme.rems(34.),
+            Self::DeleteSession { .. }
+            | Self::DeleteRemoteSession { .. }
+            | Self::DeleteWorkspaceFiles { .. } => px(480.),
+            Self::ImportPermissions { .. }
+            | Self::PreviewPort { .. }
+            | Self::UploadRemoteFiles { .. } => theme.rems(34.),
             _ => theme.rems(20.),
         }
     }
@@ -215,8 +427,10 @@ impl PendingConfirm {
             .width(self.width(theme))
             .cancel_label(tr!("view.cancel"))
             .confirm_label(self.confirm_label())
-            .body(self.body())
-            .leading(destructive_mark(theme));
+            .body(self.body());
+        if !matches!(self, Self::TrustHost(_)) {
+            prompt = prompt.leading(destructive_mark(theme));
+        }
         if let Some(target) = self.target(theme) {
             prompt = prompt.target(target);
         }
@@ -293,7 +507,7 @@ fn session_path_row(
         .child(
             div()
                 .flex_none()
-                .child(icon(glyph, IconSize::Small.px(theme), theme.text_muted)),
+                .child(icon(glyph, IconSize::Medium.px(theme), theme.text_muted)),
         )
         .child(
             div()
@@ -377,7 +591,14 @@ impl OrbitApp {
 
     /// Back out without running anything.
     pub(super) fn cancel_confirm(&mut self, cx: &mut Context<Self>) {
-        if self.pending_confirm.take().is_some() {
+        if let Some(confirm) = self.pending_confirm.take() {
+            match confirm {
+                PendingConfirm::TrustHost(trust) => self.cancel_host_trust(&trust, cx),
+                PendingConfirm::UploadRemoteFiles { files, .. } => {
+                    self.cancel_remote_upload(&files, cx)
+                }
+                _ => {}
+            }
             cx.notify();
         }
     }
@@ -388,13 +609,50 @@ impl OrbitApp {
             return;
         };
         match confirm {
+            PendingConfirm::TrustHost(trust) => self.approve_host_trust(*trust, cx),
+            PendingConfirm::ImportPermissions {
+                host,
+                document,
+                revision,
+                ..
+            } => self.write_remote_permissions(host, document, revision, cx),
+            PendingConfirm::UploadRemoteFiles {
+                host,
+                token,
+                files,
+                ..
+            } => self.confirm_remote_upload(host, token, files, cx),
+            PendingConfirm::PreviewPort {
+                host,
+                remote_port,
+                local_port,
+            } => self.run_remote_probe(
+                host.clone(),
+                super::ssh_auth_ui::AuthThen::Forward(
+                    super::remote_forwards_ui::ForwardRequest {
+                        host,
+                        remote_port,
+                        local_port,
+                        preview: true,
+                    },
+                ),
+                0,
+                cx,
+            ),
             PendingConfirm::DeleteSkill { dir, .. } => self.delete_skill_dir(dir, cx),
             PendingConfirm::DeleteSession { path, .. } => {
                 self.delete_session_file(path, window, cx)
             }
+            PendingConfirm::DeleteRemoteSession { host, path, .. } => self.run_remote_probe(
+                host,
+                super::ssh_auth_ui::AuthThen::RemoteDelete(path),
+                0,
+                cx,
+            ),
             PendingConfirm::DeleteWorkspaceFiles { cwd, label } => {
                 self.delete_workspace_files(cwd, label, cx)
             }
+            PendingConfirm::UnstarOrbit => self.set_repo_star(false, cx),
             PendingConfirm::RunSessionRetention => self.run_session_retention(cx),
             PendingConfirm::RemoveProvider { id, .. } => self.provider_remove(id, cx),
             PendingConfirm::RemovePlugin {
@@ -424,7 +682,7 @@ impl OrbitApp {
         if showing != self.confirm_showing {
             self.confirm_showing = showing;
             if showing {
-                window.focus(&self.modal_cancel_focus);
+                window.focus(&self.modal_cancel_focus, cx);
             } else {
                 self.return_focus(None, window, cx);
             }
@@ -452,6 +710,27 @@ mod tests {
 
     fn every_variant() -> Vec<PendingConfirm> {
         vec![
+            PendingConfirm::UploadRemoteFiles {
+                host: crate::remote_hosts::RemoteHost {
+                    name: "vps".into(),
+                    ssh: "vps.example".into(),
+                    user: None,
+                    port: None,
+                    dir: "/srv/app".into(),
+                    enabled: true,
+                    local_dir: None,
+                },
+                token: "session-a".into(),
+                files: vec![
+                    super::remote_attachments_ui::UploadRequestFile {
+                        upload_id: 1,
+                        path: PathBuf::from("/tmp/notes.md"),
+                        name: "notes.md".into(),
+                        size: 12,
+                    },
+                ],
+                total: 12,
+            },
             PendingConfirm::DeleteSkill {
                 dir: PathBuf::from("/tmp/skills/notes"),
                 name: "notes".into(),
@@ -486,11 +765,78 @@ mod tests {
                 label: "Work".into(),
                 alias: "openai~work".into(),
             },
+            PendingConfirm::PreviewPort {
+                host: crate::remote_hosts::RemoteHost {
+                    name: "vps".into(),
+                    ssh: "vps.example".into(),
+                    user: None,
+                    port: None,
+                    dir: "/srv/app".into(),
+                    enabled: true,
+                    local_dir: None,
+                },
+                remote_port: 3000,
+                local_port: 3000,
+            },
+            PendingConfirm::ImportPermissions {
+                host: crate::remote_hosts::RemoteHost {
+                    name: "vps".into(),
+                    ssh: "vps.example".into(),
+                    user: None,
+                    port: None,
+                    dir: "/srv/app".into(),
+                    enabled: true,
+                    local_dir: None,
+                },
+                document: serde_json::json!({"version":1,"rules":[]}),
+                revision: Some("absent".into()),
+                added_rules: vec!["any · exec → deny".into()],
+                added: 1,
+                skipped: 0,
+                host_rules: 2,
+                merged_rules: 3,
+            },
+            PendingConfirm::DeleteRemoteSession {
+                host: crate::remote_hosts::RemoteHost {
+                    name: "vps".into(),
+                    ssh: "vps.example".into(),
+                    user: None,
+                    port: None,
+                    dir: "/srv/app".into(),
+                    enabled: true,
+                    local_dir: None,
+                },
+                path: "/srv/app/.pi/sessions/a.jsonl".into(),
+                title: "a".into(),
+            },
             PendingConfirm::DeleteSubagent {
                 path: PathBuf::from("/tmp/agents/scout.md"),
                 name: "scout".into(),
                 overrides_builtin: false,
             },
+            PendingConfirm::TrustHost(Box::new(ssh_auth_ui::HostTrust::new(
+                crate::remote_hosts::RemoteHost {
+                    name: "vps".into(),
+                    ssh: "vps.example".into(),
+                    user: None,
+                    port: None,
+                    dir: "/srv/app".into(),
+                    enabled: true,
+                    local_dir: None,
+                },
+                orbit_rpc::remote::HostKeyFingerprint::new(
+                    "ssh-ed25519",
+                    format!("SHA256:{}", "A".repeat(43)),
+                    &orbit_rpc::remote::RemoteTarget {
+                        host: "vps.example".into(),
+                        port: None,
+                        dir: "/srv/app".into(),
+                    },
+                )
+                .unwrap(),
+                ssh_auth_ui::AuthThen::RowTest("vps".into()),
+                0,
+            ))),
         ]
     }
 
@@ -527,7 +873,7 @@ mod tests {
         crate::theme::set_os_reduce_motion_for_test(true);
         let cx = cx.add_empty_window();
         cx.draw(point(px(0.), px(0.)), size(px(900.), px(600.)), |_, cx| {
-            cx.new(|_| PromptProbe)
+            cx.new(|_| PromptProbe).into_element()
         });
         let card = cx
             .debug_bounds("probe-confirm-card")
@@ -591,7 +937,7 @@ mod tests {
         });
         let (probe, cx) = cx.add_window_view(|window, cx| {
             let cancel = cx.focus_handle();
-            window.focus(&cancel);
+            window.focus(&cancel, cx);
             SessionModalProbe {
                 prompt,
                 scroll: ScrollHandle::new(),
@@ -673,7 +1019,7 @@ mod tests {
         );
         assert!(actions.bottom() <= card.bottom());
         let scroll = cx.update(|_, cx| probe.read(cx).scroll.clone());
-        assert!(scroll.max_offset().height > px(0.));
+        assert!(scroll.max_offset().y > px(0.));
         assert_eq!(scroll.offset().y, px(0.));
 
         cx.simulate_keystrokes("pagedown");
@@ -695,7 +1041,7 @@ mod tests {
             cx.simulate_keystrokes("pagedown");
             cx.run_until_parked();
         }
-        assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+        assert_eq!(scroll.offset().y, -scroll.max_offset().y);
         let file = cx.debug_bounds("session-delete-confirm-file").unwrap();
         let body = scroll.bounds();
         assert!(file.top() >= body.top() && file.bottom() <= body.bottom() + px(1.));

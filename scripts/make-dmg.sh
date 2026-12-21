@@ -33,24 +33,26 @@ APP_NAME="Orbit Pi"
 EXEC_NAME="orbit-pi"
 BUNDLE_ID="dev.orbit.pi"
 ICON="assets/icons/icon.icns"
-# DMG window styling. The background art is 660x400 at 72 dpi and Finder draws
-# a folder background at natural size from the top-left of the content area, so
-# the window frame has to be one title bar taller than the art to avoid
-# trimming its bottom edge.
+# DMG window styling. The art (drawn by scripts/make-dmg-background.swift) is
+# 800x400 points, in 1x and 2x. Finder draws a folder background at natural size
+# from the top-left of the content area, so the art is taller than that area: a
+# macOS with a taller title bar trims plain colour, and none shows white below.
 # Finder draws icon labels in black whenever a background picture is set (it
 # only adapts to Dark Mode for the default background), and no .DS_Store or
 # AppleScript field controls the label colour — so the art has to be light
 # where "Orbit Pi.app" and "Applications" print their labels, roughly
-# y 267..278 under the icon coordinates below.
-DMG_BG="assets/icons/background_660x400.tiff"
+# y 295..320 under the icon coordinates below. The chevrons and instruction in
+# the art are placed for these numbers; move them together.
+DMG_BG="assets/icons/dmg-background.tiff"
 DMG_BG_NAME="background.tiff"
-DMG_CONTENT_W=660
-DMG_CONTENT_H=400
+DMG_CONTENT_W=800
+DMG_CONTENT_H=372
 DMG_TITLEBAR_H=28
-DMG_ICON_SIZE=128
-DMG_APP_X=180
-DMG_DROP_X=480
-DMG_ICON_Y=190
+DMG_ICON_SIZE=212
+DMG_LABEL_SIZE=16
+DMG_APP_X=190
+DMG_DROP_X=610
+DMG_ICON_Y=180
 # `SIGNING=0` ad-hoc signs the bundle — what CI builds when the Apple secrets
 # are absent. Otherwise default to the maintainer's Developer ID identity.
 if [ "${SIGNING:-1}" = "0" ]; then
@@ -194,6 +196,31 @@ hdiutil_create() {
   done
 }
 
+# Detach the writable image at device `$1` (mounted at `$2`): plain first,
+# then forced with a backoff, showing hdiutil's own reason if it never lets go.
+HDIUTIL_DETACH_TRIES="${HDIUTIL_DETACH_TRIES:-6}"
+detach_image() {
+  local dev="$1" mnt="$2" attempt=1 force=""
+  local err_file="$BUILD_ROOT/hdiutil-detach.err"
+  while :; do
+    # shellcheck disable=SC2086 # $force is empty or the single word -force
+    if hdiutil detach $force "$dev" >/dev/null 2>"$err_file"; then
+      rm -f "$err_file"
+      return 0
+    fi
+    if [ "$attempt" -ge "$HDIUTIL_DETACH_TRIES" ]; then
+      cat "$err_file" >&2
+      rm -f "$err_file"
+      die "could not detach $mnt ($dev)"
+    fi
+    warn "detach of $mnt failed (attempt $attempt/$HDIUTIL_DETACH_TRIES): $(tail -n 1 "$err_file") — retrying"
+    force="-force"
+    sync
+    sleep $((attempt * 2))
+    attempt=$((attempt + 1))
+  done
+}
+
 # --- wrap a signed .app into a DMG -----------------------------------------
 make_dmg() {
   local app="$1"
@@ -228,7 +255,13 @@ make_dmg() {
     "$rw" || die "hdiutil create failed for $dmg_stage"
   # A volume of the same name from a previous run would shadow this one.
   if [ -d "$mnt" ]; then hdiutil detach "$mnt" >/dev/null 2>&1 || true; fi
-  hdiutil attach "$rw" -readwrite -noverify -noautoopen >/dev/null
+  # Keep the device node: detaching by device still works while Finder or
+  # Spotlight holds the mount point, and it is the exact image this pass
+  # attached, never a same-named leftover.
+  local dev
+  dev="$(hdiutil attach "$rw" -readwrite -noverify -noautoopen \
+    | awk '/Apple_HFS/ { print $1; exit }')"
+  [ -n "$dev" ] || die "could not attach $rw"
   sleep 1
 
   info "Laying out the DMG window"
@@ -243,10 +276,13 @@ tell application "Finder"
     set current view of container window to icon view
     set toolbar visible of container window to false
     set statusbar visible of container window to false
+    -- Leave the path bar alone: "pathbar visible" flips Finder's own setting
+    -- for every window on this Mac, and .DS_Store does not record it.
     set the bounds of container window to {200, 120, $((200 + DMG_CONTENT_W)), $((120 + DMG_CONTENT_H + DMG_TITLEBAR_H))}
     set opts to the icon view options of container window
     set arrangement of opts to not arranged
     set icon size of opts to $DMG_ICON_SIZE
+    set text size of opts to $DMG_LABEL_SIZE
     set position of item "$APP_NAME.app" of container window to {$DMG_APP_X, $DMG_ICON_Y}
     set position of item "Applications" of container window to {$DMG_DROP_X, $DMG_ICON_Y}
     try
@@ -256,6 +292,7 @@ tell application "Finder"
     end try
     update without registering applications
     delay 1
+    close
   end tell
 end tell
 EOF
@@ -269,12 +306,10 @@ EOF
   SetFile -a C "$mnt" || warn "SetFile failed — the DMG header icon stays generic"
   sync
   rm -rf "$mnt/.fseventsd" "$mnt/.Trashes" 2>/dev/null || true
-  # A plain detach can lose the race against Finder still holding the volume;
-  # force it rather than shipping an image built on a half-written volume.
-  if ! hdiutil detach "$mnt" >/dev/null 2>&1; then
-    warn "detach of $mnt needs -force"
-    hdiutil detach -force "$mnt" >/dev/null 2>&1 || die "could not detach $mnt"
-  fi
+  # Finder (its window closed above) and Spotlight can still hold the volume
+  # for a few seconds; on hosted runners one detach, even with -force, loses
+  # that race. Retry with a backoff instead.
+  detach_image "$dev" "$mnt"
   hdiutil convert "$rw" -format UDZO -ov -o "$dmg" >/dev/null
   rm -f "$rw"
 
@@ -296,6 +331,49 @@ EOF
 # still succeeds and prints what is missing.
 notary_enabled() { [[ -n "${NOTARY_PROFILE:-}" ]]; }
 
+# Submit `$1` and wait for Apple's verdict. `notarytool submit --wait` treats
+# one dropped connection while polling (a TLS error from the notary service on
+# a hosted runner, say) as a failure, although the submission keeps going on
+# Apple's side. So upload once (retried only if the upload itself fails),
+# then poll that submission id, riding out network errors, and decide only
+# on the status Apple reports. A rejection prints Apple's log.
+NOTARY_SUBMIT_TRIES="${NOTARY_SUBMIT_TRIES:-3}"
+NOTARY_POLL_TRIES="${NOTARY_POLL_TRIES:-12}"
+notary_field() { plutil -extract "$1" raw -o - - 2>/dev/null; }
+notarize_file() {
+  local file="$1" attempt=1 out id status
+  while :; do
+    if out="$(xcrun notarytool submit "$file" --keychain-profile "$NOTARY_PROFILE" \
+      --output-format json)" && id="$(notary_field id <<<"$out")" && [ -n "$id" ]; then
+      break
+    fi
+    [ "$attempt" -lt "$NOTARY_SUBMIT_TRIES" ] || die "notarytool could not submit $file"
+    warn "notarytool submit failed (attempt $attempt/$NOTARY_SUBMIT_TRIES) — retrying"
+    sleep $((attempt * 10))
+    attempt=$((attempt + 1))
+  done
+  info "Notary submission $id"
+  attempt=1
+  while :; do
+    # `wait` may end early on a network error; `info` says where it stands.
+    xcrun notarytool wait "$id" --keychain-profile "$NOTARY_PROFILE" --timeout 30m \
+      >/dev/null 2>&1 || true
+    status="$(xcrun notarytool info "$id" --keychain-profile "$NOTARY_PROFILE" \
+      --output-format json 2>/dev/null | notary_field status || true)"
+    case "$status" in
+      Accepted) return 0 ;;
+      Invalid | Rejected)
+        xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" >&2 || true
+        die "Apple rejected $file (submission $id: $status)" ;;
+    esac
+    [ "$attempt" -lt "$NOTARY_POLL_TRIES" ] \
+      || die "no notary verdict for $file (submission $id, last status: ${status:-unknown})"
+    warn "notary submission $id: ${status:-no answer} (check $attempt/$NOTARY_POLL_TRIES) — waiting"
+    sleep 20
+    attempt=$((attempt + 1))
+  done
+}
+
 notarize_app() {
   local app="$1"
   if ! notary_enabled; then
@@ -306,7 +384,7 @@ notarize_app() {
   info "Notarizing .app (this can take a few minutes)…"
   rm -f "$zip"
   ditto -c -k --keepParent "$app" "$zip"
-  xcrun notarytool submit "$zip" --keychain-profile "$NOTARY_PROFILE" --wait
+  notarize_file "$zip"
   info "Stapling .app…"
   xcrun stapler staple "$app"
 }
@@ -315,7 +393,7 @@ notarize_dmg() {
   local dmg="$1"
   notary_enabled || return 0
   info "Notarizing DMG…"
-  xcrun notarytool submit "$dmg" --keychain-profile "$NOTARY_PROFILE" --wait
+  notarize_file "$dmg"
   info "Stapling DMG…"
   xcrun stapler staple "$dmg"
 }
@@ -373,6 +451,13 @@ ensure_binary() {
   fi
   if [[ "$rebuild" == "0" && -f "$binary" ]]; then
     return 0
+  fi
+  # The pinned toolchain (rust-toolchain.toml) only ships the host's std; a
+  # missing target fails deep in the build with E0463 "can't find crate for
+  # `core`". Say so up front instead.
+  if command -v rustup >/dev/null 2>&1 \
+    && ! rustup target list --installed | grep -qx "$triple"; then
+    die "Rust target $triple is not installed for this toolchain. Run: rustup target add $triple"
   fi
   info "Building release ($triple)…"
   cargo build --release -p orbit-pi --target "$triple"

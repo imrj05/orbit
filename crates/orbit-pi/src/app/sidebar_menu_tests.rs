@@ -64,8 +64,8 @@ fn session_card_waits_and_cancels_on_leave_or_menu(cx: &mut gpui::TestAppContext
 
 #[gpui::test]
 fn keyboard_navigation_clears_hover_card_and_pending_timer(cx: &mut gpui::TestAppContext) {
-    let app = test_app(cx);
-    let cx = cx.add_empty_window();
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::OrbitAzure)));
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
     let path = PathBuf::from("/sessions/hover.jsonl");
     app.update(cx, |app, cx| app.hover_session_card(path.clone(), true, cx));
     cx.executor().advance_clock(Duration::from_secs(1));
@@ -90,8 +90,8 @@ fn keyboard_navigation_clears_hover_card_and_pending_timer(cx: &mut gpui::TestAp
 
 #[gpui::test]
 fn escape_closes_both_sidebar_option_menus(cx: &mut gpui::TestAppContext) {
-    let app = test_app(cx);
-    let cx = cx.add_empty_window();
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::OrbitAzure)));
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
     app.update(cx, |app, _| {
         app.sidebar_sort_menu = true;
         app.sidebar_show_menu = true;
@@ -120,7 +120,7 @@ fn show_submenu_allows_parent_choice_and_outside_dismissal(cx: &mut gpui::TestAp
     });
     let draw = |cx: &mut gpui::VisualTestContext| {
         let _ = cx.draw(point(px(0.), px(0.)), size(px(1240.), px(760.)), |_, _| {
-            app.clone()
+            app.clone().into_element()
         });
     };
     draw(cx);
@@ -142,6 +142,9 @@ fn show_submenu_allows_parent_choice_and_outside_dismissal(cx: &mut gpui::TestAp
     );
     assert!(cx.update(|_, cx| !app.read(cx).sidebar_sort_menu && !app.read(cx).sidebar_show_menu));
 
+    // Leave the parent choice before reopening: a pointer resting on it
+    // closes the submenu on the next hover refresh.
+    cx.simulate_mouse_move(point(px(1.), px(1.)), None, gpui::Modifiers::none());
     app.update(cx, |app, cx| {
         app.sidebar_sort_menu = true;
         app.sidebar_show_menu = true;
@@ -220,8 +223,8 @@ fn the_sidebar_view_menu_renders_while_open(cx: &mut gpui::TestAppContext) {
 /// The delete confirmation never runs on Enter.
 #[gpui::test]
 fn the_session_row_menu_opens_and_runs_from_the_keyboard(cx: &mut gpui::TestAppContext) {
-    let app = test_app(cx);
-    let cx = cx.add_empty_window();
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::OrbitAzure)));
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
     let path = PathBuf::from("/menu-keys/s1.jsonl");
     app.update(cx, |app, _| {
         app.workspaces = vec![PathBuf::from("/menu-keys/alpha")];
@@ -314,6 +317,7 @@ fn row_menus_list_each_entry_once_and_disable_moves_at_the_edges() {
         can_move_up: false,
         can_move_down: true,
         controlling: false,
+        remote: None,
         cursor: Default::default(),
     };
     let items = session_menu_items(&menu);
@@ -343,6 +347,7 @@ fn task_menu_offers_clone_and_project_menu_offers_rename() {
         can_move_up: false,
         can_move_down: false,
         controlling: false,
+        remote: None,
         cursor: Default::default(),
     };
     let items: Vec<_> = session_menu_items(&menu)
@@ -417,4 +422,51 @@ fn branch_from_waits_for_the_target_session_state(cx: &mut gpui::TestAppContext)
         );
         assert!(app.pending_session_branch.is_none());
     });
+}
+
+/// A remote row's menu offers only the Orbit-owned history actions. Reorder,
+/// clone, app control and copy-path address this Mac and must stay out.
+#[test]
+fn a_remote_menu_offers_only_history_actions() {
+    use super::remote_sessions_ui::RemoteSessionMenu;
+    use crate::remote_sessions::RemoteSession;
+    let menu = SessionMenu {
+        path: PathBuf::from("/srv/app/.pi/sessions/s.jsonl"),
+        title: "remote".into(),
+        deletable: false,
+        at: None,
+        reorderable: true,
+        can_move_up: true,
+        can_move_down: true,
+        controlling: true,
+        remote: Some(RemoteSessionMenu {
+            host: crate::remote_hosts::RemoteHost {
+                name: "vps".into(),
+                ssh: "vps.example".into(),
+                user: None,
+                port: None,
+                dir: "/srv/app".into(),
+                enabled: true,
+                local_dir: None,
+            },
+            session: RemoteSession {
+                path: "/srv/app/.pi/sessions/s.jsonl".into(),
+                id: "s".into(),
+                cwd: "/srv/app".into(),
+                title: "remote".into(),
+                first_message: "hello".into(),
+                modified: std::time::SystemTime::UNIX_EPOCH,
+            },
+        }),
+        cursor: Default::default(),
+    };
+    assert_eq!(
+        session_menu_items(&menu),
+        vec![
+            (RowMenuItem::Rename, true),
+            (RowMenuItem::Pin, true),
+            (RowMenuItem::Archive, true),
+            (RowMenuItem::Delete, false),
+        ]
+    );
 }

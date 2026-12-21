@@ -639,7 +639,7 @@ impl OrbitApp {
                 move |_, _, _| {},
                 move |bounds, _, window, _| {
                     let rect = fit(bounds, size);
-                    let _ = window.paint_image(rect, Corners::all(radius), image, 0, false);
+                    let _ = window.paint_image(rect, rect, Corners::all(radius), image, 0, false);
                     let Some((alpha, [x, y])) = ring else {
                         return;
                     };
@@ -745,7 +745,7 @@ impl OrbitApp {
             actions = actions.child(
                 Button::new("computer-dock-stop", ButtonVariant::Danger)
                     .size(ButtonSize::Default)
-                    .icon("icons/stop.svg")
+                    .icon("icons/stop-square.svg")
                     .label(tr!("computer_dock.stop"))
                     .tip(tr!("computer_dock.stop_tip"))
                     .on_click(&theme, move |_, _, cx| {
@@ -958,10 +958,23 @@ impl OrbitApp {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(theme.scrim_media())
+                // The tint and the card fade apart, as in `modal_scrim`.
+                .child(crate::motion::enter(
+                    div().absolute().inset_0().bg(theme.scrim_media()),
+                    "computer-enlarged-scrim-in",
+                    &theme,
+                    crate::theme::tokens::Motion::Interaction,
+                    None,
+                ))
                 .p(DynamicSpacing::Base32.px(&theme))
                 .flex()
-                .child(card)
+                .child(crate::motion::enter(
+                    card,
+                    "computer-enlarged-in",
+                    &theme,
+                    crate::theme::tokens::Motion::Layout,
+                    None,
+                ))
                 .into_any_element(),
         )
     }
@@ -1362,6 +1375,7 @@ mod tests {
                     can_move_up: false,
                     can_move_down: false,
                     controlling: app.controlling(&session.path).is_some(),
+                    remote: None,
                     cursor: Default::default(),
                 };
                 assert!(super::super::sidebar::session_menu_items(&menu)
@@ -1395,6 +1409,7 @@ mod tests {
             can_move_up: false,
             can_move_down: false,
             controlling: false,
+            remote: None,
             cursor: Default::default(),
         };
         assert!(!super::super::sidebar::session_menu_items(&menu)
@@ -1450,7 +1465,7 @@ mod tests {
         });
         let cx = cx.add_empty_window();
         let viewport = gpui::size(px(1400.), px(900.));
-        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
         assert!(cx.debug_bounds("composer-tray").is_some(), "on the tray");
         assert!(cx.debug_bounds("computer-live-band").is_some(), "the band");
         assert!(cx.debug_bounds("computer-live-thumb").is_some());
@@ -1466,7 +1481,7 @@ mod tests {
         assert!(cx.debug_bounds("header-computer").is_none(), "no top-bar chip");
 
         cx.update(|_, cx| app.update(cx, |app, cx| app.enlarge_computer_view(cx)));
-        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
         assert!(cx.debug_bounds("computer-enlarged").is_some(), "enlarged");
         assert!(cx.debug_bounds("computer-enlarged-header").is_some());
         assert!(cx.debug_bounds("computer-view-shrink").is_some());

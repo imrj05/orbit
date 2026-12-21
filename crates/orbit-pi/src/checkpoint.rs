@@ -205,7 +205,12 @@ fn capture_worktree_commit_from(
 
     let result = (|| {
         if let Some(head) = head {
-            git_with_index(cwd, &temporary_index, ["read-tree", head])?;
+            if seed_from_real_index(cwd, &temporary_index, head).is_err() {
+                // No usable index to borrow from: start from HEAD alone, which
+                // is correct but makes the add below hash every file.
+                remove_temporary_index(&temporary_index);
+                git_with_index(cwd, &temporary_index, ["read-tree", head])?;
+            }
         }
         git_with_index(cwd, &temporary_index, ["add", "-A", "--", "."])?;
         let tree = git_with_index(cwd, &temporary_index, ["write-tree"])?
@@ -233,9 +238,88 @@ fn capture_worktree_commit_from(
         Ok(commit)
     })();
 
-    let _ = fs::remove_file(&temporary_index);
-    let _ = fs::remove_file(temporary_index.with_extension("lock"));
+    remove_temporary_index(&temporary_index);
     result
+}
+
+fn remove_temporary_index(index: &Path) {
+    let _ = fs::remove_file(index);
+    let _ = fs::remove_file(index.with_extension("lock"));
+}
+
+/// Fill `temporary_index` with `head`'s tree, carrying over the file stats the
+/// user's own index has cached. Without those stats `git add -A` reads and
+/// hashes every tracked file, which takes minutes in a large repository; with
+/// them it only reads files that changed, like `git status` does.
+fn seed_from_real_index(cwd: &Path, temporary_index: &Path, head: &str) -> anyhow::Result<()> {
+    let git_dir = git_output(cwd, ["rev-parse", "--absolute-git-dir"])?;
+    copy_index(&Path::new(git_dir.trim()).join("index"), temporary_index)?;
+    // Back to HEAD's entries: what the user staged, and any merge conflict, is
+    // dropped from the copy. Entries that already match HEAD keep their stats.
+    git_with_index(cwd, temporary_index, ["read-tree", "--reset", head])?;
+    clear_assume_unchanged(cwd, temporary_index)
+}
+
+/// Copy an index, modification time included. Git re-reads any file at least
+/// as new as the index, because an edit in that same instant leaves its stats
+/// unchanged. A copy stamped "now" would turn that check off and lose the edit.
+///
+/// A plain read + write, not `fs::copy`: on macOS that notifies the workspace
+/// watcher about the source, and every snapshot would trigger another refresh.
+fn copy_index(from: &Path, to: &Path) -> anyhow::Result<()> {
+    use std::io::Read as _;
+    let mut source = fs::File::open(from).context("failed to open the Git index")?;
+    let modified = source.metadata()?.modified()?;
+    let mut bytes = Vec::new();
+    source.read_to_end(&mut bytes)?;
+    let mut copy = fs::File::create(to).context("failed to copy the Git index")?;
+    copy.write_all(&bytes)?;
+    copy.set_modified(modified)?;
+    Ok(())
+}
+
+/// Drop `--assume-unchanged` marks from a temporary index. They tell Git to
+/// skip a file even when it was edited, and a snapshot must record that edit.
+fn clear_assume_unchanged(cwd: &Path, index: &Path) -> anyhow::Result<()> {
+    let listed = git::command(cwd)
+        .args(["ls-files", "-v", "-z"])
+        .env("GIT_INDEX_FILE", index)
+        .output()
+        .context("failed to execute git")?;
+    if !listed.status.success() {
+        bail!("{}", command_error(&listed));
+    }
+    // Each entry is a tag, a space and a path; a lowercase tag is marked.
+    // Paths stay raw bytes so one that is not UTF-8 still matches.
+    let mut paths = Vec::new();
+    for entry in listed.stdout.split(|byte| *byte == 0) {
+        if entry.len() > 2 && entry[0].is_ascii_lowercase() {
+            paths.extend_from_slice(&entry[2..]);
+            paths.push(0);
+        }
+    }
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut child = git::command(cwd)
+        .args(["update-index", "-z", "--no-assume-unchanged", "--stdin"])
+        .env("GIT_INDEX_FILE", index)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("failed to execute git")?;
+    child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow!("git update-index stdin is unavailable"))?
+        .write_all(&paths)
+        .context("failed to send paths to git")?;
+    let output = child.wait_with_output().context("failed to execute git")?;
+    if !output.status.success() {
+        bail!("{}", command_error(&output));
+    }
+    Ok(())
 }
 
 fn prepare_turn_diff_base(
@@ -654,6 +738,108 @@ mod tests {
         assert!(has_ref(&root, &checkpoint_ref(session, 1)));
         assert!(has_ref(&root, &turn_diff_base_ref(session, 1)));
 
+        fs::remove_dir_all(root).ok();
+    }
+
+    fn set_modified(path: &Path, time: std::time::SystemTime) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+
+    /// Issue #231: a snapshot seeded from HEAD alone hashed every tracked file,
+    /// 76 s in a 56k-file repository. A same-length edit hidden behind the old
+    /// modification time shows which files are read: Git skips it when the
+    /// index vouches for the file, and must not when the file is as new as the
+    /// index.
+    #[test]
+    fn a_snapshot_trusts_cached_stats_but_rereads_files_as_new_as_the_index() {
+        let root = repository();
+        git_ok(&root, &["config", "core.trustctime", "false"]);
+        git_ok(&root, &["config", "core.checkStat", "minimal"]);
+        let tracked = root.join("tracked.txt");
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        set_modified(&tracked, old);
+        git_ok(&root, &["add", "tracked.txt"]);
+        git_ok(&root, &["update-index", "--refresh"]);
+        fs::write(&tracked, "BASELINE\n").unwrap();
+        set_modified(&tracked, old);
+
+        let content = |root: &Path| {
+            let commit = capture_worktree_commit(root).unwrap();
+            git_text(root, &["show", &format!("{commit}:tracked.txt")])
+        };
+        assert_eq!(content(&root), "baseline", "the file was hashed again");
+
+        set_modified(&root.join(".git/index"), old);
+        assert_eq!(content(&root), "BASELINE", "the edit was lost");
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_snapshot_records_edits_the_users_index_hides() {
+        let root = repository();
+        git_ok(
+            &root,
+            &["update-index", "--assume-unchanged", "tracked.txt"],
+        );
+        fs::write(root.join("tracked.txt"), "hidden edit\n").unwrap();
+        // Staged content that the worktree no longer has must not leak in.
+        fs::write(root.join("gone.txt"), "staged\n").unwrap();
+        git_ok(&root, &["add", "gone.txt"]);
+        fs::remove_file(root.join("gone.txt")).unwrap();
+
+        let commit = capture_worktree_commit(&root).unwrap();
+        assert_eq!(
+            git_text(&root, &["show", &format!("{commit}:tracked.txt")]),
+            "hidden edit"
+        );
+        assert_eq!(
+            git_text(&root, &["ls-tree", "--name-only", &commit]),
+            "tracked.txt"
+        );
+        // The user's own index keeps its mark.
+        assert_eq!(
+            git_text(&root, &["ls-files", "-v", "tracked.txt"]),
+            "h tracked.txt"
+        );
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_snapshot_works_mid_merge_and_without_an_index() {
+        let root = repository();
+        git_ok(&root, &["switch", "--quiet", "-c", "other"]);
+        fs::write(root.join("tracked.txt"), "other\n").unwrap();
+        git_ok(&root, &["commit", "--quiet", "-am", "other"]);
+        git_ok(&root, &["switch", "--quiet", "main"]);
+        fs::write(root.join("tracked.txt"), "main\n").unwrap();
+        git_ok(&root, &["commit", "--quiet", "-am", "main"]);
+        let merge = git::command(&root)
+            .args(["merge", "other"])
+            .output()
+            .unwrap();
+        assert!(!merge.status.success(), "the merge should conflict");
+
+        let commit = capture_worktree_commit(&root).unwrap();
+        let text = git_text(&root, &["show", &format!("{commit}:tracked.txt")]);
+        assert!(text.contains("<<<<<<<"), "{text}");
+
+        fs::remove_file(root.join(".git/index")).unwrap();
+        let rebuilt = capture_worktree_commit(&root).unwrap();
+        assert_eq!(
+            git_text(&root, &["rev-parse", &format!("{rebuilt}^{{tree}}")]),
+            git_text(&root, &["rev-parse", &format!("{commit}^{{tree}}")])
+        );
+        let leftovers = fs::read_dir(root.join(".git"))
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("orbit-"))
+            .count();
+        assert_eq!(leftovers, 0);
         fs::remove_dir_all(root).ok();
     }
 

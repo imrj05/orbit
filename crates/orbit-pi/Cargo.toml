@@ -1,6 +1,6 @@
 [package]
 name = "orbit-pi"
-version = "0.2.26"
+version = "0.2.29"
 description = "Native GPUI workbench for the pi coding agent"
 edition.workspace = true
 license.workspace = true
@@ -18,16 +18,10 @@ icon = [
 osx_minimum_system_version = "13.0"
 
 [dependencies]
-# `windows-manifest` is a gpui default feature that links gpui's own
-# `RT_MANIFEST` resource into every binary. This crate embeds its own manifest
-# (see `build.rs`), and two manifests of the same type/id/language make CVTRES
-# fail the Windows link with `CVT1100: duplicate resource`. So it is turned off
-# here and the app's manifest — the superset, with per-monitor-v2 DPI, long
-# paths, `asInvoker`, and the supportedOS list — is the one that ships. The
-# remaining defaults are re-listed because `default-features = false` clears all
-# of them; `font-kit`/`wayland`/`x11` gate Linux/FreeBSD-only dependencies, so
-# they stay no-ops on Windows and macOS.
-gpui = { version = "0.2.2", default-features = false, features = [
+# The platform factory now owns native features. In particular macOS needs
+# font-kit here, not on core, for both bundled faces and system fallback.
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false, features = [
     "font-kit",
     "runtime_shaders",
     "wayland",
@@ -168,9 +162,12 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSArray",
     "NSBundle",
     "NSData",
+    # `os_uses_24h_clock` asks it how the reader's locale writes an hour.
+    "NSDateFormatter",
     "NSDictionary",
     "NSError",
     "NSFileManager",
+    "NSFormatter",
     "NSLocale",
     "NSProcessInfo",
     "NSString",
@@ -252,10 +249,5 @@ embed-resource = "3"
 [dev-dependencies]
 lopdf = { version = "0.44", default-features = false }
 rustybuzz = "0.20"
-gpui = { version = "0.2.2", default-features = false, features = [
-    "font-kit",
-    "runtime_shaders",
-    "test-support",
-    "wayland",
-    "x11",
-] }
+gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["test-support"] }

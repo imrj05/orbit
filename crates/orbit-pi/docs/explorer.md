@@ -9,8 +9,7 @@ autosave** for text files.
 Status: **implemented** (phases 1–6). Text and code files open in an editable,
 syntax-highlighted buffer that writes back to disk; Markdown, images, binary,
 and oversized files stay read-only. Files and folders can be created, renamed,
-and deleted (to the Trash) from the panel. Later ideas (quick-open, directory
-folding, sticky scroll) remain open — see [Rollout](#rollout).
+and deleted (to the Trash) from the panel. See [Rollout](#rollout).
 
 ## Goals
 
@@ -25,8 +24,7 @@ toggle), and honest handling of
 - Stay inside Orbit's hard rules: GPUI only, no I/O on a frame, virtualized
   lists, paint-only syntax highlighting, every user-facing string in
   `locales/en.yml`.
-- Leave room for Zed-parity later (quick-open, git decorations, file
-  operations) without re-architecting.
+- Find files without expanding folders and keep the parent path visible while scrolling.
 
 Non-goals for this pass: multi-select, drag-and-drop, multi-worktree. Editing
 covers **valid-UTF-8 text files only**: truncated and non-UTF-8 files stay
@@ -106,7 +104,9 @@ executor. Unlike lazy per-directory reads, one snapshot is what makes nested
 `.gitignore` correct: the walker reads every level's ignore file as it descends.
 Rebuilds are debounced through the existing `watch::WorkspaceWatcher` (already
 filters `.git` internals, `target`, `node_modules`, editor cruft), so typing in
-a file does not rebuild on every keystroke.
+a file does not rebuild on every keystroke. A closed panel only marks itself
+stale and walks when it opens; an open one rests between background walks for
+four times as long as the last walk took (`walk_rest`, 30 s at most).
 
 Directories are inserted into the tree even when they contain no visible files,
 so empty-but-real folders are not silently dropped.
@@ -213,8 +213,20 @@ promises a restore the platform cannot deliver.
 
 - Opened from its own top-bar button (folder glyph, after Terminal) or ⌘⇧E.
 - Header: workspace name over its `~/` path (full path on hover), a spinner
-  while a snapshot loads, then New File, New Folder, a "…" menu (Refresh,
-  Collapse All Folders, Show/Hide hidden files) and Close.
+  while a snapshot loads, then New File, New Folder, a "…" menu and Close.
+- **Quick Open File** is available from that menu, the command palette and
+  ⌘O (Ctrl+O on Windows and Linux). The file-only `MentionIndex` is built
+  alongside the snapshot and respects hidden-file settings and the walk cap.
+  The picker searches on the background executor and virtualizes matching
+  paths, including files inside collapsed directories. Arrow keys move the
+  selection. Enter opens the selected local file or read-only SSH preview.
+  Escape returns to the existing tree filter and scroll position.
+- **Folder depth** applies across the workspace. The menu offers 1–3 levels
+  and expand/collapse all. With the tree focused, 0 collapses everything and
+  1–9 expand to that depth. Choosing a depth clears the tree filter. New
+  folders follow the chosen depth on refresh until expansion changes manually.
+- **Sticky parent** pins the scrolled folder path using Review’s shared
+  `ui::list::sticky_push_offset`. Click it to return to the directory row.
 - Filter field: a `ComposerInput` (the app's input entity) that filters rows,
   in an inset rounded field on `surface_secondary`; its border takes
   `focus_ring` while the field has the caret.
@@ -253,11 +265,11 @@ promises a restore the platform cannot deliver.
 | Concern | File | Change |
 |---|---|---|
 | Module registration | `src/main.rs` | `mod explorer;` |
-| Actions + keys | `src/main.rs` | `ToggleProjectPanel`, `OpenFileFinder`; `cmd-shift-e` |
+| Actions + keys | `src/main.rs` | `ToggleProjectPanel`, `QuickOpen`; `cmd-shift-e`, `cmd-o` |
 | App state | `src/app.rs` | `project_panel: Entity<ProjectPanel>`, `file_viewer: Entity<FileViewer>`, `files_open: bool`, `explorer_width: Pixels`, `explorer_visible: bool` |
 | Toggle/open/close | `src/app/session.rs` | helpers beside `open_git` / `close_git` |
 | Layout + dispatch | `src/app/view.rs` | dock after sidebar; resize drag-move listener; Files branch in the `:612` dispatch chain; top-bar toggle |
-| Command palette | `src/command_palette.rs` | `PaletteCommand::ToggleProjectPanel`, `OpenFileFinder`; snapshot flags |
+| Command palette | `src/command_palette.rs` | `CommandId::ToggleProjectPanel`, `CommandId::QuickOpen` via the command registry |
 | Watching | `src/app/events.rs` | consume `workspace_watcher` dirty → mark explorer stale |
 | i18n | `locales/en.yml` + each `locales/<locale>.yml` | new `explorer.*` keys |
 | Docs | `AGENTS.md`, `PRODUCT.md`, `CHANGELOG.md` | file map + capability + entry |
@@ -323,5 +335,5 @@ promises a restore the platform cannot deliver.
    and Delete (confirmed, moved to the Trash) from the panel header and row
    context menu; `ops.rs` validates names and never clobbers; the app
    reconciles open Files tabs and refuses while a buffer is dirty.
-7. ⬜ **Later (out of scope)** — quick-open (`cmd-p`), directory folding, sticky
-   scroll, git-diff-vs-head on file select.
+7. ✅ **Navigation** — Quick Open File, folder depth controls and sticky parent paths.
+8. ⬜ **Later** — git-diff-vs-head on file select.

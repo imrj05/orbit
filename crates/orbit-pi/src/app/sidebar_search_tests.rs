@@ -163,8 +163,7 @@ fn session_search_shortcut_focuses_the_sidebar_input(cx: &mut gpui::TestAppConte
         cx.set_global(Theme::for_id(ThemeId::Orbit));
         crate::bind_keys(cx);
     });
-    let cx = cx.add_empty_window();
-    let app = cx.update(|_, cx| cx.new(OrbitApp::new));
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
     cx.update(|_, cx| {
         app.update(cx, |app, _| {
             for dependency in &mut app.deps {
@@ -178,15 +177,15 @@ fn session_search_shortcut_focuses_the_sidebar_input(cx: &mut gpui::TestAppConte
     let _ = cx.draw(
         point(px(0.), px(0.)),
         gpui::size(px(1200.), px(820.)),
-        |_, _| app.clone(),
+        |_, _| app.clone().into_element(),
     );
     cx.update(|window, cx| {
-        app.update(cx, |app, cx| app.input.read(cx).focus(window));
+        app.update(cx, |app, cx| window.focus(&app.input.read(cx).focus_handle(cx), cx));
     });
     let _ = cx.draw(
         point(px(0.), px(0.)),
         gpui::size(px(1200.), px(820.)),
-        |_, _| app.clone(),
+        |_, _| app.clone().into_element(),
     );
     cx.simulate_keystrokes(crate::platform::shortcuts::SESSION_SEARCH);
     cx.update(|window, cx| {
@@ -232,12 +231,12 @@ fn holding_the_session_modifier_reveals_and_hides_number_hints(cx: &mut gpui::Te
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(1200.), px(820.)),
-            |_, _| app.clone(),
+            |_, _| app.clone().into_element(),
         );
     };
     draw(cx);
     cx.update(|window, cx| {
-        app.update(cx, |app, cx| app.input.read(cx).focus(window));
+        app.update(cx, |app, cx| window.focus(&app.input.read(cx).focus_handle(cx), cx));
     });
     draw(cx);
     assert!(cx.debug_bounds("session-shortcut-1").is_none());
@@ -426,8 +425,7 @@ fn j_and_k_move_the_cursor_but_still_type_in_search(cx: &mut gpui::TestAppContex
         cx.set_global(Theme::for_id(ThemeId::Orbit));
         crate::bind_keys(cx);
     });
-    let cx = cx.add_empty_window();
-    let app = cx.update(|_, cx| cx.new(OrbitApp::new));
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
     cx.update(|_, cx| {
         app.update(cx, |app, _| {
             for dependency in &mut app.deps {
@@ -451,12 +449,12 @@ fn j_and_k_move_the_cursor_but_still_type_in_search(cx: &mut gpui::TestAppContex
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(1200.), px(820.)),
-            |_, _| app.clone(),
+            |_, _| app.clone().into_element(),
         );
     };
     draw(cx);
     cx.update(|window, cx| {
-        app.update(cx, |app, cx| app.input.read(cx).focus(window));
+        app.update(cx, |app, cx| window.focus(&app.input.read(cx).focus_handle(cx), cx));
     });
     draw(cx);
 

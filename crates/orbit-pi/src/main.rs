@@ -52,6 +52,7 @@ mod branch_picker;
 mod bug_report;
 mod bundled_extensions;
 mod checkpoint;
+mod clock;
 mod command_palette;
 mod commands;
 mod commit_message;
@@ -116,7 +117,11 @@ mod quota;
 mod quota_hidden;
 mod quota_alerts;
 mod recent_models;
+mod remote_machine;
+mod remote_ports;
+mod transfer;
 mod remote_hosts;
+mod remote_session_meta;
 mod remote_sessions;
 mod repository_clone;
 mod review;
@@ -163,7 +168,7 @@ mod workspace_picker;
 mod worktree;
 mod worktree_setup;
 
-use gpui::{actions, App, Application, KeyBinding, Menu, MenuItem, SystemMenuType};
+use gpui::{actions, App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, SystemMenuType};
 
 // Composer-scoped actions (bound in the `Composer` key context).
 actions!(
@@ -230,6 +235,7 @@ actions!(
         SearchPrev,
         SearchClose,
         ToggleTerminal,
+        QuickOpen,
         ToggleProjectPanel,
         ToggleSidebar,
         FocusSessions,
@@ -485,12 +491,41 @@ pub struct OpenSessionSlot {
     pub slot: usize,
 }
 
+/// GPUI's static `KeyBinding::new` rejects `secondary-`. Load these built-in
+/// chords against the host OS so they use Command on macOS and Ctrl elsewhere.
+fn key_binding(
+    cx: &App,
+    chord: &str,
+    action: impl gpui::Action,
+    context: Option<&str>,
+) -> KeyBinding {
+    let predicate = context.map(|s| {
+        KeyBindingContextPredicate::parse(s)
+            .expect("invalid built-in key context")
+            .into()
+    });
+    KeyBinding::load(chord, Box::new(action), predicate, false, None, cx)
+        .expect("invalid built-in shortcut")
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn startup_registers_registry_and_editor_shortcuts(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        bind_keys(cx);
+        let keymap = cx.key_bindings();
+        let keymap = keymap.borrow();
+        assert!(keymap.bindings_for_action(&NewSession).next().is_some());
+        assert!(keymap.bindings_for_action(&SaveFile).next().is_some());
+    });
+}
+
 pub(crate) fn bind_keys(cx: &mut App) {
     // The app-command keymap comes from the command registry
     // (`commands::BINDINGS`), so a chord and the chip that advertises it can
     // never drift apart. Text-entry and modal keymaps below stay literal:
     // they are conventions, not commands.
-    cx.bind_keys(commands::key_bindings());
+    cx.bind_keys(commands::key_bindings(cx));
     // ⌘⌥P starts or stops a frame-time capture (`src/perf.rs`). Debug builds
     // only, and deliberately outside the command registry: it is a developer
     // tool, not a user command, so it must not appear in the palette or help.
@@ -499,8 +534,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
     // sampler that never ran. `⌘⇧P` carries no such ambiguity.
     #[cfg(debug_assertions)]
     cx.bind_keys([
-        KeyBinding::new("secondary-alt-p", RecordFrameTimes, None),
-        KeyBinding::new("secondary-shift-p", RecordFrameTimes, None),
+        key_binding(cx, "secondary-alt-p", RecordFrameTimes, None),
+        key_binding(cx, "secondary-shift-p", RecordFrameTimes, None),
     ]);
     cx.bind_keys([
         // Focus traversal: every surface with a focus handle is reachable
@@ -516,29 +551,29 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-left", SelectLeft, Some("Composer")),
         KeyBinding::new("shift-right", SelectRight, Some("Composer")),
         // macOS: Cmd+Left/Right jumps to line ends; Alt+Left/Right moves by word.
-        KeyBinding::new("secondary-left", LineLeft, Some("Composer")),
-        KeyBinding::new("secondary-right", LineRight, Some("Composer")),
-        KeyBinding::new("secondary-shift-left", SelectLineLeft, Some("Composer")),
-        KeyBinding::new("secondary-shift-right", SelectLineRight, Some("Composer")),
+        key_binding(cx, "secondary-left", LineLeft, Some("Composer")),
+        key_binding(cx, "secondary-right", LineRight, Some("Composer")),
+        key_binding(cx, "secondary-shift-left", SelectLineLeft, Some("Composer")),
+        key_binding(cx, "secondary-shift-right", SelectLineRight, Some("Composer")),
         KeyBinding::new("alt-left", WordLeft, Some("Composer")),
         KeyBinding::new("alt-right", WordRight, Some("Composer")),
         KeyBinding::new("alt-shift-left", SelectWordLeft, Some("Composer")),
         KeyBinding::new("alt-shift-right", SelectWordRight, Some("Composer")),
         KeyBinding::new("ctrl-backspace", DeleteWordBackward, Some("Composer")),
         KeyBinding::new("alt-backspace", DeleteWordBackward, Some("Composer")),
-        KeyBinding::new("secondary-a", SelectAll, Some("Composer")),
+        key_binding(cx, "secondary-a", SelectAll, Some("Composer")),
         KeyBinding::new("home", Home, Some("Composer")),
         KeyBinding::new("end", End, Some("Composer")),
-        KeyBinding::new("secondary-v", Paste, Some("Composer")),
-        KeyBinding::new("secondary-c", Copy, Some("Composer")),
-        KeyBinding::new("secondary-x", Cut, Some("Composer")),
-        KeyBinding::new("secondary-z", Undo, Some("Composer")),
-        KeyBinding::new("secondary-shift-z", Redo, Some("Composer")),
+        key_binding(cx, "secondary-v", Paste, Some("Composer")),
+        key_binding(cx, "secondary-c", Copy, Some("Composer")),
+        key_binding(cx, "secondary-x", Cut, Some("Composer")),
+        key_binding(cx, "secondary-z", Undo, Some("Composer")),
+        key_binding(cx, "secondary-shift-z", Redo, Some("Composer")),
         KeyBinding::new("enter", Submit, Some("Composer")),
-        KeyBinding::new("secondary-enter", Submit, Some("Composer")),
+        key_binding(cx, "secondary-enter", Submit, Some("Composer")),
         // Only the main chat input owns these sends, never a dialog or picker.
         // Alt+Enter uses the other mode; the explicit steering chord stays fixed.
-        KeyBinding::new("secondary-shift-enter", SteerRun, Some("ChatComposer")),
+        key_binding(cx, "secondary-shift-enter", SteerRun, Some("ChatComposer")),
         KeyBinding::new("alt-enter", SendAlternate, Some("ChatComposer")),
         // Tab accepts the highlighted `/`-command or `@`-file entry while
         // the autocomplete menu is open (Enter is the second way in).
@@ -555,34 +590,34 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", Right, Some("Editor")),
         KeyBinding::new("shift-left", SelectLeft, Some("Editor")),
         KeyBinding::new("shift-right", SelectRight, Some("Editor")),
-        KeyBinding::new("secondary-left", LineLeft, Some("Editor")),
-        KeyBinding::new("secondary-right", LineRight, Some("Editor")),
-        KeyBinding::new("secondary-shift-left", SelectLineLeft, Some("Editor")),
-        KeyBinding::new("secondary-shift-right", SelectLineRight, Some("Editor")),
+        key_binding(cx, "secondary-left", LineLeft, Some("Editor")),
+        key_binding(cx, "secondary-right", LineRight, Some("Editor")),
+        key_binding(cx, "secondary-shift-left", SelectLineLeft, Some("Editor")),
+        key_binding(cx, "secondary-shift-right", SelectLineRight, Some("Editor")),
         KeyBinding::new("alt-left", WordLeft, Some("Editor")),
         KeyBinding::new("alt-right", WordRight, Some("Editor")),
         KeyBinding::new("alt-shift-left", SelectWordLeft, Some("Editor")),
         KeyBinding::new("alt-shift-right", SelectWordRight, Some("Editor")),
         KeyBinding::new("ctrl-backspace", DeleteWordBackward, Some("Editor")),
         KeyBinding::new("alt-backspace", DeleteWordBackward, Some("Editor")),
-        KeyBinding::new("secondary-a", SelectAll, Some("Editor")),
+        key_binding(cx, "secondary-a", SelectAll, Some("Editor")),
         KeyBinding::new("home", Home, Some("Editor")),
         KeyBinding::new("end", End, Some("Editor")),
-        KeyBinding::new("secondary-v", Paste, Some("Editor")),
-        KeyBinding::new("secondary-c", Copy, Some("Editor")),
-        KeyBinding::new("secondary-x", Cut, Some("Editor")),
-        KeyBinding::new("secondary-z", Undo, Some("Editor")),
-        KeyBinding::new("secondary-shift-z", Redo, Some("Editor")),
+        key_binding(cx, "secondary-v", Paste, Some("Editor")),
+        key_binding(cx, "secondary-c", Copy, Some("Editor")),
+        key_binding(cx, "secondary-x", Cut, Some("Editor")),
+        key_binding(cx, "secondary-z", Undo, Some("Editor")),
+        key_binding(cx, "secondary-shift-z", Redo, Some("Editor")),
         KeyBinding::new("up", Up, Some("Editor")),
         KeyBinding::new("down", Down, Some("Editor")),
         KeyBinding::new("enter", Newline, Some("Editor")),
         KeyBinding::new("shift-enter", Newline, Some("Editor")),
-        KeyBinding::new("secondary-s", SaveFile, Some("Editor")),
+        key_binding(cx, "secondary-s", SaveFile, Some("Editor")),
         // On the Files surface, the primary modifier + W closes the active
         // file tab (the whole surface when it was the last tab); the shifted
         // chord closes the surface.
-        KeyBinding::new("secondary-w", CloseFileTab, Some("Files")),
-        KeyBinding::new("secondary-shift-w", CloseFiles, Some("Files")),
+        key_binding(cx, "secondary-w", CloseFileTab, Some("Files")),
+        key_binding(cx, "secondary-shift-w", CloseFiles, Some("Files")),
         // Model picker keys — the `Picker` context rides on the popup's
         // filter input, i.e. the *same* dispatch node as `Composer`, so these
         // bindings sit at the same depth as the composer ones. gpui breaks
@@ -721,7 +756,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // commits. Registered after the Composer and Picker bindings, so these
         // win the same-depth tie against `Submit`/`PickerConfirm`.
         KeyBinding::new("enter", Newline, Some("GitCommitMessage")),
-        KeyBinding::new("secondary-enter", GitCommitSubmit, Some("GitCommitMessage")),
+        key_binding(cx, "secondary-enter", GitCommitSubmit, Some("GitCommitMessage")),
         // Sessions sidebar: focus it with the primary modifier + Shift + B,
         // then navigate the row list with the arrows (Zed/VS Code convention).
         // The `Sidebar` context rides the sidebar's own focus handle, so these
@@ -777,17 +812,18 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("space", ActivityToggle, Some("ActivityToggle")),
     ]);
     // Ctrl+arrow moves by word off macOS; registered later so it wins over secondary-left/right.
-    #[cfg(not(target_os = "macos"))]
-    cx.bind_keys([
-        KeyBinding::new("ctrl-left", WordLeft, Some("Composer")),
-        KeyBinding::new("ctrl-right", WordRight, Some("Composer")),
-        KeyBinding::new("ctrl-shift-left", SelectWordLeft, Some("Composer")),
-        KeyBinding::new("ctrl-shift-right", SelectWordRight, Some("Composer")),
-        KeyBinding::new("ctrl-left", WordLeft, Some("Editor")),
-        KeyBinding::new("ctrl-right", WordRight, Some("Editor")),
-        KeyBinding::new("ctrl-shift-left", SelectWordLeft, Some("Editor")),
-        KeyBinding::new("ctrl-shift-right", SelectWordRight, Some("Editor")),
-    ]);
+    if !cx.platform_info().is_mac() {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-left", WordLeft, Some("Composer")),
+            KeyBinding::new("ctrl-right", WordRight, Some("Composer")),
+            KeyBinding::new("ctrl-shift-left", SelectWordLeft, Some("Composer")),
+            KeyBinding::new("ctrl-shift-right", SelectWordRight, Some("Composer")),
+            KeyBinding::new("ctrl-left", WordLeft, Some("Editor")),
+            KeyBinding::new("ctrl-right", WordRight, Some("Editor")),
+            KeyBinding::new("ctrl-shift-left", SelectWordLeft, Some("Editor")),
+            KeyBinding::new("ctrl-shift-right", SelectWordRight, Some("Editor")),
+        ]);
+    }
 }
 
 /// The native macOS menu bar. GPUI dispatches these as ordinary actions
@@ -807,6 +843,7 @@ pub(crate) fn app_menus() -> Vec<Menu> {
     vec![
         Menu {
             name: app.clone().into(),
+            disabled: false,
             items: vec![
                 MenuItem::action(tr!("menu.about", app = app.clone()), OpenAbout),
                 MenuItem::action(tr!("menu.check_for_updates"), CheckForUpdates),
@@ -820,6 +857,7 @@ pub(crate) fn app_menus() -> Vec<Menu> {
         },
         Menu {
             name: tr!("menu.file").into(),
+            disabled: false,
             items: vec![
                 MenuItem::action(tr!("menu.new_task"), NewSession),
                 MenuItem::action(tr!("menu.refresh_sessions"), RefreshSessions),
@@ -829,6 +867,7 @@ pub(crate) fn app_menus() -> Vec<Menu> {
         // text field owns focus and grey out elsewhere.
         Menu {
             name: tr!("menu.edit").into(),
+            disabled: false,
             items: vec![
                 MenuItem::action(tr!("menu.cut"), Cut),
                 MenuItem::action(tr!("menu.copy"), Copy),
@@ -838,12 +877,14 @@ pub(crate) fn app_menus() -> Vec<Menu> {
         },
         Menu {
             name: tr!("menu.view").into(),
+            disabled: false,
             items: vec![
                 MenuItem::action(tr!("menu.command_palette"), ToggleCommandPalette),
                 MenuItem::action(tr!("menu.find_in_transcript"), ToggleSearch),
                 MenuItem::separator(),
                 MenuItem::action(tr!("menu.toggle_sidebar"), ToggleSidebar),
                 MenuItem::action(tr!("menu.toggle_terminal"), ToggleTerminal),
+                MenuItem::action(tr!("explorer.quick_open"), QuickOpen),
                 MenuItem::action(tr!("explorer.toggle"), ToggleProjectPanel),
                 MenuItem::separator(),
                 MenuItem::action(tr!("menu.usage"), ToggleUsage),
@@ -859,6 +900,12 @@ pub(crate) fn set_app_menus(cx: &mut App) {
 }
 
 fn main() {
+    // Windows' native ssh-askpass is this binary re-entered by ssh. It must
+    // run before the single-instance check and GPUI startup; the secret comes
+    // from the environment ssh inherited, never argv or a file.
+    if let Some(code) = orbit_rpc::remote::run_askpass_helper() {
+        std::process::exit(code);
+    }
     // A hidden re-exec of this binary performs the Unix install swap after
     // the app quits; it must run before any GPUI setup.
     if let Some(code) = updater::run_install_helper() {
@@ -874,7 +921,7 @@ fn main() {
     // exit with one clear line instead of a double panic (#213).
     gpu_crash::install_hook();
 
-    let mut application = Application::new().with_assets(assets::Assets);
+    let mut application = gpui_platform::application().with_assets(assets::Assets);
     // Remote author avatars need an HTTP client; without one GPUI renders
     // nothing for `img("https://…")` and the monogram fallback shows instead.
     if let Some(client) = http::avatar_client() {

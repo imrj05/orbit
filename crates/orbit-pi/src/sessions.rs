@@ -235,30 +235,34 @@ fn next_session_id() -> String {
 /// heartbeat, so no I/O ever blocks a frame.
 pub struct SessionWatcher {
     /// Keeps the debounced backend alive; dropping it stops the watch.
-    _debouncer: Debouncer<RecommendedWatcher>,
-    reloads: Receiver<Vec<SessionInfo>>,
+    watch: Option<(Debouncer<RecommendedWatcher>, Receiver<()>)>,
+    requests: mpsc::Sender<u64>,
+    reloads: Receiver<(u64, Vec<SessionInfo>)>,
+    generation: u64,
 }
 
 impl SessionWatcher {
-    /// Watch the default pi session store. Returns `None` when the store is
-    /// absent or the platform backend cannot start; the manual refresh paths
-    /// (`cmd-r`, turn settle) still cover that case.
+    /// Watch the default store. Explicit requests use the same scan worker
+    /// even if the store does not exist yet or native watching is unavailable.
     pub fn start() -> Option<Self> {
         Self::watch(&sessions_dir(), Duration::from_millis(500))
     }
 
     fn watch(dir: &Path, debounce: Duration) -> Option<Self> {
-        let (debouncer, changed) = debounced_watch(dir, debounce, is_session_file)?;
-
+        let watch = debounced_watch(dir, debounce, is_session_file);
+        let (requests, changed) = mpsc::channel();
         let (reload_tx, reloads) = mpsc::channel();
         let scan_dir = dir.to_path_buf();
         std::thread::Builder::new()
             .name("orbit-session-watch".into())
             .spawn(move || {
-                while changed.recv().is_ok() {
-                    // Collapse a burst of appends into one scan.
-                    while changed.try_recv().is_ok() {}
-                    if reload_tx.send(load_sessions_in(&scan_dir)).is_err() {
+                while let Ok(first) = changed.recv() {
+                    // Requests arriving during this scan trigger a follow-up.
+                    let generation = changed.try_iter().last().unwrap_or(first);
+                    if reload_tx
+                        .send((generation, load_sessions_in(&scan_dir)))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -266,19 +270,40 @@ impl SessionWatcher {
             .ok()?;
 
         Some(Self {
-            _debouncer: debouncer,
+            watch,
+            requests,
             reloads,
+            generation: 0,
         })
     }
 
-    /// The newest session snapshot when the store changed since the last
-    /// call; `None` when nothing new landed.
+    /// A newer explicit request or local edit supersedes any snapshot already
+    /// scanning or waiting for the next heartbeat.
+    pub fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub fn request_reload(&mut self) {
+        self.invalidate();
+        let _ = self.requests.send(self.generation);
+    }
+
     pub fn take_reload(&self) -> Option<Vec<SessionInfo>> {
-        let mut latest = None;
-        while let Ok(sessions) = self.reloads.try_recv() {
-            latest = Some(sessions);
+        if self
+            .watch
+            .as_ref()
+            .is_some_and(|(_, rx)| crate::watch::drain(rx))
+        {
+            // OS notifications may be continuous during streaming. The worker
+            // is serial, so these scans can publish progressively in order.
+            let _ = self.requests.send(self.generation);
         }
-        latest
+        self.reloads
+            .try_iter()
+            .filter_map(|(generation, sessions)| {
+                (generation == self.generation).then_some(sessions)
+            })
+            .last()
     }
 }
 
@@ -1491,6 +1516,54 @@ mod tests {
             .iter()
             .any(|s| s.path.ends_with("edge.jsonl")));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_watcher_rejects_superseded_scans() {
+        let (requests, worker) = mpsc::channel();
+        let (completed, reloads) = mpsc::channel();
+        let mut watcher = SessionWatcher {
+            watch: None,
+            requests,
+            reloads,
+            generation: 0,
+        };
+        watcher.request_reload();
+        let first = worker.try_recv().unwrap();
+        watcher.request_reload();
+        let second = worker.try_recv().unwrap();
+
+        completed.send((first, vec![])).unwrap();
+        assert_eq!(watcher.take_reload(), None);
+        completed.send((second, vec![])).unwrap();
+        assert_eq!(watcher.take_reload(), Some(vec![]));
+
+        // A synchronous refresh or optimistic rename also fences out a scan.
+        completed.send((second, vec![])).unwrap();
+        watcher.invalidate();
+        assert_eq!(watcher.take_reload(), None);
+    }
+
+    #[test]
+    fn session_watcher_refreshes_a_store_created_after_startup() {
+        let dir = std::env::temp_dir().join(next_session_id());
+        let mut watcher = SessionWatcher::watch(&dir, Duration::from_millis(50)).unwrap();
+        assert!(watcher.watch.is_none());
+        fs::create_dir_all(dir.join("ws")).unwrap();
+        fs::write(
+            dir.join("ws/session.jsonl"),
+            "{\"type\":\"session\",\"id\":\"late\",\"cwd\":\"/tmp/ws\"}\n\
+             {\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+        )
+        .unwrap();
+        watcher.request_reload();
+        let (_, sessions) = watcher
+            .reloads
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, "late");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

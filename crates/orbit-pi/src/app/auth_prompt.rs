@@ -5,7 +5,7 @@
 use super::*;
 use crate::theme::tokens::{ButtonSize, DynamicSpacing, TextSize};
 use crate::ui::prelude::*;
-use crate::ui::prelude::{button_frame, ControlExt, PressedRamp};
+use crate::ui::prelude::{button_frame, PressedRamp};
 use gpui::{Global, RenderOnce};
 
 #[derive(Default)]
@@ -405,7 +405,7 @@ impl RenderOnce for AuthPromptView {
             if let Some(prompt) = cx.global_mut::<AuthPromptUi>().prompt.as_mut() {
                 prompt.focus_pending = false;
             }
-            window.focus(&input.read(cx).focus_handle(cx));
+            window.focus(&input.read(cx).focus_handle(cx), cx);
         }
         let confirm = self.app.clone();
         let request = self.request_id.clone();
@@ -431,7 +431,7 @@ impl RenderOnce for AuthPromptView {
                     .cursor_pointer()
                     .raised(theme.action, &theme)
                     .text_color(theme.action_fg)
-                    .hover_action(&theme)
+                    .lift(&theme, Lift::action(&theme))
                     .pressed_state(&theme, PressedRamp::Action)
                     .text_size(TextSize::Small.px(&theme))
                     .child(tr!("ask.submit"))

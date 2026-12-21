@@ -45,7 +45,12 @@ impl OrbitApp {
 
     /// Dismiss one card: the click handler for the whole card (and its ×).
     pub(super) fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.toasts.dismiss(id) {
+        let changed = if theme::reduce_motion(cx) {
+            self.toasts.dismiss(id)
+        } else {
+            self.toasts.leave(id, Instant::now())
+        };
+        if changed {
             cx.notify();
         }
     }
@@ -70,13 +75,28 @@ impl OrbitApp {
     /// narrower. Under the pointer it fans out into a column. It sits above
     /// every surface, so a fact that lands while Settings / Git / Usage owns
     /// the main area is still announced.
-    pub(super) fn toast_layer(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn toast_layer(&mut self, cx: &Context<Self>) -> Option<AnyElement> {
         if self.toasts.is_empty() && self.plugin_update_prompt.is_none() {
             return None;
         }
         let theme = theme::get(cx).for_floating();
         let reduce_motion = theme.reduce_motion();
         let now = Instant::now();
+        // The heartbeat removes expired cards, but its idle interval can
+        // swallow much of a fade. Wake once at the TTL, not on every frame.
+        if let Some((id, revision, deadline)) = self.toasts.schedule_exit(now, reduce_motion) {
+            cx.spawn(async move |this, cx| {
+                while let Some(delay) = deadline.checked_duration_since(Instant::now()) {
+                    cx.background_executor().timer(delay).await;
+                }
+                let _ = this.update(cx, |app, cx| {
+                    if app.toasts.exit_is_current(id, revision) && !theme::reduce_motion(cx) {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         let items = self.toasts.items();
         let deck = (!items.is_empty()).then(|| {
             let expanded = self.toasts.is_held() || items.len() == 1;
@@ -259,41 +279,59 @@ impl OrbitApp {
         if reduce_motion {
             return card.into_any_element();
         }
-        // The animation only drives repaints across the card's life; the
-        // frame itself is read from the model's clocks, so a hold freezes the
-        // fade-out and a release resumes it (the revision re-keys the driver).
-        // Its duration is the toast's own lifetime, not a motion choice: it is
-        // a countdown over data rather than a `Motion` role.
+        // Dismissed: the same fade as a lapsed card, from the click.
+        if let Some(left) = toast.leaving {
+            return card
+                .with_animation(
+                    ElementId::Name(format!("toast-leave-{id}").into()),
+                    Animation::new(crate::toast::FADE),
+                    move |card, _| {
+                        card.opacity(crate::toast::exit_opacity(
+                            left.elapsed(),
+                            Duration::ZERO,
+                            crate::toast::FADE,
+                        ))
+                    },
+                )
+                .into_any_element();
+        }
+        // Entrance uses wall time even under the pointer. The fade uses the
+        // held clock, so releasing mid-fade never restarts at full opacity.
+        let since_shown = now.saturating_duration_since(toast.shown);
+        let elapsed = self.toasts.elapsed(toast, now);
         let ttl = toast.kind.ttl();
         let fade = crate::toast::FADE;
-        let enter = toast_tokens::ENTER;
-        let elapsed = self.toasts.elapsed(toast, now);
-        let shown = toast.shown;
-        let lifetime = (ttl + fade).saturating_sub(elapsed).max(enter);
-        let held = self.toasts.is_held();
-        let rendered_at = now;
-        let ease = Motion::Interaction.easing();
-        card.with_animation(
-            ElementId::Name(format!("toast-life-{id}-{}", toast.revision).into()),
-            Animation::new(Duration::from_secs_f32(lifetime.as_secs_f32())),
-            move |card, _| {
-                let now = Instant::now();
-                let arrived = ease(crate::toast::enter_progress(
-                    now.saturating_duration_since(shown),
-                    enter,
-                ));
-                let life = if held {
-                    elapsed
-                } else {
-                    elapsed + now.saturating_duration_since(rendered_at)
-                };
-                let leaving = crate::toast::exit_opacity(life, ttl, fade);
-                // A relative offset moves the paint, not the layout, so the
-                // stack never reflows while a card rises into place.
-                card.opacity(arrived * leaving)
-                    .top(toast_tokens::ENTER_RISE * (1.0 - arrived))
-            },
-        )
-        .into_any_element()
+        if since_shown < toast_tokens::ENTER {
+            let shown = toast.shown;
+            let ease = Motion::Interaction.easing();
+            return card
+                .with_animation(
+                    ElementId::Name(format!("toast-enter-{id}-{}", toast.revision).into()),
+                    Animation::new(toast_tokens::ENTER),
+                    move |card, _| {
+                        let arrived = ease(crate::toast::enter_progress(
+                            shown.elapsed(),
+                            toast_tokens::ENTER,
+                        ));
+                        card.opacity(arrived)
+                            .top(toast_tokens::ENTER_RISE * (1.0 - arrived))
+                    },
+                )
+                .into_any_element();
+        }
+        if self.toasts.is_fading(toast, now) {
+            let created = toast.created;
+            return card
+                .with_animation(
+                    ElementId::Name(format!("toast-fade-{id}-{}", toast.revision).into()),
+                    Animation::new(crate::toast::FADE),
+                    move |card, _| {
+                        card.opacity(crate::toast::exit_opacity(created.elapsed(), ttl, fade))
+                    },
+                )
+                .into_any_element();
+        }
+        card.opacity(crate::toast::exit_opacity(elapsed, ttl, fade))
+            .into_any_element()
     }
 }

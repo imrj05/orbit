@@ -16,6 +16,9 @@ use crate::ui::prelude::*;
 use crate::ui::style::surface::SurfaceExt;
 use gpui::{Div, Stateful};
 
+/// The quota extension's recovery command (`SHOW_LATEST_COMMAND` there).
+const SHOW_LATEST_COMMAND: &str = "orbit-show-latest";
+
 /// A workspace-relative `/`-separated path for the Files toolbar. Falls back
 /// to the absolute path when the file lies outside the workspace.
 fn relative_display(root: &std::path::Path, path: &std::path::Path) -> String {
@@ -29,9 +32,10 @@ fn relative_display(root: &std::path::Path, path: &std::path::Path) -> String {
 /// machines), absolute otherwise. Whitespace makes it a code span rather than
 /// an `@` token, which would end at the first space and split the path.
 fn attached_file_mention(file: &AttachedFile, cwd: Option<&Path>) -> String {
+    let path = file.agent_path();
     let shown = match cwd {
-        Some(cwd) => relative_display(cwd, &file.path),
-        None => file.path.to_string_lossy().replace('\\', "/"),
+        Some(cwd) => relative_display(cwd, &path),
+        None => path.to_string_lossy().replace('\\', "/"),
     };
     if shown.chars().any(char::is_whitespace) {
         format!("`{shown}`")
@@ -235,6 +239,14 @@ impl OrbitApp {
     }
 
     pub(super) fn submit_as(&mut self, text: String, mode: SendMode, cx: &mut Context<Self>) {
+        // Keep the entire draft intact until pi confirms the new session.
+        if self.new_task_pending() {
+            return;
+        }
+        if self.remote_detached() {
+            self.toast_warning(tr!("remote.transport_disconnected"));
+            return;
+        }
         if self.rewind_transition_pending(cx) {
             return;
         }
@@ -252,15 +264,21 @@ impl OrbitApp {
         let text = Self::fold_annotations(&text, &annotations, cx);
         // Files are folded as `@path` mentions, so a message may be nothing
         // but attachments.
-        // A tray filled before the session went remote (a parked draft) is
-        // held back the same way `push_file` refuses new files.
-        if self.refuse_files_for_remote(self.files.len()) {
+        // Remote files must be complete host paths for this exact host; no
+        // unfinished upload or local path can be folded into a prompt.
+        if let Some(message) = self.remote_files_block_reason() {
+            self.toast_warning(message);
             self.annotations = annotations;
             cx.notify();
             return;
         }
         let files = std::mem::take(&mut self.files);
-        let text = Self::fold_attached_files(&text, &files, self.current_workspace.as_deref());
+        let fold_cwd = if self.remote.is_some() {
+            None
+        } else {
+            self.current_workspace.as_deref()
+        };
+        let text = Self::fold_attached_files(&text, &files, fold_cwd);
         if text.trim().is_empty() {
             // Nothing to send. A file on its own would have folded into its
             // mention above, so the tray was empty too — put it back anyway,
@@ -293,6 +311,9 @@ impl OrbitApp {
         // Sent, so the prompt joins the ↑/↓ recall log.
         self.prompt_history.borrow_mut().record(&text);
         if running {
+            if !attachments.is_empty() {
+                self.queue_images.in_flight.insert(id);
+            }
             // Show it immediately; the next `queue_update` reconciles the list.
             match mode {
                 SendMode::Steer => self.queue.steering.push(text),
@@ -373,6 +394,9 @@ impl OrbitApp {
             return false;
         }
         self.push_turn_records(cx);
+        if self.remote.is_some() {
+            return true;
+        }
         let Some(session) = self.session_id.clone() else {
             return true;
         };
@@ -427,8 +451,8 @@ impl OrbitApp {
         capture: bool,
         cx: &mut Context<Self>,
     ) {
-        // Reconstructed turn ordinals can coincide with unrelated Git refs.
-        if !self.turns.live.contains(&turn) {
+        // Remote turns have no local checkpoint refs.
+        if self.remote.is_some() || !self.turns.live.contains(&turn) {
             return;
         }
         let Some(session) = self.session_id.clone() else {
@@ -592,6 +616,7 @@ impl OrbitApp {
     /// session/process. The next `queue_update`/`get_state` re-establishes it.
     pub(super) fn reset_queue(&mut self) {
         self.queue = PendingQueue::default();
+        self.queue_images = QueueImageGuard::default();
         self.restore_queue_on_clear = false;
         self.queue_replaced = false;
         self.queue_edit = None;
@@ -616,6 +641,10 @@ impl OrbitApp {
     /// so pi applies the swap as a single step; the mirror is set here so the
     /// bar never blinks through the empty state.
     fn replace_queue(&mut self, queue: PendingQueue) {
+        if self.queue_images.blocks_rebuild() {
+            self.toast_warning(tr!("view.queue_images_protected"));
+            return;
+        }
         // Escape's restore-to-composer behavior belongs to Escape only.
         self.restore_queue_on_clear = false;
         self.queue_edit = None;
@@ -654,6 +683,11 @@ impl OrbitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.queue_images.blocks_rebuild() {
+            self.toast_warning(tr!("view.queue_images_protected"));
+            cx.notify();
+            return;
+        }
         let Some(text) = self.queued_message(target).map(str::to_owned) else {
             return;
         };
@@ -673,7 +707,7 @@ impl OrbitApp {
             input: input.clone(),
             _sub: sub,
         });
-        input.read(cx).focus(window);
+        window.focus(&input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -707,14 +741,16 @@ impl OrbitApp {
         }
         *slot = text;
         self.replace_queue(queue);
-        self.input.read(cx).focus(window);
+        if self.queue_edit.is_none() {
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
+        }
         cx.notify();
     }
 
     /// Close the inline editor, leaving the queued message as it was.
     pub(super) fn cancel_queue_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.queue_edit.take().is_some() {
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
         }
     }
@@ -768,15 +804,23 @@ impl OrbitApp {
     /// leaving it active would let the incoming `adopt_client` overwrite — and
     /// kill — a live run on the next switch (issue #46).
     pub(super) fn park_active_session(&mut self) {
+        self.new_task_spawn = None;
+        self.new_task_request = None;
         self.account_clone_pending = false;
-        // A remote session is not in the sidebar (pi keeps its file on the
-        // host), so a parked remote process could never be resumed: stop it
-        // and say so rather than leave it running out of reach.
+        // The remote supervisor, not the outgoing SSH bridge, owns this run.
+        if self.supervised_run.is_some() {
+            self.drop_client();
+            self.supervised_run = None;
+            self.remote = None;
+            return;
+        }
+        // A direct SSH session cannot be parked.
         if let Some(host) = self.remote.take() {
             if self.client.is_some() {
                 self.drop_client();
                 self.toast_info(tr!("remote.session_stopped", host = host.name));
             }
+            self.supervised_run = None;
             return;
         }
         let Some(client) = self.client.take() else {
@@ -825,6 +869,7 @@ impl OrbitApp {
         }
         let parked = ParkedSession {
             client,
+            workspace: self.current_workspace.clone(),
             #[cfg(target_os = "macos")]
             computer,
             #[cfg(target_os = "macos")]
@@ -842,6 +887,7 @@ impl OrbitApp {
             mcp_stamp: self.mcp_stamp,
             widgets,
             queue: self.queue.clone(),
+            queue_images: std::mem::take(&mut self.queue_images),
             parked_at: Instant::now(),
             turns: std::mem::take(&mut self.turns),
         };
@@ -855,6 +901,9 @@ impl OrbitApp {
     /// Last Turn itself comes from the conversation, so this does not write
     /// `turns.latest` and does not refresh the Review pane.
     pub(super) fn recover_latest_turn(&mut self, cx: &mut Context<Self>) {
+        if self.remote.is_some() {
+            return;
+        }
         let Some(session) = self.session_id.clone() else {
             return;
         };
@@ -904,8 +953,8 @@ impl OrbitApp {
         self.submit_composer_as(theme::get(cx).ui.composer_send_mode, window, cx);
     }
 
-    /// Tab accepts the highlighted autocomplete entry; with the menu closed
-    /// it is a no-op (gpui binds no tab navigation in the Composer context).
+    /// Tab accepts the highlighted autocomplete entry, then the suggested next
+    /// message; with neither on offer it moves focus.
     pub(super) fn on_autocomplete_accept(
         &mut self,
         _: &crate::AutocompleteAccept,
@@ -916,7 +965,7 @@ impl OrbitApp {
             let search = self.settings_search.read(cx);
             if search.focus_handle(cx).is_focused(window) {
                 if !search.is_composing() {
-                    window.focus(&self.settings_nav_focus);
+                    window.focus(&self.settings_nav_focus, cx);
                 }
                 return;
             }
@@ -933,11 +982,13 @@ impl OrbitApp {
         if self.input.read(cx).is_composing() {
             return;
         }
-        // With the menu open, Tab accepts the highlighted entry; with it
-        // closed, Tab is the workbench's focus-traversal key and must not be
-        // swallowed by this binding.
-        if !self.commit_autocomplete_if_open(CompletionIntent::Accept, cx) {
-            window.focus_next();
+        // With the menu open, Tab accepts the highlighted entry, and an empty
+        // composer offering a suggestion takes it. Otherwise Tab is the
+        // workbench's focus-traversal key and must not be swallowed here.
+        if !self.commit_autocomplete_if_open(CompletionIntent::Accept, cx)
+            && !self.accept_follow_up_suggestion(window, cx)
+        {
+            window.focus_next(cx);
         }
     }
 
@@ -1014,12 +1065,12 @@ impl OrbitApp {
             return;
         }
         if self.command_palette.take().is_some() {
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
             return;
         }
         if self.workspace_picker.take().is_some() {
-            self.input.read(cx).focus(window);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
             return;
         }
@@ -1029,8 +1080,12 @@ impl OrbitApp {
             let clone = matches!(self.worktree_dialog, Some(WorktreeDialog::Clone));
             self.cancel_worktree_dialog(cx);
             if clone {
-                self.input.read(cx).focus(window);
+                window.focus(&self.input.read(cx).focus_handle(cx), cx);
             }
+            return;
+        }
+        if self.remote_recovery.retrying() {
+            self.cancel_remote_reconnect(cx);
             return;
         }
         // A pending access-guard approval is answered first: escape denies it.
@@ -1119,6 +1174,13 @@ impl OrbitApp {
                 .update(cx, |pane, cx| pane.close_source_menu(cx));
             return;
         }
+        // An idle composer offering a suggestion has no run to stop: Escape
+        // declines the offer. The suggestion never shows during a run.
+        if self.input.read(cx).focus_handle(cx).is_focused(window)
+            && self.dismiss_follow_up_suggestion(cx)
+        {
+            return;
+        }
         // Interactive Esc: drop the pending queue first so its text can be
         // restored to the composer when the `clear_queue` response lands
         // (docs), then abort the run.
@@ -1138,6 +1200,10 @@ impl OrbitApp {
     /// like a dead button — [`Self::check_stalled_stop`] turns a stop pi never
     /// answered into an action Orbit takes itself.
     pub(super) fn request_abort(&mut self, cx: &mut Context<Self>) {
+        if self.remote_detached() {
+            self.cancel_remote_reconnect(cx);
+            return;
+        }
         // A second press is the user saying "now" — once it reads as a second
         // press. Stop and Esc share this path and a double-tapped Esc is common,
         // so inside the retry window the first request stands: a healthy pi is
@@ -1204,6 +1270,10 @@ impl OrbitApp {
     /// never clear it at all.
     pub(super) fn force_stop_run(&mut self, cx: &mut Context<Self>) {
         self.abort_sent_at = None;
+        if self.supervised_run.is_some() {
+            self.runtime_stop(cx);
+            return;
+        }
         // Nothing pi never acknowledged can still be delivered, so hand the
         // queued text back before the drop resets the queue: a stop must not eat
         // what the user typed while they waited.
@@ -1278,7 +1348,7 @@ impl OrbitApp {
         if self.usage_open {
             self.close_usage(cx);
         }
-        if self.file_viewer.read(cx).is_open() {
+        if self.active_viewer().read(cx).is_open() {
             self.close_files(cx);
         }
         self.sidepane.update(cx, |pane, cx| pane.close(cx));
@@ -1316,12 +1386,7 @@ impl OrbitApp {
             self.begin_new_task(cwd, window, cx);
             return;
         }
-        self.close_surfaces_for_new_task(cx);
-        self.swap_to_new_task_draft(cx);
-        self.current_session_path = None;
-        self.send(CommandBody::NewSession, "new_session");
-        self.input.read(cx).focus(window);
-        cx.notify();
+        self.reuse_for_new_task(window, cx);
     }
 
     /// Start a GitHub task without sending it or discarding either draft.
@@ -1380,7 +1445,7 @@ impl OrbitApp {
         if self.rewind_transition_pending(cx) {
             return;
         }
-        if self.account_clone_pending {
+        if self.account_clone_pending || self.new_task_pending() {
             return;
         }
         if self.send(CommandBody::CloneSession, "clone") {
@@ -1412,12 +1477,7 @@ impl OrbitApp {
         // in flight is parked instead, so `new_session` never aborts it; a
         // dead process (or a different workspace) always needs its own.
         if self.current_workspace.as_ref() == Some(&cwd) && self.can_reuse_session() {
-            self.close_surfaces_for_new_task(cx);
-            self.swap_to_new_task_draft(cx);
-            self.current_session_path = None;
-            self.send(CommandBody::NewSession, "new_session");
-            self.input.read(cx).focus(window);
-            cx.notify();
+            self.reuse_for_new_task(window, cx);
             return;
         }
         self.begin_new_task(cwd, window, cx);
@@ -1458,6 +1518,90 @@ impl OrbitApp {
             self.drop_client();
         }
 
+        self.reset_new_task(cx);
+        if !self.workspaces.contains(&cwd) {
+            self.add_workspace(cwd.clone(), cx);
+        }
+        if self.current_workspace.as_ref() == Some(&cwd) {
+            self.sync_review_context(cx);
+        } else {
+            self.set_current_workspace(cwd.clone(), cx);
+        }
+        self.restore_composer_draft(None, cx);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
+        cx.notify();
+
+        let cwd = self.current_workspace.clone().unwrap_or(cwd);
+        let decision = self.project_trust_for(&cwd);
+        self.prompt_for_unknown_trust(&cwd, decision);
+        let approved = decision.is_trusted();
+        let launch = self.prepare_local_pi(&cwd, true, approved);
+        // Dropping the foreground task on navigation cancels adoption, even
+        // when the next task starts in the very same directory.
+        self.new_task_spawn = Some(cx.spawn(async move |this, cx| {
+            let spawned = cx
+                .background_executor()
+                .spawn(async move { launch.and_then(|launch| launch()) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.new_task_spawn = None;
+                if app.current_workspace.as_ref() != Some(&cwd)
+                    || app.remote.is_some()
+                    || app.client.is_some()
+                    || app.account_switching
+                    || app.project_trust_for(&cwd).is_trusted() != approved
+                {
+                    cx.notify();
+                    return;
+                }
+                match spawned {
+                    Ok(local) => {
+                        let client = local.install(app);
+                        app.adopt_client(client);
+                        app.mcp_stamp = app.mcp.fingerprint_for(Some(&cwd));
+                        app.request_new_task();
+                        if app.client.is_some() {
+                            app.refresh_catalogs();
+                            app.probe_auth();
+                            app.set_status(tr!("session.new_session"));
+                        }
+                    }
+                    Err(err) => {
+                        let message = tr!("runtime.pi_spawn_failed", error = err);
+                        app.runtime.error = Some(message.clone());
+                        app.set_error_from("account_profiles", message);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn new_task_pending(&self) -> bool {
+        self.new_task_spawn.is_some() || self.new_task_request.is_some()
+    }
+
+    fn reuse_for_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_surfaces_for_new_task(cx);
+        if self.new_task_request.is_none() {
+            self.swap_to_new_task_draft(cx);
+            self.reset_new_task(cx);
+            self.sync_review_context(cx);
+            self.request_new_task();
+        }
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn request_new_task(&mut self) {
+        self.new_task_request = self.send_tracked(CommandBody::NewSession, "new_session");
+        if self.new_task_request.is_none() {
+            // Never allow the blank composer to send into the previous chat.
+            self.drop_client();
+        }
+    }
+
+    fn reset_new_task(&mut self, cx: &mut Context<Self>) {
         self.execution = SessionExecution::default();
         self.busy = false;
         self.transcript.clear();
@@ -1467,6 +1611,8 @@ impl OrbitApp {
         self.added = 0;
         self.removed = 0;
         self.context = None;
+        self.session_usage = None;
+        self.extension_widgets.clear();
         self.reset_turns(cx);
         self.reset_queue();
         // A brand-new task starts unscoped (Build) and waits for its own id:
@@ -1475,34 +1621,8 @@ impl OrbitApp {
         self.session_id = None;
         self.workflow_pending = None;
         self.workflow_mode = WorkflowMode::default();
-        self.add_workspace(cwd.clone(), cx);
-        self.set_current_workspace(cwd.clone(), cx);
-        // The New Task page has no file — its draft lives in its own slot.
-        self.restore_composer_draft(None, cx);
-
-        // A new task from ⌘N is local: remote tasks start from a host row in
-        // the folder picker.
         self.remote = None;
-        let spawned = self.spawn_pi(&cwd, true);
-        match spawned {
-            Ok(client) => {
-                self.adopt_client(client);
-                self.mcp_stamp = self.mcp.fingerprint_for(Some(&cwd));
-                self.send(CommandBody::NewSession, "new_session");
-                self.refresh_catalogs();
-                // Capability probes queue after the new-session request.
-                self.probe_auth();
-                self.set_status(tr!("session.new_session"));
-            }
-            Err(err) => {
-                let message = tr!("runtime.pi_spawn_failed", error = err);
-                self.client = None;
-                self.runtime.error = Some(message.clone());
-                self.set_error_from("account_profiles", message);
-            }
-        }
-        self.input.read(cx).focus(window);
-        cx.notify();
+        self.supervised_run = None;
     }
 
     /// Open the OS folder picker and start (or restart) the task in the
@@ -1546,8 +1666,8 @@ impl OrbitApp {
             let Some(folder) = folder else {
                 return;
             };
-            let _ = this.update_in(cx, |app, window, cx| {
-                app.start_task_in_folder(folder, window, cx);
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |app, cx| app.start_task_in_folder(folder, window, cx));
             });
         })
         .detach();
@@ -1582,12 +1702,13 @@ impl OrbitApp {
             // Name it while the folder is still the thing on screen: the
             // dialog is seeded with the folder's own name, so accepting it
             // unchanged keeps today's behaviour (#173).
-            this.update_in(cx, |app, window, cx| {
-                let label = sessions::workspace_label(&folder);
-                app.add_project(folder.clone(), cx);
-                app.open_project_rename(folder, label, window, cx);
-            })
-            .ok();
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |app, cx| {
+                    let label = sessions::workspace_label(&folder);
+                    app.add_project(folder.clone(), cx);
+                    app.open_project_rename(folder, label, window, cx);
+                });
+            });
         })
         .detach();
     }
@@ -1763,7 +1884,11 @@ impl OrbitApp {
             // the process channel streams in from the next tick on.
             self.adopt_client(parked.client);
             #[cfg(target_os = "macos")]
-            self.adopt_computer_host(parked.computer, parked.computer_access, parked.computer_dock);
+            self.adopt_computer_host(
+                parked.computer,
+                parked.computer_access,
+                parked.computer_dock,
+            );
             self.transcript = parked.transcript;
             self.turns = parked.turns;
             self.push_turn_records(cx);
@@ -1801,6 +1926,7 @@ impl OrbitApp {
             // pi re-emits `queue_update` only on a change, so a warm resume
             // restores the pending bar from the drained mirror instead.
             self.queue = parked.queue;
+            self.queue_images = parked.queue_images;
             self.send(CommandBody::GetState, "get_state");
             self.refresh_context_stats();
             // A warm process already reported capabilities; a cheap refresh
@@ -1822,6 +1948,7 @@ impl OrbitApp {
             // workspace and point it at the session file. Every listed
             // session is a local file, so it runs locally.
             self.remote = None;
+            self.supervised_run = None;
             let spawned = self.spawn_pi(&session.cwd, false);
             match spawned {
                 Ok(client) => {
@@ -2058,6 +2185,34 @@ impl OrbitApp {
         })
     }
 
+    /// Bring back messages that the opened session's branch leaves out.
+    ///
+    /// Orbit used to let a second pi process append its bookkeeping from an
+    /// older tip, which hid the newest messages on reopen. The quota extension
+    /// registers [`SHOW_LATEST_COMMAND`] only for such a session, so this runs
+    /// when pi lists it and never sends it to the model as a prompt. It is not
+    /// something to pick from the `/` menu, so it leaves the list here.
+    pub(super) fn recover_latest_branch(&mut self) {
+        let before = self.slash_commands.len();
+        self.slash_commands
+            .retain(|command| command.name != SHOW_LATEST_COMMAND);
+        if self.slash_commands.len() == before
+            || self.branch_recovery.is_some()
+            || self.rewind_fork_id.is_some()
+            || self.is_running()
+        {
+            return;
+        }
+        self.branch_recovery = self.send_tracked(
+            CommandBody::Prompt {
+                message: format!("/{SHOW_LATEST_COMMAND}"),
+                images: None,
+                streaming_behavior: None,
+            },
+            "show_latest",
+        );
+    }
+
     /// Whether the bundled title extension registered its command with pi.
     pub(super) fn can_generate_title(&self) -> bool {
         self.slash_commands
@@ -2106,7 +2261,7 @@ impl OrbitApp {
     pub(super) fn generate_title_in_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generate_session_title(cx);
         // The wand becomes a spinner while the command runs.
-        self.session_name_input.read(cx).focus(window);
+        window.focus(&self.session_name_input.read(cx).focus_handle(cx), cx);
     }
 
     /// Mirror a generated title only in the draft that requested it and only
@@ -2128,6 +2283,11 @@ impl OrbitApp {
 
     /// Open the Git card (Changes / History / Graph) and load it.
     pub(super) fn open_git(&mut self, cx: &mut Context<Self>) {
+        if !self.git_open {
+            self.git_sidebar_visible = false;
+            self.sidebar_cursor = None;
+            self.clear_session_card(cx);
+        }
         self.git_open = true;
         // One main-area feature at a time.
         self.usage_open = false;
@@ -2194,10 +2354,7 @@ impl OrbitApp {
 
     /// Open Review (⌘⇧R and the palette), replacing the Git page.
     pub(super) fn open_review(&mut self, cx: &mut Context<Self>) {
-        if self.block_local_surface_for_remote() {
-            cx.notify();
-            return;
-        }
+        self.sync_review_target(cx);
         self.close_git_for_review(cx);
         // One right dock at a time.
         self.session_details_open = false;
@@ -2264,7 +2421,7 @@ impl OrbitApp {
     pub(super) fn open_session_by_id(&mut self, id: &str, _: &mut Window, cx: &mut Context<Self>) {
         let mut target = self.sessions.iter().find(|s| s.id == id).cloned();
         if target.is_none() {
-            self.sessions = sessions::load_sessions();
+            self.reload_session_list_now();
             target = self.sessions.iter().find(|s| s.id == id).cloned();
         }
         if let Some(session) = target {
@@ -2285,7 +2442,7 @@ impl OrbitApp {
         self.activate_window_pending = true;
         let mut target = self.sessions.iter().find(|s| s.path == path).cloned();
         if target.is_none() {
-            self.sessions = sessions::load_sessions();
+            self.reload_session_list_now();
             target = self.sessions.iter().find(|s| s.path == path).cloned();
         }
         if let Some(session) = target {
@@ -2591,7 +2748,7 @@ impl OrbitApp {
                 .gap(DynamicSpacing::Base08.px(&theme))
                 .child(icon_dyn(
                     crate::model_selector::provider_icon(&self.model_provider),
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     provider_mark_color(&self.model_provider, &theme, theme.text_muted),
                 ))
                 .child(Self::details_label(
@@ -2763,12 +2920,12 @@ impl OrbitApp {
                     .child(
                         div()
                             .text_color(theme.success)
-                            .child(format!("+{}", self.added)),
+                            .child(crate::ui::text::number("session-add", format!("+{}", self.added))),
                     )
                     .child(
                         div()
                             .text_color(theme.error)
-                            .child(format!("−{}", self.removed)),
+                            .child(crate::ui::text::number("session-remove", format!("−{}", self.removed))),
                     )
                     .into_any_element()
             } else {
@@ -2787,7 +2944,7 @@ impl OrbitApp {
                     .gap(DynamicSpacing::Base08.px(&theme))
                     .child(icon(
                         "icons/file-diff.svg",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         theme.text_muted,
                     ))
                     .child(counts)
@@ -2854,6 +3011,9 @@ impl OrbitApp {
                     .w_full()
                     .bg(theme.surface)
                     .overflow_hidden()
+                    // A dock runs the card's full height: it owns the
+                    // bottom-right corner (D31).
+                    .round_card_corners(&theme, crate::ui::style::surface::corners::dock())
                     .dock_card(
                         &theme,
                         crate::ui::style::surface::PaneEdge::Leading,
@@ -2895,7 +3055,7 @@ impl OrbitApp {
         // titlebar, and the hover/open state lifts it onto the shared chip
         // glass (fill, stronger border), so the whole row reads as one quiet
         // instrument line until the pointer reaches it.
-        let mut chip = press(header_chip(
+        let mut chip = header_chip(
             div()
                 .id("top-quota")
                 .debug_selector(|| "top-quota".to_string())
@@ -2913,7 +3073,8 @@ impl OrbitApp {
                 .gap(DynamicSpacing::Base06.px(&theme))
                 .cursor_pointer(),
             &theme,
-        ))
+        )
+        .pressed()
         .when(self.quota_popup_open, |s| header_lift(s, &theme))
         .on_mouse_up(MouseButton::Left, cx.listener(Self::on_quota_click))
         .children(self.render_quota_popup(cx));
@@ -2979,7 +3140,7 @@ impl OrbitApp {
                                 .text_size(TextSize::Small.px(&theme))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(tint)
-                                .child(format!("{}%", (fraction * 100.0).round() as i32)),
+                                .child(crate::ui::text::number("session-percent", format!("{}%", (fraction * 100.0).round() as i32))),
                         )
                         .child(context_ring(
                             fraction,
@@ -3002,7 +3163,7 @@ impl OrbitApp {
                         .text_size(TextSize::Small.px(&theme))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text_primary)
-                        .child(text),
+                        .child(crate::ui::text::number("session-balance", text)),
                 );
             }
             // Nothing metered anywhere (notes, errors): the chip keeps the
@@ -3014,7 +3175,7 @@ impl OrbitApp {
                     chip = chip
                         .child(icon(
                             "icons/tools/mcp.svg",
-                            IconSize::Small.px(&theme),
+                            IconSize::Medium.px(&theme),
                             theme.text_secondary,
                         ))
                         .child(div().size(px(6.)).rounded_full().bg(dot))
@@ -3029,7 +3190,7 @@ impl OrbitApp {
                     chip = chip
                         .child(icon(
                             "icons/spark.svg",
-                            IconSize::Small.px(&theme),
+                            IconSize::Medium.px(&theme),
                             theme.text_secondary,
                         ))
                         .child(
@@ -3123,7 +3284,7 @@ impl OrbitApp {
                         div()
                             .text_size(TextSize::Small.px(&theme))
                             .text_color(theme.text_secondary)
-                            .child(tr!("session.provider_count", count = count)),
+                            .child(crate::ui::text::number("provider-count", tr!("session.provider_count", count = count))),
                     )
                     .child(refresh_button)
                     .into_any_element(),
@@ -3190,10 +3351,12 @@ impl OrbitApp {
                 crate::motion::arrive(cards, body_id, &theme, Motion::Layout)
             }
             QuotaPopupTab::Mcp => crate::motion::arrive(
-                div()
-                    .w_full()
-                    .min_h_0()
-                    .child(self.mcp_popup_panel(theme, body_max_h, this.clone(), cx)),
+                div().w_full().min_h_0().child(self.mcp_popup_panel(
+                    theme,
+                    body_max_h,
+                    this.clone(),
+                    cx,
+                )),
                 body_id,
                 &theme,
                 Motion::Layout,
@@ -3366,7 +3529,7 @@ impl OrbitApp {
                     .px(DynamicSpacing::Base04.px(&theme))
                     .py(px(2.))
                     .rounded(Radius::Medium.px(&theme))
-                    .hover_state(&theme)
+                    .lift(&theme, Lift::state(&theme))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::on_quota_hidden_toggle))
                     .child(icon(chevron, IconSize::XSmall.px(&theme), theme.text_muted))
                     .child(
@@ -3375,7 +3538,7 @@ impl OrbitApp {
                             .text_size(TextSize::XSmall.px(&theme))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_muted)
-                            .child(tr!("session.hidden_providers", count = reports.len())),
+                            .child(crate::ui::text::number("hidden-providers", tr!("session.hidden_providers", count = reports.len()))),
                     ),
             );
         if open {
@@ -3384,22 +3547,20 @@ impl OrbitApp {
             // contrast floor, and those are what a hidden provider is still
             // worth reading for.
             group = group.children(reports.iter().map(|report| {
-                div()
-                    .w_full()
-                    .child(super::menubar_ui::usage_card(
-                        self,
-                        report,
-                        self.menubar_prefs.alert_threshold,
-                        chrono::Local::now().timestamp_millis(),
+                div().w_full().child(super::menubar_ui::usage_card(
+                    self,
+                    report,
+                    self.menubar_prefs.alert_threshold,
+                    chrono::Local::now().timestamp_millis(),
+                    true,
+                    Some(self.quota_visibility_button(
+                        canonical_provider(&report.provider),
                         true,
-                        Some(self.quota_visibility_button(
-                            canonical_provider(&report.provider),
-                            true,
-                            cx,
-                        )),
-                        false,
-                        theme,
-                    ))
+                        cx,
+                    )),
+                    false,
+                    theme,
+                ))
             }));
         }
         group.into_any_element()
@@ -3626,7 +3787,7 @@ impl OrbitApp {
             .flex()
             .items_center()
             .gap(DynamicSpacing::Base08.px(&theme))
-            .child(icon(glyph, IconSize::Small.px(&theme), theme.text_muted))
+            .child(icon(glyph, IconSize::Medium.px(&theme), theme.text_muted))
             .child(Self::details_label(label, theme))
             .children(meta.map(|meta| Self::details_meta(meta, theme)))
     }
@@ -3671,7 +3832,7 @@ impl OrbitApp {
                     .flex_none()
                     .font(crate::ui::style::text::num_font())
                     .text_color(theme.text_primary)
-                    .child(value),
+                    .child(crate::ui::text::number("session-stat", value)),
             )
     }
 
@@ -3752,20 +3913,40 @@ impl OrbitApp {
         cx.notify();
     }
 
+    /// Git opens full width. Its sidebar toggle never changes the saved chat layout.
+    pub(super) fn active_sidebar_visible(&self) -> bool {
+        if self.git_open && !self.settings_open {
+            self.git_sidebar_visible
+        } else {
+            self.sidebar_visible
+        }
+    }
+
+    pub(super) fn set_active_sidebar_visible(&mut self, visible: bool) {
+        if self.git_open && !self.settings_open {
+            self.git_sidebar_visible = visible;
+        } else {
+            self.sidebar_visible = visible;
+        }
+    }
+
     /// Flip the sessions sidebar. The render drives its slide from the panel's
     /// own open state (`motion::panel::slide`), so the change is all this has to
     /// commit. Hiding the sidebar while it holds keyboard focus hands focus back
     /// to the composer — a clipped column must never swallow typing.
     pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let had_focus = window.focused(cx) == Some(self.sidebar_focus.clone());
-        self.sidebar_visible = !self.sidebar_visible;
-        if !self.sidebar_visible {
+        let visible = !self.active_sidebar_visible();
+        self.set_active_sidebar_visible(visible);
+        if !visible {
             self.sidebar_cursor = None;
             if had_focus {
-                self.input.read(cx).focus(window);
+                window.focus(&self.input.read(cx).focus_handle(cx), cx);
             }
         }
-        self.record_arrangement(cx);
+        if !self.git_open || self.settings_open {
+            self.record_arrangement(cx);
+        }
     }
 
     /// The clean top-bar chip: flip the right dock, opening Review. The dirty
@@ -3783,10 +3964,7 @@ impl OrbitApp {
     /// Split from the click handler so it can be called without synthesizing
     /// an event.
     pub(super) fn toggle_side_pane(&mut self, cx: &mut Context<Self>) {
-        if self.block_local_surface_for_remote() {
-            cx.notify();
-            return;
-        }
+        self.sync_review_target(cx);
         let pane_open = self.sidepane.read(cx).is_open();
         if !pane_open {
             // Opening Review replaces the Git page, which shares the window.
@@ -3871,12 +4049,34 @@ impl OrbitApp {
             // A tab with a keyboard list takes focus, so ↑/↓ and Enter work
             // straight after the shortcut.
             if let Some(list) = self.git_panel.read(cx).list_focus_handle() {
-                window.focus(&list);
+                window.focus(&list, cx);
             }
         }
     }
 
-    /// Flip the left project-panel dock (⌘⇧E / Ctrl+Shift+E).
+    pub(super) fn on_quick_open(
+        &mut self,
+        _: &crate::QuickOpen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.guard_subagent_navigation(subagents_ui::SubagentAction::QuickOpen, cx) {
+            return;
+        }
+        if self.settings_open {
+            self.close_settings_unchecked(cx);
+            // Its fields leave the window, so Escape must not return to one.
+            window.blur(cx);
+        }
+        self.command_palette = None;
+        if !self.project_panel.read(cx).is_open() {
+            self.toggle_project_panel(cx);
+        }
+        self.project_panel
+            .update(cx, |panel, cx| panel.quick_open(window, cx));
+        cx.notify();
+    }
+
     pub(super) fn on_toggle_project_panel(
         &mut self,
         _: &crate::ToggleProjectPanel,
@@ -3887,10 +4087,7 @@ impl OrbitApp {
     }
 
     pub(super) fn toggle_project_panel(&mut self, cx: &mut Context<Self>) {
-        if self.block_local_surface_for_remote() {
-            cx.notify();
-            return;
-        }
+        self.sync_explorer_target(cx);
         let opening = !self.project_panel.read(cx).is_open();
         self.project_panel.update(cx, |panel, cx| panel.toggle(cx));
         if opening {
@@ -3915,6 +4112,10 @@ impl OrbitApp {
         display: String,
         cx: &mut Context<Self>,
     ) {
+        if self.block_local_surface_for_remote() {
+            cx.notify();
+            return;
+        }
         if self.guard_subagent_navigation(
             subagents_ui::SubagentAction::OpenFile(path.clone(), display.clone()),
             cx,
@@ -3941,6 +4142,10 @@ impl OrbitApp {
         cx: &mut Context<Self>,
     ) {
         use crate::explorer::{ops, walk, FileOpRequest};
+
+        if self.remote.is_some() {
+            return;
+        }
 
         let Some(root) = self
             .current_workspace
@@ -4100,7 +4305,8 @@ impl OrbitApp {
 
     /// Leave the Files surface and return to the chat.
     pub(super) fn close_files(&mut self, cx: &mut Context<Self>) {
-        self.file_viewer.update(cx, |viewer, cx| viewer.hide(cx));
+        self.active_viewer()
+            .update(cx, |viewer, cx| viewer.hide(cx));
         self.sync_terminal_active(cx);
         cx.notify();
     }
@@ -4125,6 +4331,10 @@ impl OrbitApp {
         Rc::new(move |turn, _window, cx| {
             // Resolve the selected card, never the latest turn at click time.
             let _ = app.update(cx, |app, cx| {
+                if app.remote.is_some() {
+                    app.open_review(cx);
+                    return;
+                }
                 app.push_turn_records(cx);
                 app.close_git_for_review(cx);
                 // The open latest turn's own checkpoint read lands when it
@@ -4182,7 +4392,7 @@ impl OrbitApp {
         if self.composer_popup_open() {
             return;
         }
-        self.input.read(cx).focus(window);
+        window.focus(&self.input.read(cx).focus_handle(cx), cx);
     }
 
     pub(super) fn on_refresh(
@@ -4193,7 +4403,7 @@ impl OrbitApp {
     ) {
         // Sessions first: the CLI or another Orbit window may have written
         // since the list was last read.
-        self.sessions = sessions::load_sessions();
+        self.reload_session_list_now();
         self.sync_session_menu(cx);
         self.refresh_remote_sessions(false, cx);
         // The status bar's branch chip and every sidebar row's branch line.
@@ -4434,10 +4644,12 @@ pub(super) fn quota_provider_card(
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(hidden, |mark| mark.opacity(super::menubar_ui::HIDDEN_CARD_DIM))
+                .when(hidden, |mark| {
+                    mark.opacity(super::menubar_ui::HIDDEN_CARD_DIM)
+                })
                 .child(icon_dyn(
                     provider_icon(&report.provider),
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     provider_mark_color(&report.provider, &theme, theme.text_muted),
                 )),
         )
@@ -4527,7 +4739,7 @@ pub(super) fn quota_provider_card(
                         .text_size(TextSize::Small.px(&theme))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text_primary)
-                        .child(value),
+                        .child(crate::ui::text::number(gpui::SharedString::from(format!("quota-{}", window.label)), value)),
                 ),
         );
 

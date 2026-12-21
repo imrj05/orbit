@@ -141,8 +141,9 @@ fn editing_a_queued_message_requeues_the_survivors_in_order(cx: &mut gpui::TestA
     let cx = cx.add_empty_window();
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
-            app.queue = queue(&["tighten the hero"], &["then add tests"]);
-            fake.clear();
+            app.busy = true;
+            app.submit_as("tighten the hero".into(), SendMode::Steer, cx);
+            app.submit_as("then add tests".into(), SendMode::FollowUp, cx);
 
             app.begin_queue_edit(steer(0), window, cx);
             app.queue_edit
@@ -158,14 +159,96 @@ fn editing_a_queued_message_requeues_the_survivors_in_order(cx: &mut gpui::TestA
         });
     });
 
-    let commands = fake.wait_for(3);
+    let commands = fake.wait_for(5);
     assert_eq!(
         wire_types(&commands),
-        vec!["clear_queue", "steer", "follow_up"],
+        vec!["steer", "follow_up", "clear_queue", "steer", "follow_up"],
         "the rebuild clears once, then re-queues each lane"
     );
-    assert_eq!(wire_message(&commands[1]), "tighten the hero copy");
-    assert_eq!(wire_message(&commands[2]), "then add tests");
+    assert_eq!(wire_message(&commands[3]), "tighten the hero copy");
+    assert_eq!(wire_message(&commands[4]), "then add tests");
+}
+
+/// An edit may already be open when a different row acquires an image. Both
+/// Save and Send now rebuild *every* row, not just the one being changed.
+#[gpui::test]
+fn an_image_in_another_row_blocks_edit_and_send_now_on_the_wire(cx: &mut gpui::TestAppContext) {
+    let (app, fake) = app_with_logging_pi(cx, "protected");
+    let cx = cx.add_empty_window();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.busy = true;
+            app.submit_as("later".into(), SendMode::FollowUp, cx);
+            app.begin_queue_edit(follow_up(0), window, cx);
+            app.queue_edit
+                .as_ref()
+                .unwrap()
+                .input
+                .update(cx, |input, cx| {
+                    input.set_text("changed", cx);
+                });
+            app.attachments.push(Attachment {
+                name: "figure.png".into(),
+                mime: "image/png".into(),
+                data: "aW1hZ2U=".into(),
+                preview: None,
+                original_len: 5,
+                stored_len: 5,
+                compressed: false,
+            });
+            app.submit_as("figure".into(), SendMode::Steer, cx);
+            app.commit_queue_edit(window, cx);
+            assert!(app.queue_edit.is_some(), "the unsaved draft survives");
+            app.cancel_queue_edit(window, cx);
+            app.begin_queue_edit(steer(0), window, cx);
+            assert!(app.queue_edit.is_none());
+            app.send_queued_now(follow_up(0), cx);
+            assert_eq!(app.queue, queue(&["figure"], &["later"]));
+            // The sentinel proves all earlier writes reached the fake; no
+            // sleep or empty-log timing assumption can mask a lossy replay.
+            assert!(app.send(CommandBody::GetState, "get_state"));
+        });
+    });
+    let commands = fake.wait_for(3);
+    assert_eq!(wire_types(&commands), ["follow_up", "steer", "get_state"]);
+    assert_eq!(
+        commands[1]["images"],
+        serde_json::json!([
+            {"type":"image", "mimeType":"image/png", "data":"aW1hZ2U="}
+        ])
+    );
+}
+
+#[test]
+fn an_older_drain_cannot_release_a_newer_image_send() {
+    let mut guard = QueueImageGuard::default();
+    let reply = |id: &str, success| Event::Response {
+        id: id.into(),
+        command: "follow_up".into(),
+        success,
+        data: None,
+        error: None,
+    };
+    let drained = Event::QueueUpdate {
+        value: serde_json::json!({"steering":[],"followUp":[]}),
+    };
+    guard
+        .in_flight
+        .extend(["first", "second"].map(str::to_owned));
+    guard.observe(&reply("first", true));
+    guard.observe(&drained);
+    guard.observe(&Event::AgentSettled { aborted: false });
+    assert!(guard.blocks_rebuild());
+    guard.observe(&reply("second", true));
+    guard.observe(&Event::QueueUpdate {
+        value: serde_json::json!({"steering":[],"followUp":["same text"]}),
+    });
+    assert!(guard.blocks_rebuild(), "text cannot identify the image row");
+    guard.observe(&drained);
+    assert!(!guard.blocks_rebuild());
+    guard.in_flight.insert("failed".into());
+    guard.observe(&reply("failed", false));
+    assert!(!guard.blocks_rebuild());
 }
 
 /// Issue #100, queue bar: Enter is how an IME confirms a candidate, and Sogou
@@ -225,8 +308,10 @@ fn send_now_promotes_a_follow_up_into_the_steer_lane(cx: &mut gpui::TestAppConte
     let (app, fake) = app_with_logging_pi(cx, "promote");
     cx.update(|cx| {
         app.update(cx, |app, cx| {
-            app.queue = queue(&["keep going"], &["first", "send me first"]);
-            fake.clear();
+            app.busy = true;
+            app.submit_as("keep going".into(), SendMode::Steer, cx);
+            app.submit_as("first".into(), SendMode::FollowUp, cx);
+            app.submit_as("send me first".into(), SendMode::FollowUp, cx);
 
             app.send_queued_now(follow_up(1), cx);
 
@@ -235,14 +320,22 @@ fn send_now_promotes_a_follow_up_into_the_steer_lane(cx: &mut gpui::TestAppConte
         });
     });
 
-    let commands = fake.wait_for(4);
+    let commands = fake.wait_for(7);
     assert_eq!(
         wire_types(&commands),
-        vec!["clear_queue", "steer", "steer", "follow_up"]
+        vec![
+            "steer",
+            "follow_up",
+            "follow_up",
+            "clear_queue",
+            "steer",
+            "steer",
+            "follow_up"
+        ]
     );
-    assert_eq!(wire_message(&commands[1]), "send me first");
-    assert_eq!(wire_message(&commands[2]), "keep going");
-    assert_eq!(wire_message(&commands[3]), "first");
+    assert_eq!(wire_message(&commands[4]), "send me first");
+    assert_eq!(wire_message(&commands[5]), "keep going");
+    assert_eq!(wire_message(&commands[6]), "first");
 }
 
 /// The message pi delivers next has nowhere to move, so the action must not
@@ -379,5 +472,62 @@ fn a_shifted_message_reanchors_instead_of_closing(cx: &mut gpui::TestAppContext)
             assert_eq!(edit.target.lane, QueueLane::FollowUp);
             assert_eq!(edit.target.index, 1);
         });
+    });
+}
+
+#[gpui::test]
+fn queued_follow_ups_render_until_consumed_without_inventing_turns(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
+    let fake = LoggingPi::start("inline-clear");
+    let size = gpui::size(px(960.), px(820.));
+    cx.simulate_resize(size);
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), size, |_, _| {
+            app.clone().into_element()
+        });
+    };
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            for dependency in &mut app.deps {
+                dependency.installed = true;
+            }
+            app.setup_open = false;
+            app.layout_restored = true;
+            app.sidebar_visible = false;
+            app.current_workspace = Some(std::env::temp_dir());
+            let client =
+                PiClient::spawn_with_bin(fake.bin.to_str().unwrap(), &fake.dir, None).unwrap();
+            app.adopt_client(client);
+            app.busy = true;
+            app.transcript.append_user_message("first", vec![]);
+            app.queue = queue(&["steer"], &["next"]);
+            assert_eq!(app.queued_transcript_rows(cx).unwrap().previews, ["next"]);
+            cx.notify();
+        });
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("queued-follow-up-0").is_some());
+    assert!(cx.debug_bounds("queued-follow-up-1").is_none());
+    let clear = cx.debug_bounds("transcript-clear-queue").unwrap().center();
+    cx.simulate_mouse_move(clear, None, gpui::Modifiers::none());
+    cx.simulate_click(clear, gpui::Modifiers::none());
+    assert!(wire_types(&fake.wait_for(1)).contains(&"clear_queue".to_string()));
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            assert_eq!(app.transcript.user_turn_texts(), ["first"]);
+            app.queue.follow_up.clear();
+            app.transcript.load_from(&serde_json::json!({"messages":[
+                {"role":"user","content":"first"},
+                {"role":"assistant","content":"done"},
+                {"role":"user","content":"next"}
+            ]}));
+            cx.notify();
+        });
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("queued-follow-up-0").is_none());
+    cx.update(|_, cx| {
+        assert_eq!(app.read(cx).transcript.user_turn_texts(), ["first", "next"]);
     });
 }

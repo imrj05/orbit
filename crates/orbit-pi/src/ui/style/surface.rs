@@ -2,18 +2,24 @@
 
 use gpui::{Hsla, IntoElement, ParentElement, Pixels, Styled};
 
-use crate::theme::{tokens::frosted_edge, Theme};
+use crate::theme::{
+    tokens::{frosted_edge, FrameExt},
+    Theme,
+};
 
 pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
     /// Preserve a card's hairline while its border channel requests frost.
     /// The caller chooses the fill and radius, including the non-glass fallback.
+    /// Kept beside [`Self::frosted_floating_card`]: the Git page's cards are
+    /// panel-frosted while menus and dialogs are floating-frosted.
+    #[allow(dead_code)]
     fn frosted_card(self, theme: &Theme, border: Hsla, radius: Pixels) -> Self {
-        let el = self.border_1();
-        if let Some(sigma) = theme.glass_sigma() {
-            el.border_color(gpui::backdrop_blur_marker(sigma))
-                .child(frosted_edge(border, radius))
-        } else {
-            el.border_color(border)
+        match theme.glass_sigma() {
+            Some(sigma) => self
+                .border_1()
+                .border_color(gpui::backdrop_blur_marker(sigma))
+                .child(frosted_edge(border, radius)),
+            None => self.frame_half(border),
         }
     }
 
@@ -21,12 +27,12 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
     /// with its own radius): frosts under the floating rule, so it also frosts
     /// the workbench in dark palettes with no wallpaper.
     fn frosted_floating_card(self, theme: &Theme, border: Hsla, radius: Pixels) -> Self {
-        let el = self.border_1();
-        if let Some(sigma) = theme.floating_glass_sigma() {
-            el.border_color(gpui::backdrop_blur_marker(sigma))
-                .child(frosted_edge(border, radius))
-        } else {
-            el.border_color(border)
+        match theme.floating_glass_sigma() {
+            Some(sigma) => self
+                .border_1()
+                .border_color(gpui::backdrop_blur_marker(sigma))
+                .child(frosted_edge(border, radius)),
+            None => self.frame_half(border),
         }
     }
 
@@ -34,11 +40,13 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
     /// frost with its `edge` hairline, and `fill` (resolved by the caller
     /// through `card_fill`, so glass off keeps the same geometry). Content
     /// and padding stay with the caller.
+    #[allow(dead_code)]
     fn card_surface(self, theme: &Theme, edge: Hsla, fill: impl Into<gpui::Fill>) -> Self {
         let radius = crate::theme::tokens::panel::RADIUS.px(theme);
         self.rounded(radius)
             .frosted_card(theme, edge, radius)
             .bg(fill)
+            .shadow(theme.card_shadow())
     }
 
     /// A floating card with a caller-owned semantic edge and base surface.
@@ -50,16 +58,17 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
             .bg(theme.floating_fill(base))
     }
 
-    /// The tray layered onto the composer's top edge: its own raised surface
-    /// (`surface_elevated` under the floating material, so it reads as a
-    /// layer distinct from the composer's fill), rounded at the top, and open
-    /// at the bottom, where it sits on the composer's top border instead of
-    /// drawing one of its own. The caller insets it by the composer's corner
-    /// so its square bottom corners land on the composer's straight edge.
-    fn composer_tray(self, theme: &Theme) -> Self {
-        let radius = crate::theme::tokens::panel::RADIUS.px(theme);
+    /// Extend the empty foot behind the next rounded card. The matching
+    /// negative margin keeps controls above the overlap at every density.
+    fn composer_layer(self, theme: &Theme, base: Hsla) -> Self {
+        let radius = crate::theme::tokens::input::composer_radius(theme);
         let edge = theme.hairline();
-        let el = self.relative().rounded_t(radius);
+        let el = self
+            .relative()
+            .w_full()
+            .rounded_t(radius)
+            .pb(radius)
+            .mb(-radius);
         let el = match theme.floating_glass_sigma() {
             // The border channel carries the blur request, so the visible
             // edge is an overlay: top and sides only.
@@ -78,7 +87,7 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
                 ),
             None => el.border_t_1().border_l_1().border_r_1().border_color(edge),
         };
-        el.bg(theme.floating_fill(theme.surface_elevated))
+        el.bg(theme.floating_fill(base))
     }
 
     /// A settings or Usage board: the page-scoped wallpaper treatment, or
@@ -91,8 +100,17 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
         } else {
             page.inspector_fill(base)
         };
+        // Quiet chrome (D32): on a flat palette the board's edge is the
+        // quiet divider, not the seam — its tonal step alone is too faint to
+        // part it from the card (1.02–1.10). Over a wallpaper (where the
+        // picture behind varies) the seam stays.
+        let edge = if page.wallpaper.active {
+            page.hairline()
+        } else {
+            page.hairline_subtle()
+        };
         self.rounded(radius)
-            .frosted_floating_card(&page, page.hairline(), radius)
+            .frosted_floating_card(&page, edge, radius)
             .bg(fill)
     }
 
@@ -208,6 +226,25 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
         }
     }
 
+    /// Round the workspace card's bottom corners this pane owns (D31), to the
+    /// card's radius less its 1px outline so the curves run concentric. Put
+    /// it on every element of the pane that paints a full-bleed background:
+    /// GPUI clips children to a rectangle, so a square fill under the curve
+    /// would poke out past the card's corner.
+    fn round_card_corners(self, theme: &Theme, corners: corners::CardCorners) -> Self {
+        let radius = inspector_inner_radius(theme);
+        let el = if corners.bottom_left {
+            self.rounded_bl(radius)
+        } else {
+            self
+        };
+        if corners.bottom_right {
+            el.rounded_br(radius)
+        } else {
+            el
+        }
+    }
+
     /// Frost an edge-less structural pane without adding a border or hairline.
     fn frosted_pane(self, theme: &Theme) -> Self {
         if let Some(sigma) = theme.glass_sigma() {
@@ -235,6 +272,129 @@ fn pane_edge(edge: PaneEdge, color: Hsla) -> gpui::Div {
     match edge {
         PaneEdge::Top => line.w_full().h(crate::theme::tokens::BORDER_WIDTH),
         PaneEdge::Leading => line.h_full().w(crate::theme::tokens::BORDER_WIDTH),
+    }
+}
+
+/// Which pane rounds each bottom corner of the workspace card (D31).
+///
+/// The shared top bar spans the card's whole top edge and paints nothing, so
+/// the card's own fill rounds the two top corners and no pane reaches them.
+/// Below the bar the panes do: whichever one touches a bottom corner paints
+/// its background there, and GPUI clips to a rectangle, not a curve, so that
+/// pane rounds its own background ([`SurfaceExt::round_card_corners`]).
+pub(crate) mod corners {
+    /// A pane inside the workspace card, under the top bar.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum CardPane {
+        /// The chat column, or the page showing in it.
+        Main,
+        /// The open right dock.
+        Dock,
+        /// The docked terminal strip. An expanded terminal is a page of the
+        /// column, so it counts as `Main`.
+        Terminal,
+    }
+
+    /// The bottom corners one pane rounds.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct CardCorners {
+        pub bottom_left: bool,
+        pub bottom_right: bool,
+    }
+
+    /// Who owns each bottom corner, from what is open. The right dock runs the
+    /// card's full height beside the chat column, so while it is open it owns
+    /// the bottom-right; the docked terminal is the last row of the chat
+    /// column, so it owns the bottom-left, and the bottom-right too when no
+    /// dock is beside it; the chat or page owns whatever is left. Opening or
+    /// closing a pane moves a hairline inside the card, never its outline.
+    pub(crate) fn card_corners(pane: CardPane, dock: bool, terminal: bool) -> CardCorners {
+        let bottom_right = if dock {
+            CardPane::Dock
+        } else if terminal {
+            CardPane::Terminal
+        } else {
+            CardPane::Main
+        };
+        let bottom_left = if terminal {
+            CardPane::Terminal
+        } else {
+            CardPane::Main
+        };
+        CardCorners {
+            bottom_left: pane == bottom_left,
+            bottom_right: pane == bottom_right,
+        }
+    }
+
+    /// The corners an open right dock rounds, whatever else is open.
+    pub(crate) fn dock() -> CardCorners {
+        card_corners(CardPane::Dock, true, false)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const PANES: [CardPane; 3] = [CardPane::Main, CardPane::Dock, CardPane::Terminal];
+
+        /// Exactly one owner per bottom corner, in every combination: no two
+        /// panes round the same corner, and none is left square.
+        #[test]
+        fn every_bottom_corner_has_exactly_one_owner() {
+            for dock in [false, true] {
+                for terminal in [false, true] {
+                    let owners = |pick: fn(CardCorners) -> bool| {
+                        PANES
+                            .iter()
+                            .filter(|pane| pick(card_corners(**pane, dock, terminal)))
+                            .count()
+                    };
+                    assert_eq!(owners(|c| c.bottom_left), 1, "dock={dock} terminal={terminal}");
+                    assert_eq!(owners(|c| c.bottom_right), 1, "dock={dock} terminal={terminal}");
+                }
+            }
+        }
+
+        #[test]
+        fn the_chat_owns_both_corners_with_nothing_else_open() {
+            assert_eq!(
+                card_corners(CardPane::Main, false, false),
+                CardCorners { bottom_left: true, bottom_right: true }
+            );
+        }
+
+        #[test]
+        fn the_strip_takes_both_corners_when_no_dock_is_open() {
+            assert_eq!(
+                card_corners(CardPane::Terminal, false, true),
+                CardCorners { bottom_left: true, bottom_right: true }
+            );
+            assert_eq!(card_corners(CardPane::Main, false, true), CardCorners::default());
+        }
+
+        /// A dock opened over an open terminal takes the bottom-right back,
+        /// and the strip keeps only the bottom-left.
+        #[test]
+        fn opening_a_dock_over_the_strip_takes_the_bottom_right() {
+            assert_eq!(
+                card_corners(CardPane::Terminal, true, true),
+                CardCorners { bottom_left: true, bottom_right: false }
+            );
+            assert_eq!(dock(), CardCorners { bottom_left: false, bottom_right: true });
+            assert_eq!(
+                card_corners(CardPane::Main, true, false),
+                CardCorners { bottom_left: true, bottom_right: false }
+            );
+        }
+
+        /// The dock never reaches the left edge, whatever is open.
+        #[test]
+        fn the_dock_never_owns_the_bottom_left() {
+            for terminal in [false, true] {
+                assert!(!card_corners(CardPane::Dock, true, terminal).bottom_left);
+            }
+        }
     }
 }
 
@@ -406,6 +566,15 @@ mod tests {
                 source.contains(".bg(theme.panel_fill(theme.surface))\n            .frosted_pane(&theme.for_page())"),
                 "{name} list column is the Settings nav's twin"
             );
+            // The column reaches the card's left corners; GPUI clips the card
+            // to a rectangle, so the column must round them itself.
+            let (_, after) = source
+                .split_once(".frosted_pane(&theme.for_page())")
+                .expect("list column");
+            assert!(
+                after[..600].contains(".rounded_l(crate::ui::style::surface::inspector_inner_radius(&theme))"),
+                "{name} list column rounds the card's left corners"
+            );
         }
         let view = include_str!("../../app/view.rs");
         assert!(view.contains(".pane_sticky_frost(&theme, theme.surface)"));
@@ -437,8 +606,11 @@ mod tests {
         let start = settings.find("fn empty_resource_card(").expect("empty card");
         assert!(settings[start..start + 700].contains(".board_surface("));
         // The open Settings section is a selection, not a hover.
-        let start = settings.find("let row = div()\n                                        .id(ElementId::Name(format!(\"settings-nav-").expect("nav row");
-        assert!(settings[start..start + 1500].contains(".bg(theme.selected_wash())"));
+        let (_, nav) = settings.split_once("settings-nav-{label_key}").expect("nav row");
+        let (_, args) = nav.split_once("NavigationItem::new(").expect("shared nav item");
+        let (args, _) = args.split_once(");").expect("nav item arguments");
+        let args: String = args.split_whitespace().collect();
+        assert!(args.trim_end_matches(',').ends_with(",selected,theme.selected_wash()"));
         // Switches are the shared one; the chrome's chip colours are theme roles.
         let mcp = include_str!("../../app/mcp_ui.rs");
         for (source, root) in [(mcp, "fn mcp_switch("), (settings, "fn sidebar_toggle(")] {

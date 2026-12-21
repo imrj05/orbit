@@ -17,15 +17,17 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window,
 };
 
+use crate::motion::{Lift, LiftExt, Lifted};
+use crate::motion::interactive::Press;
 use crate::motion::{Hover, Hovered};
 use crate::theme::{
-    tokens::{button, ButtonSize, RaisedExt},
+    tokens::{button, ButtonSize, FrameExt, RaisedExt, FRAME_WIDTH},
     Theme,
 };
-use crate::ui::feedback::spinner;
+use crate::ui::feedback::{refresh_glyph, spinner, REFRESH_ICON};
 use crate::ui::icon::{icon, BUTTON_GROUP};
 use crate::ui::style::control::{
-    press, AccentWash, ControlExt, PressedRamp, StatefulControlExt, TipExt,
+    AccentWash, ControlExt, PressedRamp, StatefulControlExt, TipExt, PRESS_DIM,
 };
 
 /// What a [`Button`] means. Each variant is one treatment, defined once in
@@ -66,7 +68,7 @@ impl ButtonVariant {
     /// leading icon matches the label.
     pub(crate) fn ink(self, theme: &Theme) -> Hsla {
         match self {
-            Self::Primary => theme.action_fg,
+            Self::Primary => theme.primary_foreground(),
             Self::Secondary | Self::Ghost => theme.text_secondary,
             Self::Outline => theme.text_primary,
             Self::Tinted => theme.accent_text,
@@ -103,98 +105,65 @@ fn destructive_ink(theme: &Theme) -> Hsla {
     }
 }
 
-/// The variant's rest and press treatment, with the one-frame hover swap when
-/// `swap_hover` (otherwise the caller fades it in with [`ButtonVariant::fade`]).
+/// The variant's rest treatment; its hover is [`ButtonVariant::fade`].
 fn variant_treatment<E: Styled + StatefulInteractiveElement>(
     el: E,
     theme: &Theme,
     variant: ButtonVariant,
-    swap_hover: bool,
 ) -> E {
-    let el = if swap_hover {
-        hover_swap(el, theme, variant)
-    } else {
-        el
-    };
     match variant {
         ButtonVariant::Primary => el
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .raised(theme.action, theme)
-            .text_color(theme.action_fg)
-            .pressed_state(theme, PressedRamp::Action),
-        ButtonVariant::Secondary => press(
-            el.border_1()
-                .border_color(theme.hairline())
-                .raised(theme.control_face(theme.surface_elevated), theme)
-                .text_color(theme.text_secondary),
-        ),
-        ButtonVariant::Outline => press(
-            el.border_1()
-                .border_color(theme.hairline())
-                .raised(theme.control_face(theme.surface_elevated), theme)
-                .text_color(theme.text_primary),
-        ),
+            .frame_half(gpui::transparent_black())
+            .raised(theme.primary(), theme)
+            .text_color(theme.primary_foreground()),
+        ButtonVariant::Secondary => el
+            .frame_half(theme.hairline())
+            .raised(theme.control_face(theme.surface_elevated), theme)
+            .text_color(theme.text_secondary),
+        ButtonVariant::Outline => el
+            .frame_half(theme.hairline())
+            .raised(theme.control_face(theme.surface_elevated), theme)
+            .text_color(theme.text_primary),
         ButtonVariant::Tinted => el
-            .border_1()
-            .border_color(theme.accent.opacity(0.5))
+            .frame_half(theme.accent.opacity(0.5))
             .raised(theme.accent.opacity(0.14), theme)
             .text_color(theme.accent_text),
-        ButtonVariant::Danger => press(
-            el.border_1()
-                .border_color(theme.hairline())
-                .raised(theme.control_face(theme.surface_elevated), theme)
-                .text_color(theme.error),
-        ),
-        ButtonVariant::Ghost => el
-            .text_color(theme.text_secondary)
-            .pressed_state(theme, PressedRamp::Wash),
-        ButtonVariant::Destructive => press(
-            el.border_1()
-                .border_color(gpui::transparent_black())
-                .raised(destructive_face(theme, false), theme)
-                .text_color(destructive_ink(theme)),
-        ),
-        ButtonVariant::Glass => press(
-            el.border_1()
-                .border_color(gpui::transparent_black())
-                .raised(theme.overlay, theme)
-                .text_color(theme.text_secondary),
-        ),
-    }
-}
-
-/// The variant's one-frame hover.
-fn hover_swap<E: Styled + InteractiveElement>(el: E, theme: &Theme, variant: ButtonVariant) -> E {
-    match variant {
-        ButtonVariant::Primary => el.hover_action(theme),
-        ButtonVariant::Secondary => el.hover_face(theme, theme.surface_elevated),
-        ButtonVariant::Ghost => el.hover_state(theme),
-        ButtonVariant::Outline => el.hover_face_bordered(theme, theme.surface_elevated),
-        ButtonVariant::Tinted => el.hover_accent_wash(theme, AccentWash::Faint),
-        ButtonVariant::Danger => el.hover_danger_soft(theme),
-        ButtonVariant::Destructive => el,
-        ButtonVariant::Glass => el.hover_overlay_strong(theme),
+        ButtonVariant::Danger => el
+            .frame_half(theme.hairline())
+            .raised(theme.control_face(theme.surface_elevated), theme)
+            .text_color(theme.error),
+        ButtonVariant::Ghost => el.text_color(theme.text_secondary),
+        ButtonVariant::Destructive => el
+            .frame_half(gpui::transparent_black())
+            .raised(destructive_face(theme, false), theme)
+            .text_color(destructive_ink(theme)),
+        ButtonVariant::Glass => el
+            .frame_half(gpui::transparent_black())
+            .raised(theme.overlay, theme)
+            .text_color(theme.text_secondary),
     }
 }
 
 impl ButtonVariant {
-    /// The variant's hover as a cross-fade on `Motion::Interaction`, or `None`
-    /// for the variants whose hover changes more than a fill (danger's
-    /// hairline, tinted's accent wash) and keep the one-frame swap.
-    pub(crate) fn fade(self, theme: &Theme) -> Option<Hover> {
+    /// The variant's hover: both ends of everything that changes under the
+    /// pointer, so the whole treatment moves on one clock.
+    pub(crate) fn fade(self, theme: &Theme) -> Hover {
+        let face = theme.control_face(theme.surface_elevated);
         match self {
-            Self::Primary => Some(Hover::fill(theme.action, theme.action_hover)),
-            Self::Secondary | Self::Outline => Some(Hover::fill(
-                theme.control_face(theme.surface_elevated),
-                theme.face_hover(theme.surface_elevated),
-            )),
-            Self::Ghost => Some(Hover::wash(theme)),
-            Self::Destructive => Some(Hover::fill(
+            Self::Primary => Hover::fill(theme.primary(), theme.action_hover),
+            Self::Secondary => Hover::fill(face, theme.face_hover(theme.surface_elevated)),
+            Self::Outline => Hover::fill(face, theme.face_hover(theme.surface_elevated))
+                .with_edge(theme.hairline(), theme.border_strong),
+            Self::Ghost => Hover::wash(theme),
+            Self::Destructive => Hover::fill(
                 destructive_face(theme, false),
                 destructive_face(theme, true),
-            )),
-            Self::Tinted | Self::Danger | Self::Glass => None,
+            ),
+            Self::Tinted => Hover::fill(theme.accent.opacity(0.14), theme.accent.opacity(AccentWash::Faint.alpha())),
+            Self::Danger => Hover::fill(face, theme.error.opacity(0.08))
+                .with_edge(theme.hairline(), theme.error.opacity(0.6)),
+            Self::Glass => Hover::fill(theme.overlay, theme.overlay_strong)
+                .with_ink(theme.text_secondary, theme.text_primary),
         }
     }
 }
@@ -296,7 +265,8 @@ impl Button {
         self
     }
 
-    /// Work in flight: a spinner replaces the icon (a caller-built `leading`
+    /// Work in flight: the refresh arrow turns in place, and a spinner replaces
+    /// any other icon (a caller-built `leading`
     /// stays — it is its own indicator), the label stays so the button keeps
     /// its width, and the button cannot be pressed again.
     pub(crate) fn loading(mut self, loading: bool) -> Self {
@@ -323,23 +293,20 @@ impl Button {
         } else {
             el.font_weight(FontWeight::MEDIUM)
         };
-        // A variant with a fade descriptor paints its hover through the fade
-        // below; only the ones that change more than a fill (a hairline, an
-        // accent wash) keep the one-frame swap.
-        let hover = self.variant.fade(theme);
-        let swap_hover = hover.is_none();
         let el = if can_act {
-            variant_treatment(el, theme, self.variant, swap_hover).cursor_pointer()
+            variant_treatment(el, theme, self.variant).cursor_pointer()
         } else if self.loading {
             // In flight reads as the variant, not as greyed out: the work is
             // real and the button will come back. No hover: it cannot act.
-            variant_treatment(el, theme, self.variant, false).cursor_default()
+            variant_treatment(el, theme, self.variant).cursor_default()
         } else if self.variant == ButtonVariant::Ghost {
             // A ghost has no frame at rest, so it gains none when disabled:
             // only the ink drops.
             el.cursor_not_allowed().text_color(theme.text_disabled)
         } else {
-            el.disabled_state(theme)
+            // The enabled frame's width, so the button keeps its size as it
+            // is disabled.
+            el.disabled_state(theme).border(FRAME_WIDTH)
         };
         let ink = if self.disabled && !self.loading {
             theme.text_disabled
@@ -352,12 +319,12 @@ impl Button {
         let leading = if let Some(leading) = self.leading {
             Some(leading)
         } else if self.loading {
-            Some(spinner(
-                ElementId::Name(SharedString::from(format!("{id}-loading"))),
-                icon_px,
-                ink,
-                *theme,
-            ))
+            let id = ElementId::Name(SharedString::from(format!("{id}-loading")));
+            Some(if self.icon == Some(REFRESH_ICON) {
+                refresh_glyph(id, icon_px, true, ink, *theme)
+            } else {
+                spinner(id, icon_px, ink, *theme)
+            })
         } else {
             self.icon
                 .map(|path| icon(path, icon_px, ink).into_any_element())
@@ -375,11 +342,19 @@ impl Button {
         );
         // A button that cannot act has nothing to fade to.
         let hover = if can_act {
-            hover.unwrap_or_else(Hover::none)
+            self.variant.fade(theme)
         } else {
             Hover::none()
         };
-        crate::motion::fade(el, name, theme, hover)
+        let button = crate::motion::fade(el, name, theme, hover);
+        if !can_act {
+            return button;
+        }
+        match self.variant {
+            ButtonVariant::Primary => button.with_press(Press::Fill(PressedRamp::Action.fill(theme))),
+            ButtonVariant::Ghost => button.with_press(Press::Fill(PressedRamp::Wash.fill(theme))),
+            _ => button.with_press(Press::Dim(PRESS_DIM)),
+        }
     }
 
     /// The button acting on a click (press and release on the button).
@@ -494,12 +469,12 @@ pub(crate) fn disclosure_toggle(
     id: impl Into<ElementId>,
     theme: &Theme,
     size: ButtonSize,
-) -> Stateful<Div> {
+) -> Lifted {
     button_frame(div().id(id), theme, size)
         .cursor_pointer()
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.text_muted)
-        .hover_ink(theme)
+        .lift(theme, Lift::ink(theme))
 }
 
 /// A segment's position in a group sharing one outline.
@@ -540,25 +515,25 @@ pub(crate) fn segmented_segment<E: Styled + InteractiveElement>(
 }
 
 /// Quiet icon action; callers supply content, tooltip and event handling.
-pub(crate) fn quiet_icon_button<E: Styled + StatefulInteractiveElement>(
-    el: E,
+pub(crate) fn quiet_icon_button(
+    el: Stateful<Div>,
     theme: &Theme,
     size: ButtonSize,
-) -> E {
+) -> Lifted {
     icon_button_frame(el, theme, size)
         .cursor_pointer()
-        .hover_state(theme)
+        .lift(theme, Lift::state(theme))
         .pressed_state(theme, PressedRamp::Wash)
 }
 
 /// Icon navigation control with the existing open and pressed treatments.
 /// The caller supplies the localized tooltip, icon and mouse action.
-pub(crate) fn navigation_icon_button<E: Styled + StatefulInteractiveElement>(
-    el: E,
+pub(crate) fn navigation_icon_button(
+    el: Stateful<Div>,
     theme: &Theme,
     size: ButtonSize,
     open: bool,
-) -> E {
+) -> Lifted {
     let button = icon_button_frame(el, theme, size);
     let button = if open {
         button.bg(theme.pressed_wash())
@@ -567,7 +542,7 @@ pub(crate) fn navigation_icon_button<E: Styled + StatefulInteractiveElement>(
     };
     button
         .cursor_pointer()
-        .hover_state_open(theme, open)
+        .lift(theme, Lift::wash(theme).only_if(!open))
         .pressed_state(
             theme,
             if open {
@@ -678,7 +653,7 @@ impl IconButton {
             el.cursor_not_allowed()
         } else {
             // The fade owns the hover, so the frame adds none.
-            el.cursor_pointer().pressed_state(theme, PressedRamp::Wash)
+            el.cursor_pointer()
         };
         let ink = if self.disabled {
             theme.text_disabled
@@ -701,7 +676,12 @@ impl IconButton {
         } else {
             faded_icon_hover(theme, self.variant, self.open)
         };
-        crate::motion::fade(el, name, theme, hover)
+        let button = crate::motion::fade(el, name, theme, hover);
+        if self.disabled {
+            button
+        } else {
+            button.with_press(Press::Fill(PressedRamp::Wash.fill(theme)))
+        }
     }
 
     pub(crate) fn on_click(
@@ -951,8 +931,8 @@ impl ButtonGroup {
     }
 }
 
-/// An inline text link: accent ink that deepens toward the accent under the
-/// pointer, an optional trailing "opens elsewhere" arrow, and no frame — it
+/// An inline text link: accent ink over a hover wash, an optional trailing
+/// "opens elsewhere" arrow, and no frame — it
 /// sits in a line of text or a meta row, not in a toolbar. Anything framed is
 /// a [`Button`]; a link is for navigation (a URL, a page), never a command.
 ///
@@ -1052,7 +1032,7 @@ impl LinkButton {
                     theme.accent_text,
                 )
             }));
-        crate::motion::hover(el, name, theme, Hover::ink(theme.accent_text, theme.accent))
+        crate::motion::hover(el, name, theme, Hover::wash(theme))
     }
 }
 
@@ -1104,7 +1084,7 @@ mod tests {
             let link = LinkButton::new("l", "Changelog");
             let mut quiet = link.frame(&theme);
             assert_eq!(
-                quiet.style().text.as_ref().and_then(|text| text.color),
+                quiet.style().text.color,
                 Some(theme.accent_text),
                 "{id:?}"
             );
@@ -1167,6 +1147,12 @@ mod tests {
                 actual.style().border_color,
                 expected.style().border_color,
                 "{variant:?}"
+            );
+            let mut enabled = Button::new("e", variant).render(&theme);
+            assert_eq!(
+                actual.style().border_widths,
+                enabled.style().border_widths,
+                "{variant:?} keeps its size when disabled"
             );
         }
     }
@@ -1253,14 +1239,33 @@ mod tests {
         }
     }
 
+    /// Every variant that answers the pointer fades, and what it fades from is
+    /// what it paints at rest, so a hover can never start with a jump.
     #[test]
-    fn only_fill_only_variants_cross_fade() {
-        let theme = Theme::dark();
-        assert!(ButtonVariant::Primary.fade(&theme).is_some());
-        assert!(ButtonVariant::Secondary.fade(&theme).is_some());
-        assert!(ButtonVariant::Ghost.fade(&theme).is_some());
-        assert!(ButtonVariant::Danger.fade(&theme).is_none());
-        assert!(ButtonVariant::Tinted.fade(&theme).is_none());
+    fn every_variant_fades_from_its_own_rest() {
+        for id in ThemeId::ALL {
+            let theme = Theme::for_id(id);
+            for variant in [
+                ButtonVariant::Primary,
+                ButtonVariant::Secondary,
+                ButtonVariant::Outline,
+                ButtonVariant::Tinted,
+                ButtonVariant::Danger,
+                ButtonVariant::Destructive,
+                ButtonVariant::Glass,
+            ] {
+                let mut rest = variant_treatment(div().id("rest"), &theme, variant);
+                let painted = rest
+                    .style()
+                    .background
+                    .as_ref()
+                    .and_then(|fill| fill.color())
+                    .and_then(|fill| fill.as_solid());
+                let hover = variant.fade(&theme);
+                assert_eq!(hover.at(0.).0, painted, "{id:?} {variant:?}");
+                assert_ne!(hover.at(1.).0, painted, "{id:?} {variant:?}");
+            }
+        }
     }
 }
 

@@ -17,9 +17,9 @@ test("context contains recent messages and tool arguments, bounded in size", () 
   assert.ok(contextText(Array(30).fill({ type: "message", message: { role: "user", content: "x".repeat(2000) } })).length <= 8000);
 });
 
-test("accepts at most three unique short suggestions", () => {
-  const response = { content: [{ type: "text", text: JSON.stringify(["Run tests", "Run tests", "Fix lint", "Continue", "Fourth", "x".repeat(181)]) }] };
-  assert.deepEqual(parseSuggestions(response), ["Run tests", "Fix lint", "Continue"]);
+test("keeps the first usable suggestion", () => {
+  const response = { content: [{ type: "text", text: JSON.stringify([" ", "x".repeat(181), "Run\n tests", "Fix lint"]) }] };
+  assert.deepEqual(parseSuggestions(response), ["Run tests"]);
 });
 
 test("ignores malformed and non-array model output", () => {

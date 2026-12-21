@@ -17,6 +17,7 @@ use gpui::{
     Window,
 };
 
+use crate::motion::{Lift, LiftExt};
 use crate::composer::ComposerInput;
 use crate::theme::tokens::{list_item, modal, ButtonSize, DynamicSpacing, TextSize};
 use crate::theme::{self, Theme};
@@ -27,7 +28,7 @@ use crate::ui::style::surface::SurfaceExt;
 use crate::theme::tokens::IconSize;
 use gpui::FontWeight;
 use crate::ui::dialog::{focus_ring, ModalHeader};
-use crate::ui::prelude::{modal_card, modal_scrim, ModalWidthExt, PressedRamp, StatefulControlExt};
+use crate::ui::prelude::{modal_card, modal_scrim, ModalWidthExt, PressedRamp};
 
 /// Card width — a question plus its options without owning the window.
 const CARD_W: f32 = 560.;
@@ -401,11 +402,11 @@ impl Render for Dialog {
                     let forward = stops.clone();
                     let backward = stops.clone();
                     card = card
-                        .on_action(move |_: &crate::FocusNext, window, _| {
-                            focus_ring(&forward, false, window);
+                        .on_action(move |_: &crate::FocusNext, window, cx| {
+                            focus_ring(&forward, false, window, cx);
                         })
-                        .on_action(move |_: &crate::FocusPrev, window, _| {
-                            focus_ring(&backward, true, window);
+                        .on_action(move |_: &crate::FocusPrev, window, cx| {
+                            focus_ring(&backward, true, window, cx);
                         })
                         .child(self.render_confirm(stops, theme, cx));
                 }
@@ -493,7 +494,7 @@ impl Dialog {
             .gap(DynamicSpacing::Base08.px(&theme))
             .child(icon(
                 "icons/task.svg",
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 theme.accent_text,
             ))
             .child(
@@ -682,12 +683,11 @@ impl Dialog {
                     .py(px(9.))
                     .rounded(list_item::RADIUS.px(&theme))
                     .border_1()
-                    .border_color(if highlighted {
-                        theme.border_strong
-                    } else {
-                        gpui::transparent_black()
-                    })
+                    .border_color(gpui::transparent_black())
                     .cursor_pointer()
+                    .lift(&theme, Lift::default())
+                    .cursor(highlighted, theme.selected_wash())
+                    .cursor_edge(theme.border_strong)
                     .pressed_state(&theme, PressedRamp::Wash)
                     // Pointer movement moves the highlight; a scroll sliding a
                     // row under a stationary pointer must not hijack ↑/↓ nav.
@@ -711,7 +711,6 @@ impl Dialog {
                             });
                         }
                     })
-                    .when(highlighted, |row| row.bg(theme.selected_wash()))
                     .child(
                         div()
                             .whitespace_normal()
@@ -930,7 +929,7 @@ mod tests {
                 cx,
             )
         });
-        cx.update(|window, cx| window.focus(&dialog.read(cx).focus_handle(cx)));
+        cx.update(|window, cx| window.focus(&dialog.read(cx).focus_handle(cx), cx));
         cx.run_until_parked();
         (cx, answer)
     }
@@ -1042,7 +1041,7 @@ mod tests {
         };
         let _ = cx.draw(point(px(0.), px(0.)), size(px(800.), px(600.)), |_, cx| {
             let on_respond = Box::new(|_: DialogResponse, _: &mut Window, _: &mut App| {});
-            cx.new(|cx| Dialog::new(request, on_respond, cx))
+            cx.new(|cx| Dialog::new(request, on_respond, cx)).into_element()
         });
         let card = cx
             .debug_bounds("dialog-card")

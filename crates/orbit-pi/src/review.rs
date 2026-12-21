@@ -58,6 +58,10 @@ pub struct File {
     /// First line of this file in [`Snapshot::lines`]. `None` means the patch
     /// was beyond the safety cap or Git emitted no textual body.
     pub diff_line: Option<usize>,
+    /// Which section of a grouped snapshot lists this file: its place in the
+    /// input, empty sections counted. Always 0 when ungrouped. With the path
+    /// it names one copy of a file that is both staged and changed.
+    pub section: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -381,18 +385,21 @@ pub fn parse_sections(source: Source, sections: &[SectionInput<'_>]) -> Snapshot
     let mut files: Vec<File> = Vec::new();
     let mut lines: Vec<Line> = Vec::new();
     let mut truncated = false;
-    for section in sections {
+    for (section_index, section) in sections.iter().enumerate() {
         let mut parsed = parse(
             source,
             section.numstat,
             section.patch,
             section.complete_context,
         );
-        if !section.complete_context || parsed.truncated {
-            truncated = true;
-        }
+        // A bounded-context patch can still contain every change. The
+        // collector reports its own byte limit separately from the row cap.
+        truncated |= parsed.truncated;
         if parsed.files.is_empty() {
             continue;
+        }
+        for file in &mut parsed.files {
+            file.section = section_index;
         }
         let offset = files.len();
         let count = parsed.files.len();
@@ -466,6 +473,7 @@ fn parse(source: Source, numstat: &str, patch: &str, complete_context: bool) -> 
                     deletions: 0,
                     status: FileStatus::Modified,
                     diff_line: None,
+                    section: 0,
                 });
                 path_indexes.insert(path, index);
                 index
@@ -830,6 +838,7 @@ fn parse_numstat(output: &str) -> Vec<File> {
                     FileStatus::Modified
                 },
                 diff_line: None,
+                section: 0,
             })
         })
         .collect()
@@ -1404,6 +1413,7 @@ index 3333333..4444444 100644
             deletions: 0,
             status: FileStatus::Modified,
             diff_line: None,
+            section: 0,
         }
     }
 }

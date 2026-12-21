@@ -11,13 +11,14 @@ use gpui::{
 };
 
 use crate::motion::Hover;
+use crate::motion::{Lift, LiftExt, Lifted};
 use crate::platform::WindowCommand;
 use crate::theme::{
     tokens::{button, IconSize},
     Theme,
 };
 use crate::ui::icon::{icon, BUTTON_GROUP};
-use crate::ui::style::control::{press, TipExt};
+use crate::ui::style::control::TipExt;
 
 // ── top-bar chip primitives ──
 
@@ -29,7 +30,7 @@ use crate::ui::style::control::{press, TipExt};
 /// (`view::TITLEBAR_CONTROLS_W`).
 pub(crate) const HEADER_CTRL_H: f32 = 28.;
 
-/// Corner radius of the rectangular header chips. Header chips are buttons, so
+/// Anchor radius of the rectangular header chips. Header chips are buttons, so
 /// they take [`button::RADIUS`] rather than a fixed 8px: that keeps them in
 /// step with the button scale when the Operational design system tightens it.
 /// Every header chip, including the quota meter, shares this corner.
@@ -41,17 +42,22 @@ pub(crate) fn header_ctrl_radius(theme: &Theme) -> Pixels {
 /// denser glass, a stronger hairline, and a tight contact shadow that pulls
 /// the chip off the titlebar. Shared by hover *and* open states so a
 /// toggle's panel reads as "still held" after the click.
-fn header_lifted(theme: &Theme) -> gpui::StyleRefinement {
+///
+/// `strength` is how far the chip has lifted, 0 at rest and 1 fully held. The
+/// glass and the shadow thin out together, so a fading chip settles rather than
+/// dropping its shadow on the last frame.
+pub(crate) fn header_lifted(theme: &Theme, strength: f32) -> gpui::StyleRefinement {
     let (top, bottom) = theme.header_chip_lift();
     gpui::StyleRefinement::default()
         .bg(linear_gradient(
             180.,
-            linear_color_stop(top, 0.),
-            linear_color_stop(bottom, 1.),
+            linear_color_stop(top.opacity(strength), 0.),
+            linear_color_stop(bottom.opacity(strength), 1.),
         ))
-        .border_color(theme.border_strong)
+        .border_color(theme.border_strong.opacity(strength))
         .shadow(vec![gpui::BoxShadow {
-            color: theme.shadow_contact,
+            inset: false,
+            color: theme.shadow_contact.opacity(strength),
             offset: point(px(0.), px(1.)),
             blur_radius: px(3.),
             spread_radius: px(-1.),
@@ -60,10 +66,10 @@ fn header_lifted(theme: &Theme) -> gpui::StyleRefinement {
 
 /// Force a chip into its lifted state — for controls whose surface is
 /// currently open (the info popover, the open-in menu, a visible panel).
-pub(crate) fn header_lift<S: Styled>(el: S, theme: &Theme) -> S {
-    let mut el = el;
-    el.style().refine(&header_lifted(theme));
-    el
+pub(crate) fn header_lift(chip: Lifted, theme: &Theme) -> Lifted {
+    let mut chip = chip.still();
+    chip.style().refine(&header_lifted(theme, 1.0));
+    chip
 }
 
 /// Dress a top-bar chip: ghost at rest, lifting onto the glass on hover. The
@@ -76,11 +82,10 @@ pub(crate) fn header_lift<S: Styled>(el: S, theme: &Theme) -> S {
 /// framed chips read as a toolbar of stickers, so the glass and hairline are
 /// the hover / open affordance ([`header_lift`]) and the bar rests as ink on
 /// the titlebar. The edge is reserved so lifting never moves the row.
-pub(crate) fn header_chip<S: Styled + InteractiveElement>(el: S, theme: &Theme) -> S {
-    let lifted = header_lifted(theme);
+pub(crate) fn header_chip(el: gpui::Stateful<gpui::Div>, theme: &Theme) -> Lifted {
     el.border_1()
         .border_color(gpui::transparent_black())
-        .hover(move |_| lifted)
+        .lift(theme, Lift::chip())
 }
 
 /// A top-bar icon button: a square glass chip ([`HEADER_CTRL_H`]) holding a
@@ -92,8 +97,8 @@ pub(crate) fn header_icon_button(
     theme: &Theme,
     active: bool,
     child: impl IntoElement,
-) -> gpui::Stateful<gpui::Div> {
-    let chip = press(header_chip(
+) -> Lifted {
+    let chip = header_chip(
         div()
             .id(id)
             .group(BUTTON_GROUP)
@@ -104,7 +109,8 @@ pub(crate) fn header_icon_button(
             .justify_center()
             .cursor_pointer(),
         theme,
-    ))
+    )
+    .pressed()
     .child(child);
     if active {
         header_lift(chip, theme)
@@ -121,20 +127,18 @@ pub(crate) fn header_ghost_button(
     theme: &Theme,
     child: impl IntoElement,
 ) -> crate::motion::Hovered<gpui::Stateful<gpui::Div>> {
-    let button = press(
-        div()
-            .id(id)
-            .group(BUTTON_GROUP)
-            .size(px(HEADER_CTRL_H))
-            .rounded(header_ctrl_radius(theme))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer(),
-    )
-    .child(child);
+    let button = div()
+        .id(id)
+        .group(BUTTON_GROUP)
+        .size(px(HEADER_CTRL_H))
+        .rounded(header_ctrl_radius(theme))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .child(child);
     // A ghost control has no frame at rest, so its hover is the wash alone.
-    crate::motion::fade(button, id, theme, Hover::wash(theme))
+    crate::motion::fade(button, id, theme, Hover::wash(theme)).pressed()
 }
 
 /// Width of one caption button, matching the metric Windows uses for its own
@@ -203,29 +207,27 @@ fn caption_button(
     } else {
         theme.hover_wash()
     };
-    let mut glyph_el = icon(glyph, IconSize::Small.px(&theme), theme.text_secondary);
+    let mut glyph_el = icon(glyph, IconSize::Medium.px(&theme), theme.text_secondary);
     if close {
         // The close glyph rides the caption's red hover; the shared button ink
         // lift already brightens it.
         glyph_el = glyph_el.text_color(theme.text_secondary);
     }
-    let button = press(
-        div()
-            .id(id)
-            .group(BUTTON_GROUP)
-            .w(px(CAPTION_BUTTON_W))
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .on_mouse_up(MouseButton::Left, move |_, window, _| {
-                crate::platform::window_command(window, command)
-            })
-            .tip(label)
-            .child(glyph_el),
-    );
-    crate::motion::hover(button, id, &theme, Hover::wash_in(fill))
+    let button = div()
+        .id(id)
+        .group(BUTTON_GROUP)
+        .w(px(CAPTION_BUTTON_W))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .on_mouse_up(MouseButton::Left, move |_, window, _| {
+            crate::platform::window_command(window, command)
+        })
+        .tip(label)
+        .child(glyph_el);
+    crate::motion::fade(button, id, &theme, Hover::wash_in(fill)).pressed()
 }
 
 /// Turn a header strip into a window drag region.
@@ -287,17 +289,20 @@ mod helpers_moved_tests {
             .clone();
         assert_ne!(round, square);
         assert_eq!(
-            header_chip(div().rounded_full(), &theme)
+            header_chip(div().id("round").rounded_full(), &theme)
                 .style()
                 .corner_radii
                 .clone(),
             round
         );
         assert_eq!(
-            header_chip(div().rounded(header_ctrl_radius(&theme)), &theme)
-                .style()
-                .corner_radii
-                .clone(),
+            header_chip(
+                div().id("square").rounded(header_ctrl_radius(&theme)),
+                &theme
+            )
+            .style()
+            .corner_radii
+            .clone(),
             square
         );
     }

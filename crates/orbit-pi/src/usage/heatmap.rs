@@ -766,7 +766,7 @@ mod tests {
                         hover,
                         theme,
                         width,
-                    })
+                    }).into_element()
                 },
             );
             let readout = cx

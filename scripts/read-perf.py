@@ -66,6 +66,11 @@ def describe_readiness() -> str:
     )
 
 
+def _fmt(value) -> str:
+    """One decimal, or a dash when the capture has no such sample."""
+    return "-" if value is None else f"{value:.1f}"
+
+
 def main(argv: list[str]) -> int:
     path = Path(argv[1]) if len(argv) > 1 else default_path()
     rows = read(path)
@@ -79,6 +84,7 @@ def main(argv: list[str]) -> int:
     header = (
         f"{'when':<20}{'label':<14}{'frames':>7}{'secs':>7}{'mean':>8}{'p50':>8}"
         f"{'p95':>8}{'p99':>8}{'max':>8}{'slow':>7}{'gap':>7}"
+        f"{'inactive':>10}{'keyp95':>8}{'keymax':>8}{'stall':>8}"
     )
     print(header)
     print("-" * len(header))
@@ -89,6 +95,11 @@ def main(argv: list[str]) -> int:
             if when
             else "-"
         )
+        # A capture with no keystroke has no latency to show; a dash says that
+        # instead of printing a 0.0 that reads like a perfect number.
+        key_p95 = row.get("latency_p95_ms")
+        key_max = row.get("latency_max_ms")
+        stall = row.get("longest_gap_ms")
         print(
             f"{stamp:<20}{str(row.get('label', '-'))[:13]:<14}"
             f"{row.get('frames', 0):>7}{row.get('seconds', 0.0):>7.1f}"
@@ -97,13 +108,18 @@ def main(argv: list[str]) -> int:
             f"{row.get('max_ms', 0.0):>8.1f}"
             f"{row.get('slow_frames', 0):>7}"
             f"{(row.get('slow_spacing') or 0):>7.0f}"
+            f"{row.get('inactive_frames', '-'):>10}"
+            f"{_fmt(key_p95):>8}{_fmt(key_max):>8}{_fmt(stall):>8}"
         )
     print()
     print("Frame budget: 8.33ms at 120Hz, 16.67ms at 60Hz.")
     print(
-        "slow = frames over 25ms (a missed vsync) · gap = median frames between two slow frames.\n"
-        "A small, stable gap means the tail is periodic (a heartbeat landing on a\n"
-        "frame); a large or noisy one means it is scattered (allocation, stalls)."
+        "slow = intervals over 25ms · gap = median frames between two slow frames.\n"
+        "inactive = intervals ending in an inactive window (dash for older captures).\n"
+        "GPUI may throttle these to 30 Hz. Compare foreground runs with inactive = 0.\n"
+        "keyp95 / keymax = keystroke to the next frame, unfiltered; a dash means no\n"
+        "keystroke was typed during the capture. stall = the longest gap over 100ms,\n"
+        "which the frame columns drop as idle time."
     )
     return 0
 

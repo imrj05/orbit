@@ -1,5 +1,4 @@
 use super::*;
-use gpui::Timer;
 
 /// Let the session startup work settle before checking package registries.
 const PLUGIN_UPDATE_CHECK_DELAY: Duration = Duration::from_secs(5);
@@ -28,7 +27,7 @@ impl OrbitApp {
         let skipped = self.plugin_update_skips.clone();
         cx.spawn(async move |this, cx| {
             if delayed {
-                Timer::after(PLUGIN_UPDATE_CHECK_DELAY).await;
+                cx.background_executor().timer(PLUGIN_UPDATE_CHECK_DELAY).await;
             }
             let updates = cx
                 .background_executor()
@@ -77,6 +76,7 @@ impl OrbitApp {
             .plugin_update_workspace
             .take()
             .unwrap_or_else(|| self.workspace_dir());
+        self.plugins_updating = updates.iter().map(|update| update.source.clone()).collect();
         let names: Vec<String> = updates.iter().map(|update| update.name.clone()).collect();
         let done = tr!(
             "settings.plugin_progress_plain",
@@ -104,6 +104,7 @@ impl OrbitApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.plugin_action = None;
+                app.plugins_updating.clear();
                 let mut updated = 0;
                 let mut failures = Vec::new();
                 for (update, result) in results {

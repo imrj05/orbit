@@ -41,7 +41,8 @@ pub(crate) fn kbd_key(label: impl Into<SharedString>, theme: &Theme) -> AnyEleme
         .flex()
         .items_center()
         .justify_center()
-        .bg(theme.overlay_strong)
+        // Quiet chrome (D32): the lighter wash; a key hint is a footnote.
+        .bg(theme.overlay)
         .text_size(TextSize::XSmall.px(theme))
         .text_color(theme.text_secondary);
     match key_icon(&label) {
@@ -51,6 +52,28 @@ pub(crate) fn kbd_key(label: impl Into<SharedString>, theme: &Theme) -> AnyEleme
         None => cap.child(label),
     }
     .into_any_element()
+}
+
+/// One already formatted chord in a shortcut reference row. Unlike the
+/// inline legend, this keeps the platform's entire label on a single cap.
+pub(crate) fn chord_keycap(
+    label: impl Into<SharedString>,
+    inset: DynamicSpacing,
+    theme: &Theme,
+) -> gpui::Div {
+    div()
+        .h(ButtonSize::Default.height(theme))
+        .min_w(gpui::px(28.))
+        .px(inset.px(theme))
+        .rounded(Radius::Large.px(theme))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(theme.overlay_strong)
+        .text_size(TextSize::Small.px(theme))
+        .text_color(theme.text_muted)
+        .child(label.into())
 }
 
 /// Group the platform-specific key labels of a canonical shortcut chord.
@@ -216,7 +239,7 @@ mod tests {
         });
         let (view, cx) = cx.add_window_view(|_, _| FooterProbe);
         cx.draw(point(px(0.), px(0.)), gpui::size(px(400.), px(300.)), |_, _| {
-            view.clone()
+            view.clone().into_element()
         });
         let glyph = cx.debug_bounds("picker-row-leading").expect("row glyph");
         let text = cx

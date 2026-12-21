@@ -13,6 +13,7 @@ use std::{
     cell::{Cell, RefCell},
     ops::Range,
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -20,15 +21,17 @@ use gpui::{
     ListAlignment, ListOffset, ListScrollEvent, ListState, Pixels,
 };
 
+use crate::motion::{Lift, LiftExt};
 use crate::theme::tokens::{ButtonSize, Radius, StyledExt};
 use crate::theme::Theme;
-use crate::ui::prelude::{
-    button_frame, icon_button_frame, ControlExt, PressedRamp, StatefulControlExt, TipExt,
-    BUTTON_GROUP,
-};
+use crate::ui::prelude::{button_frame, icon_button_frame, PressedRamp, TipExt, BUTTON_GROUP};
 use crate::ui::style::surface::SurfaceExt;
 
 const LIST_OVERDRAW: f32 = 400.0;
+
+/// How long after a toggle its row counts as just toggled. Not a motion
+/// duration: it only has to outlast one, including a slow first frame.
+const TOGGLE_WINDOW: Duration = Duration::from_secs(1);
 
 /// Entity-owned scrolling state for the transcript list.
 #[derive(Clone)]
@@ -57,6 +60,8 @@ pub struct MessageScrollerState {
     /// the streaming answer as most of the transcript, a reader scrolled up
     /// lost both on every heartbeat (PR #221 review).
     extent_before_remeasure: Rc<Cell<Option<Pixels>>>,
+    /// The row the reader last opened or closed something in, and when.
+    last_toggle: Rc<Cell<Option<(usize, Instant)>>>,
 }
 
 impl MessageScrollerState {
@@ -82,6 +87,7 @@ impl MessageScrollerState {
             unread: Rc::new(Cell::new(false)),
             pending_remeasure: Rc::new(RefCell::new(None)),
             extent_before_remeasure: Rc::new(Cell::new(None)),
+            last_toggle: Rc::new(Cell::new(None)),
         }
     }
 
@@ -97,6 +103,17 @@ impl MessageScrollerState {
     /// True when content changed while the reader was scrolled up.
     pub fn has_unread(&self) -> bool {
         self.unread.get()
+    }
+
+    /// Whether the reader opened or closed something in row `ix` just now.
+    ///
+    /// Opened content fades in only when this holds. Rows are rebuilt as they
+    /// scroll into view, when another session is shown and while an answer
+    /// streams, and none of those is the reader opening something.
+    pub fn just_toggled(&self, ix: usize) -> bool {
+        self.last_toggle
+            .get()
+            .is_some_and(|(row, at)| row == ix && at.elapsed() < TOGGLE_WINDOW)
     }
 
     /// First row currently in view (viewport-top hint for the rail).
@@ -143,7 +160,7 @@ impl MessageScrollerState {
     /// the list's own figure, or the last layout's while remeasured rows wait
     /// for layout (see `extent_before_remeasure`).
     fn scroll_extent(&self) -> Pixels {
-        let live = self.list.max_offset_for_scrollbar().height;
+        let live = self.list.max_offset_for_scrollbar().y;
         self.extent_before_remeasure
             .get()
             .map_or(live, |held| held.max(live))
@@ -245,6 +262,7 @@ impl MessageScrollerState {
     /// card in the message I'm reading" case). Restoring the captured pair
     /// leaves the row under the reader fixed and lets the card open in place.
     pub fn remeasure_toggle(&self, ix: usize) -> bool {
+        self.last_toggle.set(Some((ix, Instant::now())));
         if ix >= self.item_count() {
             return false;
         }
@@ -326,7 +344,7 @@ impl MessageScrollerState {
         // below the actual scroll top. Clamp that sentinel to the real pixel
         // range before applying a chained wheel delta; otherwise small upward
         // gestures over a Thought card get clamped straight back to the tail.
-        let max = self.list.max_offset_for_scrollbar().height;
+        let max = self.list.max_offset_for_scrollbar().y;
         let current = (-self.list.scroll_px_offset_for_scrollbar().y).clamp(px(0.), max);
         let target = (current + distance).clamp(px(0.), max);
         if target == max {
@@ -465,7 +483,7 @@ fn render_jump_button(state: MessageScrollerState, theme: Theme) -> impl IntoEle
                 .rounded_full()
                 .tip(tr!("message_scroller.jump_to_latest"))
                 .cursor_pointer()
-                .hover_state(&theme)
+                .lift(&theme, Lift::state(&theme))
                 .pressed_state(&theme, PressedRamp::Wash)
                 .on_click(move |_, _, cx| {
                     state.scroll_to_end();
@@ -505,6 +523,58 @@ fn render_jump_button(state: MessageScrollerState, theme: Theme) -> impl IntoEle
 
 #[cfg(test)]
 mod tests {
+    // Exercise the actual Metal pipeline, including its opaque-quad prepass.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn metal_backdrop_blurs_only_earlier_draws() -> anyhow::Result<()> {
+        use gpui::{point, size, Bounds, ContentMask, DevicePixels, Quad, ScaledPixels, Scene};
+
+        let mut renderer = gpui_platform::current_headless_renderer()?.unwrap();
+        let extent = size(DevicePixels(64), DevicePixels(64));
+        let rect = |x, width| Bounds {
+            origin: point(ScaledPixels(x), ScaledPixels(0.)),
+            size: size(ScaledPixels(width), ScaledPixels(64.)),
+        };
+        let full = rect(0., 64.);
+        let base = Quad {
+            bounds: full,
+            content_mask: ContentMask { bounds: full },
+            ..Default::default()
+        };
+        for fade in [false, true] {
+            let mut scene = Scene::default();
+            scene.insert_primitive(Quad { background: gpui::black().into(), ..base });
+            scene.insert_primitive(Quad {
+                bounds: rect(32., 32.),
+                background: gpui::white().into(),
+                ..base
+            });
+            scene.push_layer();
+            scene.insert_primitive(Quad {
+                border_color: if fade {
+                    gpui::backdrop_blur_fade_marker(4.)
+                } else {
+                    gpui::backdrop_blur_marker(4.)
+                },
+                ..base
+            });
+            scene.insert_primitive(Quad {
+                bounds: rect(8., 4.),
+                background: gpui::white().into(),
+                ..base
+            });
+            scene.pop_layer();
+            scene.finish();
+            let image = renderer.render_scene_to_image(&scene, extent)?;
+            let red = |x, y| image.get_pixel(x, y)[0];
+            assert!(red(7, 60) < 5 && red(8, 60) > 250, "foreground leaked into glass");
+            assert!((50..200).contains(&red(31, 60)), "expected a softened edge");
+            assert_eq!(red(31, 3) < 10, fade);
+        }
+        Ok(())
+    }
+
     use super::*;
 
     /// The transcript's bottom fade must never print a band the page does not
@@ -520,8 +590,8 @@ mod tests {
         let (clear, end) = fade_stops(plain);
         assert_eq!(clear.a, 0., "the near stop is fully cleared");
         assert_eq!(
-            end, plain.background,
-            "no wallpaper: the canvas is the page"
+            end, plain.surface,
+            "no wallpaper: the workspace card's fill is the page, not the window canvas"
         );
 
         let page: gpui::Hsla = gpui::Rgba {
@@ -689,7 +759,7 @@ mod tests {
     }
 
     fn wheel(cx: &mut gpui::VisualTestContext, dy: f32) {
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: gpui::point(px(300.), px(200.)),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
             ..Default::default()
@@ -883,7 +953,7 @@ mod tests {
             })
         });
         draw_probe(cx, &probe);
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: gpui::point(px(300.), px(200.)),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(150.))),
             ..Default::default()

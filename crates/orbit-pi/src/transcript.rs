@@ -1311,6 +1311,8 @@ pub struct Transcript {
     /// extra slot after the last message). Shown once the latest turn has
     /// settled with files behind it; removed when the next turn opens.
     tail_summary: Rc<Cell<bool>>,
+    // Presentation only. The session queue owns the text and delivery state.
+    queued_rows: Rc<Cell<usize>>,
     /// Message index where the latest turn starts. `None` until the app's
     /// turn clock says which turn the card should describe.
     review_card_start: Option<usize>,
@@ -1392,6 +1394,7 @@ impl Transcript {
             seed_text: Rc::new(Cell::new(false)),
             seed_thinking: Rc::new(Cell::new(false)),
             tail_summary: Rc::new(Cell::new(false)),
+            queued_rows: Rc::new(Cell::new(0)),
             review_card_start: None,
             review_turn_open: false,
             review_workspace: None,
@@ -1721,9 +1724,9 @@ impl Transcript {
                 }
             }
         }
-        let count = parsed.len();
+        let count = parsed.len() + self.queued_rows.get();
         // Drop the pending-reply or changed-files slot while the old message
-        // list is still in place, so the list length below is a message count.
+        // list is still in place. Queued slots survive the snapshot.
         // Comparing against the slot still attached mismatches by one and
         // either rebuilds the list or keeps a stale row.
         self.retire_pending_row();
@@ -1824,6 +1827,7 @@ impl Transcript {
         *self.messages.borrow_mut() = Vec::new();
         self.invalidate_user_turns();
         self.text_selection.borrow_mut().clear();
+        self.queued_rows.set(0);
         self.scroller.reset(0);
         self.streaming.set(None);
         self.seed_text.set(false);
@@ -2844,9 +2848,23 @@ impl Transcript {
 
     /// Recover if stream updates previously inserted extra list slots.
     fn resync_list(&self) {
-        let count = self.messages.borrow().len() + self.wants_tail_row() as usize;
+        let count =
+            self.messages.borrow().len() + self.wants_tail_row() as usize + self.queued_rows.get();
         if self.scroller.item_count() != count {
             self.scroller.reset(count);
+        }
+    }
+
+    /// Queue previews follow both the real messages and the optional working
+    /// or summary row. Only splice the suffix so a reader keeps their place.
+    fn sync_queued_rows(&self, count: usize) {
+        let old = self.queued_rows.replace(count);
+        // Every preview is one line, even after an edit or promotion.
+        if count > old {
+            self.scroller.append(count - old);
+        } else if count < old {
+            let end = self.scroller.item_count();
+            self.scroller.splice(end - (old - count)..end, 0);
         }
     }
 
@@ -2862,11 +2880,11 @@ impl Transcript {
     /// the message rows alone (a pending reply must not re-scroll the reader).
     fn sync_tail_row(&self) {
         let present = self.wants_tail_row();
-        let count = self.scroller.item_count();
+        let count = self.scroller.item_count() - self.queued_rows.get();
         let occupied = count > self.messages.borrow().len();
         match (present, occupied) {
             (true, false) => {
-                self.scroller.append(1);
+                self.scroller.splice(count..count, 1);
             }
             (false, true) => {
                 self.scroller.splice(count.saturating_sub(1)..count, 0);
@@ -3399,8 +3417,10 @@ impl Transcript {
         quote: Option<crate::transcript_view::QuoteOpener>,
         search_hits: Option<HashSet<usize>>,
         search_active: Option<usize>,
+        queued: Option<transcript_view::QueuedRows>,
         cx: &gpui::App,
     ) -> impl IntoElement + use<> {
+        self.sync_queued_rows(queued.as_ref().map_or(0, |rows| rows.previews.len()));
         self.resync_list();
         // The tail slot exists only when a settled run left changed files.
         let summary_files = if self.tail_summary.get() {
@@ -3423,6 +3443,7 @@ impl Transcript {
         };
         transcript_view::render_transcript(
             TranscriptView {
+                queued,
                 messages: self.messages.clone(),
                 user_turns: self.cached_user_turns(),
                 text_selection: self.text_selection.clone(),
@@ -3700,6 +3721,25 @@ mod tests {
         t.load_from(&json!({"messages": [{"role":"user", "content":"only"}]}));
         assert_eq!(t.scroller.item_count(), 1);
         assert!(t.scroller.is_following_tail());
+    }
+
+    #[test]
+    fn queued_rows_survive_reloads_and_leave_only_real_turns_on_delivery() {
+        let mut t = Transcript::new();
+        let snapshot = json!({"messages":[{"role":"user","content":"first"}]});
+        t.load_from(&snapshot);
+        t.sync_queued_rows(2);
+        t.expect_reply();
+        assert_eq!(t.scroller.item_count(), 4);
+        t.load_from(&snapshot);
+        assert_eq!(t.scroller.item_count(), 3);
+        assert_eq!(t.user_turn_texts(), ["first"]);
+        t.sync_queued_rows(1);
+        t.append_user_message("next", vec![]);
+        assert_eq!(t.scroller.item_count(), 3);
+        t.sync_queued_rows(0);
+        assert_eq!(t.scroller.item_count(), 2);
+        assert_eq!(t.user_turn_texts(), ["first", "next"]);
     }
 
     /// A pending-reply slot must come off before the counts are compared, or
@@ -6178,6 +6218,43 @@ mod tests {
     /// `toolCall`. One call must produce ONE correctly-named row whose
     /// arguments and result land on it — never a duplicate or a bare "tool".
     #[test]
+    fn shell_purpose_survives_execution_and_session_reload() {
+        let args = json!({"command": "git status -s", "description": "Check for edits before switching branches"});
+        let call = json!({"type": "toolCall", "id": "c1", "name": "bash", "arguments": args});
+        let result = json!({"content": [{"type": "text", "text": " M README.md"}]});
+        let mut live = Transcript::new();
+        live.apply_event(&Event::MessageStart {
+            value: json!({"role": "assistant", "content": []}),
+        });
+        live.apply_event(&Event::MessageUpdate {
+            usage: None,
+            assistant: Some(AssistantMessageEvent::ToolcallEnd {
+                value: json!({"type": "toolcall_end", "toolCall": call}),
+            }),
+        });
+        // Execution may report just the stock arguments, without the model's caption.
+        live.apply_event(&Event::ToolExecutionStart {
+            value: json!({"toolCallId": "c1", "toolName": "bash", "args": {"command": args["command"]}}),
+        });
+        live.apply_event(&Event::ToolExecutionEnd {
+            value: json!({"toolCallId": "c1", "toolName": "bash", "result": result, "isError": false}),
+        });
+        let mut reopened = Transcript::new();
+        reopened.load_from(&json!({"messages": [
+            {"role": "assistant", "content": [call]},
+            {"role": "toolResult", "toolName": "bash", "toolCallId": "c1", "content": result["content"]}
+        ]}));
+        for transcript in [&live, &reopened] {
+            let messages = transcript.messages.borrow();
+            let mut tools = messages[0].tools();
+            let tool = tools.next().unwrap();
+            assert_eq!(tool.args.as_ref(), Some(&args));
+            assert_eq!(tool.output.as_ref().and_then(Value::as_str), Some(" M README.md"));
+            assert!(tools.next().is_none());
+        }
+    }
+
+    #[test]
     fn real_toolcall_wire_shape_produces_one_named_tool_row() {
         let mut transcript = Transcript::new();
         transcript.apply_event(&Event::MessageStart {
@@ -6679,5 +6756,90 @@ mod debug_tests {
             messages.len() > 1,
             "load_from collapsed the trail to one message!"
         );
+    }
+
+    /// How much foreground work one heartbeat's burst actually is.
+    ///
+    /// `coalesce_tool_updates` merges tool-output updates and nothing else, so
+    /// a run that streams text applies every delta it drained in a single tick.
+    /// The question a "bound the burst per tick" change needs answered first is
+    /// what that costs, and the only honest way to answer it is to time it.
+    ///
+    /// Ignored on purpose: it prints a wall-clock number, which is a
+    /// measurement, not an assertion — a CI threshold on a loaded machine is a
+    /// flaky test. Run it directly:
+    ///
+    /// ```sh
+    /// cargo test -p orbit-pi --bin orbit-pi burst_cost -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "manual: cargo test -p orbit-pi --bin orbit-pi burst_cost -- --ignored --nocapture"]
+    fn burst_cost_one_heartbeat_of_deltas() {
+        for count in [100usize, 1000, 4000] {
+            let mut t = Transcript::new();
+            t.apply_event(&Event::MessageStart {
+                value: serde_json::json!({"role": "assistant", "content": ""}),
+            });
+            // A delta burst arrives coalesced-but-unmerged; apply what a drain
+            // would hand the loop, in order.
+            let batch: Vec<Event> = (0..count)
+                .map(|ix| Event::MessageUpdate {
+                    usage: None,
+                    assistant: Some(AssistantMessageEvent::TextDelta {
+                        delta: format!("word{ix} "),
+                    }),
+                })
+                .collect();
+            let started = std::time::Instant::now();
+            for event in coalesce_tool_updates(batch) {
+                t.apply_event(&event);
+            }
+            let elapsed = started.elapsed();
+            eprintln!(
+                "burst {count:>5} deltas: {:>8.2}ms total, {:>8.1}us per delta ({} rows)",
+                elapsed.as_secs_f64() * 1000.,
+                elapsed.as_secs_f64() * 1_000_000. / count as f64,
+                t.messages.borrow().len(),
+            );
+            assert_eq!(t.messages.borrow().len(), 1);
+        }
+    }
+
+    /// What a reopen costs before anything is painted, so the "identical
+    /// snapshot" idea can be judged on numbers: the parse happens twice, and
+    /// any identity check added in front of the remeasure has to be cheaper
+    /// than what it saves.
+    #[test]
+    #[ignore = "manual: cargo test -p orbit-pi --bin orbit-pi reopen_cost -- --ignored --nocapture"]
+    fn reopen_cost_an_identical_snapshot() {
+        let messages: Vec<serde_json::Value> = (0..1000)
+            .map(|ix| {
+                if ix % 2 == 0 {
+                    serde_json::json!({"role": "user", "content": format!("question {ix}")})
+                } else {
+                    serde_json::json!({
+                        "role": "assistant",
+                        "content": format!("answer {ix} with a paragraph of prose that wraps"),
+                    })
+                }
+            })
+            .collect();
+        let snapshot = serde_json::json!({ "messages": messages });
+
+        let mut t = Transcript::new();
+        let first = std::time::Instant::now();
+        t.load_from(&snapshot);
+        let first = first.elapsed();
+        let rows = t.messages.borrow().len();
+
+        let second = std::time::Instant::now();
+        t.load_from(&snapshot);
+        let second = second.elapsed();
+        eprintln!(
+            "reopen {rows} rows: first load {:>7.2}ms · identical load {:>7.2}ms",
+            first.as_secs_f64() * 1000.,
+            second.as_secs_f64() * 1000.,
+        );
+        assert_eq!(t.messages.borrow().len(), rows);
     }
 }

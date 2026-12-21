@@ -78,7 +78,7 @@ impl OrbitApp {
             .gap_2()
             .child(icon(
                 "icons/magic-wand.svg",
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 theme.text_secondary,
             ))
             .child(
@@ -93,7 +93,7 @@ impl OrbitApp {
                 div()
                     .text_size(TextSize::Small.px(&theme))
                     .text_color(theme.text_muted)
-                    .child(self.skills.len().to_string()),
+                    .child(crate::ui::text::number("skill-total", self.skills.len().to_string())),
             );
 
         let mut list = div()
@@ -152,7 +152,7 @@ impl OrbitApp {
             .border_color(theme.hairline())
             .text_size(TextSize::Small.px(&theme))
             .text_color(theme.text_muted)
-            .child(tr!("skills_ui.skill_count", count = filtered.len()));
+            .child(crate::ui::text::number("skill-filtered", tr!("skills_ui.skill_count", count = filtered.len())));
 
         div()
             .w(px(320.))
@@ -162,6 +162,11 @@ impl OrbitApp {
             // full-window wallpaper, the palette's surface otherwise.
             .bg(theme.panel_fill(theme.surface))
             .frosted_pane(&theme.for_page())
+            // The column runs the Settings card's full height, so it owns the
+            // card's left corners: GPUI clips the card to a rectangle, and a
+            // square fill (frosted over a wallpaper) printed over the curve.
+            // Concentric with the card's outline (D31).
+            .rounded_l(crate::ui::style::surface::inspector_inner_radius(&theme))
             .border_r_1()
             .border_color(theme.hairline())
             .flex()
@@ -182,7 +187,7 @@ impl OrbitApp {
             .items_center()
             .gap_2()
             .child(section_label(scope.label(), &theme))
-            .child(section_count(count, &theme))
+            .child(section_count(scope.label(), count, &theme))
             .into_any_element()
     }
 
@@ -201,8 +206,7 @@ impl OrbitApp {
             .gap_2p5()
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.selected_wash()))
-            .when(!selected, |row| row.hover_state(&theme))
-            .when(!skill.enabled, |row| row.opacity(0.55))
+            .lift(&theme, Lift::state(&theme).only_if(!selected))
             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
                 this.update(cx, |app, cx| app.select_skill(file.clone(), cx));
             })
@@ -220,8 +224,10 @@ impl OrbitApp {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if selected {
                                 theme.selection_fg
-                            } else {
+                            } else if skill.enabled {
                                 theme.text_primary
+                            } else {
+                                theme.text_secondary
                             })
                             .truncate()
                             .child(skill.name.clone()),
@@ -240,12 +246,12 @@ impl OrbitApp {
     }
 
     fn skill_tile(&self, skill: &Skill, selected: bool, theme: Theme) -> AnyElement {
-        let color = if selected {
-            theme.text_primary
-        } else if skill.enabled {
-            theme.text_secondary
-        } else {
+        let color = if !skill.enabled {
             theme.text_disabled
+        } else if selected {
+            theme.text_primary
+        } else {
+            theme.text_secondary
         };
         div()
             .size(px(26.))
@@ -259,7 +265,7 @@ impl OrbitApp {
             .justify_center()
             .child(icon(
                 "icons/magic-wand.svg",
-                IconSize::Small.px(&theme),
+                IconSize::Medium.px(&theme),
                 color,
             ))
             .into_any_element()
@@ -412,7 +418,7 @@ impl OrbitApp {
                 .min_h_0()
                 .overflow_y_scroll()
                 .child(div().w_full().max_w(px(760.)).child(
-                    crate::transcript_view::render_markdown_document(body, theme),
+                    crate::transcript_view::render_markdown_document(body, 0, 0, theme),
                 ))
                 .into_any_element(),
             _ => div()

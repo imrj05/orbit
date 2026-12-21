@@ -41,7 +41,7 @@ const SESSION_COLUMNS_VERSION: u64 = 1;
 const MIN_REFRESH_FEEDBACK: Duration = Duration::from_millis(600);
 
 /// Page sizes offered by the sessions table footer (§26).
-pub const PAGE_SIZES: [usize; 4] = [10, 25, 50, 100];
+pub const PAGE_SIZES: [usize; 5] = [5, 10, 25, 50, 100];
 /// Default rows per page.
 pub const DEFAULT_PAGE_SIZE: usize = 25;
 /// Default rows per page for a breakdown tab. Shorter than the sessions table:
@@ -802,6 +802,7 @@ pub struct UsagePage {
     // ── filter + view state ──
     filter: UsageFilter,
     metric: ChartMetric,
+    pub(super) chart_options_open: bool,
     session_sort: SessionSort,
     session_sort_desc: bool,
     bucket_sort: BucketSort,
@@ -1006,7 +1007,8 @@ impl UsagePage {
             snapshot: None,
             dirty: true,
             filter: UsageFilter::new(range),
-            metric: ChartMetric::parse(&prefs.metric).unwrap_or(ChartMetric::Tokens),
+            metric: ChartMetric::parse(&prefs.metric).unwrap_or(ChartMetric::Cost),
+            chart_options_open: false,
             session_sort: SessionSort::parse(&prefs.session_sort).unwrap_or(SessionSort::Tokens),
             session_sort_desc: prefs.session_sort_desc,
             bucket_sort: BucketSort::Date,
@@ -1210,6 +1212,13 @@ impl UsagePage {
         }
     }
 
+    /// The clock format changed: the snapshot's bucket labels are text, so they
+    /// are rebuilt with the next paint.
+    pub fn relabel(&mut self, cx: &mut Context<Self>) {
+        self.dirty = true;
+        cx.notify();
+    }
+
     /// Recompute the snapshot. Only ever called when `dirty` (§51).
     fn recompute(&mut self) {
         self.dirty = false;
@@ -1391,6 +1400,15 @@ impl UsagePage {
         self.snapshot.as_ref()
     }
 
+    #[cfg(test)]
+    pub(super) fn load_fixture(&mut self, index: UsageIndex, range: DateRange) {
+        self.index = Some(Rc::new(index));
+        self.filter = UsageFilter::new(range);
+        self.metric = ChartMetric::Cost;
+        self.chart_style = ChartStyle::Bars;
+        self.recompute();
+    }
+
     /// Set by `OrbitApp` on every render: the main area's width in points.
     pub fn set_main_width(&mut self, width: f32, cx: &mut Context<Self>) {
         if (self.main_width - width).abs() > 0.5 {
@@ -1529,12 +1547,21 @@ impl UsagePage {
         self.index.as_ref()
     }
 
+    /// How many full-store scans this page has requested. Tests use it to
+    /// keep the launch path lazy (#228).
+    #[cfg(test)]
+    pub(crate) fn scan_requests(&self) -> u64 {
+        self.scanner.scan_requests()
+    }
+
     pub fn filter(&self) -> &UsageFilter {
         &self.filter
     }
 
     pub fn metric(&self) -> ChartMetric {
-        self.metric
+        self.snapshot
+            .as_ref()
+            .map_or(self.metric, |s| self.metric.for_summary(&s.summary))
     }
 
     pub fn is_loading(&self) -> bool {
@@ -1768,7 +1795,7 @@ impl UsagePage {
             Some(MenuKind::Workspace) | Some(MenuKind::Provider) | Some(MenuKind::Model)
         ) {
             let handle = self.menu_query.read(cx).focus_handle(cx);
-            window.focus(&handle);
+            window.focus(&handle, cx);
         }
         cx.notify();
     }
@@ -2623,8 +2650,12 @@ impl Prefs {
             return Self {
                 session_sort: SessionSort::Tokens.as_str().to_string(),
                 session_sort_desc: true,
-                metric: ChartMetric::Tokens.as_str().to_string(),
-                page_size: DEFAULT_PAGE_SIZE,
+                metric: ChartMetric::Cost.as_str().to_string(),
+                page_size: 5,
+                hidden_columns: vec![
+                    SessionSort::Provider, SessionSort::Requests, SessionSort::Errors,
+                    SessionSort::Started, SessionSort::Input, SessionSort::Output, SessionSort::Cache,
+                ],
                 ..Default::default()
             };
         };
@@ -2667,7 +2698,7 @@ impl Prefs {
             preset: text("preset").unwrap_or_default(),
             custom_start: value.get("custom_start").and_then(Value::as_i64),
             custom_end: value.get("custom_end").and_then(Value::as_i64),
-            metric: text("metric").unwrap_or_else(|| ChartMetric::Tokens.as_str().to_string()),
+            metric: text("metric").unwrap_or_else(|| ChartMetric::Cost.as_str().to_string()),
             session_sort: text("session_sort")
                 .unwrap_or_else(|| SessionSort::Tokens.as_str().to_string()),
             session_sort_desc: value

@@ -243,7 +243,7 @@ impl OrbitApp {
         let picker = cx.new(|cx| RewindPicker::new(on_pick, on_dismiss, cx));
         let picker_focus = picker.read(cx).focus_handle(cx);
         self.rewind_return_focus.capture(&picker_focus, window, cx);
-        window.focus(&picker_focus);
+        window.focus(&picker_focus, cx);
         self.rewind_picker = Some(picker);
         cx.notify();
     }
@@ -327,8 +327,8 @@ impl OrbitApp {
                 let fallback = self.input.read(cx).focus_handle(cx);
                 if let Some(window) = crate::main_window::main_window(cx) {
                     cx.defer(move |cx| {
-                        let _ = cx.update_window(window.into(), |_, window, _| {
-                            window.focus(opener.as_ref().unwrap_or(&fallback));
+                        let _ = cx.update_window(window.into(), |_, window, cx| {
+                            window.focus(opener.as_ref().unwrap_or(&fallback), cx);
                         });
                     });
                 }

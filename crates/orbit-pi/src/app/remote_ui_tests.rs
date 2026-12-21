@@ -24,6 +24,111 @@ fn host(name: &str) -> RemoteHost {
     }
 }
 
+fn saved_run(host: &RemoteHost) -> remote_ui::SupervisedRun {
+    remote_ui::SupervisedRun {
+        run_id: "run-42".into(),
+        account: host.account_key(),
+        workspace: host.dir.clone().into(),
+        trust: false,
+        path: Some("/sessions/current.jsonl".into()),
+        session_id: Some("current".into()),
+    }
+}
+
+#[gpui::test]
+fn remote_recovery_restores_the_live_turn_queue_and_one_approval(cx: &mut gpui::TestAppContext) {
+    let app = test_app(cx);
+    cx.update(|cx| app.update(cx, |app, cx| {
+        let host = host("vps");
+        app.client = None;
+        app.remote = Some(host.clone());
+        app.remote_hosts = vec![host.clone()];
+        app.supervised_run = Some(saved_run(&host));
+        app.current_session_path = Some("/sessions/current.jsonl".into());
+        app.default_model_armed = true;
+        let recovered = orbit_rpc::client::RecoveredSession {
+            state: serde_json::json!({"sessionFile":"/sessions/current.jsonl","sessionId":"current","isStreaming":false}),
+            messages: serde_json::json!({"messages":[{"role":"user","content":"hello"}]}),
+            turn: serde_json::json!({
+                "active":true,"partial":{"role":"assistant","content":[{"type":"text","text":"partial"}]},
+                "queue":{"steering":["now"],"followUp":["later"]},
+                "requests":[{"method":"select","id":"decision","title":"[orbit-guard] edit","options":["Allow once","Deny"]}]
+            }),
+        };
+        app.restore_remote_turn(recovered, cx);
+        assert_eq!(app.transcript.message_count(), 2);
+        assert!(app.transcript.is_streaming());
+        assert!(app.busy && !app.default_model_armed);
+        assert_eq!(app.queue.steering, ["now"]);
+        assert_eq!(app.queue.follow_up, ["later"]);
+        assert_eq!(app.approval.as_ref().unwrap().id, "decision");
+        assert_eq!(app.execution.pending_request.as_ref().unwrap().id, "decision");
+        assert!(app.remote_recovery.requests.is_empty());
+        let stored = serde_json::to_string(&app.remote_recovery.runs).unwrap();
+        assert!(stored.contains("run-42") && !stored.contains("hello") && !stored.contains("decision"));
+        app.clear_remote_interactions();
+        assert!(app.approval.is_none());
+        app.forget_exited_run(cx);
+        assert!(app.remote_recovery.runs.is_empty());
+    }));
+}
+
+#[gpui::test]
+fn remote_recovery_cancel_and_identity_change_never_launch_a_new_run(
+    cx: &mut gpui::TestAppContext,
+) {
+    let first = test_app(cx);
+    let path = workspace_store_dir().join("remote-runs.json");
+    first.update(cx, |app, cx| {
+        let host = host("vps");
+        app.remote_hosts = vec![host.clone()];
+        app.remote = Some(host.clone());
+        let mut run = saved_run(&host);
+        run.trust = app.project_trust_for(&run.workspace).is_trusted();
+        app.current_session_path = run.path.clone();
+        app.supervised_run = Some(run);
+        app.remember_remote_run(
+            &serde_json::json!({"sessionFile":"/sessions/current.jsonl","sessionId":"current"}),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    drop(first);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let app = test_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let host = host("vps");
+            app.remote_hosts = vec![host.clone()];
+            app.client = None;
+            app.remote_recovery.runs = remote_recovery::load_runs(&path).unwrap();
+            let run = app.remote_recovery.runs[0].clone();
+            app.resume_remote_session_on(host, "/sessions/current.jsonl".into(), cx);
+            assert!(app.remote_recovery.retrying());
+            app.cancel_remote_reconnect(cx);
+            assert!(!app.remote_recovery.retrying());
+            assert!(app.remote_detached());
+            app.supervised_run.as_mut().unwrap().trust = !run.trust;
+            app.runtime_restart(cx);
+            assert!(!app.remote_recovery.retrying());
+            assert!(app.remote_detached());
+            app.update_remote_session_hosts(vec![], cx);
+            assert!(app.remote_recovery.runs.is_empty());
+            app.runtime_start(cx);
+            assert!(app.remote_detached() && !app.remote_recovery.retrying());
+        })
+    });
+    cx.run_until_parked();
+    assert!(!path.exists());
+}
+
 /// Hosts are a *where*, so they live in the Work in picker only; the
 /// new-task folder picker lists folders and nothing else.
 #[gpui::test]
@@ -63,37 +168,64 @@ fn leaving_a_remote_session_clears_it_instead_of_parking(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
-fn explorer_and_review_stay_closed_for_a_remote_session(cx: &mut gpui::TestAppContext) {
+fn remote_review_and_explorer_share_one_dock(cx: &mut gpui::TestAppContext) {
     let app = test_app(cx);
     cx.update(|cx| {
         app.update(cx, |app, cx| {
             app.remote = Some(host("vps"));
             app.toggle_project_panel(cx);
-            app.toggle_side_pane(cx);
-            app.open_review(cx);
-            assert!(
-                !app.project_panel.read(cx).is_open(),
-                "explorer reads the local disk"
+            assert!(app.project_panel.read(cx).is_open());
+            assert_eq!(
+                app.project_panel.read(cx).remote_host(),
+                app.remote.as_ref()
             );
+            app.open_review(cx);
+        });
+    });
+    // Review closes Explorer in its observer, after the update has returned.
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            assert!(app.sidepane.read(cx).is_open());
+            assert!(!app.project_panel.read(cx).is_open());
+            app.toggle_project_panel(cx);
+            assert!(!app.sidepane.read(cx).is_open());
+        });
+    });
+}
+
+#[gpui::test]
+fn remote_mentions_never_return_cached_local_paths(cx: &mut gpui::TestAppContext) {
+    let app = test_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.current_workspace = std::env::current_dir().ok();
+            app.mention_index = Some(std::sync::Arc::new(
+                crate::mentions::MentionIndex::from_paths(vec!["local-only.rs".into()]),
+            ));
+            app.remote = Some(host("vps"));
+            app.sync_explorer_target(cx);
             assert!(
-                !app.sidepane.read(cx).is_open(),
-                "review reads the local disk"
+                app.at_paths("", cx).is_empty(),
+                "local paths are not on the host"
             );
         });
     });
 }
 
 #[gpui::test]
-fn file_mentions_are_off_for_a_remote_session(cx: &mut gpui::TestAppContext) {
+fn remote_completion_keeps_the_host_path_together(cx: &mut gpui::TestAppContext) {
     let app = test_app(cx);
     cx.update(|cx| {
         app.update(cx, |app, cx| {
-            app.current_workspace = std::env::current_dir().ok();
             app.remote = Some(host("vps"));
-            assert!(
-                app.at_paths("", cx).is_empty(),
-                "local paths are not on the host"
-            );
+            for (path, expected) in [
+                ("src/host.rs", "@src/host.rs "),
+                ("src/Orbit's file.rs", "`src/Orbit's file.rs` "),
+            ] {
+                app.input.update(cx, |input, cx| input.set_text("@src", cx));
+                app.commit_entry(AcEntry::File { path: path.into() }, cx);
+                assert_eq!(app.input.read(cx).text(), expected);
+            }
         });
     });
 }
@@ -103,48 +235,97 @@ fn attached(name: &str) -> AttachedFile {
         path: PathBuf::from("/Users/me/project").join(name),
         name: name.into(),
         size: 12,
+        remote: None,
     }
 }
 
-/// A file rides as a local path the remote agent cannot open: it is refused
-/// on the way into the tray, and a tray filled before the session went
-/// remote is held back at send instead of sending dead mentions.
+/// A remote file is held for a destination/size confirmation; cancelling drops
+/// it without uploading, and a prompt never folds an unuploaded local path.
 #[gpui::test]
-fn file_attachments_are_refused_for_a_remote_session(cx: &mut gpui::TestAppContext) {
-    let refused = |app: &OrbitApp| {
-        let expected = tr!("remote.files_unavailable", host = "vps");
-        app.toasts
-            .items()
-            .iter()
-            .any(|toast| toast.title == expected)
-    };
+fn remote_file_attachments_are_confirmed_and_only_host_paths_are_sent(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::confirm_ui::PendingConfirm;
     let app = test_app(cx);
     cx.update(|cx| {
         app.update(cx, |app, cx| {
-            app.push_file(attached("local.txt"), cx);
-            assert_eq!(app.files.len(), 1, "a local session takes files");
-            assert!(!refused(app));
-
-            app.remote = Some(host("vps"));
+            let saved = host("vps");
+            app.remote = Some(saved.clone());
+            app.remote_hosts = vec![saved.clone()];
             app.push_file(attached("notes.md"), cx);
-            assert_eq!(
-                app.files.len(),
-                1,
-                "the remote session refused the new file"
-            );
-            assert!(refused(app), "and said why");
-        });
-    });
+            assert_eq!(app.files.len(), 1);
+            assert!(matches!(
+                app.files[0].remote,
+                Some(RemoteFileAttachment {
+                    state: RemoteFileState::AwaitingConfirmation,
+                    ..
+                })
+            ));
+            let Some(PendingConfirm::UploadRemoteFiles {
+                host,
+                token,
+                files,
+                total,
+            }) = &app.pending_confirm
+            else {
+                panic!("the destination and size are shown before transfer");
+            };
+            assert_eq!(host.name, "vps");
+            assert!(token.starts_with("session-"));
+            assert_eq!(files.len(), 1);
+            assert_eq!(*total, 12);
+            app.push_file(attached("other.txt"), cx);
+            assert_eq!(app.files.len(), 2);
+            let Some(PendingConfirm::UploadRemoteFiles { files, total, .. }) =
+                &app.pending_confirm
+            else {
+                panic!("the batch grows in the same confirmation");
+            };
+            assert_eq!(files.len(), 2);
+            assert_eq!(*total, 24);
+            app.cancel_confirm(cx);
+            assert!(app.files.is_empty(), "cancel leaves nothing queued");
+            assert!(app.remote_upload_cancels.is_empty());
 
-    // A tray filled before the session went remote is held at send.
-    let app = test_app(cx);
-    cx.update(|cx| {
-        app.update(cx, |app, cx| {
+            // A local path that slipped into the tray cannot be folded while
+            // the session is remote.
             app.files.push(attached("local.txt"));
-            app.remote = Some(host("vps"));
             app.submit_as("read this".into(), SendMode::FollowUp, cx);
             assert_eq!(app.files.len(), 1, "the file stays in the tray");
-            assert!(refused(app), "the send was refused with the reason");
+            assert!(app.toasts.items().iter().any(|toast| {
+                toast.title == tr!("remote_attachments.not_uploaded")
+            }));
+
+            // Only a completed upload contributes its host path to the prompt.
+            app.files[0].remote = Some(RemoteFileAttachment {
+                host: saved.clone(),
+                upload_id: 1,
+                token: "session-a".into(),
+                host_path: Some("/home/u/.orbit-pi/attachments/session-a/notes.md".into()),
+                state: RemoteFileState::Uploaded,
+            });
+            assert!(app.remote_files_block_reason().is_none());
+            let folded = OrbitApp::fold_attached_files("read", &app.files, None);
+            assert!(
+                folded.contains("@/home/u/.orbit-pi/attachments/session-a/notes.md"),
+                "{folded}"
+            );
+            assert!(!folded.contains("/Users/me/project"));
+
+            app.files[0].remote = Some(RemoteFileAttachment {
+                host: saved,
+                upload_id: 1,
+                token: "session-a".into(),
+                host_path: None,
+                state: RemoteFileState::Uploading,
+            });
+            assert!(app.remote_files_block_reason().is_some());
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            app.remote_upload_cancels.insert(1, cancel.clone());
+            app.remove_attached_file(0, cx);
+            assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+            assert!(app.files.is_empty());
+            assert!(app.remote_upload_cancels.is_empty());
         });
     });
 }
@@ -220,7 +401,7 @@ fn draw(cx: &mut gpui::VisualTestContext, app: &Entity<OrbitApp>) {
     let _ = cx.draw(
         point(px(0.), px(0.)),
         gpui::size(px(1100.), px(760.)),
-        |_, _| app.clone(),
+        |_, _| app.clone().into_element(),
     );
 }
 
@@ -332,7 +513,6 @@ fn checking_row(cx: &mut gpui::TestAppContext) -> (Entity<OrbitApp>, RemoteHost)
     (app, saved)
 }
 
-#[cfg(unix)]
 #[gpui::test]
 fn a_refused_key_asks_for_a_password_and_cancel_reports_it(cx: &mut gpui::TestAppContext) {
     let (app, saved) = checking_row(cx);
@@ -369,7 +549,6 @@ fn a_refused_key_asks_for_a_password_and_cancel_reports_it(cx: &mut gpui::TestAp
     });
 }
 
-#[cfg(unix)]
 #[gpui::test]
 fn a_wrong_password_is_forgotten_and_asked_again_until_the_limit(cx: &mut gpui::TestAppContext) {
     let (app, saved) = checking_row(cx);
@@ -412,7 +591,9 @@ fn a_wrong_password_is_forgotten_and_asked_again_until_the_limit(cx: &mut gpui::
 }
 
 #[gpui::test]
-fn keys_only_servers_and_host_keys_are_explained_not_prompted(cx: &mut gpui::TestAppContext) {
+fn keys_only_servers_and_an_unreadable_host_key_fall_back_to_guidance(
+    cx: &mut gpui::TestAppContext,
+) {
     let (app, saved) = checking_row(cx);
     cx.update(|cx| {
         app.update(cx, |app, cx| {
@@ -440,7 +621,7 @@ fn keys_only_servers_and_host_keys_are_explained_not_prompted(cx: &mut gpui::Tes
             );
             assert!(
                 app.remote_password_prompt.is_none(),
-                "host keys are never trusted here"
+                "an unreadable host key never opens the password prompt"
             );
             let Some(HostCheck::Failed(message)) = app.remote_host_checks.get(&saved.name) else {
                 panic!("a failure is shown");
@@ -952,4 +1133,563 @@ fn pressing_the_more_button_toggles_the_card_menu(cx: &mut gpui::TestAppContext)
     cx.run_until_parked();
     cx.simulate_click(more, gpui::Modifiers::none());
     assert!(menu_open(cx), "and the next press opens it again");
+}
+
+#[gpui::test]
+fn a_first_use_host_key_waits_for_approval_and_cancel_changes_nothing(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::ssh_auth_ui::HostTrust;
+    use crate::app::confirm_ui::PendingConfirm;
+    let (app, saved) = checking_row(cx);
+    let target = saved.target().unwrap();
+    let key = orbit_rpc::remote::HostKeyFingerprint::new(
+        "ssh-ed25519",
+        format!("SHA256:{}", "A".repeat(43)),
+        &target,
+    )
+    .unwrap();
+    let trust = HostTrust::new(saved.clone(), key, AuthThen::RowTest(saved.name.clone()), 0);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.request_confirm(PendingConfirm::TrustHost(Box::new(trust)), cx);
+            let mut moved = saved.clone();
+            moved.ssh = "elsewhere.example".into();
+            app.remote_hosts = vec![moved];
+            assert!(
+                !app.trust_target_alive(
+                    match app.pending_confirm.as_ref() {
+                        Some(PendingConfirm::TrustHost(trust)) => trust,
+                        _ => unreachable!("the prompt is open"),
+                    },
+                    cx
+                ),
+                "approval never follows a host that was retargeted"
+            );
+            app.remote_hosts = vec![saved.clone()];
+            assert!(matches!(
+                app.pending_confirm,
+                Some(PendingConfirm::TrustHost(_))
+            ));
+            app.cancel_confirm(cx);
+            assert!(app.pending_confirm.is_none());
+            assert_eq!(
+                app.remote_host_checks.get(&saved.name),
+                Some(&HostCheck::Failed(tr!("status.cancelled")))
+            );
+        })
+    });
+}
+
+#[gpui::test]
+fn remote_history_actions_stay_on_the_host_and_block_a_live_delete(cx: &mut gpui::TestAppContext) {
+    use super::confirm_ui::PendingConfirm;
+    use super::remote_sessions_ui::RemoteSessionMenu;
+    let app = test_app(cx);
+    let saved = host("vps");
+    let account = saved.account_key();
+    let session = crate::remote_sessions::RemoteSession {
+        path: "/srv/app/.pi/sessions/s.jsonl".into(),
+        id: "s".into(),
+        cwd: "/srv/app".into(),
+        title: "remote".into(),
+        first_message: "hello".into(),
+        modified: std::time::SystemTime::UNIX_EPOCH,
+    };
+    let menu = |deletable| SessionMenu {
+        path: PathBuf::from(&session.path),
+        title: session.title.clone(),
+        deletable,
+        at: None,
+        reorderable: false,
+        can_move_up: false,
+        can_move_down: false,
+        controlling: false,
+        remote: Some(RemoteSessionMenu {
+            host: saved.clone(),
+            session: session.clone(),
+        }),
+        cursor: Default::default(),
+    };
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.session_menu = Some(menu(true));
+            app.sync_session_menu(cx);
+            assert!(
+                app.session_menu.is_some(),
+                "a host path is never stat'ed on this Mac"
+            );
+            app.on_menu_toggle_pin(cx);
+            assert!(
+                crate::remote_session_meta::lookup(&account, &session.path)
+                    .is_some_and(|entry| entry.pinned)
+            );
+            app.session_menu = Some(menu(true));
+            app.on_menu_toggle_archive(cx);
+            assert!(
+                crate::remote_session_meta::lookup(&account, &session.path)
+                    .is_some_and(|entry| entry.archived)
+            );
+            app.session_menu = Some(menu(false));
+            app.on_menu_delete_request(cx);
+            assert!(
+                app.pending_confirm.is_none(),
+                "a live or unknown remote run blocks history deletion"
+            );
+            app.session_menu = Some(menu(true));
+            app.on_menu_delete_request(cx);
+            assert!(matches!(
+                app.pending_confirm,
+                Some(PendingConfirm::DeleteRemoteSession { .. })
+            ));
+            app.cancel_confirm(cx);
+
+            // A detached run restored for this file (state Unknown) blocks
+            // Delete even when the row itself looked deletable.
+            let mut detached = saved_run(&saved);
+            detached.path = Some(PathBuf::from(&session.path));
+            app.remote_recovery.runs.push(detached.clone());
+            app.session_menu = Some(menu(true));
+            app.on_menu_delete_request(cx);
+            assert!(app.pending_confirm.is_none(), "an unknown run blocks deletion");
+            assert!(
+                app.remote_session_delete_blocked(&saved, &session.path),
+                "the confirmed delete runs the same check before reaching the host"
+            );
+            // Once seen stopped, it no longer blocks.
+            app.remote_recovery.runs.clear();
+            app.remote_recovery.stopped.push(detached);
+            assert!(!app.remote_session_delete_blocked(&saved, &session.path));
+            app.remote_recovery.stopped.clear();
+
+            // The remote session open in this window cannot be deleted.
+            app.remote = Some(saved.clone());
+            app.current_session_path = Some(PathBuf::from(&session.path));
+            assert!(app.remote_session_delete_blocked(&saved, &session.path));
+            app.remote = None;
+            app.current_session_path = None;
+            crate::remote_session_meta::remove(&account, &session.path);
+        })
+    });
+}
+
+#[gpui::test]
+fn detached_agent_states_are_never_invented(cx: &mut gpui::TestAppContext) {
+    use super::remote_recovery::RemoteAgentState;
+    let app = test_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let host = host("vps");
+            let run = saved_run(&host);
+            app.remote_hosts = vec![host.clone()];
+            app.remote = Some(host.clone());
+            app.supervised_run = Some(run.clone());
+            app.client = None;
+            app.runtime.exited = false;
+            assert_eq!(app.remote_agent_state(&run), RemoteAgentState::Disconnected);
+            assert_eq!(app.remote_runs_for(&host), vec![run.clone()]);
+
+            let mut other = run.clone();
+            other.run_id = "run-other".into();
+            assert_eq!(app.remote_agent_state(&other), RemoteAgentState::Unknown);
+
+            app.remote_recovery.stopped.push(run.clone());
+            assert_eq!(app.remote_agent_state(&run), RemoteAgentState::Stopped);
+            assert_eq!(app.remote_runs_for(&host).len(), 1);
+
+            // Disconnecting without a bridge changes nothing.
+            app.disconnect_remote_agent(&run, cx);
+            assert!(app.supervised_run.is_some());
+        })
+    });
+}
+
+#[gpui::test]
+fn a_detached_agent_is_listed_with_its_state_and_actions(cx: &mut gpui::TestAppContext) {
+    let app = settings_app(cx);
+    let cx = cx.add_empty_window();
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            let saved = host("vps");
+            app.remote = Some(saved.clone());
+            app.supervised_run = Some(saved_run(&saved));
+            app.remote_hosts = vec![saved];
+            app.remote_hosts_skipped.clear();
+            app.client = None;
+        })
+    });
+    draw(cx, &app);
+    let row = cx
+        .debug_bounds("remote-agent-row-run-42")
+        .expect("the detached run is listed");
+    assert!(row.size.height > px(20.), "state and actions laid out");
+    assert!(
+        cx.debug_bounds("remote-agent-disconnect-run-42").is_none(),
+        "there is no bridge to disconnect"
+    );
+}
+
+fn machine_inventory() -> crate::remote_machine::RemoteInventory {
+    crate::remote_machine::RemoteInventory {
+        rules: Some(serde_json::json!({
+            "version": 1,
+            "rules": [{"scope":"any","target":"exec","pattern":"rm *","action":"deny"}]
+        })),
+        rules_invalid: false,
+        rules_revision: Some("absent".into()),
+        skills: vec![crate::remote_machine::RemoteSkill {
+            name: "remote-notes".into(),
+            path: "/srv/app/.pi/skills/remote-notes".into(),
+            scope: "project".into(),
+        }],
+        packages: vec![crate::remote_machine::RemotePackage {
+            source: "npm:remote-tool".into(),
+            scope: "user".into(),
+            enabled: true,
+        }],
+        mcp: vec![crate::remote_machine::RemoteMcpServer {
+            name: "remote-docs".into(),
+            scope: "user".into(),
+        }],
+        warnings: Vec::new(),
+    }
+}
+
+#[gpui::test]
+fn each_machine_page_names_the_host_and_never_paints_local_rows(cx: &mut gpui::TestAppContext) {
+    let app = settings_app(cx);
+    let cx = cx.add_empty_window();
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            let saved = host("vps");
+            app.remote = Some(saved.clone());
+            app.remote_hosts = vec![saved.clone()];
+            app.remote_hosts_skipped.clear();
+            app.settings_machine = Some(saved.name.clone());
+            app.remote_machine = Some(super::remote_machine_ui::RemoteMachineState {
+                host: saved.name,
+                inventory: Some(machine_inventory()),
+                error: None,
+            });
+        })
+    });
+    for (section, page) in [
+        (
+            SettingsSection::Permissions,
+            "remote-machine-page-permissions",
+        ),
+        (SettingsSection::Skills, "remote-machine-page-skills"),
+        (SettingsSection::Plugins, "remote-machine-page-plugins"),
+        (SettingsSection::Mcp, "remote-machine-page-mcp"),
+    ] {
+        cx.update(|_, cx| {
+            app.update(cx, |app, _| app.settings_section = section);
+        });
+        draw(cx, &app);
+        assert!(
+            cx.debug_bounds("settings-machine").is_some(),
+            "{page} names the machine"
+        );
+        assert!(cx.debug_bounds(page).is_some(), "{page} paints host state");
+        assert!(
+            cx.debug_bounds("permissions-access-mode").is_none(),
+            "{page} never paints this Mac's controls"
+        );
+    }
+}
+
+#[gpui::test]
+fn importing_permissions_previews_the_merge_without_writing(cx: &mut gpui::TestAppContext) {
+    use super::confirm_ui::PendingConfirm;
+    let app = settings_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let saved = host("vps");
+            app.remote_hosts = vec![saved.clone()];
+            app.settings_machine = Some(saved.name.clone());
+            app.remote_machine = Some(super::remote_machine_ui::RemoteMachineState {
+                host: saved.name.clone(),
+                inventory: Some(machine_inventory()),
+                error: None,
+            });
+            app.permission_rules = crate::permissions::Rules::from_json(
+                r#"{"version":1,"rules":[
+                    {"scope":"any","target":"exec","pattern":"rm *","action":"deny"},
+                    {"scope":"any","target":"read","pattern":"","action":"allow"}
+                ]}"#,
+            );
+            app.import_permissions_from_local(saved, cx);
+            let Some(PendingConfirm::ImportPermissions {
+                added,
+                skipped,
+                host_rules,
+                merged_rules,
+                ..
+            }) = app.pending_confirm
+            else {
+                panic!("the import is previewed before any write");
+            };
+            assert_eq!((added, skipped, host_rules, merged_rules), (1, 1, 1, 2));
+            app.cancel_confirm(cx);
+        })
+    });
+}
+
+#[gpui::test]
+fn a_removed_machine_never_falls_back_to_this_macs_pages(cx: &mut gpui::TestAppContext) {
+    let app = settings_app(cx);
+    let cx = cx.add_empty_window();
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            app.settings_section = SettingsSection::Permissions;
+            app.settings_machine = Some("gone".into());
+            app.remote_hosts.clear();
+        })
+    });
+    draw(cx, &app);
+    assert!(cx.debug_bounds("remote-machine-unavailable").is_some());
+    assert!(cx.debug_bounds("permissions-access-mode").is_none());
+}
+
+#[gpui::test]
+fn a_detected_port_is_only_an_offer_until_confirmed(cx: &mut gpui::TestAppContext) {
+    use super::confirm_ui::PendingConfirm;
+    let app = test_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let saved = host("vps");
+            app.remote = Some(saved.clone());
+            app.remote_hosts = vec![saved.clone()];
+            app.observe_remote_tool_end(
+                &serde_json::json!({
+                    "toolName": "bash",
+                    "result": {"content": [{"type": "text", "text": "  Local: http://localhost:5173/\n  Network: http://192.168.1.2:5173/"}]}
+                }),
+                cx,
+            );
+            assert_eq!(
+                app.detected_ports,
+                vec![super::remote_forwards_ui::DetectedPort {
+                    host: saved.name.clone(),
+                    port: 5173
+                }]
+            );
+            assert!(app.remote_forwards.is_empty(), "detection never starts a forward");
+            assert!(app.pending_confirm.is_none(), "detection never prompts or opens");
+            assert!(app.current_remote_port_offer().is_some());
+
+            app.request_port_preview(saved.clone(), 5173, cx);
+            assert!(matches!(
+                app.pending_confirm,
+                Some(PendingConfirm::PreviewPort {
+                    remote_port: 5173,
+                    local_port: 5173,
+                    ..
+                })
+            ));
+            app.cancel_confirm(cx);
+            assert!(app.remote_forwards.is_empty());
+
+            // Non-loopback URLs are never offered.
+            app.observe_remote_tool_end(
+                &serde_json::json!({
+                    "toolName": "bash",
+                    "result": {"content": [{"type": "text", "text": "https://example.com:9999/"}]}
+                }),
+                cx,
+            );
+            assert_eq!(app.detected_ports.len(), 1);
+        })
+    });
+}
+
+#[gpui::test]
+fn a_busy_local_port_is_reported_and_closing_clears_the_forward(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::remote_forwards_ui::{ForwardRequest, RemoteForwardStatus};
+    let app = test_app(cx);
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let saved = host("vps");
+            app.remote_hosts = vec![saved.clone()];
+            app.detected_ports.push(super::remote_forwards_ui::DetectedPort {
+                host: saved.name.clone(),
+                port: 3000,
+            });
+            app.start_remote_forward(
+                ForwardRequest {
+                    host: saved.clone(),
+                    remote_port: 3000,
+                    local_port: port,
+                    preview: true,
+                },
+                cx,
+            );
+            assert!(matches!(
+                app.remote_forwards[0].status,
+                RemoteForwardStatus::Conflict(_)
+            ));
+            assert!(app.detected_ports.is_empty(), "the offer left the list");
+            let id = app.remote_forwards[0].id;
+            app.close_remote_forward(id, cx);
+            assert!(app.remote_forwards.is_empty());
+        })
+    });
+    drop(listener);
+}
+
+#[gpui::test]
+fn a_detected_port_is_offered_in_the_host_card(cx: &mut gpui::TestAppContext) {
+    let app = settings_app(cx);
+    let cx = cx.add_empty_window();
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            let saved = host("vps");
+            app.remote_hosts = vec![saved.clone()];
+            app.remote_hosts_skipped.clear();
+            app.detected_ports
+                .push(super::remote_forwards_ui::DetectedPort {
+                    host: saved.name,
+                    port: 5173,
+                });
+        })
+    });
+    draw(cx, &app);
+    assert!(cx.debug_bounds("remote-ports-section-vps").is_some());
+    assert!(cx.debug_bounds("remote-port-offer-5173").is_some());
+}
+
+#[gpui::test]
+fn disabling_or_removing_a_host_prunes_its_forwards_and_offers(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::remote_forwards_ui::ForwardRequest;
+    let app = test_app(cx);
+    let first = host("first");
+    let second = host("second");
+    let listener_a = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let listener_b = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port_a = listener_a.local_addr().unwrap().port();
+    let port_b = listener_b.local_addr().unwrap().port();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_remote_session_hosts(vec![first.clone(), second.clone()], cx);
+            app.detected_ports
+                .push(super::remote_forwards_ui::DetectedPort {
+                    host: first.name.clone(),
+                    port: 3000,
+                });
+            app.detected_ports
+                .push(super::remote_forwards_ui::DetectedPort {
+                    host: second.name.clone(),
+                    port: 4000,
+                });
+            app.start_remote_forward(
+                ForwardRequest {
+                    host: first.clone(),
+                    remote_port: 3000,
+                    local_port: port_a,
+                    preview: false,
+                },
+                cx,
+            );
+            app.start_remote_forward(
+                ForwardRequest {
+                    host: second.clone(),
+                    remote_port: 4000,
+                    local_port: port_b,
+                    preview: false,
+                },
+                cx,
+            );
+            assert_eq!(app.remote_forwards.len(), 2);
+
+            let mut disabled_first = first.clone();
+            disabled_first.enabled = false;
+            app.update_remote_session_hosts(vec![disabled_first.clone(), second.clone()], cx);
+            assert_eq!(app.remote_forwards.len(), 1);
+            assert_eq!(app.remote_forwards[0].host.name, second.name);
+            assert!(app.detected_ports.iter().all(|port| port.host == second.name));
+
+            // Removed entirely, not merely disabled.
+            app.update_remote_session_hosts(vec![second.clone()], cx);
+            assert_eq!(app.remote_forwards.len(), 1);
+            assert_eq!(app.remote_forwards[0].host.name, second.name);
+
+            app.update_remote_session_hosts(vec![], cx);
+            assert!(app.remote_forwards.is_empty());
+            assert!(app.detected_ports.is_empty());
+        })
+    });
+    drop(listener_a);
+    drop(listener_b);
+}
+
+#[gpui::test]
+fn a_transfer_preview_shows_branch_commits_and_selected_files(cx: &mut gpui::TestAppContext) {
+    use crate::transfer::{
+        LocalTransfer, TransferCommit, TransferFile, TransferFileKind, TransferPlan,
+    };
+    let app = settings_app(cx);
+    let cx = cx.add_empty_window();
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            let saved = host("vps");
+            app.remote_hosts = vec![saved.clone()];
+            app.remote_hosts_skipped.clear();
+            let local = LocalTransfer {
+                root: PathBuf::from("/Users/me/project"),
+                workspace: PathBuf::from("/Users/me/project"),
+                branch: "main".into(),
+                head: Some("abc".into()),
+                origin: None,
+                subdir: String::new(),
+                files: vec![
+                    TransferFile {
+                        path: "src/main.rs".into(),
+                        size: 120,
+                        kind: TransferFileKind::Tracked,
+                        secret: false,
+                        selected: true,
+                        too_large: false,
+                    },
+                    TransferFile {
+                        path: ".env".into(),
+                        size: 20,
+                        kind: TransferFileKind::Ignored,
+                        secret: true,
+                        selected: false,
+                        too_large: false,
+                    },
+                ],
+                truncated: false,
+            };
+            let plan = TransferPlan {
+                local,
+                fresh: false,
+                expected_head: Some("abcdef123456".into()),
+                clone_url: None,
+                bundle_needed: true,
+                commits: vec![TransferCommit {
+                    hash: "123".into(),
+                    short: "123".into(),
+                    subject: "local commit".into(),
+                }],
+                blocked: None,
+            };
+            app.server_transfer = Some(super::server_transfer_ui::ServerTransferDialog::test_ready(
+                saved.clone(),
+                saved.dir.clone(),
+                PathBuf::from("/Users/me/project"),
+                plan,
+            ));
+        })
+    });
+    draw(cx, &app);
+    assert!(cx.debug_bounds("server-transfer-dialog").is_some());
+    assert!(cx.debug_bounds("transfer-file-0").is_some());
+    assert!(cx.debug_bounds("transfer-file-1").is_some());
 }

@@ -1,14 +1,162 @@
-# Performance baseline — UI/UX Modernization
+# Orbit performance baseline
+
+## Desktop interactions · 2026-12-20
+
+[Issue #149](https://github.com/imrj05/orbit/issues/149) · Apple M4, 16 GiB,
+macOS 27.3 (26C62), Retina 2×, 961 × 641 point window, approximately 60 Hz
+during streaming. GPUI 0.3.0, Rust 1.100.1, Cargo dev profile (app opt-level 0,
+dependencies 1), debug sampler, no test-support. The checkout included the local
+transcript and motion changes on top of `14530bd1`. The pre-documentation
+`git diff | git hash-object --stdin` was `f1a0f91a6d0186c5201facdc5f57ad8a48980a28`.
+These are single runs on that working tree.
+
+| Interaction | Seconds | Intervals | p50 ms | p95 ms | Worst ms | Missed (>25 ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Scroll in 10,000 messages | 8.119 | 279 | 33.32 | 33.43 | 47.40 | 206 |
+| Stream 200 local RPC deltas | 10.826 | 648 | 16.67 | 16.72 | 17.38 | 0 |
+| Type `file` in the palette | 0.567 | 35 | 16.67 | 17.34 | 17.53 | 0 |
+| Close and reopen Explorer | 1.002 | 59 | 16.67 | 17.06 | 17.23 | 0 |
+| Drag a panel divider | — | — | — | — | — | — |
+
+**Original scroll capture (focus unknown).** 206 of 279 intervals (74%) exceeded the
+sampler's 25 ms threshold. The median was near 30 Hz. The window was raised
+before this run and there was a pause between gesture groups. Repeat with
+consistent foreground focus and continuous input before attributing this to
+transcript work. A separate 0.305 s rapid burst yielded only 18 intervals
+(p95 20.87 ms, zero misses), too few for a stable comparison.
+
+The app samples intervals between GPUI frame callbacks. A callback can occur
+without changed content. Elapsed time includes waiting, and gaps over 100 ms
+are tracked separately because they may be idle time or stalls. None of the
+four retained runs had such a gap. Each `slow_frames` entry counts one interval
+over 25 ms up to 100 ms, a proxy for a missed 60 Hz refresh. The sampler cannot
+count individual dropped display frames or measure pointer latency.
+
+### Foreground scroll comparison · 2026-12-20
+
+The original 33 ms median did **not** reproduce in the narrow foreground
+window, even before the fix. GPUI can throttle inactive windows to 33.33 ms
+between callbacks (`vendor/gpui/src/platform.rs` and `window.rs`). One separate
+streaming control logged 320 inactive intervals out of 336 and 320 slow
+intervals. The original capture lacks focus data, so its cause remains unknown.
+The reader now shows `inactive` for sampled intervals ending in an inactive
+window. A dash means the capture predates the counter. No intervals were
+removed on the basis of focus.
+
+The wide window exposed a separate cost. Every repaint built 5,000 navigation
+ticks, including hover and click handlers. The fix uses the sorted user-turn
+index and builds only the visible range plus one tick on either side. Spacers
+keep the full scroll extent. The 820-point window needs at most 58 ticks.
+
+| Layout and input | Version | Seconds | p50 ms | p95 ms | p99 ms | Worst ms | Over 25 ms / intervals |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1440 × 820, six gestures | Before | 8.25 | 16.67 | 19.74 | 42.99 | 60.59 | 21 / 466 |
+| 1440 × 820, six gestures | After | 8.25 | 16.67 | 16.75 | 16.88 | 22.37 | 0 / 495 |
+| 1440 × 820, three gestures | Before | 1.53 | 16.67 | 33.85 | 46.96 | 46.96 | 11 / 79 |
+| 1440 × 820, three gestures | After | 1.48 | 16.66 | 16.76 | 17.17 | 17.17 | 0 / 88 |
+| 960 × 640, six gestures | Before | 5.85 | 16.67 | 16.74 | 17.04 | 21.53 | 0 / 351 |
+| 960 × 640, six gestures | After | 5.78 | 16.67 | 16.75 | 16.96 | 19.05 | 0 / 346 |
+
+Use the fixture below with the sidebar visible and Explorer closed. Start
+at the settled tail. Run step 3 with six upward gestures in two groups of
+three, adjusting the pause to match each layout's duration. In the wide
+window follow with a separate capture of three more gestures without a pause.
+The narrow window hides the rail. Both builds included the activity counter.
+All six captures had zero inactive intervals and no gaps over 100 ms.
+
+Wide-window p95 fell by 2.99 ms and the slow share fell by 4.51 percentage
+points over six gestures. The shorter burst reduces the influence of the
+pause. These are single paired debug runs. Use the same machine and compare
+repeated runs before setting a regression threshold.
+
+### Repeat the desktop run
+
+Use the same window size, default sidebar, and Orbit checkout. Stop competing
+builds. Run the following in a disposable shell from the repo root. The local
+RPC fixture supplies only synthetic text and timing. Orbit still handles RPC,
+Markdown, layout and drawing in the native window. No model credentials or
+network requests to a provider are needed. The original macOS run wrapped the
+debug binary in an ad hoc signed app for desktop automation.
+
+```sh
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+export HOME="$(mktemp -d)"
+export PI_BIN="$HOME/pi" PI_CODING_AGENT_DIR="$HOME/.pi/agent"
+mkdir -p "$PI_CODING_AGENT_DIR"
+cat > "$PI_BIN" <<'PY'
+#!/usr/bin/env python3
+import json, sys, time
+
+if '--version' in sys.argv:
+    print('1.5.2')
+    sys.exit()
+if 'rpc' not in sys.argv:
+    sys.exit()
+
+def emit(**event):
+    print(json.dumps(event), flush=True)
+
+def snapshot():
+    return {'messages': [
+        dict(role='user' if i % 2 else 'assistant', content=[
+            dict(type='text', text=f'Message {i} — Review the **transcript** and verify `scroll_offset` for this row.')
+        ]) for i in range(1, 10001)
+    ]}
+
+started = False
+for line in sys.stdin:
+    request = json.loads(line)
+    cmd = request['type']
+    emit(type='response', id=request.get('id'), success=True, command=cmd,
+         data=snapshot() if cmd == 'get_messages' else {})
+    if cmd == 'get_state' and not started:
+        started = True
+        time.sleep(2)
+        emit(type='response', id='fixture', success=True,
+             command='get_messages', data=snapshot())
+        time.sleep(6)
+        emit(type='agent_start')
+        for i in range(200):
+            emit(type='message_update', assistantMessageEvent={
+                'type': 'text_delta', 'delta': f'Row **{i}**. '})
+            time.sleep(0.05)
+        emit(type='agent_end', willRetry=False)
+        emit(type='agent_settled')
+PY
+chmod +x "$PI_BIN"
+bacon run
+```
+
+1. Use one launch to size the window and verify the final message reaches
+   **Row 199**. Restart with the same environment. Let the automatic `stream`
+   capture finish without input. This measures a growing assistant message.
+   Provider latency and tool execution are outside the workload.
+2. Use **⌘⌥P** immediately before and after each remaining interaction. Wait
+   for the previous capture to finish first. Open the palette with **⌘P**,
+   type `file` as four separate keys about 120 ms apart, stop, then press Escape.
+   Verify Quick Open File is the first match before dismissing.
+3. Starting at the tail, scroll up in two groups of three large wheel gestures
+   (desktop automation requested ten pages each). Allow about half a second
+   per gesture and a pause between groups for eight seconds total. Verify the
+   visible message numbers decrease. The transcript contains 10,000 messages,
+   and the run traverses only a portion of them.
+4. Open Explorer, let indexing settle, then record closing and reopening it
+   with the folder button over one second. For a **separate drag capture**,
+   drag the left sidebar divider right by 100 points and back over two seconds
+   twice. Check that the text wraps as the width changes. Automated drags did
+   not move the divider here, so those samples were discarded.
+5. Stop bacon and run `python3 scripts/read-perf.py` in this shell. Manual
+   rows are all labelled `capture`, in order. Check `~/.orbit-pi/perf.jsonl`
+   for exact counts and gaps. Repeat on both revisions with identical inputs
+   and focus. Report candidate minus base p95 in ms and the change in
+   `slow_frames / frames` in percentage points, with sample counts. Keep
+   the worst gap visible. Exit the disposable shell to restore your environment.
+
+## Historical measurements
 
 **Issue:** OPI-39 (Phase 9 — Performance and accessibility validation)
 **Recorded:** 2026-11-01 · `feat/ui-redesign` + uncommitted phase 1–3 work
 **Machine:** Apple Silicon macOS, `dev` profile (`opt-level = 1`)
-
-The epic asks for measurements of transcript scroll, panel resize and palette
-filtering, with before/after numbers. Only the pure paths can be measured
-headlessly in this repository today; the rendering paths need a GPU harness that
-does not exist yet. This document records what is measured, how to reproduce it,
-and what remains unmeasured — rather than inventing numbers.
 
 ## How to reproduce
 
@@ -35,20 +183,20 @@ optimisation.
 
 ## Rendering: the in-app sampler
 
-Because gpui 0.2.2 has no `#[gpui::bench]` and the headless test window's
+Because the headless test window's
 `draw()` is a no-op, frame cost can only be measured in the real app. A **debug
 build** carries a sampler (`crates/orbit-pi/src/perf.rs`):
 
-1. Run `cargo run -p orbit-pi` (debug builds only — the module is behind
+1. Run `bacon run` (debug builds only — the module is behind
    `#[cfg(debug_assertions)]`, and a release binary carries neither the hook nor
    the chord). On launch the terminal should say
    `perf: frame sampler ready — ⌘⌥P starts a capture`. **If that line is missing,
    the binary you are running does not contain the sampler** — it is a release or
    a stale build, and no keypress will help.
 
-   **No-keypress path:** `ORBIT_PERF=10 cargo run -p orbit-pi` records for ten
-   seconds from launch and files the report by itself. Use it when the chord is
-   the suspect rather than the sampler.
+   **No-keypress path:** `ORBIT_PERF=10 bacon run` records for ten seconds from
+   launch and files the report by itself. Use it when the chord is the suspect
+   rather than the sampler.
 2. Press **⌘⌥P** to start. A toast confirms; the chord is deliberately outside the
    command registry, so it never appears in the palette or the Shortcuts page.
 3. Drive the interaction you want measured — scroll a long transcript, drag a
@@ -69,12 +217,27 @@ different causes and they look identical otherwise:
 | `sampler: last seen …` but no rows | the app ran with the sampler; the chord or the sampling is the problem |
 | rows present | it worked |
 
-**What it measures.** The interval between frames the app actually produced, in
-milliseconds: mean, p50, p95, p99, max. **It does not force frames** — no
-`request_animation_frame` is issued, so a still window produces no samples. Gaps
-longer than 250 ms are dropped as idle time, so the percentiles describe work
-rather than waiting. A capture with no frames reports nothing rather than a
-fabricated zero.
+**What it measures.** Three series, because they answer different questions:
+
+* **Frame intervals** the app actually produced, in ms: mean, p50, p95, p99, max.
+  **It does not force frames** — no `request_animation_frame` is issued, so a
+  window with no callbacks produces no samples. A gap longer than **100 ms** is left out of
+  this series as idle time, so the percentiles describe work rather than waiting.
+* **Keystroke to paint** (`key p95` / `key max`): from a key arriving at the
+  app-level interceptor to the next frame it produced. **No idle filter**, so a
+  quarter-second of queue work while someone types shows up as a 250 ms number
+  instead of silently vanishing. The wait is measured from the *first* key
+  pressed inside a frame. A capture with no typing reports a dash, not a zero.
+* **Longest stall**: the biggest gap over that 100 ms threshold. It is reported
+  on its own line rather than mixed into the frame percentiles, so a regression
+  hidden by the idle filter is still visible.
+
+A capture with no frames reports nothing rather than a fabricated zero.
+
+**Pointer latency is not measured.** Scroll and drag latency would need a
+paint-phase window listener, and `Render::render` runs in prepaint. The stall
+column is the closest available answer for a scroll — say "the stall was 300 ms",
+not "scroll latency was 300 ms".
 
 **What it means.** Compare against the frame budget: 8.33 ms at 120 Hz, 16.67 ms
 at 60 Hz. A p95 above the budget is visible jank. Because the numbers come from
@@ -309,21 +472,62 @@ frames sampled. It exists because a capture that samples nothing writes no
 report — the difference between "the chord did not fire", "no frames arrived" and
 "it worked" has to be visible *while* it is happening, not discovered afterwards.
 
-## Unmeasured, and why
+## Foreground cost of one heartbeat's burst (2026-12-15)
 
-| Path | Why it is not measured here | What would measure it |
-| -- | -- | -- |
-| Transcript scroll (long sessions) | Recorded by the in-app sampler, but no capture has been taken yet | ⌘⌥P while scrolling (`src/perf.rs`) |
-| Panel resize | Same | ⌘⌥P while dragging a panel edge |
-| Palette filtering per keystroke | Same — the sampler measures painted frames, which is the number that matters | ⌘⌥P while typing in the palette |
-| Streaming frame budget | Needs a live pi RPC session plus a capture | ⌘⌥P during a streaming turn |
+A plan to "bound RPC burst work per tick" needs a number for what a burst
+costs on the UI thread first. `coalesce_tool_updates` merges tool-output updates
+and nothing else, so every streamed text delta in a drain is applied in that one
+tick. Measured on the app's own dev profile (`orbit-pi` at `opt-level = 0`):
 
-The sampler makes these *measurable*; they are not yet *measured*, because that
-needs one run on the machine that will be the baseline.
+| Deltas in one drain | Total | Per delta |
+| --: | --: | --: |
+| 100 | 0.28 ms | 2.8 µs |
+| 1,000 | 0.34 ms | 0.3 µs |
+| 4,000 | 1.31 ms | 0.3 µs |
 
-None of these has a recorded baseline, so **no phase in this epic can claim a
-performance non-regression yet**. That is the honest state: correctness and
-consistency work landed; the numbers did not.
+```sh
+cargo test -p orbit-pi --bin orbit-pi burst_cost -- --ignored --nocapture
+```
+
+**Reading it:** 4,000 deltas — four times the burst the plan worried about —
+cost 1.3 ms of the 16.7 ms frame, and the per-delta cost is flat, so the work is
+linear and small. What a burst actually costs is the *one* paint at the end,
+which renders the grown message once regardless of whether it arrived as one
+delta or a thousand. That number is the sampler's, and it does not scale with
+delta count.
+
+**Conclusion:** bounding foreground work per tick would buy under 1.5 ms in the
+worst case measured and would add cross-tick state to `apply_events`, where
+`execution` and the queue guard are order-sensitive. Not worth it on this
+evidence.
+
+### The reopen question
+
+Skipping the row-height remeasure when the authoritative snapshot matches the
+disk preview was the other proposed optimization. Two numbers and one structural
+fact argue against it:
+
+| Case | Time |
+| -- | --: |
+| 1,000-row snapshot, first load | 2.09 ms |
+| The same snapshot again | 1.05 ms |
+
+```sh
+cargo test -p orbit-pi --bin orbit-pi reopen_cost -- --ignored --nocapture
+```
+
+The parse side is already about a millisecond, so the cost this would remove is
+not in the model. And the two payloads are not equal: the preview comes from
+`sessions::read_messages_payload` on the session file, the authoritative one from
+pi's `get_messages`. An identity check on the raw snapshot would therefore
+almost never fire on the case it was designed for, while costing a pass over the
+same bytes on every load. Comparing parsed rows instead needs a fingerprint that
+`ChatMessage` does not have (`PartialEq` is absent) and that would be paid for on
+every load to protect a remeasure whose cost has never been measured.
+
+**Conclusion:** ship nothing here until a `bacon run` capture shows the reopen
+remeasure in a frame number. The instrument for that now exists (`key p95`,
+`stall`).
 
 ## Accessibility checks that *are* enforced
 
@@ -341,9 +545,8 @@ These run in CI, over every shipped palette:
 
 ## Known gaps and follow-ups
 
-1. **No rendering baseline.** Build a `gpui::bench` target for transcript
-   scroll, panel resize and palette filtering before any future performance
-   claim. This is the single blocking item for OPI-39's done-gate.
+1. **Panel drag remains open.** Verify divider movement during capture and
+   record the result separately from opening and closing Explorer.
 2. ~~OS Reduce Motion is not read.~~ **Closed.** GPUI has no accessibility API, so
    the read goes through the platform layer: `platform::os_reduce_motion()` calls
    `NSWorkspace.accessibilityDisplayShouldReduceMotion`, cached in `theme` and

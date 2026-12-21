@@ -1,11 +1,12 @@
 //! Banners: an inline notice with a glyph, a title, supporting lines and an
-//! optional action, in a warning or an error tone.
+//! optional action.
 //!
 //! Every in-page notice — a failed operation, an inactive extension, a
 //! configuration problem — has the same anatomy (DESIGN.md: what happened →
 //! detail → next step → action). The tone picks the glyph and the tint; the
 //! caller supplies localized text and the action, and keeps any outer margin.
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     div, AnyElement, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     SharedString, Styled,
@@ -160,7 +161,7 @@ impl Banner {
 
     /// A compact notice inside a form, dialog or menu (a failed save, a
     /// rejected password, a dirty worktree before a branch switch): the
-    /// tone's own card tint, its glyph at `IconSize::Small`, and one wrapped
+    /// tone's own card tint, its glyph at `IconSize::Medium`, and one wrapped
     /// line of Small text. An error's text takes the error ink, as the
     /// dialogs always showed it; every other tone keeps secondary ink and
     /// lets the glyph carry the tone, since a status colour only reinforces.
@@ -185,7 +186,7 @@ impl Banner {
             .gap(DynamicSpacing::Base08.px(theme))
             .text_size(TextSize::Small.px(theme))
             .text_color(ink)
-            .child(icon(tone.glyph(), IconSize::Small.px(theme), glyph_ink))
+            .child(icon(tone.glyph(), IconSize::Medium.px(theme), glyph_ink))
             .child(
                 div()
                     .flex_1()
@@ -217,6 +218,26 @@ impl Banner {
     }
 
     pub(crate) fn render(self, theme: &Theme) -> AnyElement {
+        self.render_card(theme, false, true)
+    }
+
+    /// A notice among settings rows, with its glyph and action centred on
+    /// the shorter text stack.
+    pub(crate) fn render_compact(self, theme: &Theme) -> AnyElement {
+        self.render_card(theme, true, true)
+    }
+
+    /// The enclosing composer layer already supplies the surface and border.
+    pub(crate) fn render_content(self, theme: &Theme) -> AnyElement {
+        self.render_card(theme, false, false)
+    }
+
+    fn render_card(self, theme: &Theme, compact: bool, framed: bool) -> AnyElement {
+        let (padding, gap, title_size) = if compact {
+            (DynamicSpacing::Base08, DynamicSpacing::Base02, TextSize::Small)
+        } else {
+            (DynamicSpacing::Base12, DynamicSpacing::Base04, TextSize::Default)
+        };
         let theme = *theme;
         let (fill, border, glyph_ink) = self.tone.colors(&theme);
         let column = div()
@@ -224,10 +245,10 @@ impl Banner {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(DynamicSpacing::Base04.px(&theme))
+            .gap(gap.px(&theme))
             .children(self.title.map(|title| {
                 div()
-                    .text_size(TextSize::Default.px(&theme))
+                    .text_size(title_size.px(&theme))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text_primary)
                     .child(title)
@@ -236,14 +257,21 @@ impl Banner {
         let card = div()
             .w_full()
             .min_w_0()
-            .bg(fill)
-            .border_1()
-            .border_color(border)
-            .rounded(panel::RADIUS.px(&theme))
+            .when(framed, |el| {
+                el.bg(fill)
+                    .border_1()
+                    .border_color(border)
+                    .rounded(panel::RADIUS.px(&theme))
+            })
             .px(DynamicSpacing::Base12.px(&theme))
-            .py(DynamicSpacing::Base12.px(&theme))
-            .flex()
-            .items_start()
+            .py(padding.px(&theme))
+            .flex();
+        let card = if compact {
+            card.items_center()
+        } else {
+            card.items_start()
+        };
+        let card = card
             .gap(DynamicSpacing::Base08.px(&theme))
             .child(self.glyph.unwrap_or_else(|| {
                 icon(self.tone.glyph(), IconSize::Medium.px(&theme), glyph_ink).into_any_element()
@@ -332,7 +360,7 @@ mod tests {
         let mut strip = Banner::strip(BannerTone::Error, "Could not rename", &theme);
         let style = strip.style();
         assert_eq!(
-            style.text.as_ref().and_then(|text| text.color),
+            style.text.color,
             Some(theme.error)
         );
         assert_eq!(style.background, Some(theme.error.opacity(0.12).into()));
@@ -349,7 +377,7 @@ mod tests {
                 assert_eq!(note.style().background, Some(tone.colors(&theme).0.into()));
             }
             let mut error = Banner::note(BannerTone::Error, "x", &theme);
-            assert_eq!(error.style().text.as_ref().and_then(|t| t.color), Some(theme.error));
+            assert_eq!(error.style().text.color, Some(theme.error));
         }
     }
 

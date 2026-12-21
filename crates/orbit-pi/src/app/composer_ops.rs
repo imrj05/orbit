@@ -102,10 +102,12 @@ impl OrbitApp {
     /// rendering, so the same query is scored several times per keystroke; the
     /// memo is what keeps a redraw from re-ranking the whole workspace.
     pub(super) fn at_paths(&mut self, query: &str, cx: &mut Context<Self>) -> Vec<String> {
-        // `@` stays gated on a workspace: without one there is nothing to rank.
-        // A remote session's files are on the host, so local paths would
-        // point the agent at files that are not there.
-        if self.current_workspace.is_none() || self.remote.is_some() {
+        if let Some(host) = &self.remote {
+            return self.project_panel.update(cx, |panel, cx| {
+                panel.remote_paths(host, query, AUTOCOMPLETE_LIMIT, cx)
+            });
+        }
+        if self.current_workspace.is_none() {
             return Vec::new();
         }
         self.ensure_mention_index(false, cx);
@@ -129,6 +131,9 @@ impl OrbitApp {
     /// created or renamed file must be in the next `@` — and skips the throttle
     /// without skipping the generation guard.
     pub(super) fn ensure_mention_index(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.remote.is_some() {
+            return;
+        }
         let Some(root) = self.current_workspace.clone() else {
             if self.mention_index.is_some() || self.mention_index_workspace.is_some() {
                 self.mention_index = None;
@@ -136,6 +141,9 @@ impl OrbitApp {
                 self.mention_index_stale = false;
                 self.mention_index_due = None;
                 self.mention_query_memo = None;
+                // Retire a walk in flight: its workspace is gone.
+                self.mention_index_generation = self.mention_index_generation.wrapping_add(1);
+                self.mention_index_walking = false;
             }
             return;
         };
@@ -147,8 +155,14 @@ impl OrbitApp {
             self.mention_query_memo = None;
             self.mention_index_stale = true;
             self.mention_index_due = None;
+            // A walk of the old workspace is superseded, not waited for.
+            self.mention_index_walking = false;
         }
-        if !self.mention_index_stale {
+        // One walk at a time. A workspace that takes longer to walk than the
+        // throttle window (a home folder) otherwise gathers walks without
+        // limit, each holding a copy of the tree. The change stays marked and
+        // is picked up when the running walk lands.
+        if !self.mention_index_stale || self.mention_index_walking {
             return;
         }
         let now = Instant::now();
@@ -164,6 +178,7 @@ impl OrbitApp {
         // Marked clean now, not when the walk lands: a change that arrives
         // during the walk must re-arm instead of being swallowed by it.
         self.mention_index_stale = false;
+        self.mention_index_walking = true;
         self.mention_index_due = Some(now + MENTION_REBUILD_INTERVAL);
         self.mention_index_generation = self.mention_index_generation.wrapping_add(1);
         let generation = self.mention_index_generation;
@@ -181,11 +196,17 @@ impl OrbitApp {
                 if this.mention_index_generation != generation {
                     return;
                 }
+                this.mention_index_walking = false;
                 this.mention_index = Some(Arc::new(index));
                 this.mention_query_memo = None;
-                // A change during the walk re-armed the flag; land it now.
-                if this.mention_index_stale {
+                if this.mention_index_stale && this.mention_index_due.is_none() {
+                    // One of our own file operations landed during the walk:
+                    // the user is waiting to see it.
                     this.ensure_mention_index(true, cx);
+                } else {
+                    // Rest from the end of the walk, so a slow one is not
+                    // followed straight away by the next.
+                    this.mention_index_due = Some(Instant::now() + MENTION_REBUILD_INTERVAL);
                 }
                 cx.notify();
             });
@@ -211,14 +232,17 @@ impl OrbitApp {
         .detach();
     }
 
-    /// Something changed the workspace. `immediate` skips the throttle for
-    /// changes the user is waiting on (our own file operations).
+    /// Something changed the workspace. `immediate` rebuilds now, for changes
+    /// the user is waiting on (our own file operations). Any other change only
+    /// marks the index: nobody reads it until an `@` menu opens, and that menu
+    /// asks for the rebuild itself ([`Self::at_paths`]). Walking on every file
+    /// save kept an idle app busy for as long as anything wrote to the folder.
     pub(super) fn invalidate_index(&mut self, immediate: bool, cx: &mut Context<Self>) {
         self.mention_index_stale = true;
         if immediate {
             self.mention_index_due = None;
+            self.ensure_mention_index(true, cx);
         }
-        self.ensure_mention_index(immediate, cx);
     }
 
     // ── per-session drafts ────────────────────────────────────────────
@@ -369,9 +393,15 @@ impl OrbitApp {
     /// Commit the highlighted entry (Enter/click): replace the trigger
     /// token with the completed `/name ` or `@path ` text.
     /// The text a completion inserts, trailing space included.
-    fn entry_insert_text(entry: &AcEntry) -> String {
+    fn entry_insert_text(&self, entry: &AcEntry) -> String {
         match entry {
             AcEntry::Command { name, .. } => format!("/{name} "),
+            // Like attached_file_mention, avoid a partial token at the first space.
+            AcEntry::File { path }
+                if self.remote.is_some() && path.chars().any(char::is_whitespace) =>
+            {
+                format!("`{path}` ")
+            }
             AcEntry::File { path } => format!("@{path} "),
         }
     }
@@ -401,7 +431,7 @@ impl OrbitApp {
         // swallow the keystroke or click: `@src/main.rs` with the menu open
         // used to cost a second Enter, and a second click on Send.
         let token = self.input.read(cx).text()[trigger.start..trigger.end].to_string();
-        let already_complete = token == Self::entry_insert_text(&entry).trim_end();
+        let already_complete = token == self.entry_insert_text(&entry).trim_end();
         if already_complete {
             // Tab still owns the key (it must not fall through to focus
             // traversal); Enter and Send fall through to actually send.
@@ -416,10 +446,7 @@ impl OrbitApp {
         let Some(trigger) = self.input.read(cx).active_trigger() else {
             return;
         };
-        let text = match &entry {
-            AcEntry::Command { name, .. } => format!("/{name} "),
-            AcEntry::File { path } => format!("@{path} "),
-        };
+        let text = self.entry_insert_text(&entry);
         self.input.update(cx, |input, cx| {
             input.replace_range(trigger.start..trigger.end, &text, cx)
         });
@@ -527,7 +554,7 @@ impl OrbitApp {
                 .h(row_h)
                 .cursor_pointer()
                 .when(selected, |row| row.bg(theme.selected_wash()))
-                .hover_state(&theme)
+                .lift(&theme, Lift::state(&theme))
                 .on_click(move |_, _, cx| {
                     this.update(cx, |app, cx| app.commit_entry(entry.clone(), cx))
                         .ok();
@@ -634,7 +661,7 @@ impl OrbitApp {
                         div()
                             .text_size(TextSize::XSmall.px(&theme))
                             .text_color(theme.text_muted)
-                            .child(tr!("composer.attachments", count = total)),
+                            .child(crate::ui::text::number("attachments", tr!("composer.attachments", count = total))),
                     )
                     .child(
                         Button::keyed("attachments-clear", ButtonVariant::Ghost)
@@ -679,7 +706,7 @@ impl OrbitApp {
                 .bg(theme.overlay)
                 .child(icon(
                     "icons/file.svg",
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     theme.text_muted,
                 ))
                 .into_any_element();
@@ -765,6 +792,45 @@ impl OrbitApp {
         // in its tooltip is the one it will open.
         let files = self.files.iter().enumerate().map(|(ix, file)| {
             let visual = file_icon_tile(cx, &file.name, theme.ui_px(20.), theme);
+            let (meta, tip) = match &file.remote {
+                None => (
+                    crate::attachments::human_bytes(file.size as usize),
+                    file.path.display().to_string(),
+                ),
+                Some(remote) => match &remote.state {
+                    RemoteFileState::AwaitingConfirmation => (
+                        tr!("remote_attachments.awaiting"),
+                        tr!(
+                            "remote_attachments.destination_tip",
+                            host = remote.host.name.clone(),
+                            path = format!("~/.orbit-pi/attachments/{}/{}", remote.token, file.name)
+                        ),
+                    ),
+                    RemoteFileState::Uploading => (
+                        tr!("remote_attachments.uploading"),
+                        tr!(
+                            "remote_attachments.destination_tip",
+                            host = remote.host.name.clone(),
+                            path = format!("~/.orbit-pi/attachments/{}/{}", remote.token, file.name)
+                        ),
+                    ),
+                    RemoteFileState::Uploaded => (
+                        crate::attachments::human_bytes(file.size as usize),
+                        remote
+                            .host_path
+                            .clone()
+                            .unwrap_or_else(|| file.path.display().to_string()),
+                    ),
+                    RemoteFileState::Failed(error) => (
+                        tr!("remote_attachments.failed"),
+                        tr!(
+                            "remote_attachments.failed_tip",
+                            name = file.name.clone(),
+                            error = error.clone()
+                        ),
+                    ),
+                },
+            };
             Self::attachment_chip(
                 &theme,
                 ElementId::NamedInteger("attached-file".into(), ix as u64),
@@ -772,13 +838,12 @@ impl OrbitApp {
                 visual,
                 ChipContent {
                     name: file.name.clone(),
-                    meta: crate::attachments::human_bytes(file.size as usize),
-                    tip: file.path.display().to_string().into(),
+                    meta,
+                    tip: tip.into(),
                 },
                 cx.listener(move |this, _: &MouseUpEvent, _, cx| {
                     if ix < this.files.len() {
-                        this.files.remove(ix);
-                        cx.notify();
+                        this.remove_attached_file(ix, cx);
                     }
                 }),
                 None,
@@ -838,7 +903,7 @@ impl OrbitApp {
                     input.insert_at_caret(&format!("{} ", path.display()), cx);
                 });
                 if let Some(window) = window {
-                    self.input.read(cx).focus(window);
+                    self.input.read(cx).focus_handle(cx).focus(window, cx);
                 }
             }
         }
@@ -976,9 +1041,11 @@ impl OrbitApp {
                         .collect::<Vec<_>>()
                 })
                 .await;
-            let _ = this.update_in(cx, |app, window, cx| {
-                app.queue_picked(queued, Some(window), cx);
-                cx.notify();
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |app, cx| {
+                    app.queue_picked(queued, Some(window), cx);
+                    cx.notify();
+                });
             });
         })
         .detach();
@@ -1015,7 +1082,7 @@ impl OrbitApp {
         self.refresh_computer_policy_for_menu(cx);
         self.add_menu_highlight.highlight(0);
         // Focus the menu so ↑/↓/Enter/Escape dispatch to it.
-        window.focus(&self.add_menu_focus);
+        window.focus(&self.add_menu_focus, cx);
         cx.notify();
     }
 
@@ -1024,7 +1091,7 @@ impl OrbitApp {
         if self.add_menu_open {
             self.add_menu_open = false;
             self.add_menu_highlight.highlight(0);
-            self.input.read(cx).focus(window);
+            self.input.read(cx).focus_handle(cx).focus(window, cx);
             cx.notify();
         }
     }
@@ -1101,7 +1168,7 @@ impl OrbitApp {
                 .input
                 .update(cx, |input, cx| input.insert_at_caret("@", cx)),
             3 if self.can_manage_computer_use() => {
-                self.input.read(cx).focus(window);
+                self.input.read(cx).focus_handle(cx).focus(window, cx);
                 self.focus_settings_back(window, cx);
                 self.set_settings_section(SettingsSection::Permissions, cx);
                 self.settings_open = true;
@@ -1116,7 +1183,7 @@ impl OrbitApp {
             }),
             _ => {}
         }
-        self.input.read(cx).focus(window);
+        self.input.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -1229,7 +1296,7 @@ impl OrbitApp {
                 .unwrap_or(0),
         );
         // Focus the menu so ↑/↓/Enter/Escape dispatch to it.
-        window.focus(&self.access_menu_focus);
+        window.focus(&self.access_menu_focus, cx);
         cx.notify();
     }
 
@@ -1237,7 +1304,7 @@ impl OrbitApp {
     pub(super) fn close_access_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.access_menu_open {
             self.access_menu_open = false;
-            self.input.read(cx).focus(window);
+            self.input.read(cx).focus_handle(cx).focus(window, cx);
             cx.notify();
         }
     }
@@ -1301,7 +1368,7 @@ impl OrbitApp {
     /// the status line says so rather than implying it took.
     pub(super) fn set_access_mode(&mut self, mode: AccessMode, cx: &mut Context<Self>) {
         self.access_mode = mode;
-        self.clear_follow_up_suggestions();
+        self.clear_follow_up_suggestions(cx);
         // A mode the guard cannot read is not the mode in force: report the
         // write failure rather than a confident "Access mode: …".
         match mode.persist() {
@@ -1350,7 +1417,7 @@ impl OrbitApp {
                 .position(|mode| *mode == self.workflow_mode)
                 .unwrap_or(0),
         );
-        window.focus(&self.workflow_menu_focus);
+        window.focus(&self.workflow_menu_focus, cx);
         cx.notify();
     }
 
@@ -1358,7 +1425,7 @@ impl OrbitApp {
     pub(super) fn close_workflow_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.workflow_menu_open {
             self.workflow_menu_open = false;
-            self.input.read(cx).focus(window);
+            self.input.read(cx).focus_handle(cx).focus(window, cx);
             cx.notify();
         }
     }
@@ -1420,7 +1487,7 @@ impl OrbitApp {
     /// choice is held as pending and applied when the id arrives.
     pub(super) fn set_workflow_mode(&mut self, mode: WorkflowMode, cx: &mut Context<Self>) {
         self.workflow_mode = mode;
-        self.clear_follow_up_suggestions();
+        self.clear_follow_up_suggestions(cx);
         match self.session_id.clone() {
             Some(id) => {
                 crate::workflow::persist_for(&id, mode);

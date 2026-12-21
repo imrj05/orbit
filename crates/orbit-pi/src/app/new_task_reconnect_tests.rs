@@ -152,7 +152,16 @@ fn an_idle_live_session_reuses_the_process_for_the_new_task(cx: &mut gpui::TestA
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             assert!(app.can_reuse_session());
+            app.transcript.load_from(&serde_json::json!({
+                "messages": [{"role":"user","content":[{"type":"text","text":"old"}]}]
+            }));
+            assert!(!app.transcript.is_empty());
             app.on_new_session(&crate::NewSession, window, cx);
+            assert!(app.transcript.is_empty(), "do not wait for pi to repaint");
+            app.input.update(cx, |input, cx| input.set_text("next", cx));
+            app.submit("next".into(), cx);
+            assert_eq!(app.input.read(cx).text(), "next");
+            assert!(!app.is_running());
         });
     });
     let stdin = fake.stdin();
@@ -161,11 +170,103 @@ fn an_idle_live_session_reuses_the_process_for_the_new_task(cx: &mut gpui::TestA
         "expected new_session on pi's stdin, got: {stdin:?}"
     );
     cx.update(|_, cx| {
-        app.update(cx, |app, _| {
+        app.update(cx, |app, cx| {
+            let id = app.new_task_request.clone().unwrap();
+            let mut refresh = false;
+            app.on_response("new_session", true, None, None, "stale", &mut refresh, cx);
+            assert!(app.new_task_pending());
+            app.on_response("new_session", true, None, None, &id, &mut refresh, cx);
+            assert!(refresh);
+            assert!(!app.new_task_pending());
+            assert_eq!(app.input.read(cx).text(), "next");
+            app.submit("next".into(), cx);
+            assert!(app.is_running());
             assert_eq!(
                 app.runtime.started_at, started_at,
                 "reusing the live process must not spawn another"
             );
+        });
+    });
+}
+
+/// The old session's stats reply can still be on its way when the new task is
+/// asked for. It names the old file, and the first path claimed wins.
+#[gpui::test]
+fn a_late_stats_reply_cannot_claim_the_new_task(cx: &mut gpui::TestAppContext) {
+    let app = test_app(cx);
+    let fake = FakePi::start();
+    let cx = cx.add_empty_window();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            adopt_fake_pi(app, &fake);
+            app.refresh_context_stats();
+            let stats = app.context_stats_in_flight.clone().unwrap();
+            app.on_new_session(&crate::NewSession, window, cx);
+            // A second request queues behind the first.
+            app.refresh_context_stats();
+            let old = fake.dir.join("old.jsonl");
+            let new = fake.dir.join("new.jsonl");
+            let data = serde_json::json!({
+                "sessionFile": old,
+                "contextUsage": {"tokens": 9, "contextWindow": 10, "percent": 90.0}
+            });
+            let mut refresh = false;
+            app.on_response("get_session_stats", true, Some(&data), None, &stats, &mut refresh, cx);
+            assert_eq!(app.current_session_path, None);
+            assert!(app.context.is_none(), "the blank page shows no old usage");
+            assert!(app.context_stats_in_flight.is_none(), "the new task can ask");
+            assert!(!app.context_stats_pending);
+
+            let id = app.new_task_request.clone().unwrap();
+            let data = serde_json::json!({"sessionFile": new});
+            app.on_response("new_session", true, Some(&data), None, &id, &mut refresh, cx);
+            assert_eq!(app.current_session_path, Some(new));
+        });
+    });
+}
+
+#[gpui::test]
+fn cancelled_reset_cannot_send_to_the_old_session(cx: &mut gpui::TestAppContext) {
+    let app = test_app(cx);
+    let fake = FakePi::start();
+    let cx = cx.add_empty_window();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            adopt_fake_pi(app, &fake);
+            app.on_new_session(&crate::NewSession, window, cx);
+            let id = app.new_task_request.clone().unwrap();
+            app.input.update(cx, |input, cx| input.set_text("keep", cx));
+            let data = serde_json::json!({"cancelled": true});
+            app.on_response("new_session", true, Some(&data), None, &id, &mut false, cx);
+            assert!(app.client.is_none());
+            assert!(!app.new_task_pending());
+            assert_eq!(app.input.read(cx).text(), "keep");
+        });
+    });
+}
+
+#[gpui::test]
+fn running_turn_parks_before_new_process_launch(cx: &mut gpui::TestAppContext) {
+    let app = test_app(cx);
+    let fake = FakePi::start();
+    let cx = cx.add_empty_window();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            adopt_fake_pi(app, &fake);
+            let path = fake.dir.join("active.jsonl");
+            app.current_session_path = Some(path.clone());
+            app.busy = true;
+            app.on_new_session(&crate::NewSession, window, cx);
+            assert!(app.lives.get(&path).unwrap().busy);
+            assert!(app.transcript.is_empty());
+            assert!(app.client.is_none());
+            assert!(app.new_task_spawn.is_some());
+            app.input.update(cx, |input, cx| input.set_text("next", cx));
+            app.submit("next".into(), cx);
+            assert_eq!(app.input.read(cx).text(), "next");
+            // Navigate away before the worker starts. No real pi is launched.
+            app.park_active_session();
+            assert!(!app.new_task_pending());
         });
     });
 }

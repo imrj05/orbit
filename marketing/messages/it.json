@@ -619,6 +619,13 @@
       "reference": "Riferimento {digest}"
     }
   },
+  "demo": {
+    "eyebrow": "Guardalo al lavoro",
+    "title": "Un'attività reale, dal prompt al messaggio di commit.",
+    "copy": "pi trova un bug nel checkout, aggiunge un test che fallisce e lo corregge. Poi si rivede il diff e si scrive il messaggio di commit, tutto nella stessa finestra.",
+    "note": "Una vera registrazione di Orbit. L'esecuzione dell'agente, di 15 secondi, è mostrata a velocità 1,5× e l'attesa del messaggio di commit è abbreviata.",
+    "label": "Registrazione dello schermo di Orbit senza audio: un'attività viene scritta e inviata, pi esegue comandi, aggiunge un test e corregge il bug, il diff si apre accanto alla conversazione e la pagina Git genera un messaggio di commit."
+  },
   "tour": {
     "eyebrow": "Dentro Orbit",
     "title": "Ogni superficie di pi, in una finestra nativa.",

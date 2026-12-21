@@ -9,8 +9,15 @@
 //!
 //! **It samples, it does not force.** No `request_animation_frame` is issued, so
 //! a still window produces no frames and therefore no samples: the percentiles
-//! describe work, not waiting. Gaps longer than [`IDLE_GAP`] are dropped as idle
-//! time rather than counted as a slow frame.
+//! describe work, not waiting. Gaps longer than [`IDLE_GAP`] are kept out of the
+//! frame series as idle time rather than counted as a slow frame — but they are
+//! recorded separately as stalls, and the keystroke-to-paint series below has no
+//! such filter at all, so a pause long enough to hide a frame regression still
+//! shows up in a number.
+//!
+//! Two series answer different questions. Frame intervals say how smooth the
+//! app was while it worked. **[`note_input`] to the next frame** says how long a
+//! keystroke waited, which is what a burst of RPC events costs the person typing.
 //!
 //! Output is one JSON object per capture, appended to `~/.orbit-pi/perf.jsonl`.
 //! `scripts/read-perf.py` prints it as a table.
@@ -43,6 +50,35 @@ const WARMUP: Duration = Duration::from_secs(1);
 /// a frame that actually skipped a refresh is counted.
 const MISSED_FRAME_MS: f32 = 25.0;
 
+/// The earliest keystroke since the last frame, waiting to be painted. One
+/// stamp per frame: a fast typist pressing three keys inside one frame still
+/// waited from the first one, so the latency describes what they felt.
+static INPUT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Record that a keystroke arrived, for the keystroke-to-paint series.
+///
+/// Called from an app-level keystroke interceptor (and a no-op unless a capture
+/// is running). This is the only input path instrumented: pointer events need a
+/// paint-phase listener and `Render::render` runs in prepaint, so scroll latency
+/// is still unmeasured — say so instead of implying it is covered.
+pub fn note_input() {
+    if !is_active() {
+        return;
+    }
+    let mut slot = INPUT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if slot.is_none() {
+        *slot = Some(Instant::now());
+    }
+}
+
+/// Take the pending keystroke stamp, if any.
+fn take_input() -> Option<Instant> {
+    INPUT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+}
+
 /// Whether one frame interval is a missed frame rather than vsync jitter.
 fn is_missed_frame(ms: f32) -> bool {
     ms > MISSED_FRAME_MS
@@ -64,6 +100,13 @@ struct Capture {
     warmup_until: Instant,
     /// Frame intervals in milliseconds.
     samples: Vec<f32>,
+    inactive_frames: usize,
+    /// Keystroke-to-paint latency in milliseconds, one per frame that followed
+    /// an input. Unfiltered: a stall that hides from [`samples`] lands here.
+    latencies: Vec<f32>,
+    /// Frame gaps over [`IDLE_GAP`], kept so a long pause is still a number.
+    /// Never mixed into [`samples`], which stay a frame-time series.
+    long_gaps: Vec<f32>,
     /// Indices of frames over the 60 Hz budget, so the reader can show whether
     /// slow frames are periodic (a heartbeat) or scattered (allocation).
     slow: Vec<usize>,
@@ -74,6 +117,8 @@ struct Capture {
 pub struct Summary {
     pub label: String,
     pub frames: usize,
+    /// Sampled intervals ending while GPUI could throttle an inactive window.
+    pub inactive_frames: usize,
     pub seconds: f64,
     pub mean_ms: f64,
     pub p50_ms: f64,
@@ -82,6 +127,16 @@ pub struct Summary {
     pub max_ms: f64,
     /// Frames that missed a vsync (see [`MISSED_FRAME_MS`]).
     pub slow_frames: usize,
+    /// How many frames followed a keystroke. Small numbers make
+    /// [`Self::latency_p95_ms`] a curiosity rather than a measurement.
+    pub latency_samples: usize,
+    /// Keystroke-to-paint p95. `None` when no keystroke was typed during the
+    /// capture — a scroll-only run has no input latency to report.
+    pub latency_p95_ms: Option<f64>,
+    pub latency_max_ms: Option<f64>,
+    /// The longest frame gap over [`IDLE_GAP`]. `None` when the capture never
+    /// paused that long.
+    pub longest_gap_ms: Option<f64>,
     /// Median distance, in frames, between two slow frames. Periodic slow
     /// frames (a heartbeat landing on a frame) show a small, stable number;
     /// scattered ones (allocation, GC) do not.
@@ -91,10 +146,20 @@ pub struct Summary {
 impl Summary {
     /// One line of the report, for a toast or a log.
     pub fn line(&self) -> String {
-        format!(
+        let mut line = format!(
             "{}: {} frames over {:.1}s · p50 {:.1}ms · p95 {:.1}ms · max {:.1}ms",
             self.label, self.frames, self.seconds, self.p50_ms, self.p95_ms, self.max_ms
-        )
+        );
+        if let Some(p95) = self.latency_p95_ms {
+            line.push_str(&format!(
+                " · key p95 {p95:.1}ms over {} samples",
+                self.latency_samples
+            ));
+        }
+        if let Some(gap) = self.longest_gap_ms {
+            line.push_str(&format!(" · longest gap {gap:.1}ms"));
+        }
+        line
     }
 }
 
@@ -136,8 +201,13 @@ pub fn start(label: &str) -> bool {
         deadline: None,
         warmup_until: started,
         samples: Vec::new(),
+        inactive_frames: 0,
+        latencies: Vec::new(),
+        long_gaps: Vec::new(),
         slow: Vec::new(),
     });
+    // A stamp from before this capture says nothing about it.
+    take_input();
     true
 }
 
@@ -257,7 +327,7 @@ pub fn arm(window: &mut gpui::Window) {
 }
 
 fn frame(window: &mut gpui::Window, _cx: &mut gpui::App) {
-    if tick(Instant::now()) {
+    if tick_window(Instant::now(), window.is_window_active()) {
         window.on_next_frame(frame);
     } else {
         ARMED.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -267,7 +337,12 @@ fn frame(window: &mut gpui::Window, _cx: &mut gpui::App) {
 /// Record one frame. Called from the frame hook while a capture is running.
 ///
 /// Returns true while the capture should keep its frame loop armed.
-pub fn tick(now: Instant) -> bool {
+#[cfg(test)]
+fn tick(now: Instant) -> bool {
+    tick_window(now, true)
+}
+
+fn tick_window(now: Instant, active: bool) -> bool {
     let over = {
         let mut slot = CAPTURE
             .lock()
@@ -287,12 +362,29 @@ pub fn tick(now: Instant) -> bool {
         } else {
             if let Some(previous) = capture.previous {
                 let gap = now.duration_since(previous);
-                if gap <= IDLE_GAP && previous >= capture.warmup_until {
-                    let ms = gap.as_secs_f32() * 1000.;
-                    if is_missed_frame(ms) {
-                        capture.slow.push(capture.samples.len());
+                if previous >= capture.warmup_until {
+                    if gap > IDLE_GAP {
+                        // Not a frame: the app was not painting. Still a
+                        // number, because a stall is exactly what a burst of
+                        // RPC work would look like from outside.
+                        capture.long_gaps.push(gap.as_secs_f32() * 1000.);
+                    } else {
+                        let ms = gap.as_secs_f32() * 1000.;
+                        if is_missed_frame(ms) {
+                            capture.slow.push(capture.samples.len());
+                        }
+                        capture.inactive_frames += usize::from(!active);
+                        capture.samples.push(ms);
                     }
-                    capture.samples.push(ms);
+                }
+            }
+            // Unfiltered on purpose: the point of this series is the wait long
+            // enough that the frame series would have dropped it.
+            if let Some(stamped) = take_input() {
+                if stamped <= now && stamped >= capture.warmup_until {
+                    capture
+                        .latencies
+                        .push(now.duration_since(stamped).as_secs_f32() * 1000.);
                 }
             }
             capture.previous = Some(now);
@@ -317,12 +409,15 @@ pub fn finish() -> Option<Summary> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .take()?;
-    let summary = summarize(
+    let mut summary = summarize(
         &capture.label,
         &capture.samples,
         &capture.slow,
+        &capture.latencies,
+        &capture.long_gaps,
         capture.started.elapsed().as_secs_f64(),
     )?;
+    summary.inactive_frames = capture.inactive_frames;
     append(&summary);
     Some(summary)
 }
@@ -333,6 +428,8 @@ pub(crate) fn summarize(
     label: &str,
     samples: &[f32],
     slow: &[usize],
+    latencies: &[f32],
+    long_gaps: &[f32],
     seconds: f64,
 ) -> Option<Summary> {
     if samples.is_empty() {
@@ -341,9 +438,12 @@ pub(crate) fn summarize(
     let mut sorted = samples.to_vec();
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let sum: f32 = sorted.iter().sum();
+    let mut latency = latencies.to_vec();
+    latency.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     Some(Summary {
         label: label.to_owned(),
         frames: sorted.len(),
+        inactive_frames: 0,
         seconds,
         mean_ms: (sum / sorted.len() as f32) as f64,
         p50_ms: percentile(&sorted, 0.50) as f64,
@@ -351,6 +451,15 @@ pub(crate) fn summarize(
         p99_ms: percentile(&sorted, 0.99) as f64,
         max_ms: sorted[sorted.len() - 1] as f64,
         slow_frames: slow.len(),
+        latency_samples: latency.len(),
+        latency_p95_ms: (!latency.is_empty())
+            .then(|| percentile(&latency, 0.95) as f64),
+        latency_max_ms: latency.last().map(|ms| *ms as f64),
+        longest_gap_ms: long_gaps
+            .iter()
+            .copied()
+            .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+            .map(f64::from),
         slow_spacing: slow_spacing(slow),
     })
 }
@@ -395,6 +504,7 @@ fn append(summary: &Summary) {
     let line = serde_json::json!({
         "label": summary.label,
         "frames": summary.frames,
+        "inactive_frames": summary.inactive_frames,
         "seconds": summary.seconds,
         "mean_ms": summary.mean_ms,
         "p50_ms": summary.p50_ms,
@@ -403,6 +513,10 @@ fn append(summary: &Summary) {
         "max_ms": summary.max_ms,
         "slow_frames": summary.slow_frames,
         "slow_spacing": summary.slow_spacing,
+        "latency_samples": summary.latency_samples,
+        "latency_p95_ms": summary.latency_p95_ms,
+        "latency_max_ms": summary.latency_max_ms,
+        "longest_gap_ms": summary.longest_gap_ms,
         "recorded_at": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -449,12 +563,26 @@ mod tests {
 
     #[test]
     fn a_summary_reports_the_sample_it_was_given() {
-        let summary = summarize("scroll", &[16.0, 8.0, 24.0, 12.0], &[2], 1.5).expect("samples");
+        let summary = summarize("scroll", &[16.0, 8.0, 24.0, 12.0], &[2], &[], &[], 1.5)
+            .expect("samples");
         assert_eq!(summary.frames, 4);
         assert_eq!(summary.mean_ms, 15.0);
         assert_eq!(summary.max_ms, 24.0);
         assert_eq!(summary.p50_ms, 12.0);
         assert!(summary.line().starts_with("scroll: 4 frames over 1.5s"));
+    }
+
+    #[test]
+    fn inactive_count_excludes_idle_gaps_and_keeps_slow_samples() {
+        let _guard = take_capture();
+        let _ = finish();
+        assert!(start("inactive"));
+        let base = Instant::now();
+        for (ms, active) in [(0, false), (33, false), (233, false), (249, true)] {
+            assert!(tick_window(base + Duration::from_millis(ms), active));
+        }
+        let result = finish().expect("two sampled intervals");
+        assert_eq!((result.frames, result.inactive_frames, result.slow_frames), (2, 1, 1));
     }
 
     /// A timed capture stops at its deadline even though the global cap is two
@@ -484,9 +612,10 @@ mod tests {
     /// interaction; a launch-started capture must not report them.
     /// The pause between an idle app and the first frame after a keystroke is not
     /// a frame: a 200 ms "sample" is six missed vsyncs of nothing happening, and
-    /// recording it inflates the max and the p99.
+    /// recording it inflates the max and the p99. It is still reported — as a
+    /// stall, from its own series — so a regression cannot hide behind the filter.
     #[test]
-    fn an_idle_pause_is_not_a_slow_frame() {
+    fn an_idle_pause_is_a_stall_not_a_slow_frame() {
         let _guard = take_capture();
         let _ = finish();
         assert!(start("pause"));
@@ -496,14 +625,112 @@ mod tests {
         // 200 ms of the app doing nothing, then it wakes for a keystroke.
         assert!(tick(base + Duration::from_millis(216)));
         assert!(tick(base + Duration::from_millis(232)));
-        let samples = {
+        let (samples, gaps) = {
             let slot = CAPTURE
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            slot.as_ref().expect("running").samples.clone()
+            let capture = slot.as_ref().expect("running");
+            (capture.samples.clone(), capture.long_gaps.clone())
         };
         assert_eq!(samples, vec![16.0, 16.0], "the 200 ms pause is not a frame");
+        assert_eq!(gaps, vec![200.0], "and it is not lost either");
         let _ = finish();
+    }
+
+    /// A keystroke's wait is measured from the first key pressed inside the
+    /// frame, and it is never filtered however long it took: this is the number
+    /// that answers "did the burst delay what I typed".
+    #[test]
+    fn typing_latency_is_unfiltered_and_counts_from_the_first_key() {
+        let _guard = take_capture();
+        let _ = finish();
+        assert!(start("typing"));
+        let base = Instant::now();
+        assert!(tick(base));
+
+        // Two keys inside one frame: the wait starts at the first.
+        {
+            let mut slot = INPUT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            *slot = Some(base + Duration::from_millis(10));
+        }
+        assert!(tick(base + Duration::from_millis(40)));
+
+        // A quarter second of queue-burst work, while someone is typing.
+        {
+            let mut slot = INPUT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            *slot = Some(base + Duration::from_millis(50));
+        }
+        assert!(tick(base + Duration::from_millis(300)));
+
+        let latencies = {
+            let slot = CAPTURE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            slot.as_ref().expect("running").latencies.clone()
+        };
+        assert_eq!(latencies, vec![30.0, 250.0]);
+
+        let gap = {
+            let slot = CAPTURE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            slot.as_ref().expect("running").long_gaps.clone()
+        };
+        assert_eq!(gap, vec![260.0], "the stall the frame series drops");
+        let _ = finish();
+    }
+
+    /// A stamp left over from before the capture, or one from inside the warm-up
+    /// window, is not this capture's latency.
+    #[test]
+    fn input_before_the_capture_is_not_counted() {
+        let _guard = take_capture();
+        let _ = finish();
+        {
+            let mut slot = INPUT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            *slot = Some(Instant::now() - Duration::from_secs(3));
+        }
+        assert!(start("typing"), "start clears a stale stamp");
+        let base = Instant::now();
+        assert!(tick(base));
+        {
+            let mut slot = INPUT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            *slot = Some(base - Duration::from_millis(500));
+        }
+        assert!(tick(base + Duration::from_millis(16)));
+        let latencies = {
+            let slot = CAPTURE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            slot.as_ref().expect("running").latencies.clone()
+        };
+        assert!(latencies.is_empty());
+        let _ = finish();
+    }
+
+    #[test]
+    fn a_summary_reports_latency_and_the_longest_gap() {
+        let summary = summarize(
+            "typing",
+            &[16.0, 16.0],
+            &[],
+            &[12.0, 40.0, 250.0],
+            &[200.0, 260.0],
+            4.0,
+        )
+        .expect("samples");
+        assert_eq!(summary.latency_samples, 3);
+        assert_eq!(summary.latency_p95_ms, Some(250.0));
+        assert_eq!(summary.latency_max_ms, Some(250.0));
+        assert_eq!(summary.longest_gap_ms, Some(260.0));
+        assert!(summary.line().contains("key p95 250.0ms over 3 samples"));
+        assert!(summary.line().contains("longest gap 260.0ms"));
+
+        // A scroll-only capture has no keystroke to report, and the line must
+        // not imply a zero latency.
+        let scroll = summarize("scroll", &[16.0], &[], &[], &[], 1.0).expect("samples");
+        assert_eq!(scroll.latency_p95_ms, None);
+        assert!(!scroll.line().contains("key p95"));
     }
 
     #[test]
@@ -537,7 +764,7 @@ mod tests {
 
     #[test]
     fn an_empty_capture_is_not_a_zero() {
-        assert!(summarize("scroll", &[], &[], 2.0).is_none());
+        assert!(summarize("scroll", &[], &[], &[], &[], 2.0).is_none());
     }
 
     /// The auto-capture is a state machine over the run's lifecycle: start once

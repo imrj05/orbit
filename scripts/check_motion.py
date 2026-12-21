@@ -4,8 +4,8 @@
 `DESIGN.md` §Motion System ends with one rule: a surface picks a *motion
 primitive*, never a number. There are three:
 
-* `Motion` (`theme/tokens.rs`) — one-shot transitions: Instant / Interaction /
-  Layout / Travel, each with its easing and its Reduce Motion guard built in.
+* `Motion` (`theme/tokens.rs`) — one-shot transitions: Instant / HoverIn /
+  HoverOut / Interaction / Layout / Travel, each with its easing and its Reduce Motion guard built in.
 * `looping` (`theme/tokens.rs`) — the cadences for loops that report live state
   (spinner, shimmer, pulse, indeterminate progress). These are guarded by Reduce
   Motion at the call site, where the glyph stays and the motion drops.

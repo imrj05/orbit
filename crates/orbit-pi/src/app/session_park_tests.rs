@@ -207,6 +207,40 @@ fn unclaimed_running_session_parks_pending_and_rekeys(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn runtime_continue_restores_an_unlisted_parked_run(cx: &mut gpui::TestAppContext) {
+    let app = test_app(cx);
+    let fake = FakePi::start("runtime-continue");
+    let path = fake.dir.join("warm.jsonl");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.current_workspace = Some(fake.dir.clone());
+            let client = spawn_fake(app, &fake);
+            let pid = client.child_pid();
+            app.adopt_client(client);
+            app.current_session_path = Some(path.clone());
+            app.busy = true;
+            app.park_active_session();
+            app.current_session_path = None;
+            app.current_workspace = None;
+            app.busy = false;
+            app.settings_open = true;
+
+            app.continue_parked_session(&path, cx);
+
+            assert!(!app.settings_open);
+            assert_eq!(app.current_session_path.as_ref(), Some(&path));
+            assert_eq!(
+                app.current_workspace,
+                Some(sessions::canonical_workspace_path(&fake.dir))
+            );
+            assert_eq!(app.client.as_ref().unwrap().child_pid(), pid);
+            assert!(app.busy);
+            assert!(!app.lives.contains_key(&path));
+        });
+    });
+}
+
+#[gpui::test]
 fn missing_parked_session_stays_parked_and_shows_unavailable(cx: &mut gpui::TestAppContext) {
     let app = test_app(cx);
     let fake = FakePi::start("missing-warm");
@@ -223,6 +257,8 @@ fn missing_parked_session_stays_parked_and_shows_unavailable(cx: &mut gpui::Test
         let pid = client.child_pid();
         let stamp = app.mcp.fingerprint_for(Some(&session.cwd));
         app.park(session.path.clone(), ParkedSession {
+            workspace: None,
+            queue_images: Default::default(),
             client,
             #[cfg(target_os = "macos")]
             computer: None,
@@ -291,6 +327,8 @@ fn shortcut_switch_to_a_warm_session_keeps_the_running_process(cx: &mut gpui::Te
             app.park(
                 target_path.clone(),
                 ParkedSession {
+                    workspace: None,
+                    queue_images: Default::default(),
                     accounts: app.provider_accounts.selection(),
                     client: parked_target,
                     #[cfg(target_os = "macos")]
@@ -384,6 +422,8 @@ exec cat >/dev/null
             app.park(
                 target_path.clone(),
                 ParkedSession {
+                    workspace: None,
+                    queue_images: Default::default(),
                     accounts: app.provider_accounts.selection(),
                     client: parked_target,
                     #[cfg(target_os = "macos")]
@@ -546,6 +586,8 @@ fn cross_workspace_switch_back_resumes_the_running_session(cx: &mut gpui::TestAp
             app.park(
                 target_path.clone(),
                 ParkedSession {
+                    workspace: None,
+                    queue_images: Default::default(),
                     accounts: app.provider_accounts.selection(),
                     client: parked_target,
                     #[cfg(target_os = "macos")]
@@ -627,12 +669,15 @@ fn queued_messages_survive_a_switch_away_and_back(cx: &mut gpui::TestAppContext)
             app.current_session_path = Some(running_path.clone());
             app.busy = true;
             app.queue.follow_up.push("summarize when done".into());
+            app.queue_images.may_have_images = true;
 
             let parked_target = spawn_fake(app, &target);
             let stamp = app.mcp.fingerprint_for(Some(&target_session.cwd));
             app.park(
                 target_path.clone(),
                 ParkedSession {
+                    workspace: None,
+                    queue_images: Default::default(),
                     accounts: app.provider_accounts.selection(),
                     client: parked_target,
                     #[cfg(target_os = "macos")]
@@ -661,13 +706,20 @@ fn queued_messages_survive_a_switch_away_and_back(cx: &mut gpui::TestAppContext)
                 app.queue.is_empty(),
                 "the target shows its own (empty) queue"
             );
+            assert!(!app.queue_images.blocks_rebuild());
+            assert!(app.queued_transcript_rows(cx).is_none());
 
             app.switch_to_session(running_session.clone(), true, cx);
+            assert_eq!(
+                app.queued_transcript_rows(cx).unwrap().previews,
+                ["summarize when done"]
+            );
             assert_eq!(
                 app.queue.follow_up,
                 vec!["summarize when done".to_string()],
                 "the queued message returns with the session"
             );
+            assert!(app.queue_images.blocks_rebuild());
         });
     });
 }
@@ -713,12 +765,15 @@ exec cat >/dev/null
             app.current_session_path = Some(running_path.clone());
             app.busy = true;
             app.queue.follow_up.push("delivered while away".into());
+            app.queue_images.may_have_images = true;
 
             let parked_target = spawn_fake(app, &target);
             let stamp = app.mcp.fingerprint_for(Some(&target_session.cwd));
             app.park(
                 target_path.clone(),
                 ParkedSession {
+                    workspace: None,
+                    queue_images: Default::default(),
                     accounts: app.provider_accounts.selection(),
                     client: parked_target,
                     #[cfg(target_os = "macos")]
@@ -765,6 +820,7 @@ exec cat >/dev/null
                 app.queue.is_empty(),
                 "the delivered follow-up is not shown again on resume"
             );
+            assert!(!app.queue_images.blocks_rebuild());
         });
     });
 }

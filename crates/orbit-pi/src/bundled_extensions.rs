@@ -91,9 +91,8 @@ const REMOTE_WORKFLOW_FILES: [RemoteFile<'static>; 3] = [
     },
 ];
 
-/// The extensions a remote session loads besides the guard. Only the
-/// workflow scope: the title, quota and subagent extensions read and write
-/// state Orbit keeps on this Mac, so they stay local for now.
+/// Guard and workflow stay in the launch script. The larger, versioned
+/// bundle travels on stdin before the first RPC request.
 const REMOTE_EXTENSIONS: [RemoteExtension<'static>; 1] = [RemoteExtension {
     dir: "remote-workflow",
     files: &REMOTE_WORKFLOW_FILES,
@@ -126,8 +125,66 @@ const SUBAGENTS_FILES: &[(&str, &str)] = &[
     ("builtins.json", SUBAGENTS_BUILTINS_JSON),
 ];
 
+const TITLE_FILES: &[(&str, &str)] = &[("index.js", TITLE_INDEX_JS), ("title.js", TITLE_HELPERS_JS)];
+const QUOTA_FILES: &[(&str, &str)] = &[
+    ("index.js", QUOTA_INDEX_JS),
+    ("adapters.js", QUOTA_ADAPTERS_JS),
+];
+
+const REMOTE_ENTRY: &[RemoteFile<'static>] = &[
+    RemoteFile {
+        name: "index.js",
+        contents: include_str!("../../../contrib/orbit-remote-extension/index.mjs"),
+    },
+    RemoteFile {
+        name: "package.json",
+        contents: r#"{"type":"module"}"#,
+    },
+];
+
+/// Only embedded sources cross SSH. The loader supplies ESM scope for all
+/// three subdirectories; agent definitions and settings come from the host.
+fn remote_assets() -> anyhow::Result<(String, Vec<u8>)> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let files = &[
+        ("title", TITLE_FILES),
+        ("quota", QUOTA_FILES),
+        ("subagents", SUBAGENTS_FILES),
+    ];
+    let bytes = serde_json::to_vec(files)?;
+    // A cache namespace, not a security check: the installer also compares
+    // every byte if another launch has already published this version.
+    let mut version = DefaultHasher::new();
+    bytes.hash(&mut version);
+    for file in REMOTE_ENTRY {
+        file.contents.hash(&mut version);
+    }
+    Ok((format!("remote-bundle-v1-{:016x}", version.finish()), bytes))
+}
+
+fn remote_extensions(dir: &str) -> [RemoteExtension<'_>; 2] {
+    [
+        REMOTE_EXTENSIONS[0],
+        RemoteExtension {
+            dir,
+            files: REMOTE_ENTRY,
+        },
+    ]
+}
+
+fn with_asset_install(dir: &str, len: usize, launch: &str) -> String {
+    use orbit_rpc::remote::{node_on_path, shell_quote};
+    let install = include_str!("../../../contrib/orbit-remote-extension/install.cjs");
+    format!(
+        "set -eu\n{}node -e {} \"$HOME/.orbit-pi/{dir}\" {len}\n{launch}",
+        node_on_path(),
+        shell_quote(install),
+    )
+}
+
 /// The bundled extensions materialized on disk, kept for the process lifetime.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct BundledExtensions {
     /// The quota bridge's `index.js`; `None` when it could not be written
     /// (quota then depends on the `quota.*` RPC, as before).
@@ -393,13 +450,128 @@ impl BundledExtensions {
         if let Some(mode) = workflow {
             env.insert(0, ("ORBIT_WORKFLOW_MODE", mode));
         }
+        let (dir, assets) = remote_assets()?;
         let launch = RemoteLaunch {
             guard: &REMOTE_GUARD_FILES,
-            extensions: &REMOTE_EXTENSIONS,
+            extensions: &remote_extensions(&dir),
             env: &env,
             approve_project,
         };
-        PiClient::spawn_remote_with_bin("ssh", target, &launch, password)
+        let script = orbit_rpc::remote::launch_script(target, &launch)?;
+        let script = with_asset_install(&dir, assets.len(), &script);
+        PiClient::spawn_remote_with_script("ssh", target, &script, password, assets)
+    }
+
+    /// Start a durable agent owned by the host's supervisor, then attach an
+    /// SSH bridge. The bridge's exit does not stop the agent.
+    #[allow(clippy::too_many_arguments)]
+    ///
+    /// Experimental integration: the caller provides a matching supervisor
+    /// binary through ORBIT_SUPERVISOR_BINARY. No direct-SSH fallback happens
+    /// here; missing binaries or an unavailable supervisor are errors.
+    pub(crate) fn spawn_remote_supervised(
+        &self,
+        host: &crate::remote_hosts::RemoteHost,
+        target: &RemoteTarget,
+        password: Option<&str>,
+        workflow: Option<&str>,
+        approve_project: bool,
+        run_id: &str,
+        last_seq: u64,
+        start: bool,
+    ) -> anyhow::Result<PiClient> {
+        if self.guard.is_none() {
+            anyhow::bail!(
+                "Orbit's access guard is unavailable; refusing to start a remote session without it"
+            );
+        }
+        let askpass = match password {
+            Some(_) => Some(crate::remote_hosts::askpass_path()?),
+            None => None,
+        };
+        let password_for_start = askpass
+            .as_deref()
+            .zip(password)
+            .map(|(askpass, secret)| orbit_rpc::remote::SshPassword { askpass, secret });
+        let mut env = vec![
+            ("ORBIT_AUTH_PROFILE_ROUTES", "{}"),
+            ("ORBIT_MCP_SECRET_NAMES", "[]"),
+            (
+                "ORBIT_PROJECT_TRUST",
+                if approve_project { "1" } else { "0" },
+            ),
+        ];
+        if let Some(mode) = workflow {
+            env.insert(0, ("ORBIT_WORKFLOW_MODE", mode));
+        }
+        // A new run needs the supervisor installed and launched first: two
+        // SSH round trips that may take as long as the host is slow. They run
+        // on a thread of their own, never on the caller's (the UI) thread;
+        // the bridge opens at once and waits on the host for the run's socket.
+        let start_steps = match start {
+            true => {
+                // Fail at once, not from the start thread, when no helper is set.
+                if std::env::var_os("ORBIT_SUPERVISOR_BINARY").is_none() {
+                    anyhow::bail!("ORBIT_SUPERVISOR_BINARY is not set");
+                }
+                let (dir, assets) = remote_assets()?;
+                let launch = RemoteLaunch {
+                    guard: &REMOTE_GUARD_FILES,
+                    extensions: &remote_extensions(&dir),
+                    env: &env,
+                    approve_project,
+                };
+                let script = orbit_rpc::remote::supervisor_launch_script(target, &launch, run_id)?;
+                Some((with_asset_install(&dir, assets.len(), &script), assets))
+            }
+            false => None,
+        };
+        let script = orbit_rpc::remote::supervisor_bridge_script(run_id, start)?;
+        let args = orbit_rpc::remote::ssh_args(target, &script, password.is_some());
+        let attach = orbit_rpc::client::SupervisorAttach {
+            run_id: run_id.to_owned(),
+            workspace: std::path::PathBuf::from(&target.dir),
+            trust: approve_project,
+            last_seq,
+        };
+        let client =
+            PiClient::spawn_supervised_with_bin_and_password("ssh", &args, attach, password_for_start)?;
+        if let Some((script, assets)) = start_steps {
+            let failure = client
+                .start_failure()
+                .ok_or_else(|| anyhow::anyhow!("not a supervised transport"))?;
+            let host = host.clone();
+            let target = target.clone();
+            let password = password.map(str::to_owned);
+            std::thread::Builder::new()
+                .name("orbit-supervisor-start".into())
+                .spawn(move || {
+                    let outcome = crate::remote_hosts::supervisor_binary_from_env()
+                        .and_then(|binary| {
+                            crate::remote_hosts::install_supervisor(
+                                &host,
+                                password.as_deref(),
+                                &binary,
+                            )
+                            .map_err(|failure| format!("{failure:?}"))
+                        })
+                        .and_then(|()| {
+                            crate::remote_hosts::run_script_output(
+                                &target,
+                                &script,
+                                password.as_deref(),
+                                "",
+                                Some(&assets),
+                            )
+                            .map(drop)
+                            .map_err(|failure| format!("{failure:?}"))
+                        });
+                    if let Err(error) = outcome {
+                        failure.fail(error);
+                    }
+                })?;
+        }
+        Ok(client)
     }
 
     /// The installed bundled extension entry points, in load order.
@@ -465,14 +637,7 @@ fn computer_use_for_exe(exe: &Path, dev_helpers: Option<&Path>) -> Option<(PathB
 }
 
 fn install_quota_bridge() -> Option<PathBuf> {
-    install_extension(
-        &home_dir()?,
-        "quota-extension",
-        &[
-            ("index.js", QUOTA_INDEX_JS),
-            ("adapters.js", QUOTA_ADAPTERS_JS),
-        ],
-    )
+    install_extension(&home_dir()?, "quota-extension", QUOTA_FILES)
 }
 
 fn install_guard() -> Option<PathBuf> {
@@ -495,11 +660,7 @@ fn install_accounts_extension() -> Option<PathBuf> {
 }
 
 fn install_title_extension() -> Option<PathBuf> {
-    install_extension(
-        &home_dir()?,
-        "title-extension",
-        &[("index.js", TITLE_INDEX_JS), ("title.js", TITLE_HELPERS_JS)],
-    )
+    install_extension(&home_dir()?, "title-extension", TITLE_FILES)
 }
 
 fn install_suggestions_extension() -> Option<PathBuf> {
@@ -723,7 +884,8 @@ mod tests {
         assert!(extensions.guardrails_json().is_none());
         // A relative entry can't be matched against pi's provenance: no exemption.
         assert!(extensions.computer_use_entry().is_none());
-        let absolute = std::env::temp_dir().join("Orbit Computer Use.app/Contents/Resources/index.js");
+        let absolute =
+            std::env::temp_dir().join("Orbit Computer Use.app/Contents/Resources/index.js");
         let extensions = BundledExtensions {
             computer_use: Some((absolute.clone(), PathBuf::from("helper"))),
             ..Default::default()
@@ -786,22 +948,195 @@ mod tests {
             dir: "/srv/app".into(),
         };
         let env = [("ORBIT_WORKFLOW_MODE", "plan")];
-        let script = orbit_rpc::remote::launch_script(
-            &target,
-            &RemoteLaunch {
-                guard: &REMOTE_GUARD_FILES,
-                extensions: &REMOTE_EXTENSIONS,
-                env: &env,
-                approve_project: false,
-            },
-        )
-        .expect("the shipped files are valid heredocs");
-        assert!(
-            script.len() < 96 * 1024,
-            "launch script is {} bytes",
-            script.len()
-        );
-        assert!(script.contains("remote-workflow/index.js"));
+        let (dir, assets) = remote_assets().unwrap();
+        let launch = RemoteLaunch {
+            guard: &REMOTE_GUARD_FILES,
+            extensions: &remote_extensions(&dir),
+            env: &env,
+            approve_project: false,
+        };
+        for script in [
+            orbit_rpc::remote::launch_script(&target, &launch).unwrap(),
+            orbit_rpc::remote::supervisor_launch_script(&target, &launch, "test").unwrap(),
+        ] {
+            let script = with_asset_install(&dir, assets.len(), &script);
+            assert!(
+                script.len() < 96 * 1024,
+                "launch script is {} bytes",
+                script.len()
+            );
+            assert!(script.contains("remote-workflow/index.js"));
+            assert!(script.contains(&format!("{dir}/index.js")));
+            assert!(!script.contains(QUOTA_ADAPTERS_JS));
+            assert!(!script.contains(SUBAGENTS_RUN_JS));
+            assert!(!script.contains(TITLE_HELPERS_JS));
+        }
         assert!(WORKFLOW_PACKAGE_JSON.contains("\"type\": \"module\""));
+    }
+
+    #[test]
+    #[ignore = "requires ORBIT_TEST_SSH_HOST, ORBIT_TEST_SSH_DIR and ORBIT_SUPERVISOR_BINARY"]
+    fn live_supervised_agent_survives_the_ssh_bridge_and_stops_on_request() {
+        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+        let host = crate::remote_hosts::RemoteHost {
+            name: "supervised-test".into(),
+            ssh: std::env::var("ORBIT_TEST_SSH_HOST").unwrap(),
+            user: None,
+            port: None,
+            dir: std::env::var("ORBIT_TEST_SSH_DIR").unwrap(),
+            enabled: true,
+            local_dir: None,
+        };
+        let target = host.target().unwrap();
+        use orbit_rpc::remote::{self, shell_quote};
+        use std::process::Command;
+        // Install guard, settings, run files and helper only in a newly
+        // allocated private test home, never in the login account's home.
+        assert!(target.dir.starts_with("/tmp/orbit-opi"));
+        let home = shell_quote(&format!("{}/home", target.dir));
+        let args = |script: &str| {
+            let isolated = format!(
+                "set -eu\nexport PATH=\"$HOME/.pi/agent/bin:$HOME/.local/share/pi-node/current/bin:$PATH\"\nexport HOME={home}\nexport PI_CODING_AGENT_DIR=\"$HOME/.pi/agent\"\n{script}"
+            );
+            remote::ssh_args(&target, &isolated, false)
+        };
+        let binary =
+            std::fs::File::open(std::env::var_os("ORBIT_SUPERVISOR_BINARY").unwrap()).unwrap();
+        assert!(Command::new("ssh")
+            .args(args(&format!(
+                "mkdir -m 700 -- {home}\n{}",
+                remote::supervisor_install_script()
+            )))
+            .stdin(binary)
+            .status()
+            .unwrap()
+            .success());
+        // A real blocking RPC request without a model, tool call or provider
+        // credentials. The test answers only by cancelling after recovery.
+        let question = RemoteExtension {
+            dir: "test-question",
+            files: &[
+                RemoteFile {
+                    name: "package.json",
+                    contents: r#"{"type":"module"}"#,
+                },
+                RemoteFile {
+                    name: "index.js",
+                    contents: r#"
+export default function (pi) {
+  pi.on("session_start", (_, ctx) => {
+    setTimeout(async () => {
+      const answer = await ctx.ui.select("Recovery check", ["Do nothing"]);
+      ctx.ui.notify(answer === undefined ? "Cancelled" : "Answered");
+    }, 250);
+  });
+}
+"#,
+                },
+            ],
+        };
+        let launch = RemoteLaunch {
+            guard: &REMOTE_GUARD_FILES,
+            extensions: &[REMOTE_EXTENSIONS[0], question],
+            env: &[
+                ("ORBIT_PROJECT_TRUST", "0"),
+                ("ORBIT_AUTH_PROFILE_ROUTES", "{}"),
+                ("ORBIT_MCP_SECRET_NAMES", "[]"),
+            ],
+            approve_project: false,
+        };
+        let run_id = format!(
+            "live-{}-{:x}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        assert!(Command::new("ssh")
+            .args(args(
+                &remote::supervisor_launch_script(&target, &launch, &run_id).unwrap()
+            ))
+            .status()
+            .unwrap()
+            .success());
+        let bridge = || {
+            PiClient::spawn_supervised_with_bin(
+                "ssh",
+                &args(&remote::supervisor_bridge_script(&run_id, false).unwrap()),
+                orbit_rpc::client::SupervisorAttach {
+                    run_id: run_id.clone(),
+                    workspace: target.dir.clone().into(),
+                    trust: false,
+                    last_seq: 0,
+                },
+            )
+            .unwrap()
+        };
+        let client = bridge();
+        let response = client
+            .send_blocking(orbit_rpc::CommandBody::GetState, Duration::from_secs(20))
+            .unwrap();
+        assert!(matches!(
+            response,
+            orbit_rpc::Event::Response { success: true, .. }
+        ));
+        let first = client.supervisor_state().unwrap().session_id.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let request = loop {
+            if let orbit_rpc::Event::ExtensionUiRequest { id, value, .. } = client
+                .events()
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap()
+            {
+                if value["title"] == "Recovery check" {
+                    break id;
+                }
+            }
+        };
+        drop(client);
+        std::thread::sleep(Duration::from_secs(4));
+        let client = bridge();
+        let recovered = client
+            .recover_supervised(Some(&first), &false.into())
+            .unwrap();
+        assert_eq!(recovered.state["sessionId"], first);
+        assert!(recovered.messages["messages"].is_array());
+        assert_eq!(recovered.turn["requests"].as_array().unwrap().len(), 1);
+        assert_eq!(recovered.turn["requests"][0]["id"], request);
+        client.cancel_dialog(&request).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let orbit_rpc::Event::ExtensionUiRequest { method, value, .. } = client
+                .events()
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap()
+            {
+                if method == "notify" && value["message"] == "Cancelled" {
+                    break;
+                }
+            }
+        }
+        client.stop_supervised().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut exited = false;
+        while Instant::now() < deadline {
+            if let Ok(event) = client.events().recv_timeout(Duration::from_secs(1)) {
+                if matches!(event, orbit_rpc::Event::ProcessExited) {
+                    exited = true;
+                    break;
+                }
+            }
+        }
+        assert!(exited, "supervisor did not confirm the child exited");
+
+        assert!(Command::new("ssh")
+            .args(args(&format!(
+                "test ! -S \"$HOME/.orbit-pi/runs/{run_id}/supervisor.sock\""
+            )))
+            .status()
+            .unwrap()
+            .success());
     }
 }

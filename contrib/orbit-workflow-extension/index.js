@@ -67,6 +67,60 @@ function branchEntries(ctx) {
   }
 }
 
+/** The last line of `file`, read from its end: session files reach many MB. */
+function lastLine(file) {
+  const fd = fs.openSync(file, "r");
+  try {
+    let start = fs.fstatSync(fd).size;
+    let tail = Buffer.alloc(0);
+    while (start > 0) {
+      const chunk = Buffer.alloc(Math.min(start, Math.max(tail.length, 64 * 1024)));
+      start -= chunk.length;
+      fs.readSync(fd, chunk, 0, chunk.length, start);
+      tail = Buffer.concat([chunk, tail]);
+      // The final byte is the newline that ends the last line.
+      const newline = tail.lastIndexOf("\n", -2);
+      if (newline >= 0) return tail.toString("utf8", newline + 1).trim();
+    }
+    return tail.toString("utf8").trim();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Whether another pi process has written to this session since this one last
+ * did: the file ends in an entry this process has never seen.
+ *
+ * pi keeps the branch tip in memory and appends without reading the file, but
+ * opening a session takes the file's last line as the tip. So with a session
+ * open in two processes (two Orbit instances, say), an entry appended here
+ * would hang off the older tip and, as the new last line, hide the messages
+ * the other process wrote. A rewind is not that: the last line is still known.
+ *
+ * The quota extension carries the same check; each is installed on its own.
+ */
+export function sessionMovedOn(ctx) {
+  const manager = ctx?.sessionManager;
+  const file = manager?.getSessionFile?.();
+  if (!file) return false;
+  let line;
+  try {
+    line = lastLine(file);
+  } catch (error) {
+    // pi creates the file with the first reply; until then nobody else has it.
+    return error?.code !== "ENOENT";
+  }
+  if (!line) return false;
+  let entry;
+  try {
+    entry = JSON.parse(line);
+  } catch {
+    return true; // The other process is mid-write.
+  }
+  return entry.type !== "session" && !manager.getEntry(entry.id);
+}
+
 /** The newest custom entry of `customType` in `entries`, or `undefined`. */
 export function lastCustom(entries, customType) {
   for (let i = entries.length - 1; i >= 0; i -= 1) {
@@ -120,7 +174,43 @@ function appTools(pi) {
   return provenAppTools(tools, process.env.ORBIT_COMPUTER_USE_EXTENSION);
 }
 
+// Pi 1.10 sends system.toolsAdded to providers and records the model's raw
+// toolCall.arguments before validation. Decorate only the request: stock bash
+// accepts extra properties and still owns execution, settings and permissions.
+function describeBash(pi, messages) {
+  const bash = pi.getAllTools?.().find((tool) => tool.name === "bash");
+  if (bash?.sourceInfo?.source !== "builtin" || bash.sourceInfo.path !== "builtin:bash") return;
+  const schema = bash.parameters;
+  if (schema?.properties?.command?.type !== "string" || schema.properties.description ||
+      schema.additionalProperties !== undefined || schema.unevaluatedProperties !== undefined) return;
+
+  // Match the live declaration, not an earlier override on a resumed branch
+  // or a schema another context hook has already customized.
+  const signature = JSON.stringify(schema);
+  let changed = false;
+  const result = messages.map((message) => {
+    if (message.role !== "system" || !message.toolsAdded) return message;
+    const index = message.toolsAdded.findIndex((tool) => tool.name === "bash" &&
+      tool.description === bash.description && JSON.stringify(tool.parameters) === signature);
+    if (index < 0) return message;
+    const toolsAdded = message.toolsAdded.slice();
+    const tool = toolsAdded[index];
+    const description = {
+      type: "string",
+      description: "Briefly describe the purpose of this command in one short sentence. Omit secrets and do not repeat the command.",
+    };
+    toolsAdded[index] = {
+      ...tool,
+      parameters: { ...tool.parameters, properties: { ...tool.parameters.properties, description } },
+    };
+    changed = true;
+    return { ...message, toolsAdded };
+  });
+  if (changed) return { messages: result };
+}
+
 export default function activate(pi) {
+  pi.on("context_with_system", ({ messages }) => describeBash(pi, messages));
   let appliedMode = null;
   /**
    * Tool names this extension removed from the active set. Tracked across
@@ -141,8 +231,11 @@ export default function activate(pi) {
    * active, so `edit`/`write` are gone with nothing in memory to restore. The
    * session's own `orbit:workflow` entry says this extension took them away,
    * which is what lets Build put them back (issue #109).
+   *
+   * `record: false` applies the mode without writing that entry; the next call
+   * that may record it does.
    */
-  function applyMode(mode, entries) {
+  function applyMode(mode, entries, { record = true } = {}) {
     let current;
     try {
       current = pi.getActiveTools();
@@ -162,7 +255,7 @@ export default function activate(pi) {
     } catch {
       // A tool-set change is best-effort; the tool_call hook still blocks.
     }
-    if (mode !== appliedMode) {
+    if (record && mode !== appliedMode) {
       appliedMode = mode;
       try {
         pi.appendEntry(WORKFLOW_ENTRY_TYPE, { mode });
@@ -173,7 +266,12 @@ export default function activate(pi) {
   }
 
   pi.on("session_start", (_event, ctx) => {
-    applyMode(resolveMode(ctx, branchEntries(ctx)), branchEntries(ctx));
+    // Opening a session must not hide what another process is writing to it.
+    // A prompt sent from here branches the session itself, so the mode is
+    // recorded then, in `before_agent_start`.
+    applyMode(resolveMode(ctx, branchEntries(ctx)), branchEntries(ctx), {
+      record: !sessionMovedOn(ctx),
+    });
   });
 
   pi.on("before_agent_start", (_event, ctx) => {

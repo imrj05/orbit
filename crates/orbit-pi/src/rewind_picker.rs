@@ -15,6 +15,7 @@ use gpui::{
     ScrollHandle, SharedString, Styled, Subscription, Window,
 };
 
+use crate::motion::{Lift, LiftExt};
 use crate::composer::ComposerInput;
 use crate::rewind::{self, ForkPoint};
 use crate::theme::tokens::{list, picker, DynamicSpacing, TextSize};
@@ -22,8 +23,7 @@ use crate::theme::{self, Theme};
 use crate::ui::field::search_field;
 use crate::ui::popover::PopoverExt;
 use crate::ui::prelude::{
-    picker_entry, picker_header, picker_surface, working_folder_footer, ControlExt,
-    PressedRamp, StatefulControlExt,
+    picker_entry, picker_header, picker_surface, working_folder_footer, PressedRamp,
 };
 
 const CARD_W: f32 = 460.;
@@ -273,9 +273,9 @@ impl RewindPicker {
         .h(px(row_h(&theme)))
         .flex_none()
         .cursor_pointer()
+        .lift(&theme, Lift::wash(&theme))
+        .cursor(highlighted, theme.selected_wash())
         .pressed_state(&theme, PressedRamp::Wash)
-        .when(highlighted, |row| row.bg(theme.selected_wash()))
-        .when(!highlighted, |row| row.hover_state(&theme))
         // Pointer movement moves the highlight; a scroll sliding a row under a
         // stationary pointer must not hijack ↑/↓ navigation.
         .on_mouse_move(move |_, _, cx| {
@@ -379,7 +379,7 @@ impl Render for RewindPicker {
                             .items_center()
                             .text_size(list::SUB_HEADER_TEXT.px(&theme))
                             .text_color(theme.text_muted)
-                            .child(rows.len().to_string()),
+                            .child(crate::ui::text::number("rewind-count", rows.len().to_string())),
                     )
                 }),
             )
@@ -649,7 +649,7 @@ mod tests {
         });
         let viewport = cx.update(|window, _| window.viewport_size());
         let draw = |cx: &mut gpui::VisualTestContext| {
-            let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| entity.clone());
+            let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| entity.clone().into_element());
         };
         draw(cx); // The picker first appears while pi is loading.
         let points = (0..17)
@@ -693,7 +693,7 @@ mod tests {
         let viewport = cx.update(|window, _| window.viewport_size());
         let entity = cx.update(|_, cx| cx.new(|cx| picker(points(), cx)));
         let opened = entity.clone();
-        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| opened);
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| opened.into_element());
         assert!(
             cx.debug_bounds("rewind-card").is_some(),
             "the card draws inside the scrim"

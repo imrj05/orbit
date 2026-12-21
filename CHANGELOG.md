@@ -7,16 +7,189 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- **Orbit stays responsive while opening large workspaces.** File watching
-  starts in the background. The home directory and large trees use a
-  root-only workspace watch.
+### Added
 
-- **Orbit opens with the compositor’s window layout on Wayland.** This keeps
-  desktop gaps and borders visible on launch.
+- **Continue** opens a running or idle chat directly from Settings → Runtime → Parked processes.
 
-- **Wayland recovers from an out-of-date Vulkan swapchain.** Orbit retries the
-  current frame after rebuilding the swapchain, even when the window stays the
-  same size.
+- The session title bar now shows the project logo when available and trims transparent padding so icons appear at a consistent size.
+- Counts, percentages, standalone timers and costs roll as their values change. Live token rates, slider values and chart hover values stay instant, as do all values with Reduce Motion.
+
+- **Settings → Appearance → Time format** shows every time in Orbit on a 12-hour or 24-hour clock. **System**, the default, follows your computer.
+
+- Quick Open File (⌘O or Ctrl+O), folder depth controls and a clickable pinned parent path in Explorer ([#148](https://github.com/imrj05/orbit/issues/148)).
+
+- Queued follow-ups now appear at the end of the transcript until pi takes them. **Clear queue** removes all queued follow-ups and steering messages ([#145](https://github.com/imrj05/orbit/issues/145)).
+
+### Changed
+
+- Updated navigation, controls and tool icons to Hugeicons Stroke Rounded, retaining the custom New Session icon.
+- The composer’s Send plane folds into a Stop square and returns when the run ends. Reduce Motion skips the transition.
+- The `/`-command and `@`-file list takes the highlighted entry with `→` as well as Tab and Enter, and `→` in the empty composer takes the suggested next message the way Tab does. A plain `→` still moves the caret when there is nothing on offer, and modified arrows are untouched.
+
+- Long conversations scroll more smoothly in wide windows. The navigation rail now renders only the visible turns and a small buffer ([#149](https://github.com/imrj05/orbit/issues/149)).
+
+- The composer now stacks full-width cards for queued messages, permissions, questions, run status, errors and widgets. Requests for input sit closest to the editor.
+
+- Cards, thoughts and folded lines you open in the chat fade in together with their arrow instead of appearing all at once. They take their full height straight away, so nothing under them slides. Copying a code block now fades the copy icon into the tick, as copying tool output already did. Reduce Motion shows both at once.
+
+- The macOS install window has a new look: larger icons, a line saying to drag Orbit Pi to Applications, and soft color around the edges. It is now sharp on Retina displays.
+
+### Fixed
+
+- Orbit stays responsive while opening large workspaces. File watching starts in the background, and the home directory and very large trees watch only their top level.
+
+- On Wayland, Orbit opens with the compositor's window layout, keeping desktop gaps and borders visible.
+
+- A message you send keeps its line breaks. New lines, indentation and empty lines were joined into one paragraph in the chat, although pi always received them as typed. Extra empty lines are kept before code blocks, headings, lists, quotes and tables too.
+- Times no longer mix clocks: a message showed 14:05 while the card under the same answer showed 2:05 PM.
+
+## [0.2.29] - 2026-12-20
+
+### Changed
+
+- **Needs you** › **Running** shows a turning loader beside the number of running sessions, so you can see work is in progress even when those sessions are folded or scrolled out of view. It holds still with Reduce Motion on.
+- Terminal tabs look like browser tabs. The active tab is a rounded shape that curves into a band under the strip; the others are faded, with thin dividers between them, and show their close button when you point at them.
+- Follow-up suggestions appear as grey text inside the empty composer instead of a row of cut-off chips above it. Press Tab, or click the Tab key shown beside the text, to write the suggestion in, then edit or send it. Typing hides it, and Esc dismisses it. Orbit now asks the model for one suggestion, not three. Suggestions are still off until you turn on Settings → Agent → Follow-up suggestions.
+- Refresh buttons turn their own arrow while they work, instead of a separate loader appearing beside them or in their place. This covers Refresh on the Git page's **Actions** tab and on the Worktrees page, re-running failed checks, a server's refresh in the sidebar, testing an MCP server, updating a plugin and **Fetch models**.
+
+### Fixed
+
+- Orbit no longer keeps working, and taking more memory, while it sits idle on a very large folder such as your home directory. Every file written anywhere under the folder started a scan of the whole tree for the `@` menu and another for the Explorer, and slow scans piled up beside each other. The `@` menu now scans when you use it, one scan at a time, and a closed Explorer scans when you open it ([#228](https://github.com/imrj05/orbit/issues/228)).
+- A session open in two Orbit windows at once no longer loses its final answer when you reopen it. The window that wasn't running the chat kept adding provider quota and workflow mode entries to the session from where it had last read it, and pi reopens a session at its newest entry, so the answer written in between dropped out of the transcript. Those entries now wait until that window is up to date with the session. Sessions already affected get their missing messages back the next time you open them. Where the file can't show whether the messages were hidden by mistake or you went back on purpose, Orbit asks first. Nothing already in the session file is changed.
+
+## [0.2.28] - 2026-12-19
+
+### Added
+
+- Usage now pairs a spending trend with a cost breakdown by model, provider or workspace. See the average and peak on cost bars and inspect individual session costs below the chart.
+
+- The sidebar has a **Needs you** section, above its footer, listing sessions waiting on you, failed or finished runs you haven't opened, and running sessions across every project, each with a count. Clicking one lists just those sessions; clicking it again or pressing Esc gives the full list back. **Show Next Attention Queue** in the command palette steps through them from the keyboard. Counts come from the same status the session rows show.
+- Keyboard focus is now visible. A control that holds keyboard focus paints a 2px ring in `focus_ring`, through GPUI's `focus_visible`, so a pointer press paints nothing and geometry does not change. Buttons, icon buttons and the switch are covered; the ring is near-white (18:1 on the canvas) and clears WCAG 1.4.11's 3:1.
+
+### Changed
+
+- Buttons, rows, menus, tabs and header controls respond more smoothly. About 95 of them used to switch colour in a single frame; every hover now fades in over 100ms and out over 200ms, every click effect fades too, and icons and hidden row actions fade along with the button or row they belong to. Menus still follow the arrow keys without delay, and Reduce Motion still switches at once.
+- The port forwarding and server transfer dialogs and the enlarged computer view fade in like the other dialogs, and a notification you dismiss fades out instead of vanishing.
+- The sidebar's search, section and session rows line up. The search shortcut, the New project and sort buttons and each session's age end on one edge, where they used to stop at three; the search glass sits under the New session icon with its text on the same column, and a session's folder icon starts under its title. New session, search, the section label and the first row are one even step apart in every grouping, and the section's New project and sort icons are 16px.
+- Buttons no longer grow by a pixel or two when they become disabled.
+- A full-window wallpaper is dimmed evenly. The gap around the workspace card showed the picture at full brightness between the dimmed sidebar and card, so a bright wallpaper drew a glowing frame; the sidebar, the gap and the card now share one tint, in Settings too.
+- The sidebar and side-panel toggles have new, mirrored icons that show their state: the panel is filled while it is open and hollow while it is hidden.
+- The header row lines up. The window buttons, sidebar toggle, back and forward arrows and the page title share one centre line; the title sat 9px lower than the controls beside it once the workspace became an inset card. With the sidebar collapsed, the title also starts the same gap from the arrows as before the card, and the window buttons sit clear of the card's corner.
+- Icons are larger and one size across the app. Every button, menu, row and header now draws a 16px icon; most were 14px, and the Tabler drawings fill less of their box than the icons they replaced, so many had started to look small. Chevrons and compact buttons move from 12px to 14px and status marks from 10px to 12px. Button heights are unchanged. The same thing also wears the same icon: a failure is always the circled ✕ (the rounded square now only means stopped), and New session, Git, Worktrees and Issues match between the command palette and their own buttons and pages.
+- Wide **History** views now follow the Cape layout: a 480px commit list with an inset search field, functional **Author** and **Path** filter menus, 22px author avatars, day headings and dot-free metadata, beside a 936px commit card with a 20px title, readable message copy, **Copy hash** and **Open on GitHub** actions, compact facts, and 34px status-letter file rows.
+- Wide **Pull requests** views split the open item into **Conversation**, **Files** and **Checks** tabs with real counts, open on Checks when a check is failing, list failed checks first with their output excerpt, and pin the merge box beneath the scrolling content with the actual block state. The header keeps **Summarize**, **Review with agent** and **Checkout** together, and the list uses the compact Cape rows with the head branch and opening age. Narrow windows keep the continuous detail view.
+- Wide **Issues** views now put labels and assignees beside the discussion, keep the comment box in reach while scrolling, and show **Fix here** and **Work on issue** above the title.
+- The Git page's **Issues** and **Pull requests** tabs show the list and the open item as two cards, with the divider still draggable between them. Each row now reads title first, then the number and age — with the author for an issue, the branch for a pull request — then, for an issue, its labels and how many comments it has, and for a pull request, whether its checks passed and where its review stands. The list starts a little wider so its Label and New issue buttons keep their names.
+- On a wide window the Git page's **Stashes** tab is two cards: on the left, a form to stash your changes under an optional name, with or without untracked files, above the stashes with their branch and age; on the right, the selected stash with Drop, Apply and Pop, its files and line counts, and the open file's diff. Stashes on a remote host don't show their files yet.
+- The Git page's **Graph** tab is a table on one card: each commit is a single line with its lanes, refs and subject, then Author, Date and Hash columns under a header row. The All refs toggle sits at the end of the tab row.
+- On a wide window the Git page's **History** tab is two cards: the commits on the left, under Today, Yesterday and date labels, each with the author's avatar, short hash and age, and a search field above them that filters by commit message; the open commit on the right, under its hash, author, date and title, with its message, pull request, checks and files. A narrow window keeps the single list.
+- Git cards use solid fills on flat themes. Orbit dark uses warm primary actions and quieter unified diff colors. Graph highlights HEAD, and short History and Graph lists omit Load more.
+- The Git dropdown shows the signed-in GitHub login beside its avatar and groups repository and pull request controls below it.
+- Git opens with the sidebar hidden without changing the chat layout. The header shows the folder name, and the lists on Changes, History, Stashes, Issues, Pull requests and Actions use wider columns when space allows. Wide GitHub tabs put creation or refresh in the title bar. History search shares a row with All branches, Graph has wider metadata columns, and Stashes uses a switch for untracked files. On local tabs the branch, its ahead/behind count, **Fetch**, **Pull** and **Push** sit at the right of the top bar (Sync and Refresh moved into the "…" menu), and the tabs are plain text with a divider before the GitHub tabs. Stashes shows its count in the tab. On a wide window, **Changes** has a taller editor. The **…** menu holds the commit model picker and the option to include unstaged changes. With the sidebar and docks closed, Git uses the full window with a single 8px gutter around the cards. It uses two cards: on the left, the commit message card with Generate and a **Commit N files** button, then Staged and Changes listing each file's status, folder and line counts; on the right, the selected file's diff with separate old and new line numbers in Unified view, under a header with its counts, a Unified / Split switch and **Stage file** or **Unstage file**. A clean tree keeps both cards with sync or publish actions below the empty diff. Narrow windows keep the stacked view.
+- Interface icons are now [Tabler Icons](https://tabler.io/icons) (MIT) instead of HugeIcons, drawn at a 1.5px stroke so they keep the previous visual weight. File names are unchanged, so saved workspace marks carry over. The thinking levels have their own four-bar meter: unlit bars stay as faint tracks, so Off through Extra high light zero to four bars in one steady shape, Max swaps the top bar for a spark, and Auto shows the spark over faint bars. Provider marks, shell marks and file-type glyphs are unchanged.
+- Quieter chrome across the app (D32): region seams are fainter (7% ink in dark, 8% in light), search fields in the sidebar and every picker no longer have a rule under them, the composer's folder/branch row sits on the input without a divider, the sidebar's New session and New project controls have no fill until hovered (New session is a left-aligned row), and key hints use a lighter chip.
+- The sidebar has a new layout. It is 300px wide by default (still resizable down to 272px), every row is 32px tall, and project names, session titles and the New session label all start at the same edge. Project icons sit on a soft tile in their own colour. **New session** is now the first row, above search. **New project** and the sort and view menu moved to the **Projects** row. The disclosure arrow on a project row is now on the right, and **Needs you** sits on its own quiet panel. Nothing was added to or removed from the sidebar.
+- Quieter Work in picker and Settings (D32): the Work in picker drops its "Work in" title (the chip already says it), its rows sit at normal weight with only the place in force and the highlight in medium, and "Experimental" is plain text instead of a pill. Settings groups and the rules between their rows use the quieter divider, and the line above the version in the Settings nav is gone.
+- The workspace is one rounded card. The top bar, the chat or page, the docked terminal and the right dock now sit in a single 12px card with a 1px outline, inset 8px from the window and from the sidebar. The sidebar is no longer a box: it sits flat on the window canvas with no edge line (its resize handle sits on the card's left edge and lights that edge only under the pointer, and its footer drops its own grey fill for a divider inset to the text margin). Settings takes the same layout: its nav column sits flat on the canvas, and each section opens in the same rounded, outlined card, and the card stands one step lighter on `surface`. Whichever pane reaches a bottom corner rounds its own background there, so opening the terminal, a dock or a page moves a divider inside the card and never changes its outline.
+- Standard buttons and input fields now take an 8px corner, so the control ramp sits on one 4px grid (4 / 6 / 8 / 12 / 16). `Radius::Large` was 9px. Nothing else re-keys: panels (12px), dialogs (16px) and the chat composer each resolve from their own token.
+- The chat composer's corner is now 16px (was 12px), a step rounder than the panel it floats in.
+- The sidebar footer reads like a status line: **Today $7.71 · 26.4M** (today's cost and tokens from pi's own request records; it opens Usage) on the left, Git and Settings on the right, and no divider. The Usage icon is gone from the footer; the spend line opens the page. While pi is offline or reconnecting, or before today's sessions have been read, the left side shows the runtime status as before. Only session files written today are read for it, so it appears without opening Usage and without scanning a large store.
+- The default dark palette, **Orbit**, moves from near-black to graphite, with the workspace card set darker into the window instead of floating a hair above it. The canvas and sidebar are `#232325`, the card `#18181A`, the composer and nested wells `#1D1D1F`, and the card's outline a step lighter than both. Ink is quieter than near-white (`#EDEDEF` body, `#C2C1C6` secondary, `#A5A4A9` muted), hover and pressed are `#2D2D30` and `#353538`, the text-selection wash is `#523E35`, and code blocks sit on `#141416`. The ember accent stays `#E2795B`; link ink lifts to `#EE9A83` so it still reads 4.5:1 on the selection wash, and status colours lift a step for the lighter canvas. Every palette contrast floor holds.
+- Cards, buttons, inputs and the composer now paint a 0.2px frame (`FRAME_WIDTH`), while region seams, pane edges and dividers stay 1px and cards gain a soft contact shadow (`Theme::card_shadow`), two layers, so a card lifts off the near-black page. 0.2px is below one device pixel at 2x, so it needs a vendored gpui patch: upstream clamps every non-zero stroke up to a whole device pixel, which made 0.2px and 0.5px the same line. `snap_border_widths` now keeps the fractional width and both quad shaders paint it as partial coverage; layout still snaps, so only the painted ring is sub-pixel. Light palettes are unchanged.
+
+### Fixed
+
+- **Orbit no longer walks pi's entire session store at launch.** On a large store that background scan read every session file and kept a parsed copy of each, so the process could grow from hundreds of megabytes to over a gigabyte while the user sat idle in one chat, with sustained disk reads and CPU ([#228](https://github.com/imrj05/orbit/issues/228)). The Usage page now scans when it is first opened. The sidebar's spend line no longer needs that index: it reads only the session files written today, then only the lines added to them, and keeps nothing but the totals.
+- **Project icons are found the way the project itself describes them, not from a list of paths that happen to work on one machine.** The sidebar header and the new-task folder field now read the icon a web app declares — `<link rel="icon">` in `index.html`, or in the root component a framework generates it from (Remix's `app/root.tsx`, TanStack Start's `src/routes/__root.tsx`) — and resolve it the way the dev server would, through `public/`, the project root and a nested root's own `public/`. Xcode's `AppIcon.appiconset`, Android's `mipmap-*` launcher icon and Tauri's or Electron's icon directory are read from the toolchain's own convention, and only then do conventional folders and names apply. If none of those settles it, a bounded walk (four levels, gitignored and vendored trees pruned, nested repositories left alone) looks for any mark-named image in the project. Candidates are ranked by shape rather than name, so a square icon beats a wide wordmark letterboxing into the square slot and a 512px icon beats a 16px favicon. `.ico` favicons decode and display, and an app whose only artwork is a macOS `AppIcon.icns` shows the largest PNG frame inside it. `.orbit-pi/icon.*` still pins a mark for one project.
+
+- A new session can no longer be filed under the previous one. A context reading still on its way from the old session could claim the new task's place, leaving it attached to the old session file.
+- The Git page shows the right files for each stash. Two unnamed stashes made on the same commit could show each other's files after one was popped or dropped, and the old project's stashes could stay on screen after switching folders.
+- Staging part of a file keeps the copy you were reading. When the diff reloaded, the Git page jumped from **Changes** back to **Staged** for a file listed in both.
+- **Fix with agent** checks again before it opens a draft. If you switched project or branch while the logs were being read, it stops, and for a branch change says which branch to check out.
+- Switching folders and starting Orbit no longer wait for the project icon search. It runs in the background, and icon files over 4 MB are skipped without being read.
+- The **Author** and **Path** filters in Git History work from the keyboard: Enter or an arrow opens the menu, the arrows move through it, and Escape closes it and leaves you on the button.
+- The chosen row stays highlighted in the Git page's file list, the server clone dialog and the provider and key pickers.
+- Nothing moves when the keyboard focus ring appears. The ring's second pixel is now painted inside the control instead of widening its border.
+- Sync, Fetch, Pull, Merge and Rebase on the Git page no longer wait for Git's automatic repository cleanup. Git for Windows runs it in the foreground after a fetch, which could hold the action open long after the fetch was done; Orbit now runs it in the background afterwards. The top bar also says which step is running (Fetching…, Pulling…, Pushing…) ([#231](https://github.com/imrj05/orbit/issues/231)).
+- The Git page's **Changes** view and the Review pane open quickly in large repositories. Every worktree snapshot used to read and hash every tracked file, which took over a minute in a 56,000-file repository with two edits. Snapshots now reuse the file stats Git has already cached and read only files that changed. Turn checkpoints use the same snapshot, so they are faster too ([#231](https://github.com/imrj05/orbit/issues/231)).
+- Orbit no longer aborts while a screen reader (or any accessibility client) is attached and the Git page's **Issues** or **Pull requests** tab is open. Every Markdown document on those pages — the description, each comment, each review — was built with the same hardcoded element ids, so with accessibility on, GPUI rejected the second document's nodes as duplicates ("Duplicate a11y node id") and the process died. Each document now names itself.
+- Settings → **Skills** and **Subagents** no longer show a square corner at the card's top-left and bottom-left. The list column on those pages runs the card's full height; it now rounds those corners itself, concentric with the card's outline.
+- Two icons are redrawn to match the rest of the set (HugeIcons stroke-rounded, 1.5px): the command palette's **Stop run** is an outlined circle instead of a solid disc that read three times heavier than its neighbours, and **Expand all** mirrors **Collapse all** (arrows leaving a dashed line) instead of two solid triangles.
+- On the new-task page the Work in menu opens below its chip, right-aligned with it, instead of rising from the composer's header to the top of the window. In a session, where the chip sits in the status row under the composer, it still opens upward.
+- **New session** opens the composer without waiting for pi. You can type during startup without risking a send to the previous conversation.
+- The folder picker's "Choose folder…" row is a single-line menu row again, at the same height as the branch picker's footer action, instead of a tall, mostly empty block sized for two-line folder rows. It brightens with the highlight like the folder rows and truncates a long translation.
+- File and folder names in the Explorer (and the side pane's file tree, which shares its rows) are now 14px, the same as the sidebar's session titles and the transcript, instead of 12px; the Explorer's filter box matches. Secondary details (folder prefixes, git status letters, the header path and the file count) stay small.
+- The composer no longer has a drop shadow or a stronger dark-mode outline: its edge is the workspace card's own hairline, lit with the accent only during a file drag. The Git panel's commit box, which mirrors the composer, loses its shadow too.
+- Session pages no longer paint any background shading: the accent gradient at the top and the neutral lift under the composer are both gone, so the top bar, the transcript and the scroll fade above the composer all sit on one plain card fill. Wallpapers and their artwork effects are unchanged.
+- Scrolling a chat no longer shows a lighter band, like a drop shadow, above the composer. The transcript's bottom fade (and the rail's edge fades) ended on the window background instead of the workspace card's fill; they now end on the card's own colour, with or without a wallpaper.
+- The new-task page is plain when no wallpaper is set: the dot field and the OP monogram are gone, and nothing animates behind the composer. The field remains only as a picture's artwork effect, and the empty wallpaper preview in Settings is plain to match.
+- The new-task page's dot field now paints on the workspace card's own fill instead of the window canvas, so the top bar and the page below it read as one surface rather than two bands of different grey.
+- Editing or promoting a queued message no longer silently drops screenshots from other messages. Orbit leaves the queue untouched when it cannot safely replay attachments.
+- Finishing a turn no longer scans the session directory on the UI thread. The sidebar keeps its existing list while the background refresh runs.
+
+## [0.2.27] - 2026-12-15
+
+- Settings → About now shows a filled star when Orbit is starred and asks before removing it.
+
+### Added
+
+- Remote sessions now load Orbit's auto-title, quota and subagent extensions on the server. A versioned bundle crosses SSH on stdin before the first RPC request, so the launch script stays within its size budget, and the subagent tool uses the host's own agent definitions.
+- A remote session now opens the same Git panel as a local one: identical Changes tab, per-file staged/unstaged rows with git's counts, file actions, discard, commit bar and Review diff, all sourced from the host with the host named in the header. History, graph, stashes and the GitHub tabs say they are not on the host checkout yet instead of showing this Mac's repository. History with its filters and commit detail, the Graph, and stash list/push/apply/pop/drop are host-backed as well. The GitHub tabs say they are not on the host checkout yet. The remote Git card is gone.
+- The remote Git page can now stage selected paths, commit with the message on stdin, and push the host branch fast-forward-only. It names the target branch and remote before writing, refuses a moved branch/HEAD, nothing staged or a missing remote, reports failing hooks and rejected pushes, refreshes after success, and never runs a local Git command. Merge, rebase and force-push are not offered.
+- Remote host cards now offer **Transfer local changes…**: a preview of the branch, local-only commits and selected working files (secret-looking and ignored files excluded by default), then a git bundle + binary patch + selected-file transfer over ssh stdin. Dirty, wrong-branch or diverged host checkouts are refused; failed patches/copies roll back to the pre-transfer HEAD, and fresh checkouts only move into place after success.
+- Non-image attachments on a remote session now open a destination/size confirmation, then upload over SSH stdin into a private per-session directory with collision-safe names and bounded size. Chips show upload state, cancel/removal kills the transfer and cleans up completed host files, and prompts include only completed host paths. Image attachments are unchanged.
+- Windows now supports the same key-first SSH password flow as macOS and Linux. Orbit re-enters its own executable as the native ssh-askpass helper, reading the one-shot secret from the ssh child's environment only; the helper refuses host-trust and key-passphrase prompts so passwords and host trust stay separate.
+- Remote hosts can manage loopback SSH port forwards in Settings: add a remote/local port pair, see conflicts and failures, open the local preview and close a forward explicitly. Forwards are dedicated SSH processes and stop on Close or host removal.
+- When remote shell output reports a loopback dev-server port, Orbit offers a Preview chip and row without starting anything. Only an explicit confirmation starts the forward and opens Orbit's own `http://127.0.0.1:<local>/` URL; arbitrary printed URLs are never opened.
+- Settings → Permissions, Skills, Plugins and MCP now name the machine they describe. A host page shows that host's own rules, skills, packages and MCP servers read-only over SSH, and never substitutes local state.
+- Permissions can import this Mac's rules into a host. A preview shows what would be added, existing host rules are preserved, the write is validated on the host and read back, and Cancel changes nothing.
+- Remote session rows now offer Pin, Rename, Archive and confirmed Delete. Preferences stay in Orbit's own per-account history file; deletion targets only the host's session store and is refused while the session has a live or unknown agent.
+- Settings → Remote hosts lists a host's detached agents as Running, Disconnected, Stopped or Unknown, with Reattach, Disconnect and an explicit Stop. Disconnecting drops only the SSH bridge; a persisted run Orbit cannot probe stays Unknown.
+- Trust a new SSH host from Orbit: the fingerprint (algorithm and SHA256 hash) is shown in a confirmation card, and only explicit approval saves the key. Changed keys remain blocked with distinct recovery guidance, and Cancel leaves `known_hosts` unchanged.
+
+- Experimental durable remote agents: an owner-only Unix-socket supervisor can keep a guarded pi process alive when SSH drops, with bounded replay, command deduplication and explicit stop. This is opt-in via `ORBIT_SUPERVISED_REMOTE=1` and `ORBIT_SUPERVISOR_BINARY`.
+- Supervised SSH sessions now retry dropped connections with a visible attempt count and a Cancel button. Reopening a known session after restarting Orbit restores the live turn, queue and outstanding approvals without resending prompts or answering on your behalf.
+- Test connection now checks pi compatibility, Git, folder permissions and available space over SSH. It suggests fixes without displaying raw command output.
+- Keep remote session titles in the sidebar across restarts. Cached rows stay marked while offline, and reconnecting refreshes them. Host headers show the last successful SSH refresh duration or a connection problem.
+- Browse an SSH session’s files in Explorer, preview them read-only and use `@` to mention paths from the same remote folder.
+- Review remote changes over SSH. Staged and unstaged changes appear separately, with untracked files, binary markers and a partial indicator for large diffs.
+- Open an SSH terminal in the active remote session’s directory from the host chip or command palette. Restart reconnects to that tab’s original host and folder.
+
+### Changed
+
+- Remote sessions and Git, model and sidebar refreshes now reuse eligible key-authenticated SSH connections on macOS and Linux, avoiding repeated handshakes.
+
+- Refined press, hover, navigation, popup and command feedback. The model picker responds to deliberate pointer movement immediately, and stationary toasts no longer request continuous animation frames.
+
+- Restored the sidebar selection highlight with reduced motion and improved visibility of disabled skills, oversized file paths and transcript navigation marks.
+
+- Wide Markdown tables in the transcript now wrap their cells to fit the chat instead of running off the side; a table only scrolls sideways once its columns reach their minimum width.
+
+- Unified shortcut keycaps in Settings and command search, refreshed credential notices and standardized badge colors.
+
+- Improved text selection in search, settings, the file editor and terminal. Links keep their readable color on hover, and editor line numbers and menu descriptions use theme text colors.
+
+- Sidebar prompt previews stand out from idle session metadata, and closed panel icons are quieter in the header.
+
+- Softened completed replies in dark themes and made expanded activity summaries and file read ranges easier to scan, without changing wallpaper views.
+- Made decision prompts in the composer, sidebar dates, expanded thought labels and tool card headings easier to distinguish from nearby details.
+- Strengthened the composer outline and open-session highlight on opaque dark surfaces without changing light or wallpaper treatments.
+- Made dividers adapt to their surface, strengthened secondary text in Paper, Flexoki Light and Operational, and separated cards from popovers in Darker, Carbon and Cobalt.
+- Balanced selected rows between hover and press across themes, softened custom accent transitions between button states, and added a fine contact shadow under menus and dialogs.
+
+- Consecutive shell commands now share a panel with purpose captions. Expand a row to see the command and formatted output. Hover or Tab for raw output and copy actions. Long logs show both ends and failed commands no longer flag ordinary output as an error.
+
+- Migrated Orbit to GPUI 0.3.0 and its separate platform crate (#219). Source
+  builds now use Rust 1.100.1. This update preserves existing UI behavior;
+  adoption of new GPUI features is deferred.
+
+### Fixed
+
+- Remote Git: Commit no longer needs a remote and works for the first commit on an unborn branch; Commit and push pushes the commit it just made; a late reply for one project folder no longer lands on another folder on the same SSH account; renamed files use their new path; Discard keeps a name with spaces or glob characters as one path; Generate and blank-message Commit explain that host message generation is not available instead of doing nothing.
+- Transfer local changes refuses a payload when the local branch or HEAD moved since the preview and reads the preview again, a dirty-check no longer depends on the host's `status.showUntrackedFiles`, and a rollback removes only files the transfer created.
+- Importing permissions into a host refuses to overwrite a rules file that changed since the preview, and a malformed host rules file now keeps Import disabled.
+- Deleting a remote session is refused while it is open or a detached or unknown agent still uses it; Stop on a detached agent keeps the run until the host confirms the exit; an approval answered as the SSH bridge drops still reaches pi.
+- Starting a durable remote agent, saving remote session preferences and probing a port forward no longer block the window on SSH or network I/O.
 
 ## [0.2.26] - 2026-12-13
 
@@ -3819,7 +3992,7 @@ not asked on every turn.
 - In-transcript find (⌘F) and a full-window image lightbox.
 - Native macOS app bundle, Developer-ID signed and notarizable.
 
-[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.26...HEAD
+[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.29...HEAD
 [0.0.1]: https://github.com/imrj05/orbit/releases/tag/v0.0.1
 [0.0.2]: https://github.com/imrj05/orbit/releases/tag/v0.0.2
 [0.0.3]: https://github.com/imrj05/orbit/releases/tag/v0.0.3
@@ -3866,3 +4039,6 @@ not asked on every turn.
 [0.2.24]: https://github.com/imrj05/orbit/releases/tag/v0.2.24
 [0.2.25]: https://github.com/imrj05/orbit/releases/tag/v0.2.25
 [0.2.26]: https://github.com/imrj05/orbit/releases/tag/v0.2.26
+[0.2.27]: https://github.com/imrj05/orbit/releases/tag/v0.2.27
+[0.2.28]: https://github.com/imrj05/orbit/releases/tag/v0.2.28
+[0.2.29]: https://github.com/imrj05/orbit/releases/tag/v0.2.29

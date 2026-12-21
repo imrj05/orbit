@@ -75,6 +75,72 @@ function fakeCtx(sessionId = "s1", branch = [], entries = branch) {
   };
 }
 
+function stockBash() {
+  return {
+    name: "bash",
+    description: "Execute a bash command",
+    sourceInfo: { source: "builtin", path: "builtin:bash" },
+    parameters: {
+      type: "object",
+      required: ["command"],
+      properties: { command: { type: "string" }, timeout: { type: "number" } },
+    },
+  };
+}
+
+test("only the outgoing stock bash declaration gains an optional purpose", () => {
+  const pi = fakePi();
+  const bash = stockBash();
+  pi.getAllTools = () => [bash];
+  activate(pi);
+  const { name, description, parameters } = bash;
+  const declaration = { name, description, parameters };
+  const messages = [
+    { role: "system", toolsAdded: [{ name: "read" }, declaration] },
+    { role: "assistant", content: [{ type: "toolCall", name, arguments: { command: "pwd" } }] },
+    { role: "system", toolsRemoved: [{ name }] },
+    { role: "system", toolsAdded: [structuredClone(declaration)] },
+  ];
+  const original = structuredClone(messages);
+  const result = pi.fire("context_with_system", { messages });
+  assert.deepEqual(messages, original);
+  assert.equal(result.messages[1], messages[1]);
+  assert.equal(result.messages[2], messages[2]);
+  assert.equal(result.messages[0].toolsAdded[0], messages[0].toolsAdded[0]);
+  for (const index of [0, 3]) {
+    const schema = result.messages[index].toolsAdded.at(-1).parameters;
+    assert.equal(schema.properties.description.type, "string");
+    assert.match(schema.properties.description.description, /purpose/);
+    assert.deepEqual(schema.required, ["command"]);
+    assert.deepEqual(schema.properties.timeout, parameters.properties.timeout);
+  }
+  assert.equal(pi.fire("context_with_system", result), undefined);
+  writeStore({ s1: "plan" });
+  const input = { command: "rm file", description: "List files" };
+  assert.equal(pi.fire("tool_call", { toolName: name, input }, fakeCtx()).block, true);
+});
+
+test("rechecks ownership each request and leaves absent, overridden or incompatible bash alone", () => {
+  const pi = fakePi();
+  activate(pi);
+  const bash = stockBash();
+  const event = { messages: [{ role: "system", toolsAdded: [bash] }] };
+  for (const sourceInfo of [undefined, { source: "sdk" }, { source: "builtin", path: "builtin:mcp" },
+    { source: "local", path: "builtin:bash" }]) {
+    pi.getAllTools = () => [{ ...bash, sourceInfo }];
+    assert.equal(pi.fire("context_with_system", event), undefined);
+  }
+  pi.getAllTools = () => [bash];
+  assert.equal(pi.fire("context_with_system", { messages: [{ role: "system" }] }), undefined);
+  const override = { ...bash, description: "Remote shell" };
+  assert.equal(pi.fire("context_with_system", { messages: [{ role: "system", toolsAdded: [override] }] }), undefined);
+  bash.parameters.additionalProperties = false;
+  assert.equal(pi.fire("context_with_system", event), undefined);
+  delete bash.parameters.additionalProperties;
+  bash.parameters.properties.description = { type: "number" };
+  assert.equal(pi.fire("context_with_system", event), undefined);
+});
+
 test("plan mode disables write tools on session start", async () => {
   writeStore({ s1: "plan" });
   const pi = fakePi();
@@ -353,4 +419,58 @@ test("a foreign App_Screenshot beside Orbit's app_screenshot is blocked in Plan"
     if (saved === undefined) delete process.env.ORBIT_COMPUTER_USE_EXTENSION;
     else process.env.ORBIT_COMPUTER_USE_EXTENSION = saved;
   }
+});
+
+/** pi's session manager as far as the tree goes: an in-memory leaf over an
+ *  append-only file whose last line becomes the leaf when it is opened. */
+function openSession(file) {
+  const entries = fs.readFileSync(file, "utf8").trim().split("\n").map(JSON.parse)
+    .filter((entry) => entry.type !== "session");
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  let leafId = entries.at(-1)?.id ?? null;
+  return {
+    getSessionId: () => "s1",
+    getSessionFile: () => file,
+    getEntry: (id) => byId.get(id),
+    append(entry) {
+      const id = `e${fs.readFileSync(file, "utf8").split("\n").length}`;
+      const full = { ...entry, id, parentId: leafId };
+      byId.set(id, full);
+      leafId = id;
+      fs.appendFileSync(file, `${JSON.stringify(full)}\n`);
+    },
+    getBranch() {
+      const out = [];
+      for (let entry = byId.get(leafId); entry; entry = byId.get(entry.parentId)) out.unshift(entry);
+      return out;
+    },
+  };
+}
+
+test("a process that opened a running session records its mode without hiding the answer", () => {
+  writeStore({ s1: "plan" });
+  const file = path.join(home, "session.jsonl");
+  fs.writeFileSync(file, '{"type":"session","id":"s1"}\n');
+  const first = openSession(file);
+  first.append({ type: "message", message: { role: "user", content: "question" } });
+  const second = openSession(file);
+  // The run finishes while the second process is still booting.
+  first.append({ type: "message", message: { role: "assistant", content: "final answer" } });
+
+  const pi = fakePi();
+  pi.appendEntry = (customType, data) => second.append({ type: "custom", customType, data });
+  activate(pi);
+  const ctx = { hasUI: true, sessionManager: second };
+  pi.fire("session_start", {}, ctx);
+
+  const texts = openSession(file).getBranch().map((entry) => entry.message?.content);
+  assert.deepEqual(texts, ["question", "final answer"]);
+  assert.deepEqual(pi.state.tools, ["read", "bash", "grep"], "Plan still applies");
+
+  // A prompt sent here branches the session anyway, so the mode is recorded
+  // with it: a resumed session must still know it was scoped read-only.
+  pi.fire("before_agent_start", {}, ctx);
+  pi.fire("before_agent_start", {}, ctx);
+  const modes = second.getBranch().filter((entry) => entry.customType === "orbit:workflow");
+  assert.deepEqual(modes.map((entry) => entry.data.mode), ["plan"]);
 });

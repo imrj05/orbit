@@ -8,8 +8,7 @@
 //! over [`MAX_FILE_BYTES`] is reported as such — never dumped lossily at the
 //! user or read into memory unbounded. Code and plain-text files open in an
 //! editable [`ComposerInput`] with syntax highlighting; edits autosave back to
-//! disk (debounced, atomic). Markdown, images, binary, and oversized files stay
-//! read-only.
+//! disk (debounced, atomic). Remote previews always stay read-only.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -20,7 +19,7 @@ use gpui::{
     div, img, prelude::*, px, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable,
     Font, FontFeatures, FontStyle, FontWeight, Hsla, Image, ImageFormat, ImageSource,
     ListAlignment, ListState, ObjectFit, Pixels, Render, ScrollHandle, StyledText, Subscription, TextRun,
-    Timer, Window,
+    Window,
 };
 
 use crate::ui::button::{Button, ButtonVariant};
@@ -93,11 +92,32 @@ pub enum Mode {
     TooLarge,
 }
 
+/// A host's relative filename is display data, never a local filesystem path.
+#[derive(Clone, Debug)]
+enum FileSource {
+    Local(PathBuf),
+    Remote(String), // configured host name
+}
+
+impl FileSource {
+    fn local_path(&self) -> Option<&Path> {
+        match self {
+            Self::Local(path) => Some(path),
+            Self::Remote(_) => None,
+        }
+    }
+
+    fn under(&self, prefix: &Path) -> bool {
+        self.local_path()
+            .is_some_and(|path| path.starts_with(prefix))
+    }
+}
+
 /// A file ready to paint. `lines`/`tokens` are empty for the modes that do not
 /// render text.
 #[derive(Clone, Debug)]
 pub struct FileContent {
-    pub path: PathBuf,
+    source: FileSource,
     /// Workspace-relative path for the header, when known.
     pub display: String,
     pub mode: Mode,
@@ -124,15 +144,16 @@ impl FileContent {
     /// read-only body. Truncated and lossy files stay read-only: writing their
     /// in-memory text back would destroy the bytes the viewer never held.
     pub fn editable(&self) -> bool {
-        self.error.is_none()
+        self.source.local_path().is_some()
+            && self.error.is_none()
             && !self.truncated
             && !self.lossy
             && matches!(self.mode, Mode::Code { .. } | Mode::Text | Mode::Markdown)
     }
 
-    fn failed(path: PathBuf, display: String, error: impl Into<String>) -> Self {
+    fn failed(source: FileSource, display: String, error: String) -> Self {
         Self {
-            path,
+            source,
             display,
             mode: Mode::Text,
             text: String::new(),
@@ -142,7 +163,7 @@ impl FileContent {
             bytes: 0,
             truncated: false,
             lossy: false,
-            error: Some(error.into()),
+            error: Some(error),
         }
     }
 
@@ -155,19 +176,38 @@ impl FileContent {
 /// [`FileContent`] carrying [`FileContent::error`], so the viewer always has
 /// something honest to render.
 pub fn load(path: &Path, display: impl Into<String>) -> FileContent {
-    let display = display.into();
-    let metadata = match std::fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) => return FileContent::failed(path.to_path_buf(), display, error.to_string()),
-    };
-    if metadata.is_dir() {
-        return FileContent::failed(path.to_path_buf(), display, "not a file");
-    }
+    decode(
+        FileSource::Local(path.to_owned()),
+        display.into(),
+        read_local(path),
+    )
+}
 
+fn read_local(path: &Path) -> Result<(u64, Vec<u8>), String> {
+    let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
+    if metadata.is_dir() {
+        return Err("not a file".into());
+    }
     let bytes = metadata.len();
     if bytes > MAX_FILE_BYTES {
+        return Ok((bytes, Vec::new()));
+    }
+    let raw = std::fs::read(path).map_err(|_| "could not read file".to_string())?;
+    Ok((bytes, raw))
+}
+
+fn decode(
+    source: FileSource,
+    display: String,
+    result: Result<(u64, Vec<u8>), String>,
+) -> FileContent {
+    let (bytes, raw) = match result {
+        Ok(file) => file,
+        Err(error) => return FileContent::failed(source, display, error),
+    };
+    if bytes > MAX_FILE_BYTES {
         return FileContent {
-            path: path.to_path_buf(),
+            source,
             display,
             mode: Mode::TooLarge,
             text: String::new(),
@@ -181,14 +221,13 @@ pub fn load(path: &Path, display: impl Into<String>) -> FileContent {
         };
     }
 
-    let Ok(raw) = std::fs::read(path) else {
-        return FileContent::failed(path.to_path_buf(), display, "could not read file");
-    };
-
     let name = display.rsplit('/').next().unwrap_or(&display);
-    if is_image(name) {
+    // Neither SVG nor Markdown from a host may resolve references on this machine.
+    let source_only = source.local_path().is_none()
+        && (is_markdown(name) || extension(name).as_deref() == Some("svg"));
+    if !source_only && is_image(name) {
         return FileContent {
-            path: path.to_path_buf(),
+            source,
             display,
             mode: Mode::Image,
             text: String::new(),
@@ -204,7 +243,7 @@ pub fn load(path: &Path, display: impl Into<String>) -> FileContent {
 
     if is_binary(&raw) {
         return FileContent {
-            path: path.to_path_buf(),
+            source,
             display,
             mode: Mode::Binary,
             text: String::new(),
@@ -232,7 +271,9 @@ pub fn load(path: &Path, display: impl Into<String>) -> FileContent {
         lines.truncate(MAX_LINES);
     }
 
-    let (mode, tokens) = if is_markdown(name) {
+    let (mode, tokens) = if source_only {
+        (Mode::Text, None)
+    } else if is_markdown(name) {
         (Mode::Markdown, None)
     } else if let Some(lang) = crate::review::language_for_path(name) {
         (Mode::Code { lang }, Some(highlight::tokenize(lang, &text)))
@@ -241,7 +282,7 @@ pub fn load(path: &Path, display: impl Into<String>) -> FileContent {
     };
 
     FileContent {
-        path: path.to_path_buf(),
+        source,
         display,
         mode,
         text,
@@ -273,9 +314,11 @@ pub fn is_image(path: &str) -> bool {
     )
 }
 
-/// The GPUI decoder for an image path, if any. `.ico`/`.avif` are recognized
-/// by consumers but not decodable by gpui, so they fall through to the binary
-/// notice rather than failing a decode.
+/// The GPUI decoder for an image path, if any. `.avif` is recognized by
+/// consumers but not decodable by gpui, so it falls through to the binary
+/// notice rather than failing a decode. `.ico` is decodable (the pinned gpui
+/// enables the `image` crate's ico feature), which is what makes a web
+/// `favicon.ico` usable as a project mark.
 pub(crate) fn image_format(path: &Path) -> Option<ImageFormat> {
     let name = path
         .file_name()
@@ -289,6 +332,7 @@ pub(crate) fn image_format(path: &Path) -> Option<ImageFormat> {
         Some("bmp") => Some(ImageFormat::Bmp),
         Some("tiff") => Some(ImageFormat::Tiff),
         Some("svg") => Some(ImageFormat::Svg),
+        Some("ico") => Some(ImageFormat::Ico),
         _ => None,
     }
 }
@@ -344,7 +388,7 @@ enum SaveState {
 struct FileTab {
     /// Stable id: observers and save timers outlive a shift in the tab vec.
     id: u64,
-    path: PathBuf,
+    source: FileSource,
     display: String,
     /// Decoded image for the active file, when it is an image.
     image: Option<Arc<Image>>,
@@ -427,8 +471,13 @@ impl FileViewer {
     /// the caret's line while the editor shows. Git runs off the UI thread;
     /// the toolbar says what happened for a few seconds.
     fn copy_github_link(&mut self, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(self.active) else { return };
-        let path = tab.path.clone();
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let FileSource::Local(path) = &tab.source else {
+            return;
+        };
+        let path = path.clone();
         let line = editor_shown(tab).then(|| {
             let editor = tab.editor.read(cx);
             let text = editor.text();
@@ -453,7 +502,7 @@ impl FileViewer {
                 viewer.link_note = Some((note, Instant::now()));
                 cx.notify();
             });
-            Timer::after(LINK_NOTE_TTL).await;
+            cx.background_executor().timer(LINK_NOTE_TTL).await;
             let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
@@ -464,7 +513,17 @@ impl FileViewer {
     }
 
     pub fn active_path(&self) -> Option<PathBuf> {
-        self.tabs.get(self.active).map(|tab| tab.path.clone())
+        self.tabs
+            .get(self.active)?
+            .source
+            .local_path()
+            .map(Path::to_owned)
+    }
+
+    fn local_index(&self, path: &Path) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.source.local_path() == Some(path))
     }
 
     pub fn active_display(&self) -> Option<String> {
@@ -477,7 +536,7 @@ impl FileViewer {
     pub fn has_dirty_under(&self, prefix: &Path) -> bool {
         self.tabs
             .iter()
-            .any(|tab| tab.path.starts_with(prefix) && tab.dirty)
+            .any(|tab| tab.dirty && tab.source.under(prefix))
     }
 
     /// A rename landed on disk: move every open tab at or under `old` to
@@ -494,10 +553,13 @@ impl FileViewer {
     ) {
         let mut changed = false;
         for tab in self.tabs.iter_mut() {
-            let Ok(suffix) = tab.path.strip_prefix(old) else {
+            let FileSource::Local(path) = &mut tab.source else {
                 continue;
             };
-            tab.path = new.join(suffix);
+            let Ok(suffix) = path.strip_prefix(old) else {
+                continue;
+            };
+            *path = new.join(suffix);
             tab.display = renamed_display(&tab.display, old_display, new_display);
             changed = true;
         }
@@ -510,7 +572,7 @@ impl FileViewer {
     /// writing. The caller refuses a dirty tab first, so nothing is lost.
     pub fn close_under(&mut self, prefix: &Path, cx: &mut Context<Self>) {
         let before = self.tabs.len();
-        self.tabs.retain(|tab| !tab.path.starts_with(prefix));
+        self.tabs.retain(|tab| !tab.source.under(prefix));
         if self.tabs.len() == before {
             return;
         }
@@ -529,13 +591,68 @@ impl FileViewer {
     /// Open (or focus) a file. A file already open in a tab keeps its buffer
     /// and unsaved edits; only a new tab is loaded from disk.
     pub fn show(&mut self, path: PathBuf, display: String, cx: &mut Context<Self>) {
-        self.open = true;
-        self.focus_pending = true;
-        if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
-            self.active = index;
-            cx.notify();
+        if let Some(index) = self.local_index(&path) {
+            self.open = true;
+            self.activate(index, cx);
             return;
         }
+        self.add_tab(FileSource::Local(path), display, cx);
+        self.read(self.active, cx);
+    }
+
+    /// The remote viewer has one disposable preview. Reopening even the same
+    /// file issues a fresh read; only the worker owns the password.
+    pub fn show_remote(
+        &mut self,
+        host: crate::remote_hosts::RemoteHost,
+        relative: String,
+        password: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.preview_remote(
+            host.name.clone(),
+            relative,
+            move |relative| crate::remote_hosts::read_file(&host, relative, password.as_deref()),
+            cx,
+        );
+    }
+
+    fn preview_remote(
+        &mut self,
+        host: String,
+        relative: String,
+        read: impl FnOnce(&str) -> Result<(u64, Vec<u8>), String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_remote(cx);
+        let source = FileSource::Remote(host);
+        self.add_tab(source.clone(), relative.clone(), cx);
+        self.load_tab(
+            self.active,
+            move || {
+                let result = read(&relative);
+                decode(source, relative, result)
+            },
+            cx,
+        );
+    }
+
+    /// Retire the preview's id without resetting `next_id`: a late load can
+    /// never populate a new preview, even at the same relative path.
+    pub fn clear_remote(&mut self, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| matches!(tab.source, FileSource::Remote(_)))
+        {
+            self.focus_pending = false;
+            self.close_tab(index, cx);
+        }
+    }
+
+    fn add_tab(&mut self, source: FileSource, display: String, cx: &mut Context<Self>) {
+        self.open = true;
+        self.focus_pending = true;
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         let editor = cx.new(|cx| {
@@ -551,7 +668,7 @@ impl FileViewer {
         });
         self.tabs.push(FileTab {
             id,
-            path,
+            source,
             display,
             image: None,
             content: None,
@@ -566,7 +683,6 @@ impl FileViewer {
             _sub: sub,
         });
         self.active = self.tabs.len() - 1;
-        self.read(self.active, cx);
         cx.notify();
     }
 
@@ -603,7 +719,7 @@ impl FileViewer {
     /// apart from a real external change, so uncommitted edits are never
     /// clobbered and a self-write never flashes a conflict.
     pub fn reload(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let Some(index) = self.tabs.iter().position(|tab| tab.path == path) else {
+        let Some(index) = self.local_index(path) else {
             return;
         };
         if index != self.active {
@@ -635,14 +751,29 @@ impl FileViewer {
     }
 
     fn read(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let FileSource::Local(path) = &tab.source else {
+            return;
+        };
+        let path = path.clone();
+        let display = tab.display.clone();
+        self.load_tab(index, move || load(&path, display), cx);
+    }
+
+    fn load_tab(
+        &mut self,
+        index: usize,
+        load: impl FnOnce() -> FileContent + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
         tab.generation = tab.generation.wrapping_add(1);
         let generation = tab.generation;
         let id = tab.id;
-        let path = tab.path.clone();
-        let display = tab.display.clone();
         // A reload keeps the old content on screen until the new bytes land
         // (no spinner flash on every autosave); only a first load blanks it.
         let first_load = tab.content.is_none();
@@ -652,10 +783,7 @@ impl FileViewer {
             self.list.reset(0);
         }
         cx.spawn(async move |this, cx| {
-            let content = cx
-                .background_executor()
-                .spawn(async move { load(&path, display) })
-                .await;
+            let content = cx.background_executor().spawn(async move { load() }).await;
             let _ = this.update(cx, |this, cx| {
                 let Some(index) = this
                     .tabs
@@ -666,7 +794,11 @@ impl FileViewer {
                 };
                 let image = if content.mode == Mode::Image {
                     content.image_bytes.as_deref().and_then(|bytes| {
-                        image_format(&content.path)
+                        let path = content
+                            .source
+                            .local_path()
+                            .unwrap_or_else(|| Path::new(&content.display));
+                        image_format(path)
                             .map(|format| Arc::new(Image::from_bytes(format, bytes.to_vec())))
                     })
                 } else {
@@ -691,19 +823,16 @@ impl FileViewer {
     /// Copy loaded text into a tab's editor and reconcile its save state.
     /// Read-only modes leave the buffer alone (it is never rendered).
     fn seed_editor(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some((editable, lang, text)) = self.tabs.get(index).and_then(|tab| {
-            let content = tab.content.as_ref()?;
+        let Some((lang, text)) = self.tabs.get(index).and_then(|tab| {
+            let content = tab.content.as_ref().filter(|content| content.editable())?;
             let lang = match content.mode {
                 Mode::Code { lang } => Some(lang),
                 _ => None,
             };
-            Some((content.editable(), lang, content.text.clone()))
+            Some((lang, content.text.clone()))
         }) else {
             return;
         };
-        if !editable {
-            return;
-        }
         let editor = self.tabs[index].editor.clone();
         editor.update(cx, |editor, cx| editor.set_syntax(lang, cx));
         let current = editor.read(cx).text();
@@ -754,7 +883,9 @@ impl FileViewer {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
-        if self.tabs[index].seen_revision == revision {
+        if self.tabs[index].source.local_path().is_none()
+            || self.tabs[index].seen_revision == revision
+        {
             return;
         }
         self.tabs[index].seen_revision = revision;
@@ -771,7 +902,7 @@ impl FileViewer {
         self.save_epoch = self.save_epoch.wrapping_add(1);
         let epoch = self.save_epoch;
         cx.spawn(async move |this, cx| {
-            Timer::after(AUTOSAVE_DELAY).await;
+            cx.background_executor().timer(AUTOSAVE_DELAY).await;
             let _ = this.update(cx, |this, cx| {
                 if this.save_epoch == epoch {
                     this.flush_all(cx);
@@ -802,7 +933,10 @@ impl FileViewer {
         if !self.tabs[index].dirty {
             return;
         }
-        let path = self.tabs[index].path.clone();
+        let FileSource::Local(path) = &self.tabs[index].source else {
+            return;
+        };
+        let path = path.clone();
         let text = self.tabs[index].editor.read(cx).text();
         self.tabs[index].saved = text.clone();
         self.tabs[index].dirty = false;
@@ -839,12 +973,11 @@ impl FileViewer {
         let mut tabs = tab_strip("viewer-tabs", &self.tab_scroll, TAB_SIZE, &theme);
         for (index, tab) in self.tabs.iter().enumerate() {
             let active = index == self.active;
-            let name = tab
-                .display
-                .rsplit('/')
-                .next()
-                .unwrap_or(&tab.display)
-                .to_string();
+            let name = tab.display.rsplit('/').next().unwrap_or(&tab.display);
+            let name = match &tab.source {
+                FileSource::Local(_) => name.to_owned(),
+                FileSource::Remote(host) => format!("{host} · {name}"),
+            };
             let nerd = nerd_font_family(cx);
             let dark = theme.mode == ThemeMode::Dark;
             let fallback = file_badge(&tab.display, theme);
@@ -994,15 +1127,17 @@ impl FileViewer {
                             .child(note.clone())
                     }),
             )
-            .child(
-                IconButton::new("viewer-copy-link", "icons/github.svg")
-                    .size(ButtonSize::Compact)
-                    .tip(tr!("explorer.copy_github_link"))
-                    .on_click(
-                        &theme,
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.copy_github_link(cx)),
-                    ),
-            )
+            .when(tab.source.local_path().is_some(), |el| {
+                el.child(
+                    IconButton::new("viewer-copy-link", "icons/github.svg")
+                        .size(ButtonSize::Compact)
+                        .tip(tr!("explorer.copy_github_link"))
+                        .on_click(
+                            &theme,
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.copy_github_link(cx)),
+                        ),
+                )
+            })
             .child(self.status_chip(theme, tab))
             .into_any_element()
     }
@@ -1071,7 +1206,7 @@ impl FileViewer {
         if let Some(error) = &content.error {
             return empty_state(
                 theme,
-                "icons/stop.svg",
+                "icons/circle-x.svg",
                 &tr!("explorer.read_error"),
                 Some(error.as_str()),
                 EmptyFill::Grow,
@@ -1107,7 +1242,7 @@ impl FileViewer {
                             .mx_auto()
                             .p(DynamicSpacing::Base20.px(&theme))
                             .child(crate::transcript_view::render_markdown_document(
-                                &text, theme,
+                                &text, 0, 0, theme,
                             )),
                     )
                     .into_any_element()
@@ -1275,7 +1410,7 @@ fn loading_state(theme: &Theme) -> AnyElement {
         .gap(DynamicSpacing::Base08.px(theme))
         .child(crate::ui::prelude::spinner(
             "viewer-loading",
-            IconSize::Small.px(theme),
+            IconSize::Medium.px(theme),
             theme.text_muted,
             *theme,
         ))
@@ -1421,7 +1556,7 @@ impl Render for FileViewer {
                     Some(target)
                 });
                 if let Some(target) = target {
-                    window.focus(&target);
+                    window.focus(&target, cx);
                 }
             });
         }
@@ -1468,6 +1603,71 @@ mod tests {
         assert!(content.editable());
         // The exact text is preserved for the editor seed.
         assert!(content.text.ends_with("}\n"));
+    }
+
+    #[test]
+    fn remote_documents_never_resolve_embedded_references() {
+        for (name, text) in [
+            ("README.MD", "![image](file:///tmp/local.png)"),
+            ("icon.svg", r#"<svg><image href="local.png"/></svg>"#),
+        ] {
+            let content = decode(
+                FileSource::Remote("build".into()),
+                name.into(),
+                Ok((text.len() as u64, text.as_bytes().to_vec())),
+            );
+            assert_eq!(content.mode, Mode::Text);
+            assert_eq!(content.lines, [text]);
+            assert!(!content.editable());
+        }
+    }
+
+    #[test]
+    fn remote_preview_honors_size_binary_and_read_errors() {
+        let preview = |result| decode(FileSource::Remote("build".into()), "a.txt".into(), result);
+        let large = preview(Ok((MAX_FILE_BYTES + 1, Vec::new())));
+        assert_eq!(large.mode, Mode::TooLarge);
+        assert_eq!(large.bytes, MAX_FILE_BYTES + 1);
+        assert_eq!(preview(Ok((1, vec![0]))).mode, Mode::Binary);
+        assert_eq!(
+            preview(Err("offline".into())).error.as_deref(),
+            Some("offline")
+        );
+    }
+
+    #[gpui::test]
+    fn remote_reopen_retires_pending_reads_and_stays_read_only(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|_, app| crate::theme::init(app));
+        let viewer = cx.new(|cx| FileViewer::new(Rc::new(|_| {}), cx));
+        viewer.update(cx, |viewer, cx| {
+            let mut open = |text: &'static str| {
+                viewer.preview_remote(
+                    "build".into(),
+                    "src/lib.rs".into(),
+                    move |_| Ok((text.len() as u64, text.as_bytes().to_vec())),
+                    cx,
+                );
+                viewer.tabs[viewer.active].id
+            };
+            let first = open("old");
+            assert_ne!(open("fn fresh() {}"), first);
+            assert_eq!(viewer.tabs.len(), 1);
+            assert!(viewer.active_path().is_none());
+            viewer.reload(Path::new("src/lib.rs"), cx);
+        });
+        cx.run_until_parked();
+        viewer.update(cx, |viewer, cx| {
+            let tab = &viewer.tabs[0];
+            let content = tab.content.as_ref().unwrap();
+            assert_eq!(content.text, "fn fresh() {}");
+            assert!(content.tokens.is_some());
+            assert!(!editor_shown(tab));
+            assert!(tab.editor.read(cx).text().is_empty());
+            viewer.clear_remote(cx);
+            assert!(!viewer.is_open());
+            assert_eq!(viewer.list.item_count(), 0);
+        });
     }
 
     #[test]
@@ -1560,7 +1760,7 @@ mod tests {
     #[test]
     fn truncated_and_lossy_content_is_not_editable() {
         let mut content = FileContent {
-            path: PathBuf::from("x"),
+            source: FileSource::Local(PathBuf::from("x")),
             display: "x".into(),
             mode: Mode::Text,
             text: "x".into(),
@@ -1624,9 +1824,9 @@ mod tests {
             }
         });
         let _ = cx.draw(point(px(0.), px(0.)), size(px(420.), px(600.)), |_, _| {
-            viewer.clone()
+            viewer.clone().into_element()
         });
-        let max = cx.update(|_, app| viewer.read(app).tab_scroll.max_offset().width);
+        let max = cx.update(|_, app| viewer.read(app).tab_scroll.max_offset().x);
         assert!(
             max > px(0.),
             "the strip must scroll when 12 tabs overflow a 420px window, max offset {max:?}"
@@ -1657,7 +1857,7 @@ mod tests {
                 );
             });
             let _ = cx.draw(point(px(0.), px(0.)), size(px(800.), px(600.)), |_, _| {
-                viewer.clone()
+                viewer.clone().into_element()
             });
             let strip = cx.debug_bounds("viewer-tab-strip").expect("the strip");
             let tab = cx.debug_bounds("viewer-tab-0").expect("the tab");

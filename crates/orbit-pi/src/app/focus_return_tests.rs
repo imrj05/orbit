@@ -42,7 +42,7 @@ fn open_app(cx: &mut gpui::TestAppContext) -> (Entity<OrbitApp>, &mut gpui::Visu
         ];
         app.current_session_path = None;
         app.watch_window_activation(window, cx);
-        app.input.read(cx).focus(window);
+        app.input.read(cx).focus_handle(cx).focus(window, cx);
         app
     });
     cx.run_until_parked();
@@ -91,6 +91,7 @@ fn settings_keyboard_navigation_moves_focus_before_opening_a_section(
 
     cx.simulate_keystrokes("shift-tab");
     cx.update(|window, cx| assert!(app.read(cx).settings_back_focus.is_focused(window)));
+    cx.simulate_keystrokes("enter");
     cx.simulate_event(gpui::KeyUpEvent {
         keystroke: gpui::Keystroke::parse("enter").expect("a valid key"),
     });
@@ -215,7 +216,7 @@ fn the_rename_field_takes_focus_and_returns_it_when_the_dialog_closes(
 fn open_remote_host_editor_from_settings(app: &Entity<OrbitApp>, cx: &mut gpui::VisualTestContext) {
     app.update_in(cx, |app, window, cx| {
         app.settings_open = true;
-        app.settings_search.read(cx).focus(window);
+        app.settings_search.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     });
     cx.run_until_parked();

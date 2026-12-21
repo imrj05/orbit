@@ -619,6 +619,13 @@
       "reference": "Referência {digest}"
     }
   },
+  "demo": {
+    "eyebrow": "Veja funcionando",
+    "title": "Uma tarefa real, do prompt à mensagem de commit.",
+    "copy": "O pi encontra um bug no checkout, adiciona um teste que falha e o corrige. Depois, o diff é revisado e a mensagem de commit é escrita, tudo na mesma janela.",
+    "note": "Uma gravação real do Orbit. A execução do agente, de 15 segundos, aparece em velocidade 1,5×, e a espera pela mensagem de commit foi encurtada.",
+    "label": "Gravação de tela do Orbit sem som: uma tarefa é digitada e enviada, o pi executa comandos, adiciona um teste e corrige o bug, o diff abre ao lado da conversa e a página do Git gera uma mensagem de commit."
+  },
   "tour": {
     "eyebrow": "Por dentro do Orbit",
     "title": "Cada superfície do pi, em uma janela nativa.",

@@ -9,7 +9,7 @@ The last 20 raw button/popover constructs are also dealt with (§6.15 last
 cohort below): every site now runs an owner or carries a `// Bespoke:` reason,
 so the raw-construct ratchet sits at **0**. Left: the manual pass, which has
 never been done. Ratchets: raw constructs 0 (`scripts/ui_owner_budget.json`),
-one-frame hovers 104 (`scripts/hover_budget.json`). Start at **Resume here**
+one-frame hovers 0 (banned by `scripts/check_hovers.py`). Start at **Resume here**
 below; §6.2–§6.15 is the per-pass log (what moved, the checks that ran and
 every declared pixel change).
 
@@ -101,9 +101,8 @@ every declared pixel change).
   raw `button_frame(` / `anchored()` count rises above
   `scripts/ui_owner_budget.json`, and when it falls (run `--update` to lock the
   gain in). A genuine one-off gets `// Bespoke: <why>` within four lines above.
-- **Hover ratchet**: `scripts/check_hovers.py` fails when a file's one-frame
-  hover count changes; after moving hovers *into* a `ui/` owner (total down),
-  run `python3 scripts/check_hovers.py --update`.
+- **Hover ban**: `scripts/check_hovers.py` fails on any one-frame `.hover(|s| …)` or
+  `.active(|s| …)` style outside `src/motion/`; use `.lift(…)` or `motion::hover`.
 - **rustfmt** only files whose `HEAD` version was already formatted (the
   repo is not fully formatted; do not reformat other people's code).
 - **Parallel work**: another session was editing `app/remote_sessions_ui.rs`,
@@ -1223,7 +1222,7 @@ The MCP, remote-host and account editors' Cancel/Save are `Button`s
 | `picker_surface` / `context_menu_surface` | 11 | not yet ratcheted; `popover_list` / `popover_picker` where the shape matches |
 | hand focus-ring border | 7 | unchanged; `RowState` / `TextField` |
 | plugin-update prompt card | 0 | done (Tail cohort) |
-| one-frame hovers | 104 | `scripts/hover_budget.json` |
+| one-frame hovers | **0** | banned by `scripts/check_hovers.py`; the budget file is gone |
 
 CI now runs `check_ui_layers.py` and `check_ui_owners.py` (+ `--self-test`).
 

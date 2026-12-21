@@ -62,6 +62,8 @@ pub(crate) enum DiffGutter {
     /// A right-aligned line number, `width` wide, with a hairline after it
     /// when `divider` (Review's unified rows; a split half has none).
     Number { width: Pixels, divider: bool },
+    /// Two revision numbers, with alignment and padding inside each cell.
+    Pair { width: Pixels },
     /// A centred `+` / `−` marker, `width` wide (the transcript's edit
     /// diffs, which have no line numbers).
     Marker { width: Pixels },
@@ -124,8 +126,16 @@ impl DiffRow {
 
     pub(crate) fn render(self, theme: &Theme) -> gpui::Div {
         let ink = self.tone.ink(theme);
-        let gutter_fill = self.tone.gutter_fill(theme);
-        let body_fill = self.tone.body_fill(theme);
+        // The Git page uses one continuous tint across both number columns
+        // and the code. Keep the stronger split and docked review contrast.
+        let (gutter_fill, body_fill) = if matches!(self.gutter, DiffGutter::Pair { .. })
+            && theme.theme_id == crate::theme::ThemeId::Orbit
+        {
+            let wash = self.tone.role(theme).map(|ink| ink.opacity(0.09));
+            (wash, wash)
+        } else {
+            (self.tone.gutter_fill(theme), self.tone.body_fill(theme))
+        };
         let edge = self.edge.then(|| self.tone.role(theme)).flatten();
         let gutter = match self.gutter {
             DiffGutter::Number { width, divider } => div()
@@ -138,6 +148,11 @@ impl DiffRow {
                 .when(divider, |gutter| {
                     gutter.border_r_1().border_color(theme.hairline())
                 }),
+            DiffGutter::Pair { width } => div()
+                .debug_selector(|| "git-line-numbers".into())
+                .w(width)
+                .min_h(self.min_h)
+                .flex_none(),
             DiffGutter::Marker { width } => div()
                 .w(width)
                 .flex_none()
@@ -145,7 +160,7 @@ impl DiffRow {
                 .items_start()
                 .justify_center(),
         };
-        let numbered = matches!(self.gutter, DiffGutter::Number { .. });
+        let numbered = !matches!(self.gutter, DiffGutter::Marker { .. });
         let body = div()
             .min_h(self.min_h)
             .min_w_0()

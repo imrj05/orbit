@@ -25,6 +25,7 @@ use gpui::{
     StatefulInteractiveElement, Window,
 };
 
+use crate::motion::{Lift, LiftExt};
 use crate::ui::chip::{ChipButton, ChipStyle};
 use crate::composer::ComposerInput;
 use crate::diff_view::{
@@ -45,8 +46,8 @@ use crate::ui::list::virtual_list;
 use crate::ui::menu::menu_hint;
 use crate::ui::popover::PopoverExt;
 use crate::ui::prelude::{
-    context_menu_separator, empty_state, file_glyph, icon, nerd_font_family,
-    picker_entry, picker_surface, refresh_glyph, ControlExt, EmptyFill, TipExt, BUTTON_GROUP,
+    context_menu_separator, empty_state, file_glyph, icon, nerd_font_family, picker_entry,
+    picker_surface, refresh_glyph, EmptyFill, TipExt, BUTTON_GROUP,
 };
 use crate::ui::resize::{resize_handle, ResizeAxis, ResizeLook};
 use crate::ui::style::surface::SurfaceExt;
@@ -131,6 +132,7 @@ pub struct SidePane {
 
     /// Workspace the pane operates on (kept in sync by the app).
     workspace: Option<PathBuf>,
+    remote: Option<crate::remote_hosts::RemoteHost>,
     /// pi session id, used to identify the current turn's checkpoints.
     session: Option<String>,
     /// Latest turn the menu labels as Last Turn.
@@ -184,6 +186,9 @@ pub struct SidePane {
     /// Diff presentation: wrap long rows and side-by-side layout.
     wrap: bool,
     split: bool,
+    /// Show only the selected file's diff, with no file or section headers:
+    /// the Git page's Changes column draws its own header above it.
+    single_file: bool,
     /// Files whose diff rows are hidden; only their headers draw. Empty means
     /// every changed file is expanded (the loaded state).
     collapsed_files: HashSet<usize>,
@@ -215,7 +220,7 @@ pub struct SidePane {
     /// File whose diff is highlighted.
     selected_file: Option<usize>,
     /// A file to select once the next snapshot loads (Git page → Review).
-    pending_select: Option<String>,
+    pending_select: Option<(String, usize)>,
     /// Cached visible tree rows (kept in step with `tree_list`).
     tree_rows: Vec<review::TreeRow>,
     /// Keyboard cursor within the tree.
@@ -228,6 +233,24 @@ pub struct SidePane {
     /// Cached filter text + dirty flag so the tree rebuilds only on change.
     last_tree_filter: String,
     tree_dirty: bool,
+}
+
+pub(crate) struct RemoteReviewRequest {
+    pub host: crate::remote_hosts::RemoteHost,
+    pub generation: u64,
+}
+
+impl gpui::EventEmitter<RemoteReviewRequest> for SidePane {}
+
+/// The `occurrence`-th file named `path`: a path that is both staged and
+/// changed is listed once per section, Staged first.
+fn copy_of(files: &[review::File], path: &str, occurrence: usize) -> Option<usize> {
+    files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| file.path == path)
+        .nth(occurrence)
+        .map(|(index, _)| index)
 }
 
 impl SidePane {
@@ -243,6 +266,7 @@ impl SidePane {
         Self {
             open: false,
             embedded: false,
+            single_file: false,
             width,
             available_width: width,
             file_actions: None,
@@ -250,6 +274,7 @@ impl SidePane {
             restore_width: width,
             full_width: false,
             workspace: None,
+            remote: None,
             session: None,
             latest_turn: None,
             turn_records: crate::turn_review::TurnRecords::default(),
@@ -300,6 +325,8 @@ impl SidePane {
         self.open = !self.open;
         if !self.open {
             self.source_menu_open = false;
+            // No filesystem watcher runs on the host.
+            self.review_stale |= self.remote.is_some();
         } else if self.review_stale && !self.review_loading {
             self.load_review(cx);
         }
@@ -339,6 +366,31 @@ impl SidePane {
         // `set_workspace` path, not here.
         self.review_stale = true;
         cx.notify();
+    }
+
+    /// Show only the selected file (the Git page's Changes column picks it).
+    /// Every other line, and the file and section headers, draw nothing, so
+    /// split view, gap expansion and keyboard file stepping work unchanged.
+    pub fn set_single_file(&mut self, single_file: bool, cx: &mut Context<Self>) {
+        if self.single_file == single_file {
+            return;
+        }
+        self.single_file = single_file;
+        self.remeasure_diff_rows();
+        self.scroll_to_selected_file();
+        cx.notify();
+    }
+
+    /// Whether the diff is side by side.
+    pub fn is_split(&self) -> bool {
+        self.split
+    }
+
+    /// Choose the side-by-side or unified diff (the Git page's switch).
+    pub fn set_split(&mut self, split: bool, cx: &mut Context<Self>) {
+        if self.split != split {
+            self.toggle_split(cx);
+        }
     }
 
     /// Install the per-file action row an embedded host wants beside each
@@ -554,7 +606,22 @@ impl SidePane {
     /// Keep the pane's workspace in sync with the app (called every frame;
     /// cheap no-op when unchanged). A workspace change invalidates Review.
     pub fn set_workspace(&mut self, workspace: Option<PathBuf>, cx: &mut Context<Self>) {
-        if workspace != self.workspace {
+        self.set_review_target(workspace, None, cx);
+    }
+
+    pub(crate) fn set_review_target(
+        &mut self,
+        workspace: Option<PathBuf>,
+        remote: Option<crate::remote_hosts::RemoteHost>,
+        cx: &mut Context<Self>,
+    ) {
+        if workspace != self.workspace || remote != self.remote {
+            if remote != self.remote {
+                self.source = Source::Uncommitted;
+                self.source_menu_open = false;
+                self.load_image_previews(Vec::new(), cx);
+            }
+            self.remote = remote;
             self.workspace = workspace;
             self.turn_extras.clear();
             self.checkpoint_pending.clear();
@@ -661,6 +728,7 @@ impl SidePane {
         }
         self.open = false;
         self.source_menu_open = false;
+        self.review_stale |= self.remote.is_some();
         // A pane that comes back later must not come back as a full-width
         // sheet; restore the width the reader dialed in.
         self.full_width = false;
@@ -671,17 +739,52 @@ impl SidePane {
     /// Open Review on the working tree and select `path` — the Git page's
     /// changed-file rows call this so a row opens its diff.
     pub fn show_file(&mut self, path: String, cx: &mut Context<Self>) {
+        self.show_copy(path, 0, cx);
+    }
+
+    /// [`Self::show_file`] for one copy of a path, counted as
+    /// [`Self::select_path`] counts them.
+    fn show_copy(&mut self, path: String, occurrence: usize, cx: &mut Context<Self>) {
         self.open = true;
         if self.source != Source::Uncommitted {
             self.source = Source::Uncommitted;
             self.clear_diff();
         }
-        self.pending_select = Some(path);
+        self.pending_select = Some((path, occurrence));
         self.review_stale = true;
         if !self.review_loading {
             self.load_review(cx);
         }
         cx.notify();
+    }
+
+    /// Select the `occurrence`-th file named `path` in the loaded diff and
+    /// scroll to it — the Git page's changed-file list calls this. A path
+    /// that is both staged and changed appears once per grouped section
+    /// (Staged first), so the list says which copy it means. A path the
+    /// loaded snapshot lacks is reloaded, and selected once the diff arrives.
+    pub fn select_path(&mut self, path: &str, occurrence: usize, cx: &mut Context<Self>) {
+        let index = self
+            .review
+            .as_ref()
+            .and_then(|snapshot| copy_of(&snapshot.files, path, occurrence));
+        match index {
+            Some(index) => self.select_file(index, cx),
+            None => self.show_copy(path.to_string(), occurrence, cx),
+        }
+    }
+
+    /// The selected file as the Git page's list names it: its path and
+    /// which copy of that path it is (see [`Self::select_path`]).
+    pub fn selected_entry(&self) -> Option<(String, usize)> {
+        let snapshot = self.review.as_ref()?;
+        let index = self.selected_file?;
+        let path = &snapshot.files.get(index)?.path;
+        let occurrence = snapshot.files[..index]
+            .iter()
+            .filter(|file| &file.path == path)
+            .count();
+        Some((path.clone(), occurrence))
     }
 
     /// Open the pane on Review — wired to the transcript's changed-files
@@ -865,6 +968,9 @@ impl SidePane {
     /// The header names what is on screen, not the panel's name: the source is
     /// otherwise only visible inside the menu.
     fn header_title(&self) -> String {
+        if let Some(host) = &self.remote {
+            return tr!("remote_git.title", host = host.name.clone());
+        }
         let mut title = self.source_label(self.source);
         if self.showing_running_turn() {
             title.push_str(" · ");
@@ -897,6 +1003,15 @@ impl SidePane {
             self.load_conversation_review(cx);
             return;
         }
+        self.load_generation = self.load_generation.wrapping_add(1);
+        let generation = self.load_generation;
+        self.review_loading = true;
+        self.review_stale = false;
+        cx.notify();
+        if let Some(host) = self.remote.clone() {
+            cx.emit(RemoteReviewRequest { host, generation });
+            return;
+        }
         let cwd = self
             .workspace
             .clone()
@@ -908,13 +1023,6 @@ impl SidePane {
         // section and a Changes (unstaged) section; picking a specific source
         // from the filter narrows it to that one capture instead.
         let grouped = self.embedded && source == Source::Uncommitted;
-        self.load_generation = self.load_generation.wrapping_add(1);
-        let generation = self.load_generation;
-        self.review_loading = true;
-        self.review_stale = false;
-        // Paint the loading state on the click's own frame; without this the
-        // spinner can be replaced by the result before it is ever drawn.
-        cx.notify();
         cx.spawn(async move |this, cx| {
             let parsed = cx
                 .background_executor()
@@ -938,7 +1046,8 @@ impl SidePane {
                                 complete_context: unstaged.complete_context,
                             },
                         ];
-                        let snapshot = review::parse_sections(Source::Uncommitted, &sections);
+                        let mut snapshot = review::parse_sections(Source::Uncommitted, &sections);
+                        snapshot.truncated |= !staged.complete_context || !unstaged.complete_context;
                         let staged_label = tr!("git_panel.section_staged");
                         let jobs = crate::review_image::jobs(&snapshot, |label| {
                             if label == Some(staged_label.as_str()) {
@@ -1085,6 +1194,19 @@ impl SidePane {
         }
     }
 
+    pub(crate) fn finish_remote_review(
+        &mut self,
+        generation: u64,
+        result: Result<Snapshot, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_review_load(
+            generation,
+            result.map(|snapshot| (snapshot, Vec::new())),
+            cx,
+        );
+    }
+
     fn finish_review_load(
         &mut self,
         generation: u64,
@@ -1121,10 +1243,10 @@ impl SidePane {
         let previous_dirs = self.review.as_ref().map_or_else(HashSet::new, |snapshot| {
             review::directory_paths(&snapshot.files)
         });
-        let previous_path = self
+        let previous = self
             .selected_file
             .and_then(|index| self.review.as_ref()?.files.get(index))
-            .map(|file| file.path.clone());
+            .map(|file| (file.path.clone(), file.section));
 
         let directories = review::directory_paths(&snapshot.files);
         if self.review.is_some() {
@@ -1136,13 +1258,20 @@ impl SidePane {
             self.expanded_paths = directories;
         }
         let pending = self.pending_select.take();
+        // A copy that is gone (its last hunk was staged, say) hands the
+        // selection to the file's other copy.
         self.selected_file = pending
-            .as_deref()
-            .and_then(|path| snapshot.files.iter().position(|file| file.path == path))
+            .and_then(|(path, occurrence)| {
+                copy_of(&snapshot.files, &path, occurrence)
+                    .or_else(|| copy_of(&snapshot.files, &path, 0))
+            })
             .or_else(|| {
-                previous_path
-                    .as_deref()
-                    .and_then(|path| snapshot.files.iter().position(|file| file.path == path))
+                let (path, section) = previous?;
+                snapshot
+                    .files
+                    .iter()
+                    .position(|file| file.path == path && file.section == section)
+                    .or_else(|| copy_of(&snapshot.files, &path, 0))
             })
             .or_else(|| (!snapshot.files.is_empty()).then_some(0));
         if let Some(index) = self.selected_file {
@@ -1275,6 +1404,10 @@ impl SidePane {
     /// A missing turn stays on Last Turn so a non-repo workspace does not fall
     /// through to Uncommitted.
     pub fn show_review_turn(&mut self, turn: Option<usize>, cx: &mut Context<Self>) {
+        if self.remote.is_some() {
+            self.show_review(cx);
+            return;
+        }
         self.open = true;
         let turn = turn.filter(|turn| *turn > 0);
         self.follow_latest_turn = turn.is_none();
@@ -1343,12 +1476,14 @@ impl SidePane {
     }
 
     fn select_file(&mut self, file_index: usize, cx: &mut Context<Self>) {
+        let changed = self.selected_file != Some(file_index);
         self.selected_file = Some(file_index);
         // Hunk navigation restarts from the newly selected file.
         self.diff_cursor = None;
         // Picking a file is an ask to see it; a collapsed row would scroll to
-        // its header and show nothing.
-        if self.collapsed_files.remove(&file_index) {
+        // its header and show nothing. In single-file mode a new selection
+        // swaps which rows have height, so the list measures them again.
+        if self.collapsed_files.remove(&file_index) || (self.single_file && changed) {
             self.remeasure_diff_rows();
         }
         self.scroll_to_selected_file();
@@ -1450,7 +1585,12 @@ impl SidePane {
             return;
         };
         self.diff_cursor = Some(ix);
-        self.selected_file = snapshot.lines[ix].file_index.into();
+        let file = snapshot.lines[ix].file_index;
+        if self.single_file && self.selected_file != Some(file) {
+            self.selected_file = Some(file);
+            self.remeasure_diff_rows();
+        }
+        self.selected_file = Some(file);
         self.diff_list.scroll_to(ListOffset {
             item_ix: ix,
             offset_in_item: px(0.),
@@ -1628,7 +1768,7 @@ impl SidePane {
         // The source filter belongs to the docked Review pane. The Git page's
         // embedded browser always shows the working tree split into Staged and
         // Changes sections, so its chip is dropped.
-        let source_chip = (!self.embedded).then(|| {
+        let source_chip = (!self.embedded && self.remote.is_none()).then(|| {
             ChipButton::new("review-source", ChipStyle::Outlined { inset: false })
                 .icon("icons/file-diff.svg")
                 .label(self.source_label(self.source))
@@ -1675,10 +1815,10 @@ impl SidePane {
                             .debug_selector(|| "review-file-count".to_string())
                             .whitespace_nowrap()
                             .text_color(theme.text_secondary)
-                            .child(file_count_label(files))
+                            .child(crate::ui::text::number("pane-files", file_count_label(files)))
                     }))
-                    .child(div().text_color(theme.success).child(format!("+{added}")))
-                    .child(div().text_color(theme.error).child(format!("-{removed}")))
+                    .child(div().text_color(theme.success).child(crate::ui::text::number("pane-added", format!("+{added}"))))
+                    .child(div().text_color(theme.error).child(crate::ui::text::number("pane-removed", format!("-{removed}"))))
             }))
             .children(show_file_nav.then(|| {
                 let current = self
@@ -1868,7 +2008,7 @@ impl SidePane {
                     .whitespace_nowrap()
                     .text_size(TextSize::Small.px(&theme))
                     .text_color(theme.text_muted)
-                    .child(format!("{}/{count}", current + 1)),
+                    .child(crate::ui::text::number("search-position", format!("{}/{count}", current + 1))),
             )
             .child(self.file_step_button(
                 format!("{prefix}-file-next"),
@@ -1951,14 +2091,22 @@ impl SidePane {
                 .into_any_element();
             empty_state_with_action(
                 theme,
-                "icons/stop.svg",
+                "icons/circle-x.svg",
                 &tr!("sidepane.changes_unavailable"),
                 Some(error),
                 EmptyFill::Grow,
                 Some(retry),
             )
         } else if let Some(snapshot) = self.review.clone() {
-            if snapshot.files.is_empty() {
+            if snapshot.files.is_empty() && snapshot.truncated {
+                empty_state(
+                    theme,
+                    "icons/file-diff.svg",
+                    &tr!("sidepane.changes_unavailable"),
+                    Some(&tr!("sidepane.partial")),
+                    EmptyFill::Grow,
+                )
+            } else if snapshot.files.is_empty() {
                 // Nothing has landed yet, so do not claim the turn changed
                 // nothing: it has not finished.
                 let empty = if self.showing_running_turn() {
@@ -2044,7 +2192,11 @@ impl SidePane {
                 .into_any_element()
         };
 
-        let sticky = self.render_sticky_header(&snapshot, theme, cx);
+        let sticky = if self.single_file {
+            None
+        } else {
+            self.render_sticky_header(&snapshot, theme, cx)
+        };
         div()
             .flex_1()
             .min_h_0()
@@ -2081,6 +2233,8 @@ impl SidePane {
         let row = cell * self.content_cells.max(1) as f32 + px(diff_gutter_width() + 22.);
         if self.split {
             row * 2. + px(1.)
+        } else if self.single_file {
+            row + px(diff_gutter_width())
         } else {
             row
         }
@@ -2112,7 +2266,9 @@ impl SidePane {
                 || (section_index == scroll_top.item_ix && scroll_top.offset_in_item > px(0.))
         });
         let section_push = section
-            .map(|(_, next_section)| self.sticky_push_offset(next_section))
+            .map(|(_, next_section)| {
+                crate::ui::list::sticky_push_offset(&self.diff_list, next_section)
+            })
             .unwrap_or(px(0.));
         // Once the next divider starts pushing this section off, its file
         // header goes with it — pinning one would leave it hovering over the
@@ -2133,7 +2289,9 @@ impl SidePane {
                     || (header_index == scroll_top.item_ix && scroll_top.offset_in_item > px(0.));
                 if file_needs {
                     if let Some(line) = snapshot.lines.get(header_index) {
-                        let push = self.sticky_push_offset(next_header_index).min(section_push);
+                        let push =
+                            crate::ui::list::sticky_push_offset(&self.diff_list, next_header_index)
+                                .min(section_push);
                         let section_height = if snapshot.is_grouped() {
                             px(crate::diff_view::REVIEW_SECTION_HEADER_HEIGHT)
                         } else {
@@ -2212,6 +2370,9 @@ impl SidePane {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if !self.embedded {
+            return None;
+        }
         let mut row = div().flex().flex_none().items_center().gap_2();
         if let Some(action) = self.section_action_row(label, sticky, theme) {
             row = row.child(action);
@@ -2230,20 +2391,6 @@ impl SidePane {
                 )
                 .into_any_element(),
         )
-    }
-
-    /// How far a sticky row `next_index` pushes the current one up as it
-    /// enters the viewport: zero until it overlaps, then negative by the
-    /// overlap. `None` when there is no following row.
-    fn sticky_push_offset(&self, next_index: Option<usize>) -> Pixels {
-        next_index
-            .and_then(|next_index| {
-                let bounds = self.diff_list.bounds_for_item(next_index)?;
-                let viewport = self.diff_list.viewport_bounds();
-                let y_in_viewport = bounds.origin.y - viewport.origin.y;
-                (y_in_viewport < bounds.size.height).then_some(y_in_viewport - bounds.size.height)
-            })
-            .unwrap_or(px(0.))
     }
 
     /// One changed file's header, made actionable: its chevron says whether
@@ -2293,7 +2440,7 @@ impl SidePane {
             .to_string()
         })
         .cursor_pointer()
-        .hover_state(&theme)
+        .lift(&theme, Lift::state(&theme))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_file(file_index, cx)));
         // An embedded host (the Git page) can hang stage / unstage / discard
         // actions off the header; they reveal on hover so the row stays clean.
@@ -2325,6 +2472,16 @@ impl SidePane {
             return div().into_any_element();
         }
         let theme = *theme::get(cx);
+        // One file at a time: the host draws the file's header, so only its
+        // body lines paint; everything else collapses to nothing.
+        let focused = self.single_file.then_some(self.selected_file).flatten();
+        if let Some(focused) = focused {
+            if line.file_index != focused
+                || matches!(line.kind, LineKind::FileHeader | LineKind::SectionHeader { .. })
+            {
+                return div().h(px(0.)).into_any_element();
+            }
+        }
         match &line.kind {
             LineKind::FileHeader => {
                 self.pinned_row(self.file_header_row(line.file_index, false, theme, cx))
@@ -2346,12 +2503,15 @@ impl SidePane {
                     .into_any_element(),
                 )
             }
-            // A collapsed file keeps its header and nothing else.
-            _ if self.collapsed_files.contains(&line.file_index) => {
+            // A collapsed file keeps its header and nothing else; the one
+            // file shown in single-file mode is always open.
+            _ if focused.is_none() && self.collapsed_files.contains(&line.file_index) => {
                 div().h(px(0.)).into_any_element()
             }
             LineKind::Gap(gap) => self.render_gap(index, gap.clone(), theme, cx),
-            LineKind::HunkHeader => render_hunk_header(&line.content, theme, self.wrap),
+            LineKind::HunkHeader => {
+                render_hunk_header(&line.content, theme, self.wrap, self.single_file)
+            }
             LineKind::Meta => match self.image_previews.get(&line.file_index) {
                 // A binary image: its pictures instead of "Binary file changed".
                 Some(preview) => crate::diff_view::render_image_preview(preview, theme),
@@ -2359,7 +2519,7 @@ impl SidePane {
             },
             LineKind::Context | LineKind::Addition | LineKind::Deletion => {
                 if !self.split {
-                    return render_code_row(line, theme, self.wrap);
+                    return render_code_row(line, theme, self.wrap, self.single_file);
                 }
                 if self
                     .split_pairing
@@ -2433,7 +2593,7 @@ impl SidePane {
                                 .border_color(theme.hairline())
                         })
                         .cursor_pointer()
-                        .hover_on_glass(&theme)
+                        .lift(&theme, Lift::glass(&theme))
                         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                             let direction = if event.modifiers().shift {
                                 ExpansionDirection::All
@@ -2465,10 +2625,10 @@ impl SidePane {
             .text_size(TextSize::Small.px(&theme))
             .text_color(theme.text_muted)
             .bg(theme.overlay)
+            .lift(&theme, Lift::glass(&theme).only_if(expandable))
             .when(expandable, |label| {
                 label
                     .cursor_pointer()
-                    .hover_on_glass(&theme)
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         let direction = if event.modifiers().shift {
                             ExpansionDirection::All
@@ -2607,7 +2767,7 @@ impl SidePane {
                 .flex_1()
                 .min_w_0()
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    window.focus(&this.tree_focus);
+                    window.focus(&this.tree_focus, cx);
                     this.tree_cursor = Some(index);
                     this.toggle_dir(path.clone(), cx);
                 })),
@@ -2635,7 +2795,7 @@ impl SidePane {
                 let dark = theme.mode == ThemeMode::Dark;
                 let fallback = icon(
                     "icons/file.svg",
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     theme.text_muted,
                 )
                 .into_any_element();
@@ -2643,7 +2803,7 @@ impl SidePane {
                     &file.path,
                     dark,
                     nerd.as_ref(),
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     fallback,
                 );
                 let badge = div()
@@ -2680,7 +2840,7 @@ impl SidePane {
                     .flex_1()
                     .min_w_0()
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        window.focus(&this.tree_focus);
+                        window.focus(&this.tree_focus, cx);
                         this.tree_cursor = Some(index);
                         this.select_file(file_index, cx);
                     })),
@@ -2693,7 +2853,7 @@ impl SidePane {
     /// The source filter dropdown, painted over the pane body.
     fn source_menu(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = theme.for_floating();
-        if !self.source_menu_open || self.embedded {
+        if !self.source_menu_open || self.embedded || self.remote.is_some() {
             return None;
         }
         let mut menu = picker_surface(div().id("review-source-menu"), &theme)
@@ -2778,7 +2938,7 @@ fn source_row(
     .flex_none()
     .when(enabled, |row| row.cursor_pointer())
     .when(selected, |row| row.bg(theme.selected_wash()))
-    .when(enabled && !selected, |row| row.hover_state(&theme))
+    .lift(&theme, Lift::state(&theme).only_if(enabled && !selected))
     .when(enabled && choice.is_some(), |row| {
         row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             if let Some(choice) = choice {
@@ -2888,7 +3048,7 @@ impl Render for SidePane {
                 .min_h_0()
                 .min_w_0()
                 .w_full()
-                .bg(theme.page_canvas())
+                .when(!self.single_file, |pane| pane.bg(theme.page_canvas()))
                 .flex()
                 .flex_col()
                 .child(body)
@@ -2958,6 +3118,8 @@ pub(crate) fn dock_shell(
                 .overflow_hidden()
                 .flex()
                 .flex_col()
+                // A dock runs the card's full height: it owns the bottom-right.
+                .round_card_corners(&theme, crate::ui::style::surface::corners::dock())
                 .dock_card(&theme, crate::ui::style::surface::PaneEdge::Leading, body),
         )
 }
@@ -3011,6 +3173,43 @@ mod tests {
             cx.set_global(Theme::for_id(ThemeId::Orbit));
             cx.new(SidePane::new)
         })
+    }
+
+    #[gpui::test]
+    fn remote_review_discards_old_hosts_and_never_loads_turn_checkpoints(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let pane = pane(cx);
+        cx.update(|cx| {
+            pane.update(cx, |pane, cx| {
+                let mut host = crate::remote_hosts::RemoteHost {
+                    name: "dev".into(),
+                    ssh: "host".into(),
+                    user: None,
+                    port: None,
+                    dir: "/one".into(),
+                    enabled: true,
+                    local_dir: None,
+                };
+                pane.set_review_target(None, Some(host.clone()), cx);
+                pane.show_review_turn(Some(1), cx);
+                assert_eq!(pane.source, Source::Uncommitted);
+                let first = pane.load_generation;
+                host.dir = "/two".into();
+                pane.set_review_target(None, Some(host), cx);
+                pane.finish_remote_review(first, Err("old folder".into()), cx);
+                assert!(pane.review_loading && pane.review_error.is_none());
+                let current = pane.load_generation;
+                pane.finish_remote_review(current, Err("offline".into()), cx);
+                assert_eq!(pane.review_error.as_deref(), Some("offline"));
+                pane.close(cx);
+                pane.toggle(cx);
+                assert!(pane.review_loading, "reopening re-reads the host");
+                pane.close(cx);
+                pane.set_workspace(Some("local".into()), cx);
+                assert!(pane.remote.is_none() && pane.review_error.is_none());
+            });
+        });
     }
 
     #[gpui::test]
@@ -3522,7 +3721,7 @@ mod tests {
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(700.), px(600.)),
-            |_, _| pane.clone(),
+            |_, _| pane.clone().into_element(),
         );
         cx.update(|_, cx| {
             pane.update(cx, |pane, cx| {
@@ -3530,6 +3729,104 @@ mod tests {
                 assert_eq!(pane.selected_file, Some(1));
                 pane.review_move_file(-1, cx);
                 assert_eq!(pane.selected_file, Some(0));
+            });
+        });
+    }
+
+    /// The Git page's file list selects by path and copy: a path that is
+    /// both staged and changed appears once per section, Staged first, and
+    /// each list row lands on its own copy and reads back as selected.
+    #[gpui::test]
+    fn select_path_picks_the_copy_in_the_rows_section(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+        let cx = cx.add_empty_window();
+        let pane = cx.update(|_, cx| cx.new(SidePane::new));
+        let (staged_stats, staged_patch) = multi_file_patch(&["src/both.rs"]);
+        let (changes_stats, changes_patch) = multi_file_patch(&["src/other.rs", "src/both.rs"]);
+        let sections = [
+            review::SectionInput {
+                label: "Staged".into(),
+                icon: None,
+                numstat: &staged_stats,
+                patch: &staged_patch,
+                complete_context: true,
+            },
+            review::SectionInput {
+                label: "Changes".into(),
+                icon: None,
+                numstat: &changes_stats,
+                patch: &changes_patch,
+                complete_context: true,
+            },
+        ];
+        cx.update(|_, cx| {
+            pane.update(cx, |pane, cx| {
+                pane.set_embedded(true, cx);
+                pane.apply_snapshot(review::parse_sections(Source::Uncommitted, &sections));
+            });
+        });
+        cx.update(|_, cx| {
+            pane.update(cx, |pane, cx| {
+                pane.select_path("src/both.rs", 1, cx);
+                assert_eq!(pane.selected_file, Some(2), "the Changes copy");
+                assert_eq!(pane.selected_entry(), Some(("src/both.rs".into(), 1)));
+                pane.select_path("src/both.rs", 0, cx);
+                assert_eq!(pane.selected_file, Some(0), "the Staged copy");
+                assert_eq!(pane.selected_entry(), Some(("src/both.rs".into(), 0)));
+                pane.select_path("src/other.rs", 0, cx);
+                assert_eq!(pane.selected_entry(), Some(("src/other.rs".into(), 0)));
+            });
+        });
+    }
+
+    /// Staging or editing reloads the diff. The shown copy of a file that is
+    /// both staged and changed stays put, also when the other copy appears or
+    /// goes and shifts which occurrence it is.
+    #[gpui::test]
+    fn a_reload_keeps_the_shown_copy_of_a_partially_staged_file(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+        let cx = cx.add_empty_window();
+        let pane = cx.update(|_, cx| cx.new(SidePane::new));
+        let snapshot = |staged: &[&str], changed: &[&str]| {
+            let staged = multi_file_patch(staged);
+            let changed = multi_file_patch(changed);
+            let section = |label: &str, (numstat, patch): &(String, String)| {
+                (label.to_string(), numstat.clone(), patch.clone())
+            };
+            let inputs = [section("Staged", &staged), section("Changes", &changed)];
+            let sections = inputs
+                .iter()
+                .map(|(label, numstat, patch)| review::SectionInput {
+                    label: label.clone(),
+                    icon: None,
+                    numstat,
+                    patch,
+                    complete_context: true,
+                })
+                .collect::<Vec<_>>();
+            review::parse_sections(Source::Uncommitted, &sections)
+        };
+        let both = "src/both.rs";
+        cx.update(|_, cx| {
+            pane.update(cx, |pane, cx| {
+                pane.set_embedded(true, cx);
+                pane.apply_snapshot(snapshot(&[both], &[both]));
+                pane.select_path(both, 1, cx);
+                pane.apply_snapshot(snapshot(&["src/new.rs", both], &["src/other.rs", both]));
+                assert_eq!(pane.selected_entry(), Some((both.into(), 1)), "still Changes");
+
+                pane.apply_snapshot(snapshot(&[], &["src/other.rs", both]));
+                assert_eq!(pane.selected_entry(), Some((both.into(), 0)), "now the only copy");
+                pane.apply_snapshot(snapshot(&[both], &["src/other.rs", both]));
+                assert_eq!(pane.selected_entry(), Some((both.into(), 1)), "Changes, not Staged");
+
+                pane.apply_snapshot(snapshot(&[both], &["src/other.rs"]));
+                assert_eq!(pane.selected_entry(), Some((both.into(), 0)), "all of it staged");
+
+                // A row clicked before the diff has its copy waits for it.
+                pane.pending_select = Some((both.into(), 1));
+                pane.apply_snapshot(snapshot(&[both], &[both]));
+                assert_eq!(pane.selected_entry(), Some((both.into(), 1)));
             });
         });
     }
@@ -3561,7 +3858,7 @@ mod tests {
         });
         let viewport = gpui::size(px(1200.), px(800.));
         let draw = |cx: &mut gpui::VisualTestContext| {
-            let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| pane.clone());
+            let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| pane.clone().into_element());
         };
 
         // The debug-bounds map keeps entries from earlier frames, so the test
@@ -3617,11 +3914,11 @@ mod tests {
             });
         });
         let viewport = gpui::size(px(1200.), px(800.));
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| pane.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| pane.clone().into_element());
         assert!(cx.debug_bounds("review-file-next").is_none());
 
         cx.update(|_, cx| pane.update(cx, |pane, cx| pane.set_width(px(560.), cx)));
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| pane.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| pane.clone().into_element());
         let next = cx.debug_bounds("review-file-next").unwrap();
         let pane_bounds = cx.debug_bounds("side-pane").unwrap();
         assert!(next.origin.x + next.size.width <= pane_bounds.origin.x + pane_bounds.size.width);
@@ -3664,6 +3961,38 @@ mod tests {
                 assert!(pane.split);
             });
         });
+    }
+
+    #[gpui::test]
+    fn changes_unified_diff_reserves_both_number_columns(cx: &mut gpui::TestAppContext) {
+        let theme = Theme::for_id(ThemeId::Orbit);
+        cx.update(|cx| cx.set_global(theme));
+        let cx = cx.add_empty_window();
+        let pane = cx.update(|window, cx| {
+            let pane = cx.new(SidePane::new);
+            pane.update(cx, |pane, cx| {
+                pane.open = true;
+                pane.set_embedded(true, cx);
+                pane.set_available_width(px(900.), cx);
+                pane.set_split(false, cx);
+                pane.apply_snapshot(crate::review::parse_collected(
+                    Source::Uncommitted,
+                    "1\t1\tsrc/lib.rs\n",
+                    &gap_patch(),
+                    true,
+                ));
+                let before = pane.unwrapped_content_width(window, theme);
+                pane.set_single_file(true, cx);
+                assert_eq!(pane.unwrapped_content_width(window, theme) - before, px(52.));
+            });
+            pane
+        });
+        let _ = cx.draw(point(px(0.), px(0.)), gpui::size(px(900.), px(800.)), |_, _| {
+            div().size_full().flex().flex_col().child(pane.clone())
+        });
+        let numbers = cx.debug_bounds("git-line-numbers").expect("paired gutter");
+        assert_eq!(numbers.size.width, px(104.));
+        assert_eq!(numbers.size.height, px(22.));
     }
 
     #[gpui::test]
@@ -3744,7 +4073,7 @@ mod tests {
                     cx.notify();
                 });
             });
-            let _ = cx.draw(point(px(0.), px(0.)), viewport(), |_, _| pane.clone());
+            let _ = cx.draw(point(px(0.), px(0.)), viewport(), |_, _| pane.clone().into_element());
         }
     }
 
@@ -3781,7 +4110,7 @@ mod tests {
             });
         });
         let viewport = || gpui::size(px(900.), px(700.));
-        let _ = cx.draw(point(px(0.), px(0.)), viewport(), |_, _| pane.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport(), |_, _| pane.clone().into_element());
 
         let scroller = cx.update(|_, cx| pane.read(cx).h_scroll.bounds());
         assert!(
@@ -3800,12 +4129,12 @@ mod tests {
         );
 
         // Pan the content right: the offset moves, the header must not.
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: point(px(200.), px(400.)),
             delta: gpui::ScrollDelta::Pixels(point(px(-240.), px(0.))),
             ..Default::default()
         });
-        let _ = cx.draw(point(px(0.), px(0.)), viewport(), |_, _| pane.clone());
+        let _ = cx.draw(point(px(0.), px(0.)), viewport(), |_, _| pane.clone().into_element());
         let offset = cx.update(|_, cx| pane.read(cx).h_scroll.offset().x);
         assert!(
             offset < px(0.),

@@ -171,6 +171,74 @@ impl WorkspaceWatcher {
     }
 }
 
+/// The active workspace's watcher, started off the UI thread and adopted on
+/// the heartbeat once it is ready.
+#[derive(Default)]
+pub struct WorkspaceWatch {
+    /// The last directory attempted, so a backend that failed to start is
+    /// retried on the next workspace change, not every heartbeat.
+    dir: Option<PathBuf>,
+    watcher: Option<WorkspaceWatcher>,
+    pending: Option<Receiver<Option<WorkspaceWatcher>>>,
+}
+
+impl WorkspaceWatch {
+    /// Point at `dir`. Returns the blocking work to run on a background
+    /// thread, or `None` when the workspace has not moved.
+    pub fn repoint(&mut self, dir: Option<&Path>) -> Option<WatchStart> {
+        if self.dir.as_deref() == dir {
+            return None;
+        }
+        self.dir = dir.map(Path::to_path_buf);
+        let (ready, pending) = mpsc::channel();
+        // Replacing the receiver discards a result for a workspace we left.
+        self.pending = Some(pending);
+        Some(WatchStart {
+            dir: self.dir.clone(),
+            previous: self.watcher.take(),
+            ready,
+        })
+    }
+
+    /// Whether the workspace may have changed since the last call. Adopting a
+    /// watcher counts: an edit made after the first read but before the watch
+    /// was registered produced no event.
+    pub fn take_dirty(&mut self) -> bool {
+        match self.pending.as_ref().map(Receiver::try_recv) {
+            Some(Ok(watcher)) => {
+                self.pending = None;
+                self.watcher = watcher;
+                if let Some(watcher) = &self.watcher {
+                    // The refresh below covers anything already queued.
+                    watcher.take_dirty();
+                    return true;
+                }
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => self.pending = None,
+            Some(Err(mpsc::TryRecvError::Empty)) | None => {}
+        }
+        self.watcher
+            .as_ref()
+            .is_some_and(WorkspaceWatcher::take_dirty)
+    }
+}
+
+/// Watcher startup and teardown, both of which can block on a large tree.
+pub struct WatchStart {
+    dir: Option<PathBuf>,
+    previous: Option<WorkspaceWatcher>,
+    ready: mpsc::Sender<Option<WorkspaceWatcher>>,
+}
+
+impl WatchStart {
+    pub fn run(self) {
+        drop(self.previous);
+        let watcher = self.dir.as_deref().and_then(WorkspaceWatcher::start);
+        // Fails only when the workspace moved again; the watcher drops here.
+        let _ = self.ready.send(watcher);
+    }
+}
+
 /// Notify allocates one inotify watch per directory for recursive Linux
 /// watches. Stop the preflight as soon as the tree exceeds the budget. Count
 /// ignored paths too because the backend still traverses them.
@@ -355,6 +423,54 @@ mod tests {
         assert!(!batch_wants_refresh(&batch(&["/ws/notes.txt"]), keep));
         assert!(!batch_wants_refresh(&batch(&[]), keep));
         assert!(batch_wants_refresh(&DebouncedEventBatch::Rescan, keep));
+    }
+
+    #[test]
+    fn a_background_watcher_refreshes_once_when_adopted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut watch = WorkspaceWatch::default();
+        let start = watch.repoint(Some(dir.path())).expect("workspace moved");
+        assert!(watch.repoint(Some(dir.path())).is_none());
+        assert!(!watch.take_dirty(), "nothing to adopt before startup ends");
+
+        // An edit in this gap has no event, so adoption itself must refresh.
+        start.run();
+        assert!(watch.take_dirty());
+        assert!(watch.watcher.is_some() && watch.pending.is_none());
+        assert!(!watch.take_dirty());
+    }
+
+    #[test]
+    fn a_late_watcher_for_a_workspace_we_left_is_discarded() {
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut watch = WorkspaceWatch::default();
+        let stale = watch.repoint(Some(first.path())).unwrap();
+        let current = watch.repoint(Some(second.path())).unwrap();
+
+        stale.run();
+        assert!(!watch.take_dirty());
+        assert!(watch.watcher.is_none() && watch.pending.is_some());
+
+        current.run();
+        assert!(watch.take_dirty());
+        assert_eq!(watch.dir.as_deref(), Some(second.path()));
+
+        // Leaving hands the live watcher to the background for teardown.
+        let leave = watch.repoint(None).unwrap();
+        assert!(leave.previous.is_some() && watch.watcher.is_none());
+        leave.run();
+        assert!(!watch.take_dirty());
+    }
+
+    #[test]
+    fn a_failed_start_waits_for_the_next_workspace_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let mut watch = WorkspaceWatch::default();
+        watch.repoint(Some(&missing)).unwrap().run();
+        assert!(!watch.take_dirty());
+        assert!(watch.pending.is_none());
+        assert!(watch.repoint(Some(&missing)).is_none());
     }
 
     #[test]

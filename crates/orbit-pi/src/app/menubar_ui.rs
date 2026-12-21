@@ -177,7 +177,7 @@ fn open_panel(shell: Entity<OrbitApp>, anchor: Option<PanelAnchor>, cx: &mut App
         .and_then(|anchor| {
             cx.displays()
                 .into_iter()
-                .find(|display| u32::from(display.id()) == anchor.display)
+                .find(|display| u64::from(display.id()) == u64::from(anchor.display))
         })
         .or_else(|| cx.primary_display());
     let Some(display) = display else {
@@ -229,13 +229,16 @@ fn open_panel(shell: Entity<OrbitApp>, anchor: Option<PanelAnchor>, cx: &mut App
         app_id: Some("dev.orbit.pi".into()),
         ..Default::default()
     };
-    let opened = cx.open_window(options, |window, cx| {
+    let opened = cx.open_window(options, move |window, cx| {
         cx.new(|cx| MenuBarPanel::new(shell, max_h, window, cx))
     });
-    match opened {
-        Ok(handle) => cx.global_mut::<PanelState>().window = Some(handle),
-        Err(err) => eprintln!("Orbit: could not open the usage panel: {err}"),
-    }
+    cx.spawn(async move |cx| {
+        match opened.await {
+            Ok(handle) => cx.update(|cx| cx.global_mut::<PanelState>().window = Some(handle)),
+            Err(err) => eprintln!("Orbit: could not open the usage panel: {err}"),
+        }
+    })
+    .detach();
 }
 
 /// The panel's root view.
@@ -261,7 +264,7 @@ impl MenuBarPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         // The shell notifies whenever its state moves (a quota snapshot, a
         // refresh finishing); the panel shows that state, so it follows.
         let repaint = cx.observe(&shell, |_, _, cx| cx.notify());
@@ -1025,7 +1028,7 @@ fn limit_row(
                                 .font(num_font())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text_primary)
-                                .child(money(balance)),
+                                .child(crate::ui::text::number(gpui::SharedString::from(format!("balance-{}", balance.label)), money(balance))),
                         )
                 }))
                 .into_any_element(),
@@ -1081,7 +1084,7 @@ fn provider_line(
                 .text_size(TextSize::Small.px(&theme))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_primary)
-                .child(figure),
+                .child(crate::ui::text::number(gpui::SharedString::from(format!("quota-{provider}")), figure)),
         );
     div()
         .flex()
@@ -1145,6 +1148,7 @@ pub(super) fn usage_card(
     };
     div()
         .w_full()
+        .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector.clone())
         .child(card)
         .into_any_element()
@@ -1212,7 +1216,7 @@ fn limit_card(
         } else {
             theme.text_primary
         })
-        .child(format!("{}%", (gauge_used * 100.).round() as u8))
+        .child(crate::ui::text::number("quota-percent", format!("{}%", (gauge_used * 100.).round() as u8)))
         .into_any_element();
     let reset = windows.gauge.resets_at.map(|resets_at| {
         div()
@@ -1381,7 +1385,7 @@ fn balance_card(
         .text_size(TextSize::Small.px(&theme))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.text_primary)
-        .child(money(head))
+        .child(crate::ui::text::number("balance-total", money(head)))
         .into_any_element();
     let header = block_header(report, status, hidden, Some(total), action, theme);
 
@@ -1493,7 +1497,7 @@ fn block_header(
                 .when(hidden, |mark| mark.opacity(HIDDEN_CARD_DIM))
                 .child(icon_dyn(
                     crate::model_selector::provider_icon(&report.provider),
-                    IconSize::Small.px(&theme),
+                    IconSize::Medium.px(&theme),
                     provider_mark_color(&report.provider, &theme, theme.text_muted),
                 )),
         )
@@ -1564,7 +1568,7 @@ fn meter_row(
             .text_size(TextSize::Small.px(&theme))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.text_primary)
-            .child(value)
+            .child(crate::ui::text::number(gpui::SharedString::from(format!("meter-{id}")), value))
     }))
 }
 

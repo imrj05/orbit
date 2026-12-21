@@ -31,7 +31,9 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: stable
+          # Keep in step with rust-toolchain.toml: cargo builds with that pin,
+          # so targets and components must be installed on it, not on stable.
+          toolchain: 1.100.1
           components: clippy
 
       - name: Install Linux dependencies
@@ -48,8 +50,9 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       # Zero warnings from `cargo build` is a stated project invariant
-      # (AGENTS.md → Verification). Run the full suite locally with
-      # `cargo test --workspace`. CI runs the focused platform tests below.
+      # (AGENTS.md → Verification). Tests are no longer run in CI; run them
+      # locally with `cargo test --workspace`. The one exception is the
+      # platform-specific clone/worktree modules below.
       - name: Build
         run: cargo build --workspace
 
@@ -60,7 +63,8 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      # Git clone's process-tree cancellation is platform-specific code with no
+      # Tests stay out of CI (see the Build step), with one exception: the Git
+      # clone's process-tree cancellation is platform-specific code with no
       # coverage on a maintainer machine. On Unix it kills a process group; on
       # Windows it wraps Git in a job object (`repository_clone.rs`). The
       # working-folder modules that clone and worktree creation touch also
@@ -72,10 +76,6 @@ jobs:
           cargo test -p orbit-pi --bin orbit-pi repository_clone::
           cargo test -p orbit-pi --bin orbit-pi working_folder::
           cargo test -p orbit-pi --bin orbit-pi worktree::
-
-      - name: Wayland presentation recovery tests
-        if: runner.os == 'Linux'
-        run: cargo test -p orbit-pi --test wayland_presentation_recovery
 
   # Signing key material must never enter the repository. `.gitignore` covers
   # the common extensions, but `git add -f` and new key formats do not respect
@@ -144,7 +144,9 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: stable
+          # Keep in step with rust-toolchain.toml: cargo builds with that pin,
+          # so targets and components must be installed on it, not on stable.
+          toolchain: 1.100.1
 
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked

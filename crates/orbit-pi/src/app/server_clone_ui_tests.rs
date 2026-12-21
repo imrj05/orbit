@@ -270,7 +270,7 @@ fn the_dialog_renders_its_parts(cx: &mut gpui::TestAppContext) {
     cx.draw(
         gpui::point(px(0.), px(0.)),
         gpui::size(px(1280.), px(900.)),
-        |_, _| app.clone(),
+        |_, _| app.clone().into_element(),
     );
     for id in [
         "server-clone-dialog",

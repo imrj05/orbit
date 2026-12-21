@@ -317,8 +317,28 @@ pub enum Event {
         value: Value,
     },
 
-    /// The pi process exited (reader loop hit EOF).
+    /// The pi process exited (reader loop hit EOF or the supervisor reported
+    /// its owned child's exit).
     ProcessExited,
+
+    /// A supervisor accepted this client's v1 hello.
+    SupervisorConnected {
+        run_id: String,
+        session_id: Option<String>,
+        snapshots: bool,
+    },
+    /// Live turn state immediately following a fresh get_messages response.
+    SupervisorSnapshot(Value),
+
+    /// The supervisor bridge disappeared without confirming the child exited.
+    /// This is a transport loss, not a pi process exit.
+    SupervisorDisconnected,
+
+    /// The supervisor rejected a frame or could not deliver a command.
+    SupervisorError {
+        code: String,
+        message: String,
+    },
 
     /// Everything we have not typed yet; kept verbatim.
     Unknown(Value),
@@ -1120,6 +1140,17 @@ impl Event {
             Event::AgentSettled { aborted } => format!("agent_settled (aborted={aborted})"),
             Event::ExtensionUiRequest { method, .. } => format!("ui request: {method}"),
             Event::ProcessExited => "pi exited".into(),
+            Event::SupervisorSnapshot(_) => "supervisor snapshot".into(),
+            Event::SupervisorConnected {
+                run_id, session_id, ..
+            } => format!(
+                "supervisor connected: {run_id} ({})",
+                session_id.as_deref().unwrap_or("no session")
+            ),
+            Event::SupervisorDisconnected => "supervisor disconnected".into(),
+            Event::SupervisorError { code, message } => {
+                format!("supervisor error {code}: {message}")
+            }
             Event::Unknown(v) => trim(&v.to_string(), 80),
             other => trim(&format!("{other:?}"), 80),
         }

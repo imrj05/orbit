@@ -1,7 +1,10 @@
 # Plan — Micro-interactions
 
-**Status:** **Everything but P3b's rollout, the terminal and Git half of P4e, and the
-two perf captures is complete.** The primitives (35 headless
+**Status:** **Everything but the two perf captures is complete.** P3b's rollout finished
+with `.lift(…)` (`motion/lift.rs`), which reads a control's resting look instead of asking
+the caller to name it: no one-frame hover or press is left outside `src/motion/`, and
+`scripts/check_hovers.py` keeps it that way. The notes below are the record of how it got
+here; their counts and their `hover_*` names are historical. The primitives (35 headless
 tests), `Motion::Travel`, the three-way `MotionPreference`, `motion/panel.rs`, and the
 `nominal()` fixes are in. `motion::interactive` fades a hover's fill and ink on `Interaction`, keyed by the
 transition registry, with `Hover::row` / `wash` / `fill` naming the pair; it is adopted on
@@ -19,7 +22,7 @@ roles. **P4e is shipped** — the sessions sidebar, Review / a subagent tab, the
 session details and the bottom terminal strip all slide through one primitive. The Git
 page turned out not to be a dock at all (see P4e), so it moves to the page-entrance
 work rather than staying here. P0's two `⌘⌥P` captures are still pending because they need
-a running build; the rest of P3b is open.
+a running build.
 
 **P3b progress — the enabler, and the component layer.** `motion::fade`
 (`motion/interactive.rs`) is the forwarding wrapper this plan asked for, and it turned out
@@ -131,7 +134,8 @@ the instant end state under Reduce Motion.
 
 **Non-goals, restated as rules** (`DESIGN.md` §Motion Rules):
 
-* No entry animation on the transcript. Streaming is the motion there.
+* No entry animation on the transcript. Streaming is the motion there. A card the reader
+  opens fades its content in place; that is a disclosure, not an entry.
 * No decorative loops, no parallax, no overshoot, no stagger-in on existing content.
 * No animation that gates an action or delays a state commit.
 * No per-call-site duration, easing, or threshold.

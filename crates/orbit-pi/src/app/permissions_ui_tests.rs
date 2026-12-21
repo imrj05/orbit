@@ -59,7 +59,7 @@ fn the_permissions_page_renders_the_scope_chips_rows_children_and_form(
         app.update(cx, |app, cx| app.open_pattern_editor(Target::Edit, cx));
     });
     let viewport = gpui::size(px(960.), px(640.));
-    cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
 
     let title = cx
         .debug_bounds("settings-page-title")
@@ -172,7 +172,7 @@ fn every_row_is_two_lines_and_its_control_stays_inside(cx: &mut gpui::TestAppCon
         gpui::size(px(960.), px(640.)),
         gpui::size(px(1440.), px(900.)),
     ] {
-        cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+        cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
         let row = cx
             .debug_bounds("permissions-family-exec")
             .expect("the Commands row rendered");
@@ -208,7 +208,7 @@ fn the_scope_chips_wrap_inside_the_page(cx: &mut gpui::TestAppContext) {
         });
     });
     let viewport = gpui::size(px(960.), px(640.));
-    cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     let first = cx
         .debug_bounds("permissions-scope-0")
         .expect("the scope row rendered");
@@ -284,7 +284,7 @@ fn computer_use_controls_distinguish_policy_installation_and_os_grants(
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(620.), px(960.)),
-            |_, cx| cx.new(|_| SectionProbe(app.clone(), installed)),
+            |_, cx| cx.new(|_| SectionProbe(app.clone(), installed)).into_element(),
         );
         let active = enabled == Some(true) && installed;
         assert_eq!(
@@ -323,7 +323,7 @@ fn full_access_replaces_the_rule_board_with_a_statement(cx: &mut gpui::TestAppCo
         });
     });
     let viewport = gpui::size(px(960.), px(640.));
-    cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     assert!(
         cx.debug_bounds("permissions-family-exec").is_none(),
         "no family rows under Full access"
@@ -424,7 +424,7 @@ fn post_events_missing_shows_its_note(cx: &mut gpui::TestAppContext) {
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(620.), px(1400.)),
-            |_, cx| cx.new(|_| SectionProbe(app.clone())),
+            |_, cx| cx.new(|_| SectionProbe(app.clone())).into_element(),
         );
         let what = format!("{autonomous}, accessibility {accessibility}, post_events {post_events:?}");
         assert_eq!(cx.debug_bounds("computer-post-events-off").is_some(), shown, "{what}");
@@ -484,7 +484,7 @@ fn computer_use_section_keeps_its_layout_while_busy_or_checking(cx: &mut gpui::T
         cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(620.), px(1400.)),
-            |_, cx| cx.new(|_| SectionProbe(app.clone())),
+            |_, cx| cx.new(|_| SectionProbe(app.clone())).into_element(),
         );
         let what = format!("busy {busy}, pending {pending}, reported {reported}");
         for id in ["computer-status-screen", "computer-status-accessibility"] {

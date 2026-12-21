@@ -4,6 +4,7 @@
 //! Named components (`Button`, `TreeRow`, `ButtonGroup`, …) are imported
 //! from their own module, so a reader can see where each one comes from.
 
+pub(crate) use crate::motion::{Lift, LiftExt};
 pub(crate) use crate::ui::button::{button_frame, icon_button_frame, Button, ButtonVariant};
 pub(crate) use crate::ui::chrome::{
     header_chip, header_ctrl_radius, header_ghost_button, header_icon_button, header_lift,
@@ -13,7 +14,7 @@ pub(crate) use crate::ui::dialog::{
     modal_card, modal_footer, modal_header, modal_scrim, ModalSubtitle, ModalWidthExt,
 };
 pub(crate) use crate::ui::feedback::{
-    empty_state, empty_state_glyph, error_state, refresh_glyph, running_spinner, spinner, EmptyFill,
+    empty_state, empty_state_glyph, error_state, refresh_glyph, running_spinner, spinner, EmptyFill, REFRESH_ICON,
 };
 pub(crate) use crate::ui::field::{input_field_frame, input_label, picker_search_frame};
 pub(crate) use crate::ui::glyph::{
@@ -33,7 +34,7 @@ pub(crate) use crate::ui::popover::{
 };
 pub(crate) use crate::ui::row::{picker_entry, picker_row_height, EntryMarkLike, PickerRow};
 pub(crate) use crate::ui::style::control::{
-    press, AccentWash, ControlExt, PressedRamp, StatefulControlExt, TipExt,
+    AccentWash, ControlExt, PressedRamp, TipExt,
 };
 pub(crate) use crate::ui::style::text::text_width;
 pub(crate) use crate::ui::switch::switch;

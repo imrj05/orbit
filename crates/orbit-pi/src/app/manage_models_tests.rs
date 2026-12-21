@@ -93,7 +93,7 @@ fn long_provider_catalog_is_bounded_to_its_card(cx: &mut gpui::TestAppContext) {
         let _ = window.draw(
             gpui::point(gpui::px(0.), gpui::px(0.)),
             gpui::size(gpui::px(960.), gpui::px(1200.)),
-            |_, _| app.clone(),
+            |_, _| app.clone().into_element(),
         );
     };
     draw(window);
@@ -113,7 +113,7 @@ fn long_provider_catalog_is_bounded_to_its_card(cx: &mut gpui::TestAppContext) {
         "model stays inside its row"
     );
 
-    window.simulate_event(gpui::ScrollWheelEvent {
+    window.simulate_event(gpui::ScrollEvent {
         position: list.center(),
         delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-10.))),
         ..Default::default()
@@ -126,13 +126,13 @@ fn long_provider_catalog_is_bounded_to_its_card(cx: &mut gpui::TestAppContext) {
     assert_eq!(card_after.origin.y, card.origin.y, "page stays in place");
     assert!(chip_after.origin.y < chip.origin.y, "model list scrolls");
 
-    window.simulate_event(gpui::ScrollWheelEvent {
+    window.simulate_event(gpui::ScrollEvent {
         position: list.center(),
         delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-10000.))),
         ..Default::default()
     });
     draw(window);
-    window.simulate_event(gpui::ScrollWheelEvent {
+    window.simulate_event(gpui::ScrollEvent {
         position: list.center(),
         delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-100.))),
         ..Default::default()
@@ -182,7 +182,7 @@ fn provider_models_list_under_the_row_as_click_to_select_chips(cx: &mut gpui::Te
         let _ = cx.draw(
             gpui::point(gpui::px(0.), gpui::px(0.)),
             gpui::size(gpui::px(1400.), gpui::px(3000.)),
-            move |_, _| app,
+            move |_, _| app.into_element(),
         );
     };
     let open = |cx: &mut gpui::VisualTestContext, query: &str| {
@@ -257,7 +257,7 @@ fn provider_models_disclose_on_demand_and_on_a_model_search(cx: &mut gpui::TestA
         let _ = cx.draw(
             gpui::point(gpui::px(0.), gpui::px(0.)),
             gpui::size(gpui::px(1400.), gpui::px(3000.)),
-            move |_, _| drawn,
+            move |_, _| drawn.into_element(),
         );
         app
     };
@@ -329,7 +329,7 @@ fn provider_local_model_search_filters_ids_and_names_independently(cx: &mut gpui
         let _ = window.draw(
             gpui::point(gpui::px(0.), gpui::px(0.)),
             gpui::size(gpui::px(1400.), gpui::px(3000.)),
-            move |_, _| app,
+            move |_, _| app.into_element(),
         );
         assert!(window
             .debug_bounds("provider-model-search-anthropic")
@@ -378,7 +378,7 @@ fn provider_rows_fit_a_narrow_settings_column(cx: &mut gpui::TestAppContext) {
     let _ = window.draw(
         gpui::point(gpui::px(0.), gpui::px(0.)),
         gpui::size(gpui::px(960.), gpui::px(2400.)),
-        |_, _| app.clone(),
+        |_, _| app.clone().into_element(),
     );
     let content = window.debug_bounds("settings-content").unwrap();
     let row = window.debug_bounds("provider-row-anthropic").unwrap();
@@ -441,7 +441,7 @@ fn extra_accounts_are_their_own_rows_beside_their_provider(cx: &mut gpui::TestAp
     let _ = window.draw(
         gpui::point(gpui::px(0.), gpui::px(0.)),
         gpui::size(gpui::px(1200.), gpui::px(3200.)),
-        |_, _| app.clone(),
+        |_, _| app.clone().into_element(),
     );
     let base = window.debug_bounds("provider-row-anthropic").unwrap();
     let account = window
@@ -492,7 +492,7 @@ fn the_providers_default_card_carries_the_thinking_level(cx: &mut gpui::TestAppC
         let _ = window.draw(
             gpui::point(gpui::px(0.), gpui::px(0.)),
             gpui::size(gpui::px(1200.), gpui::px(900.)),
-            |_, _| app.clone(),
+            |_, _| app.clone().into_element(),
         );
     };
     let inside = |card: gpui::Bounds<gpui::Pixels>, chip: gpui::Bounds<gpui::Pixels>| {

@@ -163,6 +163,10 @@ pub enum Screen {
 /// in tenths so it can key the raster cache.
 type Look = (Screen, u16);
 type Key = (u32, u32, i64, [u8; 4], [u8; 4], Look);
+// The no-wallpaper page used to paint this field; it is plain now (the
+// field stays only behind a picture's artwork effect). The look and
+// `layer` remain for the tests that measure the field engine.
+#[cfg(test)]
 const DITHER_LOOK: Look = (Screen::Dither, 10);
 #[derive(Default)]
 struct Cache {
@@ -242,12 +246,18 @@ fn color(value: gpui::Hsla) -> [u8; 4] {
 }
 
 /// The field as a full-bleed layer. `live` says whether the field is moving,
-/// so the next frame is worth rastering before it is due.
+/// so the next frame is worth rastering before it is due. Test-only since the
+/// no-wallpaper page went plain.
+#[cfg(test)]
 pub fn layer(theme: Theme, phase: f32, live: bool) -> impl IntoElement + use<> {
-    // The plane is the palette's own canvas: the backdrop never paints a wash
-    // over it. The accent is only the dots' ink.
+    // The plane is the fill of the card the field sits in — `surface`, the
+    // workspace card's and the Settings card's own (D31) — so the top bar
+    // above the field and the page around it read as one plane. The window
+    // canvas (`background`) is a step off that fill and would print the
+    // field as a band under the bar. The backdrop never paints a wash; the
+    // accent is only the dots' ink.
     field_layer(
-        color(theme.background),
+        color(theme.surface),
         color(theme.accent),
         DITHER_LOOK,
         phase,
@@ -333,14 +343,16 @@ fn field_layer(
                             });
                             cx.spawn_in(window, async move |weak, cx| {
                                 let pixels = task.await;
-                                let _ = weak.update_in(cx, |cache, window, cx| {
-                                    let image =
-                                        Arc::new(RenderImage::new(vec![Frame::new(pixels)]));
-                                    if let Some((_, old)) = cache.image.replace((key, image)) {
-                                        let _ = window.drop_image(old);
-                                    }
-                                    cache.pending = false;
-                                    cx.notify();
+                                let _ = cx.update(|window, cx| {
+                                    let _ = weak.update(cx, |cache, cx| {
+                                        let image =
+                                            Arc::new(RenderImage::new(vec![Frame::new(pixels)]));
+                                        if let Some((_, old)) = cache.image.replace((key, image)) {
+                                            let _ = window.drop_image(old);
+                                        }
+                                        cache.pending = false;
+                                        cx.notify();
+                                    });
                                 });
                             })
                             .detach();
@@ -367,21 +379,23 @@ fn field_layer(
                             });
                             cx.spawn_in(window, async move |weak, cx| {
                                 let pixels = task.await;
-                                let _ = weak.update_in(cx, |cache, window, cx| {
-                                    let image =
-                                        Arc::new(RenderImage::new(vec![Frame::new(pixels)]));
-                                    if let Some((_, old)) = cache.next.replace((following, image)) {
-                                        let _ = window.drop_image(old);
-                                    }
-                                    cache.pending = false;
-                                    // The page moved on while this was in
-                                    // flight — to this frame, or to bounds or
-                                    // colours that need a raster of their own,
-                                    // which waited on this one. Either way the
-                                    // next paint has work to do.
-                                    if cache.wanted != Some(key) {
-                                        cx.notify();
-                                    }
+                                let _ = cx.update(|window, cx| {
+                                    let _ = weak.update(cx, |cache, cx| {
+                                        let image =
+                                            Arc::new(RenderImage::new(vec![Frame::new(pixels)]));
+                                        if let Some((_, old)) = cache.next.replace((following, image)) {
+                                            let _ = window.drop_image(old);
+                                        }
+                                        cache.pending = false;
+                                        // The page moved on while this was in
+                                        // flight — to this frame, or to bounds or
+                                        // colours that need a raster of their own,
+                                        // which waited on this one. Either way the
+                                        // next paint has work to do.
+                                        if cache.wanted != Some(key) {
+                                            cx.notify();
+                                        }
+                                    });
                                 });
                             })
                             .detach();
@@ -395,7 +409,7 @@ fn field_layer(
                 move |bounds, image, window, _| {
                     if let Some(image) = image {
                         if let Err(error) =
-                            window.paint_image(bounds, Corners::default(), image, 0, false)
+                            window.paint_image(bounds, bounds, Corners::default(), image, 0, false)
                         {
                             eprintln!("could not paint new-task backdrop: {error}");
                         }
@@ -1158,12 +1172,12 @@ mod tests {
             })
         });
         let _ = cx.draw(point(px(0.), px(0.)), size(px(320.), px(240.)), |_, _| {
-            view.clone()
+            view.clone().into_element()
         });
         // Complete the background job and exercise painting its result too.
         cx.run_until_parked();
         let _ = cx.draw(point(px(0.), px(0.)), size(px(320.), px(240.)), |_, _| {
-            view.clone()
+            view.clone().into_element()
         });
     }
 

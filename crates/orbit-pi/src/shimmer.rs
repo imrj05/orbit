@@ -5,7 +5,7 @@
 
 use gpui::{
     point, relative, App, Bounds, ContentMask, Element, GlobalElementId, Hsla, InspectorElementId,
-    IntoElement, LayoutId, Pixels, SharedString, Style, TextRun, Window, WrappedLine,
+    LayoutId, Pixels, ShapedLine, SharedString, Style, TextRun, TruncateFrom, Window,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -21,32 +21,39 @@ pub(crate) struct ShimmerText {
     pub(crate) base: Hsla,
     pub(crate) highlight: Hsla,
     pub(crate) phase: f32,
+    number_id: Option<gpui::ElementId>,
 }
 
 impl ShimmerText {
     pub(crate) fn new(text: impl Into<SharedString>, base: Hsla, highlight: Hsla) -> Self {
         Self {
-            text: text.into(),
+            text: {
+                let text = text.into();
+                if text.contains('\n') {
+                    text.replace('\n', " ").into()
+                } else {
+                    text
+                }
+            },
             base,
             highlight,
             phase: 0.0,
+            number_id: None,
         }
     }
-}
 
-impl IntoElement for ShimmerText {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
+    pub(crate) fn with_number(mut self, id: &'static str) -> Self {
+        self.number_id = Some(id.into());
         self
     }
 }
 
 impl Element for ShimmerText {
     type RequestLayoutState = ();
-    type PrepaintState = Vec<WrappedLine>;
+    type PrepaintState = Option<ShapedLine>;
 
     fn id(&self) -> Option<gpui::ElementId> {
-        None
+        self.number_id.clone()
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -75,7 +82,6 @@ impl Element for ShimmerText {
         window: &mut Window,
         _cx: &mut App,
     ) -> Self::PrepaintState {
-        let line_height = window.line_height();
         let text_style = window.text_style();
         let font = text_style.font();
         let font_size = text_style.font_size.to_pixels(window.rem_size());
@@ -91,32 +97,28 @@ impl Element for ShimmerText {
         // Truncate to the row width with gpui's own helper, so the ellipsis
         // matches the rest of the UI. These runs are only shaped for glyph
         // geometry; the painted colors are rebuilt below.
-        let mut runs = vec![run(self.text.len(), self.base)];
-        let display = window
+        let runs = [run(self.text.len(), self.base)];
+        let (display, runs) = window
             .text_system()
             .line_wrapper(font.clone(), font_size)
-            .truncate_line(self.text.clone(), bounds.size.width, "\u{2026}", &mut runs);
+            .truncate_line(
+                self.text.clone(),
+                bounds.size.width,
+                "\u{2026}",
+                &runs,
+                TruncateFrom::End,
+            );
 
-        let Ok(measured) =
-            window
-                .text_system()
-                .shape_text(display.clone(), font_size, &runs, None, None)
-        else {
-            return Vec::new();
-        };
-        let Some(line) = measured.first() else {
-            return Vec::new();
-        };
+        let line = window
+            .text_system()
+            .shape_line(display.clone(), font_size, &runs, None);
         let total = f32::from(line.width()).max(1.);
         let half_band = (SHIMMER_BAND_PX / total).clamp(0.08, 0.5);
         let center = -half_band + self.phase * (1.0 + 2.0 * half_band);
 
         let mut colored = Vec::new();
         for (ix, grapheme) in display.grapheme_indices(true) {
-            let x = line
-                .position_for_index(ix, line_height)
-                .map(|p| f32::from(p.x))
-                .unwrap_or(0.);
+            let x = f32::from(line.x_for_index(ix));
             let t = band_intensity(x / total, center, half_band);
             colored.push(run(
                 grapheme.len(),
@@ -124,16 +126,16 @@ impl Element for ShimmerText {
             ));
         }
 
-        window
-            .text_system()
-            .shape_text(display, font_size, &colored, None, None)
-            .map(|lines| lines.to_vec())
-            .unwrap_or_default()
+        Some(
+            window
+                .text_system()
+                .shape_line(display, font_size, &colored, None),
+        )
     }
 
     fn paint(
         &mut self,
-        _id: Option<&GlobalElementId>,
+        id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
@@ -143,7 +145,10 @@ impl Element for ShimmerText {
     ) {
         let line_height = window.line_height();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            for line in prepaint.iter() {
+            let Some(line) = prepaint else { return };
+            if let Some(id) = id {
+                crate::motion::number::paint(id, line, bounds, window, cx);
+            } else {
                 line.paint(
                     point(bounds.origin.x, bounds.origin.y),
                     line_height,

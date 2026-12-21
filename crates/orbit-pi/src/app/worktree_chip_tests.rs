@@ -136,7 +136,7 @@ fn the_work_in_chip_is_absent_outside_a_repository(cx: &mut gpui::TestAppContext
             app.worktree_repo_root = None;
             app.current_workspace = Some(PathBuf::from("/tmp/notes"));
             assert!(
-                app.work_in_chip(cx).is_none(),
+                app.work_in_chip(false, cx).is_none(),
                 "a plain folder has no worktrees to choose from"
             );
         });
@@ -160,7 +160,7 @@ fn the_chip_names_the_project_at_the_main_checkout(cx: &mut gpui::TestAppContext
                 "the main checkout identifies the active project"
             );
             assert!(
-                app.work_in_chip(cx).is_some(),
+                app.work_in_chip(false, cx).is_some(),
                 "the chip is how a worktree is reached from the composer"
             );
             app.worktree_repo_root = Some(other.repo());
@@ -193,7 +193,7 @@ fn the_chip_names_the_active_linked_worktree(cx: &mut gpui::TestAppContext) {
                 Some("113"),
                 "a worktree is named by its worktree name, not its branch"
             );
-            assert!(app.work_in_chip(cx).is_some());
+            assert!(app.work_in_chip(false, cx).is_some());
         });
     });
 }
@@ -354,7 +354,7 @@ fn missing_worktree_only_offers_local_when_an_owner_is_known(cx: &mut gpui::Test
             });
         })
     });
-    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     assert!(window_cx
         .debug_bounds("worktree-unavailable-local")
         .is_none());
@@ -367,7 +367,7 @@ fn missing_worktree_only_offers_local_when_an_owner_is_known(cx: &mut gpui::Test
             cx.notify();
         })
     });
-    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     assert!(window_cx
         .debug_bounds("worktree-unavailable-local")
         .is_some());
@@ -420,25 +420,34 @@ fn clone_dialog_rejects_missing_inputs_without_starting(cx: &mut gpui::TestAppCo
     });
 }
 
+// Key dispatch redraws the window root, so the dialog must live in that tree.
+fn clone_window(cx: &mut gpui::TestAppContext) -> (Entity<OrbitApp>, &mut gpui::VisualTestContext) {
+    cx.update(|cx| {
+        cx.set_global(Theme::for_id(ThemeId::Orbit));
+        crate::bind_keys(cx);
+    });
+    cx.add_window_view(|_, cx| {
+        let mut app = OrbitApp::new(cx);
+        for dependency in &mut app.deps {
+            dependency.installed = true;
+        }
+        app.setup_open = false;
+        app
+    })
+}
+
 #[gpui::test]
 fn clone_dialog_keyboard_walks_controls_and_submits_validation(cx: &mut gpui::TestAppContext) {
     let fixture = Fixture::new("clone-keyboard");
-    let app = test_app(cx);
-    cx.update(crate::bind_keys);
-    let window_cx = cx.add_empty_window();
-    let viewport = window_cx.update(|window, _| window.viewport_size());
+    let (app, window_cx) = clone_window(cx);
     window_cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.open_clone_dialog(window, cx);
             app.clone_test_parent = Some(fixture.repo());
         })
     });
-    let draw = |cx: &mut gpui::VisualTestContext| {
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
-    };
-    draw(window_cx);
+    window_cx.run_until_parked();
     window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
     window_cx.update(|window, cx| {
         assert!(app
             .read(cx)
@@ -448,7 +457,6 @@ fn clone_dialog_keyboard_walks_controls_and_submits_validation(cx: &mut gpui::Te
             .is_focused(window))
     });
     window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
     window_cx.update(|window, cx| assert!(app.read(cx).clone_browse_focus.is_focused(window)));
     window_cx.simulate_keystrokes("space");
     window_cx.update(|_, cx| {
@@ -457,15 +465,11 @@ fn clone_dialog_keyboard_walks_controls_and_submits_validation(cx: &mut gpui::Te
             Some(fixture.repo().as_path())
         )
     });
-    draw(window_cx);
     window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
     window_cx.update(|window, cx| assert!(app.read(cx).clone_confirm_focus.is_focused(window)));
     window_cx.simulate_keystrokes("enter");
     window_cx.update(|_, cx| assert!(app.read(cx).worktree_dialog_error.is_some()));
-    draw(window_cx);
     window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
     window_cx.update(|window, cx| assert!(app.read(cx).clone_cancel_focus.is_focused(window)));
     window_cx.simulate_keystrokes("space");
     window_cx.update(|_, cx| assert!(app.read(cx).worktree_dialog.is_none()));
@@ -483,10 +487,7 @@ fn clone_dialog_keyboard_clones_a_local_repository(cx: &mut gpui::TestAppContext
         .status
         .success());
     let destination = fixture.repo().join("copy");
-    let app = test_app(cx);
-    cx.update(crate::bind_keys);
-    let window_cx = cx.add_empty_window();
-    let viewport = window_cx.update(|window, _| window.viewport_size());
+    let (app, window_cx) = clone_window(cx);
     window_cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.open_clone_dialog(window, cx);
@@ -498,25 +499,15 @@ fn clone_dialog_keyboard_clones_a_local_repository(cx: &mut gpui::TestAppContext
                 .update(cx, |input, cx| input.set_text("copy", cx));
         })
     });
-    let draw = |cx: &mut gpui::VisualTestContext| {
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
-    };
-    draw(window_cx);
-    window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
-    window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
-    window_cx.simulate_keystrokes("space");
+    window_cx.run_until_parked();
+    window_cx.simulate_keystrokes("tab tab space");
     window_cx.update(|_, cx| {
         assert_eq!(
             app.read(cx).clone_parent.as_deref(),
             Some(fixture.repo().as_path())
         )
     });
-    draw(window_cx);
-    window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
-    window_cx.simulate_keystrokes("enter");
+    window_cx.simulate_keystrokes("tab enter");
     window_cx.update(|_, cx| {
         assert!(
             app.read(cx).clone_operation.is_some() || app.read(cx).worktree_dialog.is_none(),
@@ -570,10 +561,7 @@ fn a_cloned_repository_registers_and_appears_in_the_sidebar(cx: &mut gpui::TestA
         .success());
     let destination = root.join("copy");
     let canonical = sessions::canonical_workspace_path(&destination);
-    let app = test_app(cx);
-    cx.update(crate::bind_keys);
-    let window_cx = cx.add_empty_window();
-    let viewport = window_cx.update(|window, _| window.viewport_size());
+    let (app, window_cx) = clone_window(cx);
     window_cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             // A group header per project is the mode that shows a clone as a
@@ -588,18 +576,10 @@ fn a_cloned_repository_registers_and_appears_in_the_sidebar(cx: &mut gpui::TestA
                 .update(cx, |input, cx| input.set_text("copy", cx));
         })
     });
-    let draw = |cx: &mut gpui::VisualTestContext| {
-        let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
-    };
     // Tab to Browse and activate it: choosing the destination is the step the
     // clone cannot proceed without.
-    draw(window_cx);
-    window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
-    window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
-    window_cx.simulate_keystrokes("space");
-    draw(window_cx);
+    window_cx.run_until_parked();
+    window_cx.simulate_keystrokes("tab tab space");
     window_cx.update(|_, cx| {
         assert_eq!(app.read(cx).clone_parent.as_deref(), Some(root.as_path()));
         assert!(
@@ -607,9 +587,7 @@ fn a_cloned_repository_registers_and_appears_in_the_sidebar(cx: &mut gpui::TestA
             "a destination chosen in the dialog is not a project yet"
         );
     });
-    window_cx.simulate_keystrokes("tab");
-    draw(window_cx);
-    window_cx.simulate_keystrokes("enter");
+    window_cx.simulate_keystrokes("tab enter");
     for _ in 0..100 {
         window_cx.run_until_parked();
         if window_cx.update(|_, cx| app.read(cx).clone_operation.is_none()) {
@@ -666,7 +644,7 @@ fn clone_dialog_cancellation_signals_the_operation(cx: &mut gpui::TestAppContext
 fn working_folder_hints_match_the_registered_keys(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         crate::bind_keys(cx);
-        let action = |key: &str, context: &str| {
+        let action = |key: &'static str, context: &str| {
             let (bindings, _) = cx.key_bindings().borrow().bindings_for_input(
                 &[gpui::Keystroke::parse(key).unwrap()],
                 &[gpui::KeyContext::parse(context).unwrap()],
@@ -723,7 +701,7 @@ fn work_in_keyboard_hints_fit_at_maximum_ui_scale(cx: &mut gpui::TestAppContext)
             app.work_in_menu_open = true;
         })
     });
-    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     let popup = window_cx.debug_bounds("work-in-popup").expect("popup");
     let footer = window_cx
         .debug_bounds("working-folder-keyboard-hints")
@@ -743,6 +721,54 @@ fn work_in_keyboard_hints_fit_at_maximum_ui_scale(cx: &mut gpui::TestAppContext)
             "{id} overflows: {group:?} in {footer:?}"
         );
     }
+}
+
+/// On the new-task page the Work in chip sits in the composer's header, at
+/// the composer's top edge, so its menu hangs below the chip. It used to
+/// open upward like the status row's, which pushed the ~330px menu to the
+/// top of the window, far from the chip that opened it.
+#[gpui::test]
+fn the_new_task_work_in_menu_opens_below_its_chip(cx: &mut gpui::TestAppContext) {
+    let fixture = Fixture::new("opens-below");
+    // An empty transcript is the new-task page, where the chip sits in the
+    // composer's header (`test_app` seeds a message, which is a session).
+    let app = cx.update(|cx| {
+        let mut theme = Theme::for_id(ThemeId::Orbit);
+        // Assert the resting geometry, not the popover's entrance travel.
+        theme.ui.motion = crate::theme::MotionPreference::Reduced;
+        cx.set_global(theme);
+        let app = cx.new(OrbitApp::new);
+        app.update(cx, |app, _| {
+            for dependency in &mut app.deps {
+                dependency.installed = true;
+            }
+            app.setup_open = false;
+            app.sidebar_visible = false;
+            app.sidebar_width = px(0.);
+        });
+        app
+    });
+    let window_cx = cx.add_empty_window();
+    let viewport = gpui::size(px(1200.), px(800.));
+    window_cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            app.worktrees = vec![worktree(&fixture.repo(), "repo", true, false)];
+            app.worktree_repo_root = Some(fixture.repo());
+            app.current_workspace = Some(fixture.repo());
+            app.work_in_menu_open = true;
+        })
+    });
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
+    let chip = window_cx.debug_bounds("status-work-in").expect("chip");
+    let popup = window_cx.debug_bounds("work-in-popup").expect("popup");
+    assert!(
+        popup.top() >= chip.bottom(),
+        "the menu hangs below its chip: popup {popup:?}, chip {chip:?}"
+    );
+    assert!(
+        (popup.right() - chip.right()).abs() <= px(1.),
+        "and lines up with the chip's trailing edge: popup {popup:?}, chip {chip:?}"
+    );
 }
 
 /// A worktree Git lists but cannot find (`prunable`) is repaired on choose, not
@@ -823,8 +849,8 @@ fn the_status_bar_picker_rows_tile_at_one_two_line_height(cx: &mut gpui::TestApp
 
     // Two frames: the picker's rows come from the cached list, which the first
     // draw settles.
-    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
-    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
 
     let list = window_cx.debug_bounds("work-in-list").expect("the list");
     let device = window_cx
@@ -1061,11 +1087,11 @@ fn the_flyout_draws_beside_the_picker(cx: &mut gpui::TestAppContext) {
         })
     });
     // The first frame paints the submenu row, whose bounds anchor the flyout.
-    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     window_cx.update(|window, cx| {
         app.update(cx, |app, cx| app.open_work_in_flyout(window, cx))
     });
-    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     let popup = window_cx.debug_bounds("work-in-popup").expect("picker");
     let flyout = window_cx.debug_bounds("work-in-worktrees").expect("flyout");
     assert!(
@@ -1138,7 +1164,7 @@ fn the_folder_picker_draws_no_worktree_or_host_rows(cx: &mut gpui::TestAppContex
             app.toggle_workspace_picker(window, cx);
         })
     });
-    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = window_cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
     assert!(window_cx.debug_bounds("workspace-entry-0").is_some(), "the current folder");
     assert!(
         window_cx.debug_bounds("workspace-entry-1").is_none(),

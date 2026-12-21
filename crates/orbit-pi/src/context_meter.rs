@@ -263,7 +263,7 @@ fn circle_stroke(
     cy: Pixels,
     radius: Pixels,
     stroke: Pixels,
-) -> anyhow::Result<gpui::Path<Pixels>> {
+) -> anyhow::Result<gpui::Path> {
     // Two semicircles: a single 360° SVG arc is degenerate (start == end).
     let mut builder = PathBuilder::stroke(stroke);
     builder.move_to(point(cx, cy - radius));
@@ -290,7 +290,7 @@ fn arc_stroke(
     radius: Pixels,
     fraction: f32,
     stroke: Pixels,
-) -> anyhow::Result<gpui::Path<Pixels>> {
+) -> anyhow::Result<gpui::Path> {
     // 12 o'clock, clockwise. `sweep = true` is SVG clockwise.
     let start = point(cx, cy - radius);
     let angle = fraction * std::f32::consts::TAU;
@@ -346,21 +346,21 @@ pub fn compact_card(
                 .text_size(TextSize::Default.px(&theme))
                 .text_color(theme.text_primary)
                 .whitespace_nowrap()
-                .child(title),
+                .child(crate::ui::text::number("context-title", title)),
         )
         .child(
             div()
                 .text_size(TextSize::Small.px(&theme))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
-                .child(subtitle),
+                .child(crate::ui::text::number("context-subtitle", subtitle)),
         )
         .children(cost.map(|cost| {
             div()
                 .text_size(TextSize::Small.px(&theme))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
-                .child(tr!("context_meter.spent", cost = cost))
+                .child(crate::ui::text::number("context-spent", tr!("context_meter.spent", cost = cost)))
         }))
 }
 
@@ -455,17 +455,18 @@ pub fn details_card(
                         .flex_1()
                         .text_size(TextSize::Default.px(&theme))
                         .text_color(theme.text_primary)
-                        .child(
+                        .child(crate::ui::text::number(
+                            "context-full",
                             percent
                                 .map(|p| tr!("context_meter.percent_full", percent = p))
                                 .unwrap_or_else(|| tr!("context_meter.unknown")),
-                        ),
+                        )),
                 )
                 .children(totals.map(|label| {
                     div()
                         .text_size(TextSize::Small.px(&theme))
                         .text_color(theme.text_muted)
-                        .child(label)
+                        .child(crate::ui::text::number("context-totals", label))
                 })),
         )
         .child(segmented_bar(slices, window_tokens, theme))
@@ -545,7 +546,7 @@ fn legend(slices: &[ContextSlice], theme: Theme) -> impl IntoElement + use<> {
                     div()
                         .text_size(TextSize::Small.px(&theme))
                         .text_color(theme.text_primary)
-                        .child(format_tokens(slice.tokens)),
+                        .child(crate::ui::text::number(slice.label.clone(), format_tokens(slice.tokens))),
                 )
         }))
         .into_any_element()
@@ -639,7 +640,7 @@ fn session_row(
         .gap(px(7.))
         .child(glyph(
             icon_path,
-            IconSize::Small.px(&theme),
+            IconSize::Medium.px(&theme),
             theme.text_muted,
         ))
         .child(
@@ -656,7 +657,7 @@ fn session_row(
                 .text_size(TextSize::Small.px(&theme))
                 .text_color(theme.text_primary)
                 .whitespace_nowrap()
-                .child(value),
+                .child(crate::ui::text::number(icon_path, value)),
         )
 }
 
@@ -786,7 +787,7 @@ pub fn context_control<V: 'static>(
                 .text_size(TextSize::Small.px(&theme))
                 .text_color(label_ink)
                 .whitespace_nowrap()
-                .child(label)
+                .child(crate::ui::text::number("context-percent", label))
         }))
         .child(
             div()

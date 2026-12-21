@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::theme::{
     self,
-    tokens::{modal, DynamicSpacing, StyledExt, TextSize},
+    tokens::{modal, DynamicSpacing, Motion, StyledExt, TextSize},
     Theme,
 };
 
@@ -56,7 +56,15 @@ pub(crate) fn modal_scrim(theme: &Theme) -> gpui::Div {
         .absolute()
         .inset_0()
         .occlude()
-        .bg(theme.scrim_modal())
+        // Only the tint fades. The layer catches input immediately, and the
+        // card above it keeps its own Layout fade rather than fading twice.
+        .child(crate::motion::enter(
+            div().absolute().inset_0().bg(theme.scrim_modal()),
+            "modal-scrim-in",
+            theme,
+            Motion::Interaction,
+            None,
+        ))
         .px(DynamicSpacing::Base24.px(theme))
         .py(DynamicSpacing::Base24.px(theme))
         .flex()
@@ -386,12 +394,12 @@ pub(crate) struct ModalFocus {
 impl ModalFocus {
     /// The modal is opening and `target` takes the keyboard. Re-opening an
     /// open modal keeps the original opener.
-    pub(crate) fn open(&mut self, target: &FocusHandle, window: &mut Window, cx: &App) {
+    pub(crate) fn open(&mut self, target: &FocusHandle, window: &mut Window, cx: &mut App) {
         if !self.open {
             self.opener.capture(target, window, cx);
             self.open = true;
         }
-        window.focus(target);
+        window.focus(target, cx);
     }
 
     /// Call every frame. Returns `Some(opener)` exactly once, on the first
@@ -434,10 +442,10 @@ pub(crate) fn ring_step(current: Option<usize>, len: usize, backwards: bool) -> 
 /// Move focus one stop around `stops`, the modal's focusable controls in
 /// order. The modal binds Tab / Shift-Tab in its key context to this, which is
 /// what traps focus inside it: GPUI's own `focus_next` walks the whole window.
-pub(crate) fn focus_ring(stops: &[FocusHandle], backwards: bool, window: &mut Window) {
+pub(crate) fn focus_ring(stops: &[FocusHandle], backwards: bool, window: &mut Window, cx: &mut App) {
     let current = stops.iter().position(|stop| stop.is_focused(window));
     if let Some(next) = ring_step(current, stops.len(), backwards) {
-        window.focus(&stops[next]);
+        window.focus(&stops[next], cx);
     }
 }
 
@@ -496,7 +504,7 @@ mod header_tests {
         let theme = Theme::for_id(ThemeId::ALL[0]);
         let mut ruled = ModalHeader::new("Add server").render(&theme);
         let mut open = ModalHeader::new("Question").divider(false).render(&theme);
-        assert_eq!(ruled.style().border_color, Some(theme.border));
+        assert_eq!(ruled.style().border_color, Some(theme.hairline()));
         assert!(open.style().border_color.is_none());
     }
 }

@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
         Arc, Mutex,
     },
@@ -28,7 +28,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{anyhow, bail, Context as _, Result};
+use serde_json::{json, Value};
 
 use crate::types::{CommandBody, Event};
 
@@ -101,10 +102,124 @@ pub struct PiClient {
     /// onto a stdin nobody will ever drain, and the app looks live but deaf
     /// (issue #76).
     writer_alive: Arc<AtomicBool>,
+    /// Present only for the supervisor envelope transport. Direct pi and
+    /// direct SSH clients keep the raw JSONL path and report `None`.
+    supervisor_state: Option<Arc<SupervisorTransportState>>,
+    /// The supervised transport's own event sender, kept so a start step that
+    /// runs beside the bridge can fail it ([`StartFailure`]).
+    supervisor_events: Option<Sender<Event>>,
+}
+
+/// Fails a supervised bridge from outside it: a host start step (install,
+/// launch) running in the background while the bridge waits for the
+/// supervisor reports its error as `SupervisorError { code: "start_failed" }`.
+#[derive(Clone)]
+pub struct StartFailure(Sender<Event>);
+
+impl StartFailure {
+    pub const CODE: &'static str = "start_failed";
+
+    pub fn fail(&self, message: String) {
+        let _ = self.0.send(Event::SupervisorError {
+            code: Self::CODE.to_owned(),
+            message,
+        });
+    }
+}
+
+/// Identity and replay cursor for attaching to one durable supervisor run.
+#[derive(Debug, Clone)]
+pub struct SupervisorAttach {
+    pub run_id: String,
+    pub workspace: PathBuf,
+    /// Project-trust decision made by the caller for this run.
+    pub trust: bool,
+    /// Last supervisor event sequence already applied; zero asks for all
+    /// retained events.
+    pub last_seq: u64,
+}
+
+impl SupervisorAttach {
+    fn trust_wire(&self) -> &'static str {
+        if self.trust {
+            "trusted"
+        } else {
+            "untrusted"
+        }
+    }
+}
+
+/// Live state of a supervised transport, updated by its reader thread.
+#[derive(Debug)]
+pub struct SupervisorTransportState {
+    last_seq: AtomicU64,
+    session_id: Mutex<Option<String>>,
+    child_exited: AtomicBool,
+    disconnected: AtomicBool,
+    pub run_id: String,
+}
+
+impl SupervisorTransportState {
+    pub fn last_seq(&self) -> u64 {
+        self.last_seq.load(Ordering::Acquire)
+    }
+
+    pub fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
+    pub fn session_id(&self) -> Option<String> {
+        self.session_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn disconnected(&self) -> bool {
+        self.disconnected.load(Ordering::Acquire)
+    }
+
+    pub fn child_exited(&self) -> bool {
+        self.child_exited.load(Ordering::Acquire)
+    }
+}
+
+/// Point-in-time view of a supervised transport.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupervisorTransportStateSnapshot {
+    pub run_id: String,
+    pub last_seq: u64,
+    pub session_id: Option<String>,
+    pub disconnected: bool,
+    pub child_exited: bool,
+}
+
+/// A cut of the live pi session at the get_messages response. Events after
+/// this boundary remain queued on the new bridge for the normal event loop.
+#[derive(Debug)]
+pub struct RecoveredSession {
+    pub state: Value,
+    pub messages: Value,
+    pub turn: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryFailure {
+    Transport,
+    Refused,
 }
 
 struct Outgoing {
     wire: String,
+    /// Stable dedupe key used only by the supervisor envelope transport.
+    key: String,
+    /// Supervisor-only control envelope (detach/stop). Direct pi never sees it.
+    control: Option<Control>,
+}
+
+struct Control {
+    wire: String,
+    flushed: std::sync::mpsc::SyncSender<()>,
 }
 
 impl PiClient {
@@ -268,6 +383,114 @@ impl PiClient {
         Self::spawn_inner(bin, workspace_dir, session_dir, &[], &[], args, false)
     }
 
+    /// Spawn a local bridge whose stdio carries the supervisor v1 envelope
+    /// protocol. The bridge can be an `orbit-supervisor bridge` process or an
+    /// SSH command; this method never starts the supervised child itself.
+    pub fn spawn_supervised_with_bin(
+        program: &str,
+        args: &[String],
+        attach: SupervisorAttach,
+    ) -> Result<Self> {
+        let mut command = std::process::Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        hide_console(&mut command);
+        Self::start_supervised(command, program, attach)
+    }
+
+    /// The password-enabled form, for an SSH bridge on an account that needs
+    /// askpass. The secret stays in this process's environment, never argv.
+    pub fn spawn_supervised_with_bin_and_password(
+        program: &str,
+        args: &[String],
+        attach: SupervisorAttach,
+        password: Option<crate::remote::SshPassword<'_>>,
+    ) -> Result<Self> {
+        let mut command = std::process::Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(password) = password {
+            crate::remote::apply_password(&mut command, password);
+        }
+        hide_console(&mut command);
+        Self::start_supervised(command, program, attach)
+    }
+
+    fn start_supervised(
+        mut command: std::process::Command,
+        program: &str,
+        attach: SupervisorAttach,
+    ) -> Result<Self> {
+        let mut child = command
+            .spawn()
+            .with_context(|| format!("failed to spawn supervised bridge `{program}`"))?;
+        let stdin = child.stdin.take().context("pi stdin unavailable")?;
+        let stdout = child.stdout.take().context("pi stdout unavailable")?;
+        let stderr = child.stderr.take().context("pi stderr unavailable")?;
+
+        let state = Arc::new(SupervisorTransportState {
+            last_seq: AtomicU64::new(attach.last_seq),
+            session_id: Mutex::new(None),
+            child_exited: AtomicBool::new(false),
+            disconnected: AtomicBool::new(false),
+            run_id: attach.run_id.clone(),
+        });
+        let mut hello = json!({
+            "v": 1,
+            "type": "hello",
+            "run_id": attach.run_id,
+            "workspace": attach.workspace.to_string_lossy(),
+            "trust": attach.trust_wire(),
+        });
+        if attach.last_seq > 0 {
+            hello["last_seq"] = json!(attach.last_seq);
+        }
+        let hello = serde_json::to_string(&hello)?;
+
+        let (commands_tx, commands_rx) = mpsc::channel::<Outgoing>();
+        let (events_tx, events_rx) = mpsc::channel::<Event>();
+        let pending = Arc::new(Mutex::new(HashMap::<String, Sender<Event>>::new()));
+        let stderr_ring: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let writer_alive = Arc::new(AtomicBool::new(true));
+
+        Self::spawn_supervised_writer(
+            stdin,
+            commands_rx,
+            &writer_alive,
+            &events_tx,
+            hello,
+            Arc::clone(&state),
+        );
+        let stderr_done = Self::spawn_stderr_drain(stderr, &stderr_ring);
+        Self::spawn_supervised_reader(
+            stdout,
+            stderr_done,
+            &events_tx,
+            &pending,
+            Arc::clone(&state),
+            &writer_alive,
+        );
+
+        Ok(Self {
+            child,
+            subagent_status_token: String::new(),
+            commands_tx,
+            events_rx,
+            pending,
+            stderr_ring,
+            next_id: std::sync::atomic::AtomicU64::new(1),
+            writer_alive,
+            supervisor_state: Some(state),
+            supervisor_events: Some(events_tx),
+        })
+    }
+
     fn spawn_inner(
         bin: &str,
         workspace_dir: &Path,
@@ -326,7 +549,7 @@ impl PiClient {
             command.env(key, value);
         }
         command.env("ORBIT_SUBAGENT_STATUS_TOKEN", &token);
-        Self::start(command, token, bin)
+        Self::start(command, token, bin, Vec::new())
     }
 
     /// Spawn a remote pi over SSH (see [`crate::remote`]). `ssh_bin` is the ssh
@@ -342,7 +565,19 @@ impl PiClient {
         password: Option<crate::remote::SshPassword<'_>>,
     ) -> Result<Self> {
         let script = crate::remote::launch_script(target, launch)?;
-        let args = crate::remote::ssh_args(target, &script, password.is_some());
+        Self::spawn_remote_with_script(ssh_bin, target, &script, password, Vec::new())
+    }
+
+    /// Send the exact bootstrap bytes before the first newline-delimited RPC command.
+    pub fn spawn_remote_with_script(
+        ssh_bin: &str,
+        target: &crate::remote::RemoteTarget,
+        script: &str,
+        password: Option<crate::remote::SshPassword<'_>>,
+        assets: Vec<u8>,
+    ) -> Result<Self> {
+        target.validate()?;
+        let args = crate::remote::ssh_args(target, script, password.is_some());
         let mut command = std::process::Command::new(ssh_bin);
         command
             .args(&args)
@@ -353,12 +588,17 @@ impl PiClient {
             crate::remote::apply_password(&mut command, password);
         }
         hide_console(&mut command);
-        Self::start(command, String::new(), ssh_bin)
+        Self::start(command, String::new(), ssh_bin, assets)
     }
 
     /// Spawn `command` and wire its stdio into the writer, reader and stderr
     /// threads. `label` names the executable in spawn errors.
-    fn start(mut command: std::process::Command, token: String, label: &str) -> Result<Self> {
+    fn start(
+        mut command: std::process::Command,
+        token: String,
+        label: &str,
+        assets: Vec<u8>,
+    ) -> Result<Self> {
         let mut child = command
             .spawn()
             .with_context(|| format!("failed to spawn `{label} --mode rpc`"))?;
@@ -373,7 +613,7 @@ impl PiClient {
         let stderr_ring: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
         let writer_alive = Arc::new(AtomicBool::new(true));
 
-        Self::spawn_writer(stdin, commands_rx, &writer_alive, &events_tx);
+        Self::spawn_writer(stdin, commands_rx, &writer_alive, &events_tx, assets);
         Self::spawn_reader(stdout, &events_tx, &pending);
         Self::spawn_stderr_drain(stderr, &stderr_ring);
 
@@ -386,6 +626,8 @@ impl PiClient {
             stderr_ring,
             next_id: std::sync::atomic::AtomicU64::new(1),
             writer_alive,
+            supervisor_state: None,
+            supervisor_events: None,
         })
     }
 
@@ -404,7 +646,11 @@ impl PiClient {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(id.clone(), tx);
-        if let Err(err) = self.commands_tx.send(Outgoing { wire }) {
+        if let Err(err) = self.commands_tx.send(Outgoing {
+            wire,
+            key: id.clone(),
+            control: None,
+        }) {
             // The writer thread is gone; a waiter nobody will ever resolve is a
             // leak, and the child may still look alive for the rest of the run.
             self.forget_pending(&id);
@@ -427,6 +673,188 @@ impl PiClient {
         let (_, rx) = self.send(body)?;
         rx.recv_timeout(timeout)
             .map_err(|e| anyhow!("no response within {timeout:?}: {e}"))
+    }
+
+    /// Run only on a fresh bridge, off the UI thread. Never dispatch historical
+    /// RPC responses to the app: switch_session, prompt, etc. have side effects.
+    /// The two reads work identically with an intact, truncated or empty ring.
+    pub fn recover_supervised(
+        &self,
+        expected_session: Option<&str>,
+        cancelled: &AtomicBool,
+    ) -> Result<RecoveredSession, RecoveryFailure> {
+        use std::time::{Duration, Instant};
+        use RecoveryFailure::{Refused, Transport};
+        let run = self.supervisor_state.as_ref().ok_or(Refused)?;
+        let deadline = Instant::now() + Duration::from_secs(25);
+        let next = || loop {
+            if cancelled.load(Ordering::Acquire) {
+                return Err(Refused);
+            }
+            if Instant::now() >= deadline {
+                return Err(Transport);
+            }
+            match self.events_rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(Event::SupervisorDisconnected) => {
+                    let stderr = self.recent_stderr(STDERR_RING_CAP).join("\n");
+                    return Err(
+                        if crate::remote::is_auth_failure(&stderr)
+                            || crate::remote::host_key_problem(&stderr).is_some()
+                            || stderr.contains("connect to supervisor")
+                            || stderr.contains("not found")
+                        {
+                            Refused
+                        } else {
+                            Transport
+                        },
+                    );
+                }
+                Ok(Event::SupervisorError { code, .. })
+                    if code == "writer_unavailable" || code == "writer_attached" =>
+                {
+                    return Err(Transport)
+                }
+                Ok(Event::SupervisorError { .. } | Event::ProcessExited) => return Err(Refused),
+                Ok(event) => return Ok(event),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Transport),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        };
+        match next()? {
+            Event::SupervisorConnected {
+                run_id,
+                session_id,
+                snapshots: true,
+            } if run_id == run.run_id
+                && expected_session.is_none_or(|id| session_id.as_deref() == Some(id)) => {}
+            _ => return Err(Refused),
+        }
+        let read = |body, command: &str| {
+            let (key, _) = self.send(body).map_err(|_| Transport)?;
+            loop {
+                if let Event::Response {
+                    id,
+                    command: name,
+                    success,
+                    data,
+                    ..
+                } = next()?
+                {
+                    if id == key {
+                        if !success || name != command {
+                            return Err(Refused);
+                        }
+                        return Ok((id, data.ok_or(Refused)?));
+                    }
+                }
+            }
+        };
+        let (_, state) = read(CommandBody::GetState, "get_state")?;
+        let actual = state["sessionId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or(Refused)?;
+        if expected_session.is_some_and(|id| actual != id) {
+            return Err(Refused);
+        }
+        let (id, messages) = read(CommandBody::GetMessages, "get_messages")?;
+        let Event::SupervisorSnapshot(turn) = next()? else {
+            return Err(Refused);
+        };
+        if turn["id"] != id
+            || turn["session_id"] != actual
+            || !messages["messages"].is_array()
+            || !turn["requests"].is_array()
+            || !turn["active"].is_boolean()
+        {
+            return Err(Refused);
+        }
+        Ok(RecoveredSession {
+            state,
+            messages,
+            turn,
+        })
+    }
+
+    /// Ask the supervisor to terminate its owned pi child and confirm exit.
+    /// The bridge then closes; this is an intentional stop, not a disconnect.
+    pub fn stop_supervised(&self) -> Result<()> {
+        self.supervisor_control(json!({ "v": 1, "type": "stop" }))
+    }
+
+    /// The handle a background start step uses to fail this bridge. `None`
+    /// on a direct (non-supervised) transport.
+    pub fn start_failure(&self) -> Option<StartFailure> {
+        self.supervisor_events.clone().map(StartFailure)
+    }
+
+    /// [`Self::stop_supervised`], then wait up to `timeout` for the host's
+    /// own `exit` frame. Only that frame proves the agent ended: a written
+    /// control frame only reached the local SSH process, and an attach the
+    /// supervisor rejected or a bridge that dropped never stops anything.
+    /// Blocking: call it off the UI thread, on a bridge whose events nobody
+    /// else drains.
+    pub fn stop_supervised_and_wait(&self, timeout: std::time::Duration) -> Result<()> {
+        self.stop_supervised()?;
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                bail!("the host did not confirm the agent stopped");
+            }
+            match self.events_rx.recv_timeout(remaining) {
+                // On a supervised bridge only the host's `exit` frame sends this.
+                Ok(Event::ProcessExited) => return Ok(()),
+                Ok(Event::SupervisorDisconnected) => {
+                    bail!("the connection closed before the host confirmed the stop")
+                }
+                Ok(Event::SupervisorError { code, message }) => {
+                    bail!("the host refused the stop: {code} {message}")
+                }
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    bail!("the host did not confirm the agent stopped")
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    bail!("the connection closed before the host confirmed the stop")
+                }
+            }
+        }
+    }
+
+    /// Queue stop without blocking the UI. Keep draining until ProcessExited.
+    pub fn request_supervised_stop(&self) -> Result<()> {
+        self.queue_control(json!({ "v": 1, "type": "stop" }))
+            .map(drop)
+    }
+
+    /// Detach this transport while leaving the agent running on the host.
+    pub fn detach_supervised(&self) -> Result<()> {
+        self.supervisor_control(json!({ "v": 1, "type": "detach" }))
+    }
+
+    fn queue_control(&self, value: Value) -> Result<Receiver<()>> {
+        if self.supervisor_state.is_none() {
+            return Err(anyhow!("not a supervised transport"));
+        }
+        let (flushed, waited) = std::sync::mpsc::sync_channel(0);
+        self.commands_tx
+            .send(Outgoing {
+                wire: String::new(),
+                key: String::new(),
+                control: Some(Control {
+                    wire: serde_json::to_string(&value)?,
+                    flushed,
+                }),
+            })
+            .map_err(|_| anyhow!("supervised bridge is not running"))?;
+        Ok(waited)
+    }
+
+    fn supervisor_control(&self, value: Value) -> Result<()> {
+        self.queue_control(value)?
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .map_err(|_| anyhow!("supervised bridge did not accept the control frame"))
     }
 
     /// The shared stream of all events (responses included).
@@ -469,11 +897,31 @@ impl PiClient {
         self.child.id()
     }
 
+    /// Snapshot of the supervisor transport, or `None` for direct pi/SSH.
+    pub fn supervisor_state(&self) -> Option<SupervisorTransportStateSnapshot> {
+        self.supervisor_state
+            .as_ref()
+            .map(|state| SupervisorTransportStateSnapshot {
+                run_id: state.run_id.clone(),
+                last_seq: state.last_seq(),
+                session_id: state.session_id(),
+                disconnected: state.disconnected(),
+                child_exited: state.child_exited(),
+            })
+    }
+
     /// True while commands sent here can still reach pi: the process is running
     /// **and** the writer thread has not given up on its stdin. Checking only
     /// `try_wait` kept a broken-pipe child reporting alive, so every later
     /// command was written into a stdin nobody read (issue #76).
     pub fn is_alive(&mut self) -> bool {
+        if self
+            .supervisor_state
+            .as_ref()
+            .is_some_and(|state| state.disconnected() || state.child_exited())
+        {
+            return false;
+        }
         self.writer_alive.load(Ordering::Relaxed)
             && self.child.try_wait().map(|s| s.is_none()).unwrap_or(false)
     }
@@ -505,7 +953,7 @@ impl PiClient {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
-            .subsec_nanos();
+            .as_nanos();
         format!("orbit-{n}-{nanos:x}")
     }
 
@@ -514,6 +962,7 @@ impl PiClient {
         commands_rx: Receiver<Outgoing>,
         writer_alive: &Arc<AtomicBool>,
         events_tx: &Sender<Event>,
+        assets: Vec<u8>,
     ) {
         let writer_alive = Arc::clone(writer_alive);
         // A stdin nobody will drain again means the session is unreachable even
@@ -525,7 +974,16 @@ impl PiClient {
         thread::Builder::new()
             .name("orbit-pi-writer".into())
             .spawn(move || {
+                if stdin.write_all(&assets).is_err() {
+                    writer_alive.store(false, Ordering::Relaxed);
+                    let _ = exit_tx.send(Event::ProcessExited);
+                    return;
+                }
+                drop(assets);
                 while let Ok(outgoing) = commands_rx.recv() {
+                    if outgoing.control.is_some() {
+                        continue;
+                    }
                     if let Err(_err) = write_json_line(&mut stdin, &outgoing.wire) {
                         // Terminal: stdin cannot be written again. Publish that
                         // before exiting, so the app stops offering commands to
@@ -592,7 +1050,206 @@ impl PiClient {
             .expect("spawn pi reader thread");
     }
 
-    fn spawn_stderr_drain(stderr: ChildStderr, ring: &Arc<Mutex<VecDeque<String>>>) {
+    fn spawn_supervised_writer(
+        mut stdin: ChildStdin,
+        commands_rx: Receiver<Outgoing>,
+        writer_alive: &Arc<AtomicBool>,
+        events_tx: &Sender<Event>,
+        hello: String,
+        state: Arc<SupervisorTransportState>,
+    ) {
+        let writer_alive = Arc::clone(writer_alive);
+        let events_tx = events_tx.clone();
+        thread::Builder::new()
+            .name("orbit-pi-supervisor-writer".into())
+            .spawn(move || {
+                // Hello must be the first frame on every bridge connection.
+                if write_json_line(&mut stdin, &hello).is_err() {
+                    mark_supervisor_disconnected(&state, &writer_alive, &events_tx);
+                    return;
+                }
+                while let Ok(outgoing) = commands_rx.recv() {
+                    let (wire, flushed) = if let Some(control) = outgoing.control {
+                        (control.wire, Some(control.flushed))
+                    } else {
+                        // An empty wire is the local drop sentinel, not a command.
+                        if outgoing.wire.is_empty() {
+                            break;
+                        }
+                        let envelope = json!({
+                            "v": 1,
+                            "type": "command",
+                            "key": outgoing.key,
+                            "line": outgoing.wire,
+                        });
+                        let Ok(wire) = serde_json::to_string(&envelope) else {
+                            mark_supervisor_disconnected(&state, &writer_alive, &events_tx);
+                            break;
+                        };
+                        (wire, None)
+                    };
+                    if write_json_line(&mut stdin, &wire).is_err() {
+                        mark_supervisor_disconnected(&state, &writer_alive, &events_tx);
+                        break;
+                    }
+                    if let Some(flushed) = flushed {
+                        let _ = flushed.send(());
+                    }
+                }
+            })
+            .expect("spawn pi supervisor writer thread");
+    }
+
+    fn spawn_supervised_reader(
+        stdout: ChildStdout,
+        stderr_done: thread::JoinHandle<()>,
+        events_tx: &Sender<Event>,
+        pending: &Arc<Mutex<HashMap<String, Sender<Event>>>>,
+        state: Arc<SupervisorTransportState>,
+        writer_alive: &Arc<AtomicBool>,
+    ) {
+        let events_tx = events_tx.clone();
+        let pending = Arc::clone(pending);
+        let writer_alive = Arc::clone(writer_alive);
+        thread::Builder::new()
+            .name("orbit-pi-supervisor-reader".into())
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                let mut line = Vec::new();
+                loop {
+                    line.clear();
+                    match reader.read_until(b'\n', &mut line) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            let mut frame = line.as_slice();
+                            while frame.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                                frame = &frame[..frame.len() - 1];
+                            }
+                            if frame.is_empty() {
+                                continue;
+                            }
+                            let Ok(value) = serde_json::from_slice::<Value>(frame) else {
+                                continue;
+                            };
+                            if value.get("v").and_then(Value::as_u64) != Some(1) {
+                                continue;
+                            }
+                            match value.get("type").and_then(Value::as_str).unwrap_or("") {
+                                "hello" => {
+                                    let run_id = value
+                                        .get("run_id")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or(&state.run_id)
+                                        .to_string();
+                                    let session_id = value
+                                        .get("session_id")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned);
+                                    *state
+                                        .session_id
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                        session_id.clone();
+                                    let _ = events_tx.send(Event::SupervisorConnected {
+                                        run_id,
+                                        session_id,
+                                        snapshots: value["snapshots"] == true,
+                                    });
+                                }
+                                "snapshot" => {
+                                    let _ = events_tx.send(Event::SupervisorSnapshot(value));
+                                }
+                                "event" => {
+                                    if let Some(seq) = value.get("seq").and_then(Value::as_u64) {
+                                        state.last_seq.fetch_max(seq, Ordering::AcqRel);
+                                    }
+                                    if let Some(inner) = value.get("line").and_then(Value::as_str) {
+                                        let mut inner = inner.as_bytes();
+                                        while inner
+                                            .last()
+                                            .is_some_and(|b| *b == b'\n' || *b == b'\r')
+                                        {
+                                            inner = &inner[..inner.len() - 1];
+                                        }
+                                        if inner.is_empty() {
+                                            continue;
+                                        }
+                                        let inner = String::from_utf8_lossy(inner);
+                                        let event = Event::parse_line(&inner);
+                                        if let Event::Response {
+                                            command,
+                                            success: true,
+                                            data: Some(data),
+                                            ..
+                                        } = &event
+                                        {
+                                            if matches!(
+                                                command.as_str(),
+                                                "get_state" | "new_session" | "switch_session"
+                                            ) {
+                                                if let Some(id) = data
+                                                    .get("sessionId")
+                                                    .or_else(|| data.get("session_id"))
+                                                    .and_then(Value::as_str)
+                                                {
+                                                    *state.session_id.lock().unwrap_or_else(
+                                                        |poisoned| poisoned.into_inner(),
+                                                    ) = Some(id.to_owned());
+                                                }
+                                            }
+                                        }
+                                        route_supervisor_event(event, &events_tx, &pending);
+                                    }
+                                }
+                                "exit" => {
+                                    if !state.child_exited.swap(true, Ordering::AcqRel) {
+                                        writer_alive.store(false, Ordering::Release);
+                                        let _ = events_tx.send(Event::ProcessExited);
+                                    }
+                                    break;
+                                }
+                                "error" => {
+                                    let code = value
+                                        .get("code")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let message = value
+                                        .get("message")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let _ =
+                                        events_tx.send(Event::SupervisorError { code, message });
+                                }
+                                // Acknowledgements, stderr tails and pong are
+                                // control-plane information, not pi events.
+                                "accepted" | "stderr" | "pong" => {}
+                                _ => {}
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if !state.child_exited.load(Ordering::Acquire) {
+                    // SSH writes auth/host-key errors to stderr before exiting.
+                    // Wait briefly for its separate drain, never for a stuck pipe.
+                    for _ in 0..20 {
+                        if stderr_done.is_finished() {
+                            break;
+                        }
+                        thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    mark_supervisor_disconnected(&state, &writer_alive, &events_tx);
+                }
+            })
+            .expect("spawn pi supervisor reader thread");
+    }
+
+    fn spawn_stderr_drain(
+        stderr: ChildStderr,
+        ring: &Arc<Mutex<VecDeque<String>>>,
+    ) -> thread::JoinHandle<()> {
         let ring = Arc::clone(ring);
         thread::Builder::new()
             .name("orbit-pi-stderr".into())
@@ -606,7 +1263,7 @@ impl PiClient {
                     ring.push_back(line);
                 }
             })
-            .expect("spawn pi stderr thread");
+            .expect("spawn pi stderr thread")
     }
 
     /// Cancel an `extension_ui_request` the host cannot answer, such as a
@@ -620,8 +1277,41 @@ impl PiClient {
         self.commands_tx
             .send(Outgoing {
                 wire: serde_json::to_string(&wire)?,
+                key: id.to_owned(),
+                control: None,
             })
             .map_err(|_| anyhow!("pi process is not running"))
+    }
+}
+
+fn route_supervisor_event(
+    event: Event,
+    events_tx: &Sender<Event>,
+    pending: &Arc<Mutex<HashMap<String, Sender<Event>>>>,
+) {
+    if let Event::Response { id, .. } = &event {
+        if let Some(tx) = pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(id)
+        {
+            let _ = tx.send(event.clone());
+        }
+    }
+    let _ = events_tx.send(event);
+}
+
+fn mark_supervisor_disconnected(
+    state: &SupervisorTransportState,
+    writer_alive: &AtomicBool,
+    events_tx: &Sender<Event>,
+) {
+    writer_alive.store(false, Ordering::Release);
+    if state.child_exited.load(Ordering::Acquire) {
+        return;
+    }
+    if !state.disconnected.swap(true, Ordering::AcqRel) {
+        let _ = events_tx.send(Event::SupervisorDisconnected);
     }
 }
 
@@ -638,6 +1328,8 @@ impl Drop for PiClient {
         // dead child's stdin errors and the thread exits.
         let _ = self.commands_tx.send(Outgoing {
             wire: String::new(),
+            key: String::new(),
+            control: None,
         });
     }
 }

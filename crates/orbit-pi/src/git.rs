@@ -70,18 +70,25 @@ pub fn init_repository(cwd: &Path) -> Result<(), String> {
 /// The issue a branch was made for by **Work on issue**, from
 /// `branch.<name>.orbitIssue` in the repository's own config.
 pub fn branch_issue(cwd: &Path, branch: &str) -> Option<u64> {
-    run_git(cwd, &["config", "--get", &format!("branch.{branch}.orbitIssue")])
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
+    run_git(
+        cwd,
+        &["config", "--get", &format!("branch.{branch}.orbitIssue")],
+    )
+    .ok()?
+    .trim()
+    .parse()
+    .ok()
 }
 
 /// Remember that `branch` was made for issue `number`.
 pub fn set_branch_issue(cwd: &Path, branch: &str, number: u64) -> Result<(), String> {
     run_git(
         cwd,
-        &["config", &format!("branch.{branch}.orbitIssue"), &number.to_string()],
+        &[
+            "config",
+            &format!("branch.{branch}.orbitIssue"),
+            &number.to_string(),
+        ],
     )
     .map(|_| ())
 }
@@ -90,7 +97,9 @@ pub fn set_branch_issue(cwd: &Path, branch: &str, number: u64) -> Result<(), Str
 /// The flag says whether that commit is on a remote yet: until it is
 /// pushed, the link will not open.
 pub fn permalink(file: &Path, line: Option<usize>) -> Result<(String, bool), String> {
-    let dir = file.parent().ok_or_else(|| tr!("git_panel.link_unavailable"))?;
+    let dir = file
+        .parent()
+        .ok_or_else(|| tr!("git_panel.link_unavailable"))?;
     let root = PathBuf::from(run_git(dir, &["rev-parse", "--show-toplevel"])?);
     let head = run_git(&root, &["rev-parse", "HEAD"])?;
     let web = remote_web(&root).ok_or_else(|| tr!("git_panel.link_unavailable"))?;
@@ -307,7 +316,7 @@ pub fn push_force_with_lease(cwd: &Path) -> Result<String, String> {
 /// possible to fast-forward") when the branch has diverged; use
 /// [`merge_upstream`] for that case.
 pub fn pull(cwd: &Path) -> Result<String, String> {
-    run_git(cwd, &["pull", "--ff-only"])?;
+    run_without_maintenance(cwd, &["pull", "--ff-only"])?;
     Ok(tr!("git.pulled"))
 }
 
@@ -318,44 +327,78 @@ pub fn pull(cwd: &Path) -> Result<String, String> {
 pub fn merge_upstream(cwd: &Path) -> Result<String, String> {
     // `--ff` overrides a `pull.ff = only` config that would otherwise refuse
     // the merge; `--no-rebase` keeps this a merge, never a rebase.
-    run_git(cwd, &["pull", "--no-rebase", "--ff", "--no-edit"])?;
+    run_without_maintenance(cwd, &["pull", "--no-rebase", "--ff", "--no-edit"])?;
     Ok(tr!("git.merged"))
 }
 
 /// Rebase the current branch onto its upstream. `--autostash` carries a dirty
 /// worktree across the rebase instead of refusing to start.
 pub fn rebase_upstream(cwd: &Path) -> Result<String, String> {
-    run_git(cwd, &["pull", "--rebase", "--autostash"])?;
+    run_without_maintenance(cwd, &["pull", "--rebase", "--autostash"])?;
     Ok(tr!("git.rebased"))
 }
 
 /// Update remote-tracking refs without touching the working tree. Used after
 /// a rejected push so ahead/behind counts reflect the real remote state.
 pub fn fetch(cwd: &Path) -> Result<(), String> {
-    run_git(cwd, &["fetch", "--quiet"])?;
+    run_without_maintenance(cwd, &["fetch", "--quiet"])?;
     Ok(())
 }
 
+/// What a network action is doing now, for the Git page's progress label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkStep {
+    Fetching,
+    Pulling,
+    Merging,
+    Rebasing,
+    Pushing,
+}
+
 /// Bring the current branch level with its upstream in one step: fetch, then
-/// fast-forward (or merge, when diverged) if behind, then push if ahead. The
-/// branch row's Sync button.
-pub fn sync(cwd: &Path) -> Result<String, String> {
-    run_git(cwd, &["fetch", "--quiet"])?;
+/// fast-forward (or merge, when diverged) if behind, then push if ahead.
+/// `on_step` hears each step as it starts.
+pub fn sync(cwd: &Path, mut on_step: impl FnMut(NetworkStep)) -> Result<String, String> {
+    on_step(NetworkStep::Fetching);
+    fetch(cwd)?;
     let Some((ahead, behind)) = ahead_behind(cwd) else {
         // No upstream yet: fetching is all there is to do.
         return Ok(tr!("git.fetched"));
     };
     if behind > 0 {
         if ahead > 0 {
+            on_step(NetworkStep::Merging);
             merge_upstream(cwd)?;
         } else {
+            on_step(NetworkStep::Pulling);
             pull(cwd)?;
         }
     }
     if ahead_behind(cwd).is_some_and(|(ahead, _)| ahead > 0) {
+        on_step(NetworkStep::Pushing);
         push(cwd)?;
     }
     Ok(tr!("git.synced"))
+}
+
+/// Run a command that fetches without the `git gc --auto` Git starts after
+/// it. Git for Windows cannot detach that cleanup, so the command would not
+/// return until a large repository was repacked. Callers follow up with
+/// [`auto_maintenance`].
+fn run_without_maintenance(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let mut all = vec!["-c", "maintenance.auto=false", "-c", "gc.auto=0"];
+    all.extend_from_slice(args);
+    run_git(cwd, &all)
+}
+
+/// The cleanup [`run_without_maintenance`] held back. Git decides whether any
+/// is needed. It can take minutes, so run it where nothing waits; a failure
+/// costs nothing, as the next one tries again.
+pub fn auto_maintenance(cwd: &Path) {
+    let auto = run_git(cwd, &["config", "--type=bool", "--get", "maintenance.auto"]);
+    if auto.as_deref() != Ok("false") {
+        let _ = run_git(cwd, &["maintenance", "run", "--auto", "--quiet"]);
+    }
 }
 
 fn read_head_branch(cwd: &Path) -> Option<String> {
@@ -920,10 +963,13 @@ pub struct CommitEntry {
     pub relative: String,
     pub subject: String,
     pub refs: Vec<RefLabel>,
+    /// Author time in Unix seconds (`%at`), which History groups by local
+    /// day. Zero when the field is missing.
+    pub timestamp: i64,
 }
 
 pub fn history(cwd: &Path, limit: usize, skip: usize) -> Result<Vec<CommitEntry>, String> {
-    let format = "%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%D";
+    let format = "%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%D%x1f%at";
     let out = run_git(
         cwd,
         &[
@@ -939,7 +985,7 @@ pub fn history(cwd: &Path, limit: usize, skip: usize) -> Result<Vec<CommitEntry>
     Ok(parse_history(&out))
 }
 
-fn parse_history(out: &str) -> Vec<CommitEntry> {
+pub(crate) fn parse_history(out: &str) -> Vec<CommitEntry> {
     out.lines()
         .filter_map(|line| {
             let mut fields = line.split('\u{1f}');
@@ -953,6 +999,10 @@ fn parse_history(out: &str) -> Vec<CommitEntry> {
             let relative = fields.next()?.to_string();
             let subject = fields.next()?.to_string();
             let refs = parse_refs(fields.next().unwrap_or(""));
+            let timestamp = fields
+                .next()
+                .and_then(|value| value.trim().parse().ok())
+                .unwrap_or(0);
             Some(CommitEntry {
                 hash,
                 short,
@@ -961,6 +1011,7 @@ fn parse_history(out: &str) -> Vec<CommitEntry> {
                 relative,
                 subject,
                 refs,
+                timestamp,
             })
         })
         .collect()
@@ -973,7 +1024,7 @@ pub fn history_by_author(
     author: &str,
     limit: usize,
 ) -> Result<Vec<CommitEntry>, String> {
-    let format = "%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%D";
+    let format = "%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%D%x1f%at";
     let out = run_git(
         cwd,
         &[
@@ -1035,18 +1086,19 @@ pub struct CommitDetail {
     pub files: Vec<CommitFile>,
 }
 
-/// Full metadata plus the changed-file list for one commit.
-pub fn commit_detail(cwd: &Path, rev: &str) -> Result<CommitDetail, String> {
-    let format =
-        // One field per `CommitDetail` value, in read order: an extra field
-        // (the committer's email used to sit here) shifts every value after
-        // it — the committer's date into `parents`, the refs into `body`.
-        "%H\u{1f}%h\u{1f}%s\u{1f}%an\u{1f}%ae\u{1f}%aI\u{1f}%cn\u{1f}%cI\u{1f}%P\u{1f}%D\u{1f}%b";
-    let out = run_git(cwd, &["show", "-s", &format!("--format={format}"), rev])?;
-    let mut fields = out.splitn(11, '\u{1f}');
+/// Build a commit detail from the three git outputs (metadata line, name-status
+/// and numstat) plus the body. Shared by the local reader and the host reader
+/// so both produce identical fields.
+pub(crate) fn commit_detail_from_parts(
+    meta: &str,
+    name_status: &str,
+    numstat: &str,
+    body: &str,
+) -> Option<CommitDetail> {
+    let mut fields = meta.splitn(10, '\u{1f}');
     let hash = fields.next().unwrap_or_default().to_string();
     if hash.is_empty() {
-        return Err(tr!("git_panel.commit_unavailable"));
+        return None;
     }
     let detail = CommitDetail {
         short: fields.next().unwrap_or_default().to_string(),
@@ -1063,39 +1115,14 @@ pub fn commit_detail(cwd: &Path, rev: &str) -> Result<CommitDetail, String> {
             .map(str::to_string)
             .collect(),
         refs: parse_refs(fields.next().unwrap_or("")),
-        body: fields.next().unwrap_or("").trim().to_string(),
-        files: commit_files(cwd, &hash)?,
+        body: body.trim().to_string(),
+        files: parse_commit_files(name_status, numstat),
         hash,
     };
-    Ok(detail)
+    Some(detail)
 }
 
-/// The changed files of a commit with numstat counts, in Git's order.
-fn commit_files(cwd: &Path, rev: &str) -> Result<Vec<CommitFile>, String> {
-    let name_status = run_git(
-        cwd,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "show",
-            "--name-status",
-            "--format=",
-            "--no-renames",
-            rev,
-        ],
-    )?;
-    let numstat = run_git(
-        cwd,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "show",
-            "--numstat",
-            "--format=",
-            "--no-renames",
-            rev,
-        ],
-    )?;
+fn parse_commit_files(name_status: &str, numstat: &str) -> Vec<CommitFile> {
     let mut stats: HashMap<String, (u64, u64)> = HashMap::new();
     for line in numstat.lines() {
         let mut columns = line.splitn(3, '\t');
@@ -1122,7 +1149,44 @@ fn commit_files(cwd: &Path, rev: &str) -> Result<Vec<CommitFile>, String> {
             deletions,
         });
     }
-    Ok(files)
+    files
+}
+
+/// Full metadata plus the changed-file list for one commit.
+pub fn commit_detail(cwd: &Path, rev: &str) -> Result<CommitDetail, String> {
+    let format =
+        // One field per `CommitDetail` value, in read order: an extra field
+        // (the committer's email used to sit here) shifts every value after
+        // it — the committer's date into `parents`, the refs into `body`.
+        "%H\u{1f}%h\u{1f}%s\u{1f}%an\u{1f}%ae\u{1f}%aI\u{1f}%cn\u{1f}%cI\u{1f}%P\u{1f}%D";
+    let meta = run_git(cwd, &["show", "-s", &format!("--format={format}"), rev])?;
+    let name_status = run_git(
+        cwd,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "show",
+            "--name-status",
+            "--format=",
+            "--no-renames",
+            rev,
+        ],
+    )?;
+    let numstat = run_git(
+        cwd,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "show",
+            "--numstat",
+            "--format=",
+            "--no-renames",
+            rev,
+        ],
+    )?;
+    let body = run_git(cwd, &["show", "-s", "--format=%b", rev])?;
+    commit_detail_from_parts(&meta, &name_status, &numstat, &body)
+        .ok_or_else(|| tr!("git_panel.commit_unavailable"))
 }
 
 /// Filters the History tab applies before `git log` runs.
@@ -1157,7 +1221,7 @@ pub fn history_filtered(
     limit: usize,
     skip: usize,
 ) -> Result<Vec<CommitEntry>, String> {
-    let format = "%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%D";
+    let format = "%H%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s%x1f%D%x1f%at";
     let mut args: Vec<String> = ["-c", "core.quotePath=false", "log", "--date-order"]
         .iter()
         .map(|value| (*value).to_string())
@@ -1256,7 +1320,7 @@ pub fn graph_history(cwd: &Path, limit: usize, all_refs: bool) -> Result<Vec<Gra
     Ok(out.lines().filter_map(parse_graph_commit).collect())
 }
 
-fn parse_graph_commit(line: &str) -> Option<GraphCommit> {
+pub(crate) fn parse_graph_commit(line: &str) -> Option<GraphCommit> {
     let mut fields = line.split('\u{1f}');
     let hash = fields.next()?.to_string();
     if hash.is_empty() {
@@ -1542,6 +1606,61 @@ mod tests {
         root
     }
 
+    /// Issue #231: Sync names each step, and never waits for Git's own
+    /// cleanup, which runs in the foreground on Windows.
+    #[test]
+    fn sync_reports_its_steps_and_leaves_cleanup_for_later() {
+        let remote = scratch_repo("sync-remote");
+        git_ok(&remote, &["config", "receive.denyCurrentBranch", "ignore"]);
+        fs::write(remote.join("a.txt"), "a\n").unwrap();
+        git_ok(&remote, &["add", "."]);
+        git_ok(&remote, &["commit", "-qm", "first"]);
+        let root = scratch_repo("sync-clone");
+        let clone = root.join("clone");
+        git_ok(
+            &root,
+            &["clone", "-q", remote.to_str().unwrap(), clone.to_str().unwrap()],
+        );
+        for (key, value) in [
+            ("user.email", "t@example.com"),
+            ("user.name", "T"),
+            // Clean up at the first chance, and wait for it, as on Windows.
+            ("gc.auto", "1"),
+            ("gc.autoDetach", "false"),
+            ("maintenance.autoDetach", "false"),
+        ] {
+            git_ok(&clone, &["config", key, value]);
+        }
+        for n in 0..1200 {
+            fs::write(clone.join(format!("{n}.txt")), format!("{n}\n")).unwrap();
+        }
+        git_ok(&clone, &["add", "."]);
+        let loose = || {
+            let out = run_git(&clone, &["count-objects"]).unwrap();
+            out.split(' ').next().unwrap().parse::<usize>().unwrap()
+        };
+        let before = loose();
+        let steps = || {
+            let mut steps = Vec::new();
+            sync(&clone, |step| steps.push(step)).unwrap();
+            steps
+        };
+        assert_eq!(steps(), [NetworkStep::Fetching]);
+
+        fs::write(remote.join("a.txt"), "b\n").unwrap();
+        git_ok(&remote, &["commit", "-qam", "second"]);
+        assert_eq!(steps(), [NetworkStep::Fetching, NetworkStep::Pulling]);
+        assert!(loose() >= before, "cleanup ran inside Sync");
+
+        auto_maintenance(&clone);
+        assert!(loose() < before, "cleanup still happens afterwards");
+
+        git_ok(&clone, &["commit", "-qm", "mine"]);
+        assert_eq!(steps(), [NetworkStep::Fetching, NetworkStep::Pushing]);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&remote);
+    }
+
     /// A release names the pushed commit itself: refused while the commit is
     /// only local (no remote, or local commits ahead of it), then the exact
     /// SHA once a remote branch contains it.
@@ -1564,7 +1683,10 @@ mod tests {
 
         fs::write(root.join("a.txt"), "b\n").unwrap();
         git_ok(&root, &["commit", "-qam", "second"]);
-        assert!(pushed_head(&root).is_err(), "a local commit ahead of the remote");
+        assert!(
+            pushed_head(&root).is_err(),
+            "a local commit ahead of the remote"
+        );
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&remote);
     }
@@ -1605,10 +1727,16 @@ mod tests {
 
         // No remote yet: no link, and the reason is said.
         assert!(permalink(&root.join("src/lib.rs"), Some(1)).is_err());
-        git_ok(&root, &["remote", "add", "origin", "git@github.com:o/r.git"]);
+        git_ok(
+            &root,
+            &["remote", "add", "origin", "git@github.com:o/r.git"],
+        );
         let head = run_git(&root, &["rev-parse", "HEAD"]).unwrap();
         let (url, pushed) = permalink(&root.join("src/lib.rs"), Some(1)).unwrap();
-        assert_eq!(url, format!("https://github.com/o/r/blob/{head}/src/lib.rs#L1"));
+        assert_eq!(
+            url,
+            format!("https://github.com/o/r/blob/{head}/src/lib.rs#L1")
+        );
         assert!(!pushed, "the commit is on no remote branch yet");
         let _ = fs::remove_dir_all(&root);
     }
@@ -2416,12 +2544,20 @@ mod tests {
         // Every field lands in its own slot: the root commit has no parents,
         // the dates are ISO-8601, the body carries no ref decoration.
         assert!(detail.parents.is_empty(), "{:?}", detail.parents);
-        assert!(detail.committer_date.contains('T'), "{}", detail.committer_date);
+        assert!(
+            detail.committer_date.contains('T'),
+            "{}",
+            detail.committer_date
+        );
         assert!(detail.author_date.contains('T'), "{}", detail.author_date);
         assert!(detail.body.is_empty(), "{:?}", detail.body);
         fs::write(root.join("second.txt"), "x\n").unwrap();
         run_git(&root, &["add", "second.txt"]).unwrap();
-        run_git(&root, &["commit", "--quiet", "-m", "second", "-m", "why it changed"]).unwrap();
+        run_git(
+            &root,
+            &["commit", "--quiet", "-m", "second", "-m", "why it changed"],
+        )
+        .unwrap();
         let child = commit_detail(&root, "HEAD").unwrap();
         assert_eq!(child.parents, vec![head.clone()]);
         assert_eq!(child.body, "why it changed");

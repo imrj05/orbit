@@ -10,10 +10,12 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use orbit_rpc::remote::{
-    RemoteExtension, RemoteFile, RemoteLaunch, RemoteTarget, SshPassword, ASKPASS_SCRIPT,
+    git_status_script, ssh_args, RemoteExtension, RemoteFile, RemoteLaunch, RemoteTarget,
+    SshPassword, ASKPASS_SCRIPT, GIT_STATUS_STARTED,
 };
 use orbit_rpc::{CommandBody, Event, PiClient};
 
@@ -108,6 +110,143 @@ impl Drop for Sandbox {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+fn check_git_status(ssh: &Path, target: RemoteTarget) {
+    let script = git_status_script(&target).unwrap();
+    let output = Command::new(ssh)
+        .args([
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "ClearAllForwardings=yes",
+        ])
+        .args(ssh_args(&target, &script, false))
+        .stdin(Stdio::null())
+        .output()
+        .expect("run SSH Git probe");
+    assert!(output.status.success(), "SSH Git probe: {}", output.status);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let mut lines = stdout
+        .lines()
+        .skip_while(|line| *line != GIT_STATUS_STARTED);
+    assert_eq!(lines.next(), Some(GIT_STATUS_STARTED));
+    assert_eq!(lines.next(), Some("repo: yes"));
+    let count = lines.find_map(|line| line.strip_prefix("changed: "));
+    assert_eq!(count.map(str::trim), Some("1"));
+}
+
+#[test]
+fn explorer_uses_the_session_directory_for_both_listing_and_preview() {
+    use orbit_rpc::remote::{list_files_script, read_file_script, FILES_STARTED, FILE_STARTED};
+
+    let sandbox = Sandbox::new("explorer");
+    let root = sandbox.root.join("project");
+    let dir = root.join("Orbit's session");
+    fs::create_dir(&dir).unwrap();
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .arg(&root)
+        .status()
+        .unwrap()
+        .success());
+    fs::write(root.join("sibling"), "not in the session").unwrap();
+    let name = "-it's a $(pwd) file.txt";
+    fs::write(dir.join(name), "host").unwrap();
+    let target = RemoteTarget {
+        host: "vps".into(),
+        port: None,
+        dir: dir.display().to_string(),
+    };
+    let run = |script: String, marker: &str| {
+        let output = Command::new(sandbox.ssh())
+            .args(ssh_args(&target, &script, false))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let (start, json) = stdout.split_once('\n').unwrap();
+        assert_eq!(start, marker);
+        serde_json::from_str::<serde_json::Value>(json).unwrap()
+    };
+    assert_eq!(
+        run(list_files_script(&target).unwrap(), FILES_STARTED),
+        serde_json::json!({"files":[name], "truncated":false})
+    );
+    assert_eq!(
+        run(read_file_script(&target, name).unwrap(), FILE_STARTED),
+        serde_json::json!({"size":4, "base64":"aG9zdA=="})
+    );
+}
+
+#[test]
+fn git_status_reads_a_checkout_with_spaces_and_an_apostrophe() {
+    let sandbox = Sandbox::new("git");
+    let dir = sandbox.root.join("Orbit's checkout");
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .arg(&dir)
+        .status()
+        .unwrap()
+        .success());
+    fs::write(dir.join("change.txt"), "test").unwrap();
+    check_git_status(
+        &sandbox.ssh(),
+        RemoteTarget {
+            host: "vps".into(),
+            port: None,
+            dir: dir.display().to_string(),
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a trusted disposable SSH host; see remote-sessions.md"]
+fn live_ssh_reads_git_status() {
+    check_git_status(
+        Path::new("ssh"),
+        RemoteTarget {
+            host: std::env::var("ORBIT_TEST_SSH_HOST").expect("set ORBIT_TEST_SSH_HOST"),
+            port: None,
+            dir: std::env::var("ORBIT_TEST_SSH_DIR").expect("set ORBIT_TEST_SSH_DIR"),
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a key-authenticated SSH host without configured sharing or forwards"]
+fn live_ssh_reuses_one_connection_across_helpers() {
+    let target = RemoteTarget {
+        host: std::env::var("ORBIT_TEST_SSH_HOST").expect("set ORBIT_TEST_SSH_HOST"),
+        port: None,
+        dir: "/".into(),
+    };
+    let connection = || {
+        let start = std::time::Instant::now();
+        orbit_rpc::remote::prepare_ssh_sharing(&target);
+        let args = ssh_args(&target, r#"printf '%s' "$SSH_CONNECTION""#, false);
+        assert!(args.iter().any(|arg| arg == "ControlMaster=auto"));
+        let output = Command::new("ssh")
+            .args(["-o", "StrictHostKeyChecking=yes"])
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "SSH probe: {}", output.status);
+        assert!(!output.stdout.is_empty());
+        eprintln!("SSH probe: {:?}", start.elapsed());
+        output.stdout
+    };
+    let first = connection();
+    assert!(
+        first == connection(),
+        "SSH transport changed between probes"
+    );
+    assert!(!ssh_args(&target, "true", true).iter().any(|a| a == "-S"));
 }
 
 #[test]

@@ -3,14 +3,24 @@
 //! state for surfaces that read the local disk. Hosts are managed in
 //! Settings → Remote hosts (`remote_hosts_ui.rs`).
 //!
-//! Only the agent runs on the host (see `crates/orbit-pi/docs/remote-sessions.md`).
-//! The explorer, Review, Git, Files and Worktrees describe the local disk, so
-//! while [`OrbitApp::remote`] is set they render [`remote_unavailable`]
-//! instead of the wrong machine's files.
+//! Git, Review, Explorer and file previews read from the host. Worktrees
+//! remain unavailable rather than showing the wrong machine's files.
 
 use super::*;
 use crate::remote_hosts::RemoteHost;
 use crate::ui::prelude::*;
+
+/// The durable run a remote client is attached to. Only the transport is
+/// replaceable: run id, workspace and trust bind the next attachment.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SupervisedRun {
+    pub(crate) run_id: String,
+    pub(crate) account: String,
+    pub(crate) workspace: PathBuf,
+    pub(crate) trust: bool,
+    pub(crate) session_id: Option<String>,
+    pub(crate) path: Option<PathBuf>,
+}
 
 /// Where a new task runs.
 pub(crate) enum TaskPlace {
@@ -18,9 +28,39 @@ pub(crate) enum TaskPlace {
     Folder(PathBuf),
     /// A configured remote host; the local workspace is left as it was.
     Remote(RemoteHost),
+    Reattach(RemoteHost, SupervisedRun),
+}
+
+pub(super) struct LocalPi {
+    client: PiClient,
+    #[cfg(target_os = "macos")]
+    computer: Option<crate::computer_use::host::ComputerUseHost>,
+}
+
+impl LocalPi {
+    pub(super) fn install(self, _app: &mut OrbitApp) -> PiClient {
+        #[cfg(target_os = "macos")]
+        {
+            _app.computer = self.computer;
+        }
+        self.client
+    }
 }
 
 impl OrbitApp {
+    pub(super) fn open_remote_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = &self.remote else {
+            return;
+        };
+        if let Err(error) = host.target().and_then(|target| {
+            self.terminal_panel
+                .update(cx, |panel, cx| panel.new_remote_tab(target, window, cx))
+        }) {
+            self.toast_error(format!("{error:#}"));
+        }
+        cx.notify();
+    }
+
     /// Spawn pi for the session this view is showing: on the remote host
     /// while the session is remote, otherwise locally in `workspace`. Every
     /// restart path (Start, reconnect, MCP apply, forced-stop respawn) goes
@@ -42,47 +82,166 @@ impl OrbitApp {
         // never gets a host.
         #[cfg(target_os = "macos")]
         self.drop_computer_host();
-        match &self.remote {
+        match self.remote.clone() {
             Some(host) => {
-                let secret = self.remote_secret(host);
-                self.extensions.spawn_remote(
-                    &host.target()?,
-                    secret.as_deref(),
-                    self.remote_launch_workflow().map(WorkflowMode::as_wire),
-                    approve_project,
-                )
+                let secret = self.remote_secret(&host);
+                let target = host.target()?;
+                let workflow = self.remote_launch_workflow().map(WorkflowMode::as_wire);
+                if std::env::var("ORBIT_SUPERVISED_REMOTE").as_deref() == Ok("1") {
+                    let trust = approve_project;
+                    anyhow::ensure!(
+                        self.supervised_run.is_none(),
+                        "reattach the existing remote run instead"
+                    );
+                    let run = SupervisedRun {
+                        run_id: format!(
+                            "run-{}-{:x}",
+                            std::process::id(),
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_nanos()
+                        ),
+                        account: host.account_key(),
+                        workspace: PathBuf::from(&target.dir),
+                        trust,
+                        session_id: None,
+                        path: None,
+                    };
+                    let client = self.extensions.spawn_remote_supervised(
+                        &host,
+                        &target,
+                        secret.as_deref(),
+                        workflow,
+                        trust,
+                        &run.run_id,
+                        0,
+                        true,
+                    )?;
+                    self.supervised_run = Some(run);
+                    Ok(client)
+                } else {
+                    self.supervised_run = None;
+                    self.extensions.spawn_remote(
+                        &target,
+                        secret.as_deref(),
+                        workflow,
+                        approve_project,
+                    )
+                }
             }
             None => {
-                if apply_default && self.current_session_path.is_none() {
-                    self.provider_accounts.begin_session()?;
-                }
-                let routes = self.provider_accounts.routes()?;
-                let mcp_env = if approve_project {
-                    self.mcp.secret_env()
-                } else {
-                    Vec::new()
-                };
-                #[cfg(target_os = "macos")]
-                let computer = super::computer_use_ui::start_host(&self.extensions);
-                #[cfg(target_os = "macos")]
-                let computer_socket = computer.as_ref().map(|host| host.socket_path());
-                #[cfg(not(target_os = "macos"))]
-                let computer_socket: Option<&Path> = None;
-                let client = self.extensions.spawn_with_accounts(
-                    workspace,
-                    apply_default,
-                    &mcp_env,
-                    &routes,
-                    approve_project,
-                    computer_socket,
-                )?;
-                #[cfg(target_os = "macos")]
-                {
-                    self.computer = super::computer_use_ui::pair_host(computer, Some(&client));
-                }
-                Ok(client)
+                let launch = self.prepare_local_pi(workspace, apply_default, approve_project)?;
+                Ok(launch()?.install(self))
             }
         }
+    }
+
+    /// Snapshot account and trust settings on the UI thread. The launch itself
+    /// owns its inputs so New Session can run it on the background executor.
+    pub(super) fn prepare_local_pi(
+        &mut self,
+        workspace: &Path,
+        apply_default: bool,
+        approve_project: bool,
+    ) -> anyhow::Result<impl FnOnce() -> anyhow::Result<LocalPi> + Send + 'static> {
+        if apply_default && self.current_session_path.is_none() {
+            self.provider_accounts.begin_session()?;
+        }
+        let routes = self.provider_accounts.routes()?;
+        let mcp_env = if approve_project {
+            self.mcp.secret_env()
+        } else {
+            Vec::new()
+        };
+        let workspace = workspace.to_owned();
+        let extensions = self.extensions.clone();
+        Ok(move || {
+            #[cfg(target_os = "macos")]
+            let computer = super::computer_use_ui::start_host(&extensions);
+            #[cfg(target_os = "macos")]
+            let computer_socket = computer.as_ref().map(|host| host.socket_path());
+            #[cfg(not(target_os = "macos"))]
+            let computer_socket: Option<&Path> = None;
+            let client = extensions.spawn_with_accounts(
+                &workspace,
+                apply_default,
+                &mcp_env,
+                &routes,
+                approve_project,
+                computer_socket,
+            )?;
+            Ok(LocalPi {
+                #[cfg(target_os = "macos")]
+                computer: super::computer_use_ui::pair_host(computer, Some(&client)),
+                client,
+            })
+        })
+    }
+
+    pub(super) fn on_supervisor_connected(&mut self, cx: &mut Context<Self>) {
+        self.runtime.alive = true;
+        self.runtime.exited = false;
+        if let Some(host) = &self.remote {
+            self.remote_session_status.remove(&host.account_key());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn on_supervisor_disconnected(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = &self.remote else {
+            return;
+        };
+        self.remote_session_status.insert(
+            host.account_key(),
+            remote_sessions_ui::RemoteListStatus::Disconnected,
+        );
+        // This is only the SSH bridge. The supervisor still owns the agent.
+        self.runtime.alive = false;
+        self.runtime.exited = false;
+        let retry = self.client.as_ref().is_some_and(|client| {
+            let stderr = client.recent_stderr(200).join("\n");
+            !orbit_rpc::remote::is_auth_failure(&stderr)
+                && orbit_rpc::remote::host_key_problem(&stderr).is_none()
+        });
+        if retry {
+            self.reconnect_remote(cx);
+        } else {
+            self.client = None;
+            self.clear_remote_interactions();
+            self.abort_sent_at = None;
+            self.auth.on_disconnect();
+            self.quota.on_disconnect();
+            self.cancel_remote_reconnect(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn on_supervisor_error(
+        &mut self,
+        code: &str,
+        message: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if code == orbit_rpc::client::StartFailure::CODE {
+            // Install or launch failed beside a waiting bridge: no agent ever
+            // started, so there is no run to reattach or recover.
+            self.client = None;
+            self.supervised_run = None;
+            self.on_supervisor_disconnected(cx);
+        } else if matches!(
+            code,
+            "identity_mismatch" | "protocol_mismatch" | "bad_version" | "bad_hello"
+        ) {
+            self.client = None;
+            self.on_supervisor_disconnected(cx);
+        }
+        self.toast_warning(tr!(
+            "remote.supervisor_error",
+            code = code.to_owned(),
+            error = message.to_owned()
+        ));
+        cx.notify();
     }
 
     /// The workflow mode a remote pi starts in. The host's store has no entry
@@ -150,20 +309,6 @@ impl OrbitApp {
         .detach();
     }
 
-    /// Refuse `count` file attachments while the session is remote, with the
-    /// reason. Returns whether the caller should stop. Images are unaffected:
-    /// they travel inside the prompt itself.
-    pub(super) fn refuse_files_for_remote(&mut self, count: usize) -> bool {
-        if count == 0 {
-            return false;
-        }
-        let Some(host) = self.remote_host_name().map(str::to_owned) else {
-            return false;
-        };
-        self.toast_warning(tr!("remote.files_unavailable", host = host));
-        true
-    }
-
     /// The remote host's name while the active session runs there.
     pub(super) fn remote_host_name(&self) -> Option<&str> {
         self.remote.as_ref().map(|host| host.name.as_str())
@@ -180,8 +325,7 @@ impl OrbitApp {
     }
 }
 
-/// The page body for Files / Worktrees while the session is remote (Git has
-/// its own read-only page, `remote_git_ui.rs`).
+/// The Worktrees page while the session is remote.
 pub(super) fn remote_unavailable(theme: Theme, host: &str) -> AnyElement {
     empty_state(
         theme,

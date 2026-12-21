@@ -62,13 +62,13 @@ fn picker_icon_and_title_move_together_when_scrolled(cx: &mut gpui::TestAppConte
         let _ = cx.draw(
             point(px(0.), px(0.)),
             gpui::size(px(300.), px(90.)),
-            |_, _| probe.clone(),
+            |_, _| probe.clone().into_element(),
         );
     };
     draw(cx);
     let icon_before = cx.debug_bounds("picker-row-leading").expect("icon");
     let title_before = cx.debug_bounds("picker-row-title").expect("title");
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position: point(px(150.), px(45.)),
         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-15.))),
         ..Default::default()
@@ -166,7 +166,7 @@ fn new_task_keyboard_hints_fit_the_picker_at_maximum_ui_scale(cx: &mut gpui::Tes
     let _ = window_cx.draw(
         point(px(0.), px(0.)),
         gpui::size(px(420.), px(640.)),
-        |_, cx| cx.new(|_| PickerProbe { app: app.clone() }),
+        |_, cx| cx.new(|_| PickerProbe { app: app.clone() }).into_element(),
     );
     let popup = window_cx
         .debug_bounds("workspace-picker-popup")
@@ -340,7 +340,7 @@ fn draw_picker(cx: &mut gpui::VisualTestContext, app: &Entity<OrbitApp>) {
     let _ = cx.draw(
         point(px(0.), px(0.)),
         gpui::size(px(420.), px(640.)),
-        move |_, cx| cx.new(|_| PickerProbe { app: app.clone() }),
+        move |_, cx| cx.new(|_| PickerProbe { app: app.clone() }).into_element(),
     );
 }
 
@@ -354,7 +354,7 @@ fn a_wheel_scroll_stays_where_it_was_put(cx: &mut gpui::TestAppContext) {
     let list = cx.debug_bounds("workspace-picker-list").expect("list");
     let rows_before = cx.debug_bounds("workspace-rows").expect("rows");
 
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position: list.center(),
         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-60.))),
         ..Default::default()

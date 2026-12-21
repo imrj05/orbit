@@ -19,8 +19,7 @@ use std::time::{Duration, Instant};
 /// Cards visible at once; the oldest is dropped when a new one arrives.
 pub const MAX_VISIBLE: usize = 4;
 
-/// How long a card spends fading out. It is removed at TTL + FADE, so the
-/// paint animation (sized TTL + FADE) reaches zero exactly as it leaves.
+/// How long a card spends fading out before the heartbeat removes it.
 pub const FADE: Duration = Duration::from_millis(180);
 
 /// The four toast roles. The kind picks the glyph, the tint, and the TTL —
@@ -70,15 +69,27 @@ pub struct Toast {
     /// When the card arrived on screen (or was refreshed). Never shifted: the
     /// entrance runs on wall time even while the stack is held.
     pub shown: Instant,
+    /// When the user dismissed the card: it fades from here on its own clock,
+    /// which a hold does not freeze (the click leaves the pointer over it).
+    pub leaving: Option<Instant>,
     /// Bumped when a repeat push refreshes this card or a hold is released, so
     /// its life animation restarts instead of resuming a completed one.
     pub revision: u64,
+    /// Only the front card needs a wake, once per running revision.
+    exit_scheduled: bool,
 }
 
 impl Toast {
+    /// Whether a dismissed card has finished fading.
+    fn has_left(&self, now: Instant, fade: Duration) -> bool {
+        self.leaving
+            .is_some_and(|left| now.saturating_duration_since(left) >= fade)
+    }
+
     /// Whether the card has finished its TTL and fade-out.
     pub fn is_expired(&self, now: Instant, fade: Duration) -> bool {
-        now.saturating_duration_since(self.created) >= self.kind.ttl() + fade
+        self.has_left(now, fade)
+            || now.saturating_duration_since(self.created) >= self.kind.ttl() + fade
     }
 }
 
@@ -130,7 +141,9 @@ impl Toasts {
         {
             existing.created = now;
             existing.shown = now;
+            existing.leaving = None;
             existing.revision += 1;
+            existing.exit_scheduled = false;
             return existing.id;
         }
         let id = self.next_id;
@@ -145,9 +158,27 @@ impl Toasts {
             body,
             created: now,
             shown: now,
+            leaving: None,
             revision: 0,
+            exit_scheduled: false,
         });
         id
+    }
+
+    /// Start a dismissed card's fade; [`Self::expire`] removes it once it is
+    /// done. Returns whether the card was there to dismiss.
+    pub fn leave(&mut self, id: u64, now: Instant) -> bool {
+        let card = self
+            .items
+            .iter_mut()
+            .find(|toast| toast.id == id && toast.leaving.is_none());
+        match card {
+            Some(toast) => {
+                toast.leaving = Some(now);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Remove a card; returns whether it was on the stack.
@@ -159,13 +190,17 @@ impl Toasts {
     }
 
     /// Drop expired cards; returns whether the stack changed. A held stack
-    /// never expires: the user is reading it.
+    /// keeps every card but the ones the user dismissed: they are reading it.
     pub fn expire(&mut self, now: Instant, fade: Duration) -> bool {
-        if self.held_since.is_some() {
-            return false;
-        }
+        let held = self.held_since.is_some();
         let before = self.items.len();
-        self.items.retain(|toast| !toast.is_expired(now, fade));
+        self.items.retain(|toast| {
+            if held {
+                !toast.has_left(now, fade)
+            } else {
+                !toast.is_expired(now, fade)
+            }
+        });
         self.settle_if_empty();
         self.items.len() != before
     }
@@ -186,12 +221,46 @@ impl Toasts {
         let Some(since) = self.held_since.take() else {
             return false;
         };
-        let held = now.saturating_duration_since(since);
         for toast in &mut self.items {
-            toast.created += held;
+            // A new or refreshed card only spent part of the hold on screen.
+            toast.created += now.saturating_duration_since(since.max(toast.created));
             toast.revision += 1;
+            toast.exit_scheduled = false;
         }
         true
+    }
+
+    /// Arm one repaint at the front card's fade boundary. Hidden cards are
+    /// static slabs; when revealed they pick up their own clock.
+    pub fn schedule_exit(
+        &mut self,
+        now: Instant,
+        reduce_motion: bool,
+    ) -> Option<(u64, u64, Instant)> {
+        if reduce_motion || self.is_held() {
+            return None;
+        }
+        let toast = self.items.last_mut()?;
+        let deadline = toast.created + toast.kind.ttl();
+        if toast.exit_scheduled || now >= deadline {
+            return None;
+        }
+        toast.exit_scheduled = true;
+        Some((toast.id, toast.revision, deadline))
+    }
+
+    pub fn exit_is_current(&self, id: u64, revision: u64) -> bool {
+        !self.is_held()
+            && self
+                .items
+                .last()
+                .is_some_and(|toast| toast.id == id && toast.revision == revision)
+    }
+
+    /// A held fade keeps its opacity but needs no animation frames.
+    pub fn is_fading(&self, toast: &Toast, now: Instant) -> bool {
+        let ttl = toast.kind.ttl();
+        !self.is_held() && (ttl..ttl + FADE).contains(&self.elapsed(toast, now))
     }
 
     /// Whether the pointer is over the stack (it paints fanned out).
@@ -278,6 +347,57 @@ mod tests {
     }
 
     #[test]
+    fn only_one_wake_per_visible_revision_and_frames_only_during_fade() {
+        let mut toasts = Toasts::new();
+        let id = toasts.push(ToastKind::Info, "a", None);
+        let start = toasts.items()[0].created;
+        let exit = start + ToastKind::Info.ttl();
+        assert_eq!(toasts.schedule_exit(start, true), None);
+        assert_eq!(toasts.schedule_exit(start, false), Some((id, 0, exit)));
+        assert_eq!(
+            toasts.schedule_exit(start + Duration::from_secs(2), false),
+            None
+        );
+        assert!(!toasts.is_fading(&toasts.items()[0], exit - FADE));
+        assert!(toasts.is_fading(&toasts.items()[0], exit));
+        assert!(!toasts.is_fading(&toasts.items()[0], exit + FADE));
+
+        toasts.hold(exit + FADE / 2);
+        assert!(!toasts.exit_is_current(id, 0));
+        assert!(!toasts.is_fading(&toasts.items()[0], exit + FADE));
+        let release = exit + Duration::from_secs(2);
+        toasts.release(release);
+        assert_eq!(toasts.schedule_exit(release, false), None);
+        assert!(toasts.is_fading(&toasts.items()[0], release));
+        assert!(!toasts.is_fading(&toasts.items()[0], release + FADE / 2));
+    }
+
+    #[test]
+    fn stale_exit_wakes_cannot_repaint_the_deck() {
+        let mut toasts = Toasts::new();
+        let id = toasts.push(ToastKind::Success, "a", None);
+        let start = toasts.items()[0].created;
+        let (_, revision, _) = toasts.schedule_exit(start, false).unwrap();
+        toasts.push(ToastKind::Success, "a", None);
+        assert!(!toasts.exit_is_current(id, revision));
+        let refreshed = toasts.items()[0].created;
+        toasts.hold(refreshed);
+        assert_eq!(toasts.schedule_exit(refreshed, false), None);
+        let release = refreshed + Duration::from_secs(10);
+        toasts.release(release);
+        assert_eq!(
+            toasts.schedule_exit(release, false),
+            Some((id, 2, release + ToastKind::Success.ttl()))
+        );
+        let front = toasts.push(ToastKind::Info, "b", None);
+        assert!(!toasts.exit_is_current(id, 2));
+        toasts.dismiss(front);
+        assert!(toasts.exit_is_current(id, 2));
+        toasts.dismiss(id);
+        assert!(!toasts.exit_is_current(id, 2));
+    }
+
+    #[test]
     fn expire_honors_kind_ttl_and_fade() {
         let mut toasts = Toasts::new();
         toasts.push(ToastKind::Success, "done", None);
@@ -335,12 +455,17 @@ mod tests {
         let held = Instant::now();
         toasts.hold(held);
         toasts.push(ToastKind::Info, "b", None);
+        // Model an arrival well into the hold, independent of clock resolution.
+        toasts.items[1].created = held + Duration::from_secs(10);
         let b = &toasts.items()[1];
         // Its life has not started, so it is not fading out.
         assert_eq!(
             toasts.elapsed(b, held + Duration::from_secs(60)),
             Duration::ZERO
         );
+        let release = held + Duration::from_secs(60);
+        toasts.release(release);
+        assert_eq!(toasts.items()[1].created, release);
     }
 
     #[test]
@@ -357,6 +482,27 @@ mod tests {
         assert_eq!(exit_opacity(ttl + FADE, ttl, FADE), 0.0);
         // No fade configured: gone right at the TTL.
         assert_eq!(exit_opacity(ttl + ms(1), ttl, Duration::ZERO), 0.0);
+    }
+
+    /// The click that dismisses a card leaves the pointer on the stack, so the
+    /// fade has to run, and finish, while everything else is held.
+    #[test]
+    fn a_dismissed_card_fades_and_leaves_under_the_pointer() {
+        let mut toasts = Toasts::new();
+        let gone = toasts.push(ToastKind::Info, "a", None);
+        let kept = toasts.push(ToastKind::Info, "b", None);
+        let now = Instant::now();
+        toasts.hold(now);
+        assert!(toasts.leave(gone, now));
+        assert!(!toasts.leave(gone, now), "a second click changes nothing");
+        assert!(!toasts.expire(now + FADE / 2, FADE), "still fading");
+        assert!(toasts.expire(now + FADE, FADE));
+        assert_eq!(toasts.items()[0].id, kept);
+        assert!(toasts.is_held(), "the rest is still being read");
+
+        toasts.leave(kept, now);
+        assert_eq!(toasts.push(ToastKind::Info, "b", None), kept);
+        assert!(toasts.items()[0].leaving.is_none(), "a repeat brings it back");
     }
 
     #[test]

@@ -376,7 +376,7 @@ pub(crate) fn option_row(
             .items_center()
             .justify_center()
             .bg(if lit {
-                theme.text_primary.opacity(0.14)
+                theme.overlay_strong
             } else {
                 theme.overlay
             })
@@ -415,7 +415,7 @@ pub(crate) fn option_row(
                     .text_size(picker::SECONDARY_TEXT.px(theme))
                     .line_height(picker::stack_line_height(picker::SECONDARY_TEXT, theme))
                     .text_color(if lit {
-                        theme.text_primary.opacity(0.75)
+                        theme.text_secondary
                     } else {
                         theme.text_muted
                     })
@@ -535,18 +535,18 @@ mod tests {
     }
 
     #[test]
-    fn items_share_one_height_and_headers_are_shorter() {
+    fn sidebar_rows_share_the_large_control_height() {
         use gpui::{div, Styled};
         let theme = Theme::dark();
         let mut item = nav_row(div(), &theme, NavRowHeight::Item);
         let mut header = nav_row(div(), &theme, NavRowHeight::Header);
         assert_eq!(
             item.style().min_size.height,
-            Some(ButtonSize::Medium.height(&theme).into())
+            Some(ButtonSize::Large.height(&theme).into())
         );
         assert_eq!(
             header.style().min_size.height,
-            Some(ButtonSize::Default.height(&theme).into())
+            Some(ButtonSize::Large.height(&theme).into())
         );
     }
 
@@ -554,10 +554,10 @@ mod tests {
     fn the_open_row_keeps_its_selection_under_the_pointer() {
         let theme = Theme::dark();
         let open = nav_row_fill(&theme, true, false);
-        assert_eq!(open.at(0.).0, Some(theme.surface_selected), "at rest");
+        assert_eq!(open.at(0.).0, Some(theme.session_wash()), "at rest");
         assert_eq!(
             open.at(1.).0,
-            Some(theme.surface_selected),
+            Some(theme.session_wash()),
             "under the pointer"
         );
         // The keyboard cursor rests on the wash; an idle row has none.
@@ -588,18 +588,19 @@ mod tests {
 /// How tall a navigation row is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NavRowHeight {
-    /// A group header (a project in the sidebar): the Default control height.
+    /// A group header (a project in the sidebar): the Large control height,
+    /// so its tinted tile sits inside the row with room around it.
     Header,
-    /// An item (a session, "Show more"): the Medium control height, the one
-    /// height every navigation row shares.
+    /// An item (a session, "Show more"): the Large control height too — the
+    /// sidebar's rows share one 32px rhythm; the header stands apart by its
+    /// tile, its weight and the space above it, not by a shorter row.
     Item,
 }
 
 impl NavRowHeight {
     fn size(self) -> ButtonSize {
         match self {
-            Self::Header => ButtonSize::Default,
-            Self::Item => ButtonSize::Medium,
+            Self::Header | Self::Item => ButtonSize::Large,
         }
     }
 }
@@ -624,12 +625,13 @@ pub(crate) fn nav_row<E: Styled>(el: E, theme: &Theme, height: NavRowHeight) -> 
 }
 
 /// A navigation row's fill, for `motion::hover`. The open row (`selected`)
-/// holds `surface_selected` at rest and under the pointer, so hovering it never
+/// holds its session wash at rest and under the pointer, so hovering it never
 /// reads as leaving the selection; the keyboard cursor rests on the hover wash;
 /// every other row fades the wash in.
 pub(crate) fn nav_row_fill(theme: &Theme, selected: bool, cursor: bool) -> crate::motion::Hover {
     if selected {
-        crate::motion::Hover::over(Some(theme.selected_wash()), theme.selected_wash())
+        let wash = theme.session_wash();
+        crate::motion::Hover::over(Some(wash), wash)
     } else {
         crate::motion::Hover::over(cursor.then_some(theme.hover_wash()), theme.hover_wash())
     }

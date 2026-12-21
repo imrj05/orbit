@@ -86,7 +86,7 @@ impl OrbitApp {
     /// Opening Providers & models: pick the machine the current session runs
     /// on, and read its providers when it is a host.
     pub(super) fn providers_section_opened(&mut self, cx: &mut Context<Self>) {
-        self.reload_remote_hosts();
+        self.reload_remote_hosts(cx);
         self.providers_machine_menu = false;
         // Coming back (after signing in in the terminal, say) keeps the host
         // that was chosen; otherwise the page opens on the session's machine.
@@ -378,9 +378,9 @@ impl OrbitApp {
                     .label(label)
                     .open(open)
                     .on_mouse_up(&theme, move |_, _, cx| {
-                cx.stop_propagation();
-                toggle_this.update(cx, |app, cx| app.toggle_providers_machine_menu(cx));
-            }),
+                        cx.stop_propagation();
+                        toggle_this.update(cx, |app, cx| app.toggle_providers_machine_menu(cx));
+                    }),
             )
             .children(open.then(|| machine_menu(&hosts, selected.as_ref(), theme, this.clone())));
         Some(
@@ -508,7 +508,7 @@ impl OrbitApp {
                     .text_color(theme.text_secondary)
                     .child(spinner(
                         "providers-remote-loading",
-                        IconSize::Small.px(&theme),
+                        IconSize::Medium.px(&theme),
                         theme.text_muted,
                         theme,
                     ))
@@ -663,7 +663,7 @@ impl OrbitApp {
                         div()
                             .text_size(TextSize::Small.px(&theme))
                             .text_color(theme.text_muted)
-                            .child(tr!("providers_remote.model_count", count = models.len())),
+                            .child(crate::ui::text::number(gpui::SharedString::from(format!("models-{provider}")), tr!("providers_remote.model_count", count = models.len()))),
                     ),
             )
             .child(
@@ -777,7 +777,6 @@ impl OrbitApp {
             .h(crate::theme::tokens::picker::entry_height(&theme))
             .flex_none()
             .cursor_pointer()
-            .when(selected, |row| row.bg(theme.selected_wash()))
             .child(crate::model_selector::provider_mark(id, theme))
             .child(
                 div()
@@ -809,7 +808,8 @@ impl OrbitApp {
                 row,
                 format!("remote-key-provider-{id}"),
                 &theme,
-                crate::motion::Hover::wash(&theme),
+                crate::motion::Hover::wash(&theme)
+                    .chosen(selected.then(|| theme.selected_wash())),
             ));
         }
 
@@ -955,19 +955,43 @@ fn machine_menu(
     theme: Theme,
     this: Entity<OrbitApp>,
 ) -> AnyElement {
+    machine_menu_with(
+        hosts,
+        selected,
+        theme,
+        this,
+        "providers-machine",
+        std::rc::Rc::new(|app, pick, cx| app.select_providers_machine(pick, cx)),
+    )
+}
+
+/// A page's machine choice, run from the shared selector menu.
+pub(super) type MachinePick =
+    std::rc::Rc<dyn Fn(&mut OrbitApp, Option<String>, &mut Context<OrbitApp>)>;
+
+/// The same menu for another page. `prefix` keeps element ids unique, and
+/// `pick` is the page's own machine selection.
+pub(super) fn machine_menu_with(
+    hosts: &[&RemoteHost],
+    selected: Option<&RemoteHost>,
+    theme: Theme,
+    this: Entity<OrbitApp>,
+    prefix: &str,
+    pick: MachinePick,
+) -> AnyElement {
     let theme = theme.for_floating();
     let entry = |id: String,
                  glyph: &'static str,
                  title: String,
                  detail: String,
                  checked: bool,
-                 pick: Option<String>| {
+                 picked: Option<String>| {
         let this = this.clone();
+        let pick_action = pick.clone();
         let row = picker_entry(div().id(ElementId::Name(id.clone().into())), &theme)
             .h(crate::theme::tokens::picker::two_line_entry_height(&theme))
             .flex_none()
             .cursor_pointer()
-            .when(checked, |row| row.bg(theme.selected_wash()))
             .child(
                 PickerRow::new(title, theme.text_primary, theme.text_muted)
                     .icon(glyph, theme.text_muted)
@@ -985,17 +1009,20 @@ fn machine_menu(
             })
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();
-                let pick = pick.clone();
-                this.update(cx, |app, cx| app.select_providers_machine(pick, cx));
+                let picked = picked.clone();
+                let pick = pick_action.clone();
+                this.update(cx, |app, cx| pick(app, picked, cx));
             });
-        crate::motion::hover(row, id, &theme, crate::motion::Hover::wash(&theme))
+        let hover = crate::motion::Hover::wash(&theme)
+            .chosen(checked.then(|| theme.selected_wash()));
+        crate::motion::hover(row, id, &theme, hover)
     };
     let mut body = div()
         .py(crate::theme::tokens::picker::list_padding_y(&theme))
         .flex()
         .flex_col()
         .child(entry(
-            "providers-machine-local".into(),
+            format!("{prefix}-local"),
             "icons/monitor.svg",
             tr!("providers_remote.this_mac"),
             tr!("providers_remote.this_mac_detail"),
@@ -1004,7 +1031,7 @@ fn machine_menu(
         ));
     for host in hosts {
         body = body.child(entry(
-            format!("providers-machine-{}", host.name),
+            format!("{prefix}-{}", host.name),
             "icons/cloud.svg",
             host.name.clone(),
             host.connection_label(),
@@ -1014,25 +1041,33 @@ fn machine_menu(
     }
     let dismiss = this.clone();
     let popup = popover_picker(div(), &theme)
-        .debug_selector(|| "providers-machine-menu".to_string())
+        .debug_selector({
+            let id = format!("{prefix}-menu");
+            move || id.clone()
+        })
         .w(px(300.))
         .dismiss_on_outside(move |_, _, cx| {
             dismiss.update(cx, |app, cx| {
                 app.menu_dismissed_at.arm();
                 app.providers_machine_menu = false;
+                app.settings_machine_menu = false;
                 cx.notify();
             })
         })
         .child(body);
-    anchored_menu(Corner::TopLeft, point(
+    anchored_menu(
+        Anchor::TopLeft,
+        point(
             px(0.),
             ButtonSize::Large.height(&theme) + crate::theme::tokens::popover::MENU_OFFSET,
-        ), popup)
+        ),
+        popup,
+    )
 }
 
 /// One line saying why a short ssh run on `host` (saving a key, setting the
 /// workflow mode) did not complete.
-pub(super) fn failure_text(failure: ProbeFailure, host: &RemoteHost) -> String {
+pub(crate) fn failure_text(failure: ProbeFailure, host: &RemoteHost) -> String {
     match failure {
         ProbeFailure::NeedsPassword { .. } | ProbeFailure::WrongPassword => {
             tr!("providers_remote.key_needs_login")
@@ -1043,7 +1078,7 @@ pub(super) fn failure_text(failure: ProbeFailure, host: &RemoteHost) -> String {
             "remote_hosts.host_key_unknown",
             command = super::ssh_auth_ui::ssh_command(host)
         ),
-        ProbeFailure::Other(message) => message,
+        ProbeFailure::Transport(message) | ProbeFailure::Other(message) => message,
     }
 }
 

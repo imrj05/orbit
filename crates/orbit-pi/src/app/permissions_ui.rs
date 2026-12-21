@@ -1052,7 +1052,7 @@ impl OrbitApp {
                                 .flex_none()
                                 .text_size(TextSize::Small.px(&theme))
                                 .text_color(theme.text_muted)
-                                .child(tr!("permissions.pattern_count", count = patterns)),
+                                .child(crate::ui::text::number("pattern-count", tr!("permissions.pattern_count", count = patterns))),
                         )
                     })
                     .child(effective_label(effective, theme)),

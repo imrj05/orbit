@@ -1,6 +1,5 @@
 use super::format::*;
 use super::*;
-use gpui::Timer;
 
 impl OrbitApp {
     /// Record a status message; the status bar surfaces it briefly (see
@@ -45,6 +44,9 @@ impl OrbitApp {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.remote_recovery.retrying() {
+            self.cancel_remote_reconnect(cx);
+        }
         self.error = None;
         self.error_source = None;
         cx.notify();
@@ -194,7 +196,10 @@ impl OrbitApp {
     /// `get_state`) *before* [`probe_auth`](Self::probe_auth), so the slow
     /// provider-auth/quota probes never queue in front of the session load.
     pub(super) fn adopt_client(&mut self, client: PiClient) {
+        self.new_task_spawn = None;
+        self.new_task_request = None;
         self.clear_error_from("account_profiles");
+        self.branch_recovery = None;
         self.runtime = RuntimeStatus {
             started_at: Some(Instant::now()),
             alive: true,
@@ -202,6 +207,8 @@ impl OrbitApp {
             error: None,
         };
         self.client = Some(client);
+        // Wait for the first successful RPC response, not just a spawned ssh.
+        self.remote_refresh_on_ready = self.remote.is_some();
         // A new process starts a new session stream: entry ids from the old
         // process mean nothing here, and its unanswered stats request is gone.
         self.context_stats_in_flight = None;
@@ -214,6 +221,9 @@ impl OrbitApp {
 
     /// Tear down the active pi process (dropping `PiClient` kills the child).
     pub(super) fn drop_client(&mut self) {
+        self.new_task_spawn = None;
+        self.new_task_request = None;
+        self.leave_remote_recovery();
         self.account_clone_pending = false;
         if self.execution.status().is_in_progress() {
             self.execution.stop();
@@ -257,6 +267,7 @@ impl OrbitApp {
         self.custom_ui.clear();
         self.custom_ui_focus_pending = false;
         self.is_compacting = false;
+        self.branch_recovery = None;
         self.title_generation = None;
         // A modal dialog or approval belonged to that process too: it can never
         // be answered, and its keys would land in the next one.
@@ -625,12 +636,16 @@ impl OrbitApp {
 
     /// A queued retry may have been superseded by an explicit start or stop.
     pub(super) fn sidebar_runtime_retrying(&self) -> bool {
-        self.auto_restart_scheduled && self.should_auto_restart_now()
+        self.remote_recovery.retrying() || (self.auto_restart_scheduled && self.should_auto_restart_now())
     }
 
     /// Spawn the pi process (Start button). No-op while one is running.
     pub(super) fn runtime_start(&mut self, cx: &mut Context<Self>) {
-        if self.client.is_some() {
+        if self.remote_detached() {
+            self.reconnect_remote(cx);
+            return;
+        }
+        if self.client.is_some() || self.new_task_spawn.is_some() {
             return;
         }
         let cwd = self
@@ -660,10 +675,21 @@ impl OrbitApp {
 
     /// Stop the pi process (Stop button).
     pub(super) fn runtime_stop(&mut self, cx: &mut Context<Self>) {
+        if self.supervised_run.is_some() {
+            if let Some(client) = &self.client {
+                if client.request_supervised_stop().is_err() {
+                    self.set_error_from("remote_reconnect", tr!("remote.transport_disconnected"));
+                }
+            } else {
+                self.cancel_remote_reconnect(cx);
+            }
+            cx.notify();
+            return;
+        }
         if self.rewind_transition_pending(cx) {
             return;
         }
-        if self.client.is_none() {
+        if self.client.is_none() && self.new_task_spawn.is_none() {
             return;
         }
         self.drop_client();
@@ -678,6 +704,10 @@ impl OrbitApp {
     /// Stop then start the pi process (Restart button, and the automatic
     /// respawn after an exit).
     pub(super) fn runtime_restart(&mut self, cx: &mut Context<Self>) {
+        if self.supervised_run.is_some() {
+            self.reconnect_remote(cx);
+            return;
+        }
         if self.rewind_transition_pending(cx) {
             return;
         }
@@ -831,7 +861,7 @@ impl OrbitApp {
         }
         self.auto_restart_scheduled = true;
         cx.spawn(async move |this, cx| {
-            Timer::after(AUTO_RESTART_DELAY).await;
+            cx.background_executor().timer(AUTO_RESTART_DELAY).await;
             let _ = this.update(cx, |app, cx| {
                 app.auto_restart_scheduled = false;
                 if app.should_auto_restart_now() {

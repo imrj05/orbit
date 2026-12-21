@@ -35,7 +35,7 @@ fn new_task_app(cx: &mut gpui::TestAppContext) -> Entity<OrbitApp> {
 
 fn draw(cx: &mut gpui::VisualTestContext, app: &Entity<OrbitApp>, w: f32, h: f32) {
     let viewport = gpui::size(px(w), px(h));
-    let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone());
+    let _ = cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
 }
 
 /// The page: one centered composer, narrower than a session's, with its
@@ -293,7 +293,8 @@ fn first_send_slides_the_composer_to_the_bottom(cx: &mut gpui::TestAppContext) {
     std::thread::sleep(Duration::from_millis(320));
     draw(cx, &app, 1200., 760.);
     let start = cx.debug_bounds("composer-box").expect("first frame");
-    std::thread::sleep(Duration::from_millis(80));
+    // GPUI animations use the test executor's clock, not wall time.
+    cx.executor().advance_clock(Duration::from_millis(80));
     draw(cx, &app, 1200., 760.);
     let middle = cx.debug_bounds("composer-box").expect("middle frame");
     let middle_age = cx.update(|_, cx| app.read(cx).new_task_settle_at.unwrap().elapsed());
@@ -493,22 +494,27 @@ fn the_header_controls_fit_with_long_names_at_maximum_scale(cx: &mut gpui::TestA
 /// Space open the same picker (whose current row carries the full path), and
 /// Escape returns focus to the trigger instead of jumping into the composer.
 #[gpui::test]
-fn the_folder_chip_opens_from_the_keyboard_and_regains_focus_on_escape(
+async fn the_folder_chip_opens_from_the_keyboard_and_regains_focus_on_escape(
     cx: &mut gpui::TestAppContext,
 ) {
     let app = new_task_app(cx);
-    let cx = cx.add_empty_window();
-    cx.update(|_, cx| crate::bind_keys(cx));
-    draw(cx, &app, 1100., 720.);
+    cx.update(crate::bind_keys);
+    // Key dispatch uses the window's rendered root, not a one-off draw.
+    let root = app.clone();
+    let window = cx
+        .update(|cx| cx.open_window(Default::default(), move |_, _| root))
+        .await
+        .expect("the new-task window");
+    let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_resize(gpui::size(px(1100.), px(720.)));
+    cx.run_until_parked();
 
     cx.update(|window, cx| {
         let focus = app.read(cx).new_task_folder_focus.clone();
-        window.focus(&focus);
+        window.focus(&focus, cx);
     });
     assert!(cx.update(|window, cx| { app.read(cx).new_task_folder_focus.is_focused(window) }));
-    // Rebuild the dispatch tree around the newly focused chip before sending
-    // keys, matching GPUI's frame-driven focus dispatch.
-    draw(cx, &app, 1100., 720.);
+    cx.run_until_parked();
 
     cx.simulate_keystrokes("enter");
     assert!(cx.update(|_, cx| app.read(cx).workspace_picker.is_some()));
@@ -521,7 +527,6 @@ fn the_folder_chip_opens_from_the_keyboard_and_regains_focus_on_escape(
             .focus_handle(cx)
             .is_focused(window)
     }));
-    draw(cx, &app, 1100., 720.);
     assert!(
         cx.debug_bounds("workspace-picker-popup").is_some(),
         "the keyboard-opened picker exposes the current folder's full path"
@@ -530,7 +535,6 @@ fn the_folder_chip_opens_from_the_keyboard_and_regains_focus_on_escape(
     cx.simulate_keystrokes("escape");
     assert!(cx.update(|_, cx| app.read(cx).workspace_picker.is_none()));
     assert!(cx.update(|window, cx| { app.read(cx).new_task_folder_focus.is_focused(window) }));
-    draw(cx, &app, 1100., 720.);
 
     cx.simulate_keystrokes("space");
     assert!(
@@ -690,12 +694,52 @@ fn the_folder_picker_width_excludes_visible_docks(cx: &mut gpui::TestAppContext)
     );
 }
 
-/// Focus leaves the composer's hairline unchanged; a file drag still gets an accent.
+/// "Choose folder…" is one line, so it is a single-line menu row — the
+/// branch picker's footer-action height — not the two-line folder height,
+/// which drew it as a tall, mostly empty slab under the list.
+#[gpui::test]
+fn the_choose_folder_row_is_a_single_line_entry(cx: &mut gpui::TestAppContext) {
+    let app = new_task_app(cx);
+    cx.update(|cx| {
+        let mut theme = Theme::for_id(ThemeId::Orbit);
+        theme.ui.motion = crate::theme::MotionPreference::Reduced;
+        cx.set_global(theme);
+    });
+    let cx = cx.add_empty_window();
+    draw(cx, &app, 1100., 720.);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.toggle_workspace_picker(window, cx));
+    });
+    draw(cx, &app, 1100., 720.);
+
+    let browse = cx
+        .debug_bounds("workspace-browse-row")
+        .expect("the browse row laid out");
+    let theme = cx.update(|_, cx| crate::theme::get(cx).for_floating());
+    assert_eq!(
+        browse.size.height,
+        crate::theme::tokens::picker::entry_height(&theme),
+        "a one-line action takes the single-line entry height"
+    );
+    assert!(
+        browse.size.height < crate::ui::prelude::picker_row_height(&theme),
+        "and is shorter than a two-line folder row"
+    );
+}
+
+/// The composer's edge is the card's hairline (no stronger dark-mode border),
+/// unchanged by focus; a file drag still gets an accent.
 #[test]
 fn the_composer_border_only_changes_for_file_drag() {
     let theme = Theme::for_id(ThemeId::Orbit);
-    assert_eq!(OrbitApp::composer_border_color(&theme, false), theme.border);
-    assert_eq!(OrbitApp::composer_border_color(&theme, true), theme.accent);
+    let border = OrbitApp::composer_border_color;
+    assert_eq!(border(&theme, false), theme.hairline());
+    assert_eq!(border(&theme, true), theme.accent);
+    let mut glass = theme;
+    glass.wallpaper.active = true;
+    assert_eq!(border(&glass, false), glass.hairline());
+    let contrast = Theme::for_id(ThemeId::OrbitContrast);
+    assert_eq!(border(&contrast, false), contrast.border);
 }
 
 /// The empty page does not spend its footer on a zero-valued context meter.
