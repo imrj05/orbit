@@ -9955,6 +9955,9 @@ enum Block {
     /// GitHub-style alert (`> [!NOTE]` …): a labeled, tinted callout.
     Alert(AlertKind, Vec<String>),
     Rule,
+    /// Empty lines typed before a block, past the one every gap stands for.
+    /// A paragraph carries its own instead. Only [`LineBreaks::Typed`] has them.
+    Space(usize),
     Table {
         header: Vec<String>,
         rows: Vec<Vec<String>>,
@@ -10290,6 +10293,11 @@ fn parse_blocks_with(text: &str, breaks: LineBreaks) -> Vec<Block> {
         } else {
             std::mem::take(&mut empty_lines).saturating_sub(1)
         };
+        // An empty line already flushed the paragraph, so this lands between
+        // the block before it and the one this line starts.
+        if typed && extra_lines > 0 && !blocks.is_empty() {
+            blocks.push(Block::Space(extra_lines));
+        }
 
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             flush_paragraph(&mut paragraph, &mut blocks);
@@ -10452,8 +10460,12 @@ fn parse_blocks_with(text: &str, breaks: LineBreaks) -> Vec<Block> {
         }
 
         if typed {
-            if paragraph.is_empty() && !blocks.is_empty() {
-                paragraph.extend(std::iter::repeat_n(String::new(), extra_lines));
+            // Part of the paragraph's text, so selecting it copies them too.
+            if let Some(&Block::Space(lines)) = blocks.last() {
+                if paragraph.is_empty() {
+                    blocks.pop();
+                    paragraph.extend(std::iter::repeat_n(String::new(), lines));
+                }
             }
             paragraph.push(line.trim_end().replace('\t', "    "));
         } else {
@@ -10589,10 +10601,13 @@ fn render_prose(
         .iter()
         .enumerate()
         .map(|(i, block)| {
-            if i == 0 {
-                0.0
-            } else {
-                block_gap(&blocks[i - 1], block)
+            // Space adds to the gap between its neighbours; it has none itself.
+            let prev = blocks[..i]
+                .iter()
+                .rfind(|prev| !matches!(prev, Block::Space(_)));
+            match (prev, block) {
+                (None, _) | (_, Block::Space(_)) => 0.0,
+                (Some(prev), _) => block_gap(prev, block),
             }
         })
         .collect();
@@ -10756,6 +10771,10 @@ fn render_block(
         )
         .into_any_element(),
         Block::Rule => div().w_full().h(px(1.)).bg(theme.hairline()).into_any_element(),
+        // A paragraph's line height, so the rows match the ones it keeps.
+        Block::Space(lines) => div()
+            .h(theme.ui_px(26.) * *lines as f32)
+            .into_any_element(),
         Block::Alert(kind, lines) => {
             render_alert(*kind, lines, ix, id_namespace, block_ix, theme).into_any_element()
         }
@@ -11375,7 +11394,7 @@ fn render_code_block(
     };
 
     let arrival = fold_arrival(
-        format!("code-caret-{ix}-{block_ix}"),
+        format!("code-caret-{ix}-{block_key}"),
         expanded,
         ix,
         &scroller,
@@ -11437,14 +11456,14 @@ fn render_code_block(
         card = card.child(
             crate::motion::fade(
                 fold,
-                format!("code-fold-{ix}-{block_ix}"),
+                format!("code-fold-{ix}-{block_key}"),
                 &theme,
                 Hover::row(&theme),
             )
             .child(label)
             .child(div().flex_1())
             .child(disclosure_chevron(
-                format!("code-caret-{ix}-{block_ix}"),
+                format!("code-caret-{ix}-{block_key}"),
                 expanded,
                 IconSize::XSmall.px(&theme),
                 theme.text_muted,
@@ -11615,7 +11634,7 @@ fn render_mermaid_block(
 
     // The diagram and its source replace each other, so whichever arrives fades.
     let arrival = fold_arrival(
-        format!("mermaid-caret-{ix}-{block_ix}"),
+        format!("mermaid-caret-{ix}-{block_key}"),
         showing_source,
         ix,
         &scroller,
@@ -11685,14 +11704,14 @@ fn render_mermaid_block(
         });
     let toggle = crate::motion::fade(
         toggle_body,
-        format!("diagram-source-{ix}-{block_ix}"),
+        format!("diagram-source-{ix}-{block_key}"),
         &theme,
         Hover::row(&theme),
     )
     .child(toggle_label)
     .child(div().flex_1())
     .child(disclosure_chevron(
-        format!("mermaid-caret-{ix}-{block_ix}"),
+        format!("mermaid-caret-{ix}-{block_key}"),
         showing_source,
         IconSize::XSmall.px(&theme),
         theme.text_muted,
@@ -14371,6 +14390,20 @@ mod tests {
         let line = height("a\nb") - one;
         assert!(line > 10., "a second line takes a row, not {line}px");
         assert_eq!(height("a\nb\nc") - one, line * 2.);
+        // Empty lines past the first take a row each, whatever block follows.
+        for (near, far) in [
+            ("a\n\nb", "a\n\n\n\nb"),
+            ("a\n\n```\nx\n```", "a\n\n\n\n```\nx\n```"),
+            ("a\n\n# x", "a\n\n\n\n# x"),
+            ("a\n\n---", "a\n\n\n\n---"),
+            ("a\n\n> x", "a\n\n\n\n> x"),
+            ("a\n\n> [!NOTE]\n> x", "a\n\n\n\n> [!NOTE]\n> x"),
+            ("a\n\n- x", "a\n\n\n\n- x"),
+            ("a\n\n|x|y|\n|-|-|\n|1|2|", "a\n\n\n\n|x|y|\n|-|-|\n|1|2|"),
+            ("```\nx\n```\n\n# x", "```\nx\n```\n\n\n\n# x"),
+        ] {
+            assert_eq!(height(far) - height(near), line * 2., "{far:?}");
+        }
     }
 
     #[gpui::test]
@@ -16999,6 +17032,73 @@ mod tests {
             fold_arrival("arrival-reduced", true, 1, &scroller, &theme),
             1.
         );
+    }
+
+    /// Two prose steps of one answer both start at block 0. Their folds must
+    /// not share a clock: an open one and a closed one would pull it back and
+    /// forth on every paint, so neither would settle.
+    #[gpui::test]
+    fn folds_in_two_prose_steps_keep_their_own_clocks(cx: &mut gpui::TestAppContext) {
+        struct Steps {
+            texts: [String; 2],
+            expanded: ExpandedBlocks,
+        }
+        impl gpui::Render for Steps {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let theme = *theme::get(cx);
+                let expanded = self.expanded.clone();
+                div().w(px(500.)).children(self.texts.iter().enumerate().map(
+                    move |(step, text)| {
+                        render_prose(
+                            text,
+                            LineBreaks::Markdown,
+                            0,
+                            (step as u64 + 1) * 4096,
+                            theme,
+                            Default::default(),
+                            expanded.clone(),
+                            true,
+                            true,
+                            MessageScrollerState::new(1),
+                            None,
+                        )
+                    },
+                ))
+            }
+        }
+        let long = format!("```\n{}```", "line\n".repeat(CODE_COLLAPSE_LINES + 5));
+        let diagram = "```mermaid\ngraph TD\nA --> B\n```".to_string();
+        for texts in [
+            [long, "```\nshort\n```".to_string()],
+            [diagram.clone(), diagram],
+        ] {
+            // The first step's block is open, the second's is not.
+            let expanded: ExpandedBlocks = Default::default();
+            expanded.borrow_mut().insert((0, 4096, 0));
+            let (_, cx) = cx.add_window_view(|_, cx| {
+                let mut theme = Theme::dark();
+                theme.ui.motion = theme::MotionPreference::Full;
+                cx.set_global(theme);
+                Steps { texts, expanded }
+            });
+            // Every chevron runs its clock once on mount; let that finish.
+            let wait = Motion::Interaction.duration(&cx.update(|_, cx| *theme::get(cx)));
+            for _ in 0..3 {
+                std::thread::sleep(wait);
+                cx.executor().advance_clock(wait);
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.refresh();
+                });
+                cx.run_until_parked();
+            }
+            assert!(cx.debug_bounds("code-scroll-0-4096").is_some());
+            assert_eq!(
+                cx.update(|window, cx| window.simulate_next_frame(cx)),
+                0,
+                "settled folds ask for no frames"
+            );
+        }
     }
 
     #[test]

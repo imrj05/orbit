@@ -10377,6 +10377,10 @@ impl GitPanel {
                 let hash = detail.hash.clone();
                 files = files.child(
                     div()
+                        // Scopes the row's counters, which key by metric alone.
+                        .id(gpui::ElementId::Name(
+                            format!("git-detail-file-{path}").into(),
+                        ))
                         .flex()
                         .items_center()
                         .gap(theme.ui_px(10.))
@@ -10449,6 +10453,10 @@ impl GitPanel {
                 let hash = detail.hash.clone();
                 files = files.child(
                     div()
+                        // Scopes the row's counters, which key by metric alone.
+                        .id(gpui::ElementId::Name(
+                            format!("git-detail-file-{path}").into(),
+                        ))
                         .flex()
                         .items_center()
                         .gap(DynamicSpacing::Base08.px(&theme))
@@ -18639,6 +18647,70 @@ mod tests {
                 );
             });
         });
+    }
+
+    /// Draws only a commit's details: inline under its row, or in the pane.
+    struct CommitDetailProbe {
+        panel: Entity<GitPanel>,
+        detail: git::CommitDetail,
+        in_pane: bool,
+    }
+
+    impl Render for CommitDetailProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = *theme::get(cx);
+            self.panel.update(cx, |panel, cx| {
+                panel.commit_detail_body(&self.detail, None, self.in_pane, theme, cx)
+            })
+        }
+    }
+
+    /// Every file's counts keep their own roll. Sharing one would send it from
+    /// row to row on each paint, so it would never settle.
+    #[gpui::test]
+    fn a_commits_file_counts_hold_still(cx: &mut gpui::TestAppContext) {
+        let file = |path: &str, additions, deletions| git::CommitFile {
+            path: path.into(),
+            status: 'M',
+            additions,
+            deletions,
+        };
+        for in_pane in [false, true] {
+            let detail = git::CommitDetail {
+                hash: "abc".into(),
+                short: "abc".into(),
+                subject: "commit".into(),
+                body: String::new(),
+                author: "Ada".into(),
+                author_email: "ada@example.com".into(),
+                author_date: String::new(),
+                committer: "Ada".into(),
+                committer_date: String::new(),
+                parents: Vec::new(),
+                refs: Vec::new(),
+                files: vec![file("src/a.rs", 1, 2), file("src/b.rs", 34, 56)],
+            };
+            let (_, cx) = cx.add_window_view(|_, cx| {
+                let mut theme = Theme::for_id(crate::theme::ThemeId::Orbit);
+                theme.ui.motion = crate::theme::MotionPreference::Full;
+                cx.set_global(theme);
+                CommitDetailProbe {
+                    panel: cx.new(GitPanel::new),
+                    detail,
+                    in_pane,
+                }
+            });
+            for _ in 0..3 {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+            }
+            assert!(cx.debug_bounds("git-commit-detail").is_some());
+            assert_eq!(
+                cx.update(|window, cx| window.simulate_next_frame(cx)),
+                0,
+                "in_pane {in_pane}: unchanged counts ask for no frames"
+            );
+        }
     }
 
     #[gpui::test]
