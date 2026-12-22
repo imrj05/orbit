@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Holding ⌘ (Ctrl on Windows and Linux) to see the session shortcuts no longer makes the sidebar rows jump.
+- Orbit no longer leaves a small `subagents-status-….json` file in `~/.orbit-pi` for every session. Leftover files from earlier versions are removed when Orbit starts.
 
 ## [0.2.30] - 2026-12-22
 

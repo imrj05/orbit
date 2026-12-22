@@ -303,6 +303,19 @@ test("the decision reaches the file Settings → Subagents reads", () => {
   assert.match(status.reason, /another extension/);
 });
 
+test("the report goes when the session ends", () => {
+  const statusFile = path.join(home, ".orbit-pi", "subagents-status-test.json");
+  const other = path.join(home, ".orbit-pi", "subagents-status-other.json");
+  fs.writeFileSync(other, "{}");
+  const pi = fakePi();
+  startSession(pi);
+  pi.fire("before_agent_start", ctx());
+  assert.ok(fs.existsSync(statusFile));
+  pi.fire("session_shutdown", ctx());
+  assert.equal(fs.existsSync(statusFile), false);
+  assert.ok(fs.existsSync(other), "another process's report stays");
+});
+
 test("a status file that cannot be written never fails the session", () => {
   const readOnly = path.join(home, "read-only");
   fs.mkdirSync(readOnly, { recursive: true });
