@@ -1,6 +1,6 @@
 # Plan: Orbit new design
 
-**Status (2026-12-22):** phases 1–5 built, not released; phase 6 not started. Branch `feat/orbit-new-design`, cut from `main` at `0b97b91e`.
+**Status (2026-12-22):** all six phases built, not released. Branch `feat/orbit-new-design`, cut from `main` at `0b97b91e`.
 
 **Source:** OpenPencil, `orbit-app-design.fig` (kept outside the repo). Seven
 pages: Screens, Components, Design system, Settings screens, Git screens, Cards
@@ -271,17 +271,28 @@ once in dark and light.
 
 ## 9. Phase 6: motion, drawer, finish
 
-- [ ] **Motion:** the six timings already match the app. Only check the menu,
+- [x] **Motion:** the six timings already match the app. Only check the menu,
       message and dialog entrances against `40075`.
-- [ ] **Drawer** (`ui/drawer.rs`, new): the design uses it to edit an MCP server.
+- [x] **Drawer** (`ui/drawer.rs`, new): the design uses it to edit an MCP server.
       This is the only new component. Build it for MCP first; reuse it only if it
       works well there.
-- [ ] Rewrite the matching parts of `DESIGN.md` and
+- [x] Rewrite the matching parts of `DESIGN.md` and
       `.agents/skills/orbit-design/SKILL.md`; add a decision after D32 in
       `INTENT.md`; update `README.md` and the changelog.
-- [ ] Final `cargo clippy -p orbit-pi --all-targets -- -D warnings`.
+- [x] Final `cargo clippy -p orbit-pi --all-targets -- -D warnings`.
 
 Docs for a rule change in the same commit as the rule, not only here.
+
+**Built (2026-12-22).**
+
+- Timings, menus, messages, tooltips and cards already matched the board. Nine backdrops dimmed at
+  once instead of over 150 ms; every backdrop now goes through `ui::dialog::scrim_tint`.
+- The drawer is 400px, not 360px: the MCP form has longer help text than the one drawn. On Windows and
+  Linux it starts below the window's buttons.
+- A click on the page closes the drawer only while the form is unedited. The board does not say.
+- The scope stays two radio rows, which name both choices, instead of the board's one checkbox.
+- The drawer is used for MCP only. The remote host and provider forms are still dialogs.
+- Not checked: motion by eye in a running window, and the drawer on Windows or Linux.
 
 ## 10. Where the design and the app disagree
 

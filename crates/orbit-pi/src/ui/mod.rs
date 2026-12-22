@@ -36,6 +36,7 @@ pub(crate) mod chrome;
 pub(crate) mod confirm;
 pub(crate) mod dialog;
 pub(crate) mod diff;
+pub(crate) mod drawer;
 pub(crate) mod feedback;
 pub(crate) mod field;
 pub(crate) mod glyph;

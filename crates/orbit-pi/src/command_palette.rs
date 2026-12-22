@@ -987,13 +987,12 @@ impl Render for CommandPalette {
             );
 
         // ── scrim layer ──
-        let scrim = theme.scrim();
         div()
             .id("command-palette-layer")
             .absolute()
             .inset_0()
             .occlude()
-            .bg(scrim)
+            .child(crate::ui::dialog::scrim_tint(theme.scrim(), &theme))
             .px(DynamicSpacing::Base24.px(&theme))
             .pt(px(top))
             .flex()

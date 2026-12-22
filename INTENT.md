@@ -998,6 +998,8 @@ palette takes the new shapes.
 - **One card, one composer, one bottom row** (phase 3). The workspace card has a 16px corner
   and a 48px top bar. The composer is an input card on a frame whose foot is one context row, the
   same row on the new-task page and in a session. The terminal is the card's last row, under any dock.
+- **A dialog is for a decision, a drawer for a form about the page** (phase 6). A dialog blocks and centres;
+  a drawer keeps the page readable beside it and does not lose typed work to a stray click.
 - **The window has three widths, decided in one place** (phase 4). `app/window_fit.rs` maps the window's
   size to what floats and what hides. A step changes how a panel is shown, never whether it is open, so
   there is nothing to undo when the window widens.
@@ -1077,6 +1079,8 @@ Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
 - **New design, phase 4 (D33).** The window gives way in steps (`app/window_fit.rs`): below 1280px a right dock floats over the conversation, below 960px the sidebar hides and opens over the page, and the minimum window is 720×640 (was 960×640). The composer moves clear of a floating dock, or typing closes the dock when there is no room (`uncover_composer`). The terminal shortens with the window. Escape closes floating panels before it stops a run. Review now returns to the width it was dragged to after the window narrows and widens; before, narrowing overwrote it. Git's title bar and Usage fit at 720px. Covered by `window_fit::` and `window_fit_tests`, and by renders at 720, 960 and 1200px and at the largest text size. Not checked: a running window, or a wallpaper.
 
 - **New design, phase 5 (D33).** Settings, Git, Usage and the small cards. Settings is a 248px nav beside a 720px column: groups take a sentence-case title (`group_title`) over one card, and a page's machine or main action sits beside its title (`settings_header_action`). Skills and Subagents are a list card beside a detail card (`settings_pane`). Git's bar uses words, History puts search over its filters and the age at the row's end, and refs are neutral except the current branch. Usage's donut shows the total with named series, its filters are quiet pickers, and its tables sit on the page. `Theme::data_color` starts with blue, orange, green and yellow. An approval is one line with ordinary buttons. A number that fits is never cut: `EllipsizedLine` shapes the whole line before it truncates, because GPUI's truncation ignores kerning. Checked in headless Metal renders of both Orbit palettes with sample data; not checked in a running window, on a wallpaper, or on GitHub's tabs with a signed-in account.
+
+- **New design, phase 6 (D33).** Adding or editing an MCP server opens a drawer (`ui/drawer.rs`) beside the list instead of a dialog over it. A click on the page closes it only while nothing was typed (`mcp_editor_page_click`). Every backdrop fades in on `Motion::Interaction` through `ui::dialog::scrim_tint`. That completes the design plan. Covered by `mcp_drawer_tests` and by renders in both Orbit palettes at 720 and 1440px; the motion was read against the board, not watched in a running window.
 
 - **Sidebar B layout (2026-12-18; its tiles, 300px default and trailing chevron were replaced by new design phase 3).** The sidebar follows the design chosen in
   Cape ("Orbit App Redesign" › Sidebar, option B), with its content unchanged.

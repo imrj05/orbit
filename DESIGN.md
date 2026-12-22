@@ -870,6 +870,16 @@ other modal floated on `surface_elevated`.
 - Page headers: 44px, back affordance first, title in 15px/500, actions right-aligned
   as 28px ghost controls.
 
+### Dialogs and drawers
+- **Dialog:** a decision that blocks everything else (`modal_scrim`, `ConfirmPrompt`). Centred, stronger scrim.
+- **Drawer** (`ui/drawer.rs`): a form about something on the page. 400px on the right edge inside the card's
+  margin, full height, with a 52px title bar and close button, a scrolling body and the dialog's action band.
+  The lighter scrim keeps the page readable, and a 48px strip of it stays in sight at the smallest window.
+- A click on the page closes a drawer only while its form is unedited. Escape, Cancel and the close button
+  always close it.
+- Every backdrop dims through `ui::dialog::scrim_tint`: the tint fades in over `Interaction`, the layer takes
+  input at once, and closing is immediate. Never set a scrim with a plain `bg`.
+
 ### Settings pages
 - A 248px nav of 32px rows, one weight, the chosen one marked by its fill. Then one 720px column.
 - The page title is 20px semibold over one muted sentence. What the page describes (its machine) or its one

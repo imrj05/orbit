@@ -48,6 +48,19 @@ pub(crate) trait ModalWidthExt: Styled + Sized {
 
 impl<T: Styled> ModalWidthExt for T {}
 
+/// A layer's dimming, as its first child: only the tint fades in. The layer
+/// catches input at once, and the card above keeps its own entrance rather than
+/// fading twice. Every backdrop dims through here, never with a plain `bg`.
+pub(crate) fn scrim_tint(color: gpui::Hsla, theme: &Theme) -> gpui::AnyElement {
+    crate::motion::enter(
+        div().absolute().inset_0().bg(color),
+        "scrim-in",
+        theme,
+        Motion::Interaction,
+        None,
+    )
+}
+
 /// The backdrop every modal shares: a full-window scrim that centres its card
 /// and dims the workbench beneath. Callers add the layer id, the dismissal
 /// handler, the key context, and the card.
@@ -56,15 +69,7 @@ pub(crate) fn modal_scrim(theme: &Theme) -> gpui::Div {
         .absolute()
         .inset_0()
         .occlude()
-        // Only the tint fades. The layer catches input immediately, and the
-        // card above it keeps its own Layout fade rather than fading twice.
-        .child(crate::motion::enter(
-            div().absolute().inset_0().bg(theme.scrim_modal()),
-            "modal-scrim-in",
-            theme,
-            Motion::Interaction,
-            None,
-        ))
+        .child(scrim_tint(theme.scrim_modal(), theme))
         .px(DynamicSpacing::Base24.px(theme))
         .py(DynamicSpacing::Base24.px(theme))
         .flex()

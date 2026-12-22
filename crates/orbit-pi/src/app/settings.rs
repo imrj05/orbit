@@ -4089,15 +4089,13 @@ impl OrbitApp {
             )
             .child(modal_footer(&theme).child(close));
 
-        // The backdrop every modal shares (`ui::dialog::modal_scrim`'s role).
-        let scrim = theme.scrim_modal();
         Some(
             div()
                 .id("provider-usage-layer")
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(scrim)
+                .child(crate::ui::dialog::scrim_tint(theme.scrim_modal(), &theme))
                 .p(DynamicSpacing::Base24.px(&theme))
                 .flex()
                 .items_center()
@@ -4239,15 +4237,13 @@ impl OrbitApp {
             )
             .child(modal_footer(&theme).child(cancel).child(save));
 
-        // The backdrop every modal shares (`ui::dialog::modal_scrim`'s role).
-        let scrim = theme.scrim_modal();
         Some(
             div()
                 .id("provider-key-layer")
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(scrim)
+                .child(crate::ui::dialog::scrim_tint(theme.scrim_modal(), &theme))
                 .p(DynamicSpacing::Base24.px(&theme))
                 .flex()
                 .items_center()
@@ -4509,15 +4505,13 @@ impl OrbitApp {
         };
         card = card.child(modal_footer(&theme).child(cancel).child(save));
 
-        // The backdrop every modal shares (`ui::dialog::modal_scrim`'s role).
-        let scrim = theme.scrim_modal();
         Some(
             div()
                 .id("provider-editor-layer")
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(scrim)
+                .child(crate::ui::dialog::scrim_tint(theme.scrim_modal(), &theme))
                 .px(DynamicSpacing::Base24.px(&theme))
                 .flex()
                 .items_center()

@@ -557,15 +557,13 @@ impl OrbitApp {
                     .child(create),
             );
 
-        // The backdrop every modal shares (`ui::dialog::modal_scrim`'s role).
-        let scrim = theme.scrim_modal();
         Some(
             div()
                 .id("provider-account-layer")
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(scrim)
+                .child(crate::ui::dialog::scrim_tint(theme.scrim_modal(), &theme))
                 .p(DynamicSpacing::Base24.px(&theme))
                 .flex()
                 .items_center()
