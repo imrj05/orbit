@@ -3057,22 +3057,6 @@ impl OrbitApp {
             .into_any_element()
     }
 
-    /// Whether the composer's context row carries the quota: always on the
-    /// new-task page, where there is no context to measure yet, and in a
-    /// session once the window is running out and the reader should know.
-    pub(super) fn quota_on_context_row(&self) -> bool {
-        match self.quota.headline(&self.model_provider) {
-            QuotaHeadline::Window { window, .. } => {
-                self.transcript.is_empty()
-                    || window
-                        .fraction()
-                        .is_some_and(|fraction| fraction >= QUOTA_WARN_FRACTION)
-            }
-            QuotaHeadline::Balance { .. } => self.transcript.is_empty(),
-            QuotaHeadline::Quiet => false,
-        }
-    }
-
     /// The account's headline: provider mark, the window it is measured in and
     /// how much of it is used, with a context-style ring; or its balance. The
     /// rolling 5-hour limit of the provider the active model is using leads,
@@ -3176,81 +3160,28 @@ impl OrbitApp {
         }
     }
 
-    /// The quota on the composer's context row. It opens the usage popover on
-    /// the providers, whatever the top bar's pill is showing.
-    pub(super) fn render_quota_readout(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let theme = theme::get(cx).for_floating();
-        let parts = self.quota_headline(false, theme);
-        if parts.is_empty() {
-            return None;
-        }
-        let open = self.quota_popup_open && self.quota_popup_on_row(cx);
-        Some(
-            // Bespoke: a readout of mark, words and a ring that opens a
-            // popover; `ChipButton` holds one icon and one label.
-            crate::ui::button::button_frame(div().id("context-quota"), &theme, ButtonSize::Medium)
-                .debug_selector(|| "context-quota".to_string())
-                .relative()
-                .cursor_pointer()
-                .lift(&theme, Lift::wash(&theme).only_if(!open))
-                .when(open, |chip| chip.bg(theme.pressed_wash()))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|app, _: &MouseUpEvent, _, cx| {
-                        if app.menu_dismissed_at.swallows() {
-                            return;
-                        }
-                        app.quota_popup_from_row = true;
-                        app.quota_popup_tab = QuotaPopupTab::Providers;
-                        app.quota_popup_open = !app.quota_popup_open;
-                        cx.notify();
-                    }),
-                )
-                .children(parts)
-                .children(if open { self.render_quota_popup(cx) } else { None })
-                .into_any_element(),
-        )
+    /// Whether the top bar's usage pill shows the MCP servers' state: only when
+    /// no provider reports a limit or a balance to show there.
+    fn pill_shows_mcp(&self) -> bool {
+        matches!(self.quota.headline(&self.model_provider), QuotaHeadline::Quiet)
+            && self.mcp.servers().iter().any(|server| server.def.enabled)
     }
 
-    /// Whether the top bar has a usage pill to show: MCP servers, or a quota
-    /// the context row is not already carrying.
-    pub(super) fn quota_pill_shown(&self, cx: &App) -> bool {
-        self.mcp.servers().iter().any(|server| server.def.enabled)
-            || (!self.quota.usage_reports(&self.model_provider).is_empty()
-                && !self.quota_row_in_sight(cx))
-    }
-
-    /// Which of the two controls the open usage popover hangs from.
-    fn quota_popup_on_row(&self, cx: &App) -> bool {
-        self.quota_row_in_sight(cx)
-            && (self.quota_popup_from_row || !self.quota_pill_shown(cx))
-    }
-
-    /// Whether the context row carries the quota and the composer it sits under
-    /// is on screen. A page, an expanded panel or a dock over the composer takes
-    /// the row away, and the top bar has to offer the quota instead.
-    pub(super) fn quota_row_in_sight(&self, cx: &App) -> bool {
-        let terminal = self.terminal_panel.read(cx);
-        self.quota_on_context_row()
-            && !self.chat_column_covered(cx)
-            && self.covered_draft.is_none()
-            && !(terminal.is_open() && terminal.is_full_width())
-    }
-
-    /// The top bar's usage pill: the MCP servers' state when any is
-    /// configured, otherwise the quota headline. Both open the one popover,
-    /// which holds a pane for each. `None` (hidden) when pi lacks `quota.*`
-    /// and no MCP server is configured.
+    /// The top bar's usage pill, the one place the quota headline shows. With
+    /// nothing metered it shows the MCP servers' state. Both open the one
+    /// popover, which holds a pane for each. `None` (hidden) when pi lacks
+    /// `quota.*` and no MCP server is configured.
     pub(super) fn render_quota_chip(
         &self,
         compact: bool,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let theme = *theme::get(cx);
-        if !self.quota_pill_shown(cx) {
+        let shows_mcp = self.pill_shows_mcp();
+        if !shows_mcp && self.quota.usage_reports(&self.model_provider).is_empty() {
             return None;
         }
-        let open = self.quota_popup_open && !self.quota_popup_on_row(cx);
+        let open = self.quota_popup_open;
         let chip = header_chip(
             div()
                 .id("top-quota")
@@ -3277,7 +3208,7 @@ impl OrbitApp {
                 .text_color(theme.text_secondary)
                 .child(text)
         };
-        if let Some((dot, text)) = self.mcp_chip_parts(theme) {
+        if let Some((dot, text)) = shows_mcp.then(|| self.mcp_chip_parts(theme)).flatten() {
             return Some(
                 chip.child(icon(
                     "icons/tools/mcp.svg",
@@ -3497,18 +3428,6 @@ impl OrbitApp {
         // foot; end-aligned with the control's right edge. It enters on `Travel`: this is
         // a panel of data that moves as a whole, not a menu that follows the
         // pointer.
-        if self.quota_popup_on_row(cx) {
-            return Some(
-                crate::ui::popover::dropdown_above(
-                    DropdownAlign::End,
-                    popover::MENU_OFFSET,
-                    popup,
-                    "anchored_popover-in-3",
-                    &theme,
-                )
-                .into_any_element(),
-            );
-        }
         Some(
             dropdown_below_on(
                 Motion::Travel,
@@ -3773,9 +3692,7 @@ impl OrbitApp {
     pub(super) fn toggle_quota_popup(&mut self, cx: &mut Context<Self>) {
         self.quota_popup_open = !self.quota_popup_open;
         if self.quota_popup_open {
-            let theme = *theme::get(cx);
-            self.quota_popup_from_row = false;
-            self.quota_popup_tab = if self.mcp_chip_parts(theme).is_some() {
+            self.quota_popup_tab = if self.pill_shows_mcp() {
                 QuotaPopupTab::Mcp
             } else {
                 QuotaPopupTab::Providers

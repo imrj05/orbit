@@ -1871,7 +1871,7 @@ impl OrbitApp {
     /// rule in `view.rs` (`feature_open` / `pane_full`) — keep the two in step,
     /// since a page that hides the transcript must also stop the review mark
     /// from being spent.
-    pub(super) fn chat_column_covered(&self, cx: &App) -> bool {
+    fn chat_column_covered(&self, cx: &App) -> bool {
         let pane = self.sidepane.read(cx);
         // Same gate the renderer puts on a full-width Review pane: it only owns
         // the page once its dependencies are ready and no page already has it.

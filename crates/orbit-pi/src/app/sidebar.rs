@@ -2602,14 +2602,26 @@ pub(crate) fn render_side_row(
                             .items_center()
                             .gap(DynamicSpacing::Base06.px(&theme))
                             .child(title)
-                            .children(title_status)
+                            // Holding ⌘ must move nothing: the keys are taller
+                            // than the line, so they take no height from it, and
+                            // they sit inside the state so it keeps the edge.
+                            // Only the title gives way.
                             .when(shows_shortcut, |line| {
                                 line.child(
-                                    div()
-                                        .debug_selector(move || format!("session-shortcut-{slot}"))
-                                        .child(kbd_shortcut(&format!("secondary-{slot}"), &theme)),
+                                    div().flex_none().h_0().flex().items_center().child(
+                                        div()
+                                            .debug_selector(move || {
+                                                format!("session-shortcut-{slot}")
+                                            })
+                                            .flex_none()
+                                            .child(kbd_shortcut(
+                                                &format!("secondary-{slot}"),
+                                                &theme,
+                                            )),
+                                    ),
                                 )
-                            }),
+                            })
+                            .children(title_status),
                     )
                     // App control while it runs, under the title: which
                     // apps the agent controls, or that it waits for you.
@@ -6821,6 +6833,7 @@ mod tests {
     }
 
     struct SessionRowProbe {
+        shortcuts: bool,
         app: Entity<OrbitApp>,
         session: SessionInfo,
         status: Option<SessionStatus>,
@@ -6877,7 +6890,7 @@ mod tests {
                 self.header.is_none(),
                 false,
                 self.show_updated,
-                false,
+                self.shortcuts,
                 &Rc::default(),
                 &Rc::default(),
                 &Rc::default(),
@@ -6942,6 +6955,7 @@ mod tests {
                     show_updated,
                     header: Some(session.cwd.clone()),
                     computer: None,
+                    shortcuts: false,
                     theme,
                 })
             });
@@ -6976,6 +6990,72 @@ mod tests {
             assert!(cx.debug_bounds("session-current-badge").is_none());
             assert!(badge.origin.x + badge.size.width <= px(width));
             assert!(title.origin.x + title.size.width <= badge.origin.x);
+        }
+    }
+
+    /// Holding ⌘ shows the row's number without moving anything: not the row's
+    /// height, not its lines, not the state at the row's edge.
+    #[gpui::test]
+    fn holding_the_shortcut_key_moves_nothing_in_a_session_row(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit)));
+        let app = cx.update(|cx| cx.new(OrbitApp::new));
+        let test_cx = cx;
+        let session = SessionInfo {
+            path: "/tmp/project/row.jsonl".into(),
+            id: "shortcut".into(),
+            cwd: "/tmp/project".into(),
+            title: "A long session title that should truncate in narrow rows".into(),
+            first_message: String::new(),
+            modified: std::time::SystemTime::now() - std::time::Duration::from_secs(60),
+        };
+        for (header, status, font_size) in [
+            (None, Some(SessionStatus::Running), 14.),
+            (None, None, 18.),
+            (Some(session.cwd.clone()), None, 14.),
+            (Some(session.cwd.clone()), Some(SessionStatus::Failed), 18.),
+        ] {
+            let mut theme = Theme::for_id(crate::theme::ThemeId::Orbit);
+            theme.ui.ui_font_size = font_size;
+            let mut places = |shortcuts: bool| {
+                let cx = test_cx.add_empty_window();
+                let probe = cx.update(|_, cx| {
+                    cx.new(|_| SessionRowProbe {
+                        shortcuts,
+                        app: app.clone(),
+                        session: session.clone(),
+                        status,
+                        active: false,
+                        show_updated: true,
+                        header: header.clone(),
+                        computer: None,
+                        theme,
+                    })
+                });
+                cx.draw(
+                    point(px(0.), px(0.)),
+                    gpui::size(px(260.), px(160.)),
+                    |_, _| probe.clone().into_element(),
+                );
+                let card = cx.debug_bounds("session-row-card").expect("the row");
+                if let Some(key) = cx.debug_bounds("session-shortcut-1") {
+                    let title = cx.debug_bounds("session-title").expect("the title");
+                    assert!(title.right() <= key.left(), "the title gives way");
+                    assert!(key.right() <= card.right());
+                    assert!(
+                        (key.center().y - title.center().y).abs() <= px(0.51),
+                        "the keys sit on the title's line: {key:?} {title:?}"
+                    );
+                    assert!(key.top() >= card.top() && key.bottom() <= card.bottom());
+                }
+                assert_eq!(cx.debug_bounds("session-shortcut-1").is_some(), shortcuts);
+                (
+                    card,
+                    cx.debug_bounds("session-title").map(|title| title.origin),
+                    cx.debug_bounds("session-status-badge"),
+                    cx.debug_bounds("session-location"),
+                )
+            };
+            assert_eq!(places(false), places(true), "{header:?} {status:?} {font_size}");
         }
     }
 
@@ -7015,6 +7095,7 @@ mod tests {
                     show_updated: true,
                     header: header.clone(),
                     computer: None,
+                    shortcuts: false,
                     theme,
                 })
             });
@@ -7097,6 +7178,7 @@ mod tests {
                     show_updated: true,
                     header: Some(PathBuf::from("/tmp/project")),
                     computer: computer.clone(),
+                    shortcuts: false,
                     theme,
                 })
             });
@@ -7216,6 +7298,7 @@ mod tests {
                     show_updated: false,
                     header: None,
                     computer: None,
+                    shortcuts: false,
                     theme,
                 }
             })

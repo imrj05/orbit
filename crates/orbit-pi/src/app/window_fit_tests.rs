@@ -192,11 +192,20 @@ fn settings_columns_take_turns_in_a_compact_window(cx: &mut gpui::TestAppContext
     assert!(cx.debug_bounds("settings-detail-back").is_none());
 }
 
-/// The quota moves to the top bar whenever the composer's row is off screen.
+/// Usage shows in the top bar and nowhere else, on a new task and in a
+/// conversation, with MCP servers configured or not.
 #[gpui::test]
-fn the_quota_stays_reachable_without_the_composer(cx: &mut gpui::TestAppContext) {
+fn the_quota_shows_only_in_the_top_bar(cx: &mut gpui::TestAppContext) {
     let (app, cx) = open(cx);
+    let home = std::env::temp_dir().join(format!("orbit-quota-pill-{}", std::process::id()));
+    std::fs::create_dir_all(home.join(".pi/agent")).unwrap();
+    std::fs::write(
+        home.join(".pi/agent/mcp.json"),
+        r#"{"mcpServers":{"echo":{"command":"node","args":["--version"]}}}"#,
+    )
+    .unwrap();
     app.update(cx, |app, _| {
+        app.mcp = crate::mcp::McpManager::load_in(&home, None);
         app.model_provider = "anthropic".into();
         app.quota.on_response(
             true,
@@ -207,18 +216,21 @@ fn the_quota_stays_reachable_without_the_composer(cx: &mut gpui::TestAppContext)
             None,
         );
     });
-    resize(cx, 1300., 800.);
-    let seen = |cx: &mut gpui::VisualTestContext| {
-        cx.update(|_, cx| {
-            let app = app.read(cx);
-            (app.quota_on_context_row(), app.quota_row_in_sight(cx), app.quota_pill_shown(cx))
-        })
-    };
-    assert_eq!(seen(cx), (true, true, false), "under the composer");
-    app.update(cx, |app, cx| {
-        app.worktrees_open = true;
-        cx.notify();
-    });
-    resize(cx, 1301., 800.);
-    assert_eq!(seen(cx), (true, false, true), "in the top bar");
+    for (width, empty) in [(1300., false), (1301., true)] {
+        app.update(cx, |app, _| {
+            if empty {
+                app.transcript = crate::transcript::Transcript::new();
+            }
+        });
+        resize(cx, width, 800.);
+        let pill = cx.debug_bounds("top-quota").expect("the pill");
+        // The mark is the quota's own, so the pill is not showing MCP.
+        let mark = cx.debug_bounds("status-quota-provider").expect("the provider");
+        assert!(pill.contains(&mark.center()), "empty={empty}: {mark:?} {pill:?}");
+        let row = cx.debug_bounds("composer-context-row").expect("the context row");
+        assert!(!row.contains(&mark.center()));
+    }
+    app.update(cx, |app, cx| app.toggle_quota_popup(cx));
+    assert!(cx.update(|_, cx| app.read(cx).quota_popup_tab == mcp_ui::QuotaPopupTab::Providers));
+    let _ = std::fs::remove_dir_all(&home);
 }
