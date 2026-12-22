@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.31] - 2026-12-22
+
 ### Changed
 
 - Your plan's usage limit is back in the title bar and no longer shows under the message box. MCP status is in the same menu, under **MCP**; it takes the button's place only when no provider reports usage.
@@ -4033,7 +4035,7 @@ not asked on every turn.
 - In-transcript find (⌘F) and a full-window image lightbox.
 - Native macOS app bundle, Developer-ID signed and notarizable.
 
-[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.30...HEAD
+[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.31...HEAD
 [0.0.1]: https://github.com/imrj05/orbit/releases/tag/v0.0.1
 [0.0.2]: https://github.com/imrj05/orbit/releases/tag/v0.0.2
 [0.0.3]: https://github.com/imrj05/orbit/releases/tag/v0.0.3
@@ -4084,3 +4086,4 @@ not asked on every turn.
 [0.2.28]: https://github.com/imrj05/orbit/releases/tag/v0.2.28
 [0.2.29]: https://github.com/imrj05/orbit/releases/tag/v0.2.29
 [0.2.30]: https://github.com/imrj05/orbit/releases/tag/v0.2.30
+[0.2.31]: https://github.com/imrj05/orbit/releases/tag/v0.2.31
