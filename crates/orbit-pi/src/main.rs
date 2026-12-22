@@ -961,6 +961,8 @@ fn main() {
         // reopen handler registered above re-opens it from the Dock.
         main_window::open(cx);
 
+        subagents::prune_status_files();
+
         // If this launch replaced an older build, tell the waiting helper the
         // new window is up so it can commit the swap instead of rolling back.
         updater::signal_relaunch_ready();

@@ -1217,6 +1217,18 @@ fn wait_for_exit(pid: u32, timeout: std::time::Duration) -> bool {
     true
 }
 
+/// Whether `pid` could be a running process. Where that is not known (Windows),
+/// it could be.
+pub(crate) fn process_may_be_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    return process_alive(pid);
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
 #[cfg(unix)]
 fn process_alive(pid: u32) -> bool {
     let result = unsafe { libc::kill(pid as libc::pid_t, 0) };

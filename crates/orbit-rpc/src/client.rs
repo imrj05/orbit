@@ -1326,6 +1326,8 @@ fn write_json_line(stdin: &mut ChildStdin, line: &str) -> std::io::Result<()> {
 impl Drop for PiClient {
     fn drop(&mut self) {
         terminate(&mut self.child);
+        // pi was killed, so its own shutdown never ran.
+        remove_status_file(&self.subagent_status_token);
         // Break the writer thread out of its channel recv; the write to the
         // dead child's stdin errors and the thread exits.
         let _ = self.commands_tx.send(Outgoing {
@@ -1333,6 +1335,19 @@ impl Drop for PiClient {
             key: String::new(),
             control: None,
         });
+    }
+}
+
+/// Remove the report the bundled subagents extension left for this process
+/// (`statusPath` in `contrib/orbit-subagents-extension/index.js`). Only the
+/// client holding `token` ever reads it.
+fn remove_status_file(token: &str) {
+    if token.is_empty() {
+        return;
+    }
+    if let Some(home) = home_dir() {
+        let name = format!("subagents-status-{token}.json");
+        let _ = std::fs::remove_file(home.join(".orbit-pi").join(name));
     }
 }
 
