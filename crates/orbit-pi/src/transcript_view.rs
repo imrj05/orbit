@@ -1288,7 +1288,7 @@ impl TextSelection {
         if selected.contains('\n') {
             return None;
         }
-        crate::path_ref::candidate(selected)
+        crate::path_ref::candidate(selected).or_else(|| self.file_link(selected))
     }
 
     /// Message index of the block under `position` (context menu). A press in

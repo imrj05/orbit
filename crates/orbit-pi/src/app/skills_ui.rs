@@ -91,17 +91,14 @@ impl OrbitApp {
             // Clear, like every other Settings section: the surface root
             // already paints `panel_fill(background)` behind it.
             .font_family(theme::ui_font_family())
-            .gap(DynamicSpacing::Base08.px(&theme))
-            .child(self.skills_list(theme, this.clone(), cx))
-            .child(
-                super::settings::settings_pane(div(), &theme)
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(self.skill_detail(theme, this)),
-            )
+            .child(self.settings_columns(
+                self.skills_list(theme, this.clone(), cx),
+                self.skill_detail(theme, this.clone()),
+                tr!("settings.skills"),
+                false,
+                theme,
+                this,
+            ))
             .into_any_element()
     }
 
@@ -171,13 +168,8 @@ impl OrbitApp {
             );
         }
 
-        super::settings::settings_pane(div(), &theme)
-            .w(px(320.))
-            .h_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .child(title)
+        self.settings_list_pane(&theme)
+            .child(self.settings_list_title(title))
             .child(search)
             .child(list)
             .into_any_element()
@@ -525,6 +517,7 @@ impl OrbitApp {
         div()
             .w_full()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
             .child(self.skill_button(
@@ -614,6 +607,7 @@ impl OrbitApp {
     /// Select a skill and cache its rendered body.
     pub(super) fn select_skill(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.selected_skill = Some(path);
+        self.settings_detail_open = true;
         self.load_selected_skill();
         cx.notify();
     }
@@ -701,6 +695,7 @@ impl OrbitApp {
         match skills::delete(&skill, &self.workspace_dir()) {
             Ok(()) => {
                 self.selected_skill = None;
+                self.settings_detail_open = false;
                 self.toast_info(tr!("skills_ui.deleted_skill", name = skill.name));
                 self.refresh_skills(cx);
             }

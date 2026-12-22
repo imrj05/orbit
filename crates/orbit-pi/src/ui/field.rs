@@ -119,8 +119,12 @@ pub(crate) fn search_field(input: impl IntoElement, theme: &Theme) -> gpui::Div 
 
 /// A page's own search field: the same glass and input in a field's frame,
 /// where [`search_field`] heads a menu or a rail and needs none.
-pub(crate) fn page_search_field(input: impl IntoElement, theme: &Theme) -> gpui::Div {
+pub(crate) fn page_search_field<T: Render + Focusable>(
+    input: Entity<T>,
+    theme: &Theme,
+) -> gpui::Div {
     input_field_frame(div(), theme)
+        .child(focus_edge(&input, theme))
         .child(icon(
             "icons/search.svg",
             input::ICON.px(theme),

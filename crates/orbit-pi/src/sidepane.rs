@@ -1652,8 +1652,11 @@ impl SidePane {
         // that Last Turn is behind it rather than current.
         let title = self.header_title();
         // With room, the source, the counts and every tool share one line; a
-        // narrower pane gives the source and the view tools their own.
-        let one_row = !self.embedded && self.pane_width() >= px(ONE_ROW_MIN_PANE_W);
+        // narrower pane gives the source and the view tools their own. A host's
+        // review has no source picker to carry the title, so it keeps both.
+        let one_row = !self.embedded
+            && self.remote.is_none()
+            && self.pane_width() >= px(ONE_ROW_MIN_PANE_W);
 
         // The source filter belongs to the docked Review pane. The Git page's
         // embedded browser always shows the working tree split into Staged and
@@ -1767,6 +1770,7 @@ impl SidePane {
                         .text_size(TextSize::Small.px(&theme))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text_primary)
+                        .debug_selector(|| "review-title".into())
                         .child(title.clone()),
                 ),
             })
@@ -3195,6 +3199,36 @@ mod tests {
             cx.set_global(Theme::for_id(ThemeId::Orbit));
             cx.new(SidePane::new)
         })
+    }
+
+    /// A host's review has no source picker, so even a wide pane keeps the
+    /// title that says whose changes these are.
+    #[gpui::test]
+    fn a_wide_remote_review_keeps_its_title(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+        let (pane, cx) = cx.add_window_view(|_, cx| SidePane::new(cx));
+        let mut title = |remote: bool| {
+            pane.update(cx, |pane, cx| {
+                let host = crate::remote_hosts::RemoteHost {
+                    name: "dev".into(),
+                    ssh: "host".into(),
+                    user: None,
+                    port: None,
+                    dir: "/one".into(),
+                    enabled: true,
+                    local_dir: None,
+                };
+                pane.set_review_target(None, remote.then_some(host), cx);
+                pane.set_width(px(ONE_ROW_MIN_PANE_W + 80.), cx);
+                if !pane.is_open() {
+                    pane.toggle(cx);
+                }
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("review-title").is_some()
+        };
+        assert!(title(true), "the host's title");
+        assert!(!title(false), "here the source picker names the review");
     }
 
     #[gpui::test]

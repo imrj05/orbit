@@ -89,6 +89,20 @@ pub fn token_at(text: &str, offset: usize) -> Option<&str> {
 /// relative (`./…`, `../…`), or contains a separator or ends in a file
 /// extension with a letter in it (`src/lib.rs`, `MANIFEST.csv`; not `v1.2.9`).
 pub fn candidate(text: &str) -> Option<String> {
+    let text = clean(text)?;
+    let absolute = text.starts_with('/')
+        || text.starts_with("~/")
+        || text.starts_with("\\\\")
+        || is_drive_path(text);
+    let relative = text.starts_with("./") || text.starts_with("../");
+    let has_separator = text.contains('/') || text.contains('\\');
+    (absolute || relative || has_separator || has_file_extension(text)).then(|| text.to_string())
+}
+
+/// `text` without what surrounds a path in prose, whatever is left: the cleaning
+/// [`candidate`] does before it judges the shape. A caller that can look the
+/// name up needs no shape, so `Makefile` and `LICENSE` work there.
+pub fn clean(text: &str) -> Option<&str> {
     let mut text = text.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`'));
     text = text.trim_end_matches(['.', ',', ';', '!', '?', ':']);
     if let Some(rest) = text.strip_prefix("file://") {
@@ -100,17 +114,7 @@ pub fn candidate(text: &str) -> Option<String> {
     if text.is_empty() || text.chars().any(|c| c.is_control()) {
         return None;
     }
-    let absolute = text.starts_with('/')
-        || text.starts_with("~/")
-        || text.starts_with("\\\\")
-        || is_drive_path(text);
-    let relative = text.starts_with("./") || text.starts_with("../");
-    let has_separator = text.contains('/') || text.contains('\\');
-    if absolute || relative || has_separator || has_file_extension(text) {
-        Some(text.to_string())
-    } else {
-        None
-    }
+    Some(text)
 }
 
 /// `C:\…` or `C:/…`.

@@ -2168,7 +2168,6 @@ impl OrbitApp {
             ButtonVariant::Secondary,
             &self.modal_cancel_focus,
         )
-        .size(ButtonSize::Medium)
         .on_click(&theme, {
             let this = this.clone();
             move |_, _, cx| this.update(cx, |app, cx| app.mcp_editor_close(cx))
@@ -2179,7 +2178,6 @@ impl OrbitApp {
             ButtonVariant::Primary,
             &self.modal_confirm_focus,
         )
-        .size(ButtonSize::Medium)
         .on_click(&theme, {
             let this = this.clone();
             move |_, _, cx| this.update(cx, |app, cx| app.mcp_editor_save(cx))

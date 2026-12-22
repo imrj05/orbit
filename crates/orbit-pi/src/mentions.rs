@@ -523,8 +523,8 @@ impl ProjectFiles {
     /// The project-relative path of the file `written` names, if there is one.
     /// Reads only the index, so it is safe to ask while drawing.
     pub fn find(&self, written: &str) -> Option<&str> {
-        let written = crate::path_ref::candidate(written)?;
-        let path = crate::path_ref::resolve(&written, &self.root, &crate::platform::home_dir());
+        let written = crate::path_ref::clean(written)?;
+        let path = crate::path_ref::resolve(written, &self.root, &crate::platform::home_dir());
         let mut relative = String::new();
         for part in path.strip_prefix(&self.root).ok()?.components() {
             let std::path::Component::Normal(part) = part else {
@@ -976,6 +976,10 @@ mod tests {
                 "src/git/mod.rs",
                 "src/ui/mod.rs",
                 "src/preview.rs",
+                "Makefile",
+                "deploy/Dockerfile",
+                "a/LICENSE",
+                "b/LICENSE",
             ]),
         );
         let files = ProjectFiles {
@@ -992,11 +996,18 @@ mod tests {
             ("usage/mod.rs", "src/usage/mod.rs"),
             // An exact path wins over a longer one that ends the same.
             ("README.md", "README.md"),
+            // No extension to go by, but the project has it.
+            ("Makefile", "Makefile"),
+            ("Dockerfile:3", "deploy/Dockerfile"),
         ] {
             assert_eq!(files.find(written), Some(found), "{written}");
         }
         for written in [
             "mod.rs",
+            // Two files share it, a folder has it, nothing has it.
+            "LICENSE",
+            "usage",
+            "body",
             "docs.md",
             "src/usage",
             "self.body",

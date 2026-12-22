@@ -9003,6 +9003,85 @@ impl OrbitApp {
         self.set_settings_section_unchecked(section, cx);
     }
 
+    /// Whether a list-and-detail page shows one of the two at a time: beside the
+    /// nav, a compact window leaves the detail too little to be read.
+    fn settings_columns_collapse(&self) -> bool {
+        self.window_step == super::window_fit::Step::Compact
+    }
+
+    /// The list pane's width: its own beside the detail, all of it alone.
+    pub(super) fn settings_list_pane(&self, theme: &Theme) -> gpui::Div {
+        let pane = settings_pane(div(), theme).h_full().flex().flex_col();
+        if self.settings_columns_collapse() {
+            pane.flex_1().min_w_0()
+        } else {
+            pane.w(px(320.)).flex_shrink_0()
+        }
+    }
+
+    /// A list pane's title row, clear of the window's own buttons when the list
+    /// reaches the window's right edge.
+    pub(super) fn settings_list_title(&self, title: gpui::Div) -> gpui::Div {
+        title.when(
+            self.settings_columns_collapse() && platform::draws_window_controls(),
+            |row| row.pr(px(platform::WINDOW_CONTROLS_W)),
+        )
+    }
+
+    /// A Settings page of a list and the detail of what is chosen in it. In a
+    /// compact window only one shows, and the detail leads back to the list
+    /// under `list_name`. `ask` holds the detail open for a question it shows.
+    pub(super) fn settings_columns(
+        &self,
+        list: AnyElement,
+        detail: AnyElement,
+        list_name: String,
+        ask: bool,
+        theme: Theme,
+        this: Entity<OrbitApp>,
+    ) -> gpui::Div {
+        let collapse = self.settings_columns_collapse();
+        let detail_shown = !collapse || self.settings_detail_open || ask;
+        let list_shown = !collapse || !detail_shown;
+        let back = collapse.then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .px(DynamicSpacing::Base12.px(&theme))
+                .pt(DynamicSpacing::Base08.px(&theme))
+                .child(
+                    Button::new("settings-detail-back", ButtonVariant::Ghost)
+                        .icon("icons/arrow-left.svg")
+                        .label(list_name)
+                        .on_click(&theme, move |_, _, cx| {
+                            this.update(cx, |app, cx| {
+                                app.settings_detail_open = false;
+                                cx.notify();
+                            });
+                        })
+                        .debug_selector(|| "settings-detail-back".into()),
+                )
+        });
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .gap(DynamicSpacing::Base08.px(&theme))
+            .children(list_shown.then_some(list))
+            .children(detail_shown.then(|| {
+                settings_pane(div(), &theme)
+                    .debug_selector(|| "settings-detail".into())
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .children(back)
+                    .child(detail)
+            }))
+    }
+
     pub(super) fn set_settings_section_unchecked(
         &mut self,
         section: SettingsSection,
@@ -9014,6 +9093,7 @@ impl OrbitApp {
             self.subagent_editor = None;
         }
         self.settings_section = section;
+        self.settings_detail_open = false;
         // A section is a new page: open it at its top, not at wherever the
         // previous page happened to be scrolled to.
         self.settings_content_scroll

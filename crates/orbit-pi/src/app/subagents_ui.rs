@@ -157,28 +157,18 @@ impl OrbitApp {
                 self.subagent_inactive_banner(theme, this.clone()),
                 |page, banner| page.child(banner),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .flex()
-                    .gap(DynamicSpacing::Base08.px(&theme))
-                    .child(self.subagents_list(theme, this.clone(), cx))
-                    .child(
-                        super::settings::settings_pane(div(), &theme)
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .child(if self.subagent_limits_visible() {
-                                self.subagent_limits_detail(theme, this)
-                            } else {
-                                self.subagent_detail(theme, this, cx)
-                            }),
-                    ),
-            )
+            .child(self.settings_columns(
+                self.subagents_list(theme, this.clone(), cx),
+                if self.subagent_limits_visible() {
+                    self.subagent_limits_detail(theme, this.clone())
+                } else {
+                    self.subagent_detail(theme, this.clone(), cx)
+                },
+                tr!("settings.subagents"),
+                self.subagent_discard_pending.is_some(),
+                theme,
+                this,
+            ))
             .into_any_element()
     }
 
@@ -394,18 +384,13 @@ impl OrbitApp {
                 )),
         );
 
-        super::settings::settings_pane(div(), &theme)
-            .w(px(320.))
-            .h_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .child(
+        self.settings_list_pane(&theme)
+            .child(self.settings_list_title(
                 super::skills_ui::pane_title(tr!("settings.subagents"), None, &theme)
                     .pr(DynamicSpacing::Base12.px(&theme))
                     .child(div().flex_1())
                     .child(new_agent),
-            )
+            ))
             .child(search)
             .child(self.subagent_limits_row(theme, this))
             .child(
@@ -750,7 +735,8 @@ impl OrbitApp {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    // Room for a name, or the actions wrap under it.
+                    .min_w(theme.ui_px(120.))
                     .flex()
                     .flex_col()
                     .gap_0p5()
@@ -2380,6 +2366,17 @@ impl OrbitApp {
 
     /// Single dispatch point for every Subagents-page control.
     pub(super) fn apply_subagent_action(&mut self, action: SubagentAction, cx: &mut Context<Self>) {
+        // Picking something in the list is asking to see it, even when it is
+        // already the one selected.
+        if matches!(
+            action,
+            SubagentAction::Select(_)
+                | SubagentAction::New
+                | SubagentAction::Duplicate
+                | SubagentAction::ShowLimits
+        ) {
+            self.settings_detail_open = true;
+        }
         // From the limits page, the open agent's row returns to its form as
         // it was left: nothing is rebuilt, so nothing typed is lost.
         if let SubagentAction::Select(name) = &action {
@@ -2718,6 +2715,7 @@ impl OrbitApp {
             self.subagent_error = Some(error.to_string());
             return;
         }
+        self.settings_detail_open = false;
         self.subagent_undo = Some(SubagentUndo {
             path,
             bytes,

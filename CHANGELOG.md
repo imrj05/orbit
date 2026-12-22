@@ -34,9 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The file viewer is easier to read: more room around the code, the current line is highlighted, and the file name stands out from its folder. Its toolbar can copy the path or show the file in your file manager, and Markdown files have **Preview** and **Edit** side by side.
 - A file the viewer can't show now has buttons to open it in its default app or show it in your file manager.
 - Badges in a Markdown file show as links instead of raw text.
-- Clicking a project file in the chat opens it in Orbit's file viewer. This works for file names in the answer, tool rows and the changed-files card. **Open** in the right-click menu uses the viewer too, when it can show the file.
+- Clicking a project file in the chat opens it in Orbit's file viewer. This works for file names in the answer (including ones without an extension, like `Makefile`), tool rows and the changed-files card. **Open** in the right-click menu uses the viewer too, when it can show the file.
 - Adding or editing an MCP server opens a panel beside the list, so the page stays visible. Clicking the page won't discard something you typed.
-- Settings is easier to scan: a narrower page, clearer group titles, shorter descriptions, and each page's main action beside its title. Skills and Subagents show their list and details side by side.
+- Settings is easier to scan: a narrower page, clearer group titles, shorter descriptions, and each page's main action beside its title. Skills and Subagents show their list and details side by side. In a narrow window they show one at a time, with a button back to the list.
 - Usage shows the total cost inside its chart, with each model's name, cost and share beside it. Charts use new colors.
 - Git's title bar, History and Graph are simpler, and History has more room for search.
 - Permission requests fit on one line, with clearer buttons.

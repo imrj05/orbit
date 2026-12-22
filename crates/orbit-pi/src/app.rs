@@ -1579,6 +1579,9 @@ pub struct OrbitApp {
     skills_filter: Entity<ComposerInput>,
     /// The skill selected in the master-detail page (its `SKILL.md` path).
     selected_skill: Option<PathBuf>,
+    /// In a window too narrow for a Settings page's list and detail side by
+    /// side, whether the detail is the one on screen.
+    settings_detail_open: bool,
     /// Cached `SKILL.md` body for the selected skill.
     skill_content: Option<String>,
     /// A destructive action waiting on the confirm prompt. One at a time:
@@ -3360,6 +3363,7 @@ impl OrbitApp {
             _plugins_filter_sub: plugins_filter_sub,
             skills_filter: skills_filter.clone(),
             selected_skill: None,
+            settings_detail_open: false,
             skill_content: None,
             pending_confirm: None,
             session_delete_scroll: ScrollHandle::new(),

@@ -899,7 +899,8 @@ other modal floated on `surface_elevated`.
   apart; a title sits 8px over its card. The uppercase `section_label` heads lists, never a settings card.
 - A row is a medium title over a muted sentence, 12px above and below, its control at the end. State reads
   before actions, and the on/off switch comes last.
-- A page of things to pick from (Skills, Subagents) is two cards: the list, then the chosen item.
+- A page of things to pick from (Skills, Subagents) is two cards: the list, then the chosen item
+  (`settings_columns`). Below 960px only one shows, and the item has a button back to the list.
 
 ### Tables
 - Header row: 11px uppercase `text_muted` labels, hairline underneath, sticky, no fill.

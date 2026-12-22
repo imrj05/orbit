@@ -160,3 +160,65 @@ fn the_terminal_shortens_with_the_window_and_comes_back(cx: &mut gpui::TestAppCo
     resize(cx, 1300., 900.);
     assert_eq!(cx.debug_bounds("terminal-panel").expect("strip").size.height, px(400.));
 }
+
+/// A compact window has no room for Settings' list and detail side by side, so
+/// it shows one at a time and nothing is clipped.
+#[gpui::test]
+fn settings_columns_take_turns_in_a_compact_window(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = open(cx);
+    app.update(cx, |app, _| {
+        app.settings_open = true;
+        app.settings_section = SettingsSection::Subagents;
+        app.subagents = crate::subagent_file::builtin_agents();
+    });
+    resize(cx, 720., 640.);
+    assert!(cx.debug_bounds("settings-detail").is_none(), "the list comes first");
+
+    app.update(cx, |app, cx| {
+        app.apply_subagent_action(subagents_ui::SubagentAction::Select("scout".into()), cx)
+    });
+    cx.run_until_parked();
+    let detail = cx.debug_bounds("settings-detail").expect("the picked agent");
+    assert!(detail.size.width >= px(400.) && detail.right() <= px(720.), "{detail:?}");
+
+    let back = cx.debug_bounds("settings-detail-back").expect("a way back");
+    cx.simulate_click(back.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-detail").is_none());
+
+    // With room again, both show and there is nothing to go back to.
+    resize(cx, 1200., 800.);
+    assert!(cx.debug_bounds("settings-detail").is_some());
+    assert!(cx.debug_bounds("settings-detail-back").is_none());
+}
+
+/// The quota moves to the top bar whenever the composer's row is off screen.
+#[gpui::test]
+fn the_quota_stays_reachable_without_the_composer(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = open(cx);
+    app.update(cx, |app, _| {
+        app.model_provider = "anthropic".into();
+        app.quota.on_response(
+            true,
+            Some(&serde_json::json!({"providers": [{
+                "provider": "anthropic", "kind": "subscription",
+                "windows": [{"id": "session", "label": "5-hour session", "usedPercent": 90.0}]
+            }]})),
+            None,
+        );
+    });
+    resize(cx, 1300., 800.);
+    let seen = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            (app.quota_on_context_row(), app.quota_row_in_sight(cx), app.quota_pill_shown(cx))
+        })
+    };
+    assert_eq!(seen(cx), (true, true, false), "under the composer");
+    app.update(cx, |app, cx| {
+        app.worktrees_open = true;
+        cx.notify();
+    });
+    resize(cx, 1301., 800.);
+    assert_eq!(seen(cx), (true, false, true), "in the top bar");
+}

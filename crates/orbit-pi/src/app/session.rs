@@ -3184,7 +3184,7 @@ impl OrbitApp {
         if parts.is_empty() {
             return None;
         }
-        let open = self.quota_popup_open && self.quota_popup_on_row();
+        let open = self.quota_popup_open && self.quota_popup_on_row(cx);
         Some(
             // Bespoke: a readout of mark, words and a ring that opens a
             // popover; `ChipButton` holds one icon and one label.
@@ -3214,16 +3214,27 @@ impl OrbitApp {
 
     /// Whether the top bar has a usage pill to show: MCP servers, or a quota
     /// the context row is not already carrying.
-    fn quota_pill_shown(&self) -> bool {
+    pub(super) fn quota_pill_shown(&self, cx: &App) -> bool {
         self.mcp.servers().iter().any(|server| server.def.enabled)
             || (!self.quota.usage_reports(&self.model_provider).is_empty()
-                && !self.quota_on_context_row())
+                && !self.quota_row_in_sight(cx))
     }
 
     /// Which of the two controls the open usage popover hangs from.
-    fn quota_popup_on_row(&self) -> bool {
+    fn quota_popup_on_row(&self, cx: &App) -> bool {
+        self.quota_row_in_sight(cx)
+            && (self.quota_popup_from_row || !self.quota_pill_shown(cx))
+    }
+
+    /// Whether the context row carries the quota and the composer it sits under
+    /// is on screen. A page, an expanded panel or a dock over the composer takes
+    /// the row away, and the top bar has to offer the quota instead.
+    pub(super) fn quota_row_in_sight(&self, cx: &App) -> bool {
+        let terminal = self.terminal_panel.read(cx);
         self.quota_on_context_row()
-            && (self.quota_popup_from_row || !self.quota_pill_shown())
+            && !self.chat_column_covered(cx)
+            && self.covered_draft.is_none()
+            && !(terminal.is_open() && terminal.is_full_width())
     }
 
     /// The top bar's usage pill: the MCP servers' state when any is
@@ -3236,10 +3247,10 @@ impl OrbitApp {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let theme = *theme::get(cx);
-        if !self.quota_pill_shown() {
+        if !self.quota_pill_shown(cx) {
             return None;
         }
-        let open = self.quota_popup_open && !self.quota_popup_on_row();
+        let open = self.quota_popup_open && !self.quota_popup_on_row(cx);
         let chip = header_chip(
             div()
                 .id("top-quota")
@@ -3486,7 +3497,7 @@ impl OrbitApp {
         // foot; end-aligned with the control's right edge. It enters on `Travel`: this is
         // a panel of data that moves as a whole, not a menu that follows the
         // pointer.
-        if self.quota_popup_on_row() {
+        if self.quota_popup_on_row(cx) {
             return Some(
                 crate::ui::popover::dropdown_above(
                     DropdownAlign::End,

@@ -572,17 +572,22 @@ mod tests {
             ("subagents", subagents, "fn render_subagents_page("),
         ] {
             let start = source.find(root).expect("page root");
-            let body = &source[start..start + 900];
+            let end = source[start..].find("\n    }\n").expect("page root's end");
+            let body = &source[start..start + end];
             assert!(!body.contains(".bg(theme.background)"), "{name} page root is opaque");
             // The list and its detail are two cards on the canvas, each with
             // the one Settings card's corners and glass-aware fill.
-            assert_eq!(
-                source.matches("settings_pane(div(), &theme)").count(),
-                2,
+            assert!(
+                body.contains("settings_columns(") && source.contains("self.settings_list_pane(&theme)"),
                 "{name} is a list card beside a detail card"
             );
         }
         let settings = include_str!("../../app/settings.rs");
+        for part in ["fn settings_list_pane(", "fn settings_columns("] {
+            let start = settings.find(part).expect("a column");
+            let end = settings[start..].find("\n    }\n").expect("its end");
+            assert!(settings[start..start + end].contains("settings_pane(div(), "), "{part}");
+        }
         let pane = &settings[settings.find("fn settings_pane(").expect("settings pane")..];
         assert!(pane[..400].contains(".bg(theme.card_canvas())"));
         let view = include_str!("../../app/view.rs");
