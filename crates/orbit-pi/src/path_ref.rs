@@ -172,6 +172,27 @@ pub fn resolve(candidate: &str, cwd: &Path, home: &Path) -> PathBuf {
     }
 }
 
+/// A Markdown link's target read as a local path: `src/lib.rs#L12`,
+/// `notes%20v2.md`, `file:///tmp/a.txt`. `None` for a web address, any other
+/// scheme, and a heading link.
+pub fn from_link(target: &str) -> Option<String> {
+    let path = target.strip_prefix("file://").unwrap_or(target);
+    if !is_drive_path(path) {
+        // A scheme ends at a colon before any separator; `lib.rs:12` does not
+        // count, since what follows its colon is a line number.
+        let head = strip_location(path.split(['/', '\\', '#']).next().unwrap_or(path));
+        if head.contains(':') {
+            return None;
+        }
+    }
+    if path.starts_with("//") || path.starts_with("www.") {
+        return None;
+    }
+    let path = strip_location(path.split('#').next().unwrap_or(path));
+    let path = crate::workspace_logo::percent_decode(path);
+    (!path.is_empty() && !path.chars().any(char::is_control)).then_some(path)
+}
+
 /// The path under the pointer: the token around `offset` in `text`, read as a
 /// [`candidate`].
 pub fn at(text: &str, offset: usize) -> Option<String> {
@@ -208,6 +229,34 @@ mod tests {
             "...",
         ] {
             assert_eq!(candidate(prose), None, "{prose}");
+        }
+    }
+
+    #[test]
+    fn a_link_to_a_local_file_is_told_from_a_web_address() {
+        for (link, path) in [
+            ("src/lib.rs", "src/lib.rs"),
+            ("src/lib.rs:12", "src/lib.rs"),
+            ("lib.rs:12:3", "lib.rs"),
+            ("src/lib.rs#L12", "src/lib.rs"),
+            ("notes%20v2.md", "notes v2.md"),
+            ("Makefile", "Makefile"),
+            ("/tmp/a.txt", "/tmp/a.txt"),
+            ("file:///tmp/a.txt", "/tmp/a.txt"),
+            ("C:/work/a.txt", "C:/work/a.txt"),
+        ] {
+            assert_eq!(from_link(link).as_deref(), Some(path), "{link}");
+        }
+        for link in [
+            "https://example.com/a.rs",
+            "mailto:a@b.c",
+            "vscode://file/a.rs",
+            "//cdn.example.com/a.js",
+            "www.example.com",
+            "#usage",
+            "",
+        ] {
+            assert_eq!(from_link(link), None, "{link}");
         }
     }
 

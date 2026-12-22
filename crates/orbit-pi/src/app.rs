@@ -5402,6 +5402,8 @@ mod manage_models_tests;
 #[cfg(test)]
 mod mention_index_tests;
 #[cfg(test)]
+mod file_open_tests;
+#[cfg(test)]
 mod mcp_drawer_tests;
 #[cfg(test)]
 mod new_task_layout_tests;

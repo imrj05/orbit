@@ -435,6 +435,10 @@ impl OrbitApp {
         // reuses the clock without a run behind it.
         if let Some(turn) = turn.filter(|_| self.session_id.is_some()) {
             self.spawn_turn_worktree_read(turn, true, cx);
+            // The run may have made files its answer names. They become links
+            // once the index has them.
+            self.mention_index_stale = true;
+            self.ensure_mention_index(false, cx);
         }
     }
 

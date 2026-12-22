@@ -148,6 +148,10 @@ pub(crate) type QuoteOpener =
 /// (issue #199).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FileAction {
+    /// A plain click: Orbit's own viewer, and never the system's app, which
+    /// would run a program the agent wrote.
+    View,
+    /// The menu's Open: the viewer for what it can show, else the system's app.
     Open,
     Reveal,
     CopyPath,
@@ -903,7 +907,14 @@ pub(crate) struct TextSelection {
     /// Where the file items send a path; set by the app through
     /// [`crate::transcript::Transcript::set_file_opener`].
     pub(crate) files: Option<FileOpener>,
+    /// The project's files, set beside `files`. A name is only drawn as a link
+    /// when it is one of these.
+    pub(crate) project_files: Option<crate::mentions::ProjectFiles>,
 }
+
+/// Marks a text link that opens a project file rather than a web address.
+const FILE_LINK: &str = "orbit-file:";
+
 
 /// One text press remembered long enough to recognize a double- or triple-click.
 struct LastClick {
@@ -934,7 +945,15 @@ impl TextSelection {
             stream_fades: HashMap::new(),
             quote: None,
             files: None,
+            project_files: None,
         }
+    }
+
+    /// The project file `written` names, when a click on it can open it.
+    fn file_link(&self, written: &str) -> Option<String> {
+        self.files.as_ref()?;
+        let files = self.project_files.as_ref()?;
+        files.find(written).map(str::to_owned)
     }
 
     /// Start a new render frame: blocks registered by the next paint replace
@@ -1950,7 +1969,15 @@ fn register_text_selection(
                 if let Some(value) = url.strip_prefix("orbit-color-copy:") {
                     cx.write_to_clipboard(ClipboardItem::new_string(value.to_owned()));
                 } else {
-                    cx.open_url(&url);
+                    let path = match url.strip_prefix(FILE_LINK) {
+                        Some(path) => Some(path.to_owned()),
+                        None => crate::path_ref::from_link(&url),
+                    };
+                    let files = state.borrow().files.clone();
+                    match path.zip(files) {
+                        Some((path, open)) => open(path, FileAction::View, window, cx),
+                        None => cx.open_url(&url),
+                    }
                 }
             }
             window.refresh();
@@ -2393,6 +2420,7 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
                     expanded_files.clone(),
                     scroller.clone(),
                     summary_turn.and_then(|turn| review_changes.clone().map(|open| (turn, open))),
+                    &text_selection,
                 );
                 // One run footer, after the changed-files card (turn order:
                 // answer → files card → Copy): the copy affordance copies the
@@ -2519,6 +2547,7 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
                     expanded_files.clone(),
                     scroller.clone(),
                     review_changes.clone().map(|open| (*turn, open)),
+                    &text_selection,
                 );
                 div()
                     .w_full()
@@ -6645,15 +6674,34 @@ fn render_activity_card(
                                 file_badge(path, theme),
                             ));
                         }
+                        let label = div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.text_secondary)
+                            .child(detail);
+                        let link = file_path.zip(text_scope()).and_then(|(path, scope)| {
+                            let state = scope.state.borrow();
+                            state.file_link(path).zip(state.files.clone())
+                        });
+                        let label = match link {
+                            Some((path, open)) => file_link_label(
+                                label.debug_selector(move || {
+                                    format!("tool-file-{}-{}", key.0, key.1)
+                                }),
+                                ElementId::NamedInteger(
+                                    "tool-file".into(),
+                                    (key.0 as u64) << 16 | key.1 as u64,
+                                ),
+                                path,
+                                open,
+                                theme,
+                            )
+                            .into_any_element(),
+                            None => label.into_any_element(),
+                        };
                         row.child(
                             preview
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(theme.text_secondary)
-                                        .child(detail),
-                                )
+                                .child(label)
                                 .when_some(read_range.clone(), |preview, range| {
                                     // The path truncates first; the range is
                                     // short and always whole.
@@ -9561,6 +9609,60 @@ fn inline_runs(
     (body.into(), runs, links, marks)
 }
 
+/// Make each inline-code span that names a project file open it. The name keeps
+/// its code ink and gains a quiet underline: the accent stays with web links,
+/// and an underline moves nothing.
+fn link_project_files(
+    spans: &[InlineSpan],
+    runs: &mut [TextRun],
+    links: &mut Vec<(Range<usize>, String)>,
+    state: &TextSelection,
+    theme: Theme,
+) {
+    let mut start = 0;
+    let mut run_ix = 0;
+    for span in spans.iter().filter(|span| !span.text.is_empty()) {
+        // An autolink is two runs, the address and its arrow.
+        let run_count = if span.autolink { 2 } else { 1 };
+        let len: usize = runs[run_ix..run_ix + run_count].iter().map(|run| run.len).sum();
+        if span.code && span.link.is_none() {
+            if let Some(path) = state.file_link(&span.text) {
+                runs[run_ix].underline = Some(file_link_underline(theme));
+                links.push((start..start + len, format!("{FILE_LINK}{path}")));
+            }
+        }
+        start += len;
+        run_ix += run_count;
+    }
+}
+
+fn file_link_underline(theme: Theme) -> UnderlineStyle {
+    UnderlineStyle {
+        thickness: px(1.),
+        color: Some(theme.text_muted),
+        wavy: false,
+    }
+}
+
+/// `label` as the name of project file `path`: a click opens it in the viewer
+/// without also acting on the row it sits in.
+fn file_link_label(
+    el: gpui::Div,
+    id: ElementId,
+    path: String,
+    open: FileOpener,
+    theme: Theme,
+) -> gpui::Stateful<gpui::Div> {
+    el.id(id)
+        .cursor_pointer()
+        .underline()
+        .text_decoration_color(theme.text_muted)
+        .on_click(move |_, window, cx| {
+            open(path.clone(), FileAction::View, window, cx);
+            cx.stop_propagation();
+        })
+}
+
 /// Highlight colour literals in place. Text and byte offsets never change,
 /// so wrapping, selection, streaming and links keep their original layout.
 fn highlight_color_values(
@@ -9803,7 +9905,10 @@ fn paragraph_text_live(
     live: bool,
 ) -> impl IntoElement {
     let spans = parse_inline(text);
-    let (body, runs, links, marks) = inline_runs(&spans, weight, color, theme);
+    let (body, mut runs, mut links, marks) = inline_runs(&spans, weight, color, theme);
+    if let Some(scope) = text_scope() {
+        link_project_files(&spans, &mut runs, &mut links, &scope.state.borrow(), theme);
+    }
     let (runs, links) = if text_scope().is_some_and(|scope| scope.color_swatches) {
         highlight_color_values(body.as_ref(), runs, links, live, theme)
     } else {
@@ -12066,6 +12171,7 @@ pub(crate) fn render_changed_files(
     expanded_files: Rc<RefCell<HashSet<usize>>>,
     scroller: MessageScrollerState,
     review_changes: Option<(usize, ReviewOpener)>,
+    text_selection: &TextSelectionState,
 ) -> impl IntoElement {
     const EXPANDED_PREVIEW_LIMIT: usize = 12;
     let additions: u64 = files.iter().map(|(_, added, _)| *added).sum();
@@ -12098,6 +12204,33 @@ pub(crate) fn render_changed_files(
             Some((folder, name)) => (folder.to_string(), name.to_string()),
             None => (String::new(), label),
         };
+        let name = div()
+            .flex_none()
+            .max_w_full()
+            .truncate()
+            .text_size(TextSize::Default.px(&theme))
+            .line_height(theme.ui_px(18.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.text_primary)
+            .child(name);
+        let link = {
+            let state = text_selection.borrow();
+            state.file_link(path).zip(state.files.clone())
+        };
+        let name = match link {
+            Some((path, open)) => file_link_label(
+                name.debug_selector(move || format!("changed-file-{message_ix}-{file_ix}")),
+                ElementId::NamedInteger(
+                    "changed-file".into(),
+                    (message_ix as u64) << 16 | file_ix as u64,
+                ),
+                path,
+                open,
+                theme,
+            )
+            .into_any_element(),
+            None => name.into_any_element(),
+        };
         rows = rows.child(
             div()
                 // Only the files "Show more" adds fade in.
@@ -12127,17 +12260,7 @@ pub(crate) fn render_changed_files(
                         .flex()
                         .items_baseline()
                         .gap(DynamicSpacing::Base08.px(&theme))
-                        .child(
-                            div()
-                                .flex_none()
-                                .max_w_full()
-                                .truncate()
-                                .text_size(TextSize::Default.px(&theme))
-                                .line_height(theme.ui_px(18.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_primary)
-                                .child(name),
-                        )
+                        .child(name)
                         .child(
                             div()
                                 .min_w_0()
@@ -13336,6 +13459,7 @@ mod tests {
                     Rc::default(),
                     self.scroller.clone(),
                     None,
+                    &Rc::new(RefCell::new(TextSelection::new())),
                 ))
             }
         }
@@ -19041,6 +19165,55 @@ mod tests {
             first_mouse: false,
         });
         assert_eq!(&*calls.borrow(), &[(path.to_string(), FileAction::CopyPath)]);
+    }
+
+    /// A plain click on a project file's name opens it in the app. Text that
+    /// only looks like a path, and a file that is not there, stay plain text.
+    #[gpui::test]
+    fn clicking_a_project_file_views_it(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        let fixture = toolbar_fixture(cx);
+        fixture.messages.borrow_mut()[0].steps[0].text =
+            "See `usage/view.rs`, `self.body`, `src/gone.rs` and [notes](docs/notes.md#top)."
+                .to_string();
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let record = calls.clone();
+        {
+            let mut state = fixture.state.borrow_mut();
+            state.files = Some(Rc::new(move |path, action, _, _| {
+                record.borrow_mut().push((path, action));
+            }));
+            state.project_files = Some(crate::mentions::ProjectFiles {
+                root: "/work/orbit".into(),
+                index: std::sync::Arc::new(crate::mentions::MentionIndex::from_paths(vec![
+                    "src/usage/view.rs".to_string(),
+                    "docs/notes.md".to_string(),
+                ])),
+            });
+        }
+        toolbar_paint(cx, &fixture.view);
+        for word in ["usage/view.rs", "self.body", "src/gone.rs", "notes"] {
+            let position = {
+                let state = fixture.state.borrow();
+                let block = state
+                    .blocks
+                    .iter()
+                    .find(|block| block.text.contains("self.body"))
+                    .expect("painted reply");
+                let index = block.text.find(word).unwrap() + 2;
+                let caret = block.layout.position_for_index(index).unwrap();
+                point(caret.x, caret.y + block.layout.line_height() * 0.5)
+            };
+            toolbar_drag(cx, &fixture, position, position);
+            toolbar_paint(cx, &fixture.view);
+        }
+        assert_eq!(
+            &*calls.borrow(),
+            &[
+                ("src/usage/view.rs".to_string(), FileAction::View),
+                ("docs/notes.md".to_string(), FileAction::View),
+            ]
+        );
     }
 
     /// A plain click selects nothing, so it shows no toolbar.

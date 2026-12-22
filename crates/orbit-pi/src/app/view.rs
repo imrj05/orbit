@@ -1643,7 +1643,11 @@ impl Render for OrbitApp {
                         .w_full()
                         .relative();
                     if !empty {
-                        self.transcript.set_file_opener(self.file_opener(cx));
+                        if self.mention_index_workspace != self.current_workspace {
+                            self.ensure_mention_index(false, cx);
+                        }
+                        self.transcript
+                            .set_file_opener(self.file_opener(cx), self.project_files());
                         slot = slot
                             .child(self.transcript.render(
                                 review_workspace.as_deref(),

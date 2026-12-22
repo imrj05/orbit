@@ -346,6 +346,23 @@ fn renamed_display(display: &str, old_display: &str, new_display: &str) -> Strin
     format!("{new_display}{suffix}")
 }
 
+/// Whether the viewer can show the file at `path`, `bytes` long: an image or
+/// text within the size limit. Reads the start of the file; call it off the UI
+/// thread.
+pub fn can_show(path: &Path, bytes: u64) -> bool {
+    use std::io::Read as _;
+    if bytes > MAX_FILE_BYTES {
+        return false;
+    }
+    if is_image(&path.to_string_lossy()) {
+        return true;
+    }
+    let mut start = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(BINARY_SNIFF_BYTES as u64).read_to_end(&mut start))
+        .is_ok_and(|_| !is_binary(&start))
+}
+
 /// A NUL byte in the leading window is the classic binary tell and is right
 /// for source trees; a stray high byte is not enough to call something binary.
 fn is_binary(bytes: &[u8]) -> bool {
