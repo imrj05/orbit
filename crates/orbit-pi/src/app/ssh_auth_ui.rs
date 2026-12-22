@@ -827,12 +827,11 @@ impl OrbitApp {
                     .flex_col()
                     .gap(input::gap(&theme))
                     .child(
-                        input_label(tr!("remote_hosts.password_label"), &theme)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_secondary),
+                        input_label(tr!("remote_hosts.password_label"), &theme),
                     )
                     .child(
-                        TextField::new(prompt.input.clone(), theme.background)
+                        TextField::new(prompt.input.clone())
+                            .invalid(prompt.error.is_some())
                             .render(&theme)
                             .debug_selector(|| "remote-password-field".to_string()),
                     ),
@@ -889,7 +888,7 @@ impl OrbitApp {
             ))
             .child(
                 div()
-                    .px(modal::section_padding_x(&theme, false))
+                    .px(modal::section_padding_x(&theme))
                     .py(DynamicSpacing::Base16.px(&theme))
                     .child(body),
             )

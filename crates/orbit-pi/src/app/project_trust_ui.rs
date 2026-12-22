@@ -192,7 +192,7 @@ impl OrbitApp {
             .child(modal_header(&theme, tr!("trust.title"), None))
             .child(
                 div()
-                    .px(modal::section_padding_x(&theme, false))
+                    .px(modal::section_padding_x(&theme))
                     .py(DynamicSpacing::Base16.px(&theme))
                     .flex()
                     .flex_col()

@@ -1,7 +1,5 @@
 //! The running-session shimmer: a highlight band swept left-to-right across a
-//! run of glyphs. Shared by the sidebar's running session rows and the
-//! transcript's live "Working for" indicator — the same motion for the same
-//! signal, defined once.
+//! run of glyphs, for a running session's title.
 
 use gpui::{
     point, relative, App, Bounds, ContentMask, Element, GlobalElementId, Hsla, InspectorElementId,
@@ -21,7 +19,6 @@ pub(crate) struct ShimmerText {
     pub(crate) base: Hsla,
     pub(crate) highlight: Hsla,
     pub(crate) phase: f32,
-    number_id: Option<gpui::ElementId>,
 }
 
 impl ShimmerText {
@@ -38,13 +35,7 @@ impl ShimmerText {
             base,
             highlight,
             phase: 0.0,
-            number_id: None,
         }
-    }
-
-    pub(crate) fn with_number(mut self, id: &'static str) -> Self {
-        self.number_id = Some(id.into());
-        self
     }
 }
 
@@ -53,7 +44,7 @@ impl Element for ShimmerText {
     type PrepaintState = Option<ShapedLine>;
 
     fn id(&self) -> Option<gpui::ElementId> {
-        self.number_id.clone()
+        None
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -135,7 +126,7 @@ impl Element for ShimmerText {
 
     fn paint(
         &mut self,
-        id: Option<&GlobalElementId>,
+        _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
@@ -146,19 +137,15 @@ impl Element for ShimmerText {
         let line_height = window.line_height();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             let Some(line) = prepaint else { return };
-            if let Some(id) = id {
-                crate::motion::number::paint(id, line, bounds, window, cx);
-            } else {
-                line.paint(
-                    point(bounds.origin.x, bounds.origin.y),
-                    line_height,
-                    gpui::TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                )
-                .ok();
-            }
+            line.paint(
+                point(bounds.origin.x, bounds.origin.y),
+                line_height,
+                gpui::TextAlign::Left,
+                None,
+                window,
+                cx,
+            )
+            .ok();
         });
     }
 }

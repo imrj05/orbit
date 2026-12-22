@@ -1,5 +1,5 @@
 //! App assets — embedded SVGs (see assets/icons/LICENSE.md) plus the app mark
-//! and the Zed-bundled typefaces (IBM Plex Sans for UI, Lilex for code).
+//! and the Zed-bundled typefaces (Lilex for code; IBM Plex Sans is the older UI face).
 //!
 //! `Assets` implements gpui's `AssetSource` over a compile-time-embedded
 //! directory so packaged builds don't depend on filesystem layout.
@@ -178,6 +178,18 @@ mod tests {
             .load("fonts/bundled/onest/OFL.txt")
             .unwrap()
             .is_some());
+    }
+
+    /// Inter is the default UI face, so its italic has to ship too: without it
+    /// emphasis in an answer would render upright.
+    #[test]
+    fn the_default_ui_face_ships_with_its_italic() {
+        let mut paths = Vec::new();
+        super::collect_fonts(super::ASSETS.get_dir("fonts/bundled").unwrap(), &mut paths);
+        for style in ["Regular", "Medium", "SemiBold", "Bold", "Italic", "SemiBoldItalic"] {
+            let path = format!("fonts/bundled/inter/Inter-{style}.ttf");
+            assert!(paths.contains(&path), "font registration must include {path}");
+        }
     }
 
     /// The devicons face is the only source of file glyphs on machines

@@ -21,6 +21,10 @@ use gpui::{AppContext, Hsla, InteractiveElement, SharedString, Styled, px};
 /// ghost, and danger buttons feeling identical under the finger.
 pub(crate) const PRESS_DIM: f32 = 0.85;
 
+/// Opacity of a control that cannot act. The control keeps its fill, edge and
+/// ink, so its size and its meaning hold still while it is off.
+pub(crate) const DISABLED_DIM: f32 = 0.64;
+
 /// Attach Orbit's native tooltip to any interactive element.
 ///
 /// The send / stop button set the register: a localized label, usually with the
@@ -78,6 +82,30 @@ pub(crate) trait ControlExt: InteractiveElement + Styled + Sized {
                 }])
             })
     }
+
+    /// The same ring drawn outside the control: 2px in `focus_ring` past a 1px
+    /// gap, so it reads on a filled button of any colour. Keyboard only, and
+    /// painted as shadows, so nothing moves.
+    ///
+    /// A shadow is painted under the whole control, not only around it, so the
+    /// gap repaints the ground before a translucent face goes on top. On glass
+    /// there is no ground to repaint, and the ring stays inside.
+    fn focus_ring_outside(self, theme: &Theme) -> Self {
+        if theme.controls_on_glass() {
+            return self.focus_ring_reserved(theme);
+        }
+        let ring = |color, spread| gpui::BoxShadow {
+            color,
+            offset: gpui::point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(spread),
+            inset: false,
+        };
+        let shadows = vec![ring(theme.focus_ring, 3.), ring(theme.surface, 1.)];
+        self.border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(move |style| style.shadow(shadows.clone()))
+    }
 }
 
 impl<T: InteractiveElement + Styled> ControlExt for T {}
@@ -111,14 +139,6 @@ impl Lift {
         Self::filled(theme.overlay)
     }
 
-    /// The stronger ink wash, with primary ink.
-    pub(crate) fn overlay_strong(theme: &Theme) -> Self {
-        Self {
-            ink: Some(theme.text_primary),
-            ..Self::filled(theme.overlay_strong)
-        }
-    }
-
     /// A primary action: the step the `action` role exists for.
     pub(crate) fn action(theme: &Theme) -> Self {
         Self::filled(theme.action_hover)
@@ -129,34 +149,15 @@ impl Lift {
         Self::filled(theme.error_hover)
     }
 
-    /// A destructive control that is quiet at rest: the error edge, wash and
-    /// ink appear only under the pointer.
-    pub(crate) fn danger_soft(theme: &Theme) -> Self {
-        Self {
-            fill: Some(theme.error.opacity(0.08)),
-            ink: Some(theme.error),
-            edge: Some(theme.error.opacity(0.6)),
-            ..Self::default()
-        }
-    }
-
-    /// An accent-tinted wash. The call site names how strong, never which hue.
-    pub(crate) fn accent(theme: &Theme, wash: AccentWash) -> Self {
-        Self::filled(theme.accent.opacity(wash.alpha()))
+    /// An accent-tinted wash: a drag handle under the pointer.
+    pub(crate) fn accent(theme: &Theme) -> Self {
+        Self::filled(theme.accent.opacity(0.40))
     }
 
     /// A field, tile or card defined by its outline: the edge strengthens.
     pub(crate) fn edge(theme: &Theme) -> Self {
         Self {
             edge: Some(theme.border_strong),
-            ..Self::default()
-        }
-    }
-
-    /// A top-bar chip: ghost at rest, rising onto its own glass.
-    pub(crate) fn chip() -> Self {
-        Self {
-            chip: true,
             ..Self::default()
         }
     }
@@ -237,57 +238,6 @@ impl PressedRamp {
         }
     }
 }
-
-/// The three strengths an accent-tinted hover may use. Named so a call site
-/// says how strong, not which colour.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AccentWash {
-    /// A quiet tint over a large surface.
-    Faint,
-    /// The default: ask/approve actions.
-    Soft,
-    /// A deliberate highlight, e.g. a drag handle under the pointer.
-    Strong,
-}
-
-impl AccentWash {
-    pub(crate) fn alpha(self) -> f32 {
-        match self {
-            Self::Faint => 0.20,
-            Self::Soft => 0.26,
-            Self::Strong => 0.40,
-        }
-    }
-}
-
-/// The states GPUI only tracks on a keyed element.
-///
-/// Press and pointer affordances live on `StatefulInteractiveElement`, so this
-/// half of the contract is a separate trait; a plain `div()` gets the hover and
-/// focus halves, a `div().id(…)` gets all four.
-pub(crate) trait StatefulControlExt:
-    gpui::StatefulInteractiveElement + Styled + Sized
-{
-    /// Disabled: a state, not an opacity. The disabled fill, ink and quiet
-    /// frame, plus a non-interactive pointer. Callers drop their handlers — a
-    /// control that looks disabled must not still activate.
-    fn disabled_state(self, theme: &Theme) -> Self {
-        let fill = InteractionState::Disabled
-            .fill(theme)
-            .expect("Disabled fills");
-        let border = InteractionState::Disabled
-            .border(theme)
-            .expect("Disabled keeps its frame");
-        let ink = InteractionState::Disabled.control_ink(theme);
-        self.cursor_not_allowed()
-            .bg(fill)
-            .text_color(ink)
-            .border_1()
-            .border_color(border)
-    }
-}
-
-impl<T: gpui::StatefulInteractiveElement + Styled> StatefulControlExt for T {}
 
 #[cfg(test)]
 mod tests {

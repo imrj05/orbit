@@ -9,7 +9,7 @@ use crate::ui::style::text::{section_count, section_label};
 
 use crate::commands::{self, CommandId};
 use crate::motion::Hover;
-use crate::ui::button::{IconButton, IconButtonVariant};
+use crate::ui::button::{IconButton};
 use crate::ui::chip::{ChipButton, ChipStyle};
 use crate::ui::choice::{ChoiceMark, ChoiceRow};
 use crate::ui::menu::menu_hint;
@@ -23,16 +23,28 @@ use crate::theme::tokens::{
     button, context_menu, input, looping, panel, picker, ButtonSize, DynamicSpacing, IconSize,
     Radius, TextSize, BORDER_WIDTH,
 };
+use crate::theme::Tone;
 use crate::ui::button::navigation_icon_button;
 use crate::ui::style::surface::SurfaceExt;
 use crate::ui::tooltip::Tooltip;
 use crate::widgets as ext_widgets;
 use crate::workspace_mark::{self, WorkspaceMark};
 
-/// Height of a page's top bar (DESIGN.md: 44px header rows). The new-task
+/// Height of a page's top bar. The new-task
 /// backdrop is offset by it, so the picture starts below the title exactly
 /// where it always has — this is the one value the two must agree on.
-pub(super) const TOP_BAR_H: f32 = 44.;
+pub(super) const TOP_BAR_H: f32 = 48.;
+
+/// The composer input's shortest area, padding included: two lines of text.
+const COMPOSER_INPUT_MIN_H: f32 = 76.;
+/// What the model, thinking and send half of the toolbar needs before it may
+/// share a line with the mode icons on a narrow column.
+const COMPOSER_SEND_MIN_W: f32 = 200.;
+/// The window height from which the new-task page fits a menu under its
+/// composer.
+const CONTEXT_MENU_ROOM_H: f32 = 700.;
+/// Widest the project picker gets on the context row.
+const PROJECT_CHIP_MAX_W: f32 = 220.;
 
 /// How far the workspace card's content sits in from the window: the gutter
 /// plus the card's 1px outline (D31).
@@ -205,11 +217,6 @@ const MODE_POPUP_W: f32 = 300.;
 /// top of the window must not collapse the conversation behind the input.
 const TERMINAL_MAIN_RESERVE: f32 = 320.;
 
-/// The narrowest window that still fits the sidebar and a usable workspace.
-/// Below it the sidebar yields: a cramped column beside a cramped transcript is
-/// worse than a transcript with ⌘⇧B to bring the list back.
-const SIDEBAR_MIN_WINDOW_W: f32 = 880.;
-
 /// An invisible layer over its `relative()` parent that writes the parent's
 /// top edge (window coordinates) into `top` each time it lays out.
 ///
@@ -246,10 +253,11 @@ pub(super) fn side_panel_toggle_icon(shown: bool) -> &'static str {
 }
 
 /// Whether the sessions sidebar is on screen. The user's toggle is the first
-/// word, but a full-window surface (Settings) and a window too narrow for both
-/// panes each override it — the panel stays mounted and simply does not paint.
-pub(super) fn sidebar_shows(visible: bool, settings_open: bool, window_width: Pixels) -> bool {
-    visible && !settings_open && window_width >= px(SIDEBAR_MIN_WINDOW_W)
+/// word, but a full-window surface (Settings) overrides it — the panel stays
+/// mounted and simply does not paint. In a narrow window `visible` is already
+/// the panel over the page (`OrbitApp::active_sidebar_visible`).
+pub(super) fn sidebar_shows(visible: bool, settings_open: bool) -> bool {
+    visible && !settings_open
 }
 
 impl Render for OrbitApp {
@@ -505,6 +513,13 @@ impl Render for OrbitApp {
         // The rail gates on the main area's width (872px transcript
         // container), which excludes the sessions sidebar when visible.
         let viewport = window.viewport_size();
+        // What the width allows. Crossing a step drops the panel opened over the
+        // page: it belongs to the narrow window it was opened in.
+        let step = super::window_fit::Step::of(viewport.width);
+        if step != self.window_step {
+            self.window_step = step;
+            self.sidebar_over = false;
+        }
         // The right side pane is hidden while settings/onboarding own the
         // main area (same rule as the sessions sidebar).
         let pane_open = self.sidepane.read(cx).is_open();
@@ -534,7 +549,11 @@ impl Render for OrbitApp {
         // review owns the page. The sidebar snaps open with the pane rather
         // than sliding, so the session view never peeks through mid-slide.
         let pane_full = pane_visible && self.sidepane.read(cx).is_full_width();
-        if pane_full && !self.pane_full_last && !self.sidebar_visible {
+        if pane_full
+            && !self.pane_full_last
+            && !self.sidebar_visible
+            && !step.sidebar_floats()
+        {
             self.sidebar_visible = true;
             // Settled, not slid: the slide would expose the session view through
             // the widening gap for its whole duration, and the reader asked for
@@ -545,8 +564,9 @@ impl Render for OrbitApp {
         let sidebar_shown = sidebar_shows(
             self.active_sidebar_visible(),
             self.settings_open,
-            viewport.width,
         );
+        // Beside the page it takes room; over it, none.
+        let sidebar_beside = sidebar_shown && !step.sidebar_floats();
 
         // Bottom terminal panel. The chat branch is what renders it, so the
         // full-page surfaces (settings / Git / Usage) hide it by construction;
@@ -559,6 +579,19 @@ impl Render for OrbitApp {
             && !self.git_open
             && !self.worktrees_open
             && !pane_full;
+        // The strip shortens before anything else gives way, and closes only
+        // when not even its shortest height fits over the conversation.
+        let terminal_room = viewport.height
+            - card_inset(&theme) * 2.
+            - px(TOP_BAR_H)
+            - theme.ui_px(TERMINAL_MAIN_RESERVE);
+        let terminal_fits = super::window_fit::terminal_height(
+            self.terminal_panel.read(cx).wanted_height(),
+            terminal_room,
+        );
+        self.terminal_panel.update(cx, |panel, _| {
+            panel.set_ceiling(terminal_fits.unwrap_or(px(0.)));
+        });
         // An expanded terminal is a page of its own, like Git or Usage: the
         // chat is skipped and the panel fills the card under the top bar. The
         // docks keep their place — it is the column, not the window.
@@ -590,18 +623,16 @@ impl Render for OrbitApp {
         // ── Subagents (right dock) ── one entry per delegated child; it takes
         // the slot Review would, and borrows Review's width.
         let subagents_width = self.subagent_dock_width(cx);
-        // The pane's ceiling is the window minus the sidebar and the Explorer;
-        // Full width expands to it and collapses the chat column. The Explorer
-        // is closed whenever the pane opens, so this is usually the sidebar's
-        // width alone.
-        let pane_ceiling = viewport.width
-            - if sidebar_shown {
-                self.sidebar_width
-            } else {
-                px(0.)
-            }
-            - explorer_width
-            - details_width;
+        // The pane's ceiling. Full width takes the window beside the sidebar
+        // and collapses the chat column; docked it leaves the conversation its
+        // floor, and floating it leaves a strip of it in sight.
+        let beside_sidebar =
+            viewport.width - if sidebar_beside { self.sidebar_width } else { px(0.) };
+        let pane_ceiling = if self.sidepane.read(cx).is_full_width() {
+            beside_sidebar - explorer_width - details_width
+        } else {
+            step.dock_ceiling(beside_sidebar - card_inset(&theme) * 2.)
+        };
         self.sidepane
             .update(cx, |pane, cx| pane.set_available_width(pane_ceiling, cx));
         // Read the pane's width after the ceiling update: a full-width pane
@@ -618,7 +649,7 @@ impl Render for OrbitApp {
             && !self.settings_open
             && !self.setup_open
             && self.dependencies_ready()
-            && !sidebar_shown
+            && !sidebar_beside
             && main_width == viewport.width;
         let git_width = if standalone_git {
             main_width
@@ -635,8 +666,26 @@ impl Render for OrbitApp {
         let empty = self.transcript.is_empty() && self.queue.follow_up.is_empty();
         // Scale the wrapping threshold with the controls' UI size, so large
         // text cannot crowd Send or hide the mode controls.
-        let page_column = f32::from(new_task::column_width(main_width));
-        let session_column = f32::from(main_width - px(32.)).min(CONTENT_MAX_W);
+        // The composer lines up with the messages: both take one width rule
+        // against the panel they share, inside the workspace card.
+        let panel_width = (main_width - card_inset(&theme) * 2.).max(px(0.));
+        // A floating dock lies over the conversation, but the composer moves
+        // clear of it while that leaves it usable.
+        let floating_dock = if self.dock_floats(cx) {
+            self.dock_width(cx)
+        } else {
+            px(0.)
+        };
+        let composer_room = super::window_fit::composer_beside_dock(panel_width, floating_dock);
+        let covered = floating_dock > px(0.) && composer_room.is_none();
+        if covered != self.covered_draft.is_some() {
+            self.covered_draft = covered.then(|| self.input.read(cx).text());
+        }
+        let composer_clear = if covered { px(0.) } else { floating_dock };
+        let composer_panel = panel_width - composer_clear;
+        let page_column = f32::from(new_task::column_width(composer_panel));
+        let session_column =
+            f32::from(crate::transcript_view::conversation_width(composer_panel));
         let composer_compact = (if empty
             || self.new_task_settle_pending
             || new_task::settling(self.new_task_settle_at, &theme)
@@ -648,7 +697,7 @@ impl Render for OrbitApp {
         // The Usage page lays itself out against the real main-area width, so
         // its tables and grids never overflow the column it is given.
         if self.usage_open {
-            let width = f32::from(main_width);
+            let width = f32::from(panel_width);
             self.usage
                 .update(cx, |page, cx| page.set_main_width(width, cx));
         }
@@ -662,10 +711,11 @@ impl Render for OrbitApp {
         let compact_chrome =
             f32::from(
                 main_width
-                    + explorer_width
-                    + pane_width
-                    + details_width
-                    + subagents_width,
+                    + if self.dock_floats(cx) {
+                        px(0.)
+                    } else {
+                        explorer_width + pane_width + details_width + subagents_width
+                    },
             ) < 720.;
         // While a feature card is open, its title moves up into the shared top
         // bar (see `GitPanel::top_bar_leading` / `UsagePage::top_bar_leading`);
@@ -696,10 +746,16 @@ impl Render for OrbitApp {
             self.terminal_panel
                 .update(cx, |panel, cx| panel.top_bar_leading(theme, cx))
         });
-        let mut top_controls = div().flex_none().flex().items_center().gap_2();
-        // Provider quota — a compact, provider-independent headroom meter.
-        // Hidden entirely on a pi without `quota.*` (or when no provider
-        // reports anything), so the bar never shows a fabricated value.
+        let mut top_controls = div()
+            .flex_none()
+            // A long title ends before the first control, not against it.
+            .ml(DynamicSpacing::Base08.px(&theme))
+            .flex()
+            .items_center()
+            .gap_2();
+        // The usage pill: MCP state when servers are configured, else the
+        // provider quota. Hidden when there is neither, so the bar never shows
+        // a fabricated value.
         top_controls = top_controls.children(self.render_quota_chip(compact_chrome, cx));
         // Session details — its own chip right after the usage meter. It
         // toggles the details panel in the right dock (see
@@ -722,9 +778,7 @@ impl Render for OrbitApp {
         // child, beside Review rather than inside it (#190).
         top_controls = top_controls.children(self.render_subagents_control(theme, cx));
         top_controls = top_controls
-            // Review dock — the side-panel toggle and the working tree's
-            // change counts folded into one chip
-            // (see `render_review_panel_control`).
+            .children(self.render_changes_control(theme, pane_visible, cx))
             .child(self.render_review_panel_control(theme, pane_visible, cx))
             // Terminal toggle — the bottom panel is a live surface a keystroke
             // away (⌘J), so it keeps its own chip beside Review rather than
@@ -890,16 +944,454 @@ impl Render for OrbitApp {
         }
         // Which bottom corners of the card a page rounds: a page replaces the
         // chat column, terminal strip included, so only a dock beside it
-        // takes a corner away. The strip learns the same fact before it
-        // renders, since it is its own view.
+        // takes a corner away. The docks are views of their own, so they
+        // learn that the strip runs under them before they render.
         let dock_open = self.right_dock_open(cx);
         let page_corners = crate::ui::style::surface::corners::card_corners(
             crate::ui::style::surface::corners::CardPane::Main,
             dock_open,
             false,
         );
-        self.terminal_panel
-            .update(cx, |panel, _| panel.set_dock_beside(dock_open));
+        crate::ui::style::surface::corners::set_terminal_docked(
+            self.terminal_panel.read(cx).is_open()
+                && terminal_fits.is_some()
+                && !terminal_full
+                && !feature_open
+                && !pane_full,
+        );
+
+        // ── sidebar ── (hidden while the settings surface is open —
+        // settings is a full-window surface with its own nav, like the
+        // reference UI). The panel slides through `motion::panel::slide`: an
+        // eased outer extent clips a fixed-width inner column, so the
+        // content never reflows mid-slide. The titlebar row above is outside
+        // the panel, so the controls hold their place while it moves.
+        let rail: Option<AnyElement> = if self.settings_open {
+            None
+        } else {
+            let open = sidebar_shown;
+            let panel_w = f32::from(self.sidebar_width);
+            let panel = div()
+                .flex_none()
+                .h_full()
+                .overflow_hidden()
+                // The rail is not a box (D31): square and flush with the
+                // window, painted by the root behind it, so it needs no
+                // fill of its own. Over a full-window wallpaper the root's
+                // scrim dims the picture; the rail only frosts it.
+                .when(theme.page_glass(), |panel| panel.frosted_pane(&theme))
+                // Over the page there is text behind it, so it brings the
+                // canvas with it.
+                .when(step.sidebar_floats(), |panel| panel.bg(theme.background))
+                .child(
+                    div()
+                        .id("sidebar")
+                        .relative()
+                        .w(self.sidebar_width)
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        // Keyboard navigation: while this column holds
+                        // focus (⌘⇧B) the `Sidebar` context routes the
+                        // arrows/Enter/Escape to the row cursor.
+                        .track_focus(&self.sidebar_focus)
+                        .key_context("Sidebar")
+                        // The minimum sidebar width (272px) leaves the
+                        // wordmark, OS buttons and overlaid controls
+                        // clear of each other at its own lead.
+                        .child(window_drag_region(
+                            div().h(card_inset + px(TOP_BAR_H)).w_full().relative().child({
+                                let controls_left = titlebar_controls_left(true, panel_w);
+                                let mark_left = if cfg!(windows) {
+                                    controls_left + TITLEBAR_CONTROLS_W + TITLEBAR_TITLE_GAP
+                                } else {
+                                    // A little breathing room past the traffic
+                                    // lights: 80px clearance lands the wordmark
+                                    // flush on their edge, so give it its own
+                                    // margin like the controls' TITLEBAR_CONTROLS_LEAD.
+                                    TRAFFIC_LIGHT_CLEARANCE + TITLEBAR_CONTROLS_LEAD
+                                };
+                                div()
+                                    .absolute()
+                                    .left(px(mark_left))
+                                    .top(card_inset)
+                                    .h(px(TOP_BAR_H))
+                                    .flex()
+                                    .items_center()
+                                    .child(embedded_image_w(
+                                        if theme.mode == ThemeMode::Light {
+                                            crate::app_icon::LOGO_DARK_ASSET
+                                        } else {
+                                            crate::app_icon::LOGO_ASSET
+                                        },
+                                        px(SIDEBAR_WORDMARK_W),
+                                    ))
+                            }),
+                        ))
+                        // The B layout: the everyday action first — New
+                        // session on its own tile row — then search over
+                        // the list. The list's view options and New
+                        // project ride the section row below, beside the
+                        // label they act on.
+                        .child(self.sidebar_create_actions(theme, new_task_showing, cx))
+                        .child(
+                            div()
+                                .px_2()
+                                // The two actions sit together; a wider
+                                // step parts them from the list below.
+                                .pb(DynamicSpacing::Base16.px(&theme))
+                                .flex()
+                                .items_center()
+                                .child(self.sidebar_search_bar(theme)),
+                        )
+                        // session list (scrolls), grouped by workspace — or
+                        // one flat list when grouping is off. The section
+                        // header stays mounted either way so the view
+                        // toggle is reachable even with no sessions.
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .flex()
+                                .flex_col()
+                                // Section label stays visible in every grouping.
+                                // A quiet eyebrow (the Label role) and its
+                                // count on the rail's tile column, then the
+                                // list's own controls at the trailing edge:
+                                // New project and the view options (sort,
+                                // grouping, filters). Space parts it from
+                                // the list (D32) — no rule beside it.
+                                .child(
+                                    div()
+                                        .debug_selector(|| "sidebar-section-row".into())
+                                        // The list's 8px gutter, a row's
+                                        // hairline and its inset: the
+                                        // label starts on the tile column.
+                                        // At the other end the sort glyph,
+                                        // not its button's frame, meets the
+                                        // rows' trailing edge (the last 1px
+                                        // is the drawing's side bearing).
+                                        .pl(px(8.)
+                                            + BORDER_WIDTH
+                                            + super::sidebar::sidebar_row_inset(&theme))
+                                        .pr(super::sidebar::sidebar_trailing_edge(&theme)
+                                            - (ButtonSize::Medium.height(&theme)
+                                                - ButtonSize::Medium.icon_size().px(&theme))
+                                                / 2.
+                                            - px(1.))
+                                        .mb(super::sidebar::sidebar_list_gap(
+                                            side_rows.first(),
+                                            &theme,
+                                        ))
+                                        .min_h(ButtonSize::Medium.height(&theme))
+                                        .flex()
+                                        .items_center()
+                                        .gap(DynamicSpacing::Base08.px(&theme))
+                                        .child(section_label(
+                                            // A queue names the list it narrowed.
+                                            if let Some(queue) = self.sidebar_attention {
+                                                tr!(queue.label_key())
+                                            } else {
+                                                match self.sidebar_group_by {
+                                                    SidebarGroupBy::OneList => {
+                                                        tr!("sidebar.all_sessions")
+                                                    }
+                                                    SidebarGroupBy::Recent => {
+                                                        tr!("sidebar.recent")
+                                                    }
+                                                    SidebarGroupBy::Date => {
+                                                        tr!("sidebar.all_sessions")
+                                                    }
+                                                    SidebarGroupBy::Workspace => {
+                                                        tr!("sidebar.projects")
+                                                    }
+                                                }
+                                            },
+                                            &theme,
+                                        )
+                                        .debug_selector(|| "sidebar-section-label".into()))
+                                        // How many sessions the list holds,
+                                        // in the label's own quiet ink.
+                                        .when(listed_sessions > 0, |label| {
+                                            label.child(
+                                                section_count("sessions", listed_sessions, &theme)
+                                                    .debug_selector(|| {
+                                                        "sidebar-session-count".into()
+                                                    }),
+                                            )
+                                        })
+                                        .child(div().flex_1())
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .flex()
+                                                .items_center()
+                                                .child(self.sidebar_new_project_button(theme, cx))
+                                                .child(sidebar_options_button(
+                                                    self.sidebar_group_by,
+                                                    self.workspace_sort,
+                                                    self.sidebar_archived_filter,
+                                                    show_first_message,
+                                                    show_updated,
+                                                    self.sidebar_show_menu,
+                                                    self.naming_layout,
+                                                    self.layout_name.clone(),
+                                                    self.sidebar_sort_menu,
+                                                    cx.entity(),
+                                                    theme,
+                                                )),
+                                        ),
+                                )
+                                .child(if side_rows.is_empty() {
+                                    if self.sidebar_attention.is_some() {
+                                        empty_attention_state(&theme, cx.entity())
+                                    } else if self.sidebar_query.is_empty() {
+                                        empty_sessions_state(theme, cx.entity())
+                                            .into_any_element()
+                                    } else {
+                                        empty_search_state(
+                                            &theme,
+                                            &self.sidebar_query,
+                                            self.sidebar_search.clone(),
+                                        )
+                                    }
+                                } else {
+                                    div()
+                                        .id("sidebar-sessions")
+                                        .on_scroll(cx.listener(|app, _, _, cx| {
+                                            app.clear_session_card(cx);
+                                        }))
+                                        .flex_1()
+                                        .min_h_0()
+                                        .px_2()
+                                        .pb_2()
+                                        .relative()
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .h_full()
+                                                .relative()
+                                                // Clips the pinned header as
+                                                // the next group pushes it
+                                                // up past the list top.
+                                                .overflow_hidden()
+                                                .child(
+                                                    crate::ui::list::virtual_list(
+                                                        self.sidebar_list.clone(),
+                                                        move |ix, _window, cx| {
+                                                            let row_workspace_menu =
+                                                                if sticky_ix == Some(ix) {
+                                                                    None
+                                                                } else {
+                                                                    workspace_menu
+                                                                        .as_ref()
+                                                                        .as_ref()
+                                                                };
+                                                            render_side_row(
+                                                                &side_rows,
+                                                                &sessions_data,
+                                                                active_path.as_deref(),
+                                                                ix,
+                                                                &this,
+                                                                agent_running,
+                                                                &running_paths,
+                                                                &pinned,
+                                                                &archived_paths,
+                                                                show_workspace,
+                                                                show_first_message,
+                                                                show_updated,
+                                                                show_shortcuts,
+                                                                &marks,
+                                                                &workspace_icons,
+                                                                &logos,
+                                                                &branches,
+                                                                &review_marks,
+                                                                &session_statuses,
+                                                                &computer_marks,
+                                                                session_menu.as_ref().as_ref(),
+                                                                row_workspace_menu,
+                                                                &SidebarDragPaint {
+                                                                    project: project_drag
+                                                                        .as_ref()
+                                                                        .as_ref(),
+                                                                    session: session_drag
+                                                                        .as_ref()
+                                                                        .as_ref(),
+                                                                    interactive: true,
+                                                                    sessions:
+                                                                        sessions_reorderable,
+                                                                },
+                                                                sidebar_cursor == Some(ix),
+                                                                this.read(cx)
+                                                                    .session_card
+                                                                    .as_deref(),
+                                                                keyboard_card,
+                                                                *theme::get(cx),
+                                                            )
+                                                            .into_any_element()
+                                                        },
+                                                    )
+                                                    .w_full(),
+                                                )
+                                                .children(sticky_header),
+                                        )
+                                        .into_any_element()
+                                }),
+                        )
+                        // What needs the reader, across every project
+                        // (`attention.rs`); absent while nothing does. It
+                        // docks under the list, never above it: the list is
+                        // top-anchored, so the section coming and going
+                        // moves only the list's bottom edge, never a
+                        // session row under the pointer.
+                        .children(self.sidebar_attention_section(attention_counts, theme, cx))
+                        // Today's spend and the global actions share a quiet
+                        // footer. Flat on the canvas like the rest of the rail
+                        // (D31): no fill, no divider — two lines of text and
+                        // icons, so no slab ends beside the card's rounded
+                        // corner. While pi is live and today's sessions have
+                        // been read, the left side is today's spend from pi's
+                        // own request records; otherwise it is the runtime's
+                        // status, so an offline pi is never hidden.
+                        .child(
+                            div()
+                                .id("sidebar-footer")
+                                .debug_selector(|| "sidebar-footer".to_string())
+                                .h(px(48.))
+                                .flex_none()
+                                // The figures start on the rail's icon column and
+                                // the gear ends under the sort glyph.
+                                .pl(px(8.) + BORDER_WIDTH + super::sidebar::sidebar_row_inset(&theme))
+                                .pr(super::sidebar::sidebar_trailing_edge(&theme)
+                                    - (ButtonSize::Medium.height(&theme)
+                                        - ButtonSize::Medium.icon_size().px(&theme))
+                                        / 2.)
+                                .flex()
+                                .items_center()
+                                .child(match today_spend.filter(|_| self.runtime_is_live()) {
+                                    Some(spend) => self
+                                        .sidebar_spend_line(spend, theme, cx)
+                                        .into_any_element(),
+                                    None => {
+                                        let live = self.runtime_is_live();
+                                        let retrying = self.sidebar_runtime_retrying();
+                                        let (label, dot) = if live {
+                                            (tr!("status.connected"), theme.success)
+                                        } else if retrying {
+                                            (tr!("sidebar.status_retrying"), theme.warning)
+                                        } else {
+                                            (tr!("status.offline"), theme.error)
+                                        };
+                                        div()
+                                            .id("sidebar-runtime-status")
+                                            .flex()
+                                            .flex_shrink_1()
+                                            .min_w_0()
+                                            .h(px(28.))
+                                            .items_center()
+                                            .gap(DynamicSpacing::Base06.px(&theme))
+                                            .lift(&theme, Lift::state(&theme).only_if(!live && !retrying))
+                                            .when(!live && !retrying, |status| {
+                                                status
+                                                    .px(px(4.))
+                                                    .rounded(button::RADIUS.px(&theme))
+                                                    .cursor_pointer()
+                                                    .tip(tr!("view.reconnect"))
+                                                    .pressed_state(&theme, PressedRamp::Wash)
+                                                    .on_mouse_up(
+                                                        MouseButton::Left,
+                                                        cx.listener(
+                                                            |this, _: &MouseUpEvent, _, cx| {
+                                                                this.runtime_restart(cx)
+                                                            },
+                                                        ),
+                                                    )
+                                            })
+                                            .text_color(theme.text_secondary)
+                                            .child({
+                                                let dot = div()
+                                                    .flex_none()
+                                                    .size(px(6.))
+                                                    .rounded_full()
+                                                    .bg(dot);
+                                                if retrying && !theme::loops_paused(cx) {
+                                                    dot.with_animation(
+                                                        "sidebar-runtime-retrying",
+                                                        Animation::new(looping::SPIN).repeat(),
+                                                        |dot, phase| {
+                                                            let pulse = (phase
+                                                                * std::f32::consts::TAU)
+                                                                .cos();
+                                                            dot.opacity(0.7 + 0.3 * pulse)
+                                                        },
+                                                    )
+                                                    .into_any_element()
+                                                } else {
+                                                    dot.into_any_element()
+                                                }
+                                            })
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(TextSize::Small.px(&theme))
+                                                    .child(label),
+                                            )
+                                            .into_any_element()
+                                    }
+                                })
+                                .child(div().flex_1())
+                                .when_some(
+                                    self.sidebar_updater_button(theme, cx),
+                                    |footer, button| {
+                                        // Reserve the pill's expanded width
+                                        // so its hover reveal grows into
+                                        // empty space, not over the label.
+                                        footer
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .w(theme.ui_px(
+                                                        super::updater_ui::
+                                                            UPDATER_PILL_EXPANDED_W,
+                                                    ))
+                                                    .h_full()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_end()
+                                                    .child(button),
+                                            )
+                                            .child(div().w(px(8.)))
+                                    },
+                                )
+                                .child(self.sidebar_footer_actions(theme, cx)),
+                        ),
+                );
+            // The slide owns the outer extent and clips the panel at its
+            // settled width, so the sidebar's own content never reflows on
+            // the way in or out. It stays mounted while closed (at zero
+            // extent) because ⌘⇧B focuses the column through
+            // `sidebar_focus`, which has to be in the tree to receive it.
+            crate::motion::slide(
+                crate::motion::Slide {
+                    name: crate::motion::panel::SIDEBAR,
+                    open,
+                    extent: px(panel_w),
+                    anchor: crate::motion::Anchor::Left,
+                    mount: crate::motion::Mount::Always,
+                },
+                &theme,
+                || panel.w(px(panel_w)).into_any_element(),
+            )
+        };
+        // In a narrow window the rail lies over the page: out of the row, so its
+        // slide moves nothing, and closed by a click anywhere else.
+        let (rail_beside, rail_over) = if step.sidebar_floats() {
+            (None, rail)
+        } else {
+            (rail, None)
+        };
+        let floating = self.dock_floats(cx);
 
         div()
             .size_full()
@@ -950,424 +1442,7 @@ impl Render for OrbitApp {
             // Dropping files anywhere in the window attaches them (the
             // composer highlights when the drag passes over it).
             .on_drop(cx.listener(Self::on_file_drop))
-            // ── sidebar ── (hidden while the settings surface is open —
-            // settings is a full-window surface with its own nav, like the
-            // reference UI). The panel slides through `motion::panel::slide`: an
-            // eased outer extent clips a fixed-width inner column, so the
-            // content never reflows mid-slide. The titlebar row above is outside
-            // the panel, so the controls hold their place while it moves.
-            .children(if self.settings_open {
-                None
-            } else {
-                let open = sidebar_shown;
-                let panel_w = f32::from(self.sidebar_width);
-                let panel = div()
-                    .flex_none()
-                    .h_full()
-                    .overflow_hidden()
-                    // The rail is not a box (D31): square and flush with the
-                    // window, painted by the root behind it, so it needs no
-                    // fill of its own. Over a full-window wallpaper the root's
-                    // scrim dims the picture; the rail only frosts it.
-                    .when(theme.page_glass(), |panel| panel.frosted_pane(&theme))
-                    .child(
-                        div()
-                            .id("sidebar")
-                            .relative()
-                            .w(self.sidebar_width)
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            // Keyboard navigation: while this column holds
-                            // focus (⌘⇧B) the `Sidebar` context routes the
-                            // arrows/Enter/Escape to the row cursor.
-                            .track_focus(&self.sidebar_focus)
-                            .key_context("Sidebar")
-                            // The minimum sidebar width (272px) leaves the
-                            // wordmark, OS buttons and overlaid controls
-                            // clear of each other at its own lead.
-                            .child(window_drag_region(
-                                div().h(card_inset + px(TOP_BAR_H)).w_full().relative().child({
-                                    let controls_left = titlebar_controls_left(true, panel_w);
-                                    let mark_left = if cfg!(windows) {
-                                        controls_left + TITLEBAR_CONTROLS_W + TITLEBAR_TITLE_GAP
-                                    } else {
-                                        // A little breathing room past the traffic
-                                        // lights: 80px clearance lands the wordmark
-                                        // flush on their edge, so give it its own
-                                        // margin like the controls' TITLEBAR_CONTROLS_LEAD.
-                                        TRAFFIC_LIGHT_CLEARANCE + TITLEBAR_CONTROLS_LEAD
-                                    };
-                                    div()
-                                        .absolute()
-                                        .left(px(mark_left))
-                                        .top(card_inset)
-                                        .h(px(TOP_BAR_H))
-                                        .flex()
-                                        .items_center()
-                                        .child(embedded_image_w(
-                                            if theme.mode == ThemeMode::Light {
-                                                crate::app_icon::LOGO_DARK_ASSET
-                                            } else {
-                                                crate::app_icon::LOGO_ASSET
-                                            },
-                                            px(SIDEBAR_WORDMARK_W),
-                                        ))
-                                }),
-                            ))
-                            // The B layout: the everyday action first — New
-                            // session on its own tile row — then search over
-                            // the list. The list's view options and New
-                            // project ride the section row below, beside the
-                            // label they act on.
-                            .child(self.sidebar_create_actions(theme, cx))
-                            .child(
-                                div()
-                                    .px_2()
-                                    // Search, section label and first row
-                                    // keep New session's step: one even
-                                    // rhythm down the column.
-                                    .pb(DynamicSpacing::Base08.px(&theme)
-                                        + DynamicSpacing::Base02.px(&theme))
-                                    .flex()
-                                    .items_center()
-                                    .child(self.sidebar_search_bar(theme)),
-                            )
-                            // session list (scrolls), grouped by workspace — or
-                            // one flat list when grouping is off. The section
-                            // header stays mounted either way so the view
-                            // toggle is reachable even with no sessions.
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .flex()
-                                    .flex_col()
-                                    // Section label stays visible in every grouping.
-                                    // A quiet eyebrow (the Label role) and its
-                                    // count on the rail's tile column, then the
-                                    // list's own controls at the trailing edge:
-                                    // New project and the view options (sort,
-                                    // grouping, filters). Space parts it from
-                                    // the list (D32) — no rule beside it.
-                                    .child(
-                                        div()
-                                            .debug_selector(|| "sidebar-section-row".into())
-                                            // The list's 8px gutter, a row's
-                                            // hairline and its inset: the
-                                            // label starts on the tile column.
-                                            // At the other end the sort glyph,
-                                            // not its button's frame, meets the
-                                            // rows' trailing edge (the last 1px
-                                            // is the drawing's side bearing).
-                                            .pl(px(8.)
-                                                + BORDER_WIDTH
-                                                + super::sidebar::sidebar_row_inset(&theme))
-                                            .pr(super::sidebar::sidebar_trailing_edge(&theme)
-                                                - (ButtonSize::Default.height(&theme)
-                                                    - ButtonSize::Default.icon_size().px(&theme))
-                                                    / 2.
-                                                - px(1.))
-                                            .mb(super::sidebar::sidebar_list_gap(
-                                                side_rows.first(),
-                                                &theme,
-                                            ))
-                                            .min_h(ButtonSize::Medium.height(&theme))
-                                            .flex()
-                                            .items_center()
-                                            .gap(DynamicSpacing::Base08.px(&theme))
-                                            .child(section_label(
-                                                // A queue names the list it narrowed.
-                                                if let Some(queue) = self.sidebar_attention {
-                                                    tr!(queue.label_key())
-                                                } else {
-                                                    match self.sidebar_group_by {
-                                                        SidebarGroupBy::OneList => {
-                                                            tr!("sidebar.all_sessions")
-                                                        }
-                                                        SidebarGroupBy::Recent => {
-                                                            tr!("sidebar.recent")
-                                                        }
-                                                        SidebarGroupBy::Date => {
-                                                            tr!("sidebar.all_sessions")
-                                                        }
-                                                        SidebarGroupBy::Workspace => {
-                                                            tr!("sidebar.projects")
-                                                        }
-                                                    }
-                                                },
-                                                &theme,
-                                            )
-                                            .debug_selector(|| "sidebar-section-label".into()))
-                                            // How many sessions the list holds,
-                                            // in the label's own quiet ink.
-                                            .when(listed_sessions > 0, |label| {
-                                                label.child(
-                                                    section_count("sessions", listed_sessions, &theme)
-                                                        .debug_selector(|| {
-                                                            "sidebar-session-count".into()
-                                                        }),
-                                                )
-                                            })
-                                            .child(div().flex_1())
-                                            .child(
-                                                div()
-                                                    .flex_none()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(DynamicSpacing::Base02.px(&theme))
-                                                    .child(self.sidebar_new_project_button(theme, cx))
-                                                    .child(sidebar_options_button(
-                                                        self.sidebar_group_by,
-                                                        self.workspace_sort,
-                                                        self.sidebar_archived_filter,
-                                                        show_first_message,
-                                                        show_updated,
-                                                        self.sidebar_show_menu,
-                                                        self.naming_layout,
-                                                        self.layout_name.clone(),
-                                                        self.sidebar_sort_menu,
-                                                        cx.entity(),
-                                                        theme,
-                                                    )),
-                                            ),
-                                    )
-                                    .child(if side_rows.is_empty() {
-                                        if self.sidebar_attention.is_some() {
-                                            empty_attention_state(&theme, cx.entity())
-                                        } else if self.sidebar_query.is_empty() {
-                                            empty_sessions_state(theme, cx.entity())
-                                                .into_any_element()
-                                        } else {
-                                            empty_search_state(
-                                                &theme,
-                                                &self.sidebar_query,
-                                                self.sidebar_search.clone(),
-                                            )
-                                        }
-                                    } else {
-                                        div()
-                                            .id("sidebar-sessions")
-                                            .on_scroll(cx.listener(|app, _, _, cx| {
-                                                app.clear_session_card(cx);
-                                            }))
-                                            .flex_1()
-                                            .min_h_0()
-                                            .px_2()
-                                            .pb_2()
-                                            .relative()
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .h_full()
-                                                    .relative()
-                                                    // Clips the pinned header as
-                                                    // the next group pushes it
-                                                    // up past the list top.
-                                                    .overflow_hidden()
-                                                    .child(
-                                                        crate::ui::list::virtual_list(
-                                                            self.sidebar_list.clone(),
-                                                            move |ix, _window, cx| {
-                                                                let row_workspace_menu =
-                                                                    if sticky_ix == Some(ix) {
-                                                                        None
-                                                                    } else {
-                                                                        workspace_menu
-                                                                            .as_ref()
-                                                                            .as_ref()
-                                                                    };
-                                                                render_side_row(
-                                                                    &side_rows,
-                                                                    &sessions_data,
-                                                                    active_path.as_deref(),
-                                                                    ix,
-                                                                    &this,
-                                                                    agent_running,
-                                                                    &running_paths,
-                                                                    &pinned,
-                                                                    &archived_paths,
-                                                                    show_workspace,
-                                                                    show_first_message,
-                                                                    show_updated,
-                                                                    show_shortcuts,
-                                                                    &marks,
-                                                                    &workspace_icons,
-                                                                    &logos,
-                                                                    &branches,
-                                                                    &review_marks,
-                                                                    &session_statuses,
-                                                                    &computer_marks,
-                                                                    session_menu.as_ref().as_ref(),
-                                                                    row_workspace_menu,
-                                                                    &SidebarDragPaint {
-                                                                        project: project_drag
-                                                                            .as_ref()
-                                                                            .as_ref(),
-                                                                        session: session_drag
-                                                                            .as_ref()
-                                                                            .as_ref(),
-                                                                        interactive: true,
-                                                                        sessions:
-                                                                            sessions_reorderable,
-                                                                    },
-                                                                    sidebar_cursor == Some(ix),
-                                                                    this.read(cx)
-                                                                        .session_card
-                                                                        .as_deref(),
-                                                                    keyboard_card,
-                                                                    *theme::get(cx),
-                                                                )
-                                                                .into_any_element()
-                                                            },
-                                                        )
-                                                        .w_full(),
-                                                    )
-                                                    .children(sticky_header),
-                                            )
-                                            .into_any_element()
-                                    }),
-                            )
-                            // What needs the reader, across every project
-                            // (`attention.rs`); absent while nothing does. It
-                            // docks under the list, never above it: the list is
-                            // top-anchored, so the section coming and going
-                            // moves only the list's bottom edge, never a
-                            // session row under the pointer.
-                            .children(self.sidebar_attention_section(attention_counts, theme, cx))
-                            // Today's spend and the global actions share a quiet
-                            // footer. Flat on the canvas like the rest of the rail
-                            // (D31): no fill, no divider — two lines of text and
-                            // icons, so no slab ends beside the card's rounded
-                            // corner. While pi is live and today's sessions have
-                            // been read, the left side is today's spend from pi's
-                            // own request records; otherwise it is the runtime's
-                            // status, so an offline pi is never hidden.
-                            .child(
-                                div()
-                                    .id("sidebar-footer")
-                                    .debug_selector(|| "sidebar-footer".to_string())
-                                    .h(px(48.))
-                                    .flex_none()
-                                    .mx(px(12.))
-                                    .flex()
-                                    .items_center()
-                                    .child(match today_spend.filter(|_| self.runtime_is_live()) {
-                                        Some(spend) => self
-                                            .sidebar_spend_line(spend, theme, cx)
-                                            .into_any_element(),
-                                        None => {
-                                            let live = self.runtime_is_live();
-                                            let retrying = self.sidebar_runtime_retrying();
-                                            let (label, dot) = if live {
-                                                (tr!("status.connected"), theme.success)
-                                            } else if retrying {
-                                                (tr!("sidebar.status_retrying"), theme.warning)
-                                            } else {
-                                                (tr!("status.offline"), theme.error)
-                                            };
-                                            div()
-                                                .id("sidebar-runtime-status")
-                                                .flex()
-                                                .flex_shrink_1()
-                                                .min_w_0()
-                                                .h(px(28.))
-                                                .items_center()
-                                                .gap(DynamicSpacing::Base06.px(&theme))
-                                                .lift(&theme, Lift::state(&theme).only_if(!live && !retrying))
-                                                .when(!live && !retrying, |status| {
-                                                    status
-                                                        .px(px(4.))
-                                                        .rounded(button::RADIUS.px(&theme))
-                                                        .cursor_pointer()
-                                                        .tip(tr!("view.reconnect"))
-                                                        .pressed_state(&theme, PressedRamp::Wash)
-                                                        .on_mouse_up(
-                                                            MouseButton::Left,
-                                                            cx.listener(
-                                                                |this, _: &MouseUpEvent, _, cx| {
-                                                                    this.runtime_restart(cx)
-                                                                },
-                                                            ),
-                                                        )
-                                                })
-                                                .text_color(theme.text_secondary)
-                                                .child({
-                                                    let dot = div()
-                                                        .flex_none()
-                                                        .size(px(6.))
-                                                        .rounded_full()
-                                                        .bg(dot);
-                                                    if retrying && !theme::loops_paused(cx) {
-                                                        dot.with_animation(
-                                                            "sidebar-runtime-retrying",
-                                                            Animation::new(looping::SPIN).repeat(),
-                                                            |dot, phase| {
-                                                                let pulse = (phase
-                                                                    * std::f32::consts::TAU)
-                                                                    .cos();
-                                                                dot.opacity(0.7 + 0.3 * pulse)
-                                                            },
-                                                        )
-                                                        .into_any_element()
-                                                    } else {
-                                                        dot.into_any_element()
-                                                    }
-                                                })
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_size(TextSize::Small.px(&theme))
-                                                        .child(label),
-                                                )
-                                                .into_any_element()
-                                        }
-                                    })
-                                    .child(div().flex_1())
-                                    .when_some(
-                                        self.sidebar_updater_button(theme, cx),
-                                        |footer, button| {
-                                            // Reserve the pill's expanded width
-                                            // so its hover reveal grows into
-                                            // empty space, not over the label.
-                                            footer
-                                                .child(
-                                                    div()
-                                                        .flex_none()
-                                                        .w(theme.ui_px(
-                                                            super::updater_ui::
-                                                                UPDATER_PILL_EXPANDED_W,
-                                                        ))
-                                                        .h_full()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_end()
-                                                        .child(button),
-                                                )
-                                                .child(div().w(px(8.)))
-                                        },
-                                    )
-                                    .child(self.sidebar_footer_actions(theme, cx)),
-                            ),
-                    );
-                // The slide owns the outer extent and clips the panel at its
-                // settled width, so the sidebar's own content never reflows on
-                // the way in or out. It stays mounted while closed (at zero
-                // extent) because ⌘⇧B focuses the column through
-                // `sidebar_focus`, which has to be in the tree to receive it.
-                crate::motion::slide(
-                    crate::motion::Slide {
-                        name: crate::motion::panel::SIDEBAR,
-                        open,
-                        extent: px(panel_w),
-                        anchor: crate::motion::Anchor::Left,
-                        mount: crate::motion::Mount::Always,
-                    },
-                    &theme,
-                    || panel.w(px(panel_w)).into_any_element(),
-                )
-            })
+            .children(rail_beside)
             // ── main ──
             .child(if self.settings_open {
                 // Settings owns the whole column — it has its own nav.
@@ -1479,7 +1554,8 @@ impl Render for OrbitApp {
                                                 .flex_1()
                                                 .min_w_0()
                                                 .truncate()
-                                                .text_color(theme.text_secondary)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.text_primary)
                                                 .child(session_display_title(
                                                     self.session_name.as_deref(),
                                                     self.current_title.as_deref(),
@@ -1493,8 +1569,12 @@ impl Render for OrbitApp {
                     // its own clock: `panel_slide` asks for the frames, so
                     // reading its progress here cannot drift from the panel.
                     let settled = if sidebar_shown { 1.0 } else { 0.0 };
-                    let progress =
-                        crate::motion::panel::progress(crate::motion::panel::SIDEBAR, settled);
+                    // A sidebar over the page moves nothing under it.
+                    let progress = if step.sidebar_floats() {
+                        0.
+                    } else {
+                        crate::motion::panel::progress(crate::motion::panel::SIDEBAR, settled)
+                    };
                     let lead = if standalone_git {
                         TRAFFIC_LIGHT_CLEARANCE + TITLEBAR_CONTROLS_LEAD
                     } else {
@@ -1537,10 +1617,15 @@ impl Render for OrbitApp {
                     let settling = !empty && new_task::settling(self.new_task_settle_at, &theme);
                     let composer_theme = theme.for_composer(empty);
                     let settle_gen = self.new_task_settle_gen;
-                    let page_w = new_task::column_width(main_width);
+                    let page_w = new_task::column_width(composer_panel);
                     let session_w = px(session_column);
                     let page_frame = new_task::settle_page(page_w);
                     let session_frame = new_task::settle_session(session_w);
+                    // The centred composer has room under it, unless the window is
+                    // short for its text size; then its menus open upward, as in a
+                    // session, rather than landing on their own controls.
+                    let menus_below =
+                        empty && window.viewport_size().height >= theme.ui_px(CONTEXT_MENU_ROOM_H);
                     // The column's width for this frame: the page's narrow one,
                     // the session's, or the one between them mid-dock (the
                     // animation below owns that last case).
@@ -1563,7 +1648,7 @@ impl Render for OrbitApp {
                             .child(self.transcript.render(
                                 review_workspace.as_deref(),
                                 window.viewport_size().height,
-                                main_width,
+                                panel_width,
                                 self.agent_calls,
                                 Some(self.review_opener(cx)),
                                 Some(self.image_opener(cx)),
@@ -1669,6 +1754,9 @@ impl Render for OrbitApp {
                                 .flex_col()
                                 .items_center()
                                 .mx_auto()
+                                // Centred in what a floating dock leaves it.
+                                .right(composer_clear / 2.)
+                                .relative()
                                 // The page padding stays on this box, so the
                                 // column inside it is exactly `column_w`: the
                                 // same 16px the column's width is computed
@@ -1686,7 +1774,6 @@ impl Render for OrbitApp {
                                         // re-keying when a sibling appears, so
                                         // their animations never restart mid-way.
                                         .id("composer-column")
-                                        .max_w(px(CONTENT_MAX_W))
                                         .w_full()
                                         .flex()
                                         .flex_col()
@@ -1698,41 +1785,65 @@ impl Render for OrbitApp {
                                         .children(self.composer_error(&composer_theme, cx))
                                         .children(self.extension_widgets_above(cx))
                                         .children(self.composer_tray(&composer_theme, cx))
-                                        // Composer and its context share one surface.
-                                        // Picker popups remain anchored to their chips.
+                                        // One frame: the input card, and under it the row
+                                        // that says where the task runs. Picker popups
+                                        // remain anchored to their chips.
                                         .child(
                                             Self::composer_frame(
                                                 &composer_theme,
                                                 self.file_drag_hovered,
                                             )
                                                 .on_drag_move(cx.listener(Self::on_file_drag_move))
-                                                .children((empty || settling).then(|| {
-                                                    self.new_task_folder_row(
-                                                        theme, settling, settle_gen, cx,
-                                                    )
-                                                }))
                                                 .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap(DynamicSpacing::Base16.px(&theme))
-                                                        .px(DynamicSpacing::Base16.px(&theme))
-                                                        .py(DynamicSpacing::Base12.px(&theme))
+                                                    Self::composer_card(&composer_theme)
                                                         .on_mouse_up(
                                                             MouseButton::Left,
                                                             cx.listener(Self::on_composer_click),
                                                         )
-                                                        .children(self.annotations_row(composer_theme.for_floating(), cx))
-                                                        .children(self.attachments_row(composer_theme.for_floating(), cx))
-                                                        .child(self.composer_field(composer_theme.for_floating(), cx))
-                                                        .child(self.composer_row(
-                                                            composer_theme.for_floating(),
-                                                            composer_compact,
-                                                            window,
-                                                            cx,
-                                                        )),
+                                                        .child(
+                                                            div()
+                                                                .min_w_0()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap(DynamicSpacing::Base12.px(&theme))
+                                                                .pt(DynamicSpacing::Base16.px(&theme))
+                                                                .px(DynamicSpacing::Base16.px(&theme)
+                                                                    + DynamicSpacing::Base02.px(&theme))
+                                                                // Room for two lines before the box grows,
+                                                                // so a short prompt does not resize it.
+                                                                .min_h(theme.ui_px(COMPOSER_INPUT_MIN_H))
+                                                                .children(self.annotations_row(composer_theme.for_floating(), cx))
+                                                                .children(self.attachments_row(composer_theme.for_floating(), cx))
+                                                                .child(self.composer_field(composer_theme.for_floating(), cx)),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .min_w_0()
+                                                                .px(DynamicSpacing::Base12.px(&theme))
+                                                                .pb(DynamicSpacing::Base12.px(&theme))
+                                                                .child(self.composer_row(
+                                                                    composer_theme.for_floating(),
+                                                                    composer_compact,
+                                                                    window,
+                                                                    cx,
+                                                                )),
+                                                        ),
                                                 )
+                                                .child(self.status_bar(
+                                                    &workspace_label,
+                                                    (empty || settling).then(|| {
+                                                        self.project_chip(
+                                                            composer_theme.for_floating(),
+                                                            menus_below,
+                                                            settling,
+                                                            settle_gen,
+                                                            cx,
+                                                        )
+                                                    }),
+                                                    menus_below,
+                                                    composer_theme.for_floating(),
+                                                    cx,
+                                                ))
                                                 // Drop-target overlay: fades
                                                 // in over the box while files are
                                                 // dragged across it. Absolute, so
@@ -1770,13 +1881,8 @@ impl Render for OrbitApp {
                                         )
                                         // Extension `setWidget` blocks placed
                                         // below the editor.
-                                        .children(self.extension_widgets_below(cx))
-                                        .child(self.status_bar(
-                                            &workspace_label,
-                                            empty || settling,
-                                            cx,
-                                        )),
-                                );
+                                        .children(self.extension_widgets_below(cx)),
+                                    );
 
                             // The width rides the dock: the composer widens
                             // from the page's column to the session's as it
@@ -1805,27 +1911,6 @@ impl Render for OrbitApp {
                         // it eases to nothing as the composer docks, and is not
                         // mounted at all in a session.
                         .children(gap)
-                        // bottom terminal panel — the last row of the page, under
-                        // the composer, so it hugs the window's bottom edge. It
-                        // slides on its own height like every other panel: the
-                        // strip stays mounted while it closes, flush with the
-                        // bottom edge, and the transcript above takes the height
-                        // back on the same curve. An expanded panel is the page
-                        // itself (see below), so it is not this row.
-                        .children(crate::motion::slide(
-                            crate::motion::Slide {
-                                name: crate::motion::panel::TERMINAL,
-                                // The panel's own state, not `terminal_visible`:
-                                // a surface that hides the chat column must not
-                                // read as the terminal closing.
-                                open: self.terminal_panel.read(cx).is_open(),
-                                extent: self.terminal_panel.read(cx).height(),
-                                anchor: crate::motion::Anchor::Bottom,
-                                mount: crate::motion::Mount::WhileOpen,
-                            },
-                            &theme,
-                            || self.terminal_panel.clone().into_any_element(),
-                        ))
                         .into_any_element()
                 };
                 // ── the workspace card ── the top bar, the chat or page, the
@@ -1843,7 +1928,7 @@ impl Render for OrbitApp {
                     .min_h_0()
                     .relative()
                     .when(!standalone_git, |card| {
-                        card.rounded(panel::RADIUS.px(&theme))
+                        card.rounded(crate::theme::tokens::workspace::RADIUS.px(&theme))
                             .border_1()
                             .border_color(theme.hairline())
                     })
@@ -1855,8 +1940,8 @@ impl Render for OrbitApp {
                     // straight seam would cut across the curves. The
                     // drag-move listener lives on the root so the drag keeps
                     // tracking beyond the handle.
-                    .when(sidebar_shown, |card| {
-                        let radius = panel::RADIUS.px(&theme);
+                    .when(sidebar_beside, |card| {
+                        let radius = crate::theme::tokens::workspace::RADIUS.px(&theme);
                         card.child(
                             resize_handle(
                                 "sidebar-resize-handle",
@@ -1936,10 +2021,75 @@ impl Render for OrbitApp {
                             } else {
                                 body
                             })
-                            .children(self.right_dock_slide(theme, window, cx)),
+                            // Floating, it hugs the same edge under the same top
+                            // bar, out of the row so nothing beside it moves.
+                            .children(self.right_dock_slide(theme, window, cx).map(|dock| {
+                                if !floating {
+                                    return dock;
+                                }
+                                div()
+                                    .debug_selector(|| "floating-dock".into())
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .right_0()
+                                    .occlude()
+                                    .shadow(
+                                        crate::theme::tokens::ElevationIndex::ModalSurface
+                                            .shadow(&theme),
+                                    )
+                                    .child(dock)
+                                    .into_any_element()
+                            })),
+                    )
+                    // The docked terminal is the card's last row, under the
+                    // chat and whichever dock is beside it, so opening one
+                    // never narrows the other. It slides on its own height: it
+                    // stays mounted while it closes, and the row above takes
+                    // the height back on the same curve. A page has no strip,
+                    // and an expanded terminal is the page.
+                    .children(
+                        (!feature_open && !pane_full && !terminal_full)
+                            .then(|| {
+                                crate::motion::slide(
+                                    crate::motion::Slide {
+                                        name: crate::motion::panel::TERMINAL,
+                                        open: self.terminal_panel.read(cx).is_open()
+                                            && terminal_fits.is_some(),
+                                        extent: self.terminal_panel.read(cx).height(),
+                                        anchor: crate::motion::Anchor::Bottom,
+                                        mount: crate::motion::Mount::WhileOpen,
+                                    },
+                                    &theme,
+                                    || self.terminal_panel.clone().into_any_element(),
+                                )
+                            })
+                            .flatten(),
                     )
                     .into_any_element()
             })
+            .children(rail_over.map(|rail| {
+                div()
+                    .debug_selector(|| "sidebar-over".into())
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .when(sidebar_shown, |over| {
+                        over.shadow(crate::theme::tokens::ElevationIndex::ModalSurface.shadow(&theme))
+                            .dismiss_on_outside(cx.listener(|app, _, _, cx| {
+                                // A menu of the sidebar's own paints outside it.
+                                if app.session_menu.is_none()
+                                    && app.workspace_menu.is_none()
+                                    && !app.sidebar_sort_menu
+                                    && !app.sidebar_show_menu
+                                {
+                                    app.close_sidebar_over(cx);
+                                }
+                            }))
+                    })
+                    .child(rail)
+            }))
             // ── titlebar controls ── a fixed overlay pinned just past the
             // macOS traffic lights, above both the sidebar and the main column.
             // Standalone Git uses Back in this slot. Settings owns its own nav
@@ -2128,7 +2278,11 @@ impl Render for OrbitApp {
                     // The pane hugs the card's right edge, so its width is the
                     // distance from the pointer to that edge.
                     let width = event.bounds.size.width - card_inset - event.event.position.x;
-                    let max = event.bounds.size.width - px(PANE_MAX_RESERVE);
+                    let max = if app.window_step.dock_floats() {
+                        event.bounds.size.width
+                    } else {
+                        event.bounds.size.width - px(PANE_MAX_RESERVE)
+                    };
                     app.sidepane.update(cx, |pane, cx| {
                         pane.set_width(width.min(max), cx);
                     });
@@ -2445,8 +2599,8 @@ impl OrbitApp {
             .children(hint)
     }
 
-    /// Composer controls: access and workflow stay visible at every width.
-    /// On a narrow column, they wrap above the model, thinking and send row.
+    /// Composer controls on one line. Access and workflow stay visible at every
+    /// width; on a narrow column they show their icons alone.
     ///
     /// `theme` is the composer's own material scoped as a floating layer
     /// (`for_composer(..).for_floating()`), handed to every control in the
@@ -2464,28 +2618,30 @@ impl OrbitApp {
         // shrinkable group could drop its last chip below the others when the
         // layout pass measured CJK labels a fraction wider than the sizing
         // pass did, and the card, sized from that pass, left it outside.
-        // Narrow: the group has its own row, where wrapping is the point.
+        // Narrow: access and workflow give up their labels, not their place.
+        let gap = DynamicSpacing::Base04.px(&theme);
         let modes = div()
             .flex()
-            .when(compact, |modes| modes.flex_wrap())
-            .when(!compact, |modes| modes.flex_none())
+            .flex_none()
             .items_center()
-            .gap_2()
+            .gap(gap)
             .child(self.add_menu_button(theme, cx))
-            .child(self.access_chip(theme, cx))
-            .child(self.workflow_chip(theme, cx));
+            .child(self.access_chip(theme, compact, cx))
+            .child(self.workflow_chip(theme, compact, cx));
         let send = div()
             .min_w_0()
             .flex()
+            .flex_1()
             .items_center()
-            .gap_2()
-            .when(compact, |row| row.w_full())
-            .when(!compact, |row| row.flex_1())
+            .gap(gap)
+            // Only a column too tight for icons and a send button on one line
+            // moves this half under the other.
+            .when(compact, |row| {
+                row.min_w(theme.ui_px(COMPOSER_SEND_MIN_W))
+            })
             .child(div().flex_1().min_w_0())
-            // Model and thinking level read as one setting — "Opus 5.5
-            // Medium ▾" — so they sit nearly flush, with the caret on the end.
-            // Each half still opens its own picker; the hairline gap keeps
-            // their hover washes from merging into one blob.
+            // Model and thinking level sit nearly flush, as two pickers of one
+            // setting; the gap keeps their hover washes from merging.
             .child(
                 div()
                     .min_w_0()
@@ -2500,9 +2656,9 @@ impl OrbitApp {
             .id("composer-row")
             .min_w_0()
             .flex()
-            .when(compact, |row| row.flex_col().items_start())
-            .when(!compact, |row| row.items_center())
-            .gap_2()
+            .items_center()
+            .when(compact, |row| row.flex_wrap())
+            .gap(gap)
             .child(modes)
             .child(send)
     }
@@ -2510,7 +2666,12 @@ impl OrbitApp {
     /// The access-mode chip: a lock glyph, the active mode's label, and a
     /// caret that turns over when the picker opens. Ghost style until
     /// hovered/open, matching the model chip.
-    pub(super) fn access_chip(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn access_chip(
+        &self,
+        theme: Theme,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         // Supervised is the default, so its name is not news: the chip keeps the
         // glyph alone and names the mode on hover instead. A widened mode
         // (Full access, Auto-accept edits) is a deliberate departure from the
@@ -2529,7 +2690,7 @@ impl OrbitApp {
             self.access_mode
         };
         let label = mode.label();
-        let terse = mode == AccessMode::default();
+        let terse = compact || mode == AccessMode::default();
         let tip = match &remote {
             Some(host) => tr!("remote.access_chip_tip", host = host.clone()),
             None => label.clone(),
@@ -2540,7 +2701,7 @@ impl OrbitApp {
             .items_start()
             .children(self.access_popup(cx))
             .child({
-                let chip = ChipButton::new("access-chip", ChipStyle::Quiet)
+                let chip = ChipButton::new("access-chip", ChipStyle::Picker)
                     .selector("access-chip")
                     .icon(mode.icon())
                     .open(self.access_menu_open)
@@ -2661,18 +2822,28 @@ impl OrbitApp {
     /// The workflow-mode chip: the active session's scope, opening the
     /// Plan / Build / Ask picker. Ghost style until hovered/open, matching the
     /// access and model chips.
-    pub(super) fn workflow_chip(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn workflow_chip(
+        &self,
+        theme: Theme,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         div()
             .flex()
             .flex_col()
             .items_start()
             .children(self.workflow_popup(cx))
             .child({
-                let chip = ChipButton::new("workflow-chip", ChipStyle::Quiet)
+                let chip = ChipButton::new("workflow-chip", ChipStyle::Picker)
                     .selector("workflow-chip")
                     .icon(self.workflow_mode.icon())
-                    .label(self.workflow_mode.label())
+                    .caret(!compact)
                     .open(self.workflow_menu_open);
+                let chip = if compact {
+                    chip.tip(self.workflow_mode.label())
+                } else {
+                    chip.label(self.workflow_mode.label())
+                };
                 // Read-only modes cannot edit; the lock says so at a glance,
                 // matching the access chip's motif.
                 let chip = if self.workflow_mode.is_read_only() {
@@ -2938,10 +3109,7 @@ impl OrbitApp {
         // A run in flight dims the chip and swallows clicks until it settles.
         let disabled = self.is_running();
         let open = !disabled && self.picker_is_open(PickerKind::Model);
-        let chip = ChipButton::new("model-chip", ChipStyle::Quiet)
-            // The thinking level is the pair's trailing half and carries the
-            // one caret; without it the model chip ends the unit itself.
-            .caret(!self.can_choose_thinking())
+        let chip = ChipButton::new("model-chip", ChipStyle::Picker)
             .size(ButtonSize::Medium)
             .selector("model-chip")
             .shrink()
@@ -2994,10 +3162,9 @@ impl OrbitApp {
         // A run in flight dims the chip and swallows clicks until it settles.
         let disabled = self.is_running();
         let open = !disabled && self.picker_is_open(PickerKind::Thinking);
-        let chip = ChipButton::new("thinking-chip", ChipStyle::Quiet)
+        let chip = ChipButton::new("thinking-chip", ChipStyle::Picker)
             .size(ButtonSize::Medium)
             .selector("thinking-chip")
-            .subdued()
             .tip(commands::tooltip(CommandId::ChooseThinking, false))
             .label(thinking_display(&self.thinking_label))
             .disabled(disabled)
@@ -3082,27 +3249,49 @@ impl OrbitApp {
             .debug_selector(|| "composer-box".to_string())
             .w_full()
             .relative()
-            .bg(theme.composer_fill())
+            .bg(theme.composer_frame_fill())
             .rounded(radius)
             .frosted_floating_card(
                 theme,
                 Self::composer_border_color(theme, file_drag_hovered),
                 radius,
             )
-            .text_size(TextSize::Default.px(theme))
+            .text_size(TextSize::Reading.px(theme))
             .flex()
             .flex_col()
     }
 
-    /// The composer's edge is the workspace card's own hairline, steady on
-    /// focus; only a file drag lights it with the accent. It carries no drop
-    /// shadow and no stronger dark-mode border: it sits on the card as part
-    /// of the same flat surface, set apart by its fill alone.
+    /// The raised card the message is written in, at the head of the frame. It
+    /// covers the frame's own outline on three sides, so the two share one
+    /// silhouette and never draw a double line.
+    fn composer_card(theme: &Theme) -> gpui::Stateful<gpui::Div> {
+        let edge = if theme.wallpaper.active {
+            theme.hairline()
+        } else {
+            theme.border_strong
+        };
+        div()
+            .id("composer-card")
+            .debug_selector(|| "composer-card".to_string())
+            .min_w_0()
+            .mt(-crate::theme::tokens::BORDER_WIDTH)
+            .mx(-crate::theme::tokens::BORDER_WIDTH)
+            .bg(theme.composer_fill())
+            .rounded(input::composer_radius(theme))
+            .border_1()
+            .border_color(edge)
+            .shadow(theme.card_shadow())
+            .flex()
+            .flex_col()
+    }
+
+    /// The frame's outline: quieter than the input card's, steady on focus;
+    /// only a file drag lights it with the accent.
     pub(super) fn composer_border_color(theme: &Theme, file_drag_hovered: bool) -> Hsla {
         if file_drag_hovered {
             theme.accent
         } else {
-            theme.hairline()
+            theme.hairline_subtle()
         }
     }
 
@@ -3110,39 +3299,43 @@ impl OrbitApp {
     /// The workspace picker uses this same measurement instead of treating the
     /// window minus the sidebar as the available area, so Explorer and Review
     /// cannot push its fixed-width card away from the folder chip.
+    ///
+    /// A panel lying over the page takes nothing from it.
     pub(super) fn main_area_width(&self, window: &Window, cx: &App) -> Pixels {
-        let viewport = window.viewport_size();
+        let step = super::window_fit::Step::of(window.viewport_size().width);
+        let sidebar = if sidebar_shows(self.active_sidebar_visible(), self.settings_open)
+            && !step.sidebar_floats()
+        {
+            self.sidebar_width
+        } else {
+            px(0.)
+        };
+        let dock = if self.dock_floats(cx) { px(0.) } else { self.dock_width(cx) };
+        (window.viewport_size().width - sidebar - dock).max(px(0.))
+    }
+
+    /// Whether an open right dock lies over the conversation. An expanded
+    /// Review pane is the page itself, at every width.
+    pub(super) fn dock_floats(&self, cx: &App) -> bool {
+        self.window_step.dock_floats() && !self.sidepane.read(cx).is_full_width()
+    }
+
+    /// The width of whichever right dock is open.
+    fn dock_width(&self, cx: &App) -> Pixels {
         let pane_open = self.sidepane.read(cx).is_open();
-        let pane_visible =
-            pane_open && !self.settings_open && !self.usage_open && self.dependencies_ready();
-        let sidebar_shown = sidebar_shows(
-            self.active_sidebar_visible(),
-            self.settings_open,
-            viewport.width,
-        );
-        let explorer_visible =
-            self.project_panel.read(cx).is_open() && !self.settings_open && !pane_open;
-        let explorer_width = if explorer_visible {
-            self.project_panel.read(cx).width()
-        } else {
-            px(0.)
-        };
-        let pane_width = if pane_visible {
-            self.sidepane.read(cx).width()
-        } else {
-            px(0.)
-        };
-        (viewport.width
-            - if sidebar_shown {
-                self.sidebar_width
-            } else {
-                px(0.)
-            }
-            - explorer_width
-            - pane_width
-            - self.session_details_width(cx)
-            - self.subagent_dock_width(cx))
-        .max(px(0.))
+        let explorer = self.project_panel.read(cx).is_open() && !self.settings_open && !pane_open;
+        let review = pane_open
+            && !self.settings_open
+            && !self.usage_open
+            && self.dependencies_ready();
+        let mut width = self.session_details_width(cx) + self.subagent_dock_width(cx);
+        if explorer {
+            width += self.project_panel.read(cx).width();
+        }
+        if review {
+            width += self.sidepane.read(cx).width();
+        }
+        width
     }
 
     /// Whether the session-details panel takes the right dock this frame. It
@@ -3311,12 +3504,14 @@ impl OrbitApp {
         )
     }
 
-    /// The new-task composer's context header: folder and branch on the left,
-    /// working directory on the right. Each control opens its existing picker.
-    /// `settling` collapses the header as the session status bar takes over.
-    pub(super) fn new_task_folder_row(
+    /// The project picker at the head of the new-task page's context row. A
+    /// session does not have one: its project is fixed, and the top bar names
+    /// it. `settling` closes it as the composer docks, so the branch beside it
+    /// slides to the edge instead of jumping there.
+    pub(super) fn project_chip(
         &self,
         theme: Theme,
+        menus_below: bool,
         settling: bool,
         settle_gen: u64,
         cx: &Context<Self>,
@@ -3336,28 +3531,22 @@ impl OrbitApp {
                 cwd.to_string_lossy().into_owned(),
             ),
         };
-        let remote = self.remote.is_some();
-        // The folder control is one of three peers in this header (folder,
-        // branch, working directory), so it is the same shared button: one
-        // height, padding, radius, type size and icon size for all three.
-        let size = ButtonSize::Default;
-        let row_h = size.height(&theme);
+        let size = ButtonSize::Medium;
         let glyph = size.icon_size().px(&theme);
-        let gap = DynamicSpacing::Base08.px(&theme);
 
-        // Bespoke: one of the composer header's three peer controls (folder,
-        // branch, working directory), sharing the header's own metrics; it
-        // needs track_focus plus a key context and action the chip owner does
-        // not expose.
-        let row = button_frame(div().id("pick-folder"), &theme, size)
+        // Bespoke: it needs track_focus plus a key context and action the chip
+        // owner does not expose.
+        let chip = button_frame(div().id("pick-folder"), &theme, size)
             .debug_selector(|| "new-task-folder".to_string())
             // It truncates inside its slot instead of pushing the branch and
             // working-directory controls off the row on a narrow window.
             .min_w_0()
             .max_w_full()
             .overflow_hidden()
-            .text_color(theme.text_primary)
-            .when(picker_open, |row| row.bg(theme.pressed_wash()))
+            .text_color(theme.text_secondary)
+            .when(picker_open, |chip| {
+                chip.bg(theme.pressed_wash()).text_color(theme.text_primary)
+            })
             .lift(&theme, Lift::wash(&theme).only_if(!picker_open))
             .cursor_pointer()
             .pressed_state(
@@ -3380,8 +3569,8 @@ impl OrbitApp {
                 MouseButton::Left,
                 cx.listener(|app, _, window, cx| app.toggle_workspace_picker(window, cx)),
             )
-            .child(if remote {
-                icon("icons/server-stack.svg", glyph, theme.text_muted).into_any_element()
+            .child(if self.remote.is_some() {
+                icon("icons/server-stack.svg", glyph, theme.text_secondary).into_any_element()
             } else {
                 Self::workspace_mark(
                     self.workspace_logo.as_ref(),
@@ -3395,7 +3584,6 @@ impl OrbitApp {
                     .debug_selector(|| "new-task-folder-name".to_string())
                     .min_w_0()
                     .truncate()
-                    .font_weight(FontWeight::MEDIUM)
                     .child(folder_name),
             )
             .child(Self::chip_caret(
@@ -3405,53 +3593,22 @@ impl OrbitApp {
                 cx,
             ));
 
-        // Folder and branch are adjacent; the working directory stays at the
-        // trailing edge. All three sit inside the composer's own surface.
-        let container = div()
-            .debug_selector(|| "new-task-context-header".to_string())
-            .flex_none()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(gap)
-            .px(DynamicSpacing::Base08.px(&theme))
-            .py(DynamicSpacing::Base06.px(&theme))
-            // Quiet chrome (D32): no rule under the folder/branch row; the
-            // input below is set apart by space and by ink weight.
-            .text_color(theme.text_secondary)
-            .child(
-                div()
-                    .relative()
-                    .min_w_0()
-                    .max_w(px(220.))
-                    .child(row)
-                    .children(self.workspace_picker_popup(&theme)),
-            )
-            // Branch and working-directory controls describe the local
-            // repository, so a remote task leaves them out.
-            .children(if remote {
-                // The host's own branch, read over ssh: read-only, since a
-                // checkout there would change the server's files.
-                self.remote_branch_chip(theme, true, cx)
-            } else {
-                self.branch_chip(theme, true, cx)
-            })
-            .child(div().flex_1().min_w_0())
-            // The header is the composer's top edge: the menu opens below.
-            .children((!remote).then(|| self.work_in_chip(true, cx)).flatten());
-
+        let slot = div()
+            .relative()
+            .min_w_0()
+            .max_w(px(PROJECT_CHIP_MAX_W))
+            .child(chip)
+            .children(self.workspace_picker_popup(menus_below, theme::get(cx)));
         if !settling {
-            return container.into_any_element();
+            return slot.into_any_element();
         }
-        container
-            .overflow_hidden()
+        slot.overflow_hidden()
             .with_animation(
-                ElementId::NamedInteger("new-task-folder-row".into(), settle_gen),
+                ElementId::NamedInteger("new-task-project".into(), settle_gen),
                 Animation::new(Motion::Travel.duration(&theme)).with_easing(new_task::slide_easing),
                 move |el, progress| {
-                    let (height, ink) = new_task::folder_row(progress);
-                    let header_h = row_h + DynamicSpacing::Base06.px(&theme) * 2. + px(1.);
-                    el.h(px(f32::from(header_h) * height)).opacity(ink)
+                    let (width, ink) = new_task::project_chip(progress);
+                    el.max_w(px(PROJECT_CHIP_MAX_W * width)).opacity(ink)
                 },
             )
             .into_any_element()
@@ -3931,32 +4088,32 @@ impl OrbitApp {
             })
     }
 
-    /// Status bar under the composer: workspace / branch on the left,
-    /// sending hints followed by used-context percent + ring on the right.
+    /// The composer's context row: where the task runs on the left, and what it
+    /// is using on the right.
+    ///
+    /// `project` is the new-task page's picker. While it is on the row it
+    /// answers "which folder" (a remote task: "which host"), so the row's own
+    /// folder and host chips stay out. `menus_below` opens the menus into the
+    /// room under a centred composer.
     pub(super) fn status_bar(
         &self,
         workspace_label: &str,
-        folder_row_owns_location: bool,
+        project: Option<AnyElement>,
+        menus_below: bool,
+        theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let theme = *theme::get(cx);
         // Inside a repository the location control is "Work in" — it names the
         // main checkout (as `Local`), a worktree, and the ways to reach a new
         // place, including switching to any other folder. Outside a repository
         // there is nothing to choose, so the plain folder chip stays: it names
         // the workspace and the native dialog changes it.
-        //
-        // The new-task page is the one exception: the composer header names
-        // the folder, and a second control below it would read as a different
-        // setting. That ownership
-        // lasts through the dock transition; this row takes over only after the
-        // folder row has gone, so the two never appear together mid-settle.
         // A remote session runs on its host: the local folder, Work-in and
         // branch controls would name the wrong machine, so the host chip
         // opens an SSH shell where the remote session runs.
+        let on_page = project.is_some();
         let remote = self.remote.as_ref();
-        let local_location = !folder_row_owns_location && remote.is_none();
-        let remote_chip = remote.filter(|_| !folder_row_owns_location).map(|host| {
+        let remote_chip = remote.filter(|_| !on_page).map(|host| {
             status_button(
                 "status-remote-host",
                 "icons/server-stack.svg",
@@ -3969,9 +4126,17 @@ impl OrbitApp {
                 this.open_remote_terminal(window, cx);
             }))
         });
-        // The status row is under the composer: the menu opens above.
-        let work_in = local_location.then(|| self.work_in_chip(false, cx)).flatten();
-        let folder_chip = (work_in.is_none() && local_location).then(|| {
+        let branch = if remote.is_some() {
+            // The host's own branch, read over ssh.
+            self.remote_branch_chip(theme, menus_below, cx)
+        } else {
+            self.branch_chip(theme, menus_below, cx)
+        };
+        let work_in = remote
+            .is_none()
+            .then(|| self.work_in_chip(menus_below, cx))
+            .flatten();
+        let folder_chip = (work_in.is_none() && remote.is_none() && !on_page).then(|| {
             status_button(
                 "status-workspace",
                 "icons/folder.svg",
@@ -3982,29 +4147,12 @@ impl OrbitApp {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_pick_folder_click))
         });
         StatusBar::new()
-            .protect(
-                folder_row_owns_location && theme.wallpaper.active && !theme.wallpaper.full_window,
-            )
+            .leading(project)
             .leading(remote_chip)
-            .leading(self.remote_detected_port_chip(theme, cx))
-            .leading(
-                remote
-                    .filter(|_| !folder_row_owns_location)
-                    .and_then(|_| self.remote_branch_chip(theme, false, cx)),
-            )
             .leading(folder_chip)
+            .leading(branch)
             .leading(work_in)
-            // The new-task header owns the branch until the dock completes;
-            // the status row then takes it back alongside the Work-in chip.
-            .leading(
-                local_location
-                    .then(|| self.branch_chip(theme, false, cx))
-                    .flatten(),
-            )
-            // A quiet MCP indicator: only when servers are configured, and
-            // only a dot + count — clicking opens Settings → MCP. Color is
-            // never the only signal (the label names the state).
-            .leading(self.mcp_status_chip(theme, cx))
+            .leading(self.remote_detected_port_chip(theme, cx))
             // Transient status (send failures, attachment limits, branch
             // results): fresh messages only — the tick lets them lapse.
             .trailing(
@@ -4018,15 +4166,18 @@ impl OrbitApp {
             // button a few pixels above, so they stay out of the chrome until
             // there is something to teach.
             .trailing(self.is_running().then(|| self.composer_send_hints(cx)))
+            .trailing(
+                self.quota_on_context_row()
+                    .then(|| self.render_quota_readout(cx))
+                    .flatten(),
+            )
             // A fresh task has no context to measure. Leave that space quiet
-            // until pi supplies real usage instead of filling the footer with a
+            // until pi supplies real usage instead of filling the row with a
             // decorative zero; an active session still gets the neutral waiting
             // state while its first snapshot is pending. pi reports the window
             // with zero tokens on a new session, so `Some` alone is not enough.
             .trailing(
-                (!folder_row_owns_location
-                    || crate::context_meter::has_usage(self.context.as_ref()))
-                .then(|| {
+                (!on_page || crate::context_meter::has_usage(self.context.as_ref())).then(|| {
                     div()
                         .debug_selector(|| "composer-context-indicator".to_string())
                         .flex_none()
@@ -4117,13 +4268,11 @@ impl OrbitApp {
     ) -> Lifted {
         // Bespoke: a trigger with a live pending state (dimmed, inert while a branch
         // operation runs) and ahead/behind counts; ChipButton has no pending state yet.
-        button_frame(div().id(id), &theme, ButtonSize::Default)
+        button_frame(div().id(id), &theme, ButtonSize::Medium)
             .min_w_0()
             .max_w_full()
             .debug_selector(move || id.to_string())
-            // The status row and composer header share the
-            // same compact type size.
-            .text_size(TextSize::Small.px(&theme))
+            .text_color(theme.text_secondary)
             .when(!pending, |chip| chip.cursor_pointer())
             .when(open, |chip| {
                 chip.bg(theme.pressed_wash()).text_color(theme.text_primary)
@@ -4133,8 +4282,8 @@ impl OrbitApp {
             .when_some(tip, |chip, tip| chip.tip(tip))
             .child(icon(
                 "icons/branch.svg",
-                ButtonSize::Default.icon_size().px(&theme),
-                theme.text_muted,
+                ButtonSize::Medium.icon_size().px(&theme),
+                theme.text_secondary,
             ))
             .child(
                 div()
@@ -4333,92 +4482,70 @@ impl OrbitApp {
             })
     }
 
-    /// The right dock's top-bar affordance: the working tree's `+N −N` change
-    /// counts when the tree is dirty, and the side-panel toggle otherwise. The
-    /// counts open the Git page's **Changes** tab (the diff they name); the
-    /// plain glyph toggles Review. Either state stays lifted while its target
-    /// is visible.
+    /// The working tree's `+N −N`, while it is dirty: opens the Git page's
+    /// **Changes** tab, the diff it names. It steps out while that diff is
+    /// already on screen, in Git or in the open Review pane.
+    pub(super) fn render_changes_control(
+        &self,
+        theme: Theme,
+        pane_visible: bool,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let dirty = self.remote.is_none()
+            && (self.added > 0 || self.removed > 0)
+            && !pane_visible
+            && !self.git_open;
+        dirty.then(|| {
+            let count = |ink, id, text: String| {
+                div()
+                    .text_size(TextSize::Default.px(&theme))
+                    .text_color(ink)
+                    .child(crate::ui::text::number(id, text))
+            };
+            header_chip(
+                div()
+                    .id("header-changes")
+                    .debug_selector(|| "header-changes".into())
+                    .group(BUTTON_GROUP)
+                    .h(px(HEADER_CTRL_H))
+                    .px(ButtonSize::Medium.padding_x(&theme))
+                    .rounded(header_ctrl_radius(&theme))
+                    .flex()
+                    .items_center()
+                    .gap(DynamicSpacing::Base06.px(&theme))
+                    .cursor_pointer(),
+                &theme,
+            )
+            .pressed()
+            .child(count(theme.success, "additions", format!("+{}", self.added)))
+            .child(count(theme.error, "deletions", format!("-{}", self.removed)))
+            .tip(commands::tooltip(CommandId::OpenGit, false))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.open_git_changes(cx)),
+            )
+        })
+    }
+
+    /// The top bar's Review toggle, held while the pane is open.
     pub(super) fn render_review_panel_control(
         &self,
         theme: Theme,
         pane_visible: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        // The counts stay off while the pane or the Git page already shows the
-        // same diff, matching the standalone chip's old visibility rule.
-        let dirty = self.remote.is_none()
-            && (self.added > 0 || self.removed > 0)
-            && !pane_visible
-            && !self.git_open;
-        let chip = header_chip(
-            div()
-                .id("toggle-side-pane")
-                .group(BUTTON_GROUP)
-                .h(px(HEADER_CTRL_H))
-                .min_w(px(HEADER_CTRL_H))
-                .px(if dirty {
-                    ButtonSize::Medium.padding_x(&theme)
-                } else {
-                    px(0.)
-                })
-                .rounded(header_ctrl_radius(&theme))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(DynamicSpacing::Base06.px(&theme))
-                .cursor_pointer(),
+        header_icon_button(
+            "toggle-side-pane",
             &theme,
-        )
-        .pressed()
-        // One or the other, never both: the counts stand in for the glyph
-        // while the tree is dirty, so the chip cannot grow two things wide.
-        .children((!dirty).then(|| {
+            pane_visible,
             icon(
                 side_panel_toggle_icon(pane_visible),
                 ButtonSize::Medium.icon_size().px(&theme),
                 theme.header_toggle_ink(pane_visible),
-            )
-        }))
-        .children(dirty.then(|| {
-            div()
-                .flex()
-                .items_center()
-                .gap(DynamicSpacing::Base06.px(&theme))
-                .child(
-                    div()
-                        .text_size(TextSize::Small.px(&theme))
-                        .text_color(theme.success)
-                        .child(crate::ui::text::number("additions", format!("+{}", self.added))),
-                )
-                .child(
-                    div()
-                        .text_size(TextSize::Small.px(&theme))
-                        .text_color(theme.error)
-                        .child(crate::ui::text::number("deletions", format!("-{}", self.removed))),
-                )
-        }));
-        let chip = if pane_visible {
-            header_lift(chip, &theme)
-        } else {
-            chip
-        };
-        // The dirty chip is the Git page's Changes tab; the clean chip is the
-        // Review toggle. Label the control by what the current glyph does.
-        let tooltip = if dirty {
-            commands::tooltip(CommandId::OpenGit, false)
-        } else {
-            commands::tooltip(CommandId::ToggleSidePanel, pane_visible)
-        };
-        chip.tip(tooltip).on_mouse_up(
-            MouseButton::Left,
-            cx.listener(move |this, event: &MouseUpEvent, window, cx| {
-                if dirty {
-                    this.open_git_changes(cx);
-                } else {
-                    this.on_toggle_side_pane(event, window, cx);
-                }
-            }),
+            ),
         )
+        .tip(commands::tooltip(CommandId::ToggleSidePanel, pane_visible))
+        .on_mouse_up(MouseButton::Left, cx.listener(Self::on_toggle_side_pane))
     }
 
     /// The top bar's terminal toggle (⌘J): one chip, lifting while the bottom
@@ -4509,32 +4636,28 @@ impl OrbitApp {
         )
     }
 
-    /// The sidebar's creation row (#166), first under the wordmark in the B
-    /// layout: **New session** (a task in the current project, ⌘N) as a full
-    /// row whose glyph sits on an accent-washed tile in the rail's tile column,
-    /// its label on the rail's text edge. The tile is the row's only resting
-    /// fill — the primary action earns one (D32); the row itself stays a ghost
-    /// until hovered. **New project** lives on the section row beside the
-    /// list's view options (`sidebar_new_project_button`).
+    /// The sidebar's creation row (#166), first under the wordmark: **New
+    /// session** (a task in the current project, ⌘N) as a plain row on the
+    /// rail's icon and text columns, its shortcut at the trailing edge. It
+    /// holds the selected wash while the new-task page is showing. **New
+    /// project** lives on the section row beside the list's view options
+    /// (`sidebar_new_project_button`).
     pub(super) fn sidebar_create_actions(
         &self,
         theme: Theme,
+        on_new_task: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let tile = div()
             .debug_selector(|| "sidebar-new-session-tile".into())
             .flex_none()
-            .size(super::sidebar::sidebar_tile(&theme))
-            .rounded(Radius::Medium.px(&theme))
-            .bg(theme.tile_wash(theme.accent_text))
-            .flex()
-            .items_center()
-            .justify_center()
             .child(icon(
                 "icons/task-edit-01.svg",
                 IconSize::Medium.px(&theme),
-                theme.accent_text,
+                theme.text_secondary,
             ));
+        // The new-task page is this row's own page, so the row holds the open
+        // session's wash while it shows.
         let new_session = Button::new("sidebar-new-session", ButtonVariant::Ghost)
             .size(ButtonSize::Large)
             .leading(tile)
@@ -4557,10 +4680,14 @@ impl OrbitApp {
             .gap(super::sidebar::sidebar_tile_gap(&theme))
             .rounded(crate::theme::tokens::list_item::RADIUS.px(&theme))
             .text_color(theme.text_primary)
-            .justify_start();
+            .pr(super::sidebar::sidebar_row_inset(&theme))
+            .when(on_new_task, |row| row.bg(theme.session_wash()))
+            .justify_start()
+            .child(div().flex_1())
+            .child(crate::ui::kbd::shortcut_text(platform::shortcuts::NEW_SESSION, &theme));
         div()
             .px_2()
-            .pb(DynamicSpacing::Base08.px(&theme))
+            .pb(DynamicSpacing::Base02.px(&theme))
             .flex()
             .items_center()
             .child(new_session)
@@ -4574,7 +4701,7 @@ impl OrbitApp {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         IconButton::new("sidebar-new-project", "icons/folder-plus.svg")
-            .size(ButtonSize::Default)
+            .size(ButtonSize::Medium)
             .tip(crate::commands::tooltip(
                 crate::commands::CommandId::NewProject,
                 false,
@@ -4705,7 +4832,6 @@ impl OrbitApp {
         div()
             .flex()
             .items_center()
-            .gap(DynamicSpacing::Base06.px(&theme))
             .child(git)
             .child(settings)
     }
@@ -5013,14 +5139,13 @@ impl OrbitApp {
             return None;
         }
         Some(
-            crate::ui::chip::Pill::count(count, theme.text_muted)
+            crate::ui::chip::Badge::count(count, Tone::Neutral)
                 .leading(icon(
                     "icons/clock.svg",
                     IconSize::XSmall.px(&theme),
                     theme.text_muted,
                 ))
-                .face(theme.surface_elevated, ButtonSize::Medium)
-                .render(&theme)
+                .element(&theme)
                 .id("queue-badge")
                 .debug_selector(|| "queue-badge".to_string())
                 .tip(tr!("view.queued_after_task", count = count))
@@ -5065,7 +5190,7 @@ impl OrbitApp {
         } else {
             tr!("composer.nothing_to_send")
         };
-        let square = ButtonSize::Medium.height(&theme);
+        let square = ButtonSize::Large.height(&theme);
         let icon_size = ButtonSize::Medium.icon_size().px(&theme);
         let label_size = button::label_size(ButtonSize::Medium).px(&theme);
         let padding_x = ButtonSize::Medium.padding_x(&theme);
@@ -5094,7 +5219,7 @@ impl OrbitApp {
                 .id("send-btn")
                 .debug_selector(|| "send-btn".to_string()),
             &theme,
-            ButtonSize::Medium,
+            ButtonSize::Large,
         )
         .rounded_full()
         .when(has_payload, |control| {
@@ -5143,7 +5268,7 @@ impl OrbitApp {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_size(label_size)
-                            .line_height(relative(1.))
+                            .line_height(relative(crate::theme::tokens::LABEL_LINE_HEIGHT))
                             .text_color(label_color)
                             .ml(gap * morphed)
                             .w(label_width * morphed)
@@ -5183,7 +5308,7 @@ impl OrbitApp {
                 .id("send-alternate-btn")
                 .debug_selector(|| "send-alternate-btn".to_string()),
             &theme,
-            ButtonSize::Medium,
+            ButtonSize::Large,
         )
         .rounded_full()
         .border_1()
@@ -5209,7 +5334,7 @@ impl OrbitApp {
             div()
                 .debug_selector(|| "send-alternate-label".to_string())
                 .whitespace_nowrap()
-                .line_height(relative(1.))
+                .line_height(relative(crate::theme::tokens::LABEL_LINE_HEIGHT))
                 .child(label),
         );
         button
@@ -5243,11 +5368,11 @@ impl OrbitApp {
                 .id("stop-btn")
                 .debug_selector(|| "stop-btn".to_string()),
             &theme,
-            ButtonSize::Medium,
+            ButtonSize::Large,
         )
             .group(BUTTON_GROUP)
             .rounded_full()
-            .raised(theme.control_face(theme.surface_elevated), &theme)
+            .bg(theme.selected_wash())
             .lift(&theme, Lift::danger(&theme))
             .pressed_state(&theme, PressedRamp::Danger)
             .cursor_pointer()
@@ -5432,7 +5557,6 @@ impl OrbitApp {
         header = header.child(
             IconButton::new("ask-close", "icons/x.svg")
                 .size(ButtonSize::Compact)
-                .variant(IconButtonVariant::Glass)
                 .ink(theme.text_muted)
                 .tip(tr!("common.close"))
                 .on_click(
@@ -5588,8 +5712,7 @@ impl OrbitApp {
                 input_field_frame(div(), &theme)
                     .mx(DynamicSpacing::Base12.px(&theme))
                     .mb(DynamicSpacing::Base08.px(&theme))
-                    .border_color(theme.border_strong)
-                    .bg(theme.control_inset(theme.surface_secondary))
+                    .child(focus_edge(&prompt.input, &theme))
                     .child(prompt.input.clone()),
             );
         }
@@ -5603,7 +5726,7 @@ impl OrbitApp {
             tr!("ask.hint_single")
         };
         let back_disabled = submitted || cursor == 0;
-        let back = Button::new("ask-back", ButtonVariant::Glass)
+        let back = Button::new("ask-back", ButtonVariant::Tertiary)
             .label(tr!("view.back"))
             .disabled(back_disabled)
             .on_click(
@@ -5617,7 +5740,7 @@ impl OrbitApp {
         } else {
             tr!("ask.next")
         };
-        let next = Button::new("ask-next", ButtonVariant::Tinted)
+        let next = Button::new("ask-next", ButtonVariant::Tertiary)
             .label(next_label)
             .disabled(submitted)
             .on_click(
@@ -5695,43 +5818,34 @@ impl OrbitApp {
             let is_deny = option.eq_ignore_ascii_case("deny");
             let is_primary = !is_deny && !option.to_ascii_lowercase().contains("always");
             let id = ElementId::NamedInteger("approval-option".into(), ix as u64);
-            // Bespoke: approval tiles — the deny option wants a danger hover
-            // on the glass face, and the keyboard cursor swaps the hairline
-            // per render; no `Button` variant covers both.
-            let button = button_frame(div().id(id), &theme, ButtonSize::Medium)
-                .font_weight(FontWeight::MEDIUM)
-                .cursor_pointer()
-                .border_1()
+            let variant = if is_primary {
+                ButtonVariant::Primary
+            } else if is_deny {
+                ButtonVariant::Ghost
+            } else {
+                ButtonVariant::Secondary
+            };
+            let button = Button::keyed(id, variant)
+                .size(ButtonSize::Medium)
+                .label(option.clone())
                 .on_mouse_up(
-                    MouseButton::Left,
+                    &theme,
                     cx.listener(move |this, _, window, cx| this.approval_choose(ix, window, cx)),
                 );
-            // The accent is a text/icon tone, never a full fill here: the
-            // affirmative is an accent-washed tile with accent ink, matching the
-            // One Accent Rule.
-            let button = if is_primary {
-                button
-                    .raised(theme.accent.opacity(0.16), &theme)
-                    .text_color(theme.accent_text)
-                    .lift(&theme, Lift::accent(&theme, AccentWash::Soft))
-            } else if is_deny {
-                button
-                    .raised(theme.overlay, &theme)
-                    .text_color(theme.text_secondary)
-                    .lift(&theme, Lift::danger_soft(&theme))
-            } else {
-                button
-                    .raised(theme.overlay, &theme)
-                    .text_color(theme.text_secondary)
-                    .lift(&theme, Lift::overlay_strong(&theme))
-            };
-            // The keyboard cursor reads as a strong border.
-            let button = button.border_color(if highlighted {
-                theme.border_strong
-            } else {
-                gpui::transparent_black()
-            });
-            buttons = buttons.child(button.child(option.clone()));
+            // The bar holds the keyboard, not its buttons, so the choice Enter
+            // would make wears the focus line itself, clear of every face.
+            buttons = buttons.child(
+                div()
+                    .p(px(2.))
+                    .rounded(button::RADIUS.px(&theme) + px(3.))
+                    .border_1()
+                    .border_color(if highlighted {
+                        theme.focus_ring
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .child(button),
+            );
         }
 
         let bar = div()
@@ -5750,42 +5864,43 @@ impl OrbitApp {
             .on_action(cx.listener(Self::on_approval_prev))
             .on_action(cx.listener(Self::on_approval_confirm))
             .on_action(cx.listener(Self::on_approval_close))
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(28.))
-                    .rounded(button::RADIUS.px(&theme))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(theme.accent.opacity(0.16))
-                    .child(icon(
-                        "icons/lock.svg",
-                        IconSize::Medium.px(&theme),
-                        theme.accent_text,
-                    )),
-            )
+            .child(icon(
+                if crate::transcript_view::mcp_tool_parts(&request.tool).is_some() {
+                    "icons/tools/mcp.svg"
+                } else {
+                    "icons/lock.svg"
+                },
+                IconSize::Medium.px(&theme),
+                theme.text_secondary,
+            ))
+            // One line: the question, then exactly what it is about.
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_col()
+                    .items_baseline()
+                    .gap(DynamicSpacing::Base12.px(&theme))
                     .child(
                         div()
-                            .text_size(TextSize::Small.px(&theme))
+                            .flex_none()
+                            .max_w_full()
+                            .truncate()
+                            .text_size(TextSize::Default.px(&theme))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_primary)
                             .child(heading),
                     )
-                    .when(!detail.trim().is_empty(), |col| {
-                        col.child(
+                    .when(!detail.trim().is_empty(), |line| {
+                        line.child(
                             div()
-                                .mt(px(1.))
-                                .font_family(theme::code_font_family())
+                                .id("approval-detail")
+                                .min_w_0()
                                 .truncate()
-                                .text_size(TextSize::Small.px(&theme))
-                                .text_color(theme.text_muted)
+                                .font_family(theme::code_font_family())
+                                .text_size(theme.code_px(12.))
+                                .text_color(theme.text_secondary)
+                                .tip(detail.clone())
                                 .child(detail),
                         )
                     }),
@@ -5840,7 +5955,7 @@ impl OrbitApp {
                 .children(strips.into_iter().enumerate().map(|(index, strip)| {
                     div()
                         .debug_selector(move || format!("composer-layer-{index}"))
-                        .composer_layer(theme, theme.surface_elevated)
+                        .composer_layer(theme, theme.background)
                         .flex_none()
                         .child(
                             div()
@@ -5861,14 +5976,6 @@ impl OrbitApp {
         let theme = *theme::get(cx);
         let count = self.queue.len();
         let only_steering = self.queue.follow_up.is_empty();
-        // The label names the queue's dominant state in the app's 11px label
-        // style; the full delivery sentence stays on the tooltip so the
-        // header can be one quiet line.
-        let label = if only_steering {
-            tr!("view.queue_steering")
-        } else {
-            tr!("view.queue_queued")
-        };
         let detail = if only_steering {
             tr!("view.steering_turn", count = count)
         } else if self.queue.steering.is_empty() {
@@ -5902,24 +6009,23 @@ impl OrbitApp {
                 .on_action(cx.listener(Self::on_queue_edit_confirm))
                 .on_action(cx.listener(Self::on_queue_edit_cancel))
                 .child(
-                    // A clock, `QUEUED · 2`, and the one action: a compact
-                    // dismiss. No second button, no sentence in the header.
+                    // When the messages go out and how many wait, then the
+                    // one action: a compact dismiss.
                     div()
                         .h(px(30.))
                         .px(DynamicSpacing::Base12.px(&theme))
                         .flex()
                         .items_center()
                         .gap(DynamicSpacing::Base06.px(&theme))
-                        .child(icon(
-                            "icons/clock.svg",
-                            IconSize::XSmall.px(&theme),
-                            theme.text_muted,
-                        ))
                         .child(
-                            section_label(format!("{label} · {count}"), &theme)
+                            div()
                                 .id("queue-label")
                                 .flex_1()
-                                .tip(detail),
+                                .min_w_0()
+                                .truncate()
+                                .text_size(TextSize::Small.px(&theme))
+                                .text_color(theme.text_muted)
+                                .child(detail),
                         )
                         .child(
                             IconButton::new("clear-queue", "icons/x.svg")
@@ -5974,24 +6080,21 @@ impl OrbitApp {
 
         // The lane as a badge with the same glyph its send button wears, so
         // a queued row and the control that queued it match at a glance.
-        let (lane_ink, lane_face, lane_glyph) = if steer {
-            (
-                theme.accent_text,
-                theme.accent.opacity(0.14),
-                "icons/arrow-up-right.svg",
-            )
+        let (lane, lane_glyph) = if steer {
+            (Tone::Accent, "icons/arrow-up-right.svg")
         } else {
-            (theme.text_secondary, theme.overlay_strong, "icons/arrow-up.svg")
+            (Tone::Neutral, "icons/arrow-up.svg")
         };
-        let label = div().flex_none().child(
-            crate::ui::chip::Badge::new(
-                kind.to_string(),
-                lane_ink,
-                crate::ui::chip::BadgeFill::Solid(lane_face),
-            )
-            .leading(icon(lane_glyph, IconSize::Indicator.px(&theme), lane_ink))
+        // A follow-up is what this list holds, so only the exception is named.
+        let label = steer.then(|| div().flex_none().child(
+            crate::ui::chip::Badge::new(kind.to_string(), lane)
+            .leading(icon(
+                lane_glyph,
+                IconSize::Indicator.px(&theme),
+                theme.tone_ink(lane),
+            ))
             .render(&theme),
-        );
+        ));
 
         let body: AnyElement = match edit {
             Some(edit) if edit.target == target => {
@@ -6007,8 +6110,8 @@ impl OrbitApp {
                         input_field_frame(div(), &theme)
                             .flex_1()
                             .min_w_0()
-                            .overflow_hidden()
-                            .child(edit.input.clone()),
+                            .child(focus_edge(&edit.input, &theme))
+                            .child(div().flex_1().min_w_0().overflow_hidden().child(edit.input.clone())),
                     )
                     .child({
                         let save = IconButton::new(
@@ -6056,8 +6159,8 @@ impl OrbitApp {
                         .flex_1()
                         .min_w_0()
                         .line_clamp(2)
-                        .text_size(TextSize::Small.px(&theme))
-                        .line_height(theme.ui_px(16.))
+                        .text_size(TextSize::Default.px(&theme))
+                        .line_height(theme.ui_px(18.))
                         .text_color(theme.text_primary)
                         .child(queue_preview(text)),
                 )
@@ -6094,7 +6197,7 @@ impl OrbitApp {
                                 actions.child(
                                     IconButton::new(
                                         ElementId::NamedInteger("queue-send-now".into(), slot),
-                                        "icons/arrow-up-right.svg",
+                                        "icons/arrow-up.svg",
                                     )
                                     .size(ButtonSize::Compact)
                                     .disabled(protected)
@@ -6111,7 +6214,27 @@ impl OrbitApp {
                                     )
                                     .debug_selector(move || format!("queue-row-{slot}-send-now")),
                                 )
-                            }),
+                            })
+                            .child(
+                                IconButton::new(
+                                    ElementId::NamedInteger("queue-remove".into(), slot),
+                                    "icons/trash.svg",
+                                )
+                                .size(ButtonSize::Compact)
+                                .disabled(protected)
+                                .tip(if protected {
+                                    tr!("view.queue_images_protected")
+                                } else {
+                                    tr!("common.remove")
+                                })
+                                .on_mouse_up(
+                                    &theme,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.remove_queued(target, cx)
+                                    }),
+                                )
+                                .debug_selector(move || format!("queue-row-{slot}-remove")),
+                            ),
                     )
                 })
                 .into_any_element(),
@@ -6129,9 +6252,7 @@ impl OrbitApp {
             .gap(px(10.))
             .px(DynamicSpacing::Base12.px(&theme))
             .py(px(7.))
-            .border_t_1()
-            .border_color(theme.hairline())
-            .child(label)
+            .children(label)
             .child(body)
             .into_any_element()
     }
@@ -6217,7 +6338,7 @@ impl OrbitApp {
         let banner = self.runtime_error_notice(*theme, cx)?;
         Some(
             div()
-                .composer_layer(theme, theme.surface_elevated)
+                .composer_layer(theme, theme.background)
                 .child(banner.render_content(theme))
                 .into_any_element(),
         )
@@ -6245,14 +6366,14 @@ impl OrbitApp {
         let mut actions = div().flex().flex_none().items_center().gap_1();
         if self.remote_recovery.retrying() {
             actions = actions.child(
-                Button::new("cancel-remote-reconnect", ButtonVariant::Glass)
+                Button::new("cancel-remote-reconnect", ButtonVariant::Tertiary)
                     .size(ButtonSize::Default)
                     .label(tr!("view.cancel"))
                     .on_mouse_up(&theme, cx.listener(|this, _, _, cx| this.cancel_remote_reconnect(cx))),
             );
         } else if reconnect {
             actions = actions.child(
-                Button::new("reconnect-runtime", ButtonVariant::Glass)
+                Button::new("reconnect-runtime", ButtonVariant::Tertiary)
                     .size(ButtonSize::Default)
                     .label(tr!("view.reconnect"))
                     .on_mouse_up(&theme, cx.listener(|this, _, _, cx| {

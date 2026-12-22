@@ -10,7 +10,6 @@ use gpui::{div, CursorStyle, ElementId, InteractiveElement, ParentElement, Share
 
 use crate::motion::{follow_group, Follow, Lift, LiftExt, Lifted};
 use crate::theme::{tokens::BORDER_WIDTH, Theme};
-use crate::ui::style::control::AccentWash;
 
 /// Which way a handle resizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +49,7 @@ pub(crate) fn resize_handle(
         ResizeAxis::Vertical => CursorStyle::ResizeUpDown,
     });
     match look {
-        ResizeLook::Wash => el.lift(theme, Lift::accent(theme, AccentWash::Strong)),
+        ResizeLook::Wash => el.lift(theme, Lift::accent(theme)),
         ResizeLook::Divider => el.lift(theme, Lift::divider(theme)),
         ResizeLook::Seam => {
             let lit = theme.accent.opacity(0.4);

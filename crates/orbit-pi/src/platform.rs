@@ -1923,7 +1923,7 @@ pub fn traffic_light_position(header_center: gpui::Pixels) -> gpui::Point<gpui::
 /// The window's titlebar configuration.
 ///
 /// macOS gets the transparent titlebar the app draws its own controls into,
-/// with the traffic lights moved onto the sidebar's 44px row; Windows gets one
+/// with the traffic lights moved onto the sidebar's 48px row; Windows gets one
 /// too, because it paints its own caption buttons in that same row
 /// (`draws_window_controls`) and a system caption above them would
 /// double the header. That trade is deliberate: the app's buttons carry
@@ -1942,7 +1942,7 @@ pub fn titlebar_options() -> TitlebarOptions {
         appears_transparent: true,
         // The default density's header line; `OrbitApp` moves the lights when
         // the theme's gutter puts the row somewhere else.
-        traffic_light_position: Some(traffic_light_position(px(31.))),
+        traffic_light_position: Some(traffic_light_position(px(33.))),
     }
 }
 

@@ -446,7 +446,6 @@ impl OrbitApp {
         let sidebar_hidden = !super::view::sidebar_shows(
             self.active_sidebar_visible(),
             self.settings_open,
-            window.viewport_size().width,
         );
         let target = opener
             .filter(|opener| !(sidebar_hidden && self.sidebar_focus.contains(opener, window)));
@@ -974,17 +973,17 @@ impl OrbitApp {
         .detach();
     }
 
-    /// Popover anchored below the new-task page's folder row.
-    ///
-    /// Below, because that is where the row's own edge points: a folder list is
-    /// the select under its button, and `snap_to_window` keeps it on screen when
-    /// the row sits low. It covers the composer while it is open — the field is
-    /// inert while a folder is being chosen, and the card returns the space on
-    /// dismissal — rather than opening upward into the titlebar, where it would
-    /// have to be shrunk to fit at the window's minimum height.
-    pub(super) fn workspace_picker_popup(&self, theme: &crate::theme::Theme) -> Option<AnyElement> {
+    /// The project picker hanging off its chip on the context row, start-aligned
+    /// with it. It clears the row's own inset, so it never sits on the composer's
+    /// edge.
+    pub(super) fn workspace_picker_popup(
+        &self,
+        below: bool,
+        theme: &crate::theme::Theme,
+    ) -> Option<AnyElement> {
+        let place = if below { dropdown_below } else { dropdown_above };
         self.workspace_picker.clone().map(|picker| {
-            dropdown_below(
+            place(
                 DropdownAlign::Start,
                 popover::MENU_OFFSET + DynamicSpacing::Base08.px(theme),
                 picker,
@@ -1011,15 +1010,15 @@ impl OrbitApp {
         })
     }
 
-    /// Popover anchored below the new-task header's branch chip, with its
-    /// right edge aligned to the chip and snapped inside the window.
+    /// Popover anchored below the new-task page's branch chip, start-aligned
+    /// with it and snapped inside the window.
     pub(super) fn branch_picker_popup_below(
         &self,
         theme: &crate::theme::Theme,
     ) -> Option<AnyElement> {
         self.branch_picker.clone().map(|picker| {
             dropdown_below(
-                DropdownAlign::End,
+                DropdownAlign::Start,
                 popover::MENU_OFFSET,
                 picker,
                 "anchored_popover-in-8",

@@ -15,9 +15,8 @@ use gpui::{
 use orbit_rpc::{ContextUsage, SessionUsage};
 
 use crate::ui::button::{Button, ButtonVariant};
-use crate::theme::tokens::{ButtonSize, DynamicSpacing, IconSize, Radius, StyledExt, TextSize};
+use crate::theme::tokens::{DynamicSpacing, IconSize, StyledExt, TextSize};
 use crate::theme::Theme;
-use crate::ui::button::IconButton;
 use crate::ui::popover::PopoverExt;
 
 const RING: f32 = 16.;
@@ -81,13 +80,13 @@ const WARN_FRACTION: f32 = 0.70;
 /// The used fraction at which the meter turns `error`.
 const CRITICAL_FRACTION: f32 = 0.90;
 
-/// Ink for the percent label beside the ring: muted while there is room, and
+/// Ink for the percent label beside the ring: plain ink while there is room, and
 /// the fill's own status colour once the meter escalates, so the number and
 /// the ring always agree on whether anything needs attention.
 pub fn label_color(fraction: Option<f32>, theme: &Theme) -> Hsla {
     match fraction {
         Some(f) if f >= WARN_FRACTION => fill_color(fraction, theme),
-        _ => theme.text_muted,
+        _ => theme.text_primary,
     }
 }
 
@@ -197,18 +196,15 @@ pub fn usage_slices(
         out.push(ContextSlice {
             label: label.into(),
             tokens: other,
-            color: if conversation == 0 {
-                theme.accent
-            } else {
-                theme.accent.opacity(0.55)
-            },
+            // Named in the legend beside it, so a series color, not the accent.
+            color: theme.data_color(1),
         });
     }
     if conversation > 0 {
         out.push(ContextSlice {
             label: tr!("context_meter.conversation").into(),
             tokens: conversation,
-            color: theme.accent,
+            color: theme.data_color(0),
         });
     }
     out
@@ -388,11 +384,9 @@ pub fn details_card(
     is_compacting: bool,
     on_compact: Option<Rc<ActionClick>>,
     theme: Theme,
-    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_outside: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let theme = theme.for_floating();
-    let percent = usage.and_then(format_percent);
     let totals = usage.map(|u| match u.tokens {
         Some(used) => tr!(
             "context_meter.tokens_of",
@@ -421,6 +415,8 @@ pub fn details_card(
         .pt(DynamicSpacing::Base12.px(&theme))
         .pb(DynamicSpacing::Base12.px(&theme))
         .gap(px(10.))
+        // The percent is on the meter this opens from; here it is the tokens.
+        // The meter, a click outside and Escape all close the card.
         .child(
             div()
                 .flex()
@@ -429,43 +425,14 @@ pub fn details_card(
                     div()
                         .flex_1()
                         .text_size(TextSize::Default.px(&theme))
-                        .text_color(theme.text_secondary)
-                        .child(tr!("context_meter.context_usage")),
-                )
-                .child(
-                    IconButton::glyph(
-                        "context-close",
-                        glyph(
-                            "icons/x.svg",
-                            ButtonSize::Compact.icon_size().px(&theme),
-                            theme.text_muted,
-                        ),
-                    )
-                    .size(ButtonSize::Compact)
-                    .tip(tr!("common.close"))
-                    .on_click(&theme, on_close),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(TextSize::Default.px(&theme))
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme.text_primary)
-                        .child(crate::ui::text::number(
-                            "context-full",
-                            percent
-                                .map(|p| tr!("context_meter.percent_full", percent = p))
-                                .unwrap_or_else(|| tr!("context_meter.unknown")),
-                        )),
+                        .child(tr!("context_meter.card_title")),
                 )
                 .children(totals.map(|label| {
                     div()
-                        .text_size(TextSize::Small.px(&theme))
-                        .text_color(theme.text_muted)
+                        .text_size(TextSize::Default.px(&theme))
+                        .text_color(theme.text_secondary)
                         .child(crate::ui::text::number("context-totals", label))
                 })),
         )
@@ -479,15 +446,30 @@ pub fn details_card(
 /// label names the in-flight state while pi works, so the control is never
 /// a second click on a run that is already compacting.
 fn compact_action(is_compacting: bool, on_compact: Rc<ActionClick>, theme: Theme) -> AnyElement {
-    Button::new("context-compact-now", ButtonVariant::Secondary)
+    let button = Button::new("context-compact-now", ButtonVariant::Secondary)
         .label(if is_compacting {
             tr!("context_meter.compacting")
         } else {
             tr!("context_meter.compact_now")
         })
         .loading(is_compacting)
-        .on_click(&theme, move |event, window, cx| on_compact(event, window, cx))
-        .w_full()
+        .on_click(&theme, move |event, window, cx| on_compact(event, window, cx));
+    div()
+        .pt(DynamicSpacing::Base12.px(&theme))
+        .border_t_1()
+        .border_color(theme.hairline())
+        .flex()
+        .items_center()
+        .gap(DynamicSpacing::Base12.px(&theme))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(TextSize::Small.px(&theme))
+                .text_color(theme.text_muted)
+                .child(tr!("context_meter.compact_hint")),
+        )
+        .child(div().flex_none().child(button))
         .into_any_element()
 }
 
@@ -497,7 +479,7 @@ fn segmented_bar(slices: &[ContextSlice], window: u64, theme: Theme) -> impl Int
         .h(px(6.))
         .rounded_full()
         .overflow_hidden()
-        .bg(theme.surface_secondary)
+        .bg(theme.overlay_strong)
         .flex();
     if window > 0 {
         for slice in slices {
@@ -532,7 +514,7 @@ fn legend(slices: &[ContextSlice], theme: Theme) -> impl IntoElement + use<> {
                 .child(
                     div()
                         .size(px(8.))
-                        .rounded(Radius::Full.px(&theme))
+                        .rounded(px(2.))
                         .bg(slice.color),
                 )
                 .child(
@@ -717,7 +699,6 @@ pub fn context_control<V: 'static>(
         .unwrap_or_default();
     let this = entity.clone();
     let this_click = entity.clone();
-    let this_close = entity.clone();
     let this_outside = entity.clone();
     let on_close = Rc::new(on_close);
 
@@ -728,9 +709,7 @@ pub fn context_control<V: 'static>(
             compact_card(usage, session, theme),
         )),
         ContextPopup::Details => {
-            let close = this_close.clone();
             let outside = this_outside;
-            let on_close_btn = on_close.clone();
             let on_close_out = on_close.clone();
             let on_compact = on_compact.map(|compact| {
                 let this = entity.clone();
@@ -751,11 +730,6 @@ pub fn context_control<V: 'static>(
                     is_compacting,
                     on_compact,
                     theme,
-                    move |_, window, cx| {
-                        close.update(cx, |app, cx| {
-                            (on_close_btn.as_ref())(app, window, cx);
-                        });
-                    },
                     move |_, window, cx| {
                         outside.update(cx, |app, cx| {
                             (on_close_out.as_ref())(app, window, cx);
@@ -782,9 +756,17 @@ pub fn context_control<V: 'static>(
         .on_mouse_up(gpui::MouseButton::Left, move |_, window, cx| {
             this_click.update(cx, |app, cx| on_click(app, window, cx));
         })
+        .children(percent.is_some().then(|| {
+            div()
+                .text_size(TextSize::Small.px(&theme))
+                .text_color(theme.text_muted)
+                .whitespace_nowrap()
+                .child(tr!("session.context"))
+        }))
         .children(percent.map(|label| {
             div()
                 .text_size(TextSize::Small.px(&theme))
+                .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(label_ink)
                 .whitespace_nowrap()
                 .child(crate::ui::text::number("context-percent", label))
@@ -851,9 +833,9 @@ mod tests {
     #[test]
     fn label_color_is_neutral_until_the_meter_escalates() {
         let theme = Theme::dark();
-        assert_eq!(label_color(None, &theme), theme.text_muted);
-        assert_eq!(label_color(Some(0.2), &theme), theme.text_muted);
-        assert_eq!(label_color(Some(0.69), &theme), theme.text_muted);
+        assert_eq!(label_color(None, &theme), theme.text_primary);
+        assert_eq!(label_color(Some(0.2), &theme), theme.text_primary);
+        assert_eq!(label_color(Some(0.69), &theme), theme.text_primary);
         assert_eq!(label_color(Some(0.75), &theme), theme.warning);
         assert_eq!(label_color(Some(0.95), &theme), theme.error);
     }
@@ -947,8 +929,8 @@ mod tests {
         let theme = Theme::dark();
         let slices = usage_slices(&u, 50_000, &theme);
         assert_eq!(slices.len(), 2);
-        assert_eq!(slices[0].color, theme.accent.opacity(0.55));
-        assert_eq!(slices[1].color, theme.accent);
+        assert_eq!(slices[0].color, theme.data_color(1));
+        assert_eq!(slices[1].color, theme.data_color(0));
         assert_eq!(slices[0].label.as_ref(), "Other context");
         assert_eq!(slices[0].tokens, 10_000);
         assert_eq!(slices[1].label.as_ref(), "Conversation");
@@ -970,7 +952,7 @@ mod tests {
         let theme = Theme::dark();
         let slices = usage_slices(&u, 0, &theme);
         assert_eq!(slices.len(), 1);
-        assert_eq!(slices[0].color, theme.accent);
+        assert_eq!(slices[0].color, theme.data_color(1));
         assert_eq!(slices[0].label.as_ref(), "In use");
         assert_eq!(slices[0].tokens, 8_000);
     }

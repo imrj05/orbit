@@ -1,5 +1,5 @@
-//! The new-task page's geometry: one centered composer, with the folder it
-//! will run in named directly above it.
+//! The new-task page's geometry: one centered composer, with the project
+//! it will run in named on the row under its input.
 //!
 //! The page is not a separate layout. It is the chat column with the
 //! transcript empty, so the composer has to sit somewhere else on the page
@@ -22,8 +22,8 @@ use gpui::{px, relative, Pixels, Styled};
 use crate::theme::tokens::Motion;
 use crate::theme::Theme;
 
-/// Widest the centered new-task composer gets. It remains narrower than a
-/// session's [`super::view::CONTENT_MAX_W`] and shrinks with the window.
+/// Widest the centered new-task composer gets: narrower than a session's column,
+/// which fills the panel (`transcript_view::conversation_width`). It shrinks with the window.
 pub(super) const COMPOSER_MAX_W: f32 = 800.;
 
 /// Side padding the page keeps around the column, matching the composer
@@ -32,8 +32,7 @@ pub(super) const PAGE_PAD_X: f32 = 16.;
 
 /// Share of the free space that sits *above* the centered composer. Slightly
 /// under half, because a box that is geometrically centered reads low: the
-/// eye measures from the top bar to the box's top edge, and the folder row
-/// and status bar under it belong to the same group.
+/// eye measures from the top bar to the box's top edge.
 pub(super) const CENTER_SHARE: f32 = 0.44;
 
 /// Set a flex weight on an element.
@@ -133,10 +132,10 @@ pub(super) fn slide_easing(progress: f32) -> f32 {
     1. - (1. - progress.clamp(0., 1.)).powi(3)
 }
 
-/// The folder row's collapse on send: its natural height and its ink, both
-/// `1 - progress`. It disappears at the end of the transition, when the status
-/// bar's Work-in chip has taken over the same question.
-pub(super) fn folder_row(progress: f32) -> (f32, f32) {
+/// The project picker's exit on send: the share of its width and its ink, both
+/// `1 - progress`. A session's project is fixed, so the picker leaves the
+/// context row as the composer docks.
+pub(super) fn project_chip(progress: f32) -> (f32, f32) {
     let remaining = 1. - progress.clamp(0.0, 1.0);
     (remaining, remaining)
 }
@@ -229,16 +228,16 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_row_and_transcript_cross_fade() {
-        let (height, ink) = folder_row(0.);
-        assert_eq!((height, ink), (1., 1.), "the row starts whole");
-        let (height, ink) = folder_row(1.);
-        assert_eq!((height, ink), (0., 0.), "and ends gone");
+    fn the_project_chip_and_transcript_cross_fade() {
+        let (width, ink) = project_chip(0.);
+        assert_eq!((width, ink), (1., 1.), "the picker starts whole");
+        let (width, ink) = project_chip(1.);
+        assert_eq!((width, ink), (0., 0.), "and ends gone");
         assert_eq!(transcript_ink(0.), 0.);
         assert_eq!(transcript_ink(1.), 1.);
         // Halfway, both are half — one crossfade, not two fades at different
         // speeds.
-        assert!((folder_row(0.5).1 - (0.5)).abs() < 1e-6);
+        assert!((project_chip(0.5).1 - (0.5)).abs() < 1e-6);
         assert!((transcript_ink(0.5) - 0.5).abs() < 1e-6);
     }
 

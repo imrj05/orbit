@@ -26,9 +26,10 @@ use crate::ui::button::{Button, ButtonVariant};
 use crate::composer::ComposerInput;
 use crate::highlight::{self, Lang, Token};
 use crate::theme::tokens::{ButtonSize, DynamicSpacing, IconSize, TextSize};
+use crate::theme::Tone;
 use crate::theme::{self, Theme, ThemeMode};
 use crate::ui::button::IconButton;
-use crate::ui::chip::{Badge, BadgeFill};
+use crate::ui::chip::{Badge};
 use crate::ui::list::virtual_list;
 use crate::ui::prelude::{
     empty_state, file_badge, file_glyph, icon, nerd_font_family,
@@ -1144,29 +1145,22 @@ impl FileViewer {
 
     /// Read-only lock for non-editable modes; autosave status for editable ones.
     fn status_chip(&self, theme: Theme, tab: &FileTab) -> AnyElement {
-        let (label, color) = if !tab.editable() {
-            (tr!("explorer.read_only"), theme.text_muted)
+        let (label, tone) = if !tab.editable() {
+            (tr!("explorer.read_only"), Tone::Neutral)
         } else if tab.conflict {
-            (tr!("explorer.changed_on_disk"), theme.warning)
+            (tr!("explorer.changed_on_disk"), Tone::Warning)
         } else {
             match &tab.save {
-                SaveState::Saved => (tr!("explorer.saved"), theme.text_muted),
-                SaveState::Unsaved => (tr!("explorer.unsaved"), theme.text_secondary),
-                SaveState::Saving => (tr!("explorer.saving"), theme.text_muted),
+                SaveState::Saved => (tr!("explorer.saved"), Tone::Neutral),
+                SaveState::Unsaved => (tr!("explorer.unsaved"), Tone::Neutral),
+                SaveState::Saving => (tr!("explorer.saving"), Tone::Neutral),
                 SaveState::Failed(error) => (
                     format!("{}: {error}", tr!("explorer.save_failed")),
-                    theme.warning,
+                    Tone::Warning,
                 ),
             }
         };
-        let badge = Badge::new(
-            label,
-            color,
-            BadgeFill::Framed {
-                face: theme.surface_elevated,
-                edge: theme.hairline(),
-            },
-        );
+        let badge = Badge::new(label, tone);
         let badge = if tab.editable() {
             badge
         } else {

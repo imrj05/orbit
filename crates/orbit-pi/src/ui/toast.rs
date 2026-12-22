@@ -30,9 +30,9 @@ use crate::ui::icon::icon;
 /// only the kinds that need attention take a status hue.
 pub(crate) fn kind_glyph(kind: ToastKind, theme: &Theme) -> (&'static str, gpui::Hsla) {
     match kind {
-        ToastKind::Info => ("icons/info.svg", theme.text_secondary),
+        ToastKind::Info => ("icons/info.svg", theme.text_muted),
         ToastKind::Success => ("icons/circle-check.svg", theme.success),
-        ToastKind::Warning => ("icons/alert-circle.svg", theme.warning),
+        ToastKind::Warning => ("icons/alert-triangle.svg", theme.warning),
         ToastKind::Error => ("icons/circle-x.svg", theme.error),
     }
 }
@@ -323,7 +323,7 @@ mod tests {
     fn only_kinds_that_need_attention_take_a_status_hue() {
         for id in ThemeId::ALL {
             let theme = Theme::for_id(id);
-            assert_eq!(kind_glyph(ToastKind::Info, &theme).1, theme.text_secondary);
+            assert_eq!(kind_glyph(ToastKind::Info, &theme).1, theme.text_muted);
             assert_eq!(kind_glyph(ToastKind::Success, &theme).1, theme.success);
             assert_eq!(kind_glyph(ToastKind::Warning, &theme).1, theme.warning);
             assert_eq!(kind_glyph(ToastKind::Error, &theme).1, theme.error);

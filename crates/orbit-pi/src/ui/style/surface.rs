@@ -179,7 +179,7 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
     /// delegation): the panel corner, frosted under the inspector rule
     /// ([`Theme::inspector_fill`]). It draws **no outline and no edge
     /// highlight**: the tint and the frost carry the shape (an opaque card
-    /// keeps the `overlay` plate), so a column of cards reads as one material
+    /// keeps the `overlay` plate, and Orbit Light a hairline), so a column of cards reads as one material
     /// instead of a stack of boxes. The 1px border is kept, transparent,
     /// because its channel carries the blur request and keeps a frosted and an
     /// opaque card the same size. `fill` comes from the caller through
@@ -189,6 +189,8 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
         let el = self.rounded(radius).border_1();
         let el = match theme.floating_glass_sigma() {
             Some(sigma) => el.border_color(gpui::backdrop_blur_marker(sigma)),
+            // Orbit Light's cards are white on white: only a line parts them.
+            None if theme.has_ink_states() => el.border_color(theme.border),
             None => el.border_color(gpui::transparent_black()),
         };
         el.bg(fill)
@@ -232,7 +234,8 @@ pub(crate) trait SurfaceExt: Styled + ParentElement + Sized {
     /// GPUI clips children to a rectangle, so a square fill under the curve
     /// would poke out past the card's corner.
     fn round_card_corners(self, theme: &Theme, corners: corners::CardCorners) -> Self {
-        let radius = inspector_inner_radius(theme);
+        let radius = crate::theme::tokens::workspace::RADIUS.px(theme)
+            - crate::theme::tokens::BORDER_WIDTH;
         let el = if corners.bottom_left {
             self.rounded_bl(radius)
         } else {
@@ -302,17 +305,16 @@ pub(crate) mod corners {
         pub bottom_right: bool,
     }
 
-    /// Who owns each bottom corner, from what is open. The right dock runs the
-    /// card's full height beside the chat column, so while it is open it owns
-    /// the bottom-right; the docked terminal is the last row of the chat
-    /// column, so it owns the bottom-left, and the bottom-right too when no
-    /// dock is beside it; the chat or page owns whatever is left. Opening or
-    /// closing a pane moves a hairline inside the card, never its outline.
+    /// Who owns each bottom corner, from what is open. The docked terminal is
+    /// the card's last row, under the chat and any dock, so it takes both.
+    /// Without it an open right dock owns the bottom-right, and the chat or
+    /// page owns whatever is left. Opening or closing a pane moves a hairline
+    /// inside the card, never its outline.
     pub(crate) fn card_corners(pane: CardPane, dock: bool, terminal: bool) -> CardCorners {
-        let bottom_right = if dock {
-            CardPane::Dock
-        } else if terminal {
+        let bottom_right = if terminal {
             CardPane::Terminal
+        } else if dock {
+            CardPane::Dock
         } else {
             CardPane::Main
         };
@@ -327,9 +329,19 @@ pub(crate) mod corners {
         }
     }
 
-    /// The corners an open right dock rounds, whatever else is open.
+    thread_local! {
+        /// Whether the terminal strip is docked under the panes this frame. The
+        /// docks are separate views, so the app records it before they render.
+        static TERMINAL_DOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    pub(crate) fn set_terminal_docked(docked: bool) {
+        TERMINAL_DOCKED.set(docked);
+    }
+
+    /// The corners an open right dock rounds.
     pub(crate) fn dock() -> CardCorners {
-        card_corners(CardPane::Dock, true, false)
+        card_corners(CardPane::Dock, true, TERMINAL_DOCKED.get())
     }
 
     #[cfg(test)]
@@ -373,14 +385,14 @@ pub(crate) mod corners {
             assert_eq!(card_corners(CardPane::Main, false, true), CardCorners::default());
         }
 
-        /// A dock opened over an open terminal takes the bottom-right back,
-        /// and the strip keeps only the bottom-left.
+        /// The strip runs under the dock, so it keeps both corners.
         #[test]
-        fn opening_a_dock_over_the_strip_takes_the_bottom_right() {
+        fn a_dock_over_the_strip_rounds_nothing() {
             assert_eq!(
                 card_corners(CardPane::Terminal, true, true),
-                CardCorners { bottom_left: true, bottom_right: false }
+                CardCorners { bottom_left: true, bottom_right: true }
             );
+            assert_eq!(card_corners(CardPane::Dock, true, true), CardCorners::default());
             assert_eq!(dock(), CardCorners { bottom_left: false, bottom_right: true });
             assert_eq!(
                 card_corners(CardPane::Main, true, false),
@@ -388,7 +400,6 @@ pub(crate) mod corners {
             );
         }
 
-        /// The dock never reaches the left edge, whatever is open.
         #[test]
         fn the_dock_never_owns_the_bottom_left() {
             for terminal in [false, true] {
@@ -527,12 +538,13 @@ mod tests {
         }
     }
 
-    /// A transcript inspector card draws no outline in any mode: frosted, its
-    /// border channel only carries the blur request; opaque, the 1px border is
-    /// transparent so the card keeps its size. No visible hairline either way.
+    /// A frosted inspector card draws no outline: its border channel only
+    /// carries the blur request. Opaque, the 1px border is transparent so the
+    /// card keeps its size, except in the Orbit pair, whose light cards are
+    /// white on white and need the line.
     #[test]
-    fn inspector_cards_draw_no_outline() {
-        for base in [Theme::dark(), Theme::light()] {
+    fn only_the_orbit_pair_outlines_an_opaque_inspector_card() {
+        for base in [Theme::dark(), Theme::light(), Theme::for_id(crate::theme::ThemeId::OrbitAzureLight)] {
             for (active, glass) in [(false, false), (true, false), (true, true)] {
                 let theme = base.with_wallpaper(treatment(active, true, glass));
                 let mut card = div().inspector_card(&theme, theme.overlay);
@@ -541,9 +553,9 @@ mod tests {
                     Some(sigma) => {
                         assert_eq!(edge, Some(gpui::backdrop_blur_marker(sigma)))
                     }
+                    None if theme.has_ink_states() => assert_eq!(edge, Some(theme.border)),
                     None => assert_eq!(edge, Some(gpui::transparent_black())),
                 }
-                assert_ne!(edge, Some(theme.hairline()), "no hairline outline");
             }
         }
     }
@@ -562,20 +574,17 @@ mod tests {
             let start = source.find(root).expect("page root");
             let body = &source[start..start + 900];
             assert!(!body.contains(".bg(theme.background)"), "{name} page root is opaque");
-            assert!(
-                source.contains(".bg(theme.panel_fill(theme.surface))\n            .frosted_pane(&theme.for_page())"),
-                "{name} list column is the Settings nav's twin"
-            );
-            // The column reaches the card's left corners; GPUI clips the card
-            // to a rectangle, so the column must round them itself.
-            let (_, after) = source
-                .split_once(".frosted_pane(&theme.for_page())")
-                .expect("list column");
-            assert!(
-                after[..600].contains(".rounded_l(crate::ui::style::surface::inspector_inner_radius(&theme))"),
-                "{name} list column rounds the card's left corners"
+            // The list and its detail are two cards on the canvas, each with
+            // the one Settings card's corners and glass-aware fill.
+            assert_eq!(
+                source.matches("settings_pane(div(), &theme)").count(),
+                2,
+                "{name} is a list card beside a detail card"
             );
         }
+        let settings = include_str!("../../app/settings.rs");
+        let pane = &settings[settings.find("fn settings_pane(").expect("settings pane")..];
+        assert!(pane[..400].contains(".bg(theme.card_canvas())"));
         let view = include_str!("../../app/view.rs");
         assert!(view.contains(".pane_sticky_frost(&theme, theme.surface)"));
         let usage = include_str!("../../usage/view.rs");

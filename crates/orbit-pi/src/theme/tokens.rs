@@ -61,13 +61,17 @@ impl Theme {
 /// Orbit's corner scale, in pixels. Fixed: there is no user rounding setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Radius {
-    /// 4px.
+    /// 4px — keycaps, checkboxes and other small marks.
     Small,
-    /// 6px — compact buttons and list items.
+    /// 6px — badges and buttons too short for the control corner.
+    Compact,
+    /// 8px — list items, tabs and the choices inside a control.
     Medium,
-    /// 8px — standard buttons and input fields.
+    /// 10px — buttons and input fields.
     Large,
-    /// 12px — panels and elevated surfaces.
+    /// 14px — cards and alerts.
+    Card,
+    /// 16px — menus, dialogs and the composer.
     XLarge,
     /// 9999px — pills and discs.
     Full,
@@ -81,9 +85,11 @@ impl Radius {
         match self {
             Self::Full => px(9999.),
             Self::Small => px(4.),
-            Self::Medium => px(6.),
-            Self::Large => px(8.),
-            Self::XLarge => px(12.),
+            Self::Compact => px(6.),
+            Self::Medium => px(8.),
+            Self::Large => px(10.),
+            Self::Card => px(14.),
+            Self::XLarge => px(16.),
         }
     }
 }
@@ -159,9 +165,12 @@ impl DynamicSpacing {
 /// scale).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum TextSize {
-    /// 14px — regular UI text.
+    /// 13px — regular UI text. Text meant for reading (answers, the composer)
+    /// takes [`Self::Reading`].
     #[default]
     Default,
+    /// 14px — text meant for reading: messages and answers.
+    Reading,
     /// 16px.
     Large,
     /// 12px.
@@ -174,7 +183,8 @@ impl TextSize {
     pub fn px(self, theme: &Theme) -> Pixels {
         match self {
             Self::Large => theme.ui_px(16.),
-            Self::Default => theme.ui_px(14.),
+            Self::Reading => theme.ui_px(14.),
+            Self::Default => theme.ui_px(13.),
             Self::Small => theme.ui_px(12.),
             Self::XSmall => theme.ui_px(11.),
         }
@@ -190,7 +200,7 @@ pub enum HeadlineSize {
     /// ~18px.
     #[default]
     Medium,
-    /// ~20px.
+    /// 20px.
     Large,
 }
 
@@ -199,7 +209,7 @@ impl HeadlineSize {
         match self {
             Self::Small => 1.0,
             Self::Medium => 1.125,
-            Self::Large => 1.27,
+            Self::Large => 1.25,
         }
     }
 
@@ -207,10 +217,12 @@ impl HeadlineSize {
         theme.rems(self.rems())
     }
 
-    /// Zed gives every headline `rems(1.6)` — an absolute 25.6px at the
-    /// default size, not a 1.6× multiplier.
+    /// 24px under a section title, 28px under a page title.
     pub fn line_height(self, theme: &Theme) -> Pixels {
-        theme.rems(1.6)
+        theme.rems(match self {
+            Self::Small | Self::Medium => 1.5,
+            Self::Large => 1.75,
+        })
     }
 }
 
@@ -289,7 +301,7 @@ pub enum ButtonSize {
     Large,
     /// 28px.
     Medium,
-    /// 22px.
+    /// 24px — the smallest a control people aim at should be.
     #[default]
     Default,
     /// 18px.
@@ -303,16 +315,25 @@ impl ButtonSize {
         match self {
             Self::Large => theme.ui_px(32.),
             Self::Medium => theme.ui_px(28.),
-            Self::Default => theme.ui_px(22.),
+            Self::Default => theme.ui_px(24.),
             Self::Compact => theme.ui_px(18.),
             Self::None => theme.ui_px(16.),
         }
     }
 
+    /// How far a dense frame's pointer target reaches past it on each side,
+    /// to make the 24px a control people aim at should be.
+    pub fn target_spill(self, theme: &Theme) -> Pixels {
+        ((Self::Default.height(theme) - self.height(theme)) / 2.).max(px(0.))
+    }
+
     pub fn padding_x(self, theme: &Theme) -> Pixels {
         match self {
-            Self::Large | Self::Medium => DynamicSpacing::Base08.px(theme),
-            Self::Default | Self::Compact => DynamicSpacing::Base04.px(theme),
+            Self::Large | Self::Medium => {
+                DynamicSpacing::Base04.px(theme) + DynamicSpacing::Base06.px(theme)
+            }
+            Self::Default => DynamicSpacing::Base08.px(theme),
+            Self::Compact => DynamicSpacing::Base04.px(theme),
             // Zed's `px_px()`: one unscaled pixel.
             Self::None => px(1.),
         }
@@ -323,7 +344,7 @@ impl ButtonSize {
     /// through, so icon buttons, labeled buttons, and chips share one scale
     /// instead of each surface picking its own glyph size.
     ///
-    /// Every full-size frame (`Default` 22px, `Medium` 28px, `Large` 32px) draws
+    /// Every full-size frame (`Default` 24px, `Medium` 28px, `Large` 32px) draws
     /// the standard 16px icon. Only frames too short for it step down:
     /// `Compact` 18px → XSmall 14px and `None` 16px → Indicator 12px. A chevron or other disclosure glyph inside
     /// a button is not its icon: those take `IconSize::XSmall` (see the fold
@@ -343,18 +364,36 @@ pub mod button {
 
     /// Between a button's icon and its label.
     pub fn gap(theme: &Theme) -> Pixels {
-        DynamicSpacing::Base04.px(theme)
+        DynamicSpacing::Base06.px(theme)
+    }
+
+    /// The icon beside a label: a step under the 16px an icon button draws,
+    /// so the label leads.
+    pub fn icon_size(size: ButtonSize) -> IconSize {
+        match size {
+            ButtonSize::None => IconSize::Indicator,
+            _ => IconSize::XSmall,
+        }
+    }
+
+    /// Per corner for an icon button, a picker or a segment: the corner of a
+    /// row, one step tighter than a labelled button.
+    pub fn icon_radius(size: ButtonSize) -> Radius {
+        match size {
+            ButtonSize::Compact | ButtonSize::None => Radius::Compact,
+            _ => Radius::Medium,
+        }
     }
 
     /// Per corner for a full-size button. Compact frames take
-    /// [`Radius::Medium`] instead — see [`radius`].
+    /// [`Radius::Compact`] instead — see [`radius`].
     pub const RADIUS: Radius = Radius::Large;
 
     /// Per corner by frame size: compact controls read tighter than the
     /// normal button scale, whose corners match every other control's.
     pub fn radius(size: ButtonSize) -> Radius {
         match size {
-            ButtonSize::Compact | ButtonSize::None => Radius::Medium,
+            ButtonSize::Compact | ButtonSize::None => Radius::Compact,
             _ => Radius::Large,
         }
     }
@@ -364,8 +403,8 @@ pub mod button {
     /// convention by size so a label always fits its button.
     pub fn label_size(size: ButtonSize) -> TextSize {
         match size {
-            ButtonSize::Large | ButtonSize::Medium => TextSize::Default,
-            ButtonSize::Default | ButtonSize::Compact | ButtonSize::None => TextSize::Small,
+            ButtonSize::Large | ButtonSize::Medium | ButtonSize::Default => TextSize::Default,
+            ButtonSize::Compact | ButtonSize::None => TextSize::Small,
         }
     }
 }
@@ -404,7 +443,7 @@ pub mod list_item {
 
     /// Inner horizontal padding.
     pub fn padding_x(theme: &Theme) -> Pixels {
-        DynamicSpacing::Base06.px(theme)
+        DynamicSpacing::Base08.px(theme)
     }
 
     /// Outer horizontal inset of an `.inset(true)` item (every menu entry).
@@ -429,6 +468,14 @@ pub mod panel {
     use super::*;
 
     /// Standard panel/card corner: 12px, shared by all palettes.
+    pub const RADIUS: Radius = Radius::Card;
+}
+
+/// The one card the window's content sits in, beside the bare sidebar.
+pub mod workspace {
+    use super::*;
+
+    /// 16px: a step over the cards inside it, so the corners stay concentric.
     pub const RADIUS: Radius = Radius::XLarge;
 }
 
@@ -443,7 +490,7 @@ pub mod list {
 
     /// Above and below a 1px separator.
     pub fn separator_margin_y(theme: &Theme) -> Pixels {
-        DynamicSpacing::Base06.px(theme)
+        DynamicSpacing::Base04.px(theme)
     }
 
     /// A `ListSubHeader`'s label row (`h_5`).
@@ -476,11 +523,6 @@ pub mod list {
 pub mod picker {
     use super::*;
 
-    /// `DEFAULT_MODAL_WIDTH`: 34rem.
-    pub fn default_width(theme: &Theme) -> Pixels {
-        theme.rems(34.)
-    }
-
     /// `DEFAULT_MODAL_MAX_HEIGHT`: 24rem.
     pub fn default_max_height(theme: &Theme) -> Pixels {
         theme.rems(24.)
@@ -493,7 +535,7 @@ pub mod picker {
 
     /// The search row's horizontal padding (`px_2p5`).
     pub fn search_padding_x(theme: &Theme) -> Pixels {
-        theme.rems(0.625)
+        list_item::inset(theme) + list_item::padding_x(theme)
     }
 
     /// A compact picker anchored to a small control (the "Work in" chip):
@@ -584,9 +626,9 @@ pub mod context_menu {
     /// Default entry icon.
     pub const ICON: IconSize = IconSize::Medium;
 
-    /// Between an entry's icon and its label (`gap_1p5`).
+    /// Between an entry's icon and its label.
     pub fn icon_gap(theme: &Theme) -> Pixels {
-        theme.rems(0.375)
+        theme.rems(0.5)
     }
 
     /// Before an entry's keybinding (`ml_4`).
@@ -594,10 +636,11 @@ pub mod context_menu {
         theme.rems(1.)
     }
 
-    /// One entry: a Comfortable line of Default text in a dense list item —
-    /// 23px at the default size.
+    /// One entry: 28px, and never less than its own line of text.
     pub fn entry_height(theme: &Theme) -> Pixels {
-        ListItemSpacing::Dense.row_height(LINE_HEIGHT.resolve(TEXT.px(theme)), theme)
+        ListItemSpacing::Dense
+            .row_height(LINE_HEIGHT.resolve(TEXT.px(theme)), theme)
+            .max(ButtonSize::Medium.height(theme))
     }
 }
 
@@ -608,15 +651,13 @@ pub mod toast {
     use super::*;
 
     /// One width keeps every toast in a stack aligned to the same edge.
-    pub const WIDTH: Pixels = px(360.);
-    pub const BADGE_RADIUS: Radius = Radius::Small;
+    pub const WIDTH: Pixels = px(340.);
+    pub const BADGE_RADIUS: Radius = Radius::Compact;
     pub const ENTER: Duration = Motion::Interaction.nominal();
     /// How far a card rises into place as it arrives.
     pub const ENTER_RISE: Pixels = px(12.);
     pub const TITLE: TextSize = TextSize::Default;
-    /// A card's description: the title's size in muted ink, so the two read
-    /// as one statement rather than a heading over fine print.
-    pub const DESCRIPTION: TextSize = TextSize::Default;
+    pub const DESCRIPTION: TextSize = TextSize::Small;
     pub const BODY: TextSize = TextSize::Small;
     /// The kind glyph sits inline with the text, not on a tinted tile.
     pub const ICON: IconSize = IconSize::Medium;
@@ -633,7 +674,7 @@ pub mod toast {
     }
 
     pub fn surface<E: Styled + ParentElement>(element: E, theme: &Theme) -> E {
-        element.elevation_2(theme)
+        element.elevation_2_rounded(theme, Radius::Large)
     }
 
     pub fn stack_inset(theme: &Theme) -> Pixels {
@@ -645,7 +686,7 @@ pub mod toast {
     }
 
     pub fn padding(theme: &Theme) -> Pixels {
-        DynamicSpacing::Base16.px(theme)
+        DynamicSpacing::Base12.px(theme)
     }
 
     pub fn content_gap(theme: &Theme) -> Pixels {
@@ -653,7 +694,7 @@ pub mod toast {
     }
 
     pub fn title_body_gap(theme: &Theme) -> Pixels {
-        DynamicSpacing::Base04.px(theme)
+        DynamicSpacing::Base02.px(theme)
     }
 
     pub fn header_gap(theme: &Theme) -> Pixels {
@@ -703,21 +744,21 @@ pub mod toast {
 pub mod modal {
     use super::*;
 
-    /// A modal is softer than a popover: the panel corner plus 4px.
+    /// A modal shares the floating corner with menus and popovers.
     pub fn radius(theme: &Theme) -> Pixels {
-        panel::RADIUS.px(theme) + px(4.)
+        Radius::XLarge.px(theme)
     }
 
     pub fn header_padding_x(theme: &Theme) -> Pixels {
-        DynamicSpacing::Base12.px(theme)
+        DynamicSpacing::Base20.px(theme)
     }
 
     pub fn header_padding_top(theme: &Theme) -> Pixels {
-        DynamicSpacing::Base08.px(theme)
+        DynamicSpacing::Base16.px(theme)
     }
 
     pub fn header_padding_bottom(theme: &Theme) -> Pixels {
-        DynamicSpacing::Base04.px(theme)
+        DynamicSpacing::Base12.px(theme)
     }
 
     /// Between the header's back button, headline column, and dismiss button.
@@ -728,14 +769,9 @@ pub mod modal {
     /// The header's headline (drawn muted in Zed).
     pub const HEADLINE: HeadlineSize = HeadlineSize::Small;
 
-    /// A section's horizontal padding: Base12 when contained, otherwise
-    /// Base06 + Base06 (the same 12px at Default density).
-    pub fn section_padding_x(theme: &Theme, contained: bool) -> Pixels {
-        if contained {
-            DynamicSpacing::Base12.px(theme)
-        } else {
-            DynamicSpacing::Base06.px(theme) * 2.
-        }
+    /// A section's horizontal padding, in line with the header and footer.
+    pub fn section_padding_x(theme: &Theme) -> Pixels {
+        header_padding_x(theme)
     }
 
     /// Below a section's content (`pb_2`).
@@ -743,14 +779,14 @@ pub mod modal {
         theme.rems(0.5)
     }
 
-    /// All four sides of the footer, which carries a 1px top border.
-    pub fn footer_padding(theme: &Theme) -> Pixels {
-        DynamicSpacing::Base08.px(theme)
+    /// Above and below the footer's actions.
+    pub fn footer_padding_y(theme: &Theme) -> Pixels {
+        DynamicSpacing::Base12.px(theme)
     }
 
-    /// Between the footer's start and end slots (`gap_1`).
+    /// Between the footer's actions.
     pub fn footer_gap(theme: &Theme) -> Pixels {
-        theme.rems(0.25)
+        theme.rems(0.5)
     }
 }
 
@@ -785,7 +821,9 @@ pub mod tooltip {
         theme.rems(18.)
     }
 
-    pub const TEXT: TextSize = TextSize::Default;
+    pub const TEXT: TextSize = TextSize::Small;
+
+    pub const RADIUS: Radius = Radius::Medium;
 
     /// The optional muted line under the title.
     pub const META_TEXT: TextSize = TextSize::Small;
@@ -802,29 +840,30 @@ pub mod input {
         theme.rems(2.)
     }
 
-    /// `px_2`.
     pub fn padding_x(theme: &Theme) -> Pixels {
-        theme.rems(0.5)
+        theme.rems(0.75)
     }
 
-    /// `py_1p5`.
     pub fn padding_y(theme: &Theme) -> Pixels {
-        theme.rems(0.375)
+        theme.rems(0.25)
     }
 
-    /// Between the label and the field, and between a start icon and the
-    /// text (`gap_1`).
+    /// Between a start icon and the text.
     pub fn gap(theme: &Theme) -> Pixels {
         theme.rems(0.25)
     }
 
+    /// Between a field, its label and the line under it.
+    pub fn label_gap(theme: &Theme) -> Pixels {
+        theme.rems(0.5)
+    }
+
     pub const RADIUS: Radius = Radius::Large;
-    pub const LABEL: TextSize = TextSize::Small;
+    pub const LABEL: TextSize = TextSize::Default;
     pub const ICON: IconSize = IconSize::Medium;
 
     /// The chat composer has its own fixed corner, independent of UI rounding:
-    /// 16px, a step rounder than the 12px panel it floats in, so the field
-    /// reads as the softest object in the card rather than another panel.
+    /// 16px, the floating corner.
     pub fn composer_radius(_theme: &Theme) -> Pixels {
         px(16.)
     }
@@ -847,10 +886,10 @@ impl ElevationIndex {
     pub fn shadow(self, theme: &Theme) -> Vec<BoxShadow> {
         let dark = theme.mode == crate::theme::ThemeMode::Dark;
         let ambient = match self {
-            Self::ElevatedSurface => drop_shadow(8., 20., 0.10),
-            Self::ModalSurface => drop_shadow(20., 40., if dark { 0.20 } else { 0.10 }),
+            Self::ElevatedSurface => drop_shadow(10., 15., if dark { 0.25 } else { 0.06 }),
+            Self::ModalSurface => drop_shadow(20., 40., if dark { 0.35 } else { 0.08 }),
         };
-        vec![ambient, drop_shadow(1., 3., if dark { 0.12 } else { 0.06 })]
+        vec![ambient, theme.inner_edge()]
     }
 }
 
@@ -880,6 +919,18 @@ pub trait StyledExt: Styled + ParentElement + Sized {
     /// Popovers, menus, tooltips, palettes, notifications.
     fn elevation_2(self, theme: &Theme) -> Self {
         elevated(self, theme, ElevationIndex::ElevatedSurface, true)
+    }
+
+    /// [`Self::elevation_2`] with a tighter corner, for a small floating
+    /// surface: a tooltip, a toast.
+    fn elevation_2_rounded(self, theme: &Theme, radius: Radius) -> Self {
+        elevated_with(
+            self,
+            theme,
+            ElevationIndex::ElevatedSurface,
+            radius.px(theme),
+            true,
+        )
     }
 
     fn elevation_2_borderless(self, theme: &Theme) -> Self {
@@ -936,8 +987,6 @@ pub enum InteractionState {
     Hover,
     /// The pointer or space bar is held down.
     Pressed,
-    /// Present but not operable.
-    Disabled,
     /// Not a state: the translucent treatment a control takes when it floats
     /// over the wallpaper. Ink at low alpha, so the surface behind it stays
     /// visible. Painted by `Lift::glass`.
@@ -958,29 +1007,14 @@ impl InteractionState {
         match self {
             Self::Hover => Some(theme.hover_wash()),
             Self::Pressed => Some(theme.pressed_wash()),
-            Self::Disabled | Self::Glass => Some(theme.overlay),
-        }
-    }
-
-    /// The frame around the control.
-    ///
-    /// `Disabled` gets the quiet hairline so a disabled field still reads as
-    /// a field, and every other state keeps whatever border its role defines.
-    /// There is no focus ring.
-    pub fn border(self, theme: &Theme) -> Option<Hsla> {
-        match self {
-            Self::Disabled => Some(theme.hairline_subtle()),
-            _ => None,
+            Self::Glass => Some(theme.overlay),
         }
     }
 
     /// The ink for a label or icon in a button, chip, or field — controls
     /// that already carry primary ink at rest.
     pub fn control_ink(self, theme: &Theme) -> Hsla {
-        match self {
-            Self::Disabled => theme.text_disabled,
-            _ => theme.foreground(),
-        }
+        theme.foreground()
     }
 
     /// The translucent hover wash for glass controls.
@@ -996,9 +1030,19 @@ fn elevated<E: Styled + ParentElement>(
     bordered: bool,
 ) -> E {
     let radius = match index {
-        ElevationIndex::ElevatedSurface => panel::RADIUS.px(theme),
+        ElevationIndex::ElevatedSurface => Radius::XLarge.px(theme),
         ElevationIndex::ModalSurface => modal::radius(theme),
     };
+    elevated_with(el, theme, index, radius, bordered)
+}
+
+fn elevated_with<E: Styled + ParentElement>(
+    el: E,
+    theme: &Theme,
+    index: ElevationIndex,
+    radius: Pixels,
+    bordered: bool,
+) -> E {
     // Every elevation floats, and floating layers frost over a wallpaper and,
     // in dark palettes, over the workbench itself (`floating_glass_sigma`).
     // Zed's `elevated_surface_background` is Orbit's `surface_elevated`.
@@ -1025,7 +1069,7 @@ fn elevated<E: Styled + ParentElement>(
 /// blur request, so its border colour is spoken for.
 pub(crate) fn frosted_edge(color: Hsla, radius: Pixels) -> impl IntoElement {
     // The visible frame of a frosted surface — the composer, a popover, a
-    // dialog — is the same sub-pixel line as a plain card's: `FRAME_WIDTH`.
+    // dialog — is the same line as a plain card's: `FRAME_WIDTH`.
     div()
         .absolute()
         .inset_0()
@@ -1034,19 +1078,16 @@ pub(crate) fn frosted_edge(color: Hsla, radius: Pixels) -> impl IntoElement {
         .border_color(color)
 }
 
-/// The frame width of a card, button, input or composer, in logical pixels.
-///
-/// A fifth of a pixel is 0.4 device pixels at 2× — below one physical pixel, so
-/// the quad shader paints it as partial coverage rather than a whole-pixel line.
-/// That needs Orbit's gpui patch in `vendor/gpui/src/window.rs`
-/// (`snap_border_widths`): upstream clamps every non-zero stroke up to one
-/// device pixel, which is why 0.2pt and 0.5pt used to draw the same line. Layout
-/// still snaps to device pixels, so only the painted ring goes sub-pixel.
-/// [`BORDER_WIDTH`] keeps the 1px channel that region seams, pane edges and blur
-/// requests use.
-pub const FRAME_WIDTH: Pixels = px(0.2);
+/// The frame width of a card, button, input or composer: one full pixel, drawn
+/// in ink faint enough that the line stays quiet. It takes part in layout like
+/// any border.
+pub const FRAME_WIDTH: Pixels = BORDER_WIDTH;
 
-/// A sub-pixel frame at the ink the caller gives it. A symmetric border, so a
+/// Line height of a one-line label inside a control. Inter's ascent plus
+/// descent is 1.21 of its size, so a tighter box cuts the tail off a "g".
+pub const LABEL_LINE_HEIGHT: f32 = 1.25;
+
+/// A frame at the ink the caller gives it. A symmetric border, so a
 /// centred label does not move.
 pub(crate) trait FrameExt: Styled + Sized {
     fn frame_half(self, color: Hsla) -> Self {
@@ -1273,9 +1314,11 @@ mod tests {
     fn the_corner_scale_is_fixed() {
         for theme in [Theme::dark(), theme_with(20., 120)] {
             assert_eq!(Radius::Small.px(&theme), px(4.));
-            assert_eq!(Radius::Medium.px(&theme), px(6.));
-            assert_eq!(Radius::Large.px(&theme), px(8.));
-            assert_eq!(Radius::XLarge.px(&theme), px(12.));
+            assert_eq!(Radius::Compact.px(&theme), px(6.));
+            assert_eq!(Radius::Medium.px(&theme), px(8.));
+            assert_eq!(Radius::Large.px(&theme), px(10.));
+            assert_eq!(Radius::Card.px(&theme), px(14.));
+            assert_eq!(Radius::XLarge.px(&theme), px(16.));
             assert_eq!(Radius::Full.px(&theme), px(9999.));
         }
     }
@@ -1322,15 +1365,19 @@ mod tests {
             assert!(close(spacing.px(&theme), px), "{spacing:?}");
         }
         assert!(close(TextSize::Large.px(&theme), 16.));
-        assert!(close(TextSize::Default.px(&theme), 14.));
+        assert!(close(TextSize::Reading.px(&theme), 14.));
+        assert!(close(TextSize::Default.px(&theme), 13.));
         assert!(close(TextSize::Small.px(&theme), 12.));
         assert!(close(TextSize::XSmall.px(&theme), 11.));
-        assert!(close(ButtonSize::Default.height(&theme), 22.));
+        assert!(close(ButtonSize::Default.height(&theme), 24.));
         assert!(close(ButtonSize::Medium.height(&theme), 28.));
         assert!(close(Radius::Small.px(&theme), 4.));
-        assert!(close(Radius::Large.px(&theme), 8.));
+        assert!(close(Radius::Large.px(&theme), 10.));
         assert!(close(tooltip::max_width(&theme), 288.));
         assert!(close(HeadlineSize::Small.px(&theme), 16.));
+        assert!(close(HeadlineSize::Small.line_height(&theme), 24.));
+        assert!(close(HeadlineSize::Large.px(&theme), 20.));
+        assert!(close(HeadlineSize::Large.line_height(&theme), 28.));
     }
 
     #[test]
@@ -1366,7 +1413,7 @@ mod tests {
         let theme = theme_with(16., 100);
         let scale = 16. / 14.;
         assert!(close(DynamicSpacing::Base08.px(&theme), 8. * scale));
-        assert!(close(TextSize::Default.px(&theme), 14. * scale));
+        assert!(close(TextSize::Default.px(&theme), 13. * scale));
         assert!(close(IconSize::Medium.px(&theme), 16. * scale));
         assert!(close(theme.rems(1.), 16. * scale));
         // Fixed-px tokens do not move.
@@ -1376,17 +1423,17 @@ mod tests {
     #[test]
     fn button_padding_follows_size() {
         let theme = default_theme();
-        assert!(close(ButtonSize::Large.padding_x(&theme), 8.));
-        assert!(close(ButtonSize::Default.padding_x(&theme), 4.));
+        assert!(close(ButtonSize::Large.padding_x(&theme), 10.));
+        assert!(close(ButtonSize::Default.padding_x(&theme), 8.));
         assert_eq!(ButtonSize::None.padding_x(&theme), px(1.));
     }
 
     #[test]
     fn panel_and_composer_radii_are_semantic() {
         let theme = default_theme();
-        assert!(close(panel::RADIUS.px(&theme), 12.));
+        assert!(close(panel::RADIUS.px(&theme), 14.));
         assert!(close(modal::radius(&theme), 16.));
-        assert!(close(input::RADIUS.px(&theme), 8.));
+        assert!(close(input::RADIUS.px(&theme), 10.));
         assert_eq!(input::composer_radius(&theme), px(16.));
         assert_eq!(list_item::RADIUS, Radius::Medium);
     }
@@ -1437,19 +1484,20 @@ mod tests {
         for id in crate::theme::ThemeId::ALL {
             let theme = Theme::for_id(id);
             assert!(close(Radius::Small.px(&theme), 4.), "{id:?}");
-            assert!(close(Radius::Medium.px(&theme), 6.), "{id:?}");
-            assert!(close(Radius::Large.px(&theme), 8.), "{id:?}");
-            assert!(close(Radius::XLarge.px(&theme), 12.), "{id:?}");
+            assert!(close(Radius::Medium.px(&theme), 8.), "{id:?}");
+            assert!(close(Radius::Large.px(&theme), 10.), "{id:?}");
+            assert!(close(Radius::Card.px(&theme), 14.), "{id:?}");
+            assert!(close(Radius::XLarge.px(&theme), 16.), "{id:?}");
             assert!(close(TextSize::XSmall.px(&theme), 11.), "{id:?}");
             assert_eq!(
                 ElevationIndex::ElevatedSurface.shadow(&theme).len(),
                 2,
-                "{id:?}: ambient and contact popover shadows"
+                "{id:?}: a drop shadow and an inner edge"
             );
             assert_eq!(
                 ElevationIndex::ModalSurface.shadow(&theme).len(),
                 2,
-                "{id:?}: ambient and contact modal shadows"
+                "{id:?}: a drop shadow and an inner edge"
             );
         }
     }
@@ -1469,27 +1517,26 @@ mod tests {
     }
 
     #[test]
-    fn menu_entries_are_one_comfortable_line_tall() {
+    fn menu_entries_are_a_button_tall_and_never_shorter_than_their_line() {
         let theme = default_theme();
-        // 14px × 1.618 = 22.65, rounded by GPUI to 23.
-        assert!(close(context_menu::entry_height(&theme), 23.));
+        assert!(close(context_menu::entry_height(&theme), 28.));
         let line = px(20.);
         assert_eq!(ListItemSpacing::Dense.row_height(line, &theme), px(20.));
         assert!(close(ListItemSpacing::Sparse.row_height(line, &theme), 28.));
     }
 
     /// A two-line row stacks its title and caption on the Standard leading,
-    /// so the caption reads as the title's own: the pair is 18 + 16px at the
-    /// default size (GPUI rounds line boxes), where Comfortable's 23 + 19px put
-    /// about 8px of air between them. A one-line row keeps its Comfortable 31px.
+    /// so the caption reads as the title's own: the pair is 17 + 16px at the
+    /// default size (GPUI rounds line boxes), where Comfortable's 21 + 19px put
+    /// about 7px of air between them. A one-line row keeps its Comfortable 29px.
     #[test]
     fn two_line_rows_stack_on_the_standard_leading() {
         let theme = default_theme();
         assert_eq!(picker::STACK_LEADING, BufferLineHeight::Standard);
-        assert!(close(picker::stack_line_height(picker::TEXT, &theme), 18.));
+        assert!(close(picker::stack_line_height(picker::TEXT, &theme), 17.));
         assert!(close(picker::stack_line_height(picker::SECONDARY_TEXT, &theme), 16.));
-        assert!(close(picker::two_line_entry_height(&theme), 42.));
-        assert!(close(picker::entry_height(&theme), 31.));
+        assert!(close(picker::two_line_entry_height(&theme), 41.));
+        assert!(close(picker::entry_height(&theme), 29.));
         // Still clearly taller than a one-line row, and shorter than two of them.
         assert!(picker::two_line_entry_height(&theme) > picker::entry_height(&theme));
     }
@@ -1501,8 +1548,8 @@ mod tests {
         for theme in [dark, light] {
             let elevated = ElevationIndex::ElevatedSurface.shadow(&theme);
             assert_eq!(elevated.len(), 2);
-            assert_eq!(elevated[0].offset, point(px(0.), px(8.)));
-            assert_eq!(elevated[0].blur_radius, px(20.));
+            assert_eq!(elevated[0].offset, point(px(0.), px(10.)));
+            assert_eq!(elevated[0].blur_radius, px(15.));
 
             let modal = ElevationIndex::ModalSurface.shadow(&theme);
             assert_eq!(modal.len(), 2);
@@ -1511,13 +1558,14 @@ mod tests {
 
             for layers in [&elevated, &modal] {
                 assert!(layers[1].blur_radius < layers[0].blur_radius);
-                assert!(layers[1].offset.y < layers[0].offset.y);
+                assert!(layers[1].inset, "the second layer is the inner edge");
+                assert_eq!(layers[1].blur_radius, px(0.));
             }
             for shadow in elevated.iter().chain(&modal) {
                 assert_eq!(shadow.spread_radius, px(0.));
                 assert_eq!(shadow.offset.x, px(0.));
                 assert!(
-                    shadow.color.a <= 0.24,
+                    shadow.color.a <= 0.35,
                     "floating shadows remain translucent"
                 );
             }
@@ -1638,32 +1686,6 @@ mod tests {
                     "{id:?}: selected and pressed are one colour"
                 );
             }
-        }
-    }
-
-    #[test]
-    fn only_disabled_paints_the_hairline() {
-        let theme = Theme::dark();
-        assert_eq!(
-            InteractionState::Disabled.border(&theme),
-            Some(theme.hairline_subtle())
-        );
-        for state in [InteractionState::Hover, InteractionState::Pressed] {
-            assert_eq!(state.border(&theme), None, "{state:?} draws no frame");
-        }
-    }
-
-    #[test]
-    fn disabled_ink_is_its_own_role() {
-        for theme in [Theme::dark(), Theme::light()] {
-            assert_eq!(
-                InteractionState::Disabled.control_ink(&theme),
-                theme.text_disabled
-            );
-            assert_eq!(
-                InteractionState::Hover.control_ink(&theme),
-                theme.text_primary
-            );
         }
     }
 }

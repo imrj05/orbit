@@ -6,15 +6,14 @@
 //! to move the window. This module owns only how that chrome looks.
 
 use gpui::{
-    div, linear_color_stop, linear_gradient, point, px, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Refineable, Styled,
+    div, px, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Styled,
 };
 
 use crate::motion::Hover;
 use crate::motion::{Lift, LiftExt, Lifted};
 use crate::platform::WindowCommand;
 use crate::theme::{
-    tokens::{button, IconSize},
+    tokens::{button, ButtonSize, IconSize},
     Theme,
 };
 use crate::ui::icon::{icon, BUTTON_GROUP};
@@ -30,66 +29,29 @@ use crate::ui::style::control::TipExt;
 /// (`view::TITLEBAR_CONTROLS_W`).
 pub(crate) const HEADER_CTRL_H: f32 = 28.;
 
-/// Anchor radius of the rectangular header chips. Header chips are buttons, so
-/// they take [`button::RADIUS`] rather than a fixed 8px: that keeps them in
-/// step with the button scale when the Operational design system tightens it.
-/// Every header chip, including the quota meter, shares this corner.
+/// The corner of every top-bar control: a picker's, since they behave alike.
 pub(crate) fn header_ctrl_radius(theme: &Theme) -> Pixels {
-    button::RADIUS.px(theme)
+    button::icon_radius(ButtonSize::Medium).px(theme)
 }
 
-/// The lift a chip gets under the cursor (or while its surface is open):
-/// denser glass, a stronger hairline, and a tight contact shadow that pulls
-/// the chip off the titlebar. Shared by hover *and* open states so a
-/// toggle's panel reads as "still held" after the click.
-///
-/// `strength` is how far the chip has lifted, 0 at rest and 1 fully held. The
-/// glass and the shadow thin out together, so a fading chip settles rather than
-/// dropping its shadow on the last frame.
-pub(crate) fn header_lifted(theme: &Theme, strength: f32) -> gpui::StyleRefinement {
-    let (top, bottom) = theme.header_chip_lift();
-    gpui::StyleRefinement::default()
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(top.opacity(strength), 0.),
-            linear_color_stop(bottom.opacity(strength), 1.),
-        ))
-        .border_color(theme.border_strong.opacity(strength))
-        .shadow(vec![gpui::BoxShadow {
-            inset: false,
-            color: theme.shadow_contact.opacity(strength),
-            offset: point(px(0.), px(1.)),
-            blur_radius: px(3.),
-            spread_radius: px(-1.),
-        }])
-}
-
-/// Force a chip into its lifted state — for controls whose surface is
-/// currently open (the info popover, the open-in menu, a visible panel).
+/// Hold a chip in its open state, for controls whose surface is showing (the
+/// info popover, the open-in menu, a visible panel). It keeps the fill under
+/// the pointer, so hovering an open control never reads as closing it.
 pub(crate) fn header_lift(chip: Lifted, theme: &Theme) -> Lifted {
-    let mut chip = chip.still();
-    chip.style().refine(&header_lifted(theme, 1.0));
-    chip
+    chip.still().bg(theme.selected_wash())
 }
 
-/// Dress a top-bar chip: ghost at rest, lifting onto the glass on hover. The
-/// caller owns the size and the rounding — a control may opt into
-/// `rounded_full` when it is genuinely circular, while the rest of the row takes
-/// [`header_ctrl_radius`] — and a radius set here would override whichever it
-/// picked. The helper must not set a second hover of its own.
-///
-/// At rest the chip carries no fill and a transparent 1px edge: a row of six
-/// framed chips read as a toolbar of stickers, so the glass and hairline are
-/// the hover / open affordance ([`header_lift`]) and the bar rests as ink on
-/// the titlebar. The edge is reserved so lifting never moves the row.
+/// Dress a top-bar chip as a picker: bare at rest, the shared wash under the
+/// pointer. The caller owns the size and the rounding. The 1px edge is
+/// reserved for the focus ring, so nothing moves the row.
 pub(crate) fn header_chip(el: gpui::Stateful<gpui::Div>, theme: &Theme) -> Lifted {
     el.border_1()
         .border_color(gpui::transparent_black())
-        .lift(theme, Lift::chip())
+        .lift(theme, Lift::wash(theme))
 }
 
-/// A top-bar icon button: a square glass chip ([`HEADER_CTRL_H`]) holding a
-/// centered icon, lifting on hover and staying lifted while `active` (its
+/// A top-bar icon button: a square chip ([`HEADER_CTRL_H`]) holding a
+/// centered icon, washed on hover and held while `active` (its
 /// surface is open). Callers pass the icon already tinted; the chip itself
 /// carries no label.
 pub(crate) fn header_icon_button(
@@ -271,7 +233,6 @@ pub(crate) fn window_drag_region(el: gpui::Div) -> gpui::Div {
 #[cfg(test)]
 mod helpers_moved_tests {
     use super::*;
-    use crate::theme::tokens::button;
     use gpui::{div, Styled};
 
     /// `header_chip` dresses the surface (hairline, glass, hover lift) but
@@ -305,21 +266,5 @@ mod helpers_moved_tests {
             .clone(),
             square
         );
-    }
-
-    /// Header chips are buttons: their corner must track the button scale, not
-    /// a fixed pixel value, so Operational's tighter radius reaches them too.
-    #[test]
-    fn header_radius_tracks_the_button_scale() {
-        for theme in [
-            Theme::dark(),
-            Theme::for_id(crate::theme::ThemeId::Operational),
-        ] {
-            assert_eq!(
-                header_ctrl_radius(&theme),
-                button::RADIUS.px(&theme),
-                "header chip radius drifted from the button radius"
-            );
-        }
     }
 }

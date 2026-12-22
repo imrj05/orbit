@@ -107,9 +107,7 @@ pub(crate) fn tint_color(theme: &Theme, key: Option<&str>) -> Hsla {
 }
 
 /// The ink for a project group header's name. A project the user tinted wears
-/// that hue on its name, not only on its icon; an untinted one leans toward the
-/// palette's accent, so the group reads as Orbit's own container rather than as
-/// another neutral row.
+/// that hue on its name, not only on its icon; an untinted one is primary ink.
 ///
 /// Either way a header never shares its ink with a session title, which sits a
 /// step below at secondary — the two read as parent and child at a glance
@@ -118,8 +116,7 @@ pub(crate) fn tint_color(theme: &Theme, key: Option<&str>) -> Hsla {
 /// An unknown key (a hand-edited store) is not a tint, and neither is a key the
 /// palette collapsed onto body ink (`OperationalLight` maps `syn_type` to
 /// `text_secondary` and `syn_function` to `text_primary`): those take the
-/// default accent-leaning ink rather than a color indistinguishable from the
-/// name's own rows.
+/// default ink rather than a color indistinguishable from the name's own rows.
 pub(crate) fn label_ink(theme: &Theme, key: Option<&str>) -> Hsla {
     let tint = key.and_then(|key| {
         TINTS
@@ -135,9 +132,10 @@ pub(crate) fn label_ink(theme: &Theme, key: Option<&str>) -> Hsla {
     }
 }
 
-/// The untinted project ink: the palette's accent hue, held back to a hint.
+/// The untinted project ink: the body's primary ink, the one step over the
+/// session titles under it.
 pub(crate) fn default_label_ink(theme: &Theme) -> Hsla {
-    name_ink(theme, theme.accent_text, DEFAULT_NAME_SATURATION)
+    theme.text_primary
 }
 
 /// Build a name ink from a hue at the primary ink's lightness.
@@ -160,27 +158,6 @@ fn name_ink(theme: &Theme, hue: Hsla, saturation: f32) -> Hsla {
         a: 1.0,
     }
 }
-
-/// How much of the accent hue an untinted project name keeps. Deliberately a
-/// hint, not a statement: the name should read as warm/colored on inspection,
-/// while the selected row's wash and the running session's accent stay the
-/// loudest things in the sidebar.
-///
-/// The knob is saturation, not blend weight, because a blend is invisible here.
-/// Against Orbit dark's body ink (`#E2E2E2`) the accent's hue moves the channels
-/// by roughly:
-///
-/// | cap | name | ΔRGB |
-/// |-----|------|------|
-/// | 0.10 | `#E5E0DF` | ±3 — the literal "10%" ask, measurably tinted, visually identical |
-/// | 0.22 | `#E8DEDC` | ±6 |
-/// | **0.35** | `#ECDCD8` | ±10 — reads as colored without becoming a second accent |
-/// | 0.50 | `#F0DAD3` | ±15 |
-///
-/// Light palettes lean the same way from their near-black body ink. Lower this
-/// toward 0.10 for an almost-neutral name; raise it and the sidebar starts
-/// competing with its own selection.
-const DEFAULT_NAME_SATURATION: f32 = 0.35;
 
 /// A user-picked project tint is a deliberate choice, so it may read as a real
 /// color — capped only so a maximally saturated fill hue cannot turn a name into
@@ -257,22 +234,14 @@ mod tests {
     #[test]
     fn a_project_name_never_wears_the_ink_of_a_session_title() {
         // Issue #78: a group header and the session rows under it must not
-        // look like the same kind of row. The header owns the accent-hued,
-        // body-bright ink (or its own hue); session titles sit a step below at
-        // secondary.
+        // look like the same kind of row. The header owns the body-bright ink
+        // (or its own hue); session titles sit a step below at secondary.
         for id in crate::theme::ThemeId::ALL {
             let theme = crate::theme::Theme::for_id(id);
             let default_ink = default_label_ink(&theme);
             assert_ne!(
                 default_ink, theme.text_secondary,
                 "{id:?}: the default must not match a session title's ink"
-            );
-            // The default is the accent's *hue*, not a neutral: that is what
-            // the title asked for, at a saturation that stays a hint.
-            assert!(
-                default_ink.s > 0.0 && default_ink.s <= DEFAULT_NAME_SATURATION,
-                "{id:?}: the default is a barely-saturated accent, got s={}",
-                default_ink.s
             );
             for key in [None, Some("default"), Some("nonsense")] {
                 assert_eq!(

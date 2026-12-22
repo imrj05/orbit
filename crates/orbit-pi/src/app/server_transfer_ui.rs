@@ -659,15 +659,7 @@ impl OrbitApp {
             .plan
             .as_ref()
             .is_some_and(|plan| plan.blocked.is_some() || !transfer_has_changes(plan));
-        let footer = div()
-            .flex_none()
-            .px(crate::theme::tokens::modal::footer_padding(theme))
-            .py(crate::theme::tokens::modal::footer_padding(theme))
-            .flex()
-            .items_center()
-            .gap(crate::theme::tokens::modal::footer_gap(theme))
-            .border_t_1()
-            .border_color(theme.hairline())
+        let footer = crate::ui::dialog::modal_footer(theme)
             .child(div().flex_1())
             .child({
                 let this = this.clone();
@@ -722,7 +714,7 @@ impl OrbitApp {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(crate::theme::tokens::modal::section_padding_x(theme, false))
+                    .px(crate::theme::tokens::modal::section_padding_x(theme))
                     .py(DynamicSpacing::Base16.px(theme))
                     .child(body),
             )

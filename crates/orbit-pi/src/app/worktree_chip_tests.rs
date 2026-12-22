@@ -766,8 +766,8 @@ fn the_new_task_work_in_menu_opens_below_its_chip(cx: &mut gpui::TestAppContext)
         "the menu hangs below its chip: popup {popup:?}, chip {chip:?}"
     );
     assert!(
-        (popup.right() - chip.right()).abs() <= px(1.),
-        "and lines up with the chip's trailing edge: popup {popup:?}, chip {chip:?}"
+        (popup.left() - chip.left()).abs() <= px(1.),
+        "and lines up with the chip's leading edge: popup {popup:?}, chip {chip:?}"
     );
 }
 

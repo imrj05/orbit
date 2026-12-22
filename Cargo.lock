@@ -4651,6 +4651,7 @@ name = "orbit-rpc"
 version = "0.2.29"
 dependencies = [
  "anyhow",
+ "libc",
  "serde",
  "serde_json",
  "windows-registry 0.5.3",

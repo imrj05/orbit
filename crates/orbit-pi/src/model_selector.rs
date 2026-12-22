@@ -701,7 +701,7 @@ impl ModelSelector {
             };
             let this = this.clone();
             row = row.child(
-                ChipButton::new(format!("scope-chip-{ix}"), ChipStyle::Outlined { inset: false })
+                ChipButton::new(format!("scope-chip-{ix}"), ChipStyle::Select)
                     .leading(lead)
                     .label(label)
                     .trailing(div().text_color(theme.text_muted).child(crate::ui::text::number("model-count", count.to_string())))

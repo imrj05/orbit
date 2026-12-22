@@ -54,16 +54,16 @@ use crate::context_meter::{format_tokens, hit_percent_label};
 use crate::highlight::{self, Token, TokenClass};
 use crate::message_scroller::{self, MessageScrollerState};
 use crate::motion::Hover;
-use crate::shimmer::ShimmerText;
 use crate::theme::tokens::{
     context_menu, looping, panel, picker, popover, BufferLineHeight, ButtonSize, DynamicSpacing,
     IconSize, Motion, Radius, StyledExt, TextSize, BORDER_WIDTH,
 };
+use crate::theme::Tone;
 use crate::theme::{self, Theme, ThemeMode};
 use crate::transcript::{ChatMessage, HistoryCard, Step, SummaryRow, ToolCall, ToolFacts};
 use crate::turn_review::{ChangedFile, TurnFiles};
-use crate::ui::button::{IconButton, IconButtonVariant};
-use crate::ui::chip::{Badge, BadgeFill, ChipButton, ChipStyle, FileChip, Pill};
+use crate::ui::button::{IconButton};
+use crate::ui::chip::{Badge, ChipButton, ChipStyle, FileChip};
 use crate::ui::glyph::{icon_tile, TileLook};
 use crate::ui::popover::{popover_list, PopoverExt};
 use crate::ui::prelude::{
@@ -86,6 +86,8 @@ fn frosted_transcript_fill(theme: Theme) -> Hsla {
     }
     match theme.floating_glass_sigma() {
         Some(_) => theme.inspector_fill(theme.surface_secondary),
+        // The Orbit pair's opaque card is the raised step, parted by its line.
+        None if theme.has_ink_states() && !theme.wallpaper.active => theme.surface_secondary,
         None => theme.overlay,
     }
 }
@@ -158,11 +160,24 @@ pub(crate) enum FileAction {
 /// `None` (a remote session, tests) leaves the file items out of the menu.
 pub(crate) type FileOpener = Rc<dyn Fn(String, FileAction, &mut Window, &mut App)>;
 
-/// The transcript content column's max width.
-/// Normal message content keeps this centered measure. Assistant tables
-/// break out to the transcript pane's width; their scroll viewport must not
-/// inherit this cap.
-const CONTENT_MAX_WIDTH: f32 = 960.0;
+/// The column stops giving way to the navigation rail at this width; in the
+/// range just above it the rail's resting ticks sit in the side padding.
+const RAIL_MIN_COLUMN_WIDTH: f32 = 960.0;
+
+/// The width of the conversation: messages, cards and the composer under them.
+/// It fills the panel. In a wide one it also keeps clear of the navigation rail
+/// on the left, by the same amount on the right, whether or not the rail is
+/// showing, so the column never moves when it appears.
+pub(crate) fn conversation_width(main_width: Pixels) -> Pixels {
+    let main = f32::from(main_width);
+    let rail =
+        NAVIGATION_RAIL_LEFT + NAVIGATION_RAIL_WIDTH + NAVIGATION_RAIL_CONTENT_GAP;
+    let beside_rail = (main - 2. * rail).max(RAIL_MIN_COLUMN_WIDTH);
+    px(beside_rail.min(main - 2. * CONVERSATION_PAD_X).max(0.))
+}
+
+/// The conversation's side padding in a panel too narrow for the rail.
+const CONVERSATION_PAD_X: f32 = 20.0;
 /// User-bubble max width.
 const USER_BUBBLE_MAX_WIDTH: f32 = 540.0;
 /// Message-footer action button size; the footer row, its timestamp, and
@@ -333,7 +348,7 @@ pub(crate) type CollapsedThoughts = Rc<RefCell<HashMap<(usize, usize), bool>>>;
 /// and the card stops chasing the stream until they return to the bottom.
 pub(crate) type ThinkingDetached = Rc<RefCell<HashSet<(usize, usize)>>>;
 
-fn queued_row(index: usize, rows: &QueuedRows, theme: Theme) -> AnyElement {
+fn queued_row(index: usize, rows: &QueuedRows, column_width: Pixels, theme: Theme) -> AnyElement {
     let clear = rows.clear.clone();
     div()
         .id(ElementId::NamedInteger(
@@ -349,7 +364,7 @@ fn queued_row(index: usize, rows: &QueuedRows, theme: Theme) -> AnyElement {
         .child(
             div()
                 .w_full()
-                .max_w(px(CONTENT_MAX_WIDTH))
+                .max_w(column_width)
                 .min_w_0()
                 .flex()
                 .items_center()
@@ -357,8 +372,7 @@ fn queued_row(index: usize, rows: &QueuedRows, theme: Theme) -> AnyElement {
                 .child(
                     Badge::new(
                         tr!("view.queue_queued"),
-                        theme.text_secondary,
-                        BadgeFill::Solid(theme.overlay_strong),
+                        Tone::Neutral,
                     )
                     .render(&theme),
                 )
@@ -373,7 +387,7 @@ fn queued_row(index: usize, rows: &QueuedRows, theme: Theme) -> AnyElement {
                 )
                 .when(index == 0, |row| {
                     row.child(
-                        Button::new("transcript-clear-queue", ButtonVariant::Secondary)
+                        Button::new("transcript-clear-queue", ButtonVariant::Ghost)
                             .size(ButtonSize::Compact)
                             .label(tr!("view.clear_queue"))
                             .on_mouse_up(&theme, move |event, window, cx| clear(event, window, cx))
@@ -2240,18 +2254,16 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
     let show_rail = user_turns.len() >= 2
         && view.main_width >= px(NAVIGATION_RAIL_MIN_MAIN_WIDTH)
         && scroller.is_scrollable();
-    // Reserve the rail's gutter only from spare space outside the normal
-    // text strip, so expanding a table never makes it narrower than prose.
+    // A table may use the padding beside the column, but not the rail's gutter,
+    // and never less than the column itself.
     let table_inset = if show_rail {
-        ((view.main_width - px(40. + CONTENT_MAX_WIDTH)) / 2.).clamp(
-            px(0.),
-            px(NAVIGATION_RAIL_LEFT + NAVIGATION_RAIL_WIDTH + NAVIGATION_RAIL_CONTENT_GAP - 20.),
-        )
+        px(NAVIGATION_RAIL_LEFT + NAVIGATION_RAIL_WIDTH + NAVIGATION_RAIL_CONTENT_GAP
+            - CONVERSATION_PAD_X)
     } else {
         px(0.)
     };
-    let available_width = (view.main_width - px(40.)).max(px(0.));
-    let column_width = available_width.min(px(CONTENT_MAX_WIDTH));
+    let available_width = (view.main_width - px(2. * CONVERSATION_PAD_X)).max(px(0.));
+    let column_width = conversation_width(view.main_width);
     let table_breakout = TableBreakout {
         max_width: (available_width - table_inset * 2.).max(column_width),
         column_width,
@@ -2341,7 +2353,7 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
                     row_count + usize::from(awaiting_reply.get() || summary_files.is_some());
                 if let (Some(rows), Some(index)) = (&queued, ix.checked_sub(start)) {
                     if index < rows.previews.len() {
-                        return queued_row(index, rows, theme);
+                        return queued_row(index, rows, column_width, theme);
                     }
                 }
                 // The prompt is out; the answer has not started. Show the same live
@@ -2362,7 +2374,7 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
                         .child(
                             div()
                                 .w_full()
-                                .max_w(px(CONTENT_MAX_WIDTH))
+                                .max_w(column_width)
                                 .min_w_0()
                                 .child(render_working_indicator(elapsed, None, None, theme)),
                         )
@@ -2441,7 +2453,7 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(CONTENT_MAX_WIDTH))
+                            .max_w(column_width)
                             .min_w_0()
                             .flex()
                             .flex_col()
@@ -2523,7 +2535,7 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
                             .child(
                                 div()
                                     .w_full()
-                                    .max_w(px(CONTENT_MAX_WIDTH))
+                                    .max_w(column_width)
                                     .min_w_0()
                                     .child(card),
                             ),
@@ -3317,7 +3329,7 @@ pub(crate) fn user_message_bubble(
         .text_color(theme.text_primary)
         .px(DynamicSpacing::Base12.px(&theme))
         .py(DynamicSpacing::Base08.px(&theme))
-        .text_size(TextSize::Default.px(&theme))
+        .text_size(TextSize::Reading.px(&theme))
         .whitespace_normal()
 }
 
@@ -3918,7 +3930,7 @@ fn render_activity_group(
             // already say it is open.
             let chip = ChipButton::new(
                 format!("activity-toggle-{}-{}", ix, key.1),
-                ChipStyle::Quiet,
+                ChipStyle::Picker,
             )
             .shrink()
             .caret(false)
@@ -5577,14 +5589,7 @@ pub(crate) fn render_subagent_panel(
             .child(content)
     };
     let tag = |label: String| {
-        Badge::new(
-            label,
-            theme.text_secondary,
-            BadgeFill::Framed {
-                face: theme.page_fill(theme.surface_secondary),
-                edge: theme.hairline(),
-            },
-        )
+        Badge::new(label, Tone::Neutral)
         .render(&theme)
     };
 
@@ -5676,11 +5681,7 @@ pub(crate) fn render_subagent_panel(
                 )
                 .child(
                     div().flex_none().child(
-                        Badge::new(
-                            subagent_status_label(child),
-                            tone,
-                            BadgeFill::Outline(tone),
-                        )
+                        Badge::tinted(subagent_status_label(child), tone)
                         .render(&theme),
                     ),
                 ),
@@ -5873,8 +5874,7 @@ pub(crate) fn render_subagent_panel(
                 label.child(
                     Badge::new(
                         tr!("right_dock.live"),
-                        theme.accent_text,
-                        BadgeFill::Outline(theme.accent_text),
+                        Tone::Accent,
                     )
                     .render(&theme),
                 )
@@ -6708,7 +6708,6 @@ fn render_activity_card(
                             ),
                         )
                         .size(ButtonSize::Compact)
-                        .variant(IconButtonVariant::Glass)
                         .tip(tr!("transcript.copy_diff"))
                         .on_click(&theme, move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(patch.clone()));
@@ -6823,15 +6822,14 @@ fn truncation_label(facts: &ToolFacts) -> Option<String> {
 fn truncation_chip(facts: &ToolFacts, theme: Theme) -> Option<AnyElement> {
     let label = truncation_label(facts)?;
     Some(
-        Pill::new(label, theme.warning)
+        Badge::new(label, Tone::Warning)
+            .bare()
             .leading(glyph(
                 "icons/tools/truncated.svg",
                 IconSize::XSmall.px(&theme),
                 theme.warning,
             ))
-            .render(&theme)
-            .flex_none()
-            .into_any_element(),
+            .render(&theme),
     )
 }
 
@@ -8130,7 +8128,6 @@ fn footer_time_stamp(text: String, theme: Theme) -> AnyElement {
     div()
         .flex_none()
         .h(FOOTER_BUTTON.height(&theme))
-        .px(DynamicSpacing::Base04.px(&theme))
         .flex()
         .items_center()
         .text_size(TextSize::Small.px(&theme))
@@ -8199,7 +8196,6 @@ fn render_message_footer(
         ),
     )
     .size(FOOTER_BUTTON)
-    .variant(IconButtonVariant::Glass)
     .tip(tr!("transcript.copy_message"))
     .on_click(&theme, move |_, _, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
@@ -8210,7 +8206,7 @@ fn render_message_footer(
         .h(FOOTER_BUTTON.height(&theme))
         .flex()
         .items_center()
-        .gap(DynamicSpacing::Base01.px(&theme))
+        .gap(DynamicSpacing::Base08.px(&theme))
         .when(align_right, |row| row.justify_end());
     // Rewind sits before the copy action: both are quiet footer affordances,
     // and the pointer path to rewind belongs where the message ends rather
@@ -8230,7 +8226,6 @@ fn render_message_footer(
             ),
         )
         .size(FOOTER_BUTTON)
-        .variant(IconButtonVariant::Glass)
         .tip(if align_right {
             tr!("transcript.rewind_to_here")
         } else {
@@ -8251,7 +8246,6 @@ fn render_message_footer(
             ),
         )
         .size(FOOTER_BUTTON)
-        .variant(IconButtonVariant::Glass)
         .tip(tr!("transcript.regenerate"))
         .on_click(&theme, move |_, window, cx| opener(ix, window, cx))
         .debug_selector(move || format!("regenerate-response-{ix}"))
@@ -8267,7 +8261,6 @@ fn render_message_footer(
             ),
         )
         .size(FOOTER_BUTTON)
-        .variant(IconButtonVariant::Glass)
         .tip(tr!("transcript.export_response_pdf"))
         .on_click(&theme, move |_, window, cx| {
             export(pdf_text.clone(), true, ix, window, cx)
@@ -8284,7 +8277,6 @@ fn render_message_footer(
             ),
         )
         .size(FOOTER_BUTTON)
-        .variant(IconButtonVariant::Glass)
         .tip(tr!("transcript.export_response_markdown"))
         .on_click(&theme, move |_, window, cx| {
             export(response_text.clone(), false, ix, window, cx)
@@ -8686,21 +8678,6 @@ fn render_turn_fold(
         )
 }
 
-fn working_wave_dots(theme: Theme, elapsed_ms: u128) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(DynamicSpacing::Base03.px(&theme))
-        .children((0..3).map(move |i| {
-            let phase = ((elapsed_ms / 180) + i as u128 * 2) % 6;
-            let on = phase < 3;
-            div()
-                .size(px(4.))
-                .rounded_full()
-                .bg(if on { theme.accent } else { theme.border })
-        }))
-}
-
 /// Reasoning is named in the live indicator; tool details already appear in
 /// the activity group above and should not be repeated here.
 fn working_activity_label(step: &Step) -> Option<String> {
@@ -8762,77 +8739,44 @@ fn render_working_indicator(
     theme: Theme,
 ) -> impl IntoElement {
     // Keep elapsed time visible during long-running work; the tool group
-    // above carries its details. Output rate rides alongside as `· 42 tok/s`.
-    let timing = match tps {
-        Some(tps) => tr!(
-            "transcript_view.working_for_with_rate",
-            duration = format_working_elapsed(elapsed),
-            rate = format_tps(tps)
-        ),
-        None => tr!(
-            "transcript_view.working_for",
-            duration = format_working_elapsed(elapsed)
-        ),
-    };
+    // above carries its details. The spinner is the one thing that moves, so
+    // the words stay readable; the output rate follows in muted ink.
+    let timing = tr!(
+        "transcript_view.working_for",
+        duration = format_working_elapsed(elapsed)
+    );
     let label = match activity {
         Some(activity) => format!("{activity} · {timing}"),
         None => timing,
     };
-    let label_size = theme.ui_px(13.5);
-    let label_line = theme.ui_px(18.);
-    // The live label carries the sidebar's running-session shimmer — the same
-    // accent band sweeping across the ink. Reduce-motion keeps the accent
-    // signal without the perpetual sweep.
-    let label_el: AnyElement = if theme.loops_paused() {
-        div()
-            .min_w_0()
-            .truncate()
-            .text_size(label_size)
-            .line_height(label_line)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.accent_text)
-            .child(label)
-            .into_any_element()
-    } else {
-        // The localized label combines elapsed time and throughput. Keep
-        // both readable when the rate changes faster than a digit can roll.
-        let text = ShimmerText::new(label, theme.text_muted, theme.accent);
-        let text = if tps.is_some() {
-            text
-        } else {
-            text.with_number("working-time")
-        };
-        text.with_animation(
-                ElementId::NamedInteger("working-shimmer".into(), 0),
-                Animation::new(looping::SHIMMER).repeat(),
-                |mut text, delta| {
-                    text.phase = delta;
-                    text
-                },
-            )
-            .into_any_element()
-    };
     div()
-        // The row needs a definite width: the shimmer paints at `width: 100%`
-        // of its wrapper, so an indefinite (shrink-to-fit) row would collapse
-        // the label — timer and all — to nothing.
         .debug_selector(|| "working-indicator".to_string())
         .w_full()
-        .h(px(22.))
+        .h(theme.ui_px(22.))
         .flex()
         .items_center()
         .gap(DynamicSpacing::Base08.px(&theme))
-        .child(working_wave_dots(theme, elapsed.as_millis()))
+        .text_size(TextSize::Default.px(&theme))
+        .child(crate::ui::prelude::running_spinner(
+            "working-spinner",
+            IconSize::Medium.px(&theme),
+            theme.text_secondary,
+            theme,
+        ))
         .child(
             div()
-                .flex_1()
                 .min_w_0()
-                .text_size(label_size)
-                .line_height(label_line)
+                .truncate()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_muted)
-                .child(label_el),
+                .text_color(theme.text_primary)
+                .child(crate::ui::text::number("working-time", label)),
         )
+        .children(tps.map(|tps| {
+            div()
+                .flex_none()
+                .text_color(theme.text_muted)
+                .child(tr!("transcript_view.tps_value", rate = format_tps(tps)))
+        }))
 }
 
 /// Compact working-elapsed form: `12s` / `5m 41s` / `1h 2m`.
@@ -9730,7 +9674,7 @@ fn hide_autolink_marks(runs: Vec<TextRun>, marks: &[Range<usize>]) -> Vec<TextRu
 /// paints the hugeicon arrow over it.
 const AUTOLINK_ARROW: &str = "\u{2197}";
 
-/// The window's default UI face (Zed's IBM Plex Sans), explicit for
+/// The window's default UI face (the bundled Inter by default), explicit for
 /// [`TextRun`] construction.
 fn ui_font() -> Font {
     Font {
@@ -11211,7 +11155,7 @@ fn render_list_item(
                 "•".to_string()
             };
             div()
-                .text_size(TextSize::Default.px(&theme))
+                .text_size(TextSize::Reading.px(&theme))
                 .line_height(theme.ui_px(26.))
                 .text_color(if item.ordered {
                     theme.text_primary
@@ -11501,7 +11445,6 @@ fn code_copy_button(
         ),
     )
     .size(CODE_COPY_BUTTON)
-    .variant(IconButtonVariant::Glass)
     .tip(tr!("transcript.copy_code"))
     .on_click(&theme, move |_, _, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
@@ -12151,6 +12094,10 @@ pub(crate) fn render_changed_files(
     );
     for (file_ix, (path, added, removed)) in files.iter().take(visible).enumerate() {
         let label = workspace_relative_path(path, workspace);
+        let (folder, name) = match label.rsplit_once('/') {
+            Some((folder, name)) => (folder.to_string(), name.to_string()),
+            None => (String::new(), label),
+        };
         rows = rows.child(
             div()
                 // Only the files "Show more" adds fade in.
@@ -12171,15 +12118,34 @@ pub(crate) fn render_changed_files(
                     IconSize::Medium.px(&theme),
                     file_badge(path, theme),
                 ))
+                // The name leads and the folder follows in muted ink: files
+                // are told apart by name, and a long folder truncates first.
                 .child(
                     div()
                         .min_w_0()
                         .flex_1()
-                        .truncate()
-                        .text_size(TextSize::Small.px(&theme))
-                        .line_height(theme.ui_px(16.))
-                        .text_color(theme.text_secondary)
-                        .child(label),
+                        .flex()
+                        .items_baseline()
+                        .gap(DynamicSpacing::Base08.px(&theme))
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w_full()
+                                .truncate()
+                                .text_size(TextSize::Default.px(&theme))
+                                .line_height(theme.ui_px(18.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text_primary)
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(TextSize::Small.px(&theme))
+                                .text_color(theme.text_muted)
+                                .child(folder),
+                        ),
                 )
                 .child(
                     div()
@@ -12205,14 +12171,9 @@ pub(crate) fn render_changed_files(
                 "review-changes".into(),
                 message_ix as u64,
             ), ButtonVariant::Secondary)
-.size(ButtonSize::Medium)
-.render(&theme)
-        .child(glyph(
-            "icons/file-diff.svg",
-            ButtonSize::Medium.icon_size().px(&theme),
-            theme.text_muted,
-        ))
-        .child(tr!("transcript_view.review"))
+        .size(ButtonSize::Medium)
+        .label(tr!("transcript_view.review"))
+        .render(&theme)
         .on_click(move |_, window, cx| review(turn, window, cx))
     });
 
@@ -12766,8 +12727,8 @@ mod tests {
 
     /// The reader's bubble is the same material as the cards around it: it
     /// frosts wherever an inspector card frosts — dark palettes over the bare
-    /// workbench included, not only under wallpaper glass — draws no outline,
-    /// and falls back to the opaque `surface_elevated` everywhere else.
+    /// workbench included, not only under wallpaper glass — and falls back to the opaque `surface_elevated` everywhere else, where only the Orbit
+    /// pair outlines it.
     #[test]
     fn user_bubble_frosts_wherever_the_cards_do() {
         for base in [Theme::dark(), Theme::light()] {
@@ -12782,14 +12743,18 @@ mod tests {
                 let mut row = user_message_bubble("hi", theme, None);
                 let style = row.style();
                 assert_eq!(style.background, Some(fill.into()));
-                assert_ne!(style.border_color, Some(theme.hairline()), "no outline");
                 match theme.floating_glass_sigma() {
                     Some(sigma) => {
                         assert_eq!(style.border_color, Some(gpui::backdrop_blur_marker(sigma)));
                         assert!(fill.a < 1.0, "the bubble lets the frost through");
                     }
                     None => {
-                        assert_eq!(style.border_color, Some(gpui::transparent_black()));
+                        let edge = if theme.has_ink_states() {
+                            theme.border
+                        } else {
+                            gpui::transparent_black()
+                        };
+                        assert_eq!(style.border_color, Some(edge));
                         assert_eq!(fill, theme.surface_elevated, "opaque where nothing frosts");
                     }
                 }
@@ -12816,12 +12781,10 @@ mod tests {
                     (false, _) if theme.floating_glass_sigma().is_some() => {
                         theme.inspector_fill(theme.surface_secondary)
                     }
+                    (false, _) if theme.has_ink_states() => theme.surface_secondary,
                     (false, _) => theme.overlay,
                 };
                 assert_eq!(frosted_transcript_fill(theme), expected);
-                if !active && theme.mode == ThemeMode::Light {
-                    assert_eq!(frosted_transcript_fill(theme), theme.overlay);
-                }
             }
         }
     }
@@ -13463,6 +13426,12 @@ mod tests {
         for id in theme::ThemeId::ALL {
             let theme = Theme::for_id(id).with_wallpaper(theme::SurfaceTreatment::OPAQUE);
             if theme.floating_glass_sigma().is_some() {
+                continue;
+            }
+            // The Orbit pair's light half is white on white: a line parts it.
+            if theme.has_ink_states() {
+                let mut card = changed_files_surface(div(), theme);
+                assert_eq!(card.style().border_color, Some(theme.border), "{id:?}");
                 continue;
             }
             let plate = frosted_transcript_fill(theme);
@@ -18195,7 +18164,7 @@ mod tests {
                 live: false,
             })
         });
-        for width in [1400., 900., 1800.] {
+        for width in [1400., 900., 1060., 1800.] {
             cx.update(|_, cx| {
                 view.update(cx, |view, cx| {
                     view.main_width = px(width);
@@ -18217,7 +18186,7 @@ mod tests {
                     .bounds
             };
             let paragraph = bounds(&prose);
-            assert_eq!(paragraph.size.width, px(CONTENT_MAX_WIDTH.min(width - 40.)));
+            assert_eq!(paragraph.size.width, conversation_width(px(width)));
             // Both two-column prose tables and four-column short tables fit.
             // Width depends on content, not merely the number of columns.
             for (first, last) in [("Repeated group", "New component"), ("One", "Four")] {
@@ -18235,13 +18204,14 @@ mod tests {
                 bounds("Reservations").right() - bounds("Skill").left(),
                 px(1022f32.min(width - 40.) - 26.)
             );
-            if width > CONTENT_MAX_WIDTH + 40. {
+            if (1000. ..1100.).contains(&width) {
                 assert!(bounds("Skill").left() < paragraph.left());
                 assert!(bounds("Reservations").right() > paragraph.right());
                 let table_left = bounds("Skill").left() - px(13.);
                 let table_right = bounds("Reservations").right() + px(13.);
-                assert_eq!(table_right - table_left, px(1022.));
-                assert_eq!(table_left, (px(width) - px(1022.)) / 2.);
+                let table_w = px(1022f32.min(width - 40.));
+                assert_eq!(table_right - table_left, table_w);
+                assert_eq!(table_left, (px(width) - table_w) / 2.);
             }
         }
     }
@@ -18280,7 +18250,7 @@ mod tests {
             })
         });
 
-        for width in [1400., 800., 1400.] {
+        for width in [1060., 800., 1400.] {
             cx.update(|_, cx| {
                 view.update(cx, |view, cx| {
                     view.main_width = px(width);
@@ -18317,11 +18287,11 @@ mod tests {
                 .find(|block| block.text.as_ref() == "Reservations")
                 .unwrap()
                 .bounds;
-            assert_eq!(before.size.width, px(CONTENT_MAX_WIDTH.min(width - 40.)));
+            assert_eq!(before.size.width, conversation_width(px(width)));
             assert_eq!(before.left(), after.left());
             assert_eq!(before.size.width, after.size.width);
             assert!(after.top() > last.bottom());
-            if width > CONTENT_MAX_WIDTH + 40. {
+            if (1000. ..1100.).contains(&width) {
                 assert!(
                     first.left() < before.left(),
                     "table extends into the left margin"
@@ -18399,7 +18369,7 @@ mod tests {
                 gpui::size(px(width), px(1600.)),
                 |_, _| view.clone().into_element(),
             );
-            let column_width = px(CONTENT_MAX_WIDTH.min(width - 40.));
+            let column_width = conversation_width(px(width));
             let column_left = (px(width) - column_width) / 2.;
             for selector in ["activity-group-0-0", "activity-group-0-1"] {
                 let bounds = cx
@@ -18546,7 +18516,7 @@ mod tests {
                         .unwrap();
                     assert_eq!(
                         paragraph.bounds.size.width,
-                        px(CONTENT_MAX_WIDTH.min(width - 40.))
+                        conversation_width(px(width))
                     );
                 }
                 assert_eq!(scroller.item_count(), 1);

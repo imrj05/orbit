@@ -31,7 +31,6 @@ use super::interactive::{blend, press_progress, repaint_needed, Press};
 use super::transition::Transition;
 use crate::theme::tokens::Motion;
 use crate::theme::Theme;
-use crate::ui::chrome::header_lifted;
 use crate::ui::style::control::{PressedRamp, PRESS_DIM};
 
 /// What a control changes to under the pointer. `None` leaves that part alone.
@@ -43,8 +42,6 @@ pub(crate) struct Lift {
     pub(crate) ink: Option<Hsla>,
     pub(crate) edge: Option<Hsla>,
     pub(crate) dim: Option<f32>,
-    /// The header chip's glass, edge and shadow, which rise as one piece.
-    pub(crate) chip: bool,
 }
 
 impl Lift {
@@ -217,9 +214,6 @@ impl IntoElement for Lifted {
                 }
             } else if lift != Lift::default() {
                 element = element.hover(move |mut style| {
-                    if lift.chip {
-                        style = header_lifted(&theme, 1.0);
-                    }
                     if let Some(fill) = lift.fill {
                         style = style.bg(fill);
                     }
@@ -424,9 +418,6 @@ impl Element for LiftWatch {
             }
         }
         if value > 0.0 {
-            if lift.chip {
-                style.refine(&header_lifted(&theme, value));
-            }
             if let Some(edge) = lift.edge {
                 style.border_color = Some(from_rest(style.border_color, edge, value));
             }

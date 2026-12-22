@@ -725,7 +725,7 @@ impl OrbitApp {
             ))
             .child(choice(
                 ALLOW,
-                ButtonVariant::Tinted,
+                ButtonVariant::Tertiary,
                 tr!("computer_use.allow"),
                 cx,
             ));

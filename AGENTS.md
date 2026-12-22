@@ -133,6 +133,9 @@ tests; a successful run with zero selected tests is not coverage.
   cross-crate refactors, release preparation, or an explicit full-build request.
   Run `cargo test --workspace` for broad behavior changes, release preparation,
   or an explicit full-suite request. For localized fixes, use focused tests.
+- An `OrbitApp` built in a test starts without a pi and with an empty saved layout
+  (`layout.rs` keeps one per test thread). A test that needs an agent brings a
+  scripted one through `PiClient::spawn_with_bin`.
 - Full workspace tests include live pi integration tests: when `pi` is installed
   they can launch real sessions and send model prompts. Prefer unit/fake-server
   targets in the edit loop. Live tests skip when `pi` is missing; session-store

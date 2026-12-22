@@ -53,7 +53,7 @@ fn the_new_task_composer_is_narrow_centered_and_contains_its_header(cx: &mut gpu
         .debug_bounds("new-task-folder")
         .expect("the folder row laid out");
     let header = cx
-        .debug_bounds("new-task-context-header")
+        .debug_bounds("composer-context-row")
         .expect("the composer header laid out");
     let folder_name = cx
         .debug_bounds("new-task-folder-name")
@@ -81,8 +81,8 @@ fn the_new_task_composer_is_narrow_centered_and_contains_its_header(cx: &mut gpu
         header.left() >= box_.left()
             && header.right() <= box_.right()
             && header.top() >= box_.top()
-            && header.bottom() < box_.bottom(),
-        "the header is inside the composer: {header:?} vs {box_:?}"
+            && header.bottom() <= box_.bottom(),
+        "the context row is inside the composer: {header:?} vs {box_:?}"
     );
     assert!(
         (folder_name.center().y - row.center().y).abs() <= px(1.),
@@ -146,13 +146,13 @@ fn the_branch_and_working_directory_share_the_composer_header(cx: &mut gpui::Tes
     let location = cx
         .debug_bounds("status-work-in")
         .expect("working directory");
-    let header = cx.debug_bounds("new-task-context-header").expect("header");
+    let header = cx.debug_bounds("composer-context-row").expect("header");
     assert!(folder.right() <= branch.left());
     assert!(branch.right() <= location.left());
     assert!((folder.center().y - branch.center().y).abs() <= px(1.));
     assert!((folder.center().y - location.center().y).abs() <= px(1.));
-    assert!(location.right() <= header.right() && location.right() > header.center().x);
-    assert!(header.top() >= composer.top() && header.bottom() < composer.bottom());
+    assert!(location.right() <= header.right());
+    assert!(header.top() >= composer.top() && header.bottom() <= composer.bottom());
 
     // After the first send, the context row is gone and the status row takes
     // the branch back — never both at once.
@@ -171,8 +171,8 @@ fn the_branch_and_working_directory_share_the_composer_header(cx: &mut gpui::Tes
         .debug_bounds("branch-chip")
         .expect("the status row's branch chip laid out");
     assert!(
-        branch.top() > composer.bottom(),
-        "the branch moved below the composer with the session"
+        branch.top() > composer.top() && branch.bottom() <= composer.bottom(),
+        "the branch stays on the composer's context row in a session"
     );
 }
 
@@ -394,6 +394,7 @@ fn reduce_motion_docks_the_composer_on_the_frame_it_sends(cx: &mut gpui::TestApp
         cx.set_global(theme);
     });
     let cx = cx.add_empty_window();
+    cx.simulate_resize(gpui::size(px(1200.), px(760.)));
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
             app.transcript.append_user_message("hello", Vec::new());
@@ -408,7 +409,9 @@ fn reduce_motion_docks_the_composer_on_the_frame_it_sends(cx: &mut gpui::TestApp
         .expect("the composer laid out");
     assert_eq!(
         box_.size.width,
-        px(CONTENT_MAX_W),
+        crate::transcript_view::conversation_width(
+            px(1200.) - view::card_inset(&Theme::for_id(ThemeId::Orbit)) * 2.
+        ),
         "the session's column width, painted at once"
     );
     assert!(
@@ -419,6 +422,22 @@ fn reduce_motion_docks_the_composer_on_the_frame_it_sends(cx: &mut gpui::TestApp
         cx.debug_bounds("new-task-gap").is_none(),
         "Reduce Motion also drops the spacer the page would have carried"
     );
+}
+
+/// The conversation fills its panel at every width, without a step, and keeps
+/// clear of the navigation rail once there is room for it.
+#[test]
+fn the_conversation_fills_the_panel() {
+    use crate::transcript_view::conversation_width;
+    assert_eq!(conversation_width(px(600.)), px(560.));
+    assert_eq!(conversation_width(px(1900.)), px(1756.));
+    assert_eq!(conversation_width(px(10.)), px(0.));
+    let mut last = px(0.);
+    for main in 0..3000 {
+        let width = conversation_width(px(main as f32));
+        assert!(width >= last && width - last <= px(1.), "jumps at {main}px");
+        last = width;
+    }
 }
 
 /// The page narrows before it overflows: below the ceiling the column is the
@@ -437,8 +456,9 @@ fn a_narrow_window_narrows_the_page_composer(cx: &mut gpui::TestAppContext) {
         .expect("the composer laid out");
     assert_eq!(
         box_.size.width,
-        px(520. - 2. * new_task::PAGE_PAD_X),
-        "the composer takes the window minus its page padding"
+        px(520. - 2. * new_task::PAGE_PAD_X)
+            - view::card_inset(&Theme::for_id(ThemeId::Orbit)) * 2.,
+        "the composer takes the workspace card minus its page padding"
     );
     assert!(
         box_.right() <= px(520.),
@@ -471,7 +491,7 @@ fn the_header_controls_fit_with_long_names_at_maximum_scale(cx: &mut gpui::TestA
     let cx = cx.add_empty_window();
     cx.simulate_resize(gpui::size(px(960.), px(640.)));
     draw(cx, &app, 960., 640.);
-    let header = cx.debug_bounds("new-task-context-header").expect("header");
+    let header = cx.debug_bounds("composer-context-row").expect("header");
     let folder = cx.debug_bounds("new-task-folder").expect("folder");
     let branch = cx.debug_bounds("branch-chip").expect("branch");
     let location = cx.debug_bounds("status-work-in").expect("location");
@@ -643,8 +663,8 @@ fn the_folder_picker_fits_the_minimum_window_at_maximum_ui_scale(cx: &mut gpui::
         "the context label and long folder name stay inside the composer column: {row:?} vs {composer:?}"
     );
     assert!(
-        popup.top() >= row.bottom(),
-        "the popup must not snap over its trigger: popup {popup:?}, row {row:?}"
+        popup.bottom() <= row.top(),
+        "a short window opens the popup upward, clear of its trigger: popup {popup:?}, row {row:?}"
     );
     assert!(
         popup.left() >= px(0.) && popup.right() <= px(960.),
@@ -663,7 +683,7 @@ fn the_folder_picker_fits_the_minimum_window_at_maximum_ui_scale(cx: &mut gpui::
 fn the_folder_picker_width_excludes_visible_docks(cx: &mut gpui::TestAppContext) {
     let app = new_task_app(cx);
     let cx = cx.add_empty_window();
-    cx.simulate_resize(gpui::size(px(960.), px(640.)));
+    cx.simulate_resize(gpui::size(px(1280.), px(640.)));
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.sidebar_visible = true;
@@ -675,7 +695,7 @@ fn the_folder_picker_width_excludes_visible_docks(cx: &mut gpui::TestAppContext)
             app.toggle_workspace_picker(window, cx);
         });
     });
-    draw(cx, &app, 960., 640.);
+    draw(cx, &app, 1280., 640.);
 
     let popup = cx
         .debug_bounds("workspace-picker-popup")
@@ -684,7 +704,7 @@ fn the_folder_picker_width_excludes_visible_docks(cx: &mut gpui::TestAppContext)
     // floor), so the column is measured against the width actually drawn. The
     // picker follows that every frame, not the request made before render.
     let sidebar = cx.update(|_, cx| f32::from(app.read(cx).sidebar_width));
-    let main_width = 960. - sidebar - 300.;
+    let main_width = 1280. - sidebar - 300.;
     let expected = px(crate::workspace_picker::width_for_window(main_width));
     // Layout snaps to half pixels.
     assert!(
@@ -727,19 +747,19 @@ fn the_choose_folder_row_is_a_single_line_entry(cx: &mut gpui::TestAppContext) {
     );
 }
 
-/// The composer's edge is the card's hairline (no stronger dark-mode border),
+/// The composer frame's edge is the quiet divider (its input card is the raised one),
 /// unchanged by focus; a file drag still gets an accent.
 #[test]
 fn the_composer_border_only_changes_for_file_drag() {
     let theme = Theme::for_id(ThemeId::Orbit);
     let border = OrbitApp::composer_border_color;
-    assert_eq!(border(&theme, false), theme.hairline());
+    assert_eq!(border(&theme, false), theme.hairline_subtle());
     assert_eq!(border(&theme, true), theme.accent);
     let mut glass = theme;
     glass.wallpaper.active = true;
-    assert_eq!(border(&glass, false), glass.hairline());
+    assert_eq!(border(&glass, false), glass.hairline_subtle());
     let contrast = Theme::for_id(ThemeId::OrbitContrast);
-    assert_eq!(border(&contrast, false), contrast.border);
+    assert_eq!(border(&contrast, false), contrast.border_subtle);
 }
 
 /// The empty page does not spend its footer on a zero-valued context meter.
@@ -835,6 +855,7 @@ fn the_branch_menu_opens_beside_its_chip_not_over_it(cx: &mut gpui::TestAppConte
         });
     });
     let cx = cx.add_empty_window();
+    cx.simulate_resize(gpui::size(px(1200.), px(760.)));
     draw(cx, &app, 1200., 760.);
 
     let chip = cx
@@ -846,8 +867,8 @@ fn the_branch_menu_opens_beside_its_chip_not_over_it(cx: &mut gpui::TestAppConte
         "the header's menu opens below its chip: menu {menu:?}, chip {chip:?}"
     );
     assert!(
-        (menu.right() - chip.right()).abs() <= px(1.),
-        "and shares the chip's right edge: menu {menu:?}, chip {chip:?}"
+        (menu.left() - chip.left()).abs() <= px(1.),
+        "and shares the chip's left edge: menu {menu:?}, chip {chip:?}"
     );
 
     // The first send docks the composer; the branch chip returns to the status
@@ -893,7 +914,7 @@ fn the_header_controls_share_one_button_size(cx: &mut gpui::TestAppContext) {
     draw(cx, &app, 1100., 720.);
 
     let theme = cx.update(|_, cx| *crate::theme::get(cx));
-    let expected = crate::theme::tokens::ButtonSize::Default.height(&theme);
+    let expected = crate::theme::tokens::ButtonSize::Medium.height(&theme);
     for selector in ["new-task-folder", "branch-chip", "status-work-in"] {
         let bounds = cx.debug_bounds(selector).expect(selector);
         assert!(

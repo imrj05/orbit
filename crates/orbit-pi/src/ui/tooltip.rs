@@ -31,7 +31,7 @@ impl Render for Tooltip {
             .child(crate::motion::enter(
                 div()
                     .debug_selector(|| "tooltip-card".into())
-                    .elevation_2(&theme)
+                    .elevation_2_rounded(&theme, tooltip::RADIUS)
                     .font_family(theme::ui_font_family())
                     .text_size(tooltip::TEXT.px(&theme))
                     .text_color(theme.text_primary)

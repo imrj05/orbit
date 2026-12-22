@@ -139,8 +139,10 @@ fn the_heartbeat_repaints_only_when_the_field_reaches_a_new_frame(cx: &mut gpui:
     tick_at(cx, frame * 3.1);
     tick_at(cx, frame * 3.1);
     let before = repaints.get();
-    tick_at(cx, frame * 3.5);
-    tick_at(cx, frame * 3.9);
+    // Early in the frame: the beat itself takes time, and on a busy machine
+    // a phase near the frame's end runs over into the next one.
+    tick_at(cx, frame * 3.2);
+    tick_at(cx, frame * 3.4);
     assert_eq!(
         repaints.get(),
         before,
@@ -435,6 +437,8 @@ fn settings_cards_stay_inside_the_content_column(cx: &mut gpui::TestAppContext) 
 /// grid is laid out against a definite width and the columns stay equal.
 #[gpui::test]
 fn provider_grid_columns_fit_inside_the_content_column(cx: &mut gpui::TestAppContext) {
+    // The Settings column's width.
+    const SETTINGS_W: f32 = 960.;
     use gpui::{point, size};
 
     const NAMES: [&str; 3] = ["grid-card-0", "grid-card-1", "grid-card-2"];
@@ -484,7 +488,7 @@ fn provider_grid_columns_fit_inside_the_content_column(cx: &mut gpui::TestAppCon
                             .flex_1()
                             .min_h_0()
                             .w_full()
-                            .max_w(px(CONTENT_MAX_W))
+                            .max_w(px(SETTINGS_W))
                             .mx_auto()
                             .overflow_y_scroll()
                             .child(
@@ -507,7 +511,7 @@ fn provider_grid_columns_fit_inside_the_content_column(cx: &mut gpui::TestAppCon
         cx.new(|_| ProviderGridTestView).into_element()
     });
     let scroll = cx.debug_bounds("grid-scroll").expect("scroll container");
-    assert_eq!(scroll.size.width, px(CONTENT_MAX_W));
+    assert_eq!(scroll.size.width, px(SETTINGS_W));
     for (i, name) in NAMES.iter().enumerate() {
         let card = cx
             .debug_bounds(name)

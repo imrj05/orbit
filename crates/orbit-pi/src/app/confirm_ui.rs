@@ -1087,22 +1087,16 @@ mod tests {
             mark.size.width >= px(36.),
             "mark {mark:?} is the size of a row tile, not a dialog media"
         );
-        // Media and text share the card's center axis without narrowing the copy.
+        // The mark leads, the question and its consequence read beside it.
         assert!(
-            mark.bottom() <= heading.top() + px(1.),
-            "mark {mark:?} sits beside the heading {heading:?} instead of above it"
+            mark.right() < heading.left(),
+            "mark {mark:?} overlaps the heading {heading:?}"
         );
         assert!(
             heading.size.height > mark.size.height,
-            "heading {heading:?} collapsed under the media"
+            "heading {heading:?} collapsed beside the media"
         );
-        for item in [mark, heading, target] {
-            assert!((item.center().x - card.center().x).abs() <= px(1.));
-        }
-        assert!((cancel.size.width - confirm.size.width).abs() <= px(1.));
-        assert!(
-            (cancel.left() - actions.left() - (actions.right() - confirm.right())).abs() <= px(1.)
-        );
+        assert!(confirm.right() <= actions.right());
         assert!(cancel.right() < confirm.left());
         assert!(
             mark.left() >= header.left() && mark.right() < header.right(),

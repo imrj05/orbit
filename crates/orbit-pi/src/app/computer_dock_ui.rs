@@ -743,7 +743,7 @@ impl OrbitApp {
         if self.computer_stoppable() {
             let stop = app.clone();
             actions = actions.child(
-                Button::new("computer-dock-stop", ButtonVariant::Danger)
+                Button::new("computer-dock-stop", ButtonVariant::QuietDestructive)
                     .size(ButtonSize::Default)
                     .icon("icons/stop-square.svg")
                     .label(tr!("computer_dock.stop"))

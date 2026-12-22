@@ -132,8 +132,8 @@ fn the_rail_rows_share_their_leading_and_trailing_edges(cx: &mut gpui::TestAppCo
     let age = bounds("session-status-text").right();
     let keycap = bounds("sidebar-palette-shortcut").right();
     // The glyph is centred in its button, so its edge is in from the frame's.
-    let slack = (ButtonSize::Default.height(&theme)
-        - ButtonSize::Default.icon_size().px(&theme))
+    let slack = (ButtonSize::Medium.height(&theme)
+        - ButtonSize::Medium.icon_size().px(&theme))
         / 2.;
     let sort = bounds("sidebar-options").right() - slack;
     assert!(close(keycap, age), "the keycap ends on the ages' edge");
@@ -158,29 +158,12 @@ fn the_rail_rows_share_their_leading_and_trailing_edges(cx: &mut gpui::TestAppCo
         "the search text starts on the labels' column"
     );
 
-    // Down the column, every line is one even step from the last, whatever
-    // kind of row the list starts with.
-    for (group, first) in [
-        (SidebarGroupBy::OneList, "session-title"),
-        (SidebarGroupBy::Workspace, "sidebar-project-chevron"),
-    ] {
-        app.update(cx, |app, cx| {
-            app.sidebar_group_by = group;
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let lines = [
-            "sidebar-new-session-tile",
-            "sidebar-search-query",
-            "sidebar-section-label",
-            first,
-        ]
+    // Down the column the two actions sit together, and a wider step parts
+    // them from the list.
+    let lines = ["sidebar-new-session-tile", "sidebar-search-query", "sidebar-section-label"]
         .map(|id| cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}")).center().y);
-        let steps = [1, 2, 3].map(|ix| lines[ix] - lines[ix - 1]);
-        for step in steps {
-            assert!((step - steps[0]).abs() <= px(1.5), "{first}: {steps:?}");
-        }
-    }
+    assert!((lines[1] - lines[0] - px(34.)).abs() <= px(1.5), "{lines:?}");
+    assert!(lines[2] - lines[1] > lines[1] - lines[0], "{lines:?}");
 }
 
 /// The section comes and goes as runs start and settle. It must not move the

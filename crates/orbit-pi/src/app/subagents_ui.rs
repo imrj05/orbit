@@ -13,6 +13,7 @@
 //! leaves every key it does not own byte-for-byte.
 
 use super::*;
+use crate::ui::field::page_search_field;
 use crate::subagent_file::{self, Agent, Source, Tier};
 use crate::subagents;
 use crate::theme::tokens::{
@@ -21,12 +22,10 @@ use crate::theme::tokens::{
 use crate::ui::chip::{ChipButton, ChipStyle};
 use crate::ui::banner::{truncated_line, Banner, BannerTone};
 use crate::ui::button::{Button, ButtonVariant, IconButton, LinkButton};
-use crate::ui::button::{ButtonGroup, SegmentFill};
-use crate::ui::field::search_field;
+use crate::ui::button::{ButtonGroup};
 use crate::ui::field::{FormRow, TextField};
 use crate::ui::prelude::*;
-use crate::ui::style::text::{section_count, section_label};
-use crate::ui::style::surface::SurfaceExt;
+use crate::ui::style::text::section_count;
 
 /// One Skills-page-style dispatch point for every Subagents control.
 #[derive(Clone)]
@@ -164,12 +163,21 @@ impl OrbitApp {
                     .min_w_0()
                     .min_h_0()
                     .flex()
+                    .gap(DynamicSpacing::Base08.px(&theme))
                     .child(self.subagents_list(theme, this.clone(), cx))
-                    .child(if self.subagent_limits_visible() {
-                        self.subagent_limits_detail(theme, this)
-                    } else {
-                        self.subagent_detail(theme, this, cx)
-                    }),
+                    .child(
+                        super::settings::settings_pane(div(), &theme)
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(if self.subagent_limits_visible() {
+                                self.subagent_limits_detail(theme, this)
+                            } else {
+                                self.subagent_detail(theme, this, cx)
+                            }),
+                    ),
             )
             .into_any_element()
     }
@@ -244,9 +252,8 @@ impl OrbitApp {
         };
         let filtered: Vec<&Agent> = self.subagents.iter().filter(matches).collect();
 
-        let search = search_field(self.subagents_filter.clone(), &theme)
+        let search = page_search_field(self.subagents_filter.clone(), &theme)
             .mx(DynamicSpacing::Base12.px(&theme))
-            .mt(DynamicSpacing::Base12.px(&theme))
             .mb(DynamicSpacing::Base08.px(&theme));
 
         let mut list = div()
@@ -275,7 +282,7 @@ impl OrbitApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(section_label(
+                    .child(super::skills_ui::list_group_title(
                         match source {
                             Source::Builtin => tr!("subagents_ui.built_in"),
                             Source::User => tr!("subagents_ui.your_agents"),
@@ -315,13 +322,8 @@ impl OrbitApp {
         let new_agent = {
             let this = this.clone();
             Button::keyed(ElementId::Name("subagents-new".into()), ButtonVariant::Secondary)
-.size(ButtonSize::Medium)
-.render(&theme)
-            .child(icon(
-                "icons/plus.svg",
-                ButtonSize::Medium.icon_size().px(&theme),
-                theme.text_secondary,
-            ))
+                .size(ButtonSize::Medium)
+                .render(&theme)
             .child(div().child(tr!("subagents_ui.new_agent")))
             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
                 this.update(cx, |app, cx| {
@@ -339,8 +341,7 @@ impl OrbitApp {
             .border_color(theme.hairline())
             .flex()
             .flex_col()
-            .gap(DynamicSpacing::Base06.px(&theme))
-            .child(new_agent);
+            .gap(DynamicSpacing::Base06.px(&theme));
         if let Some(undo) = &self.subagent_undo {
             let this = this.clone();
             footer = footer.child(
@@ -393,23 +394,18 @@ impl OrbitApp {
                 )),
         );
 
-        div()
+        super::settings::settings_pane(div(), &theme)
             .w(px(320.))
             .h_full()
             .flex_shrink_0()
-            // The Settings nav's twin: translucent and frosted over a
-            // full-window wallpaper, the palette's surface otherwise.
-            .bg(theme.panel_fill(theme.surface))
-            .frosted_pane(&theme.for_page())
-            // The column runs the Settings card's full height, so it owns the
-            // card's left corners: GPUI clips the card to a rectangle, and a
-            // square fill (frosted over a wallpaper) printed over the curve.
-            // Concentric with the card's outline (D31).
-            .rounded_l(crate::ui::style::surface::inspector_inner_radius(&theme))
-            .border_r_1()
-            .border_color(theme.hairline())
             .flex()
             .flex_col()
+            .child(
+                super::skills_ui::pane_title(tr!("settings.subagents"), None, &theme)
+                    .pr(DynamicSpacing::Base12.px(&theme))
+                    .child(div().flex_1())
+                    .child(new_agent),
+            )
             .child(search)
             .child(self.subagent_limits_row(theme, this))
             .child(
@@ -468,16 +464,7 @@ impl OrbitApp {
                 }
             })
             .child(
-                div()
-                    .size(px(26.))
-                    .flex_none()
-                    .rounded(Radius::Medium.px(&theme))
-                    .bg(theme.control_face(theme.surface_elevated))
-                    .border_1()
-                    .border_color(theme.hairline())
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                super::skills_ui::mark_slot(&theme)
                     .child(icon(
                         "icons/task.svg",
                         IconSize::Medium.px(&theme),
@@ -1208,7 +1195,7 @@ impl OrbitApp {
             "ask" => tr!("subagents_ui.mode_ask_hint"),
             _ => tr!("subagents_ui.mode_inherit_hint"),
         };
-        let mut segments = ButtonGroup::new(SegmentFill::Selected);
+        let mut segments = ButtonGroup::new();
         for (index, mode) in modes.into_iter().enumerate() {
             let this = this.clone();
             let label = match mode {
@@ -1311,9 +1298,7 @@ impl OrbitApp {
             // model chip beside the hint would squeeze the hint to nothing in
             // the detail column at the minimum window size.
             .child(
-                input_label(tr!("subagents_ui.model"), theme)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text_secondary),
+                input_label(tr!("subagents_ui.model"), theme),
             )
             .child(self.select_control(
                 "subagent-model-select",
@@ -1422,7 +1407,7 @@ impl OrbitApp {
             .flex()
             .flex_col()
             .gap(input::gap(theme))
-            .child(TextField::new(editor.prompt.clone(), theme.background).render(theme))
+            .child(TextField::new(editor.prompt.clone()).render(theme))
             .child(
                 div()
                     .text_size(TextSize::XSmall.px(theme))
@@ -1640,16 +1625,7 @@ impl OrbitApp {
                 });
             })
             .child(
-                div()
-                    .size(px(26.))
-                    .flex_none()
-                    .rounded(Radius::Medium.px(&theme))
-                    .bg(theme.control_face(theme.surface_elevated))
-                    .border_1()
-                    .border_color(theme.hairline())
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                super::skills_ui::mark_slot(&theme)
                     .child(icon(
                         "icons/settings.svg",
                         IconSize::Medium.px(&theme),
@@ -1873,7 +1849,12 @@ impl OrbitApp {
             .px(DynamicSpacing::Base16.px(theme))
             .py(DynamicSpacing::Base12.px(theme))
             .child(
-                FormRow::new(label, TextField::new(input, theme.background).render(theme))
+                FormRow::new(
+                    label,
+                    TextField::new(input)
+                        .invalid(hint_color == theme.error)
+                        .render(theme),
+                )
                     .help(help)
                     .render(theme),
             )
@@ -1902,7 +1883,7 @@ impl OrbitApp {
     ) -> AnyElement {
         let id = format!("subagent-tool-{tool}");
         let toggle = tool.clone();
-        ChipButton::new(id, ChipStyle::Outlined { inset: false })
+        ChipButton::new(id, ChipStyle::Select)
             .size(ButtonSize::Default)
             .label(tool)
             .mono()
@@ -1933,7 +1914,7 @@ impl OrbitApp {
             crate::model_selector::thinking_display(&level)
         };
         let action = SubagentAction::SetThinking(level.clone());
-        ChipButton::new(id, ChipStyle::Outlined { inset: false })
+        ChipButton::new(id, ChipStyle::Select)
             .size(ButtonSize::Default)
             .label(label)
             .selected(active)
@@ -2059,7 +2040,7 @@ impl OrbitApp {
             label,
             None,
             false,
-            ButtonVariant::Danger,
+            ButtonVariant::QuietDestructive,
             theme,
             this,
             action,

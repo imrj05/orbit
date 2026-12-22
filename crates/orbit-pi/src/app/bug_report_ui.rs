@@ -16,7 +16,7 @@ use crate::ui::chip::FileChip;
 use crate::git_panel::widgets::action_button;
 use crate::issue_message::ReportKind;
 use crate::theme::tokens::{input, ButtonSize, DynamicSpacing, IconSize, Radius, TextSize};
-use crate::ui::button::{ButtonGroup, SegmentFill};
+use crate::ui::button::{ButtonGroup};
 use crate::ui::field::{FormRow, TextField};
 use crate::ui::prelude::*;
 use crate::ui::banner::{Banner, BannerTone};
@@ -204,7 +204,7 @@ impl OrbitApp {
     /// names, and the draft prompt's framing.
     fn report_type_selector(&self, theme: Theme, cx: &Context<Self>) -> AnyElement {
         const KINDS: [ReportKind; 3] = [ReportKind::Bug, ReportKind::Feature, ReportKind::Other];
-        let mut group = ButtonGroup::new(SegmentFill::Active);
+        let mut group = ButtonGroup::new();
         for (ix, kind) in KINDS.iter().copied().enumerate() {
             group = group.segment(
                 ElementId::Name(format!("bug-report-type-{ix}").into()),
@@ -650,7 +650,7 @@ fn bug_field(
 ) -> AnyElement {
     let row = FormRow::new(
         label,
-        TextField::new(input, theme.surface_secondary)
+        TextField::new(input)
             .multiline(min_h)
             .render(&theme),
     );

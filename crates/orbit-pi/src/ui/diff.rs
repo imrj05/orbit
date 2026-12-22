@@ -35,8 +35,23 @@ impl DiffTone {
         self.role(theme).unwrap_or(theme.text_muted)
     }
 
+    /// The Orbit pair's one wash, from edge to edge of the line.
+    fn full_wash(self, theme: &Theme) -> Option<Hsla> {
+        let wash = |hex, alpha| Some(Hsla::from(gpui::rgb(hex)).opacity(alpha));
+        match (self, theme.has_ink_states(), theme.mode) {
+            (Self::Context, ..) | (_, false, _) => None,
+            (Self::Addition, _, ThemeMode::Dark) => wash(0x62BE96, 0.16),
+            (Self::Addition, _, ThemeMode::Light) => wash(0x19673F, 0.11),
+            (Self::Deletion, _, ThemeMode::Dark) => wash(0xF08E92, 0.16),
+            (Self::Deletion, _, ThemeMode::Light) => wash(0xAE2B33, 0.10),
+        }
+    }
+
     /// The code body's wash.
     pub(crate) fn body_fill(self, theme: &Theme) -> Option<Hsla> {
+        if let Some(wash) = self.full_wash(theme) {
+            return Some(wash);
+        }
         let alpha = if theme.mode == ThemeMode::Dark {
             0.20
         } else {
@@ -47,6 +62,9 @@ impl DiffTone {
 
     /// The gutter's wash: lighter than the body, so the code leads.
     pub(crate) fn gutter_fill(self, theme: &Theme) -> Option<Hsla> {
+        if let Some(wash) = self.full_wash(theme) {
+            return Some(wash);
+        }
         let alpha = if theme.mode == ThemeMode::Dark {
             0.15
         } else {
@@ -126,16 +144,7 @@ impl DiffRow {
 
     pub(crate) fn render(self, theme: &Theme) -> gpui::Div {
         let ink = self.tone.ink(theme);
-        // The Git page uses one continuous tint across both number columns
-        // and the code. Keep the stronger split and docked review contrast.
-        let (gutter_fill, body_fill) = if matches!(self.gutter, DiffGutter::Pair { .. })
-            && theme.theme_id == crate::theme::ThemeId::Orbit
-        {
-            let wash = self.tone.role(theme).map(|ink| ink.opacity(0.09));
-            (wash, wash)
-        } else {
-            (self.tone.gutter_fill(theme), self.tone.body_fill(theme))
-        };
+        let (gutter_fill, body_fill) = (self.tone.gutter_fill(theme), self.tone.body_fill(theme));
         let edge = self.edge.then(|| self.tone.role(theme)).flatten();
         let gutter = match self.gutter {
             DiffGutter::Number { width, divider } => div()
@@ -193,7 +202,7 @@ mod tests {
     use crate::theme::ThemeId;
 
     #[test]
-    fn context_is_unwashed_and_changes_wash_their_body_more_than_their_gutter() {
+    fn context_is_unwashed_and_a_change_washes_its_whole_line() {
         for id in ThemeId::ALL {
             let theme = Theme::for_id(id);
             assert_eq!(DiffTone::Context.body_fill(&theme), None);
@@ -201,7 +210,14 @@ mod tests {
             for tone in [DiffTone::Addition, DiffTone::Deletion] {
                 let body = tone.body_fill(&theme).unwrap();
                 let gutter = tone.gutter_fill(&theme).unwrap();
-                assert!(body.a > gutter.a, "{id:?} {tone:?}");
+                if theme.has_ink_states() {
+                    assert_eq!(body, gutter, "{id:?} {tone:?}: one wash, edge to edge");
+                } else {
+                    assert!(body.a > gutter.a, "{id:?} {tone:?}");
+                }
+                let face = theme.background.blend(body);
+                let ratio = crate::theme::appearance::contrast(theme.text_primary, face);
+                assert!(ratio >= 4.5, "{id:?} {tone:?}: {ratio:.2}");
             }
             assert_eq!(DiffTone::Addition.ink(&theme), theme.success);
             assert_eq!(DiffTone::Deletion.ink(&theme), theme.error);

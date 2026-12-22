@@ -1,7 +1,7 @@
 //! Shared loading, empty and error feedback.
 
 use crate::theme::{
-    tokens::{looping, panel, DynamicSpacing, IconSize, Radius, TextSize},
+    tokens::{looping, DynamicSpacing, IconSize, Radius, TextSize},
     Theme,
 };
 use crate::ui::banner::{Banner, BannerTone};
@@ -26,8 +26,7 @@ pub(crate) fn spinner(
     spinning_icon("icons/loader.svg", id, size, color, theme)
 }
 
-/// One skeleton placeholder: a static bar in the trough (`surface_secondary`)
-/// at `Radius::Small`, standing in for a line of text or a figure while a page
+/// One skeleton placeholder: a static bar in the selected wash at `Radius::Small`, standing in for a line of text or a figure while a page
 /// loads. A skeleton holds the loaded page's shape so the swap does not jump;
 /// it never shimmers (a perpetual loop on a page that may load slowly is noise,
 /// and reduce-motion would have to turn it off anyway).
@@ -40,7 +39,7 @@ pub(crate) fn skeleton_bar(
         .w(width.into())
         .h(height.into())
         .rounded(Radius::Small.px(theme))
-        .bg(theme.page_fill(theme.surface_secondary))
+        .bg(theme.selected_wash())
 }
 
 /// The sidebar's running-session indicator: the same track-and-arc glyph as
@@ -168,19 +167,19 @@ pub(crate) fn empty_state_with_action(
         .child(
             div()
                 .mt(DynamicSpacing::Base16.px(&theme))
-                .text_size(TextSize::Default.px(&theme))
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(TextSize::Reading.px(&theme))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text_primary)
                 .child(title.to_string()),
         );
     if let Some(detail) = detail {
         column = column.child(
             div()
-                .mt(DynamicSpacing::Base06.px(&theme))
+                .mt(DynamicSpacing::Base04.px(&theme))
                 .max_w(px(360.))
                 .text_align(TextAlign::Center)
-                .text_size(TextSize::Small.px(&theme))
-                .line_height(theme.ui_px(17.))
+                .text_size(TextSize::Default.px(&theme))
+                .line_height(theme.ui_px(20.))
                 .text_color(theme.text_muted)
                 .child(detail.to_string()),
         );
@@ -191,26 +190,22 @@ pub(crate) fn empty_state_with_action(
     column.into_any_element()
 }
 
-/// The glyph plate every empty state shares: a large, soft raised square with
-/// the state's icon centered. Sized so the glyph reads as the subject of the
-/// state rather than a stray toolbar icon — monochrome and functional, since
-/// DESIGN.md rules out decorative illustration in the workbench.
+/// The glyph plate every empty state shares: a small raised square with the
+/// state's icon centered. Monochrome and functional, since DESIGN.md rules out
+/// decorative illustration in the workbench.
 pub(crate) fn empty_state_glyph(theme: Theme, glyph: &'static str) -> AnyElement {
     div()
-        .size(px(64.))
+        .size(theme.ui_px(36.))
         .flex_none()
-        .rounded(panel::RADIUS.px(&theme))
+        .rounded(Radius::Medium.px(&theme))
         .border_1()
-        .border_color(theme.hairline())
-        .bg(theme.page_fill(theme.surface_elevated))
+        .border_color(theme.border_strong)
+        .bg(theme.page_fill(theme.surface_secondary))
+        .shadow(theme.card_shadow())
         .flex()
         .items_center()
         .justify_center()
-        .child(icon(
-            glyph,
-            IconSize::Custom(32. / 16.).px(&theme),
-            theme.text_secondary,
-        ))
+        .child(icon(glyph, IconSize::Medium.px(&theme), theme.text_secondary))
         .into_any_element()
 }
 
@@ -246,7 +241,7 @@ pub(crate) fn error_state(
 pub(crate) enum ProgressSize {
     /// 4px — a meter inside a settings row.
     Small,
-    /// 5px — a meter in a popover row.
+    /// 6px — a meter in a popover row.
     Medium,
 }
 
@@ -254,18 +249,9 @@ impl ProgressSize {
     fn px(self) -> gpui::Pixels {
         match self {
             Self::Small => px(4.),
-            Self::Medium => px(5.),
+            Self::Medium => px(6.),
         }
     }
-}
-
-/// What a progress bar's empty track is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProgressTrack {
-    /// An opaque well (`surface_secondary`).
-    Solid,
-    /// Ink at low alpha, for a bar on a translucent card.
-    Glass,
 }
 
 /// A determinate progress bar: a rounded track and a fill `fraction` of its
@@ -279,7 +265,6 @@ pub(crate) fn progress_bar(
     fraction: f32,
     fill: Hsla,
     size: ProgressSize,
-    track: ProgressTrack,
     reveal: Option<ElementId>,
 ) -> AnyElement {
     let fraction = if fraction.is_finite() {
@@ -308,10 +293,7 @@ pub(crate) fn progress_bar(
         .h(size.px())
         .rounded_full()
         .overflow_hidden()
-        .bg(match track {
-            ProgressTrack::Solid => theme.surface_secondary,
-            ProgressTrack::Glass => theme.overlay_strong,
-        })
+        .bg(theme.pressed_wash())
         .child(bar)
         .into_any_element()
 }

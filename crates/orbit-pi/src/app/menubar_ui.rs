@@ -31,7 +31,7 @@ use crate::theme::tokens::{
 };
 use crate::toast::ToastKind;
 use crate::tray::PanelAnchor;
-use crate::ui::button::{Button, ButtonGroup, ButtonVariant, IconButton, SegmentFill};
+use crate::ui::button::{Button, ButtonGroup, ButtonVariant, IconButton};
 use crate::ui::popover::DismissGuard;
 use crate::ui::card::stat_tile;
 use crate::motion::Hover;
@@ -424,7 +424,7 @@ impl Render for MenuBarPanel {
                 ),
             );
 
-        let mut tabs = ButtonGroup::new(SegmentFill::Selected).size(ButtonSize::Default);
+        let mut tabs = ButtonGroup::new();
         for (index, (choice, label)) in [
             (PanelTab::Providers, tr!("menubar.tab_providers")),
             (PanelTab::Overview, tr!("menubar.tab_overview")),

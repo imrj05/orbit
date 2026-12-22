@@ -3,8 +3,7 @@
 //! From Uiverse.io by RaspberryBee - https://uiverse.io/RaspberryBee/calm-deer-81
 //! MIT License, Copyright (c) RaspberryBee
 //!
-//! Adapted from HTML/CSS to GPUI: the em-based geometry is kept as ratios of
-//! the track height, and the colors map to theme roles instead of literals.
+//! Its geometry and colours have since been replaced by Orbit's own.
 
 use gpui::{
     div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton,
@@ -12,15 +11,15 @@ use gpui::{
 };
 
 use crate::theme::{
-    tokens::{DynamicSpacing, Motion},
+    tokens::{ButtonSize, Motion},
     Theme,
 };
 use crate::ui::style::control::ControlExt;
 
-/// The app's one switch: a rounded-rectangle track (3.5 × 2 em, with `em` half
-/// the track height) and a rounded-square knob (1.4 em, inset 0.3 em) that
-/// slides 1.5 em on [`Motion::Travel`] while the track cross-fades from
-/// `text_disabled` (off) to `success` (on).
+/// The app's one switch: a 30 × 18 pill and a round knob that slides on
+/// [`Motion::Travel`] while the track cross-fades from the control edge (off)
+/// to the accent (on). On is not green: a switch states a preference, not that
+/// something succeeded.
 ///
 /// The settings switches (Reduce Motion, automatic updates, a skill's or a
 /// subagent's enablement) all render through this, so a switch cannot drift in
@@ -77,27 +76,38 @@ impl RenderOnce for Switch {
             .clone();
         let geometry = SwitchGeometry::new(&theme);
         let selector = id.clone();
+        // The pill is 18px tall, so the pointer's target reaches past it to
+        // 24px without taking part in layout.
+        let target = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(-geometry.spill)
+            .bottom(-geometry.spill)
+            .cursor_pointer()
+            .on_mouse_up(MouseButton::Left, {
+                let on_toggle = on_toggle.clone();
+                move |_, window, cx| on_toggle(window, cx)
+            });
         let track = div()
             .id(gpui::ElementId::Name(id.clone()))
             // Tests find a switch by its id.
             .debug_selector(move || selector.to_string())
             .track_focus(&focus)
             .key_context("Switch")
+            .relative()
+            .flex_none()
             .w(geometry.width)
             .h(geometry.height)
-            .rounded(geometry.track_radius)
-            // The edge only shows the focus ring; the inset is measured from
-            // the outer edge, so the padding gives those pixels back.
-            .p(geometry.inset - px(1.))
-            .focus_ring_reserved(&theme)
+            .rounded_full()
+            // `focus_ring_outside` reserves a 1px edge, which is the inset.
+            .focus_ring_outside(&theme)
             .flex()
             .items_center()
-            .cursor_pointer()
-            .on_mouse_up(MouseButton::Left, {
-                let on_toggle = on_toggle.clone();
-                move |_, window, cx| on_toggle(window, cx)
-            })
             .on_action(move |_: &crate::SwitchToggle, window, cx| on_toggle(window, cx));
+        let (track_off, knob_off, knob_on) =
+            (theme.border_control(), knob_off(&theme), theme.accent_fg);
+        let target = std::cell::Cell::new(Some(target));
         crate::motion::state(
             track,
             id,
@@ -107,77 +117,91 @@ impl RenderOnce for Switch {
             move |track, value| {
                 track
                     .bg(crate::motion::blend(
-                        theme.text_disabled,
-                        theme.success,
+                        track_off,
+                        theme.accent,
                         value,
                     ))
                     .child(
                         div()
                             .flex_none()
                             .size(geometry.knob)
-                            .rounded(geometry.knob_radius)
-                            .bg(theme.toggle_knob)
+                            .rounded_full()
+                            .bg(crate::motion::blend(knob_off, knob_on, value))
                             // Relative, so the knob travels without re-laying out the
                             // track — and without moving the hitbox the click lands on.
                             .relative()
                             .left(geometry.travel * value),
                     )
+                    .children(target.take())
             },
         )
     }
 }
 
-/// The switch's shape, in the source design's em ratios with `em` = half the
-/// track height, so the whole control follows the spacing density.
+/// The knob while off: the palette's own knob where it reads on the off track,
+/// the canvas where it would not.
+fn knob_off(theme: &Theme) -> gpui::Hsla {
+    if theme.has_ink_states() { theme.accent_fg } else { theme.background }
+}
+
+/// The switch's shape. It follows the UI size like every control's height.
 #[derive(Clone, Copy)]
 struct SwitchGeometry {
     width: Pixels,
     height: Pixels,
     knob: Pixels,
-    inset: Pixels,
     travel: Pixels,
-    track_radius: Pixels,
-    knob_radius: Pixels,
+    /// How far the pointer's target reaches past the pill, above and below.
+    spill: Pixels,
 }
 
 impl SwitchGeometry {
     fn new(theme: &Theme) -> Self {
-        let height = DynamicSpacing::Base20.px(theme);
-        let em = height * 0.5;
+        let (width, height) = (theme.ui_px(30.), theme.ui_px(18.));
+        let knob = height - INSET * 2.;
         Self {
-            width: em * 3.5,
+            width,
             height,
-            knob: em * 1.4,
-            inset: em * 0.3,
-            travel: em * 1.5,
-            // 10px and 8px at the source's 17px font size.
-            track_radius: em * (10. / 17.),
-            knob_radius: em * (8. / 17.),
+            knob,
+            travel: width - INSET * 2. - knob,
+            spill: ((ButtonSize::Default.height(theme) - height) / 2.).max(px(0.)),
         }
     }
 }
 
+/// Between the knob and the pill's edge.
+const INSET: Pixels = px(1.);
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::{appearance::contrast, ThemeId};
 
-    /// The knob is inset equally at both ends of its travel at every spacing
-    /// density, so it lands flush at the far edge, never past it.
+    /// The knob is inset equally at both ends of its travel, and the target a
+    /// pointer aims at is at least 24px.
     #[test]
-    fn a_switch_knob_travels_the_tracks_inner_span() {
-        for density in crate::theme::SPACING_DENSITIES {
-            let mut theme = Theme::dark();
-            theme.ui.spacing_density = density;
-            let g = SwitchGeometry::new(&theme);
-            assert!(g.travel > px(0.), "no travel at {density}% density");
-            // Track = inset + knob + travel + inset.
-            let span = g.inset + g.knob + g.travel + g.inset;
-            assert!(
-                (span - g.width).abs() < px(0.01),
-                "the knob must land flush with the far edge at {density}%"
-            );
-            // Vertically centered with the same inset.
-            assert!((g.inset * 2.0 + g.knob - g.height).abs() < px(0.01));
+    fn a_switch_knob_lands_flush_and_the_target_is_full_size() {
+        let theme = Theme::dark();
+        let g = SwitchGeometry::new(&theme);
+        assert!(g.travel > px(0.));
+        assert_eq!(INSET + g.knob + g.travel + INSET, g.width);
+        assert_eq!(INSET * 2. + g.knob, g.height);
+        assert!(g.height + g.spill * 2. >= px(24.) && g.width >= px(24.));
+    }
+
+    /// Neither state leans on colour alone: the knob's side shows it, so the
+    /// knob has to be visible on both tracks.
+    #[test]
+    fn the_knob_is_visible_on_both_tracks() {
+        for id in ThemeId::ALL {
+            let theme = Theme::for_id(id);
+            for (state, knob, track) in [
+                ("off", knob_off(&theme), theme.border_control()),
+                ("on", theme.accent_fg, theme.accent),
+            ] {
+                let ratio = contrast(knob, track);
+                assert!(ratio >= 3.0, "{id:?} {state}: {ratio:.2}");
+            }
         }
     }
 }

@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::ui::field::page_search_field;
 use crate::ui::chip::{ChipButton, ChipStyle};
 use crate::ui::button::{Button, ButtonVariant};
 use crate::mcp::config::{self as mcp_config, SecretUpdate};
@@ -29,10 +30,10 @@ use crate::mcp::{
 use crate::theme::tokens::{
     button, input, list_item, modal, panel, ButtonSize, DynamicSpacing, IconSize, Radius, TextSize,
 };
+use crate::theme::Tone;
 use crate::ui::button::IconButton;
-use crate::ui::chip::Pill;
+use crate::ui::chip::Badge;
 use crate::ui::dialog::modal_button;
-use crate::ui::field::search_field;
 use crate::ui::prelude::*;
 use crate::ui::banner::{Banner, BannerTone};
 
@@ -958,48 +959,7 @@ impl OrbitApp {
 
     // ── rendering: toolbar ────────────────────────────────────────────────
 
-    /// The status bar's MCP chip: enabled-server count and aggregate state.
-    /// `None` when nothing is configured, so it costs no toolbar space for
-    /// users who do not use MCP. Clicking opens Settings → MCP.
-    pub(super) fn mcp_status_chip(&self, theme: Theme, cx: &Context<Self>) -> Option<AnyElement> {
-        let (dot, label) = self.mcp_chip_parts(theme)?;
-        // A fully connected fleet is the steady state; the chip only earns
-        // its place when a server needs attention, so the status bar stays
-        // quiet when there is nothing to act on.
-        if self.mcp_all_connected() {
-            return None;
-        }
-        let entity = cx.entity();
-        Some(
-            Button::new("status-mcp", ButtonVariant::Ghost)
-                .size(ButtonSize::Default)
-                .leading(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(crate::theme::tokens::button::gap(&theme))
-                        .child(icon(
-                            "icons/tools/mcp.svg",
-                            ButtonSize::Default.icon_size().px(&theme),
-                            theme.text_muted,
-                        ))
-                        .child(div().size(px(6.)).rounded_full().bg(dot)),
-                )
-                .label(label)
-                .tip(tr!("mcp.command_open"))
-                .on_mouse_up(&theme, move |_, _, cx| {
-                    entity.update(cx, |app, cx| {
-                        app.settings_open = true;
-                        app.set_settings_section(SettingsSection::Mcp, cx);
-                        app.sync_terminal_active(cx);
-                    });
-                })
-                .into_any_element(),
-        )
-    }
-
-    /// The aggregate MCP state shared by the status-bar chip and the quiet
-    /// top-bar usage pill: a tone dot plus a label that names the counts.
+    /// The aggregate MCP state the top bar's pill shows: a tone dot plus a label that names the counts.
     /// `None` when no enabled server is configured.
     pub(super) fn mcp_chip_parts(&self, theme: Theme) -> Option<(Hsla, String)> {
         let enabled: Vec<&McpServer> = self
@@ -1052,24 +1012,6 @@ impl OrbitApp {
         Some((dot, label))
     }
 
-    /// Whether every enabled MCP server is connected — the quiet steady state
-    /// where the status-bar chip hides.
-    pub(super) fn mcp_all_connected(&self) -> bool {
-        let enabled: Vec<_> = self
-            .mcp
-            .servers()
-            .iter()
-            .filter(|server| server.def.enabled)
-            .collect();
-        !enabled.is_empty()
-            && enabled.iter().all(|server| {
-                matches!(
-                    self.mcp.runtime(&server.name).status,
-                    McpServerStatus::Connected
-                )
-            })
-    }
-
     /// The pinned MCP toolbar: search, a status line, Refresh, and Add.
     pub(super) fn mcp_toolbar(
         &self,
@@ -1077,7 +1019,7 @@ impl OrbitApp {
         this: Entity<OrbitApp>,
         _cx: &Context<Self>,
     ) -> AnyElement {
-        let search = search_field(self.mcp_filter.clone(), &theme).w_full();
+        let search = page_search_field(self.mcp_filter.clone(), &theme).w_full();
 
         let refresh = IconButton::glyph(
             "mcp-refresh",
@@ -1164,18 +1106,38 @@ impl OrbitApp {
             .when(!self.mcp.servers().is_empty(), |row| {
                 row.child(tr!("mcp.keys_hint"))
             })
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(mcp_config_dir_label(self.mcp.global_path())),
+            .into_any_element()
+    }
+
+    /// Where the list above is stored, closing the page: the file for every
+    /// project, then this project's.
+    fn mcp_file_lines(&self, theme: Theme) -> AnyElement {
+        let line = |label: String, path: &std::path::Path| {
+            div()
+                .flex()
+                .gap(DynamicSpacing::Base12.px(&theme))
+                .child(div().flex_none().w(theme.ui_px(84.)).child(label))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(crate::theme::code_font_family())
+                        .child(mcp_config_dir_label(path)),
+                )
+        };
+        div()
+            .px(DynamicSpacing::Base02.px(&theme))
+            .flex()
+            .flex_col()
+            .gap(DynamicSpacing::Base04.px(&theme))
+            .text_size(TextSize::Small.px(&theme))
+            .text_color(theme.text_muted)
+            .child(line(tr!("mcp.global_file"), self.mcp.global_path()))
+            .children(
+                self.mcp
+                    .project_path()
+                    .map(|path| line(tr!("mcp.project_file"), path)),
             )
-            .when_some(self.mcp.project_path(), |row, path| {
-                row.child(div().min_w_0().truncate().child(tr!(
-                    "mcp.project_dir_label",
-                    path = mcp_config_dir_label(path)
-                )))
-            })
             .into_any_element()
     }
 
@@ -1241,6 +1203,7 @@ impl OrbitApp {
 
         if self.mcp.is_empty() {
             rows.push(self.mcp_empty_card(theme, this.clone(), cx));
+            rows.push(self.mcp_file_lines(theme));
             return rows;
         }
         if visible.is_empty() {
@@ -1295,10 +1258,11 @@ impl OrbitApp {
             list = list.child(self.settings_section(
                 theme,
                 &tr!(scope.label_key()),
-                vec![self.settings_group(theme, group)],
+                group,
             ));
         }
         rows.push(list.into_any_element());
+        rows.push(self.mcp_file_lines(theme));
         rows
     }
 
@@ -1395,7 +1359,7 @@ impl OrbitApp {
             .px(DynamicSpacing::Base16.px(&theme))
             .py(DynamicSpacing::Base12.px(&theme))
             .flex()
-            .items_start()
+            .items_center()
             .gap(DynamicSpacing::Base16.px(&theme))
             .when(first, |row| row.rounded_t(panel::RADIUS.px(&theme)))
             .when(last, |row| row.rounded_b(panel::RADIUS.px(&theme)))
@@ -1557,9 +1521,8 @@ impl OrbitApp {
         let mut right = div()
             .flex_none()
             .flex()
-            .flex_col()
-            .items_end()
-            .gap(DynamicSpacing::Base08.px(&theme))
+            .items_center()
+            .gap(DynamicSpacing::Base16.px(&theme))
             .child(mcp_status_pill(&server.name, status, theme));
 
         if pending {
@@ -1612,13 +1575,6 @@ impl OrbitApp {
                 .flex()
                 .items_center()
                 .gap(DynamicSpacing::Base06.px(&theme))
-                .child(mcp_switch(
-                    format!("mcp-enable-{name}"),
-                    server.def.enabled,
-                    theme,
-                    this.clone(),
-                    move |app, cx| app.mcp_toggle_server(name_toggle.clone(), cx),
-                ))
                 .child(mcp_glyph_action(
                     format!("mcp-test-{name}"),
                     refresh_glyph(
@@ -1649,7 +1605,13 @@ impl OrbitApp {
                     this.clone(),
                     move |app, _, cx| app.mcp_request_remove(name_remove.clone(), cx),
                 ));
-            right = right.child(actions);
+            right = right.child(actions).child(mcp_switch(
+                format!("mcp-enable-{name}"),
+                server.def.enabled,
+                theme,
+                this.clone(),
+                move |app, cx| app.mcp_toggle_server(name_toggle.clone(), cx),
+            ));
         }
         row = row.child(right);
         row.into_any_element()
@@ -1852,14 +1814,13 @@ impl OrbitApp {
                     .flex_col()
                     .gap(input::gap(&theme))
                     .child(
-                        input_label(label, &theme)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_secondary),
+                        input_label(label, &theme),
                     )
                     .child(
                         input_field_frame(div(), &theme)
                             .w_full()
                             .items_start()
+                            .child(focus_edge(&input, &theme))
                             .child(input),
                     );
                 if let Some(hint) = hint {
@@ -1881,7 +1842,7 @@ impl OrbitApp {
         for kind in [McpTransportKind::Stdio, McpTransportKind::StreamableHttp] {
             let selected = editor.kind == kind;
             transport_chips = transport_chips.child(
-                ChipButton::new(format!("mcp-editor-kind-{}", kind_label(kind)), ChipStyle::Outlined { inset: false })
+                ChipButton::new(format!("mcp-editor-kind-{}", kind_label(kind)), ChipStyle::Select)
 .size(ButtonSize::Default)
 .label(tr!(kind.label_key()))
 .selected(selected)
@@ -1906,9 +1867,7 @@ impl OrbitApp {
                 .flex_col()
                 .gap(input::gap(&theme))
                 .child(
-                    input_label(tr!("mcp.name"), &theme)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_secondary),
+                    input_label(tr!("mcp.name"), &theme),
                 )
                 .child(
                     div()
@@ -2238,9 +2197,7 @@ impl OrbitApp {
                     .flex_col()
                     .gap(DynamicSpacing::Base08.px(&theme))
                     .child(
-                        input_label(tr!("mcp.transport"), &theme)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_secondary),
+                        input_label(tr!("mcp.transport"), &theme),
                     )
                     .child(transport_chips)
                     .child(
@@ -2263,9 +2220,7 @@ impl OrbitApp {
                     .flex_col()
                     .gap(DynamicSpacing::Base06.px(&theme))
                     .child(
-                        input_label(tr!("mcp.exposure"), &theme)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_secondary),
+                        input_label(tr!("mcp.exposure"), &theme),
                     )
                     .child(exposure_list),
             )
@@ -2275,9 +2230,7 @@ impl OrbitApp {
                     .flex_col()
                     .gap(DynamicSpacing::Base06.px(&theme))
                     .child(
-                        input_label(tr!("mcp.scope"), &theme)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_secondary),
+                        input_label(tr!("mcp.scope"), &theme),
                     )
                     .child(scope_list),
             );
@@ -2326,7 +2279,7 @@ impl OrbitApp {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(modal::section_padding_x(&theme, false))
+                    .px(modal::section_padding_x(&theme))
                     .py(DynamicSpacing::Base16.px(&theme))
                     .child(body),
             )
@@ -2607,7 +2560,7 @@ impl OrbitApp {
                                 let name = name.clone();
                                 move || format!("quota-mcp-name-{name}")
                             })
-                            .text_size(TextSize::Small.px(&theme))
+                            .text_size(TextSize::Default.px(&theme))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if server.def.enabled {
                                 theme.text_primary
@@ -2622,7 +2575,7 @@ impl OrbitApp {
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_size(TextSize::XSmall.px(&theme))
+                    .text_size(TextSize::Small.px(&theme))
                     .text_color(theme.text_muted)
                     .child(mcp_popup_meta(server)),
             );
@@ -2703,7 +2656,7 @@ impl OrbitApp {
             .py(DynamicSpacing::Base06.px(&theme))
             .rounded(list_item::RADIUS.px(&theme))
             .flex()
-            .items_start()
+            .items_center()
             .gap(DynamicSpacing::Base08.px(&theme))
             .cursor_pointer()
             .lift(&theme, Lift::state(&theme))
@@ -2715,8 +2668,10 @@ impl OrbitApp {
                     });
                 }
             })
-            .child(div().flex_none().pt(px(1.)).child(glyph))
             .child(facts)
+            // A connected server is said by its tools; every other state has
+            // its mark beside its word.
+            .children((status != McpServerStatus::Connected || pending).then_some(glyph))
             .child(right)
             .into_any_element()
     }
@@ -2738,6 +2693,14 @@ impl OrbitApp {
             .flex()
             .items_center()
             .gap(DynamicSpacing::Base06.px(&theme))
+            .pl(DynamicSpacing::Base08.px(&theme))
+            .child(
+                div()
+                    .text_size(TextSize::Small.px(&theme))
+                    .text_color(theme.text_muted)
+                    .child(checked),
+            )
+            .child(div().flex_1())
             .child(mcp_popup_action(
                 "quota-mcp-open-settings".to_string(),
                 tr!("mcp.popup_open_settings"),
@@ -2746,13 +2709,6 @@ impl OrbitApp {
                 this,
                 move |app, cx| app.mcp_popup_open_settings(None, cx),
             ))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .text_size(TextSize::XSmall.px(&theme))
-                    .text_color(theme.text_muted)
-                    .child(checked),
-            )
             .into_any_element()
     }
 }
@@ -2794,7 +2750,7 @@ fn mcp_popup_action(
     let variant = if primary {
         ButtonVariant::Primary
     } else {
-        ButtonVariant::Glass
+        ButtonVariant::Tertiary
     };
     Button::new(id, variant)
         .size(ButtonSize::Compact)
@@ -2852,7 +2808,8 @@ fn mcp_status_pill(id: &str, status: McpServerStatus, theme: Theme) -> AnyElemen
     } else {
         icon(mcp_status_glyph(status), IconSize::XSmall.px(&theme), color).into_any_element()
     };
-    Pill::new(tr!(status.label_key()), color)
+    Badge::new(tr!(status.label_key()), Tone::Neutral)
+        .bare()
         .leading(glyph)
         .render(&theme)
         .into_any_element()
@@ -2884,17 +2841,9 @@ fn mcp_error_hint(error: &str) -> Option<String> {
 }
 
 fn mcp_chip(label: String, theme: Theme) -> AnyElement {
-    // An informational tag (scope, exposure, a tool): the shared badge on a
-    // card-tinted face, so it is translucent on a glass page.
-    crate::ui::chip::Badge::new(
-        label,
-        theme.text_muted,
-        crate::ui::chip::BadgeFill::Framed {
-            face: theme.card_fill(theme.surface_elevated),
-            edge: theme.hairline(),
-        },
-    )
-    .render(&theme)
+    // An informational tag (scope, exposure, a tool): the shared
+    // neutral badge.
+    Badge::new(label, Tone::Neutral).render(&theme)
 }
 
 /// The per-row enable switch: `settings_toggle`'s shared switch, with an

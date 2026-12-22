@@ -27,7 +27,7 @@ use crate::computer_permissions::{ComputerPermissions, DevicePermissions};
 use crate::permissions::{Action, Rule, Rules, Scope, Target};
 use crate::theme::tokens::{ButtonSize, DynamicSpacing, Radius, TextSize};
 use crate::ui::button::{Button, ButtonVariant};
-use crate::ui::button::{ButtonGroup, SegmentFill};
+use crate::ui::button::{ButtonGroup};
 use crate::ui::chip::{ChipButton, ChipStyle};
 use crate::ui::field::TextField;
 
@@ -955,7 +955,7 @@ impl OrbitApp {
                 let label = Self::scope_label(&scope);
                 let click_scope = scope.clone();
                 let this = this.clone();
-                ChipButton::new(format!("permissions-scope-{ix}"), ChipStyle::Outlined { inset: false })
+                ChipButton::new(format!("permissions-scope-{ix}"), ChipStyle::Select)
                     .selector(format!("permissions-scope-{ix}"))
                     .label(label)
                     .selected(selected)
@@ -1216,7 +1216,7 @@ impl OrbitApp {
                         }
                     }),
             )
-            .child(TextField::new(editor.pattern.clone(), theme.background).render(&theme))
+            .child(TextField::new(editor.pattern.clone()).render(&theme))
             .child(
                 div()
                     .w_full()
@@ -1313,7 +1313,7 @@ where
             }),
         )
     }));
-    let mut group = ButtonGroup::new(SegmentFill::Active);
+    let mut group = ButtonGroup::new();
     for (ix, (choice, label)) in choices.into_iter().enumerate() {
         let pick = on_pick.clone();
         let id = format!("{id}-{ix}");

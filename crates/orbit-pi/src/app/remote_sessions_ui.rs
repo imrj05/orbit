@@ -593,6 +593,7 @@ impl OrbitApp {
         session: RemoteSession,
         cx: &mut Context<Self>,
     ) {
+        self.close_sidebar_over(cx);
         if self.is_active_remote_session(&host, &session.path) {
             if self.remote_detached() {
                 self.reconnect_remote(cx);

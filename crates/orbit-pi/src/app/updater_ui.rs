@@ -894,13 +894,7 @@ impl OrbitApp {
                 _ => tr!("settings.close"),
             }
         };
-        let mut footer = div()
-            .px(modal::footer_padding(&theme))
-            .py(modal::footer_padding(&theme))
-            .flex_none()
-            .flex()
-            .justify_end()
-            .gap(modal::footer_gap(&theme));
+        let mut footer = crate::ui::dialog::modal_footer(&theme);
         if !self.updater_history_open
             && !self.updater_history.is_empty()
             && matches!(
@@ -1296,7 +1290,7 @@ fn update_dialog_body(theme: Theme, content: AnyElement) -> AnyElement {
     div()
         .id("update-dialog-body")
         .debug_selector(|| "update-dialog-body".to_string())
-        .px(modal::section_padding_x(&theme, false))
+        .px(modal::section_padding_x(&theme))
         .pb(modal::section_padding_bottom(&theme))
         .flex()
         .flex_1()
@@ -1548,7 +1542,7 @@ mod tests {
             "the probe stands in for the modal card"
         );
         assert!(
-            copy.right() <= card.right() - modal::section_padding_x(&Theme::dark(), false),
+            copy.right() <= card.right() - modal::section_padding_x(&Theme::dark()),
             "long copy must wrap inside the card padding: copy {copy:?}, card {card:?}"
         );
     }

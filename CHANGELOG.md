@@ -18,10 +18,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Quick Open File (⌘O or Ctrl+O), folder depth controls and a clickable pinned parent path in Explorer ([#148](https://github.com/imrj05/orbit/issues/148)).
 
+- Remove one queued message with its **Remove** button. The others stay in order.
+
 - Queued follow-ups now appear at the end of the transcript until pi takes them. **Clear queue** removes all queued follow-ups and steering messages ([#145](https://github.com/imrj05/orbit/issues/145)).
 
 ### Changed
 
+- **Orbit** and **Orbit Light** are now neutral grey with blue links, and are the default for new installs. If you use Orbit, its colors change; to keep the old warm tone, choose **Coral** in **Settings → Appearance → Accent color**. Other themes keep their colors.
+- Cards, menus, buttons and fields have rounder corners and a clearer one-pixel edge in every theme.
+- Buttons, pickers, badges, fields, switches, tabs, menus, dialogs and notifications share one simpler look. A switch that is on uses your accent color instead of green, and a confirming **Delete** button is solid red.
+- The sidebar is plainer: project icons lose their colored tiles, New session and search show their shortcuts, and a session that is running or waiting for you says so where its time was.
+- The composer keeps the project, branch, folder and usage in one row under the message box, on a new task and in a conversation. In a narrow window, access and workflow show icons only.
+- Your plan's usage limit now shows beside the composer on a new task, and in a conversation once 75% is used. The top bar shows your MCP servers instead.
+- Settings is easier to scan: a narrower page, clearer group titles, shorter descriptions, and each page's main action beside its title. Skills and Subagents show their list and details side by side.
+- Usage shows the total cost inside its chart, with each model's name, cost and share beside it. Charts use new colors.
+- Git's title bar, History and Graph are simpler, and History has more room for search.
+- Permission requests fit on one line, with clearer buttons.
+- The window can now be as narrow as 720px. As it narrows, Review and the other side panels open on top of the conversation instead of squeezing it, and below 960px the sidebar hides; press ⌘B to open it over the page. Everything returns when you widen the window.
+- Press Escape to close a panel that is open on top of the conversation. If a task is running, press Escape again to stop it.
+- Conversations and the message box fill the window instead of stopping at a fixed width.
+- The terminal runs across the whole window, under Review and the other side panels.
+- **Review** has its own button in the title bar, beside the change counts, and shows its controls on one line when there is room.
+- The command palette is larger, with shortcuts and session times on the right.
+- Text fields show a ring when they have the keyboard, and turn red when a value is not accepted.
+- Small buttons and switches are easier to click.
+- Interface text is slightly smaller, while messages and the composer keep their size. Inter is the default interface font; a font you already chose is unchanged.
 - Updated navigation, controls and tool icons to Hugeicons Stroke Rounded, retaining the custom New Session icon.
 - The composer’s Send plane folds into a Stop square and returns when the run ends. Reduce Motion skips the transition.
 - The `/`-command and `@`-file list takes the highlighted entry with `→` as well as Tab and Enter, and `→` in the empty composer takes the suggested next message the way Tab does. A plain `→` still moves the caret when there is nothing on offer, and modified arrows are untouched.
@@ -38,6 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Orbit stays responsive while opening large workspaces. File watching starts in the background, and the home directory and very large trees watch only their top level.
 
+- On macOS, a Git action or another quick command could rarely freeze until pi exited, if both started at the same moment.
+- Numbers such as costs and token counts are no longer cut off ("$10…") when there is room for them.
+- Review returns to the width you gave it after you make the window narrow and wide again.
 - On Wayland, Orbit opens with the compositor's window layout, keeping desktop gaps and borders visible.
 
 - A message you send keeps its line breaks. New lines, indentation and empty lines were joined into one paragraph in the chat, although pi always received them as typed. Extra empty lines are kept before code blocks, headings, lists, quotes and tables too.

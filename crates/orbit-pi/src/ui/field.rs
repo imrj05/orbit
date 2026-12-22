@@ -6,24 +6,22 @@
 //! only what surrounds it.
 
 use crate::theme::{
-    tokens::{input, picker, DynamicSpacing, FrameExt, TextSize},
-    Theme,
+    tokens::{input, picker, DynamicSpacing, FrameExt, TextSize, FRAME_WIDTH},
+    Theme, Tone,
 };
 use crate::ui::icon::icon;
 use gpui::{
-    div, AnyElement, FontWeight, Hsla, IntoElement, ParentElement, Pixels, SharedString, Styled,
+    canvas, div, px, AnyElement, Entity, Focusable, FontWeight, Hsla, IntoElement, ParentElement,
+    Pixels, Render, SharedString, Styled,
 };
 
-/// A text field's box, Zed's `InputField`: at least 32px tall, `px_2`
-/// `py_1p5`, a 1px hairline, [`input::RADIUS`], and Default-size text, which the
-/// `ComposerInput` inside inherits. Callers set the fill (and a focus border)
-/// and give the input a `flex_1` wrapper when an icon shares the row.
+/// A text field's box: 32px tall, the control face with its edge and contact
+/// shadow, [`input::RADIUS`], and Default-size text, which the `ComposerInput`
+/// inside inherits. Callers give the input a `flex_1` wrapper when an icon
+/// shares the row, and add [`focus_edge`] so the box shows it has the keyboard.
 pub(crate) fn input_field_frame<E: Styled>(el: E, theme: &Theme) -> E {
-    // The field's own recessed face: the palette's `background` on an opaque
-    // surface, a faint glass well on glass (`Theme::control_inset`), so a
-    // field never sits on frost as a solid hole. A caller that needs another
-    // fill sets it after this and routes it through `control_inset` too.
-    el.bg(theme.control_inset(theme.background))
+    el.relative()
+        .bg(field_face(theme))
         .min_h(input::min_height(theme))
         .px(input::padding_x(theme))
         .py(input::padding_y(theme))
@@ -31,13 +29,62 @@ pub(crate) fn input_field_frame<E: Styled>(el: E, theme: &Theme) -> E {
         .items_center()
         .gap(input::gap(theme))
         .rounded(input::RADIUS.px(theme))
-        .frame_half(theme.hairline())
+        .frame_half(theme.border_strong)
+        .shadow(theme.control_shadow())
         .text_size(TextSize::Default.px(theme))
 }
 
-/// A field's label, Zed's `InputField` label: Small text.
+/// A field is a faint well on glass, so it never sits on frost as a solid
+/// hole. The Orbit pair lifts it like any control; the other palettes keep the
+/// recessed canvas they were tuned with.
+fn field_face(theme: &Theme) -> Hsla {
+    if theme.controls_on_glass() || !theme.has_ink_states() {
+        theme.control_inset(theme.background)
+    } else {
+        theme.control()
+    }
+}
+
+/// The edge a field takes while `input` has the keyboard: the focus colour on
+/// the box and a soft ring around it. It is painted over the box after layout,
+/// so gaining focus moves nothing. Put it in an [`input_field_frame`].
+pub(crate) fn focus_edge<T: Focusable>(input: &Entity<T>, theme: &Theme) -> impl IntoElement {
+    let input = input.clone();
+    let (line, ring) = (theme.focus_ring, theme.focus_ring.opacity(0.24));
+    let radius = input::RADIUS.px(theme);
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            if !input.focus_handle(cx).is_focused(window) {
+                return;
+            }
+            let edge = |grow: f32, width: f32, color| {
+                let grow = px(grow);
+                gpui::quad(
+                    bounds.dilate(grow),
+                    radius + grow,
+                    gpui::transparent_black(),
+                    px(width),
+                    color,
+                    gpui::BorderStyle::Solid,
+                )
+            };
+            window.paint_quad(edge(3., 3., ring));
+            window.paint_quad(edge(0., 1., line));
+        },
+    )
+    // Out to the box's own edge: an absolute child starts inside the border.
+    .absolute()
+    .inset(-FRAME_WIDTH)
+}
+
+/// A field's label: always visible above its box, in medium primary ink.
 pub(crate) fn input_label(label: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
-    div().text_size(input::LABEL.px(theme)).child(label.into())
+    div()
+        .text_size(input::LABEL.px(theme))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.text_primary)
+        .child(label.into())
 }
 
 /// A picker's search row: 36px tall, `px_2p5`, and Default-size input text.
@@ -70,27 +117,52 @@ pub(crate) fn search_field(input: impl IntoElement, theme: &Theme) -> gpui::Div 
         .child(div().flex_1().min_w_0().child(input))
 }
 
-/// A text field: [`input_field_frame`] at full width on `fill`, with the
-/// input filling the row. The fill is the caller's because it depends on what
-/// the field sits on (`background` inside a card, `surface_secondary` on a
-/// page).
+/// A page's own search field: the same glass and input in a field's frame,
+/// where [`search_field`] heads a menu or a rail and needs none.
+pub(crate) fn page_search_field(input: impl IntoElement, theme: &Theme) -> gpui::Div {
+    input_field_frame(div(), theme)
+        .child(icon(
+            "icons/search.svg",
+            input::ICON.px(theme),
+            theme.text_muted,
+        ))
+        .child(div().flex_1().min_w_0().child(input))
+}
+
+/// Builds a field's [`focus_edge`] once the theme is known.
+type EdgeBuilder = Box<dyn FnOnce(&Theme) -> AnyElement>;
+
+/// A text field: [`input_field_frame`] at full width with the input filling
+/// the row and the box following its focus.
 ///
 /// ```ignore
-/// TextField::new(self.name_input.clone(), theme.background).render(&theme)
-/// TextField::new(body_input, theme.surface_secondary).multiline(px(96.)).render(&theme)
+/// TextField::new(self.name_input.clone()).render(&theme)
+/// TextField::new(body_input).multiline(px(96.)).render(&theme)
 /// ```
 pub(crate) struct TextField {
     input: AnyElement,
-    fill: Hsla,
+    edge: Option<EdgeBuilder>,
     min_h: Option<Pixels>,
+    invalid: bool,
 }
 
 impl TextField {
-    pub(crate) fn new(input: impl IntoElement, fill: Hsla) -> Self {
+    pub(crate) fn new<T: Render + Focusable>(input: Entity<T>) -> Self {
+        let focused = input.clone();
+        Self {
+            edge: Some(Box::new(move |theme| {
+                focus_edge(&focused, theme).into_any_element()
+            })),
+            ..Self::holding(input)
+        }
+    }
+
+    fn holding(input: impl IntoElement) -> Self {
         Self {
             input: input.into_any_element(),
-            fill,
+            edge: None,
             min_h: None,
+            invalid: false,
         }
     }
 
@@ -102,17 +174,27 @@ impl TextField {
         self
     }
 
+    /// The value was turned down: an error edge. Say what to fix in the line
+    /// under the field; the edge alone never carries it.
+    pub(crate) fn invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
+        self
+    }
+
     pub(crate) fn render(self, theme: &Theme) -> gpui::Div {
-        let frame = input_field_frame(div(), theme)
-            .w_full()
-            .min_w_0()
-            .bg(theme.control_inset(self.fill));
+        let mut frame = input_field_frame(div(), theme).w_full().min_w_0();
+        if self.invalid {
+            frame = frame.border_color(theme.tone_border(Tone::Error));
+        }
+        let frame = frame.children(self.edge.map(|edge| edge(theme)));
         match self.min_h {
             None => frame.child(div().flex_1().min_w_0().child(self.input)),
             Some(min_h) => {
-                // `input_field_frame` centres a one-line input; GPUI 0.2.2
-                // has no `items_stretch`, so set the alignment directly.
-                let mut frame = frame.min_h(min_h.max(input::min_height(theme)));
+                // `input_field_frame` centres a one-line input; GPUI has no
+                // `items_stretch`, so set the alignment directly.
+                let mut frame = frame
+                    .min_h(min_h.max(input::min_height(theme)))
+                    .py(DynamicSpacing::Base08.px(theme));
                 frame.style().align_items = Some(gpui::AlignItems::Stretch);
                 frame.child(div().flex_1().min_w_0().flex().flex_col().child(self.input))
             }
@@ -120,13 +202,13 @@ impl TextField {
     }
 }
 
-/// A labelled form control: the label (Small, medium, secondary ink) with an
+/// A labelled form control: the label with an
 /// optional action at its right edge and an optional hint under it, then the
 /// control, then an optional help line. Padding is the caller's: a form row
 /// sits in a dialog body, a settings card or a page.
 ///
 /// ```ignore
-/// FormRow::new(tr!("worktree.field.name"), TextField::new(input, theme.background).render(&theme))
+/// FormRow::new(tr!("worktree.field.name"), TextField::new(input).render(&theme))
 ///     .hint(tr!("worktree.field.name_hint"))
 ///     .render(&theme)
 /// ```
@@ -175,7 +257,7 @@ impl FormRow {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(input::gap(theme))
+            .gap(input::label_gap(theme))
             .child(head)
             .child(self.control)
             .children(self.help)
@@ -198,9 +280,7 @@ fn form_label_with(
     action: Option<AnyElement>,
     theme: &Theme,
 ) -> gpui::Div {
-    let label = input_label(label, theme)
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.text_secondary);
+    let label = input_label(label, theme);
     let label = match action {
         Some(action) => div()
             .w_full()
@@ -219,7 +299,7 @@ fn form_label_with(
         .child(label)
         .children(hint.map(|hint| {
             div()
-                .text_size(TextSize::XSmall.px(theme))
+                .text_size(TextSize::Small.px(theme))
                 .text_color(theme.text_muted)
                 .child(hint)
         }))
@@ -233,8 +313,8 @@ mod tests {
     #[test]
     fn a_multiline_field_stretches_its_input_and_never_shrinks_below_one_line() {
         let theme = Theme::for_id(ThemeId::ALL[0]);
-        let mut one_line = TextField::new(div(), theme.background).render(&theme);
-        let mut tall = TextField::new(div(), theme.background)
+        let mut one_line = TextField::holding(div()).render(&theme);
+        let mut tall = TextField::holding(div())
             .multiline(gpui::px(1.))
             .render(&theme);
         let (one_line, tall) = (one_line.style(), tall.style());
@@ -244,7 +324,7 @@ mod tests {
             tall.min_size.height, one_line.min_size.height,
             "floor is one line"
         );
-        assert_eq!(one_line.background, Some(theme.background.into()));
+        assert_eq!(one_line.background, Some(field_face(&theme).into()));
     }
 
     /// The shared frame owns the field's face, so a field built on it is a
@@ -262,10 +342,16 @@ mod tests {
             let mut field = input_field_frame(div(), &theme);
             assert_eq!(
                 field.style().background,
-                Some(theme.control_inset(theme.background).into())
+                Some(field_face(&theme).into())
             );
         }
-        assert!(glass.control_inset(glass.background).a < 0.5);
+        assert!(field_face(&glass).a < 0.5);
+        for id in ThemeId::ALL {
+            let theme = Theme::for_id(id);
+            let face = theme.surface_elevated.blend(field_face(&theme));
+            let ratio = crate::theme::appearance::contrast(theme.text_muted, face);
+            assert!(ratio >= 4.5, "{id:?} placeholder: {ratio:.2}");
+        }
         for (name, source) in [
             ("settings", include_str!("../app/settings.rs")),
             ("mcp", include_str!("../app/mcp_ui.rs")),

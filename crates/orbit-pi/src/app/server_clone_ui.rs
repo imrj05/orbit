@@ -18,9 +18,9 @@ use super::*;
 use crate::git_panel::widgets::check_box;
 use crate::remote_hosts::{self, ProbeFailure, RemoteHost};
 use crate::server_clone::{self, CloneProtocol, CloneResult, ProjectSource};
-use crate::theme::tokens::{ButtonSize, DynamicSpacing, IconSize, TextSize};
+use crate::theme::tokens::{DynamicSpacing, IconSize, TextSize};
 use crate::ui::button::ButtonVariant;
-use crate::ui::button::{ButtonGroup, SegmentFill};
+use crate::ui::button::{ButtonGroup};
 use crate::ui::dialog::modal_button;
 use crate::ui::field::TextField;
 use crate::ui::prelude::*;
@@ -516,8 +516,6 @@ impl OrbitApp {
         let dialog = self.server_clone.as_ref()?;
         let label = |text: String| {
             input_label(text, &theme)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_secondary)
         };
         let muted = |text: String| {
             div()
@@ -605,7 +603,7 @@ impl OrbitApp {
         body = body
             .child(hosts)
             .child(label(tr!("server_clone.folder", host = host_name.clone())))
-            .child(TextField::new(dialog.folder.clone(), theme.background).render(&theme));
+            .child(TextField::new(dialog.folder.clone()).render(&theme));
 
         if let SourceState::Ready(source) = &dialog.source {
             body = body
@@ -629,15 +627,7 @@ impl OrbitApp {
             ClonePhase::Cloning => tr!("server_clone.cloning"),
             ClonePhase::Copying => tr!("server_clone.copying"),
         };
-        let footer = div()
-            .flex_none()
-            .px(crate::theme::tokens::modal::footer_padding(&theme))
-            .py(crate::theme::tokens::modal::footer_padding(&theme))
-            .flex()
-            .items_center()
-            .gap(crate::theme::tokens::modal::footer_gap(&theme))
-            .border_t_1()
-            .border_color(theme.hairline())
+        let footer = crate::ui::dialog::modal_footer(&theme)
             .children(busy.then(|| {
                 spinner(
                     "server-clone-busy",
@@ -703,8 +693,7 @@ impl OrbitApp {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px(crate::theme::tokens::modal::section_padding_x(
-                        &theme, false,
-                    ))
+                        &theme))
                     .py(DynamicSpacing::Base16.px(&theme))
                     .child(body),
             )
@@ -752,7 +741,7 @@ impl OrbitApp {
         if source.switchable() {
             const PROTOCOLS: [(CloneProtocol, &str); 2] =
                 [(CloneProtocol::Ssh, "SSH"), (CloneProtocol::Https, "HTTPS")];
-            let mut segments = ButtonGroup::new(SegmentFill::Active).size(ButtonSize::Default);
+            let mut segments = ButtonGroup::new();
             for (ix, (protocol, name)) in PROTOCOLS.iter().copied().enumerate() {
                 let pick = this.clone();
                 segments = segments

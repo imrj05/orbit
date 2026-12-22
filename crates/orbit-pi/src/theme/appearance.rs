@@ -127,8 +127,7 @@ impl AccentColor {
             (Self::Default, _) => return theme,
             (Self::Blue, ThemeMode::Dark) => ThemeId::OrbitAzure,
             (Self::Blue, ThemeMode::Light) => ThemeId::OrbitAzureLight,
-            (Self::Coral, ThemeMode::Dark) => ThemeId::Orbit,
-            (Self::Coral, ThemeMode::Light) => ThemeId::OrbitLight,
+            (Self::Coral, _) => return coral(theme),
             (Self::Orange, ThemeMode::Dark) => ThemeId::Flexoki,
             (Self::Orange, ThemeMode::Light) => ThemeId::FlexokiLight,
             (Self::Lime, ThemeMode::Dark) => ThemeId::Operational,
@@ -151,6 +150,52 @@ impl AccentColor {
     }
 }
 
+/// The coral accent. These were the Orbit palettes' own interaction colours
+/// until Orbit turned neutral; the accent keeps them for whoever chose it.
+fn coral(mut theme: Theme) -> Theme {
+    let [accent, hover, pressed, fg, text, focus, action, action_hover, action_pressed, action_fg] =
+        match theme.mode {
+            ThemeMode::Dark => [
+                0xE2795B, 0xEC8B72, 0xD9634A, 0x17181C, 0xEE9A83, 0xF5F5F6, 0xF2F2F3, 0xFFFFFF,
+                0xE0E0E3, 0x0E0E10,
+            ],
+            ThemeMode::Light => [
+                0xB55035, 0xA8482B, 0x8F3A22, 0xFFFFFF, 0xA4462C, 0x111113, 0x111113, 0x2B2B2F,
+                0x000000, 0xFFFFFF,
+            ],
+        }
+        .map(|value| gpui::Hsla::from(gpui::rgb(value)));
+    theme.accent = accent;
+    theme.accent_hover = hover;
+    theme.accent_pressed = pressed;
+    theme.accent_fg = fg;
+    theme.accent_text = text;
+    theme.focus_ring = focus;
+    theme.action = action;
+    theme.action_hover = action_hover;
+    theme.action_pressed = action_pressed;
+    theme.action_fg = action_fg;
+    theme.inline_code_bg = accent.opacity(0.10);
+    theme
+}
+
+/// Every plane text can sit on, opaque: the surfaces, then the hover and press
+/// washes painted over the canvas and over a raised plane (some palettes' washes
+/// are translucent, and contrast is only defined for what is actually drawn).
+pub(crate) fn text_planes(theme: &Theme) -> [gpui::Hsla; 8] {
+    let raised = theme.surface_elevated;
+    [
+        theme.background,
+        theme.surface,
+        theme.surface_secondary,
+        raised,
+        over(theme.surface_hover, theme.background),
+        over(theme.surface_active, theme.background),
+        over(theme.surface_hover, raised),
+        over(theme.surface_active, raised),
+    ]
+}
+
 /// Recolour a theme's interaction roles from one base hue. The fill keeps the
 /// requested colour; only the text role is lightened/darkened until it clears
 /// AA on the palette's canvas and card surfaces. Shared by the named accent
@@ -164,14 +209,7 @@ impl AccentColor {
 /// the text-selection wash and inline code, which are content, not chrome.
 pub(crate) fn with_accent(mut theme: Theme, base: gpui::Hsla) -> Theme {
     let mut ink = base;
-    let surfaces = [
-        theme.background,
-        theme.surface,
-        theme.surface_secondary,
-        theme.surface_elevated,
-        theme.surface_hover,
-        theme.surface_active,
-    ];
+    let surfaces = text_planes(&theme);
     while surfaces.iter().any(|surface| contrast(ink, *surface) < 4.5) {
         ink.l = match theme.mode {
             ThemeMode::Dark => (ink.l + 0.005).min(1.0),
@@ -283,8 +321,8 @@ impl Default for AppearancePrefs {
         Self {
             mode: AppearanceMode::System,
             accent_color: AccentColor::Default,
-            light_theme: ThemeId::OrbitAzureLight,
-            dark_theme: ThemeId::OrbitAzure,
+            light_theme: ThemeId::OrbitLight,
+            dark_theme: ThemeId::Orbit,
         }
     }
 }
@@ -523,8 +561,8 @@ mod tests {
     fn new_preferences_follow_system() {
         let prefs = AppearancePrefs::default();
         assert_eq!(prefs.mode, AppearanceMode::System);
-        assert_eq!(prefs.theme(ThemeMode::Dark), ThemeId::OrbitAzure);
-        assert_eq!(prefs.theme(ThemeMode::Light), ThemeId::OrbitAzureLight);
+        assert_eq!(prefs.theme(ThemeMode::Dark), ThemeId::Orbit);
+        assert_eq!(prefs.theme(ThemeMode::Light), ThemeId::OrbitLight);
     }
 
     #[test]
@@ -592,7 +630,7 @@ mod tests {
             prefs.resolve(WindowAppearance::Light),
             ThemeId::OperationalLight
         );
-        assert_eq!(prefs.theme(ThemeMode::Dark), ThemeId::OrbitAzure);
+        assert_eq!(prefs.theme(ThemeMode::Dark), ThemeId::Orbit);
     }
 
     #[test]
@@ -647,8 +685,8 @@ mod tests {
             ..AppearancePrefs::default()
         };
         for (system, expected) in [
-            (WindowAppearance::Light, ThemeId::OrbitAzureLight),
-            (WindowAppearance::VibrantLight, ThemeId::OrbitAzureLight),
+            (WindowAppearance::Light, ThemeId::OrbitLight),
+            (WindowAppearance::VibrantLight, ThemeId::OrbitLight),
             (WindowAppearance::Dark, ThemeId::Flexoki),
             (WindowAppearance::VibrantDark, ThemeId::Flexoki),
         ] {
@@ -659,7 +697,7 @@ mod tests {
     #[test]
     fn explicit_modes_ignore_system() {
         for (mode, expected) in [
-            (AppearanceMode::Light, ThemeId::OrbitAzureLight),
+            (AppearanceMode::Light, ThemeId::OrbitLight),
             (AppearanceMode::Dark, ThemeId::Flexoki),
         ] {
             let prefs = AppearancePrefs {
@@ -682,7 +720,7 @@ mod tests {
         prefs.set_theme(ThemeMode::Dark, ThemeId::OrbitDarker);
         assert_eq!(
             prefs.resolve(WindowAppearance::Dark),
-            ThemeId::OrbitAzureLight
+            ThemeId::OrbitLight
         );
         prefs.mode = AppearanceMode::Dark;
         assert_eq!(prefs.resolve(WindowAppearance::Light), ThemeId::OrbitDarker);
@@ -755,6 +793,22 @@ mod tests {
         );
     }
 
+    /// Coral used to borrow the Orbit palettes' colours. Orbit is neutral now,
+    /// so the accent has to carry its own.
+    #[test]
+    fn coral_keeps_its_colours_on_the_neutral_palettes() {
+        for (id, accent, text, action) in [
+            (ThemeId::Orbit, 0xE2795B, 0xEE9A83, 0xF2F2F3),
+            (ThemeId::OrbitLight, 0xB55035, 0xA4462C, 0x111113),
+        ] {
+            let theme = AccentColor::Coral.apply(Theme::for_id(id));
+            assert_eq!(theme.accent, gpui::Hsla::from(gpui::rgb(accent)), "{id:?}");
+            assert_eq!(theme.accent_text, gpui::Hsla::from(gpui::rgb(text)), "{id:?}");
+            assert_eq!(theme.action, gpui::Hsla::from(gpui::rgb(action)), "{id:?}");
+            assert_ne!(theme.accent, Theme::for_id(id).accent, "{id:?}: not grey");
+        }
+    }
+
     #[test]
     fn named_accents_keep_requested_bases_and_contrast_on_all_palettes() {
         for (color, value) in [
@@ -773,14 +827,7 @@ mod tests {
                 let base = Theme::for_id(id);
                 let theme = color.apply(base);
                 assert_eq!(theme.accent, gpui::Hsla::from(gpui::rgb(value)));
-                for surface in [
-                    theme.background,
-                    theme.surface,
-                    theme.surface_secondary,
-                    theme.surface_elevated,
-                    theme.surface_hover,
-                    theme.surface_active,
-                ] {
+                for surface in text_planes(&theme) {
                     assert!(
                         contrast(theme.accent_text, surface) >= 4.5,
                         "{color:?} {id:?}: {}",
@@ -891,12 +938,12 @@ mod tests {
             };
             cx.set_global(Theme::for_id(ThemeId::Flexoki).with_ui(ui));
             apply_system_appearance(cx, WindowAppearance::Light);
-            assert_eq!(get(cx).theme_id, ThemeId::OrbitAzureLight);
-            assert_eq!(get(cx).accent, Theme::for_id(ThemeId::OrbitLight).accent);
+            assert_eq!(get(cx).theme_id, ThemeId::OrbitLight);
+            assert_eq!(get(cx).accent, gpui::Hsla::from(gpui::rgb(0xB55035)));
             assert_eq!(get(cx).ui, ui);
             apply_system_appearance(cx, WindowAppearance::Dark);
             assert_eq!(get(cx).theme_id, ThemeId::Flexoki);
-            assert_eq!(get(cx).accent, Theme::for_id(ThemeId::Orbit).accent);
+            assert_eq!(get(cx).accent, gpui::Hsla::from(gpui::rgb(0xE2795B)));
             assert_eq!(appearance_prefs(cx), prefs);
         });
     }

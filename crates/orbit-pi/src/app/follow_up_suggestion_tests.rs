@@ -37,6 +37,8 @@ fn open_app(cx: &mut gpui::TestAppContext) -> (Entity<OrbitApp>, &mut gpui::Visu
             dependency.installed = true;
         }
         app.setup_open = false;
+        // Not the arrangement another test saved.
+        app.layout_restored = true;
         app.settings_open = false;
         app.suggestions.enabled = true;
         app.busy = false;

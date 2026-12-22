@@ -402,17 +402,13 @@ fn recent_breaks_ties_by_path_so_frames_cannot_swap_rows() {
 // ── Responsive sidebar ─────────────────────────────────────────────────────
 
 #[test]
-fn the_sidebar_yields_before_the_workspace_squashes() {
-    use gpui::px;
-    // Wide enough: the user's toggle decides.
-    assert!(super::view::sidebar_shows(true, false, px(1200.)));
+fn the_sidebar_follows_its_toggle_except_under_settings() {
+    // The user's toggle decides.
+    assert!(super::view::sidebar_shows(true, false));
     // The user hid it.
-    assert!(!super::view::sidebar_shows(false, false, px(1200.)));
+    assert!(!super::view::sidebar_shows(false, false));
     // A full-window surface owns the screen.
-    assert!(!super::view::sidebar_shows(true, true, px(1200.)));
-    // Narrow: the sidebar yields whatever the toggle says, so the workspace
-    // keeps a usable column; ⌘⇧B still brings the list back.
-    assert!(!super::view::sidebar_shows(true, false, px(720.)));
+    assert!(!super::view::sidebar_shows(true, true));
 }
 
 /// `j`/`k` step the session cursor while the list itself has focus, and stay

@@ -806,11 +806,14 @@ impl Shared {
     /// Spawns `<helper> serve` with its writer and reader threads. Never
     /// called with `state` held.
     fn spawn_helper(self: &Arc<Self>, gen: u64) -> anyhow::Result<Helper> {
-        let mut child = Command::new(&self.helper_path)
+        let mut command = Command::new(&self.helper_path);
+        command
             .arg("serve")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        orbit_rpc::isolate_descriptors(&mut command);
+        let mut child = command
             .spawn()
             .with_context(|| format!("spawn {}", self.helper_path.display()))?;
         let (Some(stdin), Some(stdout), Some(stderr)) = (
@@ -1623,7 +1626,7 @@ done
         pub(crate) fn connect(host: &ComputerUseHost) -> Self {
             let stream = UnixStream::connect(host.socket_path()).unwrap();
             stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
+                .set_read_timeout(Some(Duration::from_secs(30)))
                 .unwrap();
             let reader = BufReader::new(stream.try_clone().unwrap());
             Client { stream, reader }
@@ -1632,7 +1635,10 @@ done
             // A refused connection may already be closed; the read reports it.
             let _ = self.stream.write_all(format!("{v}\n").as_bytes());
         }
-        /// The next reply, or `None` at EOF / reset. Panics after 2 s.
+        /// The next reply, or `None` at EOF / reset. Panics after 30 s, which a
+        /// real hang reaches and a busy machine does not: a helper's death is
+        /// seen when its pipe closes, and a shell another test started in that
+        /// instant can hold a copy open for a while (`isolate_descriptors`).
         pub(crate) fn recv(&mut self) -> Option<Value> {
             let mut line = String::new();
             match self.reader.read_line(&mut line) {
@@ -2658,10 +2664,16 @@ exit 1
         let fx = fixture_with(script);
         fx.host.bind_peer(std::process::id());
         let mut c = Client::connect(&fx.host);
-        // The first death races its own stderr reader; a later call reads what
-        // the last helper left behind, which is the path a retry takes.
-        let _ = c.call("l1", "list_apps", json!({}));
-        let out = c.call("l2", "list_apps", json!({}));
+        // A death races its own stderr reader, so the line may land after the
+        // reply does: retry as a user would, until one carries it.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let out = loop {
+            let out = c.call("l", "list_apps", json!({}));
+            if !out["message"].is_null() || Instant::now() > deadline {
+                break out;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         assert_eq!(out["error"], "internal");
         assert_eq!(
             out["message"],

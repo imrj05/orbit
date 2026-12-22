@@ -13,8 +13,8 @@ use gpui::{
 };
 
 use crate::theme::{
-    tokens::{panel, DynamicSpacing, IconSize, TextSize},
-    Theme,
+    tokens::{BufferLineHeight, panel, DynamicSpacing, IconSize, TextSize},
+    Theme, Tone,
 };
 use crate::ui::icon::icon;
 use crate::ui::style::control::TipExt;
@@ -37,42 +37,36 @@ pub(crate) enum BannerTone {
 impl BannerTone {
     fn glyph(self) -> &'static str {
         match self {
-            Self::Info | Self::Warning => "icons/info.svg",
-            Self::Success => "icons/check.svg",
+            Self::Info => "icons/info.svg",
+            Self::Success => "icons/circle-check.svg",
+            Self::Warning => "icons/alert-triangle.svg",
             Self::Error => "icons/circle-x.svg",
         }
     }
 
-    /// The card's fill, hairline and glyph ink. Only an error tints the card;
-    /// every other tone sits on the trough and speaks through its glyph.
-    ///
-    /// The trough is `surface_secondary` through [`Theme::page_fill`], so on a
-    /// glass page it is translucent like every raised surface there.
-    fn colors(self, theme: &Theme) -> (Hsla, Hsla, Hsla) {
-        let trough = theme.page_fill(theme.surface_secondary);
+    fn tone(self) -> Tone {
         match self {
-            Self::Info => (trough, theme.hairline(), theme.text_muted),
-            Self::Success => (trough, theme.hairline(), theme.success),
-            Self::Warning => (trough, theme.hairline(), theme.warning),
-            Self::Error => (
-                theme.error.opacity(0.07),
-                theme.error.opacity(0.35),
-                theme.error,
-            ),
+            Self::Info => Tone::Neutral,
+            Self::Success => Tone::Success,
+            Self::Warning => Tone::Warning,
+            Self::Error => Tone::Error,
         }
+    }
+
+    /// The card's fill, edge and glyph ink. The tint is faint enough that the
+    /// title and detail keep their own ink on it.
+    fn colors(self, theme: &Theme) -> (Hsla, Hsla, Hsla) {
+        let tone = self.tone();
+        let ink = match tone {
+            Tone::Neutral => theme.text_muted,
+            _ => theme.tone_ink(tone),
+        };
+        (theme.tone_faint(tone), theme.tone_border(tone), ink)
     }
 
     /// A strip's fill and ink: the tone itself carries the message.
     fn strip_colors(self, theme: &Theme) -> (Hsla, Hsla) {
-        match self {
-            Self::Info => (
-                theme.page_fill(theme.surface_secondary),
-                theme.text_secondary,
-            ),
-            Self::Success => (theme.success.opacity(0.12), theme.success),
-            Self::Warning => (theme.warning.opacity(0.12), theme.warning),
-            Self::Error => (theme.error.opacity(0.12), theme.error),
-        }
+        (theme.tone_wash(self.tone()), theme.tone_ink(self.tone()))
     }
 }
 
@@ -186,7 +180,14 @@ impl Banner {
             .gap(DynamicSpacing::Base08.px(theme))
             .text_size(TextSize::Small.px(theme))
             .text_color(ink)
-            .child(icon(tone.glyph(), IconSize::Medium.px(theme), glyph_ink))
+            .child(
+                div()
+                    .flex_none()
+                    .h(BufferLineHeight::Comfortable.resolve(TextSize::Small.px(theme)))
+                    .flex()
+                    .items_center()
+                    .child(icon(tone.glyph(), IconSize::Medium.px(theme), glyph_ink)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -238,6 +239,7 @@ impl Banner {
         } else {
             (DynamicSpacing::Base12, DynamicSpacing::Base04, TextSize::Default)
         };
+        let first_line = if self.title.is_some() { title_size } else { TextSize::Small };
         let theme = *theme;
         let (fill, border, glyph_ink) = self.tone.colors(&theme);
         let column = div()
@@ -263,7 +265,7 @@ impl Banner {
                     .border_color(border)
                     .rounded(panel::RADIUS.px(&theme))
             })
-            .px(DynamicSpacing::Base12.px(&theme))
+            .px(DynamicSpacing::Base08.px(&theme) + DynamicSpacing::Base06.px(&theme))
             .py(padding.px(&theme))
             .flex();
         let card = if compact {
@@ -272,9 +274,16 @@ impl Banner {
             card.items_start()
         };
         let card = card
-            .gap(DynamicSpacing::Base08.px(&theme))
+            .gap(DynamicSpacing::Base06.px(&theme) + DynamicSpacing::Base04.px(&theme))
             .child(self.glyph.unwrap_or_else(|| {
-                icon(self.tone.glyph(), IconSize::Medium.px(&theme), glyph_ink).into_any_element()
+                // Centred on the first line of text, whatever its size.
+                div()
+                    .flex_none()
+                    .h(BufferLineHeight::Comfortable.resolve(first_line.px(&theme)))
+                    .flex()
+                    .items_center()
+                    .child(icon(self.tone.glyph(), IconSize::Medium.px(&theme), glyph_ink))
+                    .into_any_element()
             }))
             .child(column)
             .children(self.action);
@@ -338,15 +347,16 @@ mod tests {
     use crate::theme::ThemeId;
 
     #[test]
-    fn only_an_error_tints_the_card_and_every_tone_has_its_glyph_ink() {
+    fn every_tone_tints_its_card_faintly_under_readable_text() {
         for id in ThemeId::ALL {
             let theme = Theme::for_id(id);
-            for tone in [BannerTone::Info, BannerTone::Success, BannerTone::Warning] {
-                assert_eq!(
-                    tone.colors(&theme).0,
-                    theme.surface_secondary,
-                    "{id:?} {tone:?}"
-                );
+            for tone in [BannerTone::Info, BannerTone::Success, BannerTone::Warning, BannerTone::Error] {
+                let (fill, _, glyph) = tone.colors(&theme);
+                let face = theme.background.blend(fill);
+                let ratio = crate::theme::appearance::contrast(theme.text_secondary, face);
+                assert!(ratio >= 4.5, "{id:?} {tone:?} detail: {ratio:.2}");
+                let ratio = crate::theme::appearance::contrast(glyph, face);
+                assert!(ratio >= 3.0, "{id:?} {tone:?} glyph: {ratio:.2}");
             }
             assert_eq!(BannerTone::Error.colors(&theme).2, theme.error);
             assert_eq!(BannerTone::Success.colors(&theme).2, theme.success);
@@ -363,7 +373,7 @@ mod tests {
             style.text.color,
             Some(theme.error)
         );
-        assert_eq!(style.background, Some(theme.error.opacity(0.12).into()));
+        assert_eq!(style.background, Some(theme.tone_wash(Tone::Error).into()));
     }
 
     /// A note takes the tone's own card tint, so a dialog's inline error and

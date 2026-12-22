@@ -3,7 +3,7 @@
 //! Two tiers live here (docs/plans/ui-component-layer.md §3.2):
 //!
 //! - **Frames and recipes** (`button_frame`, `icon_button_frame`,
-//!   `segmented_segment`, `quiet_icon_button`, …) — zero-cost seams that
+//!   `quiet_icon_button`, …) — zero-cost seams that
 //!   return `Self` for call sites that own their whole tree.
 //! - **[`Button`]** — the labeled action. It owns the variant → treatment map
 //!   (fill, hairline, ink, hover, press), the leading glyph, the loading
@@ -21,87 +21,90 @@ use crate::motion::{Lift, LiftExt, Lifted};
 use crate::motion::interactive::Press;
 use crate::motion::{Hover, Hovered};
 use crate::theme::{
-    tokens::{button, ButtonSize, FrameExt, RaisedExt, FRAME_WIDTH},
-    Theme,
+    tokens::{button, ButtonSize, FrameExt, TextSize},
+    Theme, Tone,
 };
 use crate::ui::feedback::{refresh_glyph, spinner, REFRESH_ICON};
 use crate::ui::icon::{icon, BUTTON_GROUP};
 use crate::ui::style::control::{
-    AccentWash, ControlExt, PressedRamp, StatefulControlExt, TipExt, PRESS_DIM,
+    ControlExt, PressedRamp, TipExt, DISABLED_DIM, PRESS_DIM,
 };
 
+/// How strongly a button's own icon draws beside its label.
+const BUTTON_ICON_STRENGTH: f32 = 0.8;
+
 /// What a [`Button`] means. Each variant is one treatment, defined once in
-/// [`apply_variant`]; a surface picks a meaning, never a colour.
+/// [`variant_treatment`]; a surface picks a meaning, never a colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ButtonVariant {
-    /// The one filled action of a group: the `action` role, pressing by its
-    /// own colour ramp rather than the generic dim.
+    /// The one filled action of a group.
     Primary,
-    /// The alternative beside a primary: raised surface, hairline, secondary
-    /// ink, the shared wash on hover.
+    /// The alternative beside a primary, and any action that needs an edge to
+    /// be found: a faint face, a hairline and primary ink.
     Secondary,
-    /// A secondary defined by its outline: primary ink, and hover lifts both
-    /// the wash and the hairline (Git's action bar).
-    Outline,
-    /// A soft accent call to action: an accent wash and an accent hairline
-    /// with accent ink (worktree and clone dialogs).
-    Tinted,
-    /// A destructive action that is quiet at rest: secondary chrome with error
-    /// ink, warming to the error wash under the pointer.
-    Danger,
-    /// No fill and no hairline; the wash appears under the pointer only.
+    /// A lighter alternative with a wash and no edge. It also suits a control
+    /// floating on glass, where the wash is translucent.
+    Tertiary,
+    /// No fill and no edge; the wash appears under the pointer only.
     Ghost,
     /// The confirming action of an irreversible step (Delete, in the
-    /// confirmation that asked): a soft error fill with contrast-checked ink.
-    /// Reserve it for the confirm itself — the entry that opens the
-    /// confirmation stays [`Self::Danger`].
+    /// confirmation that asked): solid red. The entry that opens the
+    /// confirmation stays [`Self::QuietDestructive`].
     Destructive,
-    /// A control floating on glass or a translucent panel (the ask panel's
-    /// Back, an action in a popover over the workbench, a banner's Reconnect):
-    /// the `overlay` ink wash instead of a slab, so what is behind stays
-    /// visible, and no hairline.
-    Glass,
+    /// A destructive action that is quiet at rest: secondary chrome with error
+    /// ink, warming to the error wash under the pointer.
+    QuietDestructive,
 }
 
 impl ButtonVariant {
+    #[cfg(test)]
+    const ALL: [Self; 6] = [
+        Self::Primary,
+        Self::Secondary,
+        Self::Tertiary,
+        Self::Ghost,
+        Self::Destructive,
+        Self::QuietDestructive,
+    ];
+
     /// The ink a glyph inside this variant takes at rest, so a caller's own
     /// leading icon matches the label.
     pub(crate) fn ink(self, theme: &Theme) -> Hsla {
         match self {
             Self::Primary => theme.primary_foreground(),
-            Self::Secondary | Self::Ghost => theme.text_secondary,
-            Self::Outline => theme.text_primary,
-            Self::Tinted => theme.accent_text,
-            Self::Danger => theme.error,
-            Self::Destructive => destructive_ink(theme),
-            Self::Glass => theme.text_secondary,
+            Self::Secondary | Self::Tertiary | Self::Ghost => theme.text_primary,
+            Self::Destructive => theme.danger_fg(),
+            Self::QuietDestructive => theme.error,
         }
     }
-}
 
-fn destructive_face(theme: &Theme, hover: bool) -> Hsla {
-    let alpha = match theme.mode {
-        crate::theme::ThemeMode::Dark => 0.20,
-        crate::theme::ThemeMode::Light => 0.10,
-    };
-    // Composite onto the palette first so the ink contrast is independent of
-    // the wallpaper visible through the dialog.
-    theme.surface_elevated.blend(
-        theme
-            .error
-            .opacity(if hover { alpha + 0.10 } else { alpha }),
-    )
-}
+    /// The variant's hover: both ends of everything that changes under the
+    /// pointer, so the whole treatment moves on one clock.
+    pub(crate) fn fade(self, theme: &Theme) -> Hover {
+        match self {
+            Self::Primary => Hover::fill(theme.primary(), theme.action_hover),
+            Self::Secondary => Hover::fill(theme.control(), theme.control_hover()),
+            Self::Tertiary => Hover::fill(theme.hover_wash(), theme.selected_wash()),
+            Self::Ghost => Hover::wash(theme),
+            Self::Destructive => Hover::fill(theme.danger(), theme.danger_hover()),
+            Self::QuietDestructive => {
+                Hover::fill(theme.control(), theme.tone_wash(Tone::Error))
+                    .with_edge(theme.border_strong, theme.tone_border(Tone::Error))
+            }
+        }
+    }
 
-fn destructive_ink(theme: &Theme) -> Hsla {
-    let contrast = crate::theme::appearance::contrast;
-    if [false, true]
-        .into_iter()
-        .all(|hover| contrast(theme.error, destructive_face(theme, hover)) >= 4.5)
-    {
-        theme.error
-    } else {
-        theme.text_primary
+    /// The fill the pointer holds down, or a dim where the hover already is
+    /// the variant's deepest step.
+    fn press(self, theme: &Theme) -> Press {
+        match self {
+            Self::Primary => Press::Fill(PressedRamp::Action.fill(theme)),
+            Self::Secondary => Press::Fill(theme.control_pressed()),
+            Self::Tertiary => Press::Fill(theme.pressed_wash()),
+            Self::Ghost => Press::Fill(theme.selected_wash()),
+            Self::Destructive => Press::Fill(theme.danger_pressed()),
+            Self::QuietDestructive => Press::Dim(PRESS_DIM),
+        }
     }
 }
 
@@ -111,60 +114,24 @@ fn variant_treatment<E: Styled + StatefulInteractiveElement>(
     theme: &Theme,
     variant: ButtonVariant,
 ) -> E {
+    let el = el.text_color(variant.ink(theme));
     match variant {
         ButtonVariant::Primary => el
             .frame_half(gpui::transparent_black())
-            .raised(theme.primary(), theme)
-            .text_color(theme.primary_foreground()),
-        ButtonVariant::Secondary => el
-            .frame_half(theme.hairline())
-            .raised(theme.control_face(theme.surface_elevated), theme)
-            .text_color(theme.text_secondary),
-        ButtonVariant::Outline => el
-            .frame_half(theme.hairline())
-            .raised(theme.control_face(theme.surface_elevated), theme)
-            .text_color(theme.text_primary),
-        ButtonVariant::Tinted => el
-            .frame_half(theme.accent.opacity(0.5))
-            .raised(theme.accent.opacity(0.14), theme)
-            .text_color(theme.accent_text),
-        ButtonVariant::Danger => el
-            .frame_half(theme.hairline())
-            .raised(theme.control_face(theme.surface_elevated), theme)
-            .text_color(theme.error),
-        ButtonVariant::Ghost => el.text_color(theme.text_secondary),
+            .bg(theme.primary())
+            .shadow(theme.action_shadow()),
         ButtonVariant::Destructive => el
             .frame_half(gpui::transparent_black())
-            .raised(destructive_face(theme, false), theme)
-            .text_color(destructive_ink(theme)),
-        ButtonVariant::Glass => el
+            .bg(theme.danger())
+            .shadow(theme.action_shadow()),
+        ButtonVariant::Secondary | ButtonVariant::QuietDestructive => el
+            .frame_half(theme.border_strong)
+            .bg(theme.control())
+            .shadow(theme.control_shadow()),
+        ButtonVariant::Tertiary => el
             .frame_half(gpui::transparent_black())
-            .raised(theme.overlay, theme)
-            .text_color(theme.text_secondary),
-    }
-}
-
-impl ButtonVariant {
-    /// The variant's hover: both ends of everything that changes under the
-    /// pointer, so the whole treatment moves on one clock.
-    pub(crate) fn fade(self, theme: &Theme) -> Hover {
-        let face = theme.control_face(theme.surface_elevated);
-        match self {
-            Self::Primary => Hover::fill(theme.primary(), theme.action_hover),
-            Self::Secondary => Hover::fill(face, theme.face_hover(theme.surface_elevated)),
-            Self::Outline => Hover::fill(face, theme.face_hover(theme.surface_elevated))
-                .with_edge(theme.hairline(), theme.border_strong),
-            Self::Ghost => Hover::wash(theme),
-            Self::Destructive => Hover::fill(
-                destructive_face(theme, false),
-                destructive_face(theme, true),
-            ),
-            Self::Tinted => Hover::fill(theme.accent.opacity(0.14), theme.accent.opacity(AccentWash::Faint.alpha())),
-            Self::Danger => Hover::fill(face, theme.error.opacity(0.08))
-                .with_edge(theme.hairline(), theme.error.opacity(0.6)),
-            Self::Glass => Hover::fill(theme.overlay, theme.overlay_strong)
-                .with_ink(theme.text_secondary, theme.text_primary),
-        }
+            .bg(theme.hover_wash()),
+        ButtonVariant::Ghost => el,
     }
 }
 
@@ -288,32 +255,19 @@ impl Button {
         if let Some(focus) = &self.focus {
             el = el.track_focus(focus);
         }
-        let el = if self.variant == ButtonVariant::Ghost {
-            el
-        } else {
-            el.font_weight(FontWeight::MEDIUM)
-        };
+        let el = variant_treatment(el.font_weight(FontWeight::MEDIUM), theme, self.variant);
         let el = if can_act {
-            variant_treatment(el, theme, self.variant).cursor_pointer()
+            el.cursor_pointer()
         } else if self.loading {
             // In flight reads as the variant, not as greyed out: the work is
             // real and the button will come back. No hover: it cannot act.
-            variant_treatment(el, theme, self.variant).cursor_default()
-        } else if self.variant == ButtonVariant::Ghost {
-            // A ghost has no frame at rest, so it gains none when disabled:
-            // only the ink drops.
-            el.cursor_not_allowed().text_color(theme.text_disabled)
+            el.cursor_default()
         } else {
-            // The enabled frame's width, so the button keeps its size as it
-            // is disabled.
-            el.disabled_state(theme).border(FRAME_WIDTH)
+            // The same button, dimmed: its size and meaning hold still.
+            el.shadow_none().opacity(DISABLED_DIM).cursor_not_allowed()
         };
-        let ink = if self.disabled && !self.loading {
-            theme.text_disabled
-        } else {
-            self.variant.ink(theme)
-        };
-        let icon_px = self.size.icon_size().px(theme);
+        let ink = self.variant.ink(theme).opacity(BUTTON_ICON_STRENGTH);
+        let icon_px = button::icon_size(self.size).px(theme);
         // A caller's own leading element wins even while loading: it is the
         // live indicator (a refresh glyph that turns while it works).
         let leading = if let Some(leading) = self.leading {
@@ -350,11 +304,7 @@ impl Button {
         if !can_act {
             return button;
         }
-        match self.variant {
-            ButtonVariant::Primary => button.with_press(Press::Fill(PressedRamp::Action.fill(theme))),
-            ButtonVariant::Ghost => button.with_press(Press::Fill(PressedRamp::Wash.fill(theme))),
-            _ => button.with_press(Press::Dim(PRESS_DIM)),
-        }
+        button.with_press(self.variant.press(theme))
     }
 
     /// The button acting on a click (press and release on the button).
@@ -432,8 +382,9 @@ pub(crate) fn button_frame<E: Styled + InteractiveElement>(
     theme: &Theme,
     size: ButtonSize,
 ) -> E {
-    el.flex_none()
-        .h(size.height(theme))
+    let el = aim_target(el, theme, size);
+    let el = el
+        .flex_none()
         .px(size.padding_x(theme))
         .flex()
         .items_center()
@@ -442,8 +393,28 @@ pub(crate) fn button_frame<E: Styled + InteractiveElement>(
         .rounded(button::radius(size).px(theme))
         .whitespace_nowrap()
         .text_size(button::label_size(size).px(theme))
-        .line_height(relative(1.))
-        .focus_ring_reserved(theme)
+        .line_height(relative(crate::theme::tokens::LABEL_LINE_HEIGHT));
+    focus_ring(el, theme, size)
+}
+
+/// The control's height, and the least a pointer can aim at. A dense frame
+/// (18px or 16px) grows to a 24px target and gives the difference back as
+/// negative margin, so the row around it keeps its height and its glyph stays
+/// where it was.
+fn aim_target<E: Styled>(el: E, theme: &Theme, size: ButtonSize) -> E {
+    let spill = size.target_spill(theme);
+    let el = el.h(size.height(theme) + spill * 2.);
+    if spill > gpui::px(0.) { el.my(-spill) } else { el }
+}
+
+/// The ring sits outside a full-size control. A dense one keeps it inside:
+/// its neighbours and its row's clipping edge are closer than the ring is wide.
+fn focus_ring<E: Styled + InteractiveElement>(el: E, theme: &Theme, size: ButtonSize) -> E {
+    if size.target_spill(theme) > gpui::px(0.) {
+        el.focus_ring_reserved(theme)
+    } else {
+        el.focus_ring_outside(theme)
+    }
 }
 
 /// Geometry and focus treatment for an icon-only button; callers own its content and actions.
@@ -452,13 +423,17 @@ pub(crate) fn icon_button_frame<E: Styled + InteractiveElement>(
     theme: &Theme,
     size: ButtonSize,
 ) -> E {
-    el.flex_none()
-        .size(size.height(theme))
+    let spill = size.target_spill(theme);
+    let el = aim_target(el, theme, size)
+        .flex_none()
+        .w(size.height(theme) + spill * 2.);
+    let el = if spill > gpui::px(0.) { el.mx(-spill) } else { el };
+    let el = el
         .flex()
         .items_center()
         .justify_center()
-        .rounded(button::radius(size).px(theme))
-        .focus_ring_reserved(theme)
+        .rounded(button::icon_radius(size).px(theme));
+    focus_ring(el, theme, size)
 }
 
 /// A text disclosure: a medium, muted label beside a `disclosure_chevron`,
@@ -471,47 +446,13 @@ pub(crate) fn disclosure_toggle(
     size: ButtonSize,
 ) -> Lifted {
     button_frame(div().id(id), theme, size)
+        // Its hover is ink alone, so the padding is only a hit area: pull it
+        // out and the label starts on the column's own edge.
+        .ml(-size.padding_x(theme))
         .cursor_pointer()
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.text_muted)
         .lift(theme, Lift::ink(theme))
-}
-
-/// A segment's position in a group sharing one outline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SegmentPosition {
-    First,
-    Middle,
-    Last,
-    Only,
-}
-
-impl SegmentPosition {
-    pub(crate) fn at(index: usize, count: usize) -> Self {
-        match (index, count) {
-            (_, 0 | 1) => Self::Only,
-            (0, _) => Self::First,
-            (index, count) if index + 1 == count => Self::Last,
-            _ => Self::Middle,
-        }
-    }
-}
-
-/// Button geometry with only the group's outer corners rounded and one shared hairline.
-pub(crate) fn segmented_segment<E: Styled + InteractiveElement>(
-    el: E,
-    theme: &Theme,
-    size: ButtonSize,
-    position: SegmentPosition,
-) -> E {
-    let radius = button::radius(size).px(theme);
-    let el = button_frame(el, theme, size).rounded_none().border_1();
-    match position {
-        SegmentPosition::Only => el.rounded(radius),
-        SegmentPosition::First => el.rounded_l(radius),
-        SegmentPosition::Last => el.rounded_r(radius).border_l_0(),
-        SegmentPosition::Middle => el.border_l_0(),
-    }
 }
 
 /// Quiet icon action; callers supply content, tooltip and event handling.
@@ -536,7 +477,7 @@ pub(crate) fn navigation_icon_button(
 ) -> Lifted {
     let button = icon_button_frame(el, theme, size);
     let button = if open {
-        button.bg(theme.pressed_wash())
+        button.bg(theme.selected_wash())
     } else {
         button
     };
@@ -551,16 +492,6 @@ pub(crate) fn navigation_icon_button(
                 PressedRamp::Wash
             },
         )
-}
-
-/// Where an icon button sits, which decides its hover wash.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IconButtonVariant {
-    /// On an opaque surface: the shared `surface_hover` wash.
-    Ghost,
-    /// Floating over glass or the transcript: ink at low alpha, so what is
-    /// behind stays visible.
-    Glass,
 }
 
 /// An icon-only action: one tinted glyph in a square frame, with a tooltip
@@ -580,7 +511,6 @@ pub(crate) struct IconButton {
     icon: &'static str,
     glyph: Option<AnyElement>,
     size: ButtonSize,
-    variant: IconButtonVariant,
     ink: Option<Hsla>,
     tip: Option<SharedString>,
     disabled: bool,
@@ -594,7 +524,6 @@ impl IconButton {
             icon,
             glyph: None,
             size: ButtonSize::Default,
-            variant: IconButtonVariant::Ghost,
             ink: None,
             tip: None,
             disabled: false,
@@ -622,12 +551,7 @@ impl IconButton {
         self
     }
 
-    pub(crate) fn variant(mut self, variant: IconButtonVariant) -> Self {
-        self.variant = variant;
-        self
-    }
-
-    /// The glyph's ink at rest; `text_muted` when unset.
+    /// The glyph's ink at rest; `text_secondary` when unset.
     pub(crate) fn ink(mut self, ink: Hsla) -> Self {
         self.ink = Some(ink);
         self
@@ -650,17 +574,15 @@ impl IconButton {
         let name = SharedString::from(format!("{}", self.id));
         let el = icon_button_frame(div().id(self.id), theme, self.size).group(BUTTON_GROUP);
         let el = if self.disabled {
-            el.cursor_not_allowed()
+            el.cursor_not_allowed().opacity(DISABLED_DIM)
         } else {
             // The fade owns the hover, so the frame adds none.
             el.cursor_pointer()
         };
-        let ink = if self.disabled {
-            theme.text_disabled
-        } else if self.open {
+        let ink = if self.open {
             theme.text_primary
         } else {
-            self.ink.unwrap_or(theme.text_muted)
+            self.ink.unwrap_or(theme.text_secondary)
         };
         let el = match self.tip {
             Some(tip) => el.tip(tip),
@@ -674,7 +596,7 @@ impl IconButton {
         let hover = if self.disabled {
             Hover::none()
         } else {
-            faded_icon_hover(theme, self.variant, self.open)
+            faded_icon_hover(theme, self.open)
         };
         let button = crate::motion::fade(el, name, theme, hover);
         if self.disabled {
@@ -745,22 +667,12 @@ impl IconButton {
 
 /// A faded icon button's hover. Open holds the active fill at rest and under
 /// the pointer, so hovering an open control never reads as closing it.
-fn faded_icon_hover(theme: &Theme, variant: IconButtonVariant, open: bool) -> Hover {
-    match (open, variant) {
-        (true, _) => Hover::over(Some(theme.pressed_wash()), theme.pressed_wash()),
-        (false, IconButtonVariant::Ghost) => Hover::wash(theme),
-        (false, IconButtonVariant::Glass) => Hover::over(None, theme.hover_wash()),
+fn faded_icon_hover(theme: &Theme, open: bool) -> Hover {
+    if open {
+        Hover::over(Some(theme.selected_wash()), theme.selected_wash())
+    } else {
+        Hover::wash(theme)
     }
-}
-
-/// Which fill marks the chosen segment of a [`ButtonGroup`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SegmentFill {
-    /// `surface_selected` — a persistent preference (Settings rows).
-    Selected,
-    /// `surface_active` — a mode or view switch (a dialog's type picker,
-    /// a popover's tabs).
-    Active,
 }
 
 type SegmentHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static>;
@@ -774,47 +686,26 @@ struct Segment {
     on_select: SegmentHandler,
 }
 
-/// A segmented control: options that abut as one bordered control, exactly
-/// one chosen. The group owns the geometry (only its outer corners round,
-/// neighbours share a hairline), the resting face, the chosen fill, the
-/// medium label, disabled options and how both states move — the hover wash
-/// and the chosen fill cross-fade together on `Motion::Interaction`, so a
-/// click reads as one transition. Callers own the labels (localized) and what
-/// choosing does.
+/// A segmented control: options on one quiet track, exactly one chosen. The
+/// group owns the geometry, the track, the chosen fill, the medium label,
+/// disabled options and how both states move: the ink and the chosen fill
+/// cross-fade together in place, so a click reads as one transition. Callers
+/// own the labels (localized) and what choosing does.
 ///
 /// ```ignore
-/// ButtonGroup::new(SegmentFill::Selected)
+/// ButtonGroup::new()
 ///     .segment("mode-plan", tr!("subagents_ui.mode_plan"), mode == Plan, on_plan)
 ///     .segment("mode-build", tr!("subagents_ui.mode_build"), mode == Build, on_build)
 ///     .render(&theme)
 /// ```
+#[derive(Default)]
 pub(crate) struct ButtonGroup {
-    fill: SegmentFill,
-    size: ButtonSize,
-    inset: bool,
     segments: Vec<Segment>,
 }
 
 impl ButtonGroup {
-    pub(crate) fn new(fill: SegmentFill) -> Self {
-        Self {
-            fill,
-            size: ButtonSize::Medium,
-            inset: false,
-            segments: Vec::new(),
-        }
-    }
-
-    pub(crate) fn size(mut self, size: ButtonSize) -> Self {
-        self.size = size;
-        self
-    }
-
-    /// Rest on the canvas instead of a raised face, for a group sitting in a
-    /// card (Usage's metric switch).
-    pub(crate) fn inset(mut self, inset: bool) -> Self {
-        self.inset = inset;
-        self
+    pub(crate) fn new() -> Self {
+        Self::default()
     }
 
     /// One option. `on_select` runs on a click; it is not attached to the
@@ -854,55 +745,40 @@ impl ButtonGroup {
         self
     }
 
-    fn chosen_fill(&self, theme: &Theme) -> Hsla {
-        match self.fill {
-            SegmentFill::Selected => theme.selected_wash(),
-            SegmentFill::Active => theme.pressed_wash(),
-        }
-    }
-
-    fn resting_fill(&self, theme: &Theme) -> Hsla {
-        if self.inset {
-            theme.control_inset(theme.background)
-        } else {
-            theme.control_face(theme.surface_elevated)
-        }
-    }
-
     pub(crate) fn render(self, theme: &Theme) -> Div {
-        let count = self.segments.len();
-        let chosen = self.chosen_fill(theme);
-        let resting = self.resting_fill(theme);
-        let size = self.size;
         let theme = *theme;
-        let mut row = div().flex().flex_none().items_center();
-        for (index, segment) in self.segments.into_iter().enumerate() {
+        let inset = gpui::px(2.);
+        let mut row = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(inset)
+            .p(inset)
+            .rounded(button::RADIUS.px(&theme))
+            .bg(theme.hover_wash());
+        for segment in self.segments {
             let name = match &segment.id {
                 ElementId::Name(name) => name.clone(),
                 other => SharedString::from(format!("{other}")),
             };
-            let mut el = segmented_segment(
-                div().id(segment.id),
-                &theme,
-                size,
-                SegmentPosition::at(index, count),
-            )
-            .border_color(theme.hairline())
-            .font_weight(FontWeight::MEDIUM)
-            .child(segment.label);
+            let mut el = button_frame(div().id(segment.id), &theme, ButtonSize::Default)
+                .rounded(button::icon_radius(ButtonSize::Default).px(&theme))
+                .text_size(TextSize::Small.px(&theme))
+                .font_weight(FontWeight::MEDIUM)
+                .child(segment.label);
             if let Some(selector) = segment.selector {
                 el = el.debug_selector(move || selector.to_string());
             }
             if !segment.enabled {
                 row = row.child(
-                    el.bg(resting)
-                        .text_color(theme.text_disabled)
-                        .cursor_default(),
+                    el.text_color(theme.text_disabled)
+                        .cursor_not_allowed(),
                 );
                 continue;
             }
             let el = if segment.selected {
                 el.cursor_default()
+                    .shadow(vec![crate::theme::tokens::drop_shadow(1., 3., 0.05)])
             } else {
                 el.cursor_pointer().on_click(segment.on_select)
             };
@@ -914,16 +790,13 @@ impl ButtonGroup {
                 crate::theme::tokens::Motion::Interaction,
                 if segment.selected { 1.0 } else { 0.0 },
                 move |el, hover, selected| {
-                    let fill = crate::motion::blend(
-                        crate::motion::blend(resting, theme.face_hover(resting), hover),
-                        chosen,
-                        selected,
-                    );
-                    el.bg(fill).text_color(crate::motion::blend(
-                        theme.text_secondary,
-                        theme.text_primary,
-                        selected,
-                    ))
+                    let chosen = theme.segment();
+                    el.bg(crate::motion::blend(chosen.opacity(0.), chosen, selected))
+                        .text_color(crate::motion::blend(
+                            crate::motion::blend(theme.text_muted, theme.text_secondary, hover),
+                            theme.text_primary,
+                            selected,
+                        ))
                 },
             ));
         }
@@ -1048,33 +921,51 @@ mod tests {
     }
 
     #[test]
-    fn a_button_group_chooses_its_fill_role_and_rests_inset_on_request() {
-        for id in ThemeId::ALL {
-            let theme = Theme::for_id(id);
-            let settings = ButtonGroup::new(SegmentFill::Selected);
-            let mode = ButtonGroup::new(SegmentFill::Active).inset(true);
-            assert_eq!(
-                settings.chosen_fill(&theme),
-                theme.surface_selected,
-                "{id:?}"
-            );
-            assert_eq!(mode.chosen_fill(&theme), theme.surface_active, "{id:?}");
-            assert_eq!(
-                settings.resting_fill(&theme),
-                theme.surface_elevated,
-                "{id:?}"
-            );
-            assert_eq!(mode.resting_fill(&theme), theme.background, "{id:?}");
-        }
-        let group = ButtonGroup::new(SegmentFill::Active)
+    fn disabling_a_segment_marks_the_last_one_added() {
+        let group = ButtonGroup::new()
             .segment("a", "A", true, |_, _, _| {})
             .segment("b", "B", false, |_, _, _| {})
             .disabled(true);
         assert!(group.segments[0].enabled);
-        assert!(
-            !group.segments[1].enabled,
-            "disabled() marks the last segment"
-        );
+        assert!(!group.segments[1].enabled);
+    }
+
+    /// Both labels are 12px, so they need the body-text ratio on the fill
+    /// they actually sit on: the track, and the chosen fill over it.
+    #[test]
+    fn segment_labels_read_on_the_track_and_the_chosen_fill() {
+        use crate::theme::appearance::contrast;
+        for id in ThemeId::ALL {
+            let theme = Theme::for_id(id);
+            for ground in [theme.background, theme.surface, theme.surface_elevated] {
+                let track = ground.blend(theme.hover_wash());
+                let chosen = track.blend(theme.segment());
+                assert!(contrast(theme.text_muted, track) >= 4.5, "{id:?} rest");
+                assert!(contrast(theme.text_primary, chosen) >= 4.5, "{id:?} chosen");
+                assert_ne!(track, chosen, "{id:?} the choice shows");
+            }
+        }
+    }
+
+    /// Nothing a person clicks is under 24px, and the dense frames give the
+    /// growth back so their rows keep their height.
+    #[test]
+    fn dense_buttons_are_a_full_target_with_their_old_footprint() {
+        let theme = Theme::dark();
+        let px_of = |length: Option<gpui::Length>| match length {
+            Some(gpui::Length::Definite(gpui::DefiniteLength::Absolute(
+                gpui::AbsoluteLength::Pixels(px),
+            ))) => px,
+            _ => gpui::px(0.),
+        };
+        for size in [ButtonSize::None, ButtonSize::Compact, ButtonSize::Default, ButtonSize::Medium] {
+            let mut el = icon_button_frame(div(), &theme, size);
+            let style = el.style();
+            let (h, w) = (px_of(style.size.height), px_of(style.size.width));
+            assert!(h >= gpui::px(24.) && w >= gpui::px(24.), "{size:?}: {w:?}x{h:?}");
+            assert_eq!(h + px_of(style.margin.top) * 2., size.height(&theme), "{size:?}");
+            assert_eq!(w + px_of(style.margin.left) * 2., size.height(&theme), "{size:?}");
+        }
     }
 
     #[test]
@@ -1125,48 +1016,16 @@ mod tests {
     }
 
     #[test]
-    fn disabled_button_takes_the_shared_disabled_state() {
+    fn a_disabled_button_is_the_same_button_dimmed() {
         let theme = Theme::dark();
-        for variant in [
-            ButtonVariant::Primary,
-            ButtonVariant::Secondary,
-            ButtonVariant::Outline,
-            ButtonVariant::Tinted,
-            ButtonVariant::Danger,
-        ] {
-            let mut actual = Button::new("d", variant).disabled(true).render(&theme);
-            let mut expected = button_frame(div().id("d"), &theme, ButtonSize::Medium)
-                .font_weight(FontWeight::MEDIUM)
-                .disabled_state(&theme);
-            assert_eq!(
-                actual.style().background,
-                expected.style().background,
-                "{variant:?}"
-            );
-            assert_eq!(
-                actual.style().border_color,
-                expected.style().border_color,
-                "{variant:?}"
-            );
-            let mut enabled = Button::new("e", variant).render(&theme);
-            assert_eq!(
-                actual.style().border_widths,
-                enabled.style().border_widths,
-                "{variant:?} keeps its size when disabled"
-            );
+        for variant in ButtonVariant::ALL {
+            let mut off = Button::new("d", variant).disabled(true).render(&theme);
+            let mut on = Button::new("e", variant).render(&theme);
+            assert_eq!(off.style().background, on.style().background, "{variant:?}");
+            assert_eq!(off.style().border_widths, on.style().border_widths, "{variant:?}");
+            assert_eq!(off.style().padding, on.style().padding, "{variant:?}");
+            assert_eq!(off.style().opacity, Some(DISABLED_DIM), "{variant:?}");
         }
-    }
-
-    #[test]
-    fn disabled_ghost_stays_flat() {
-        let theme = Theme::dark();
-        let fill = background(
-            Button::new("g", ButtonVariant::Ghost)
-                .label("x")
-                .disabled(true),
-            &theme,
-        );
-        assert_eq!(fill, None);
     }
 
     #[test]
@@ -1203,38 +1062,18 @@ mod tests {
     #[test]
     fn an_open_icon_button_keeps_its_fill_under_the_pointer() {
         let theme = Theme::dark();
-        for variant in [IconButtonVariant::Ghost, IconButtonVariant::Glass] {
-            let open = faded_icon_hover(&theme, variant, true);
-            assert_eq!(open.at(0.).0, Some(theme.surface_active));
-            assert_eq!(open.at(1.).0, Some(theme.surface_active));
-            let closed = faded_icon_hover(&theme, variant, false).at(0.).0;
-            assert!(
-                closed.is_none_or(|fill| fill.a == 0.),
-                "{variant:?} rests unfilled"
-            );
-        }
-    }
-
-    #[test]
-    fn destructive_confirmation_ink_is_readable_on_every_palette() {
-        for id in crate::theme::ThemeId::ALL {
-            let theme = Theme::for_id(id);
-            let ink = ButtonVariant::Destructive.ink(&theme);
-            for hover in [false, true] {
-                let face = destructive_face(&theme, hover);
-                assert!(
-                    crate::theme::appearance::contrast(ink, face) >= 4.5,
-                    "{id:?}, hover={hover}"
-                );
-            }
-        }
+        let open = faded_icon_hover(&theme, true);
+        assert_eq!(open.at(0.).0, Some(theme.surface_selected));
+        assert_eq!(open.at(1.).0, Some(theme.surface_selected));
+        let closed = faded_icon_hover(&theme, false).at(0.).0;
+        assert!(closed.is_none_or(|fill| fill.a == 0.), "rests unfilled");
     }
 
     #[test]
     fn reduced_motion_preserves_swap_hover_variants() {
         let mut theme = Theme::dark();
         theme.ui.motion = crate::theme::MotionPreference::Reduced;
-        for variant in [ButtonVariant::Tinted, ButtonVariant::Danger, ButtonVariant::Destructive, ButtonVariant::Glass] {
+        for variant in ButtonVariant::ALL {
             Button::new("swap-hover", variant).render(&theme).into_any_element();
         }
     }
@@ -1245,15 +1084,10 @@ mod tests {
     fn every_variant_fades_from_its_own_rest() {
         for id in ThemeId::ALL {
             let theme = Theme::for_id(id);
-            for variant in [
-                ButtonVariant::Primary,
-                ButtonVariant::Secondary,
-                ButtonVariant::Outline,
-                ButtonVariant::Tinted,
-                ButtonVariant::Danger,
-                ButtonVariant::Destructive,
-                ButtonVariant::Glass,
-            ] {
+            for variant in ButtonVariant::ALL {
+                if variant == ButtonVariant::Ghost {
+                    continue;
+                }
                 let mut rest = variant_treatment(div().id("rest"), &theme, variant);
                 let painted = rest
                     .style()
@@ -1266,56 +1100,5 @@ mod tests {
                 assert_ne!(hover.at(1.).0, painted, "{id:?} {variant:?}");
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod segment_position_tests {
-    use super::*;
-    use crate::theme::tokens::button;
-    use gpui::{div, Styled};
-
-    /// A group of segments rounds only its outer corners: the first rounds
-    /// its left edge, the last its right, and the middle stays square so
-    /// abutting segments read as one control.
-    #[test]
-    fn segment_positions_trim_the_group_outline() {
-        let theme = Theme::dark();
-        let radius = button::RADIUS.px(&theme);
-        let corners = |position| {
-            segmented_segment(div(), &theme, ButtonSize::Medium, position)
-                .style()
-                .corner_radii
-                .clone()
-        };
-        let explicit = |mut el: gpui::Div| el.style().corner_radii.clone();
-        assert_eq!(
-            corners(SegmentPosition::Only),
-            explicit(div().rounded_none().rounded(radius))
-        );
-        assert_eq!(
-            corners(SegmentPosition::First),
-            explicit(div().rounded_none().rounded_l(radius))
-        );
-        assert_eq!(
-            corners(SegmentPosition::Last),
-            explicit(div().rounded_none().rounded_r(radius))
-        );
-        assert_eq!(
-            corners(SegmentPosition::Middle),
-            explicit(div().rounded_none())
-        );
-    }
-
-    #[test]
-    fn segment_positions_cover_a_group() {
-        use SegmentPosition::{First, Last, Middle, Only};
-        assert_eq!(SegmentPosition::at(0, 1), Only);
-        assert_eq!(SegmentPosition::at(0, 0), Only);
-        assert_eq!(SegmentPosition::at(0, 2), First);
-        assert_eq!(SegmentPosition::at(1, 2), Last);
-        assert_eq!(SegmentPosition::at(0, 3), First);
-        assert_eq!(SegmentPosition::at(1, 3), Middle);
-        assert_eq!(SegmentPosition::at(2, 3), Last);
     }
 }
