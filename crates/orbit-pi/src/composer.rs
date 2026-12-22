@@ -2397,6 +2397,8 @@ struct PrepaintState {
     /// Index of the first painted line number.
     number_first: usize,
     /// Gutter width, so the text paints to its right.
+    /// Behind the caret's line, while an editor with a gutter has focus.
+    line_wash: Option<PaintQuad>,
     gutter: Pixels,
 }
 
@@ -2546,7 +2548,7 @@ impl Element for TextElement {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let wrap_width = (wrap && bounds.size.width > px(0.)).then_some(bounds.size.width);
         let gutter_width = if gutter {
-            px(content.split('\n').count().to_string().len().max(3) as f32 * 7.0 + 16.0)
+            gutter_width(content.split('\n').count(), font_size)
         } else {
             px(0.)
         };
@@ -2737,6 +2739,21 @@ impl Element for TextElement {
         } else {
             0
         };
+        let current_line = gutter
+            .then(|| line_at_offset(&line_starts, &line_lens, cursor))
+            .flatten()
+            .map(|(i, _)| i);
+        // The line being edited, washed across the pane. A selection paints its
+        // own wash, so the two never stack.
+        let line_wash = current_line.filter(|_| sel.is_empty()).map(|i| {
+            fill(
+                Bounds::new(
+                    point(bounds.origin.x, bounds.origin.y + line_y[i] - scroll_offset),
+                    size(bounds.size.width, line_height),
+                ),
+                theme.overlay,
+            )
+        });
         let number_lines: Vec<WrappedLine> = if gutter && !lines.is_empty() {
             let last = (number_first + visible_rows + 1).min(lines.len());
             if number_first < last {
@@ -2745,11 +2762,33 @@ impl Element for TextElement {
                     .collect::<Vec<_>>()
                     .join("\n");
                 let mut run = base.clone();
-                run.len = text.len();
                 run.color = theme.text_muted;
+                // The caret's own line number is read first; the rest are for
+                // looking up.
+                let mut runs = Vec::new();
+                let mut rest = text.len();
+                if let Some(line) = current_line.filter(|i| (number_first..last).contains(i)) {
+                    let before: usize = (number_first..line)
+                        .map(|i| (i + 1).to_string().len() + 1)
+                        .sum();
+                    let own = (line + 1).to_string().len();
+                    rest -= before + own;
+                    runs.push(TextRun {
+                        len: before,
+                        ..run.clone()
+                    });
+                    runs.push(TextRun {
+                        len: own,
+                        color: theme.text_primary,
+                        ..run.clone()
+                    });
+                }
+                run.len = rest;
+                runs.push(run);
+                runs.retain(|run| run.len > 0);
                 window
                     .text_system()
-                    .shape_text(text.into(), font_size, &[run], None, None)
+                    .shape_text(text.into(), font_size, &runs, None, None)
                     .map(|shaped| shaped.into_vec())
                     .unwrap_or_default()
             } else {
@@ -2789,6 +2828,7 @@ impl Element for TextElement {
             scrollbar,
             numbers: number_lines,
             number_first,
+            line_wash,
             gutter: gutter_width,
         }
     }
@@ -2818,6 +2858,7 @@ impl Element for TextElement {
         let selection = std::mem::take(&mut prepaint.selection);
         let caret = prepaint.caret.take();
         let scrollbar = prepaint.scrollbar.take();
+        let line_wash = prepaint.line_wash.take().filter(|_| focused);
         // Text lives right of the gutter and clips there, so a horizontal
         // scroll never slides the text under the line numbers.
         let text_bounds = Bounds {
@@ -2828,11 +2869,14 @@ impl Element for TextElement {
         // Clip everything to the element: wrapping keeps text inside, the
         // mask handles the scrolled state past `max_lines`.
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            if let Some(wash) = line_wash {
+                window.paint_quad(wash);
+            }
             // Line numbers, right-aligned in the gutter (never x-scrolled).
             for (k, number) in prepaint.numbers.iter().enumerate() {
                 let i = prepaint.number_first + k;
                 if let Some(y) = prepaint.line_y.get(i).copied() {
-                    let x = bounds.origin.x + gutter - px(9.) - number.width();
+                    let x = bounds.origin.x + gutter - GUTTER_GAP - number.width();
                     if let Err(error) = number.paint(
                         point(x, bounds.origin.y + y - scroll),
                         line_height,
@@ -2883,6 +2927,16 @@ impl Element for TextElement {
             }
         });
     }
+}
+
+/// The room between a line number and its line.
+pub(crate) const GUTTER_GAP: Pixels = px(18.);
+
+/// The line-number column for a file of `lines` lines: room for three digits
+/// or more at the code size, and the gap on either side.
+pub(crate) fn gutter_width(lines: usize, font_size: Pixels) -> Pixels {
+    let digits = lines.to_string().len().max(3) as f32;
+    (font_size * 0.62 * digits + px(14.) + GUTTER_GAP).round()
 }
 
 /// Whether any of a form's fields is mid-composition.

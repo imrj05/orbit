@@ -177,3 +177,47 @@ fn a_missing_file_says_so_and_opens_nothing(cx: &mut gpui::TestAppContext) {
     settle(cx);
     assert_eq!(viewed(&app, cx), None);
 }
+
+/// Markdown opens as a preview; the toolbar's two views are both named, and
+/// each one is a press away.
+#[gpui::test]
+fn markdown_switches_between_preview_and_edit(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    let (_dir, root) = project();
+    std::fs::write(root.join("notes.md"), "# Notes\n").unwrap();
+    let (app, cx) = chat(&root, cx);
+    app.update(cx, |app, cx| {
+        app.open_file_in_viewer(root.join("notes.md"), "notes.md".into(), cx)
+    });
+    settle(cx);
+    // The editor paints only in the edit view.
+    let editing = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| app.read(cx).file_viewer.read(cx).editing())
+    };
+    assert!(!editing(cx));
+    for (button, edits) in [("viewer-md-edit", true), ("viewer-md-preview", false)] {
+        let at = cx.debug_bounds(button).expect(button).center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        settle(cx);
+        assert_eq!(editing(cx), edits, "{button}");
+    }
+}
+
+/// At the smallest window the toolbar's controls stay inside the page.
+#[gpui::test]
+fn the_viewers_toolbar_fits_the_smallest_window(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    let (_dir, root) = project();
+    let deep = "src/a-long-folder-name/another-long-folder-name/a-long-file-name-of-notes.md";
+    std::fs::create_dir_all(root.join(deep).parent().unwrap()).unwrap();
+    std::fs::write(root.join(deep), "# Notes\n").unwrap();
+    let (app, cx) = chat(&root, cx);
+    cx.simulate_resize(gpui::size(px(720.), px(640.)));
+    app.update(cx, |app, cx| app.open_file_in_viewer(root.join(deep), deep.into(), cx));
+    settle(cx);
+    let bar = cx.debug_bounds("viewer-toolbar").unwrap();
+    for control in ["viewer-facts", "viewer-md-edit"] {
+        let control = cx.debug_bounds(control).expect(control);
+        assert!(control.left() > bar.left() && control.right() < bar.right(), "{control:?}");
+    }
+}

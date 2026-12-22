@@ -9391,6 +9391,43 @@ fn autolink_end(chars: &[char], start: usize) -> Option<usize> {
 /// Parse GFM inline syntax: `` `code` ``, `**bold**`, `*italic*`, `_italic_`,
 /// `~~strike~~`, `[links](url)`, and bare `http(s)://` URLs. `\*`-style
 /// escapes render literally.
+/// An image inside a line of text, at `at`: `![alt](src)`, or the same wrapped
+/// in a link, `[![alt](src)](url)`, as README badges are written. A line can't
+/// hold a picture, so it reads as its alt text, linked to where the image leads:
+/// `(alt, target, end)`.
+fn image_span(chars: &[char], at: usize) -> Option<(String, String, usize)> {
+    /// `label](target)` from `from`: both parts, and the index past the `)`.
+    fn link_tail(chars: &[char], from: usize) -> Option<(String, String, usize)> {
+        let line_end = (from..chars.len())
+            .find(|&i| chars[i] == '\n')
+            .unwrap_or(chars.len());
+        let label = (from..line_end).find(|&i| chars[i] == ']')?;
+        if chars.get(label + 1) != Some(&'(') {
+            return None;
+        }
+        let close = (label + 2..line_end).find(|&i| chars[i] == ')')?;
+        let text = |range: Range<usize>| chars[range].iter().collect::<String>();
+        Some((text(from..label), text(label + 2..close), close + 1))
+    }
+    let linked = chars[at] == '[';
+    let image = if linked { at + 1 } else { at };
+    if chars.get(image) != Some(&'!') || chars.get(image + 1) != Some(&'[') {
+        return None;
+    }
+    let (alt, src, end) = link_tail(chars, image + 2)?;
+    let (target, end) = if linked {
+        if chars.get(end) != Some(&']') {
+            return None;
+        }
+        let (_, url, end) = link_tail(chars, end)?;
+        (url, end)
+    } else {
+        (src, end)
+    };
+    let alt = if alt.trim().is_empty() { target.clone() } else { alt };
+    Some((alt, target, end))
+}
+
 fn parse_inline(text: &str) -> Vec<InlineSpan> {
     let mut spans: Vec<InlineSpan> = Vec::new();
     let mut current = InlineSpan::default();
@@ -9461,6 +9498,15 @@ fn parse_inline(text: &str) -> Vec<InlineSpan> {
                     current.text.push('_');
                 }
                 i += 1;
+            }
+            '!' | '[' if image_span(&chars, i).is_some() => {
+                let (alt, target, end) = image_span(&chars, i).unwrap_or_default();
+                flush_span(&mut spans, &mut current);
+                let mut span = current.clone();
+                span.text = alt;
+                span.link = Some(target);
+                spans.push(span);
+                i = end;
             }
             '[' => {
                 // Try `[label](url)` — fall back to a literal `[`.
@@ -14956,6 +15002,19 @@ mod tests {
         assert!(spans.iter().all(|s| !s.autolink));
         let spans = parse_inline("`https://pi.dev`");
         assert!(spans.iter().all(|s| s.link.is_none()));
+    }
+
+    /// README badges: an image can't sit in a line of text, so it is its alt
+    /// text, linked to where the badge leads.
+    #[test]
+    fn an_image_in_a_line_reads_as_its_alt_text() {
+        let spans = parse_inline(
+            "[![CI](https://a.dev/ci.svg)](https://a.dev/runs) ![Logo](logo.png) ![](b.png) wow![x]",
+        );
+        let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+        assert_eq!(text, "CI Logo b.png wow![x]");
+        let links: Vec<&str> = spans.iter().filter_map(|s| s.link.as_deref()).collect();
+        assert_eq!(links, vec!["https://a.dev/runs", "logo.png", "b.png"]);
     }
 
     #[test]

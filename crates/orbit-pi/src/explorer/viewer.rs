@@ -22,7 +22,7 @@ use gpui::{
     Window,
 };
 
-use crate::ui::button::{Button, ButtonVariant};
+use crate::ui::button::{Button, ButtonGroup, ButtonVariant};
 use crate::composer::ComposerInput;
 use crate::highlight::{self, Lang, Token};
 use crate::theme::tokens::{ButtonSize, DynamicSpacing, IconSize, TextSize};
@@ -30,6 +30,7 @@ use crate::theme::Tone;
 use crate::theme::{self, Theme, ThemeMode};
 use crate::ui::button::IconButton;
 use crate::ui::chip::{Badge};
+use crate::ui::feedback::empty_state_with_action;
 use crate::ui::list::virtual_list;
 use crate::ui::prelude::{
     empty_state, file_badge, file_glyph, icon, nerd_font_family,
@@ -55,7 +56,7 @@ const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
 const TAB_SIZE: ButtonSize = ButtonSize::Medium;
 
 /// The path toolbar's height at the default UI size (scaled with it).
-const TOOLBAR_H: f32 = 34.;
+const TOOLBAR_H: f32 = 40.;
 
 /// The room around the tabs inside their strip, on every side. Small enough
 /// that the first tab's corner (the button radius) runs nearly concentric
@@ -80,6 +81,36 @@ fn tab_strip_height(theme: &Theme) -> Pixels {
 /// name, the path and the trailing controls line up in two columns.
 fn header_content_inset(theme: &Theme) -> Pixels {
     strip_inset(theme) + TAB_SIZE.padding_x(theme)
+}
+
+/// The code's size and leading, shared by the editor and the read-only list.
+const CODE_SIZE: f32 = 12.5;
+const CODE_LINE_H: f32 = 20.;
+
+/// What the toolbar says about a file: how much of it there is, then its size.
+fn file_facts(content: &FileContent, image_size: Option<(u32, u32)>) -> String {
+    let bytes = format_bytes(content.bytes);
+    let extent = match content.mode {
+        Mode::Image => image_size.map(|(w, h)| format!("{w} × {h}")),
+        Mode::Binary | Mode::TooLarge => None,
+        Mode::Code { .. } | Mode::Markdown | Mode::Text => {
+            Some(tr!("explorer.lines", count = content.line_count()))
+        }
+    };
+    match extent {
+        Some(extent) => format!("{extent} · {bytes}"),
+        None => bytes,
+    }
+}
+
+/// An image's pixel size, from its header alone. `None` for one with no size
+/// of its own (SVG) or a format that is not recognized.
+fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
 }
 
 /// How a loaded file should be painted.
@@ -410,6 +441,7 @@ struct FileTab {
     display: String,
     /// Decoded image for the active file, when it is an image.
     image: Option<Arc<Image>>,
+    image_size: Option<(u32, u32)>,
     /// Loaded content: the toolbar's size/line count and the read-only bodies.
     content: Option<FileContent>,
     /// The editable buffer. Always present; only rendered for editable modes.
@@ -460,12 +492,12 @@ pub struct FileViewer {
     save_epoch: u64,
     /// The app's close callback (the toolbar's X).
     on_close: Rc<dyn Fn(&mut App)>,
-    /// The toolbar's short note after **Copy GitHub link** ("Link copied").
-    link_note: Option<(String, Instant)>,
+    /// The toolbar's short note after a copy ("Path copied").
+    note: Option<(String, Instant)>,
 }
 
-/// How long the toolbar keeps the copy-link note.
-const LINK_NOTE_TTL: Duration = Duration::from_secs(4);
+/// How long the toolbar keeps its note.
+const NOTE_TTL: Duration = Duration::from_secs(4);
 
 impl FileViewer {
     pub fn new(on_close: Rc<dyn Fn(&mut App)>, cx: &mut Context<Self>) -> Self {
@@ -481,7 +513,7 @@ impl FileViewer {
             next_id: 0,
             save_epoch: 0,
             on_close,
-            link_note: None,
+            note: None,
         }
     }
 
@@ -517,13 +549,16 @@ impl FileViewer {
                     }
                     Err(err) => err,
                 };
-                viewer.link_note = Some((note, Instant::now()));
-                cx.notify();
+                viewer.show_note(note, cx);
             });
-            cx.background_executor().timer(LINK_NOTE_TTL).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
+    }
+
+    /// The active file is showing its editor.
+    #[cfg(test)]
+    pub fn editing(&self) -> bool {
+        self.tabs.get(self.active).is_some_and(editor_shown)
     }
 
     pub fn is_open(&self) -> bool {
@@ -689,6 +724,7 @@ impl FileViewer {
             source,
             display,
             image: None,
+            image_size: None,
             content: None,
             editor,
             saved: String::new(),
@@ -801,7 +837,14 @@ impl FileViewer {
             self.list.reset(0);
         }
         cx.spawn(async move |this, cx| {
-            let content = cx.background_executor().spawn(async move { load() }).await;
+            let (content, size) = cx
+                .background_executor()
+                .spawn(async move {
+                    let content = load();
+                    let size = content.image_bytes.as_deref().and_then(image_size);
+                    (content, size)
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 let Some(index) = this
                     .tabs
@@ -824,6 +867,7 @@ impl FileViewer {
                 };
                 this.loading = false;
                 this.tabs[index].image = image;
+                this.tabs[index].image_size = size;
                 this.tabs[index].content = Some(content);
                 this.sync_list();
                 this.seed_editor(index, cx);
@@ -1081,35 +1125,70 @@ impl FileViewer {
         let Some(content) = tab.content.as_ref() else {
             return div().h(height).flex_none().into_any_element();
         };
-        let size = format_bytes(content.bytes);
-        let lines = tr!("explorer.lines", count = content.line_count());
+        // The name is what tells files apart, so the folder gives way first.
+        let (folder, name) = match content.display.rsplit_once('/') {
+            Some((folder, name)) => (Some(format!("{folder}/")), name.to_string()),
+            None => (None, content.display.clone()),
+        };
+        let local = tab.source.local_path().map(Path::to_owned);
+        let action = |id: &'static str, icon: &'static str, tip: String| {
+            IconButton::new(id, icon)
+                .size(ButtonSize::Default)
+                .ink(theme.text_muted)
+                .tip(tip)
+        };
         div()
             .debug_selector(|| "viewer-toolbar".into())
             .h(height)
             .flex_none()
-            // The path starts on the tab label's leading edge above it, and
-            // the trailing badge ends where the strip's ✕ glyph does.
-            .px(header_content_inset(&theme))
+            // The path starts on the tab label's leading edge above it.
+            .pl(header_content_inset(&theme))
+            .pr(strip_inset(&theme))
             .flex()
             .items_center()
             .gap(DynamicSpacing::Base12.px(&theme))
             .border_b_1()
             .border_color(theme.hairline())
-            .font_family(theme::code_font_family())
             .text_size(TextSize::Small.px(&theme))
             .text_color(theme.text_muted)
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
-                    .truncate()
-                    .text_color(theme.text_secondary)
-                    .child(content.display.clone()),
+                    .flex()
+                    .items_center()
+                    .children(folder.map(|folder| div().min_w_0().truncate().child(folder)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w_full()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text_primary)
+                            .child(name),
+                    ),
             )
-            .child(div().flex_none().child(size))
-            .when(
-                content.mode != Mode::Binary && content.mode != Mode::TooLarge,
-                |el| el.child(div().flex_none().child(lines)),
+            .children(
+                self.note
+                    .as_ref()
+                    .filter(|(_, at)| at.elapsed() < NOTE_TTL)
+                    .map(|(note, _)| {
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.text_secondary)
+                            .child(note.clone())
+                    }),
+            )
+            // Before the facts, so "Saving…" and "Saved" trading places moves
+            // nothing the pointer may be on.
+            .child(self.save_status(theme, tab))
+            .child(
+                div()
+                    .debug_selector(|| "viewer-facts".into())
+                    .flex_none()
+                    .font(crate::ui::style::text::num_font())
+                    .child(file_facts(content, tab.image_size)),
             )
             .when(content.truncated, |el| {
                 el.child(
@@ -1120,74 +1199,143 @@ impl FileViewer {
                 )
             })
             .when(content.mode == Mode::Markdown && content.editable(), |el| {
+                // Only the view that is not showing can be chosen, so either
+                // choice is the toggle.
                 el.child(
-                    Button::new("viewer-md-toggle", ButtonVariant::Secondary)
-                    .size(ButtonSize::Compact)
-                    .label(if tab.markdown_preview {
-                            tr!("explorer.edit")
-                        } else {
-                            tr!("explorer.preview")
-                        })
-                    .on_click(&theme, cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.toggle_markdown_preview(cx)
-                        })),
+                    ButtonGroup::new()
+                        .segment(
+                            "viewer-md-preview",
+                            tr!("explorer.preview"),
+                            tab.markdown_preview,
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.toggle_markdown_preview(cx)
+                            }),
+                        )
+                        .selector("viewer-md-preview")
+                        .segment(
+                            "viewer-md-edit",
+                            tr!("explorer.edit"),
+                            !tab.markdown_preview,
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.toggle_markdown_preview(cx)
+                            }),
+                        )
+                        .selector("viewer-md-edit")
+                        .render(&theme),
                 )
             })
-            .children(
-                self.link_note
-                    .as_ref()
-                    .filter(|(_, at)| at.elapsed() < LINK_NOTE_TTL)
-                    .map(|(note, _)| {
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(theme::ui_font_family())
-                            .child(note.clone())
-                    }),
-            )
-            .when(tab.source.local_path().is_some(), |el| {
-                el.child(
-                    IconButton::new("viewer-copy-link", "icons/github.svg")
-                        .size(ButtonSize::Compact)
-                        .tip(tr!("explorer.copy_github_link"))
+            .children(local.map(|path| {
+                let copied = path.clone();
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(DynamicSpacing::Base02.px(&theme))
+                    .child(
+                        action("viewer-copy-path", "icons/copy.svg", tr!("explorer.copy_path"))
+                            .on_click(
+                                &theme,
+                                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        copied.display().to_string(),
+                                    ));
+                                    this.show_note(tr!("transcript.path_copied"), cx);
+                                }),
+                            ),
+                    )
+                    .child(
+                        action(
+                            "viewer-copy-link",
+                            "icons/github.svg",
+                            tr!("explorer.copy_github_link"),
+                        )
                         .on_click(
                             &theme,
                             cx.listener(|this, _: &ClickEvent, _, cx| this.copy_github_link(cx)),
                         ),
-                )
-            })
-            .child(self.status_chip(theme, tab))
+                    )
+                    .child(
+                        action("viewer-reveal", "icons/folder.svg", tr!("explorer.reveal"))
+                            .on_click(&theme, move |_, _, _| {
+                                crate::platform::reveal_in_file_manager(&path)
+                            }),
+                    )
+            }))
             .into_any_element()
     }
 
-    /// Read-only lock for non-editable modes; autosave status for editable ones.
-    fn status_chip(&self, theme: Theme, tab: &FileTab) -> AnyElement {
-        let (label, tone) = if !tab.editable() {
-            (tr!("explorer.read_only"), Tone::Neutral)
-        } else if tab.conflict {
-            (tr!("explorer.changed_on_disk"), Tone::Warning)
-        } else {
-            match &tab.save {
-                SaveState::Saved => (tr!("explorer.saved"), Tone::Neutral),
-                SaveState::Unsaved => (tr!("explorer.unsaved"), Tone::Neutral),
-                SaveState::Saving => (tr!("explorer.saving"), Tone::Neutral),
-                SaveState::Failed(error) => (
-                    format!("{}: {error}", tr!("explorer.save_failed")),
-                    Tone::Warning,
-                ),
-            }
+    /// Say what a toolbar action did, for a few seconds.
+    fn show_note(&mut self, note: String, cx: &mut Context<Self>) {
+        self.note = Some((note, Instant::now()));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NOTE_TTL).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    /// Whether the file is saved. The settled answer is quiet text; only a
+    /// problem the reader has to act on takes a badge.
+    fn save_status(&self, theme: Theme, tab: &FileTab) -> AnyElement {
+        let problem = match &tab.save {
+            _ if !tab.editable() => None,
+            _ if tab.conflict => Some(tr!("explorer.changed_on_disk")),
+            SaveState::Failed(error) => Some(format!("{}: {error}", tr!("explorer.save_failed"))),
+            _ => None,
         };
-        let badge = Badge::new(label, tone);
-        let badge = if tab.editable() {
-            badge
-        } else {
-            badge.leading(icon(
-                "icons/lock.svg",
-                IconSize::Indicator.px(&theme),
-                theme.text_muted,
-            ))
-        };
-        badge.render(&theme)
+        if let Some(problem) = problem {
+            return Badge::new(problem, Tone::Warning).render(&theme);
+        }
+        let quiet = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(DynamicSpacing::Base04.px(&theme));
+        if !tab.editable() {
+            return quiet
+                .child(icon(
+                    "icons/lock.svg",
+                    IconSize::Indicator.px(&theme),
+                    theme.text_muted,
+                ))
+                .child(tr!("explorer.read_only"))
+                .into_any_element();
+        }
+        quiet
+            .child(match &tab.save {
+                SaveState::Unsaved => tr!("explorer.unsaved"),
+                SaveState::Saving => tr!("explorer.saving"),
+                _ => tr!("explorer.saved"),
+            })
+            .into_any_element()
+    }
+
+    /// The way on from a file the viewer cannot show. `None` for a remote file,
+    /// which this machine does not have.
+    fn open_elsewhere(&self, theme: Theme, tab: &FileTab) -> Option<AnyElement> {
+        let path = tab.source.local_path()?.to_owned();
+        let revealed = path.clone();
+        Some(
+            div()
+                .flex()
+                .gap(DynamicSpacing::Base08.px(&theme))
+                .child(
+                    Button::new("viewer-reveal-instead", ButtonVariant::Secondary)
+                        .size(ButtonSize::Medium)
+                        .label(tr!("explorer.reveal"))
+                        .on_click(&theme, move |_, _, _| {
+                            crate::platform::reveal_in_file_manager(&revealed)
+                        }),
+                )
+                .child(
+                    Button::new("viewer-open-default", ButtonVariant::Secondary)
+                        .size(ButtonSize::Medium)
+                        .label(tr!("explorer.open_default"))
+                        .on_click(&theme, move |_, _, cx| cx.open_with_system(&path)),
+                )
+                .into_any_element(),
+        )
     }
 
     fn body(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -1270,6 +1418,7 @@ impl FileViewer {
                     .child(
                         img(ImageSource::Image(image))
                             .max_w_full()
+                            .max_h_full()
                             .object_fit(ObjectFit::Contain),
                     )
                     .into_any_element(),
@@ -1283,22 +1432,24 @@ impl FileViewer {
             },
             Mode::Binary => {
                 let detail = tr!("explorer.binary_detail");
-                empty_state(
+                empty_state_with_action(
                     theme,
                     "icons/file.svg",
                     &tr!("explorer.binary"),
                     Some(detail.as_str()),
                     EmptyFill::Grow,
+                    self.open_elsewhere(theme, tab),
                 )
             }
             Mode::TooLarge => {
                 let detail = tr!("explorer.too_large", size = format_bytes(content.bytes));
-                empty_state(
+                empty_state_with_action(
                     theme,
                     "icons/file.svg",
                     &tr!("explorer.too_large_title"),
                     Some(detail.as_str()),
                     EmptyFill::Grow,
+                    self.open_elsewhere(theme, tab),
                 )
             }
         }
@@ -1319,8 +1470,9 @@ impl FileViewer {
             .min_w_0()
             .overflow_hidden()
             .font_family(theme::code_font_family())
-            .text_size(theme.code_px(12.5))
-            .line_height(theme.code_px(18.))
+            .pt(DynamicSpacing::Base08.px(&theme))
+            .text_size(theme.code_px(CODE_SIZE))
+            .line_height(theme.code_px(CODE_LINE_H))
             .child(list)
             .into_any_element()
     }
@@ -1343,7 +1495,8 @@ impl FileViewer {
             .and_then(|tokens| tokens.get(index))
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        let gutter_width = content.lines.len().to_string().len().max(3) as f32 * 7.0 + 16.0;
+        // The editor's own column, so a read-only file lines up with it.
+        let gutter = crate::composer::gutter_width(content.lines.len(), theme.code_px(CODE_SIZE));
         div()
             .w_full()
             .min_w_0()
@@ -1351,13 +1504,11 @@ impl FileViewer {
             .items_start()
             .child(
                 div()
-                    .w(px(gutter_width))
+                    .w(gutter)
                     .flex_none()
-                    .pr(px(9.))
+                    .pr(crate::composer::GUTTER_GAP)
                     .flex()
                     .justify_end()
-                    .border_r_1()
-                    .border_color(theme.hairline())
                     .text_color(theme.text_muted)
                     .child((index + 1).to_string()),
             )
@@ -1365,7 +1516,6 @@ impl FileViewer {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .pl(px(10.))
                     .pr(DynamicSpacing::Base12.px(&theme))
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -1535,8 +1685,10 @@ fn editor_body(theme: Theme, tab: &FileTab) -> AnyElement {
         .min_w_0()
         .overflow_hidden()
         .font_family(theme::code_font_family())
-        .text_size(theme.code_px(12.5))
-        .line_height(theme.code_px(18.))
+        // Off the toolbar's rule, so the first line reads as a line.
+        .pt(DynamicSpacing::Base08.px(&theme))
+        .text_size(theme.code_px(CODE_SIZE))
+        .line_height(theme.code_px(CODE_LINE_H))
         .child(tab.editor.clone())
         .into_any_element()
 }
@@ -1594,6 +1746,29 @@ impl Render for FileViewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_toolbars_facts_fit_the_kind_of_file() {
+        let local = || FileSource::Local("a".into());
+        let decoded = |name: &str, bytes: &[u8]| {
+            decode(local(), name.into(), Ok((bytes.len() as u64, bytes.to_vec())))
+        };
+        let code = decoded("a.rs", b"one\ntwo\n");
+        assert!(file_facts(&code, None).contains(" · "));
+
+        // An image has pixels, not lines.
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(3, 2)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        assert_eq!(image_size(&png), Some((3, 2)));
+        assert!(file_facts(&decoded("a.png", &png), image_size(&png)).starts_with("3 × 2 · "));
+        assert_eq!(image_size(b"<svg/>"), None);
+
+        let binary = decoded("tool", b"\x7fELF\0\0");
+        assert_eq!(file_facts(&binary, None), format_bytes(6));
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join("orbit-explorer-viewer-tests");

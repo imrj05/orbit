@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The sidebar is plainer: project icons lose their colored tiles, New session and search show their shortcuts, and a session that is running or waiting for you says so where its time was.
 - The composer keeps the project, branch, folder and usage in one row under the message box, on a new task and in a conversation. In a narrow window, access and workflow show icons only.
 - Your plan's usage limit now shows beside the composer on a new task, and in a conversation once 75% is used. The top bar shows your MCP servers instead.
+- The file viewer is easier to read: more room around the code, the current line is highlighted, and the file name stands out from its folder. Its toolbar can copy the path or show the file in your file manager, and Markdown files have **Preview** and **Edit** side by side.
+- A file the viewer can't show now has buttons to open it in its default app or show it in your file manager.
+- Badges in a Markdown file show as links instead of raw text.
 - Clicking a project file in the chat opens it in Orbit's file viewer. This works for file names in the answer, tool rows and the changed-files card. **Open** in the right-click menu uses the viewer too, when it can show the file.
 - Adding or editing an MCP server opens a panel beside the list, so the page stays visible. Clicking the page won't discard something you typed.
 - Settings is easier to scan: a narrower page, clearer group titles, shorter descriptions, and each page's main action beside its title. Skills and Subagents show their list and details side by side.

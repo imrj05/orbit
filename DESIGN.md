@@ -870,6 +870,14 @@ other modal floated on `surface_elevated`.
 - Page headers: 44px, back affordance first, title in 15px/500, actions right-aligned
   as 28px ghost controls.
 
+### File viewer
+- One toolbar line: folder (muted) and name (primary, Medium), then save state, facts and actions. The folder
+  truncates first. Facts are `lines · size`, or `width × height · size` for an image.
+- A settled state is plain muted text. Only a problem to act on (changed on disk, save failed) takes a badge.
+- Code is 12.5px on 20px, 8px below the toolbar. Line numbers are `text_muted`; the caret's own is
+  `text_primary`, and its line takes `overlay` while the editor has focus and nothing is selected.
+- A file with no preview offers Reveal and Open in Default App. Opening is always an explicit press.
+
 ### Dialogs and drawers
 - **Dialog:** a decision that blocks everything else (`modal_scrim`, `ConfirmPrompt`). Centred, stronger scrim.
 - **Drawer** (`ui/drawer.rs`): a form about something on the page. 400px on the right edge inside the card's
