@@ -1325,9 +1325,9 @@ fn write_json_line(stdin: &mut ChildStdin, line: &str) -> std::io::Result<()> {
 
 impl Drop for PiClient {
     fn drop(&mut self) {
-        terminate(&mut self.child);
-        // pi was killed, so its own shutdown never ran.
-        remove_status_file(&self.subagent_status_token);
+        // pi is killed, so its own shutdown never removes the report.
+        let token = std::mem::take(&mut self.subagent_status_token);
+        terminate(&mut self.child, move || remove_status_file(&token));
         // Break the writer thread out of its channel recv; the write to the
         // dead child's stdin errors and the thread exits.
         let _ = self.commands_tx.send(Outgoing {
@@ -1362,18 +1362,23 @@ fn remove_status_file(token: &str) {
 ///
 /// Unix keeps the plain kill: pi starts its tool children detached there, so
 /// only pi's own shutdown path can reach them.
-fn terminate(child: &mut Child) {
+///
+/// `after` runs once pi can no longer write anything: on Windows that is later,
+/// on the thread that does the killing.
+fn terminate(child: &mut Child, after: impl FnOnce() + Send + 'static) {
     // A child that already exited may have had its pid handed to someone else:
     // the tree walk must never start from a stranger's pid.
     if !matches!(child.try_wait(), Ok(None)) {
+        after();
         return;
     }
     #[cfg(windows)]
-    terminate_tree(child.id());
+    terminate_tree(child.id(), after);
     #[cfg(not(windows))]
     {
         let _ = child.kill();
         let _ = child.wait();
+        after();
     }
 }
 
@@ -1390,7 +1395,7 @@ fn terminate(child: &mut Child) {
 /// zombie to reap either: closing pi's handle is the only cleanup a dropped
 /// `Child` owes, so nothing here needs the caller to wait.
 #[cfg(windows)]
-fn terminate_tree(pid: u32) {
+fn terminate_tree(pid: u32, after: impl FnOnce() + Send + 'static) {
     thread::spawn(move || {
         let mut taskkill = std::process::Command::new("taskkill");
         taskkill
@@ -1400,6 +1405,7 @@ fn terminate_tree(pid: u32) {
             .stderr(Stdio::null());
         hide_console(&mut taskkill);
         let _ = taskkill.status();
+        after();
     });
 }
 
