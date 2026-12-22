@@ -832,19 +832,11 @@ fn quota_popup_scrolls_instead_of_clipping_its_last_card(cx: &mut gpui::TestAppC
         body.size.height < popup.size.height,
         "the card list did not leave room for the header: body {body:?}, popup {popup:?}"
     );
-    // On the new-task page the meter ends the composer's context row, and its
-    // popover opens above it without covering it.
-    let chip = cx
-        .debug_bounds("context-quota")
-        .expect("quota laid out on the context row");
-    let row = cx.debug_bounds("composer-context-row").expect("context row");
+    // The popover opens under the top bar's pill without covering it.
+    let chip = cx.debug_bounds("top-quota").expect("the usage pill");
     assert!(
-        chip.top() >= row.top() && chip.bottom() <= row.bottom() && chip.right() <= row.right(),
-        "the quota is not on the context row: chip {chip:?}, row {row:?}"
-    );
-    assert!(
-        popup.bottom() <= chip.top(),
-        "the popover must open above its chip: popup {popup:?}, chip {chip:?}"
+        popup.top() >= chip.bottom(),
+        "the popover must open below its chip: popup {popup:?}, chip {chip:?}"
     );
     // The chip identifies the provider by its mark alone (the tooltip and the
     // popover's cards carry the name), so the identity is one icon wide.

@@ -4170,11 +4170,6 @@ impl OrbitApp {
             // button a few pixels above, so they stay out of the chrome until
             // there is something to teach.
             .trailing(self.is_running().then(|| self.composer_send_hints(cx)))
-            .trailing(
-                self.quota_on_context_row()
-                    .then(|| self.render_quota_readout(cx))
-                    .flatten(),
-            )
             // A fresh task has no context to measure. Leave that space quiet
             // until pi supplies real usage instead of filling the row with a
             // decorative zero; an active session still gets the neutral waiting

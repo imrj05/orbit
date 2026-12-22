@@ -195,8 +195,8 @@ terminal together. Compare streaming and scroll with `docs/performance-baseline.
 
 - The conversation and its composer fill the panel, by request; the boards draw a 760px column.
 - Search stays a working filter for the session list, not a button; ⌘P still opens the palette.
-- In a session the quota shows beside the context meter from 75% used, so its warning is not lost.
-  With no MCP server configured, the top bar shows the quota as before.
+- The quota shows in the top bar only, by request; the boards put it on the context row and MCP in the
+  bar. MCP state takes the pill only when no provider reports usage.
 - Send hints stay on the context row while a run is live, and the queue count stays beside Stop.
 - Inline code keeps its chip ([#168](https://github.com/imrj05/orbit/issues/168)), the message footer
   keeps `↑35.8K ↓8.2K`, and changed files show their file icon: Orbit does not record there whether a

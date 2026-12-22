@@ -1317,9 +1317,6 @@ pub struct OrbitApp {
     rename_saved_at: Option<Instant>,
     /// Whether the top-bar provider-quota popover is open.
     quota_popup_open: bool,
-    /// The usage popover was opened from the composer's context row, so it
-    /// hangs there instead of under the top bar's pill.
-    quota_popup_from_row: bool,
     /// Which pane the top-bar usage popover shows: provider quotas or MCP
     /// server status.
     quota_popup_tab: mcp_ui::QuotaPopupTab,
@@ -3239,7 +3236,6 @@ impl OrbitApp {
             title_generation: None,
             rename_saved_at: None,
             quota_popup_open: false,
-            quota_popup_from_row: false,
             quota_popup_tab: mcp_ui::QuotaPopupTab::default(),
             quota_refreshing: false,
             quota_refresh_started: None,

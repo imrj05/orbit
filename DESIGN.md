@@ -1322,8 +1322,7 @@ the left, what it is using on the right. One 44px row, on the new-task page and 
 - Left: project (new-task page only, since a session's is fixed and the top bar names it), branch,
   Work in. Remote work shows the host. All are 28px pickers. Menus open upward, and downward on the
   new-task page when the window is tall enough for its text size.
-- Right: the quota on the new-task page, where there is no context to measure; the context meter in a
-  session, joined by the quota once 75% of its window is used.
+- Right: the context meter, once a session has context to measure. The quota is in the top bar only.
 - It carries live state only. Anything that restates a control a few pixels above it belongs to
   that control, not here.
 - **Ahead/behind counts appear only when they are non-zero.** `↑0 ↓0` is a row of arrows
@@ -1332,9 +1331,9 @@ the left, what it is using on the right. One 44px row, on the new-task page and 
   a hint the user already acted on is instruction, not information. Running they carry the
   one thing the button cannot say: which chord steers the live turn and which queues a
   follow-up.
-- **MCP state lives in the top bar**, as `MCP 5/5` with a dot. Its label names the counts, so colour is
-  never the only signal. It opens the usage popover, which holds a pane each for quota and MCP. With no
-  server configured the pill shows the quota.
+- **The quota lives in the top bar**, and nowhere else in the window. Its pill opens the usage popover,
+  which holds a pane each for quota and MCP. With nothing metered the pill shows MCP state instead, as
+  `MCP 5/5` with a dot; its label names the counts, so colour is never the only signal.
 - **The "Work in" chip is always present in a session inside a repository.** It is not a readout of the default:
   it is the control that decides where the next task runs, and its rows include the places — a
   linked worktree, a new one, an existing folder, a remote branch, or a clone — that have no other
