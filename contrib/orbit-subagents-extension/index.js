@@ -235,6 +235,10 @@ export default function activate(pi, overrides = {}) {
     if (ownership) recordStatus(deps, ownership, ctx);
   });
 
+  // The report is about a live session. Orbit removes it itself when it kills
+  // pi; this is for a pi that ends on its own, as it does when Orbit quits.
+  pi.on?.("session_shutdown", () => clearStatus(deps));
+
   // `deferred`: nothing is registered yet; `session_start` decides (D-C).
   return { active: true, deferred: true };
 }

@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -257,6 +258,61 @@ pub(crate) fn status_path(token: &str) -> PathBuf {
         .join(format!("subagents-status-{token}.json"))
 }
 
+/// A report this old goes even when its Orbit seems to be running: process ids
+/// are reused, so the one alive now is probably another program.
+const STATUS_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Remove the reports of Orbits that are gone, on a thread of its own. A client
+/// removes its own when it is dropped; a crash or a forced quit skips that.
+pub(crate) fn prune_status_files() {
+    let Some(home) = crate::platform::home_dir_opt() else {
+        return;
+    };
+    std::thread::spawn(move || {
+        prune_status_files_in(
+            &home.join(".orbit-pi"),
+            std::process::id(),
+            crate::updater::process_may_be_alive,
+        )
+    });
+}
+
+fn prune_status_files_in(dir: &Path, own: u32, alive: impl Fn(u32) -> bool) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let Some(pid) = entry.file_name().to_str().and_then(status_file_pid) else {
+                return false;
+            };
+            let old = || {
+                entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STATUS_MAX_AGE))
+            };
+            pid != own && (!alive(pid) || old()) && fs::remove_file(entry.path()).is_ok()
+        })
+        .count()
+}
+
+/// The Orbit a status file belongs to: its token starts with that process's id
+/// (`PiClient`). `None` for any other file, including one that only looks alike.
+fn status_file_pid(name: &str) -> Option<u32> {
+    let (token, rest) = name.strip_prefix("subagents-status-")?.split_once(".json")?;
+    // The extension writes beside the file, then renames over it.
+    if !rest.is_empty() && !rest.ends_with(".tmp") {
+        return None;
+    }
+    let parts: Vec<&str> = token.split('-').collect();
+    let numeric = |part: &&str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    (parts.len() == 3 && parts.iter().all(numeric))
+        .then(|| parts[0].parse().ok())
+        .flatten()
+}
+
 /// What the bundled extension last decided about the `subagent` name (D-C).
 ///
 /// The extension writes this at every `session_start`, because its only other
@@ -462,6 +518,46 @@ mod tests {
         assert!(load_session_status_from(&file, "one").is_some());
         assert_eq!(load_session_status_from(&file, "two"), None);
         assert_ne!(status_path("process-one"), status_path("process-two"));
+    }
+
+    #[test]
+    fn leftover_status_files_go_and_live_ones_stay() {
+        let dir = scratch("status-prune").parent().unwrap().to_path_buf();
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let file = |name: &str, age: std::time::Duration| {
+            let path = dir.join(name);
+            fs::write(&path, "{}").unwrap();
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(std::time::SystemTime::now() - age).unwrap();
+        };
+        // 10: a running Orbit. 20: one that is gone. 30: this one.
+        file("subagents-status-10-1-0.json", day);
+        file("subagents-status-10-2-0.json", day * 8);
+        file("subagents-status-20-1-0.json", day);
+        file("subagents-status-20-1-1.json.777.tmp", day);
+        file("subagents-status-30-1-0.json", day * 8);
+        // Never ours to remove.
+        file("subagents.json", day * 90);
+        file("subagents-status-notes.json", day * 90);
+        file("subagents-status-20-1-0.json.bak", day * 90);
+
+        assert_eq!(prune_status_files_in(&dir, 30, |pid| pid != 20), 3);
+        let mut left: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "subagents-status-10-1-0.json",
+                "subagents-status-20-1-0.json.bak",
+                "subagents-status-30-1-0.json",
+                "subagents-status-notes.json",
+                "subagents.json",
+            ]
+        );
+        assert_eq!(prune_status_files_in(&dir.join("missing"), 30, |_| false), 0);
     }
 
     #[test]
