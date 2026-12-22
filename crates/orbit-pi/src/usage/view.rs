@@ -120,36 +120,10 @@ impl Render for UsagePage {
             1
         };
 
-        // DEBUG-PERF (temporary): stamp the frame's phases.
-        let t_render = std::time::Instant::now();
-        let first = std::rc::Rc::new(std::cell::Cell::new(None::<std::time::Instant>));
-        let first_w = first.clone();
-        let probe_a = gpui::canvas(
-            move |_, _, _| first_w.set(Some(std::time::Instant::now())),
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_0();
-        let first_r = first.clone();
-        let probe_z = gpui::canvas(
-            |_, _, _| (),
-            move |_, _, _, _| {
-                if let Some(pre) = first_r.get() {
-                    eprintln!(
-                        "PERF frame build+layout {:?} prepaint+paint {:?}",
-                        pre - t_render,
-                        pre.elapsed()
-                    );
-                }
-            },
-        )
-        .absolute()
-        .size_0();
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(probe_a)
             .bg(theme.page_canvas())
             .text_color(theme.text_primary)
             .font_family(theme::ui_font_family())
@@ -179,17 +153,10 @@ impl Render for UsagePage {
                                     .pt(DynamicSpacing::Base20.px(&theme))
                                     .flex()
                                     .flex_col()
-                                    .child({
-                                // DEBUG-PERF (temporary)
-                                let t0 = std::time::Instant::now();
-                                let el = self.body(theme, kpi_cols, window, cx);
-                                eprintln!("PERF usage body build {:?}", t0.elapsed());
-                                el
-                            }),
+                                    .child(self.body(theme, kpi_cols, window, cx)),
                             ),
                     ),
             )
-            .child(probe_z)
     }
 }
 
@@ -796,22 +763,24 @@ impl UsagePage {
             return self.empty_store_state(theme, index.unreadable_files);
         }
 
-        let skip_list = std::env::var("ORBIT_USAGE_SKIP").unwrap_or_default();
-        let skip = |name: &str| skip_list.split(',').any(|n| n == name);
         // Keep the record explorer close to the chart it explains.
         div()
             .w_full()
             .flex()
             .flex_col()
             .gap(DynamicSpacing::Base20.px(&theme))
-            // DEBUG-PERF (temporary): drop sections named in ORBIT_USAGE_SKIP.
-            .when(!skip("activity"), |d| d.child(self.activity_section(snapshot, theme, cx)))
-            .when(!skip("summary"), |d| d.child(self.overview_stats(snapshot, theme)))
-            .when(!skip("details"), |d| d.child(self.details_section(snapshot, theme, window, cx)))
-            .when(!skip("summary"), |d| d.child(self.summary_card(snapshot, theme, kpi_cols, cx)))
-            .when(!skip("spotlight"), |d| d.children(self.spotlight_section(theme, kpi_cols < 4, cx)))
-            .when(!skip("breakdown"), |d| d.child(self.breakdown_section(snapshot, theme, if kpi_cols >= 4 { 4 } else { 2 }, cx)))
-            .when(!skip("daily"), |d| d.child(self.daily_section(snapshot, theme, cx)))
+            .child(self.activity_section(snapshot, theme, cx))
+            .child(self.overview_stats(snapshot, theme))
+            .child(self.details_section(snapshot, theme, window, cx))
+            .child(self.summary_card(snapshot, theme, kpi_cols, cx))
+            .children(self.spotlight_section(theme, kpi_cols < 4, cx))
+            .child(self.breakdown_section(
+                snapshot,
+                theme,
+                if kpi_cols >= 4 { 4 } else { 2 },
+                cx,
+            ))
+            .child(self.daily_section(snapshot, theme, cx))
             .into_any_element()
     }
 
