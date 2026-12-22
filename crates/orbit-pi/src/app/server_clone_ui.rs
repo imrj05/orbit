@@ -741,7 +741,7 @@ impl OrbitApp {
         if source.switchable() {
             const PROTOCOLS: [(CloneProtocol, &str); 2] =
                 [(CloneProtocol::Ssh, "SSH"), (CloneProtocol::Https, "HTTPS")];
-            let mut segments = ButtonGroup::new();
+            let mut segments = ButtonGroup::new().size(crate::theme::tokens::ButtonSize::Large);
             for (ix, (protocol, name)) in PROTOCOLS.iter().copied().enumerate() {
                 let pick = this.clone();
                 segments = segments

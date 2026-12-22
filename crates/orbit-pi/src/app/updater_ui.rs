@@ -617,7 +617,7 @@ impl OrbitApp {
                 icon_button_frame(
                     div().id("settings-update-action"),
                     &theme,
-                    ButtonSize::Medium,
+                    ButtonSize::Large,
                 )
                 .group(BUTTON_GROUP)
                 .raised(theme.action, &theme)
@@ -636,17 +636,19 @@ impl OrbitApp {
                 .into_any_element()
             }
             UpdateStatus::Downloading => Button::new("settings-update-action", ButtonVariant::Secondary)
+                .size(ButtonSize::Large)
                 .label(tr!("updater_ui.downloading"))
                 .loading(true)
                 .render(&theme)
                 .into_any_element(),
             UpdateStatus::Updating => Button::new("settings-update-action", ButtonVariant::Secondary)
+                .size(ButtonSize::Large)
                 .label(tr!("updater_ui.updating"))
                 .loading(true)
                 .render(&theme)
                 .into_any_element(),
             UpdateStatus::Idle => Button::keyed("settings-update-action", ButtonVariant::Secondary)
-.size(ButtonSize::Medium)
+.size(ButtonSize::Large)
 .render(&theme)
             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
                 this.update(cx, |app, cx| app.begin_update_check(cx));

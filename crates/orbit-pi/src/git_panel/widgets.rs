@@ -73,7 +73,40 @@ pub fn action_button(
     } else {
         ButtonVariant::Secondary
     };
+    sized_action_button(id, label, leading, variant, ButtonSize::Medium, disabled, theme, listener)
+}
+
+/// [`action_button`] at a form's height, for a Settings row or a dialog.
+pub fn form_action_button(
+    id: &'static str,
+    label: &str,
+    leading: Option<AnyElement>,
+    primary: bool,
+    disabled: bool,
+    theme: Theme,
+    listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let variant = if primary {
+        ButtonVariant::Primary
+    } else {
+        ButtonVariant::Secondary
+    };
+    sized_action_button(id, label, leading, variant, ButtonSize::Large, disabled, theme, listener)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sized_action_button(
+    id: &'static str,
+    label: &str,
+    leading: Option<AnyElement>,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    disabled: bool,
+    theme: Theme,
+    listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
     let mut button = Button::new(id, variant)
+        .size(size)
         .label(label.to_string())
         .disabled(disabled);
     if let Some(leading) = leading {

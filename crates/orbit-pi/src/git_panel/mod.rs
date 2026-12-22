@@ -73,7 +73,7 @@ pub(crate) mod widgets;
 
 use failure::{ActionError, RecoveryAction};
 use widgets::{
-    action_button, check_box, empty_note, load_more, ref_badge, row_button, status_color,
+    action_button, check_box, empty_note, form_action_button, load_more, ref_badge, row_button, status_color,
 };
 
 /// Callback the app installs so a changed-file row can open its diff in the
@@ -3295,7 +3295,7 @@ impl GitPanel {
             let url = run.url.clone();
             actions = actions.child(
                 Button::new("git-run-detail-open", ButtonVariant::Secondary)
-                    .size(ButtonSize::Default)
+                    .size(ButtonSize::Medium)
                     .label(tr!("git_panel.open_on_github"))
                     .on_click(&theme, move |_, _, cx| cx.open_url(&url)),
             );
@@ -3303,7 +3303,7 @@ impl GitPanel {
         if run.is_running() {
             actions = actions.child(
                 Button::new("git-run-detail-cancel", ButtonVariant::QuietDestructive)
-                    .size(ButtonSize::Default)
+                    .size(ButtonSize::Medium)
                     .label(tr!("git_panel.run_cancel"))
                     .on_click(
                         &theme,
@@ -3317,7 +3317,7 @@ impl GitPanel {
         if run.bucket() == gh::CheckBucket::Failed {
             actions = actions.child(
                 Button::new("git-run-detail-rerun", ButtonVariant::Primary)
-                    .size(ButtonSize::Default)
+                    .size(ButtonSize::Medium)
                     .label(tr!("git_panel.rerun_failed_jobs"))
                     .on_click(
                         &theme,
@@ -3451,7 +3451,7 @@ impl GitPanel {
                     )
                     .child(
                         Button::new("git-run-fix", ButtonVariant::Secondary)
-                            .size(ButtonSize::Default)
+                            .size(ButtonSize::Medium)
                             .label(tr!("git_panel.fix_with_agent"))
                             .loading(self.run_fix_busy)
                             .disabled(!on_branch || self.run_fix_busy || jobs.is_none())
@@ -9041,7 +9041,7 @@ impl GitPanel {
         if has_changes {
             header = header.child(
                 Button::new("git-stash-all", ButtonVariant::Secondary)
-                    .size(ButtonSize::Default)
+                    .size(ButtonSize::Medium)
                     .icon("icons/archive.svg")
                     .label(tr!("git_panel.stash_changes"))
                     .on_click(
@@ -9305,7 +9305,7 @@ impl GitPanel {
             }));
         let action = |id: &'static str, variant: ButtonVariant, label: String| {
             Button::new(id, variant)
-                .size(ButtonSize::Default)
+                .size(ButtonSize::Medium)
                 .label(label)
                 .disabled(busy)
         };
@@ -14285,7 +14285,7 @@ impl GitPanel {
                     .items_center()
                     .justify_end()
                     .gap(DynamicSpacing::Base08.px(&theme))
-                    .child(action_button(
+                    .child(form_action_button(
                         "git-branch-prompt-cancel",
                         &tr!("git_panel.cancel"),
                         None,
@@ -14294,7 +14294,7 @@ impl GitPanel {
                         theme,
                         cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss_modal(cx)),
                     ))
-                    .child(action_button(
+                    .child(form_action_button(
                         "git-branch-prompt-ok",
                         &confirm_label,
                         None,
@@ -14374,7 +14374,7 @@ impl GitPanel {
                     .items_center()
                     .justify_end()
                     .gap(DynamicSpacing::Base08.px(&theme))
-                    .child(action_button(
+                    .child(form_action_button(
                         "git-prompt-cancel",
                         &tr!("git_panel.cancel"),
                         None,
@@ -14396,7 +14396,7 @@ impl GitPanel {
                             }),
                         )
                     }))
-                    .child(action_button(
+                    .child(form_action_button(
                         "git-prompt-stage-all",
                         &tr!("git_panel.stage_all_and_generate"),
                         Some(

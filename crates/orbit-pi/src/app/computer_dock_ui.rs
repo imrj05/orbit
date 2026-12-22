@@ -541,7 +541,7 @@ impl OrbitApp {
         windows: &[PreviewWindow],
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let size = ButtonSize::Default;
+        let size = ButtonSize::Medium;
         let pinned = self.computer_preview.pinned.as_ref();
         let app = cx.entity();
         let follow = app.clone();

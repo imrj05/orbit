@@ -4579,6 +4579,7 @@ where
     };
     let focus_target = focus.clone();
     Button::new(id, variant)
+        .size(ButtonSize::Large)
         .label(label)
         .on_mouse_up(&theme, move |_, window, cx| {
             cx.stop_propagation();
@@ -4602,6 +4603,7 @@ where
     F: Fn(&mut OrbitApp, &mut Context<OrbitApp>) + 'static,
 {
     Button::new(id, ButtonVariant::Secondary)
+        .size(ButtonSize::Large)
         .label(label)
         .faded(&theme, move |button| button.on_mouse_up(MouseButton::Left, move |_, _, cx| {
             this.update(cx, |app, cx| action(app, cx));
@@ -4637,6 +4639,7 @@ where
     F: Fn(&mut OrbitApp, &mut Context<OrbitApp>) + 'static,
 {
     Button::new(id, ButtonVariant::Tertiary)
+        .size(ButtonSize::Large)
         .label(label)
         .on_mouse_up(&theme, move |_, _, cx| {
             this.update(cx, |app, cx| action(app, cx));

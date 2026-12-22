@@ -1720,7 +1720,7 @@ impl OrbitApp {
                 )
                 .child(
                     Button::keyed("mcp-empty-add", ButtonVariant::Primary)
-.size(ButtonSize::Medium)
+.size(ButtonSize::Large)
 .render(&theme)
                         .on_mouse_up(MouseButton::Left, {
                             let this = this.clone();
@@ -1884,7 +1884,7 @@ impl OrbitApp {
                 column.into_any_element()
             };
 
-        let mut transport = crate::ui::button::ButtonGroup::new();
+        let mut transport = crate::ui::button::ButtonGroup::new().size(ButtonSize::Large);
         for kind in [McpTransportKind::Stdio, McpTransportKind::StreamableHttp] {
             let this = this.clone();
             transport = transport.segment(
@@ -2812,6 +2812,7 @@ pub(super) fn mcp_text_button(
         ButtonVariant::Secondary
     };
     Button::new(id, variant)
+        .size(ButtonSize::Large)
         .label(label)
         .on_mouse_up(&theme, move |_, window, cx| {
             this.update(cx, |app, cx| action(app, window, cx));

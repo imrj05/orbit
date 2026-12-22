@@ -157,7 +157,8 @@ and `switch_tests` modules; then each control by mouse and keyboard.
 **Built (2026-12-21).** Differences from the table:
 
 - A select is 28px outside forms, so toolbars and filters keep their height. Settings
-  selects are decided in phase 5.
+  selects are decided in phase 5. (Later: one height per row, 28px in toolbars and 32px
+  in Settings, forms and dialogs. See `DESIGN.md`, Buttons.)
 - Dense buttons keep their size and grow only their pointer target to 24px, so no
   container had to be laid out again.
 - The composer header kept 24px controls until phase 3.

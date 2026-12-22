@@ -24,8 +24,8 @@ use crate::motion::Hover;
 
 type CloseHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// The inline padding and the glyph-label gap for a tab of `size`: the
-/// terminal's Default tabs are a step tighter than the file viewer's Medium.
+/// The inline padding and the glyph-label gap for a tab of `size`: a
+/// Default tab is a step tighter than the Medium every strip uses.
 fn density(size: ButtonSize, theme: &Theme) -> (Pixels, Pixels) {
     match size {
         ButtonSize::Medium | ButtonSize::Large => (

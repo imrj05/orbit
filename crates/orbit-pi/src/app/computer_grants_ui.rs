@@ -396,6 +396,7 @@ fn action_button(
 ) -> AnyElement {
     let selector = id.clone();
     Button::new(id, ButtonVariant::Secondary)
+        .size(ButtonSize::Large)
         .label(label)
         .on_click(&theme, move |_, _, cx| act(cx))
         .debug_selector(move || selector)

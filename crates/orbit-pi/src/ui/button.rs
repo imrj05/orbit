@@ -698,14 +698,24 @@ struct Segment {
 ///     .segment("mode-build", tr!("subagents_ui.mode_build"), mode == Build, on_build)
 ///     .render(&theme)
 /// ```
-#[derive(Default)]
 pub(crate) struct ButtonGroup {
+    size: ButtonSize,
     segments: Vec<Segment>,
 }
 
 impl ButtonGroup {
     pub(crate) fn new() -> Self {
-        Self::default()
+        Self {
+            size: ButtonSize::Medium,
+            segments: Vec::new(),
+        }
+    }
+
+    /// The whole track's height, so the group lines up with the buttons and
+    /// selects in its row: `Medium` (the default) or `Large`.
+    pub(crate) fn size(mut self, size: ButtonSize) -> Self {
+        self.size = size;
+        self
     }
 
     /// One option. `on_select` runs on a click; it is not attached to the
@@ -748,7 +758,10 @@ impl ButtonGroup {
     pub(crate) fn render(self, theme: &Theme) -> Div {
         let theme = *theme;
         let inset = gpui::px(2.);
+        // The segments fill the track, so its height is the group's own.
+        let height = self.size.height(&theme);
         let mut row = div()
+            .h(height)
             .flex()
             .flex_none()
             .items_center()
@@ -762,6 +775,7 @@ impl ButtonGroup {
                 other => SharedString::from(format!("{other}")),
             };
             let mut el = button_frame(div().id(segment.id), &theme, ButtonSize::Default)
+                .h(height - inset * 2.)
                 .rounded(button::icon_radius(ButtonSize::Default).px(&theme))
                 .text_size(TextSize::Small.px(&theme))
                 .font_weight(FontWeight::MEDIUM)
@@ -943,6 +957,63 @@ mod tests {
                 assert!(contrast(theme.text_muted, track) >= 4.5, "{id:?} rest");
                 assert!(contrast(theme.text_primary, chosen) >= 4.5, "{id:?} chosen");
                 assert_ne!(track, chosen, "{id:?} the choice shows");
+            }
+        }
+    }
+
+    /// Controls that share a row share a height at both sizes a row can take.
+    #[gpui::test]
+    fn a_rows_controls_are_one_height(cx: &mut gpui::TestAppContext) {
+        use crate::ui::chip::{ChipButton, ChipStyle};
+        use crate::ui::tab::Tab;
+
+        struct Row(ButtonSize);
+        impl gpui::Render for Row {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let theme = Theme::dark();
+                let at = |name: &'static str, el: gpui::AnyElement| {
+                    div().debug_selector(move || name.into()).flex_none().child(el)
+                };
+                div()
+                    .flex()
+                    .items_start()
+                    .child(at(
+                        "row-button",
+                        Button::new("b", ButtonVariant::Secondary)
+                            .size(self.0)
+                            .label("Save")
+                            .render(&theme)
+                            .into_any_element(),
+                    ))
+                    .child(at(
+                        "row-select",
+                        ChipButton::new("c", ChipStyle::Select)
+                            .size(self.0)
+                            .label("Option")
+                            .on_mouse_up(&theme, |_, _, _| {}),
+                    ))
+                    .child(at(
+                        "row-tab",
+                        Tab::new("t", "main.rs").size(self.0).render(&theme).into_any_element(),
+                    ))
+                    .child(at(
+                        "row-group",
+                        ButtonGroup::new()
+                            .size(self.0)
+                            .segment("on", "On", true, |_, _, _| {})
+                            .segment("off", "Off", false, |_, _, _| {})
+                            .render(&theme)
+                            .into_any_element(),
+                    ))
+            }
+        }
+
+        for size in [ButtonSize::Medium, ButtonSize::Large] {
+            let (_row, cx) = cx.add_window_view(|_, _| Row(size));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            for name in ["row-button", "row-select", "row-tab", "row-group"] {
+                let height = cx.debug_bounds(name).expect(name).size.height;
+                assert_eq!(height, size.height(&Theme::dark()), "{name} at {size:?}");
             }
         }
     }

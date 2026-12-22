@@ -13,7 +13,7 @@
 
 use super::*;
 use crate::ui::chip::FileChip;
-use crate::git_panel::widgets::action_button;
+use crate::git_panel::widgets::form_action_button;
 use crate::issue_message::ReportKind;
 use crate::theme::tokens::{input, ButtonSize, DynamicSpacing, IconSize, Radius, TextSize};
 use crate::ui::button::{ButtonGroup};
@@ -45,7 +45,7 @@ impl OrbitApp {
                     .child(tr!("bug_report.draft_model")),
             )
             .child(self.bug_report_model_select(theme, cx))
-            .child(action_button(
+            .child(form_action_button(
                 "bug-report-generate",
                 &generate_label,
                 Some(
@@ -152,7 +152,7 @@ impl OrbitApp {
                         .flex()
                         .items_center()
                         .gap(DynamicSpacing::Base08.px(&theme))
-                        .child(action_button(
+                        .child(form_action_button(
                             "bug-report-clear",
                             &tr!("bug_report.clear"),
                             None,
@@ -161,7 +161,7 @@ impl OrbitApp {
                             theme,
                             cx.listener(|this, _: &ClickEvent, _, cx| this.clear_bug_report(cx)),
                         ))
-                        .child(action_button(
+                        .child(form_action_button(
                             "bug-report-submit",
                             &submit_label,
                             Some(
@@ -204,7 +204,7 @@ impl OrbitApp {
     /// names, and the draft prompt's framing.
     fn report_type_selector(&self, theme: Theme, cx: &Context<Self>) -> AnyElement {
         const KINDS: [ReportKind; 3] = [ReportKind::Bug, ReportKind::Feature, ReportKind::Other];
-        let mut group = ButtonGroup::new();
+        let mut group = ButtonGroup::new().size(ButtonSize::Large);
         for (ix, kind) in KINDS.iter().copied().enumerate() {
             group = group.segment(
                 ElementId::Name(format!("bug-report-type-{ix}").into()),
@@ -222,7 +222,7 @@ impl OrbitApp {
 
     /// The Screenshots row: an Add button plus a thumbnail chip per image.
     fn bug_screenshots_field(&self, theme: Theme, cx: &Context<Self>) -> AnyElement {
-        let add = action_button(
+        let add = form_action_button(
             "bug-report-add-screenshot",
             &tr!("bug_report.add_screenshot"),
             Some(

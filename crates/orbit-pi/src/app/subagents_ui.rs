@@ -322,7 +322,7 @@ impl OrbitApp {
         let new_agent = {
             let this = this.clone();
             Button::keyed(ElementId::Name("subagents-new".into()), ButtonVariant::Secondary)
-                .size(ButtonSize::Medium)
+                .size(ButtonSize::Large)
                 .render(&theme)
             .child(div().child(tr!("subagents_ui.new_agent")))
             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
@@ -1195,7 +1195,7 @@ impl OrbitApp {
             "ask" => tr!("subagents_ui.mode_ask_hint"),
             _ => tr!("subagents_ui.mode_inherit_hint"),
         };
-        let mut segments = ButtonGroup::new();
+        let mut segments = ButtonGroup::new().size(ButtonSize::Large);
         for (index, mode) in modes.into_iter().enumerate() {
             let this = this.clone();
             let label = match mode {
@@ -1947,12 +1947,12 @@ impl OrbitApp {
             self.subagent_step_button(format!("{id}-plus"), true, value < max, theme, this, limit);
         div()
             .id(ElementId::Name(id.into()))
-            .h(ButtonSize::Medium.height(&theme))
+            .h(ButtonSize::Large.height(&theme))
             .flex()
             .items_center()
             .border_1()
             .border_color(theme.hairline())
-            .rounded(button::radius(ButtonSize::Medium).px(&theme))
+            .rounded(button::radius(ButtonSize::Large).px(&theme))
             .raised(theme.control_face(theme.surface_elevated), &theme)
             .child(minus)
             .child(
@@ -1984,7 +1984,7 @@ impl OrbitApp {
             "icons/minus.svg"
         };
         IconButton::new(ElementId::Name(id.into()), glyph)
-            .size(ButtonSize::Medium)
+            .size(ButtonSize::Large)
             .ink(theme.text_secondary)
             .disabled(!enabled)
             .on_mouse_up(&theme, move |_, _, cx| {
@@ -2059,7 +2059,7 @@ impl OrbitApp {
         this: Entity<OrbitApp>,
         action: SubagentAction,
     ) -> AnyElement {
-        let button = Button::new(id, kind).label(label).disabled(disabled);
+        let button = Button::new(id, kind).size(ButtonSize::Large).label(label).disabled(disabled);
         let button = match tip {
             Some(tip) => button.tip(tip),
             None => button,

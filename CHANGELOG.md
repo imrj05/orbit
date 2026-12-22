@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The sidebar is plainer: project icons lose their colored tiles, New session and search show their shortcuts, and a session that is running or waiting for you says so where its time was.
 - The composer keeps the project, branch, folder and usage in one row under the message box, on a new task and in a conversation. In a narrow window, access and workflow show icons only.
 - Your plan's usage limit now shows beside the composer on a new task, and in a conversation once 75% is used. The top bar shows your MCP servers instead.
+- Buttons, dropdowns and tabs in the same row are now the same height across the app.
 - The file viewer is easier to read: more room around the code, the current line is highlighted, and the file name stands out from its folder. Its toolbar can copy the path or show the file in your file manager, and Markdown files have **Preview** and **Edit** side by side.
 - A file the viewer can't show now has buttons to open it in its default app or show it in your file manager.
 - Badges in a Markdown file show as links instead of raw text.

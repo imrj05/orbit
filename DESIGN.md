@@ -756,12 +756,15 @@ Every component below has **one owner** in `crates/orbit-pi/src/ui/`
   - **Destructive** (`Theme::danger()`): the confirming press of something irreversible.
   - **Quiet destructive**: the Secondary face with error ink, for the button that opens
     that question.
+- **One height per row.** Buttons, selects, segments and tabs that share a row share a `ButtonSize`:
+  `Medium` in toolbars and panels, `Large` in Settings, forms and dialogs (footers included), where
+  fields are 32px. Option chips that wrap and icon buttons inside list rows stay compact.
 - **Label:** 13px medium, 14px icon, 10px side padding (8px at 24px, 4px at 18px).
 - **Pointer target:** at least 24px. A dense button (18px or 16px) grows its own box to
   24px and takes the difference back in negative margins, so its row keeps its height and
   its glyph keeps its place. Do not set a margin or a size on one afterwards.
 - **Icon buttons** rest in `text_secondary` and take the selected wash while open.
-- **Segments** (`ButtonGroup`): a 28px track holding 24px choices, the chosen one on
+- **Segments** (`ButtonGroup`): a track as tall as its `size` (28px, or 32px in a form) with its choices 2px in, the chosen one on
   `Theme::segment()`.
 - **On glass:** a faced control (Secondary and Quiet destructive buttons, selects, file
   chips, segmented groups, raised tiles, text fields) resolves its face through

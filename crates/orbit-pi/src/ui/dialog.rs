@@ -336,6 +336,7 @@ pub(crate) fn modal_button(
     focus: &FocusHandle,
 ) -> crate::ui::button::Button {
     crate::ui::button::Button::new(id, variant)
+        .size(crate::theme::tokens::ButtonSize::Large)
         .label(label)
         .focus(focus)
 }

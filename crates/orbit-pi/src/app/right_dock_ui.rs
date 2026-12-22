@@ -16,9 +16,8 @@ use crate::ui::button::IconButton;
 use crate::ui::chip::{Badge};
 use crate::ui::prelude::*;
 
-/// A subagent tab's size: the terminal's tighter density, since the dock is
-/// narrow and several children usually run side by side.
-const DOCK_TAB_SIZE: ButtonSize = ButtonSize::Default;
+/// A subagent tab's size: every tab strip in the app is this tall.
+const DOCK_TAB_SIZE: ButtonSize = ButtonSize::Medium;
 
 /// A tab's label truncates past this width (the full name is its tooltip).
 pub(super) const DOCK_TAB_MAX_W: f32 = 180.;

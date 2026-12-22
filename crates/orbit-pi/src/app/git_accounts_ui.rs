@@ -221,6 +221,7 @@ impl OrbitApp {
         let can_save = !busy && can_save_identity(repo, &name, &email);
         let save_this = this.clone();
         let save = Button::new("git-identity-save", ButtonVariant::Primary)
+            .size(ButtonSize::Large)
             .label(tr!("git_accounts.local_save"))
             .loading(busy)
             .disabled(!can_save)
@@ -235,6 +236,7 @@ impl OrbitApp {
         if repo.is_set() {
             actions = actions.child(
                 Button::new("git-identity-clear", ButtonVariant::Secondary)
+            .size(ButtonSize::Large)
                     .label(tr!("git_accounts.local_clear"))
                     .disabled(busy)
                     .on_mouse_up(&theme, move |_, _, cx| {
@@ -374,6 +376,7 @@ impl OrbitApp {
         };
         let checking = self.gh_latest == GhUpdateStatus::Checking;
         let check_button = Button::new("gh-check-updates", ButtonVariant::Secondary)
+            .size(ButtonSize::Large)
             .label(tr!("git_accounts.update_check"))
             .loading(checking)
             .on_mouse_up(&theme, move |_, _, cx| {

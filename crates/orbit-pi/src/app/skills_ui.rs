@@ -583,7 +583,7 @@ impl OrbitApp {
         } else {
             ButtonVariant::Secondary
         };
-        let mut button = Button::new(id, variant).label(label.to_string());
+        let mut button = Button::new(id, variant).size(crate::theme::tokens::ButtonSize::Large).label(label.to_string());
         if let Some(path) = icon_path {
             button = button.icon(path);
         }

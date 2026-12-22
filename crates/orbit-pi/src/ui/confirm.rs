@@ -182,6 +182,7 @@ impl ConfirmPrompt {
 
         let cancel = {
             let mut button = Button::new(format!("{id}-cancel"), ButtonVariant::Secondary)
+                .size(crate::theme::tokens::ButtonSize::Large)
                 .label(cancel_label);
             if let Some(focus) = &cancel_focus {
                 button = button.focus(focus);
@@ -197,6 +198,7 @@ impl ConfirmPrompt {
         };
         let confirm = {
             let mut button = Button::new(format!("{id}-confirm"), ButtonVariant::Destructive)
+                .size(crate::theme::tokens::ButtonSize::Large)
                 .label(confirm_label);
             if let Some(focus) = &confirm_focus {
                 button = button.focus(focus);

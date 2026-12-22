@@ -2288,7 +2288,7 @@ impl OrbitApp {
         action: PluginAction,
     ) -> AnyElement {
         let button_size = match size {
-            PluginButtonSize::Compact => ButtonSize::Medium,
+            PluginButtonSize::Compact => ButtonSize::Large,
             PluginButtonSize::Toolbar => ButtonSize::Large,
         };
         let variant = if primary {
@@ -3904,7 +3904,7 @@ impl OrbitApp {
         this: Entity<OrbitApp>,
         action: ProviderAction,
     ) -> AnyElement {
-        self.provider_button_sized(id, label, style, ButtonSize::Medium, theme, this, action)
+        self.provider_button_sized(id, label, style, ButtonSize::Large, theme, this, action)
     }
 
     /// [`Self::provider_button`] at a caller-chosen frame height. A modal
@@ -4278,6 +4278,7 @@ impl OrbitApp {
             .flex()
             .child(
                 Button::new("provider-fetch-models", ButtonVariant::Secondary)
+                    .size(ButtonSize::Large)
                     .label(label)
                     .icon("icons/refresh.svg")
                     .tip(tr!("settings.fetch_models_hint"))
@@ -4653,7 +4654,7 @@ impl OrbitApp {
     /// project's GitHub page in the OS browser.
     pub(super) fn about_github_button(&self, theme: Theme) -> AnyElement {
         Button::keyed("about-github", ButtonVariant::Secondary)
-            .size(ButtonSize::Medium)
+            .size(ButtonSize::Large)
             .render(&theme)
             .child(icon(
                 "icons/arrow-up-right.svg",
@@ -4946,7 +4947,7 @@ impl OrbitApp {
             )),
         ));
         if prefs.alerts {
-            let mut group = ButtonGroup::new();
+            let mut group = ButtonGroup::new().size(ButtonSize::Large);
             for (index, threshold) in crate::quota_alerts::THRESHOLDS.into_iter().enumerate() {
                 let this = this.clone();
                 group = group.segment(
@@ -5340,6 +5341,7 @@ impl OrbitApp {
                 let this = this.clone();
                 let target = path.clone();
                 let button = Button::new(format!("continue-parked-{pid}"), ButtonVariant::Secondary)
+                    .size(ButtonSize::Large)
                     .label(tr!("settings.continue_session"))
                     .tip(path.to_string_lossy().into_owned())
                     .on_click(&theme, move |_, window, cx| {
@@ -5868,7 +5870,7 @@ impl OrbitApp {
 
     /// Orbit-only preference; existing pi queues are left untouched.
     fn composer_send_mode_toggle(&self, theme: Theme, this: Entity<OrbitApp>) -> AnyElement {
-        let mut group = ButtonGroup::new();
+        let mut group = ButtonGroup::new().size(ButtonSize::Large);
         for (index, mode) in [SendMode::FollowUp, SendMode::Steer]
             .into_iter()
             .enumerate()
@@ -5900,7 +5902,7 @@ impl OrbitApp {
             (CloseBehavior::Quit, tr!("settings.quit_on_close")),
         ];
         let current = theme.ui.close_behavior;
-        let mut group = ButtonGroup::new();
+        let mut group = ButtonGroup::new().size(ButtonSize::Large);
         for (index, (behavior, label)) in options.into_iter().enumerate() {
             let this = this.clone();
             group = group.segment(
@@ -5942,7 +5944,7 @@ impl OrbitApp {
     /// user's own answer.
     fn motion_preference_control(&self, theme: Theme, this: Entity<OrbitApp>) -> AnyElement {
         let active = theme.ui.motion;
-        let mut group = ButtonGroup::new();
+        let mut group = ButtonGroup::new().size(ButtonSize::Large);
         for (index, preference) in MotionPreference::ALL.into_iter().enumerate() {
             let this = this.clone();
             group = group.segment(
@@ -5959,7 +5961,7 @@ impl OrbitApp {
 
     /// Appearance → Time format: which clock every time in the app is on.
     fn time_format_control(&self, theme: Theme, this: Entity<OrbitApp>) -> AnyElement {
-        let mut group = ButtonGroup::new();
+        let mut group = ButtonGroup::new().size(ButtonSize::Large);
         for (index, format) in TimeFormat::ALL.into_iter().enumerate() {
             let this = this.clone();
             group = group.segment(
@@ -6015,7 +6017,7 @@ impl OrbitApp {
         theme: Theme,
         this: Entity<OrbitApp>,
     ) -> AnyElement {
-        let mut group = ButtonGroup::new();
+        let mut group = ButtonGroup::new().size(ButtonSize::Large);
         for (label, value_all, id) in [
             (tr!("settings.one_at_a_time"), false, ids[0]),
             (tr!("settings.all"), true, ids[1]),
@@ -6694,7 +6696,7 @@ impl OrbitApp {
         this: Entity<OrbitApp>,
     ) -> AnyElement {
         use theme::AppearanceMode;
-        let mut group = ButtonGroup::new();
+        let mut group = ButtonGroup::new().size(ButtonSize::Large);
         for (index, mode) in AppearanceMode::ALL.into_iter().enumerate() {
             let this = this.clone();
             let label = match mode {
@@ -7044,6 +7046,7 @@ impl OrbitApp {
         ));
         let preset_app = this.clone();
         let apply_preset = Button::new("wallpaper-dithered-hero", ButtonVariant::Secondary)
+            .size(ButtonSize::Large)
             .label(tr!("wallpaper.apply_preset"))
             .focus(&self.wallpaper_preset_focus)
             .on_click(&theme, move |_, _, cx| {
@@ -7329,7 +7332,7 @@ impl OrbitApp {
                 });
             })
             .child({
-                let mut group = ButtonGroup::new();
+                let mut group = ButtonGroup::new().size(ButtonSize::Large);
                 for mode in WallpaperMode::ALL {
                     let this = this.clone();
                     group = group.segment(
