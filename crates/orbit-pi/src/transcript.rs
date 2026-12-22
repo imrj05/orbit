@@ -1505,8 +1505,14 @@ impl Transcript {
 
     /// Where the text menu's file items (Open, Reveal, Copy Path, Save As)
     /// send a path written in this transcript; `None` leaves them out.
-    pub fn set_file_opener(&self, opener: Option<crate::transcript_view::FileOpener>) {
-        self.text_selection.borrow_mut().files = opener;
+    pub fn set_file_opener(
+        &self,
+        opener: Option<crate::transcript_view::FileOpener>,
+        project_files: Option<crate::mentions::ProjectFiles>,
+    ) {
+        let mut text = self.text_selection.borrow_mut();
+        text.files = opener;
+        text.project_files = project_files;
     }
 
     pub fn selected_text(&self) -> Option<String> {

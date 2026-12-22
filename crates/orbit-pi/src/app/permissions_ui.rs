@@ -27,7 +27,7 @@ use crate::computer_permissions::{ComputerPermissions, DevicePermissions};
 use crate::permissions::{Action, Rule, Rules, Scope, Target};
 use crate::theme::tokens::{ButtonSize, DynamicSpacing, Radius, TextSize};
 use crate::ui::button::{Button, ButtonVariant};
-use crate::ui::button::{ButtonGroup, SegmentFill};
+use crate::ui::button::{ButtonGroup};
 use crate::ui::chip::{ChipButton, ChipStyle};
 use crate::ui::field::TextField;
 
@@ -833,6 +833,7 @@ impl OrbitApp {
             // Request permissions has nothing to ask while nothing is missing.
             let disabled = busy || (request && !status.partial);
             let mut button = Button::new(id, ButtonVariant::Secondary)
+                .size(ButtonSize::Large)
                 .label(label)
                 .disabled(disabled);
             if !disabled {
@@ -955,7 +956,8 @@ impl OrbitApp {
                 let label = Self::scope_label(&scope);
                 let click_scope = scope.clone();
                 let this = this.clone();
-                ChipButton::new(format!("permissions-scope-{ix}"), ChipStyle::Outlined { inset: false })
+                ChipButton::new(format!("permissions-scope-{ix}"), ChipStyle::Select)
+                    .size(ButtonSize::Large)
                     .selector(format!("permissions-scope-{ix}"))
                     .label(label)
                     .selected(selected)
@@ -1216,7 +1218,7 @@ impl OrbitApp {
                         }
                     }),
             )
-            .child(TextField::new(editor.pattern.clone(), theme.background).render(&theme))
+            .child(TextField::new(editor.pattern.clone()).render(&theme))
             .child(
                 div()
                     .w_full()
@@ -1313,7 +1315,7 @@ where
             }),
         )
     }));
-    let mut group = ButtonGroup::new(SegmentFill::Active);
+    let mut group = ButtonGroup::new().size(crate::theme::tokens::ButtonSize::Large);
     for (ix, (choice, label)) in choices.into_iter().enumerate() {
         let pick = on_pick.clone();
         let id = format!("{id}-{ix}");
@@ -1349,6 +1351,7 @@ fn primary_button(
     theme: Theme,
 ) -> crate::motion::Hovered<gpui::Stateful<gpui::Div>> {
     Button::new(id, ButtonVariant::Primary)
+        .size(ButtonSize::Large)
         .label(label.to_string())
         .render(&theme)
         .rounded(Radius::Medium.px(&theme))

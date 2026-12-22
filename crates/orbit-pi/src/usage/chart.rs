@@ -208,7 +208,9 @@ pub fn timeline(
     let selected = selected.filter(|ix| *ix < values.len());
     let count = values.len();
     let accent = highlight.as_ref().map_or(
-        if spend {
+        // Money keeps the accent where a palette has a hue for it. The Orbit
+        // pair's bars are neutral: only a named series has a color.
+        if spend && !theme.has_ink_states() {
             theme.accent
         } else {
             theme.text_secondary
@@ -320,7 +322,11 @@ pub fn timeline(
             // scope) instead of carrying a marker dot.
             hover.or(selected),
             if spend { cost_average(series) } else { None },
-            theme.accent_text,
+            if theme.has_ink_states() {
+                theme.text_primary
+            } else {
+                theme.accent_text
+            },
             accent,
             theme.text_muted,
             theme.hairline(),

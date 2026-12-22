@@ -16,7 +16,7 @@ pub(crate) use crate::ui::dialog::{
 pub(crate) use crate::ui::feedback::{
     empty_state, empty_state_glyph, error_state, refresh_glyph, running_spinner, spinner, EmptyFill, REFRESH_ICON,
 };
-pub(crate) use crate::ui::field::{input_field_frame, input_label, picker_search_frame};
+pub(crate) use crate::ui::field::{focus_edge, input_field_frame, input_label, picker_search_frame};
 pub(crate) use crate::ui::glyph::{
     embedded_image, embedded_image_w, file_badge, file_glyph, file_icon_tile, nerd_font_family,
     provider_mark_color,
@@ -34,7 +34,7 @@ pub(crate) use crate::ui::popover::{
 };
 pub(crate) use crate::ui::row::{picker_entry, picker_row_height, EntryMarkLike, PickerRow};
 pub(crate) use crate::ui::style::control::{
-    AccentWash, ControlExt, PressedRamp, TipExt,
+    ControlExt, PressedRamp, TipExt,
 };
 pub(crate) use crate::ui::style::text::text_width;
 pub(crate) use crate::ui::switch::switch;

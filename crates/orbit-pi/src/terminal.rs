@@ -61,7 +61,7 @@ use crate::ui::button::IconButton;
 use crate::ui::prelude::{icon, nerd_font_family, refresh_glyph, TipExt};
 use crate::ui::resize::{resize_handle, ResizeAxis, ResizeLook};
 use crate::ui::style::surface::SurfaceExt;
-use crate::ui::tab::{attached_band, attached_strip, Tab};
+use crate::ui::tab::{tab_strip, Tab};
 
 /// Emulator grid bounds, clamped so a collapsing panel never asks the PTY for
 /// a zero-sized window.
@@ -84,7 +84,7 @@ pub(crate) const PANEL_MIN_H: f32 = 96.;
 /// something the shell cannot show, or the chat column disappears on launch.
 pub(crate) const PANEL_MAX_H: f32 = 1200.;
 /// Header height — the tab strip.
-const HEADER_H: f32 = 32.;
+const HEADER_H: f32 = 40.;
 /// The resize handle above the header, where a panel's drag affordance
 /// belongs: the tab strip below it stays free for tabs.
 const SPLITTER_H: f32 = 6.;
@@ -1784,6 +1784,8 @@ impl Render for DragGhost {
 pub struct TerminalPanel {
     open: bool,
     height: Pixels,
+    /// See [`Self::set_ceiling`].
+    ceiling: Pixels,
     /// The directory a *new* tab starts in — the workspace the panel was last
     /// handed. Existing tabs keep their own: switching sessions must not kill
     /// a build that is still running in a shell.
@@ -1802,10 +1804,6 @@ pub struct TerminalPanel {
     /// pane's "full width", for the shell. The app reads it to mount the panel
     /// as the column instead of a strip in it; closing the panel docks it again.
     full_width: bool,
-    /// Whether a right dock sits beside the chat column, so the docked strip
-    /// gives the workspace card's bottom-right corner to it (D31). The app
-    /// sets it every frame before the strip renders.
-    dock_beside: bool,
 }
 
 impl TerminalPanel {
@@ -1821,15 +1819,8 @@ impl TerminalPanel {
             tab_scroll: ScrollHandle::new(),
             restart_spin_until: None,
             full_width: false,
-            dock_beside: false,
+            ceiling: px(PANEL_MAX_H),
         }
-    }
-
-    /// Tell the docked strip whether a right dock is open beside the chat
-    /// column. Read at paint time only, so it needs no notify: the app sets
-    /// it in the same frame it renders the strip.
-    pub fn set_dock_beside(&mut self, dock_beside: bool) {
-        self.dock_beside = dock_beside;
     }
 
     /// Tear down every shell by dropping its tab. Used by an app-wide reload
@@ -1851,6 +1842,17 @@ impl TerminalPanel {
     /// panel closes, so the row it gives back eases from where the reader left
     /// it rather than from zero.
     pub fn height(&self) -> Pixels {
+        self.height.min(self.ceiling)
+    }
+
+    /// The tallest the window can give the strip this frame. The reader's own
+    /// height is kept, and comes back with a taller window.
+    pub fn set_ceiling(&mut self, ceiling: Pixels) {
+        self.ceiling = ceiling.max(px(PANEL_MIN_H));
+    }
+
+    /// The height the reader chose, whatever the window can give.
+    pub fn wanted_height(&self) -> Pixels {
         self.height
     }
 
@@ -2202,7 +2204,7 @@ impl TerminalPanel {
         .max_w(px(TAB_MAX_W))
         .glyph(glyph)
         .active(active)
-        .attached(index > 0 && !active && index - 1 != self.active)
+        .size(ButtonSize::Medium)
         .close(
             gpui::ElementId::Name(format!("terminal-tab-close-{index}").into()),
             tr!("terminal.close_tab"),
@@ -2224,7 +2226,8 @@ impl TerminalPanel {
             .active_terminal()
             .is_some_and(|terminal| terminal.read(cx).is_exited());
 
-        let mut strip = attached_strip("terminal-tabs", &self.tab_scroll).min_w_0();
+        let mut strip =
+            tab_strip("terminal-tabs", &self.tab_scroll, ButtonSize::Medium, &theme).min_w_0();
         for index in 0..self.tabs.len() {
             strip = strip.child(self.tab_chip(index, theme, cx));
         }
@@ -2234,15 +2237,13 @@ impl TerminalPanel {
             .flex_1()
             .min_h_0()
             .w_full()
-            // Room above the tabs, so the active one reads as a shape.
-            .pt(px(4.))
-            .pr_2()
+            .px(DynamicSpacing::Base08.px(&theme))
             .flex()
             .items_center()
             .gap(DynamicSpacing::Base06.px(&theme))
             // No leading panel glyph: every tab already carries its profile
             // mark, and a second terminal icon would only eat tab width.
-            .child(strip.flex_1())
+            .child(strip)
             // New tab sits with the tabs, where a browser and every editor put
             // it, and never scrolls away with them.
             .child(
@@ -2256,7 +2257,8 @@ impl TerminalPanel {
                             this.new_tab(window, cx);
                         }),
                     ),
-            );
+            )
+            .child(div().flex_1());
         if exited {
             header = header.child(
                 div()
@@ -2343,7 +2345,6 @@ impl TerminalPanel {
             .flex()
             .flex_col()
             .child(header)
-            .child(attached_band(&theme))
             .into_any_element()
     }
 
@@ -2455,7 +2456,7 @@ impl Render for TerminalPanel {
         // the docks' frame (`dock_card`) frosting what is behind under glass.
         panel
             .flex_none()
-            .h(self.height)
+            .h(self.height())
             .child(
                 div()
                     .size_full()
@@ -2463,14 +2464,12 @@ impl Render for TerminalPanel {
                     .flex_col()
                     .bg(theme.code_bg)
                     .overflow_hidden()
-                    // The strip is the last row of the chat column: it owns
-                    // the card's bottom-left, and its bottom-right unless a
-                    // dock runs down beside it.
+                    // The strip is the card's last row: it owns both corners.
                     .round_card_corners(
                         &theme,
                         crate::ui::style::surface::corners::card_corners(
                             crate::ui::style::surface::corners::CardPane::Terminal,
-                            self.dock_beside,
+                            false,
                             true,
                         ),
                     )
@@ -3263,8 +3262,8 @@ mod tests {
         panel
     }
 
-    /// The tabs touch, stand on the band under them, and hold their places when
-    /// the selection moves: only the shape and the ink change.
+    /// The tabs are evenly spaced and hold their places when the selection
+    /// moves: only the fill and the ink change.
     #[gpui::test]
     fn selecting_a_tab_never_moves_the_strip(cx: &mut gpui::TestAppContext) {
         let cx = cx.add_empty_window();
@@ -3283,8 +3282,9 @@ mod tests {
                 .map(|tab| cx.debug_bounds(tab).expect("the tab lays out"))
         };
         let first = layout(cx, 0);
-        assert_eq!(first[0].right(), first[1].left());
-        assert_eq!(first[1].right(), first[2].left());
+        let gap = first[1].left() - first[0].right();
+        assert!(gap > px(0.), "the pills do not touch: {first:?}");
+        assert_eq!(first[2].left() - first[1].right(), gap);
         assert_eq!(layout(cx, 1), first);
         assert_eq!(layout(cx, 2), first);
     }

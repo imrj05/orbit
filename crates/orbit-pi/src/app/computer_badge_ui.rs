@@ -327,7 +327,7 @@ impl Render for ComputerBadge {
         let stop = self.shell.clone();
         let resume = self.shell.clone();
         let resume = paused.then(|| {
-            Button::new("computer-badge-resume", ButtonVariant::Tinted)
+            Button::new("computer-badge-resume", ButtonVariant::Tertiary)
                 .size(ButtonSize::Default)
                 .label(tr!("computer_use.badge_resume"))
                 .on_click(&theme, move |_, _, cx| {
@@ -337,7 +337,7 @@ impl Render for ComputerBadge {
                 })
                 .debug_selector(|| "computer-badge-resume".to_string())
         });
-        let stop = Button::new("computer-badge-stop", ButtonVariant::Danger)
+        let stop = Button::new("computer-badge-stop", ButtonVariant::QuietDestructive)
             .size(ButtonSize::Default)
             .icon("icons/stop-square.svg")
             .label(tr!("computer_use.badge_stop"))

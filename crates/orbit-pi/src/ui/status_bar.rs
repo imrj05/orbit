@@ -1,11 +1,12 @@
-//! The status bar under the composer: one quiet line of where the session
-//! runs (folder, host, branch) on the left and what is happening (a
-//! transient message, send hints, the context meter) on the right.
+//! The composer's context row: the foot of its frame, under the input card.
+//! Where the work runs (project, branch, folder, host) on the left and what is
+//! happening (a transient message, send hints, the context or quota meter) on
+//! the right.
 //!
-//! The bar owns the row — its rhythm, the Small muted type every item
-//! inherits, the split between leading and trailing items, and the opaque
-//! fill that protects the ink over a bright hero wallpaper — and the two
-//! item shapes it carries. The surface owns what each item says and does.
+//! The row owns its height and insets, the Small muted type a message
+//! inherits, and the split between leading and trailing items, plus the two
+//! item shapes it carries. The surface owns what each item says and does, and
+//! the composer's frame owns the fill behind them.
 
 use gpui::{
     div, px, AnyElement, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -14,7 +15,7 @@ use gpui::{
 
 use crate::motion::{Lift, LiftExt, Lifted};
 use crate::theme::{
-    tokens::{ButtonSize, TextSize},
+    tokens::{ButtonSize, DynamicSpacing, TextSize},
     Theme,
 };
 use crate::ui::button::button_frame;
@@ -26,7 +27,6 @@ use crate::ui::style::control::PressedRamp;
 pub(crate) struct StatusBar {
     leading: Vec<AnyElement>,
     trailing: Vec<AnyElement>,
-    protect: bool,
 }
 
 impl StatusBar {
@@ -47,34 +47,27 @@ impl StatusBar {
         self
     }
 
-    /// Paint the page background behind the line, for a hero wallpaper that
-    /// may be bright where the bar sits (dimming the whole image instead
-    /// would flatten it).
-    pub(crate) fn protect(mut self, protect: bool) -> Self {
-        self.protect = protect;
-        self
-    }
-
     pub(crate) fn render(self, theme: &Theme) -> gpui::Div {
-        let mut row = div()
-            .pt_1p5()
+        div()
+            .debug_selector(|| "composer-context-row".to_string())
+            .flex_none()
             .w_full()
+            // Fixed, so a control appearing or leaving never moves the input.
+            .h(ButtonSize::Medium.height(theme) + DynamicSpacing::Base16.px(theme))
+            .pl(DynamicSpacing::Base04.px(theme) + DynamicSpacing::Base06.px(theme))
+            .pr(DynamicSpacing::Base12.px(theme) + DynamicSpacing::Base02.px(theme))
             .flex()
             .items_center()
-            .gap_4()
+            .gap(DynamicSpacing::Base04.px(theme))
             .text_size(TextSize::Small.px(theme))
-            .text_color(theme.text_muted);
-        // Keep the spacing, but don't paint a strip when there's no ink to protect.
-        if self.protect && !(self.leading.is_empty() && self.trailing.is_empty()) {
-            row = row.bg(theme.background);
-        }
-        row.children(self.leading)
+            .text_color(theme.text_muted)
+            .children(self.leading)
             .child(div().flex_1())
             .children(self.trailing)
     }
 }
 
-/// A quiet control on the bar (the workspace folder): a Default button frame
+/// A quiet control on the bar (the workspace folder): a Medium button frame
 /// with no face until the pointer reaches it. The caller attaches the click.
 pub(crate) fn status_button(
     id: impl Into<ElementId>,
@@ -82,14 +75,15 @@ pub(crate) fn status_button(
     label: impl Into<SharedString>,
     theme: &Theme,
 ) -> Lifted {
-    button_frame(div().id(id.into()), theme, ButtonSize::Default)
+    button_frame(div().id(id.into()), theme, ButtonSize::Medium)
+        .text_color(theme.text_secondary)
         .cursor_pointer()
         .lift(theme, Lift::wash(theme))
         .pressed_state(theme, PressedRamp::Wash)
         .child(icon(
             glyph,
-            ButtonSize::Default.icon_size().px(theme),
-            theme.text_muted,
+            ButtonSize::Medium.icon_size().px(theme),
+            theme.text_secondary,
         ))
         .child(label.into())
 }
@@ -102,39 +96,4 @@ pub(crate) fn status_message(text: impl IntoElement, theme: &Theme) -> gpui::Div
         .truncate()
         .text_color(theme.text_muted)
         .child(text)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::theme::ThemeId;
-
-    #[test]
-    fn the_bar_protects_its_ink_only_when_asked() {
-        let theme = Theme::for_id(ThemeId::ALL[0]);
-        let mut plain = StatusBar::new().leading(Some("Workspace")).render(&theme);
-        let mut protected_leading = StatusBar::new()
-            .protect(true)
-            .leading(Some("Workspace"))
-            .render(&theme);
-        let mut protected_trailing = StatusBar::new()
-            .protect(true)
-            .trailing(Some("Status"))
-            .render(&theme);
-        assert!(plain.style().background.is_none());
-        let fill = Some(theme.background.into());
-        assert_eq!(protected_leading.style().background, fill);
-        assert_eq!(protected_trailing.style().background, fill);
-        assert_eq!(
-            plain.style().text.color,
-            Some(theme.text_muted)
-        );
-    }
-
-    #[test]
-    fn an_empty_protected_bar_does_not_paint_over_the_wallpaper() {
-        let theme = Theme::for_id(ThemeId::ALL[0]);
-        let mut row = StatusBar::new().protect(true).render(&theme);
-        assert!(row.style().background.is_none());
-    }
 }

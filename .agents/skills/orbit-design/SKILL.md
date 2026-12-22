@@ -42,7 +42,7 @@ contract changes. Preserve Orbit's identity unless a redesign is requested.
   careful typography, immediate feedback, predictable behavior and polished
   empty/error states. Frost and soft shadows express depth without obscuring data.
 - **Native and keyboard-first:** keyboard focus moves everywhere and paints a
-  2px `focus_ring` edge on the focused control (`focus_visible`); preserve platform
+  `focus_ring` ring on the focused control (`focus_visible`); preserve platform
   conventions, text editing, shortcuts and focus restoration.
   A command-palette route complements rather than automatically replaces a
   usable keyboard path through a flow.
@@ -64,11 +64,11 @@ Resolve tokens through the current theme and verify scaling at the call site.
 | Dimension | Current implementation / intent |
 | --- | --- |
 | Color | Semantic `Theme` roles for canvas, surfaces, text, border, focus, action, selection, status, code and syntax across fourteen dark and light palettes. Accent and action are separate roles. See §Colour roles and theme compatibility. |
-| Text | `TextSize`: 11, 12, 14, 16px default reference, plus UI/editor preferences. `HeadlineSize` and `BufferLineHeight` provide additional scales. UI and monospace families serve different roles. |
+| Text | `TextSize`: 11, 12, 13, 14, 16px default reference, plus UI/editor preferences. `HeadlineSize` and `BufferLineHeight` provide additional scales. UI and monospace families serve different roles. |
 | Spacing | `DynamicSpacing`: 0, 1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48 at default settings; density and UI scaling apply. |
-| Radius | `Radius::px`: 4, 6, 9, 12px, and full, fixed (no user preference). Use component role tokens rather than assuming a radius from an enum name. |
-| Controls | `ButtonSize` reference heights: 16, 18, 22, 28, 32px; `IconSize` is 16px (`Medium`) for every icon, with 14px (`XSmall`) for chevrons and compact buttons, 12px (`Indicator`) for status marks, 48px and custom. |
-| Border and focus | `BORDER_WIDTH` is 1px for seams; frames paint at `FRAME_WIDTH` 0.5px. Keyboard focus is drawn: `focus_ring_reserved` keeps a transparent 1px edge at rest and paints it in `focus_ring` at 2px while the keyboard is the input device, so geometry never changes and a pointer press paints nothing. |
+| Radius | `Radius::px`: 4, 6, 8, 10, 14, 16px, and full, fixed (no user preference). Use component role tokens rather than assuming a radius from an enum name. |
+| Controls | `ButtonSize` reference heights: 16, 18, 24, 28, 32px; `IconSize` is 16px (`Medium`) for every icon, with 14px (`XSmall`) for chevrons and compact buttons, 12px (`Indicator`) for status marks, 48px and custom. |
+| Border and focus | `BORDER_WIDTH` is 1px for seams; frames are 1px too (`FRAME_WIDTH`). Keyboard focus is drawn: `focus_ring_outside` rings a full-size control 3px past a 1px gap, and `focus_ring_reserved` rings a row, tab, dense button or glass control with 2px inside its edge. Neither changes geometry, and a pointer press paints nothing. |
 | Depth | Quiet structural surfaces; `ElevationIndex` gives floating surfaces and modals soft shadows. |
 | Motion | `Motion`: hover 100ms in and 200ms out, 150ms interaction, 200ms layout, 260ms travel, 50ms instant for a press; reduced motion resolves centrally. Loops and chart cadences have separate contracts. |
 
@@ -84,16 +84,17 @@ All pixel values here are base values before user preferences, unless noted.
 
 | Role | Contract |
 | --- | --- |
-| UI typography | Default 14px, large 16px, small 12px, extra-small 11px; use `TextSize` and user-adjustable UI/editor sizes. Use the UI family for interface text and the monospace family for code; preserve platform fallback. |
+| UI typography | Default 13px, reading 14px (messages, answers, composer), large 16px, small 12px, extra-small 11px; use `TextSize` and user-adjustable UI/editor sizes. Use the UI family for interface text and the monospace family for code; preserve platform fallback. |
 | Transcript footer | Time and token metric always in view, on the message's own edge; actions after them. Older turns reveal actions with the row under the pointer (`footer_actions_on_hover` + `motion::follow`), the latest turn keeps them. A new footer action needs a keyboard or palette path before it can be hover-revealed. |
-| Small figures | `ui::card::stat_tile`: label (`section_label`) → value (tabular, Large/500) → optional muted detail. Used by the menu-bar spend tiles and Usage's Summary strip; the caller owns any frame or grid. The Usage KPI board keeps its own richer cells. |
+| Small figures | `ui::card::stat_tile`: label (Small, muted, sentence case) → value (tabular, Large/500) → optional muted detail. Used by the menu-bar spend tiles and Usage's Summary strip; the caller owns any frame or grid. The Usage KPI board keeps its own richer cells. |
 | Group labels | One role: `ui::style::text::section_label` (`XSmall`, medium, `text_muted`, uppercase applied by the recipe) with `section_count` for its count. Never rebuild it from tokens; a description under it is `Small` muted. Collapsible group rows and menu sub-headers are not labels. |
 | Headings and leading | Use `TextSize::Large` for page titles and `HeadlineSize` for modal headlines. Buffer line-height roles are 1.3 (`Standard`) and 1.618 (`Comfortable`); select per context and respect custom settings. Do not apply global tracking. |
 | Density | `DynamicSpacing` resolves the listed 14-step scale at compact 80%, default 100%, and comfortable 120%, interpolating between anchors before UI font scaling. Use semantic gaps and insets consistently. |
-| Corners | `Small` 4, `Medium` 6, `Large` 8, `XLarge` 12, `Full` 9999px. Fixed: no preference, density or font size scales them. |
-| Component corners | Compact/none buttons and list entries use `Medium` 6px; default/medium/large buttons and inputs use `Large` 8px; the chat composer has a fixed 16px radius independent of preferences, a step rounder than the 12px panel it floats in; panels use `XLarge` 12px; modal cards use 16px; badges are fully rounded. Resolve through component tokens. |
-| Controls | Button heights are `None` 16, `Compact` 18, `Default` 22, `Medium` 28 and `Large` 32px before UI scaling. Match the icon to the button's `icon_size`; every full-size button draws the standard 16px icon. Visual size is not proof of usable hit area. |
-| Edges and depth | Seams are 1px, frames 0.5px, and the focus ring is a 2px `focus_ring` edge on keyboard focus. Keep structural regions calm; floating surfaces combine frosted or opaque fills with a fine edge and a soft shadow. |
+| Corners | `Small` 4, `Compact` 6, `Medium` 8, `Large` 10, `Card` 14, `XLarge` 16, `Full` 9999px. Fixed: no preference, density or font size scales them. |
+| Component corners | Compact/none buttons use `Compact` 6px; list entries use `Medium` 8px; default/medium/large buttons and inputs use `Large` 10px; cards and panels use `Card` 14px; menus, popovers, dialogs and the chat composer use `XLarge` 16px; badges are fully rounded. Resolve through component tokens. |
+| Controls | Button heights are `None` 16, `Compact` 18, `Default` 24, `Medium` 28 and `Large` 32px before UI scaling. Controls sharing a row share one size: `Medium` in toolbars and panels, `Large` in Settings, forms and dialogs (`ButtonGroup::size` too). Match the icon to the button's `icon_size`; every full-size button draws the standard 16px icon. Visual size is not proof of usable hit area. |
+| Edges and depth | Seams and frames are 1px, and `focus_ring` shows on keyboard focus only. Keep structural regions calm; floating surfaces combine frosted or opaque fills with a fine edge and a soft shadow, plus the 1px `inner_edge` highlight. |
+| Ink states | In Orbit and Orbit Light, `surface_hover`, `surface_selected`, `surface_active` and the borders are translucent. Paint them over a surface, never alone, and flatten them (`surface.blend(state)`) before measuring contrast. |
 | Motion | Hover 100ms in and 200ms out on a gentle curve; interaction 150ms, layout 200ms and travel 260ms, all decelerating; instant (50ms, linear) for a press. Hover, press, focus and selection do not use travel; a control changing size and meaning may. No bounce by default. Reduced motion resolves to the end state. |
 
 ### Colour roles and theme compatibility
@@ -115,7 +116,7 @@ and their reference values are `DESIGN.md` §Colors.
 | Primary action | `action`, `action_hover`, `action_pressed`, `action_fg` | A palette may key this to its accent or to a neutral step; the separation is what lets an identity keep its buttons. |
 | Categorical data | `Theme::data_color(slot)` | Twelve vivid, saturated model-identity slots, then repeats; adjacent slots step around a curated wheel, with brighter dark-theme and darker light-theme variants, independent of the UI accent. Content color, not action/status. Usage bars, swatches and model readouts share the slot, labels stay neutral and brand marks faithful. Resolve at paint time. Full-strength colors hold ≥4.5:1 on canvas/raised surfaces and ≥3:1 on row washes in every palette. |
 | Status | `success`, `warning`, `error`, `error_hover`, `error_fg`, `info` | `error` is the danger role. Status reinforces a label that already reads; it is never the only signal. |
-| Focus | `focus_ring` | Painted by `focus_ring_reserved` on keyboard focus only, at 2px (WCAG 2.4.11) and ≥3:1 on canvas and raised surfaces (1.4.11). A new focusable control that skips `focus_ring_reserved` makes focus move invisibly. |
+| Focus | `focus_ring` | Painted by `focus_ring_outside` or `focus_ring_reserved` on keyboard focus only, at 2px or more (WCAG 2.4.11) and ≥3:1 on canvas and raised surfaces (1.4.11). A new focusable control that skips both makes focus move invisibly. |
 | Text selection | `selection`, `selection_fg` | A text wash (transcript, editor, terminal), not a surface. |
 | Translucency | `overlay`, `overlay_strong` | Ink at low alpha for controls floating over the wallpaper; never a slab over a panel. |
 
@@ -171,7 +172,9 @@ do not invent per-surface colors or duplicate controls when an existing primitiv
 fits. Keep text and icons legible against each actual state and palette.
 
 - Keep selection and hover distinguishable; restore focus on dismissal. Focus
-  paints the 2px `focus_ring` edge through `focus_ring_reserved`.
+  paints `focus_ring` through `focus_ring_outside` (full-size controls) or
+  `focus_ring_reserved` (rows, tabs, dense buttons, glass). Disabled is the same control at
+  64% (`DISABLED_DIM`) and inert.
 - Make icon-only controls identifiable to keyboard and assistive technology;
   expose shortcut hints when useful, but never rely on hover-only tooltips.
 - Keep long paths, branch names, errors and localized text inspectable through a
@@ -182,7 +185,7 @@ fits. Keep text and icons legible against each actual state and palette.
 - For streaming, tool calls and approvals, communicate activity and permission
   scope without blocking input unnecessarily. Keep destructive actions explicit.
 - Design pointer targets for desktop precision while avoiding tiny or overlapping
-  hit regions. Test at the 960×640 minimum window, maximum UI size and applicable
+  hit regions. Test at the 720×640 minimum window, maximum UI size and applicable
   density settings; scroll or collapse content rather than clipping essential UI.
 - Every component contract specifies anatomy, variants, states, keyboard and
   pointer behavior, focus, accessibility semantics, motion and data; include
@@ -209,19 +212,23 @@ existing components before creating a new primitive.
 
 | Component | Guidance and implementation starting point |
 | --- | --- |
-| Buttons and icon buttons | Use primary for the main action, secondary for alternatives, ghost for quiet contextual actions and destructive for irreversible operations. Use `ButtonSize` and `button::radius`; frames supply geometry and focus styling, not full behavior. Verify keyboard activation, accessible naming and disabled behavior. |
+| Buttons and icon buttons | `ButtonVariant` names six meanings: Primary for the main action, Secondary for an alternative, Tertiary for a quiet filled one, Ghost for toolbars, Destructive for the confirming press, QuietDestructive for the button that opens the question. Use `ButtonSize` and `button::radius`; dense sizes already carry a 24px pointer target, so never add a margin or size after them. |
 | Cards and boards | Use a flat section or list when a card adds no meaningful grouping. Use `panel::RADIUS` for grouped surfaces; reserve elevated roles and shadows for genuine floating surfaces. The `composer_shadow` contact treatment belongs to the chat composer and the Git commit box that mirrors it; it is not a general card treatment, so usage-board cards stay flat and a notice floating over a pane takes `elevation_2`. Avoid nested cards and repeated decorative boxes. |
-| Chips and badges | Distinguish actionable chips from informational badges; use button sizing/states for controls and badge roles for status. Make selected/open states clear, handle long labels, and provide a keyboard path. |
+| Pickers, selects and badges | `ChipStyle::Picker` opens a menu in a toolbar, `ChipStyle::Select` holds a value in settings and filters. `Badge` is informational: give it a `Tone` and a word, never colour alone. Handle long labels and provide a tooltip for truncated ones. |
 | Sidebar and side panels | Preserve stable navigation, selected versus focused states, resizable bounds and focus on open/close. Support direct manipulation and a keyboard route for important pane actions; do not assume a pane steals focus. |
-| Shell zones | Place a new surface by the question it answers (`DESIGN.md` §Zones): left = where work is and what needs the reader; centre = the current task; right = one context-dock slot describing the selection, shared by Explorer, Review, Subagents and details; bottom = process output under the chat column. A surface that answers none is a page, popover or dialog. Never add a second simultaneous right dock; respect §Yield Order and state what ships versus what is contract. |
+| Shell zones | Place a new surface by the question it answers (`DESIGN.md` §Zones): left = where work is and what needs the reader; centre = the current task; right = one context-dock slot describing the selection, shared by Explorer, Review, Subagents and details; bottom = process output, under the chat and any dock. A surface that answers none is a page, popover or dialog. Never add a second simultaneous right dock. Widths come from `app/window_fit.rs` (§Yield Order): never test the window's width yourself, and never save what a step did. |
 | Dropdowns, pickers and context menus | Anchor dropdowns and pickers to their trigger; pointer-invoked context menus may anchor to the pointer and need a keyboard equivalent. Stay within the viewport, support keyboard navigation and dismissal, and restore focus. Positioning and row helpers do not provide the full interaction contract: callers must implement and test bounds, keyboard behavior, dismissal and focus restoration. Window-space popovers do not snap automatically. Test long labels and large UI scaling. |
-| Tabs | `ui/tab.rs`. `Tab` is the pill used by the viewer, Git and docks; `Tab::attached` is the terminal's browser look (`DESIGN.md` §Terminal tabs): a strip that stands on a band of the active tab's own fill. Do not mix the two in one strip. |
-| Inputs and composer | Use `input::RADIUS` / fixed `input::composer_radius` and existing input behavior. The chat composer uses contrast-adjusted floating glass where supported and an opaque fallback otherwise. Hero wallpaper is behind the composer only on the new-task page. Preserve native text editing, paste, selection, accessible labels, visible focus and nearby validation. A suggested next message is ghost text in the empty composer with a Tab keycap (`composer_field`), never chips around it. Keep access and workflow controls visible; wrap the toolbar when space is tight. Keep the composer distinct from the transcript without making it a decorative card. |
+| Tabs | `ui/tab.rs`. `Tab` is the one pill, used by the viewer, Git, the docks and the terminal, in a `tab_strip`. |
+| Inputs and composer | Build a form field with `FormRow` and `TextField` (label above, help or error below, `.invalid(…)` when a value is turned down); a hand-laid `input_field_frame` also needs `focus_edge`. Use `input::RADIUS` / fixed `input::composer_radius` and existing input behavior. The chat composer uses contrast-adjusted floating glass where supported and an opaque fallback otherwise. Hero wallpaper is behind the composer only on the new-task page. Preserve native text editing, paste, selection, accessible labels, visible focus and nearby validation. A suggested next message is ghost text in the empty composer with a Tab keycap (`composer_field`), never chips around it. The composer is an input card (`composer_card`) on a frame (`composer_frame`) whose foot is the context row (`status_bar`). Keep access and workflow controls visible; when space is tight they show icons alone. Keep the composer distinct from the transcript without making it a decorative card. |
 | Transcript edge | Above the composer, the existing 3rem bottom settle appears only while scrolled away from the live edge. With wallpaper glass, smoothly blend sharp into frosted backdrop from top to bottom over the original unclipped bounds; add no palette wash or black dimming. Use one Gaussian pass, not stacked strips or blur animation. Without glass or renderer support, retain the composited-page fade. Let the jump button supply its own contrast; the composer follows its glass contract. |
-| New-task page | The same composer in the middle of the page, not a second template: the chat column with an empty transcript, centered by flex weights (`new_task::settle`) at `new_task::COMPOSER_MAX_W` and narrowing with the window. Its context header shares the composer surface: folder and branch controls on the left, and the working-directory control on the right when in a repository. The location control names the project at its main checkout and the worktree inside a linked worktree; its picker retains the Local row. The folder control opens the workspace picker beneath itself; the status row does not duplicate these controls. No headline, mark or card above it. The composer border remains a quiet hairline while its input is focused; the caret indicates text focus. The empty footer leaves out the context meter until real usage exists. The first send docks the composer into the session layout on one `Travel` clock; Reduce Motion paints the session frame at once. |
-| Dialogs | Identify the task and affected object; keep actions in a predictable footer. Trap focus while modal and restore it on close. Escape and scrim clicks cancel dismissible dialogs; a mandatory or in-progress dialog may prevent dismissal when interruption would be unsafe, while explaining the state and any available action. Make destructive consequences explicit. Verify the actual focus and keyboard implementation. | `ConfirmPrompt` (`ui/confirm.rs`) is the one confirmation card — centered media, question and consequence, the affected object in an optional target block, and an inset footer with equal-width Cancel and soft `ButtonVariant::Destructive` buttons; Cancel is focused on open; a surface builds one instead of swapping a row or menu into a confirm state.
+| File names in chat | A project file is underlined in `text_muted` and keeps its own ink; accent is for web links. Draw one only for a file `TextSelection::file_link` finds, with `file_link_label` outside running text. A click opens Orbit's viewer, never the system's app. |
+| Drawers | `Drawer` in `drawer_layer` with `drawer_enter` (`ui/drawer.rs`), for a form about something on the page; a decision is a dialog. Keep typed work when the page is clicked. Used by the MCP editor. |
+| Settings pages | `DESIGN.md` §Settings pages. Build with `settings_section_desc` and `ui::row::setting_row`; title a group with `group_title`, a list pane with `pane_title`, and draw a second card with `settings_pane`. A page's own search field is `page_search_field`; `search_field` heads menus and rails. |
+| Data colors | `Theme::data_color(slot)`, always beside a name. Unnamed series and single-series charts are neutral ink. |
+| New-task page | The same composer in the middle of the page, not a second template: the chat column with an empty transcript, centered by flex weights (`new_task::settle`) at `new_task::COMPOSER_MAX_W` and narrowing with the window. Its context row adds a project picker ahead of branch and Work in, and ends in the quota. The location control names the project at its main checkout and the worktree inside a linked worktree; its picker retains the Local row. Menus open downward there while the window is tall enough, and upward otherwise. No headline, mark or card above it. The composer's edges stay steady while its input is focused. The empty page leaves out the context meter until real usage exists. The first send docks the composer into the session layout on one `Travel` clock; Reduce Motion paints the session frame at once. |
+| Dialogs | Identify the task and affected object; keep actions in a predictable footer. Trap focus while modal and restore it on close. Escape and scrim clicks cancel dismissible dialogs; a mandatory or in-progress dialog may prevent dismissal when interruption would be unsafe, while explaining the state and any available action. Make destructive consequences explicit. Verify the actual focus and keyboard implementation. | `ConfirmPrompt` (`ui/confirm.rs`) is the one confirmation card — an optional mark beside the question and its consequence, the affected object in an optional target block, and the shared footer band with Cancel and a solid `ButtonVariant::Destructive` button; Cancel is focused on open; a surface builds one instead of swapping a row or menu into a confirm state.
 | Rows, tables and lists | Use shared list metrics and interaction states; keep hover, selection and focus distinct, metadata readable, and dense content inspectable. Use stable alignment and keyboard-accessible disclosure for truncated values. Picker rows sit `picker::row_gap` apart and only the highlight fills one — the row in force is said by its check, Medium weight and brighter ink, never by a second filled slab. A two-line row stacks its title and caption on `picker::STACK_LEADING` (`Standard`, 1.3×) through `picker::stack_line_height`, never the `Comfortable` leading a one-line row is centred in, and adds no margin between them; its trailing note, badge, count or check goes in `picker_title_slot`, on the title's line. Leading marks in one list are one icon family (stroke glyphs); a logo stays on its chip. In a dense list, status words take the quiet `experimental_tag`, not the warning badge. |
-| Toggles, tooltips and feedback | Inspect `ui/switch.rs`, `empty_state` and `error_state` in `app/helpers.rs`, and `ui/tooltip.rs`. `switch` provides the visual, pointer and keyboard behavior (Tab focus, Space/Enter, `focus_ring_reserved`), not an accessible name; supply or record that separately. Give switches clear state, avoid hover-only essential information, and place actionable errors near their cause. Use loading feedback without unnecessary layout shifts. |
+| Toggles, tooltips and feedback | Inspect `ui/switch.rs`, `empty_state` and `error_state` in `app/helpers.rs`, and `ui/tooltip.rs`. `switch` provides the visual, pointer and keyboard behavior (Tab focus, Space/Enter, `focus_ring_outside`), not an accessible name; supply or record that separately. Give switches clear state, avoid hover-only essential information, and place actionable errors near their cause. Use loading feedback without unnecessary layout shifts. |
 
 ## Icon policy
 
@@ -263,7 +270,7 @@ has adopted each treatment.
 | Selection | `motion::control` or `NavigationItem` on `Motion::Interaction`. |
 | Disclosure and switch | Existing disclosure and switch helpers; keep layout and indicator state consistent. Content opened in the transcript takes its final height at once and fades through `fold_arrival`, which plays only for the reader's own toggle; never animate its height. |
 | Menu, popover and dialog | `anchored_popover` applies entrance motion; `modal_card` supplies the frame, not animation. See `dialog.rs` for composing the card with `motion::enter`. Preserve the spatial relationship to the trigger. |
-| New-task composer dock | One `Motion::Travel`: the gap under the composer closes, the column widens to the session's, the folder row collapses and the transcript's ink fades in, all from `new_task::settle`. Its cubic ease-out softens the long slide; the clock starts on the first visible chat frame. A resumed session never replays it. |
+| New-task composer dock | One `Motion::Travel`: the gap under the composer closes, the column widens to the session's, the project picker folds away and the transcript's ink fades in, all from `new_task::settle`. Its cubic ease-out softens the long slide; the clock starts on the first visible chat frame. A resumed session never replays it. |
 | Send control | The idle send button grows from a disabled square into a labelled action when the draft becomes sendable, and reverses from its current width if cleared. Width and label share `Motion::Travel`; the action responds immediately and Reduce Motion resolves the final shape. During a run, Stop and the explicit queue/steer lanes retain their existing behavior. |
 | Tooltips and notice actions | A tooltip fades in on `Motion::Interaction` without travel; persistent notice buttons use the shared retargetable hover fade. Actions remain immediate, and Reduce Motion shows the final appearance. |
 | Side-panel resize/open/close | Existing layout motion or retargetable spring where appropriate; track direct manipulation promptly and avoid overshoot. |
@@ -346,7 +353,7 @@ no fill, a bare `IconSize::Medium` glyph in muted ink (no tinted tile), a Medium
 success check — only the running spinner and the failure mark. A tool row
 becomes an inspector card when its detail opens or it fails; the flat row keeps
 a transparent 1px edge so that change moves nothing. The group's folded summary
-is a `ChipStyle::Quiet` text control in muted ink with a trailing `›`
+is a `ChipStyle::Picker` text control in muted ink with a trailing `›`
 disclosure chevron (no frame, no open fill); its only leading glyph is a state —
 the spinner while live, the failure mark once a call failed — never one icon
 per work kind. A command row's one-line preview drops a `cd <workspace> &&`
@@ -406,7 +413,7 @@ time on device before widening it further.
 Pages and docks are glass over a **full-window** wallpaper (approved
 2026-11-18). They sit in **one card** (D31, 2026-12-16): the workspace — top
 bar, chat or page, docked terminal, right dock — is a single rounded card
-(`panel::RADIUS`, 12px) inset 8px from the window's top, right and bottom
+(`panel::RADIUS`, 14px) inset 8px from the window's top, right and bottom
 edges and 8px to the right of the sidebar. The sidebar is not a box: no
 corner, no hairline against the card, no surface of its own (over a wallpaper
 the window root dims the picture once, gutter included, and the sidebar only
@@ -420,9 +427,8 @@ label or the composer's context row. Seams use `hairline` (the strong wash at
 `SEAM_SHARE` 0.78 on opaque palettes) and internal dividers `hairline_subtle`;
 never add a third strength. A board's outline and the rules between its rows
 are internal: `hairline_subtle`. Navigation and creation rows are ghost
-controls with no resting fill or frame; a glyph on such a row may sit on a
-tinted tile (`Theme::tile_wash`, the sidebar's project marks and New session),
-which is a mark, not a control face. Key caps take `overlay`. A picker
+controls with no resting fill or frame, and their glyphs are bare. Key caps take
+`overlay`; a row that names its own shortcut uses plain `shortcut_text`. A picker
 opened from a labelled chip gets no title; its rows are Normal weight, Medium
 only for the place in force and the highlight. Reach for a filled
 control at rest only for a primary action or a selected state.

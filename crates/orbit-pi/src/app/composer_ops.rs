@@ -573,7 +573,7 @@ impl OrbitApp {
                         .child(
                             div()
                                 .flex_none()
-                                .max_w(px(CONTENT_MAX_W / 2.))
+                                .max_w(px(AUTOCOMPLETE_MAX_W / 2.))
                                 .truncate()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if selected {
@@ -614,7 +614,7 @@ impl OrbitApp {
         }
         // Full width of the chat box, so long paths are never cut.
         let popup = popover_list(div(), &theme)
-            .w(px(CONTENT_MAX_W))
+            .w(px(AUTOCOMPLETE_MAX_W))
             .overflow_hidden()
             .dismiss_on_outside(cx.listener(Self::on_autocomplete_outside_down))
             .child(list);

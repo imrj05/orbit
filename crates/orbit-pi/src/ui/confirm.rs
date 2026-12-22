@@ -36,7 +36,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window,
 };
 
-use crate::theme::tokens::{ButtonSize, DynamicSpacing, Motion, TextSize};
+use crate::theme::tokens::{modal, DynamicSpacing, Motion, TextSize};
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::dialog::{modal_card, modal_footer, modal_scrim, ModalHeader, ModalWidthExt};
@@ -98,7 +98,7 @@ impl ConfirmPrompt {
         self
     }
 
-    /// An optional media mark centered above the question.
+    /// An optional media mark beside the question.
     pub(crate) fn leading(mut self, leading: impl IntoElement) -> Self {
         self.leading = Some(leading.into_any_element());
         self
@@ -171,7 +171,6 @@ impl ConfirmPrompt {
         } = self;
 
         let mut header = ModalHeader::new(title)
-            .centered()
             .divider(false)
             .heading_selector(format!("{id}-heading"));
         if let Some(body) = body {
@@ -182,9 +181,9 @@ impl ConfirmPrompt {
         }
 
         let cancel = {
-            let mut button = Button::new(format!("{id}-cancel"), ButtonVariant::Outline)
-                .label(cancel_label)
-                .size(ButtonSize::Large);
+            let mut button = Button::new(format!("{id}-cancel"), ButtonVariant::Secondary)
+                .size(crate::theme::tokens::ButtonSize::Large)
+                .label(cancel_label);
             if let Some(focus) = &cancel_focus {
                 button = button.focus(focus);
             }
@@ -196,13 +195,11 @@ impl ConfirmPrompt {
                     }
                 })
                 .debug_selector(|| format!("{id}-cancel-button"))
-                .flex_1()
-                .min_w_0()
         };
         let confirm = {
             let mut button = Button::new(format!("{id}-confirm"), ButtonVariant::Destructive)
-                .label(confirm_label)
-                .size(ButtonSize::Large);
+                .size(crate::theme::tokens::ButtonSize::Large)
+                .label(confirm_label);
             if let Some(focus) = &confirm_focus {
                 button = button.focus(focus);
             }
@@ -214,8 +211,6 @@ impl ConfirmPrompt {
                     }
                 })
                 .debug_selector(|| format!("{id}-confirm-button"))
-                .flex_1()
-                .min_w_0()
         };
 
         let card = modal_card(&theme)
@@ -239,9 +234,8 @@ impl ConfirmPrompt {
                     .w_full()
                     .min_w_0()
                     .overflow_y_scroll()
-                    .px(DynamicSpacing::Base16.px(&theme))
-                    .pb(DynamicSpacing::Base16.px(&theme))
-                    .text_center()
+                    .px(modal::header_padding_x(&theme))
+                    .pb(modal::header_padding_bottom(&theme))
                     .text_size(TextSize::Small.px(&theme))
                     .text_color(theme.text_secondary)
                     .child(target);
@@ -260,8 +254,6 @@ impl ConfirmPrompt {
             }))
             .child(
                 modal_footer(&theme)
-                    .p(DynamicSpacing::Base16.px(&theme))
-                    .bg(theme.overlay)
                     .debug_selector({
                         let id = id.clone();
                         move || format!("{id}-actions")

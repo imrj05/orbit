@@ -2,8 +2,9 @@
 name: Orbit Pi
 description: Native GPUI workbench for the pi coding agent — quiet chrome, dense data, GPU-drawn.
 colors:
-  # Reference palette: Orbit Azure (dark), the blue design. Every role below
-  # exists on `Theme`; the values are this palette's, not every palette's.
+  # Reference palette: Orbit Azure (dark). Every role below exists on `Theme`;
+  # the values are this palette's, not every palette's. The default palettes are
+  # Orbit and Orbit Light, listed under *The default pair*.
   canvas: "#161719"
   sidebar: "#1B1C1F"
   surface-secondary: "#1F2023"
@@ -74,21 +75,21 @@ colors:
   code-text-light: "#171717"
 typography:
   title:
-    fontFamily: ".ZedSans, IBM Plex Sans, system-ui, sans-serif"
+    fontFamily: "Inter, system-ui, sans-serif"
     fontSize: "15px"
     fontWeight: 500
     lineHeight: "20px"
   body:
-    fontFamily: ".ZedSans, IBM Plex Sans, system-ui, sans-serif"
-    fontSize: "14px"
+    fontFamily: "Inter, system-ui, sans-serif"
+    fontSize: "13px"
     lineHeight: "20px"
   label:
-    fontFamily: ".ZedSans, IBM Plex Sans, system-ui, sans-serif"
+    fontFamily: "Inter, system-ui, sans-serif"
     fontSize: "11px"
     fontWeight: 500
     letterSpacing: "0.02em"
   number:
-    fontFamily: ".ZedSans, IBM Plex Sans, system-ui, sans-serif"
+    fontFamily: "Inter, system-ui, sans-serif"
     fontSize: "20px"
     fontWeight: 500
     lineHeight: "24px"
@@ -99,9 +100,11 @@ typography:
 # Radius values are fixed; no user preference changes them.
 rounded:
   sm: "4px"
-  md: "6px"
-  lg: "8px"
-  xl: "12px"
+  compact: "6px"
+  md: "8px"
+  lg: "10px"
+  card: "14px"
+  xl: "16px"
   full: "9999px"
 spacing:
   hair: "1px"
@@ -186,7 +189,7 @@ not universal colors for every theme.
 
 Orbit is a workbench, not a website. Every surface is drawn by the GPU through GPUI,
 so the chrome stays flat, honest, and quiet while the data — transcripts, diffs,
-graphs, usage — carries the density. There is one accent per palette — ember in Orbit,
+graphs, usage — carries the density. There is one accent per palette — neutral in Orbit,
 blue in Orbit Azure, lime in Operational — and it is rationed: selection, focus, the
 caret, the active series. It is not automatically a button fill: a palette may key its
 primary action to the neutral `action` step instead. Everything else is ink on canvas
@@ -198,12 +201,12 @@ hairlines and tonal steps rather than shadows; floating surfaces use restrained
 shadows, with the existing composer contact-shadow treatment as an exception.
 
 **Key Characteristics:**
-- One accent per palette, rationed: ember (Orbit), blue (Orbit Azure), lime
+- One accent per palette, rationed: neutral (Orbit), blue (Orbit Azure), lime
   (Operational) mark the selected, focused or active thing — and nothing else.
 - Hairlines over boxes: `border_1` at `theme.border` separates; cards are the exception.
 - Four ink weights: `text_primary` (primary), `text_secondary` (secondary),
   `text_muted` (tertiary/labels), and `text_disabled` (inactive controls).
-- Density with air: 22–32px control heights, 4–8px padding, 44px page headers. The
+- Density with air: 22–32px control heights, 4–8px padding, 48px top bar. The
   Appearance panel exposes this as UI, Terminal/Editor font sizes (px), and
   Spacing Density (a global multiplier applied through `DynamicSpacing::px`).
 - One design system, many colorways: the ember/blue/graphite/paper Orbit family,
@@ -226,7 +229,7 @@ does today, so this section never describes a surface that has not shipped.
 | Surfaces are neutral, not tinted | `background` → `surface` → `surface_elevated` differ by a few lightness points only | Shipped |
 | Separation is a hairline, not a shadow | 1px `hairline()` between regions; `hairline_subtle()` inside one. Both use foreground overlays except on opaque Orbit Contrast surfaces | Shipped |
 | Shadows are restrained and primarily for floating overlays | `elevation_2` / `elevation_3` for floating surfaces; existing contact-shadow exceptions are documented below | Shipped |
-| Rounded controls and cards | `Radius::Large` 8px, `panel::RADIUS` 12px, for every palette | Shipped |
+| Rounded controls and cards | `Radius::Large` 10px, `panel::RADIUS` 14px, floating layers 16px, for every palette | Shipped |
 | Density over air: 28px rows, 13–14px body | `ButtonSize::Medium` 28px, `list_item` rows, `TextSize::Default` | Shipped |
 | Accent and action are separate roles | `accent` marks identity; primary fills read `action`, which a palette may key to the accent | Shipped |
 | Restrained UI type, 400–600 | `TextSize` 11–16 at default settings; a separate monospace family serves code | Shipped |
@@ -250,11 +253,32 @@ Four things Orbit deliberately does **not** take from Linear:
 
 ## Colors
 
-The Orbit family is a graphite to near-black canvas whose accent is the palette's own — ember in Orbit,
+The Orbit family is a graphite to near-black canvas whose accent is the palette's own — neutral in Orbit,
 blue in Orbit Azure, and so on; light mode is a near-white canvas with white panels lifting off it
-(Orbit Light: `#F2F2F4` canvas, `#FFFFFF` panels, near-black primary buttons). Operational
+(Orbit Light: `#FAFAFA` canvas, `#FFFFFF` panels, near-black primary buttons). Operational
 is a near-black neutral canvas with a lime interaction accent. Every palette keeps its own
 signature hue inside the same grammar.
+
+### The default pair
+**Orbit** and **Orbit Light** are the defaults (D33). They have no undertone, and
+blue appears only in `accent_text`: links, running work and the current mark.
+
+| Role | Orbit | Orbit Light |
+| -- | -- | -- |
+| `background` / `surface` | #111111 / #161616 | #FAFAFA / #FFFFFF |
+| `surface_secondary` / `surface_elevated` | #1B1B1B / #1E1E1E | #FFFFFF / #FFFFFF |
+| hover / selected / pressed | white 4 / 7 / 9% | black 4 / 6 / 8% |
+| `border_subtle` / `border` / `border_strong` | white 5 / 6 / 8% | black 6 / 8 / 10% |
+| ink: primary / secondary / muted / disabled | #F5F5F5 / #C8C8C8 / #9A9A9A / #636363 | #262626 / #515151 / #666666 / #A3A3A3 |
+| `accent`, `action` | #F5F5F5 | #262626 |
+| `accent_text` | #50A2FF | #1447E6 |
+| success / warning / error | #00D492 / #FFB900 / #FF6C6F | #00734F / #A84500 / #C10007 |
+
+Their states and borders are translucent ink (`Theme::with_ink_states`), so one value
+works on any surface; the other twelve palettes keep solid steps. Contrast is
+measured on what is painted (`theme::appearance::text_planes`), never on the raw
+ink. Because light cards are white on white, an opaque transcript card in this pair
+carries a `border` outline.
 
 ### Primary
 - **Accent** (`#2F64CF` dark / `#286CF0` light in the reference Orbit Azure palette): selection
@@ -266,7 +290,7 @@ signature hue inside the same grammar.
   `focus_ring`, not the accent.
 - **Action** (`action` / `action_hover` / `action_pressed` / `action_fg`): the primary
   button's fill. Orbit Azure keys it to the accent (blue on blue); Orbit keys it to a
-  neutral step (light buttons with dark ink, the ember-era look).
+  neutral step.
 - **Selection** (#303C4F dark / #DBE4F7 light): the text-selection and find-match wash
   (transcript, editor, terminal). It is a restrained blue-tinted wash, not a bright
   accent fill, and pairs with `selection_fg`. It must also be seen: every dark
@@ -360,8 +384,8 @@ Both are derived in `Theme`, so all fourteen palettes stay legible without per-p
 
 ## Typography
 
-**Display Font:** IBM Plex Sans (bundled as `.ZedSans`)
-**Body Font:** IBM Plex Sans (`.ZedSans`)
+**Display Font:** Inter (bundled)
+**Body Font:** Inter
 **Label/Mono Font:** Lilex (bundled as `.ZedMono`) for code, paths, and raw values.
 
 **Character:** One workhorse face for the whole interface — a developer tool does not
@@ -377,7 +401,8 @@ Noto Sans Mono, Space Mono, Anonymous Pro, Martian Mono. Every family ships as
 statically instanced, subset TTFs at the 400–700 weights it offers, under
 `assets/fonts/bundled/` (glyph set
 is Latin + punctuation + box-drawing + powerline), so a picked face never
-depends on the OS. The bundled IBM Plex Sans and Lilex faces stay in the list
+depends on the OS. Inter also ships Italic and SemiBold Italic, frozen from
+its variable italic, because answers use emphasis. The bundled IBM Plex Sans and Lilex faces stay in the list
 under their own names (their gpui aliases are `.ZedSans` / `.ZedMono`).
 
 **The Palette Catalog.** `ThemeId::ALL` ships fourteen palettes: Orbit's own family plus
@@ -385,13 +410,8 @@ Flexoki, Orbit Onyx, and the two Operational palettes — eight dark (Orbit, Orb
 Orbit Carbon, Orbit Cobalt, Orbit Azure, Flexoki, Orbit Onyx, Operational) and six light (Orbit Light,
 Orbit Azure Light, Orbit Paper, Orbit Contrast, Flexoki Light, Operational Light), all in
 one design system. The blue design is **Orbit Azure** (dark) and **Orbit Azure Light**; the
-original ember palette is simply **Orbit** / **Orbit Light**; Orbit dark is a mid-graphite
-canvas (`#232325`) that the bare sidebar sits on, with the workspace card set *darker* into it
-(`#18181A`, eleven levels apart) so the card reads as a recessed well, nested wells and the
-composer between the two (`#1D1D1F`), a card outline a hair lighter than both, quiet ink
-(`#EDEDEF` body, `#C2C1C6` secondary, `#A5A4A9` muted, the dimmest that still clears 4.5:1 on
-every row wash), the ember accent `#E2795B` with link ink lifted to `#EE9A83` so it reads on the
-selection wash, and white primary buttons. **Orbit Carbon** is the
+default pair is **Orbit** / **Orbit Light**, neutral since D33 (see *The default pair*); the
+ember hue they used to carry lives on as the **Coral** accent. **Orbit Carbon** is the
 neutral one: untinted carbon greys with the sidebar a step below the canvas, bright
 two-level ink, and a cyan accent. **Orbit Light** keeps the ember on a cool near-white
 canvas with white panels, two clearly separate ink levels and a blue `info`. Settings → Appearance →
@@ -460,16 +480,16 @@ palettes are pixel-identical, while Operational gets the olive-tinted selected r
 
 Operational's colorway is the near-black canvas, the lime interaction accent, and the
 olive-tinted selected row. Geometry is not part of that list: every palette resolves the
-same ramp — 6px controls, 8px cards and panels, 11px captions (`TextSize::XSmall`), flat
+same ramp — 10px controls, 14px cards, 16px floating layers, 11px captions (`TextSize::XSmall`), flat
 buttons, and a soft shadow layer for popovers/modals. The `DesignSystem` enum
 names a palette family, not a shape language.
 
 **Shape roles.** Corner values are chosen by component role, not by call site:
 `button::RADIUS` / `button::radius(size)` for buttons, segmented controls, tabs, and
-header chips; `input::RADIUS` for text fields; `panel::RADIUS` for cards, panels,
-popovers, menus, and dialogs; `list_item::RADIUS` for navigation/list rows; and
+header chips; `input::RADIUS` for text fields; `panel::RADIUS` for cards and panels; `Radius::XLarge`
+(through `ElevationIndex`) for popovers, menus and dialogs; `list_item::RADIUS` for navigation/list rows; and
 `Radius::Small` for badges and checkboxes. The chat composer uses its own fixed
-16px `input::composer_radius`, a step rounder than the 12px panel it floats in. Fully round
+16px `input::composer_radius`. Fully round
 `Radius::Full` is reserved for genuinely circular or pill-shaped controls (send/stop
 actions, toggles, avatars, status dots, meters) and is not mixed into the rectangular
 card/field/button family.
@@ -478,7 +498,7 @@ card/field/button family.
 focus, tints, and accent-colored text derive from it. A primary button's fill is
 `action` / `action_hover` / `action_pressed` with `action_fg` ink, a separate role so a
 palette can key its buttons to its accent (Orbit Azure: blue on blue) or to a neutral step
-(Orbit: light primary buttons with dark ink, the original ember-era look) without losing
+(Orbit: light primary buttons with dark ink) without losing
 the identity hue everywhere else. Both roles are covered by the AA floors in the theme
 tests.
 
@@ -489,9 +509,9 @@ palette. The persisted key `orbit-cobalt` still accepts `orbit-minimal`, `codex`
 
 ### Hierarchy
 - **Title** (`TextSize::Large`, 500): page titles in a 44px header row.
-- **Body** (`TextSize::Default`, 400): default UI text, list rows, table cells. 14px at
-the default UI size; setting the UI font size to 13 yields the denser 13px body rhythm
-Linear uses, and every step below follows it.
+- **Body** (`TextSize::Default`, 400): default UI text, list rows, table cells. 13px at
+the default UI size.
+- **Reading** (`TextSize::Reading`, 400): messages, answers and the composer. 14px.
 - **Body small** (`TextSize::Small`, 400): secondary row text, chips, buttons.
 - **Label** (`TextSize::XSmall`, 500, uppercase, `text_muted`): the eyebrow that names a
 group — the sidebar list ("PROJECTS 256"), the Settings nav heading and every Settings
@@ -520,10 +540,10 @@ exact forms in tooltips and detail tables (`18,421,842`).
 
 ## Layout
 
-A three-part shell: a fixed sidebar column (272px minimum, default 300px), the content
+A three-part shell: a fixed sidebar column (272px minimum, default 284px), the content
 plane, and an optional right dock, with an optional bottom panel under the
 content plane (see §Zones). The content plane is full-bleed with a centered
-inner column (960px for reading surfaces, 1180px for data surfaces) and 20px gutters.
+inner column (the whole panel for a conversation, 720px for Settings, 1180px for data surfaces) and 20px gutters.
 
 Vertical rhythm: 44px header rows with a bottom hairline, 20px between sections, 12px
 inside a section's header-to-content gap, and 6–8px between dense rows. Long lists are
@@ -532,7 +552,7 @@ as a whole when a table is present.
 
 Responsive behavior is structural, never fluid type: grids drop columns (4 → 2), paired
 columns stack into one, and the sidebar hides before the content squashes. Test at the
-960×640 minimum window with maximum UI size and applicable density settings; scroll or
+720×640 minimum window with maximum UI size and applicable density settings; scroll or
 collapse content instead of clipping essential controls.
 
 ## Elevation & Depth
@@ -542,10 +562,12 @@ Floating surfaces read a restrained shadow stack from `ElevationIndex`; the
 existing contact-shadow exception is listed separately below:
 
 ### Elevation Vocabulary
-- **`ElevationIndex::ElevatedSurface`** (`elevation_2`, one tight layer): anchored
+- **`ElevationIndex::ElevatedSurface`** (`elevation_2`: a 10px drop, 15px blur): anchored
   menus, dropdowns, tooltips, popovers.
-- **`ElevationIndex::ModalSurface`** (`elevation_3`, one restrained layer): modals,
+- **`ElevationIndex::ModalSurface`** (`elevation_3`: a 20px drop, 40px blur): modals,
   dialogs, the command palette.
+- Both, and `card_shadow`, add `Theme::inner_edge`: a 1px inset line, light along the
+  top in dark palettes and dark along the bottom in light ones.
 - Structural chrome (panels, panes, title bar) is not an elevation and casts nothing.
   A panel is a tonal step and a hairline, not a shadow.
 - The chat composer and the Git commit box that mirrors it cast **no shadow**
@@ -562,7 +584,7 @@ shadow; the shared elevation helper does both.
 earned. One cue per boundary: a search head, a section label, the composer's
 context row and its input carry no rule, because space already divides them.
 Region seams are a whisper (`hairline`, the strong wash at 0.78 of its alpha
-on opaque palettes: 7% dark, 8% light), still a step above `hairline_subtle`.
+on opaque palettes: 7% dark, 8% light; 6% in Orbit dark), still a step above `hairline_subtle`.
 Navigation and creation controls are ghosts with no resting fill or frame
 (the sidebar's New session and New project; New session's glyph sits on a
 tinted tile, a mark rather than a face); key caps take the lighter
@@ -586,21 +608,17 @@ list-board rows (`settings_group`, the MCP server rows).
 ## Shapes
 
 Corners are soft but restrained and fixed. List
-items and compact button frames use 6px, standard buttons and inputs use 8px,
-panels and popovers use 12px, and modal cards use 16px. The chat composer is fixed at 12px. `full` is
+items use 8px and compact button frames 6px, standard buttons and inputs use 10px,
+cards use 14px, and menus, popovers, dialogs and the chat composer use 16px. `full` is
 reserved for circular or pill-shaped elements such as status dots, avatar
 monograms, the send button, and the toggle-switch track.
 
 Region seams, pane edges and dividers are 1px at `theme.border` or the `hairline`
 in overlay. A frame — a card, button, input or the composer — paints at
-`FRAME_WIDTH` (0.2px), which is 0.4 device pixels at 2×. Upstream GPUI clamps any
-non-zero stroke up to a whole device pixel, so this needs Orbit's gpui patch
-(`vendor/gpui/src/window.rs`, `snap_border_widths`); both quad shaders already
-antialias a border's inner edge, so the stroke paints as partial coverage. Layout
-still snaps to device pixels, so only the painted ring is sub-pixel. The colour
+`FRAME_WIDTH` (1px), and its faint ink keeps it quiet. The colour
 still comes from `hairline` / `border_strong`, which is reserved for focus and
 hover emphasis. Cards carry the
-[`card_shadow`](crate::theme::Theme::card_shadow) contact shadow. Charts and
+[`card_shadow`](crate::theme::Theme::card_shadow) contact shadow and inner edge. Charts and
 graphs draw with 1.5px strokes; grid lines are 1px
 at low-opacity hairline. No drop-shadowed text or decorative gradients; raised-button
 fills are flat (see Buttons).
@@ -715,7 +733,7 @@ Every component below has **one owner** in `crates/orbit-pi/src/ui/`
 | Element | Owner |
 |---|---|
 | Button, icon button, segmented control, link | `ui/button.rs` — `Button`, `IconButton`, `ButtonGroup`, `LinkButton` |
-| Trigger chip, badge, pill | `ui/chip.rs` — `ChipButton`, `Badge`, `Pill` |
+| Picker and select trigger, badge | `ui/chip.rs` — `ChipButton`, `Badge` |
 | Banner, empty / error state, spinner, progress, skeleton | `ui/banner.rs`, `ui/feedback.rs` |
 | Text field, search field, form row | `ui/field.rs` — `TextField`, `search_field`, `FormRow` |
 | Menu cursor, menu surface and rows | `ui/menu.rs` — `MenuState`, `MenuCursor`, `context_menu_*` |
@@ -727,46 +745,60 @@ Every component below has **one owner** in `crates/orbit-pi/src/ui/`
 | Toast card, avatar, lightbox, keycaps, switch, tooltip | `ui/toast.rs`, `ui/avatar.rs`, `ui/lightbox.rs`, `ui/kbd.rs`, `ui/switch.rs`, `ui/tooltip.rs` |
 
 ### Buttons
-- **Shape:** `button::radius(size)` — 6px on compact frames, 8px on the standard scale;
-  32px (`Large`), 28px (`Medium`), 22px (`Default`), 18px (`Compact`), 16px (`None`).
-- **Primary:** `surface_elevated` + 1px `border`, hover steps to `surface_hover` with a
-  `border_strong` edge. One per screen region. A palette may instead key its primary
-  fill to `action` / `action_hover` / `action_pressed` — that is the Linear-aligned
-  reading, and the role exists so the accent never has to be a button color.
-- **Raised:** every filled button (primary, accent, danger, chip) paints its face
-  through `RaisedExt::raised`, which is a flat fill: the color and its 1px border carry
-  the affordance, with no gradient and no lift shadow. Segmented controls use
-  the same `raised` face. Ghost and disabled buttons stay flat too.
-- **Ghost:** no fill until hover (`surface_hover`); used for every icon action in a header.
-- **On glass:** a faced control (Secondary, Outline and Danger buttons, outlined and file
+- **Shape:** `button::radius(size)` — 6px on compact frames, 10px on the standard scale;
+  32px (`Large`), 28px (`Medium`), 24px (`Default`), 18px (`Compact`), 16px (`None`).
+- **Six meanings** (`ButtonVariant`), chosen by what a press does:
+  - **Primary** (`action`): the one main action of a region.
+  - **Secondary**: an alternative beside it. The `Theme::control()` face, a
+    `border_strong` edge and a one-pixel contact shadow.
+  - **Tertiary**: a quiet filled action, on the hover wash with no edge.
+  - **Ghost**: no face until hover, for toolbars and contextual actions.
+  - **Destructive** (`Theme::danger()`): the confirming press of something irreversible.
+  - **Quiet destructive**: the Secondary face with error ink, for the button that opens
+    that question.
+- **One height per row.** Buttons, selects, segments and tabs that share a row share a `ButtonSize`:
+  `Medium` in toolbars and panels, `Large` in Settings, forms and dialogs (footers included), where
+  fields are 32px. Option chips that wrap and icon buttons inside list rows stay compact.
+- **Label:** 13px medium, 14px icon, 10px side padding (8px at 24px, 4px at 18px).
+- **Pointer target:** at least 24px. A dense button (18px or 16px) grows its own box to
+  24px and takes the difference back in negative margins, so its row keeps its height and
+  its glyph keeps its place. Do not set a margin or a size on one afterwards.
+- **Icon buttons** rest in `text_secondary` and take the selected wash while open.
+- **Segments** (`ButtonGroup`): a track as tall as its `size` (28px, or 32px in a form) with its choices 2px in, the chosen one on
+  `Theme::segment()`.
+- **On glass:** a faced control (Secondary and Quiet destructive buttons, selects, file
   chips, segmented groups, raised tiles, text fields) resolves its face through
   `Theme::control_face` / `control_inset`: the palette step on an opaque surface, and on
   glass an `overlay` ink face (a recessed one: the face at `overlay_strong` alpha) under
   its hairline, so the frost shows through. Hover, open and selected are then
   `hover_wash` / `pressed_wash` / `selected_wash`. Primary, accent and error fills stay
   solid: they carry an action and their contrast floor.
-- **Disabled:** `overlay` fill with `text_disabled` content; never opacity-faded color.
+- **Disabled:** the same button at 64% (`DISABLED_DIM`), inert. See The Disabled Rule.
 
-### Chips
-- **Style:** 28px tall, 6px radius, `surface_elevated` + hairline, 12px ink, optional leading
-  Medium (16px) icon and XSmall (14px) trailing chevron — `ButtonSize::icon_size`
-  for the leading glyph, the chip-caret size for the chevron.
-- **State:** open/selected = `surface_active` fill + `text_primary`; hover = `surface_hover`.
+### Pickers and badges
+- **Picker** (`ChipStyle::Picker`): 28px, 10px radius, no face until hover, a downward
+  caret. For a control that opens a menu inside a toolbar or the composer.
+- **Select** (`ChipStyle::Select`): the same size on the control face with an up-and-down
+  caret (`chevrons-up-down.svg`). For a value among settings, filters and forms.
+- **Open** = `selected_wash`; **hover** = `hover_wash`. A row of peers uses one size.
+- **Badge** (`Badge::new(label, Tone)`): one shape, 4px radius, for a status, a count or a
+  tag. `Tone` is Neutral, Accent, Success, Warning or Error, and gives the ink and its wash.
+  The word carries the status; the tone only reinforces it.
 
 ### Metric cells
-- **Style:** a single bordered board (`surface_elevated` + hairline + 8px radius) whose cells
+- **Style:** a single bordered board (`surface_elevated` + hairline + 14px radius) whose cells
   are divided by 1px hairlines — never a grid of separate floating cards.
 - **Content order:** 11px uppercase label → 20px number → 11.5px secondary line
   (comparison or average). Missing data reads "Unavailable", never a fabricated `0`.
 - **Small named figures** (the menu-bar panel's spend tiles, the Usage Summary strip's
-  tiles) are one owner, `ui::card::stat_tile`: the shared `section_label`, the value in
+  tiles) are one owner, `ui::card::stat_tile`: a small muted sentence-case label, the value in
   tabular digits at `TextSize::Large`/500, then an optional `XSmall` muted detail, each
   line ending in "…". It carries no frame; the menu-bar panel boxes it, Usage lays it in
   its two-column grid. The KPI board's cells (sparkline, bucket scope, active metric)
   stay their own composition.
 
 ### Cards / Containers
-- **Corner Style:** 8px (`panel::RADIUS`).
+- **Corner Style:** 14px (`panel::RADIUS`).
 - **Background:** `surface`/`surface_elevated`; nested cards are forbidden.
 - **Border:** 1px `border`.
 - **Internal Padding:** 12–14px; lists use full-bleed rows with 8px inner padding and a
@@ -777,20 +809,22 @@ Every component below has **one owner** in `crates/orbit-pi/src/ui/`
   Spacing density.
 
 ### Terminal tabs
-- The active tab is a rounded shape in `pressed_wash()` that curves out at its foot into a
-  2px band of the same fill under the whole strip. The band replaces the header's hairline,
-  and the two never overlap, so translucent fills stay even on glass.
-- Resting tabs have no face: `text_muted` ink, a pill in `hover_wash()` under the pointer,
-  and a 1px divider between neighbours, left out beside the active tab.
-- The close button shows on the active and the hovered tab. Every tab keeps its room and one
-  type weight, so selecting a tab never moves the strip.
+- The same 28px pills as every other strip: the active tab holds the selected wash, resting tabs are
+  muted ink. New tab follows the last one; expand, restart and close end the row.
+- The terminal is the workspace card's last row. It runs under the chat and any open dock, so opening
+  Review never narrows it, and it rounds both of the card's bottom corners.
 
 ### Inputs / Fields
-- **Style:** 1px hairline, fixed 16px radius on the chat composer
-  (`input::composer_radius`), 8px before preferences on inline fields (`input::RADIUS`).
-  The composer uses `surface_secondary`, with contrast-adjusted glass when available.
-- **Focus:** no field draws a focus ring; every field, the composer included, keeps its
-  resting hairline when focused, and the caret indicates text focus.
+- **Text field:** 32px tall, 10px radius (`input::RADIUS`), 12px sides, the control face
+  with a `border_strong` edge. A visible 13px medium label sits 8px above, and the help line
+  8px below. A field without a visible label needs a leading glyph that names it.
+- **Composer:** fixed 16px radius (`input::composer_radius`) on `surface_secondary`, with
+  contrast-adjusted glass when available.
+- **Focus:** a text field takes a `focus_ring` edge and a soft 3px ring (`focus_edge`),
+  painted over the box so nothing moves. The composer keeps its resting hairline; its caret
+  shows text focus.
+- **Error:** `TextField::invalid` turns the edge red, and the line below says what to fix.
+  Never the edge alone.
 - **Placeholder:** `text_muted` — always a real prompt ("Search sessions…"), never a label.
 - **Suggestion:** in the chat composer a suggested next message takes the placeholder's
   place and ink, wrapping like typed text, with a `kbd` **Tab** cap centred on its first
@@ -816,11 +850,11 @@ the same two pieces (`modal_card`, `modal_scrim` in `ui/dialog.rs`):
 - **Card:** `elevation_3` (elevated surface, `border_strong`, one soft shadow),
   the panel corner, a clipped column, and the UI font. Width and height bounds belong
   to the caller; everything else belongs to the shell.
-- **Anatomy:** header (`modal::header_padding_*`, Small headline) → body → footer, with
-  section hairlines. The shared confirmation card is the exception: it centers
-  the optional media, title and description, groups target details with space,
-  and has a single hairline above an inset footer with equal-width outlined
-  Cancel and soft danger buttons.
+- **Anatomy:** header (16px semibold title, 13px muted description) → body → footer, all
+  on one 20px edge. The footer (`modal_footer`) is a band in `hover_wash` with a hairline
+  above and its actions at the trailing edge: Cancel, then the primary. The shared
+  confirmation card uses the same frame, with its optional mark beside the question and a
+  solid Destructive answer.
 - **Keyboard:** Escape cancels dismissible dialogs; the same mandatory or unsafe
   interruption exception applies as for the scrim. The primary action takes Return
   where appropriate, and focus is trapped inside the card until it closes, then
@@ -831,17 +865,46 @@ plausible — that is how the worktree dialogs drifted to `surface_secondary` wh
 other modal floated on `surface_elevated`.
 
 ### Navigation
-- Sidebar rows: 32px tall (`ButtonSize::Large`, project headers included), 6px radius, a 24px tile column, label in
+- Sidebar rows: 32px tall (`ButtonSize::Large`, project headers included), 8px radius, a 16px icon column, label in
   `text_secondary`/`text_muted`; hover fills `surface_hover`; the active destination is
   marked by `surface_selected` fill with `selection_fg`, never by accent color alone.
-- A running session row leads with a small accent arc turning in place and its title
-  carries a shimmer — an accent highlight band swept left-to-right across the ink on a 2s
-  loop. This is the only per-row motion in the sidebar; a settled row is still.
+- A running session says **Running** where its age was, beside a small accent arc turning in
+  place. This is the only per-row motion in the sidebar; a settled row is still.
 - Page headers: 44px, back affordance first, title in 15px/500, actions right-aligned
   as 28px ghost controls.
 
+### File viewer
+- One toolbar line: folder (muted) and name (primary, Medium), then save state, facts and actions. The folder
+  truncates first. Facts are `lines · size`, or `width × height · size` for an image.
+- A settled state is plain muted text. Only a problem to act on (changed on disk, save failed) takes a badge.
+- Code is 12.5px on 20px, 8px below the toolbar. Line numbers are `text_muted`; the caret's own is
+  `text_primary`, and its line takes `overlay` while the editor has focus and nothing is selected.
+- A file with no preview offers Reveal and Open in Default App. Opening is always an explicit press.
+
+### Dialogs and drawers
+- **Dialog:** a decision that blocks everything else (`modal_scrim`, `ConfirmPrompt`). Centred, stronger scrim.
+- **Drawer** (`ui/drawer.rs`): a form about something on the page. 400px on the right edge inside the card's
+  margin, full height, with a 52px title bar and close button, a scrolling body and the dialog's action band.
+  The lighter scrim keeps the page readable, and a 48px strip of it stays in sight at the smallest window.
+- A click on the page closes a drawer only while its form is unedited. Escape, Cancel and the close button
+  always close it.
+- Every backdrop dims through `ui::dialog::scrim_tint`: the tint fades in over `Interaction`, the layer takes
+  input at once, and closing is immediate. Never set a scrim with a plain `bg`.
+
+### Settings pages
+- A 248px nav of 32px rows, one weight, the chosen one marked by its fill. Then one 720px column.
+- The page title is 20px semibold over one muted sentence. What the page describes (its machine) or its one
+  main action sits at the title's right. No rule under it.
+- A group is a sentence-case 13px semibold title, an optional muted sentence, and one card. Groups are 32px
+  apart; a title sits 8px over its card. The uppercase `section_label` heads lists, never a settings card.
+- A row is a medium title over a muted sentence, 12px above and below, its control at the end. State reads
+  before actions, and the on/off switch comes last.
+- A page of things to pick from (Skills, Subagents) is two cards: the list, then the chosen item
+  (`settings_columns`). Below 960px only one shows, and the item has a button back to the list.
+
 ### Tables
-- Header row: 11px uppercase `text_muted` labels, hairline underneath, sticky.
+- Header row: 11px uppercase `text_muted` labels, hairline underneath, sticky, no fill.
+- Lines part the rows; there are no stripes.
 - Rows: 26px, hairline separators, hover fills `surface_hover`, selected fills
   `surface_selected`,
   numeric columns stably aligned, preferably right-aligned with tabular figures where
@@ -883,22 +946,23 @@ Do not give two competing actions the same visual weight.
 **Orbit paints a focus ring on keyboard focus** (`focus_visible`, the
 `:focus-visible` rule). Keyboard focus has always moved — Tab, arrows, Enter and
 Space work everywhere they did — and it is now visible: a control that holds
-keyboard focus paints its reserved edge in `focus_ring` at 2px, and a pointer
-press never paints it.
+keyboard focus is ringed in `focus_ring`, and a pointer press never paints it.
+
+- **Where the ring goes.** A full-size button, picker or switch takes it outside
+  (`focus_ring_outside`): 3px, past a 1px gap in the surface colour. A dense icon button, a
+  tab, a row, and any control on glass takes 2px inside its own edge
+  (`focus_ring_reserved`): there is no room, or no opaque colour for the gap.
 
 - Pointer hover fills `surface_hover`.
-- Controls keep a 1px edge reserved and transparent at rest
-  (`focus_ring_reserved`), so geometry is identical focused or not. The ring is
-  2px — the area WCAG 2.4.11 asks for — made of that edge and a second pixel
-  painted inside it as an inset shadow. Never widen the border for it: a border
-  takes part in layout, so the contents would move. A child that paints its own
-  face edge to edge covers the inner pixel and must stand off by it.
+- Neither one moves the layout. The inside ring is a 1px edge reserved at rest plus an
+  inset shadow; the outside ring is only shadow. Never widen a border for it. A child that
+  paints its own face edge to edge covers the inner pixel and must stand off by it.
 - `focus_ring` is near-white in every dark palette (18:1 on the canvas), so the
   indicator clears 1.4.11's 3:1. A palette that keys it to an accent ink must
   keep it ≥3:1 on the canvas and on raised surfaces — `theme.rs` asserts this.
 - The ring reaches the controls that attach a `FocusHandle` — buttons, icon
   buttons, the switch and Git History's filters. A surface that adds keyboard focus to a new control
-  must give it `focus_ring_reserved`, or focus will move there invisibly.
+  must give it one of the two, or focus will move there invisibly.
 - Selection still shows through its own fill (`surface_selected` / `selected_wash`).
 - After dismissing a popover or modal, restore focus to the control that opened it.
 - Opening a contextual panel must not unexpectedly steal focus from the active editor
@@ -921,9 +985,9 @@ receiving keyboard input." They must remain visually distinct.
 
 ### The State Contract
 
-Interactive surfaces should answer the same six states using
+Interactive surfaces should answer the same five states using
 `theme::tokens::interaction::InteractionState` rather than re-deciding them at
-the call site. Existing adoption is still in progress:
+the call site. Disabled is not one of them: it dims the whole control (below).
 
 | State | Fill | Frame | Row ink | Control ink |
 | -- | -- | -- | -- | -- |
@@ -931,7 +995,6 @@ the call site. Existing adoption is still in progress:
 | `Hover` | `surface_hover` | role's own | `text_primary` | `text_primary` |
 | `Pressed` | `surface_active` | role's own | `text_primary` | `text_primary` |
 | `Selected` | `surface_selected` | role's own | `selection_fg` | `selection_fg` |
-| `Disabled` | `overlay` | `border_subtle` | `text_disabled` | `text_disabled` |
 
 The Hover, Pressed and Selected fills are read through `Theme::hover_wash()`,
 `pressed_wash()` and `selected_wash()`. On an opaque surface they are exactly the
@@ -940,12 +1003,10 @@ frosts the workbench (a builder scoped with `Theme::for_floating()`) — they ar
 ink at alpha instead: `overlay_strong` for hover, then deeper for selected and
 deeper again for pressed/open, so no state paints an opaque slab on the glass.
 `pressed_wash()` is also the open/active fill (an open chip or icon button, the
-active tab). A control with its own opaque face (a Secondary or Outline button, an
-Outlined chip, the segmented track) never takes a wash: it hovers through
-`Theme::face_hover(face)`, which is `surface_hover` on an opaque surface and, on glass,
-the face lifted by the same ink layer composited to one opaque colour, so the
-control stays solid and the change is one subtle step. An open control holds
-its face under the pointer. The washes are for faceless rows and controls.
+terminal tab); an open icon button, a picker and an ordinary tab take `selected_wash()`. A
+control with its own face (a Secondary button, a select) hovers through
+`Theme::control_hover()` and presses through `control_pressed()`. The washes are for
+faceless rows and controls.
 
 Filled controls step their own role instead of the wash, because `surface_active`
 over a primary, accent or danger fill changes what the button means while it is being
@@ -957,7 +1018,7 @@ clicked:
 | `Selected` | `surface_hover` | A control already open/selected on `surface_active` — the ramp has no deeper step, so the press steps back and the movement is the feedback |
 | `Action` | `action_pressed` | The primary action |
 | `Accent` | `accent_pressed` | An accent-filled control |
-| `Danger` | `error_hover` | A destructive control |
+| `Danger` | `danger_pressed()` | A destructive control |
 
 The states are inherited from **named treatments**, never re-decided at the call
 site. A component picks one `Lift` (`ui/style/control.rs`); it cannot name a state
@@ -968,12 +1029,11 @@ the control already wears:
 | -- | -- | -- |
 | Wash | `Lift::state`, `Lift::wash` | the hover wash; with primary ink, or the control's own ink kept |
 | Filled role | `Lift::action`, `danger`, `danger_soft`, `filled` | the role's own hover step |
-| Accent wash | `Lift::accent(Faint \| Soft \| Strong)` | the accent at a named strength |
+| Accent wash | `Lift::accent(Soft \| Strong)` | the accent at a named strength |
 | Translucent | `Lift::overlay`, `overlay_strong`, `glass` | ink at low alpha, for surfaces over the wallpaper |
 | Ink only | `Lift::ink`, `ink_accent` | a text colour, no fill |
 | Frame only | `Lift::edge`, `divider` | `border_strong` with no wash |
 | Neutral | `Lift::inverse`, `dimmed` | an inverse swatch, a dim |
-| Top bar | `Lift::chip` | the header chip's glass, edge and shadow, rising together |
 
 `.only_if(false)` holds a control still (disabled, or already selected), and
 `Lift::default()` has no hover of its own for a control that only presses.
@@ -982,17 +1042,18 @@ A filled face may also press by dimming (`.pressed()`, `PRESS_DIM`) where it has
 semantic pressed step to move to. That is one shared constant, never a per-call-site
 colour, and it is the only press treatment outside the table.
 
-**The Disabled Rule.** Disabled is a state, not an opacity. The control keeps its
-frame, takes `text_disabled` ink and an `overlay` fill, and is **non-interactive**: no
-pointer activation, no keyboard activation, no hover lift. Never fade a live control
-to pretend it is disabled, and never leave a control that looks disabled still
-clickable. A faceless control (a ghost button, a quiet chip) has no frame to keep,
-so it gains none: only its ink drops to `text_disabled`. A fill appearing on disable
-would split a flush group, such as the composer's model and thinking pair, into boxes.
+**The Disabled Rule.** A disabled control is the same control at 64% (`DISABLED_DIM`), and
+it is **non-interactive**: no pointer activation, no keyboard activation, no hover. It keeps
+its face, edge and meaning, so a disabled Delete still reads as Delete. Never dim a control
+that still works, and never leave a dimmed one clickable.
 
 ### Command System
 
 The command palette is a first-class navigation surface.
+
+640px wide, hung an eighth of the window from the top: a 52px search row over a line, 36px results, and
+key hints in plain muted text. A result reads icon, name, muted project, then its age or shortcut at the
+trailing edge as plain text, not a keycap.
 
 - Default shortcut: `Cmd+K` on macOS, `Ctrl+K` elsewhere.
 - Search commands, pages, sessions, files, and supported actions from one surface.
@@ -1038,7 +1099,7 @@ The workspace owns the visual hierarchy. Navigation and context should not compe
 **The workspace is one card on the canvas** (D31, 2026-12-16). The top bar is
 the card's header; the chat or page, the docked terminal and the right dock are
 panes inside it, split by the same 1px hairlines as before. The card is
-`panel::RADIUS` (12px) and inset 8px from the window's top, right and bottom
+`panel::RADIUS` (14px) and inset 8px from the window's top, right and bottom
 edges and 8px to the right of the sidebar. The sidebar is not a box: it sits on
 the window background with no corner, no hairline against the card and no
 surface of its own. Over a full-window wallpaper one scrim dims the whole
@@ -1052,10 +1113,10 @@ it lights the card's own edge under the pointer instead of drawing a second
 line beside the rail.
 
 The header row has one centre line, `view::header_center`: the card's inset plus
-half the 44px top bar, 31px at the default density. Whatever shares the row from
+half the 48px top bar, 33px at the default density. Whatever shares the row from
 outside the card (the macOS window buttons, the sidebar toggle and history
 arrows, the wordmark) is centred on it, as is the full-window Git bar, which has
-no card. Never centre header chrome in a 44px box that starts at the window's
+no card. Never centre header chrome in a 48px box that starts at the window's
 edge.
 
 The shared top bar spans the card's top edge and paints nothing, so the card's
@@ -1144,23 +1205,26 @@ reversible filter) must be harmless.
 
 ### Yield Order
 
-As the window narrows, zones give way in a fixed order so the workspace keeps
-its reading width. The 960×640 minimum window at maximum UI size is the test.
+As the window shrinks, zones give way in a fixed order so the conversation keeps its reading
+width. The rule is one pure module, `app/window_fit.rs`; every caller asks it. The 720×640 minimum
+window (`MIN_W`, `MIN_H`) at maximum UI size is the test.
 
-1. **Bottom panel** shortens to its minimum height, then closes.
-2. **Right dock** keeps its width and the workspace narrows, down to the
-   workspace's floor; past it the dock floats over the workspace rather than
-   squeezing it.
-3. **Sidebar** hides whatever its toggle says. ⌘⇧B brings it back.
+| Window width | Layout |
+|---|---|
+| 1280px and up | Sidebar, conversation and right dock side by side. A dock leaves the conversation at least 400px |
+| 960–1279px | The right dock floats over the conversation, under the same top bar |
+| 720–959px | The sidebar hides too, and ⌘B opens it over the page |
 
-Shipped today: only a version of step 3, and it barely engages. The sidebar
-hides below 880px (`SIDEBAR_MIN_WINDOW_W`), but the main window's minimum is
-960×640 (`main_window.rs`), so at that floor the rule does not fire.
-`main_area_width` subtracts every visible dock and floors the result at zero,
-so sidebar plus a wide right dock at 960px can squeeze the chat column. Steps 1
-and 2, the workspace floor, and a step-3 threshold that the minimum window can
-actually reach are the contract for the layout work that follows; record the
-floor's value here when it is built.
+1. **Terminal** shortens to keep the conversation's 320px, down to its 96px minimum, then closes.
+2. **Right dock** floats. The composer moves clear of it while that leaves it 360px; otherwise the dock
+   covers it, and typing closes the dock so the caret is never out of sight.
+3. **Sidebar** opens over the page. Choosing a session, clicking the page or Escape closes it.
+4. **Picker labels** in the composer shorten to icons.
+
+- **A step is never a choice.** What the window did is not saved and does not change the reader's own
+  setting (`sidebar_over` is not `sidebar_visible`; a pane keeps the width it was dragged to), so
+  widening the window brings everything back.
+- **Escape closes what floats** before it stops a run, and focus returns to the composer.
 
 A full-page Review pane is the one deliberate exception to "the sidebar yields":
 expanding Review opens the sidebar (settled, not slid), so switching sessions
@@ -1170,35 +1234,31 @@ stays one click away while the review owns the page.
 
 The sidebar is quiet infrastructure.
 
-- Columns: labels, tiles and titles start at `sidebar_row_inset`; text beside a tile starts one
-  `sidebar_tile_gap` after it, and the search row uses the same two columns. Ages, the search keycap
-  and the section row's last glyph end on `sidebar_trailing_edge`. Align the glyph, not its button's
-  frame, and let a status badge's padding hang past the edge.
-- Rhythm: New session, search, the section label and the list's first line are 42px apart, centre to
-  centre. Group headers carry their own space above, so `sidebar_list_gap` takes it off the gap.
-- Default width: 300px; minimum 272px (the wordmark and titlebar controls must
+- Columns: icons and flat titles start at `sidebar_row_inset`; the text beside an icon starts one
+  `sidebar_tile_gap` after it, and New session, search and project headers share both columns.
+  Ages, shortcuts, counts and the section row's last glyph end on `sidebar_trailing_edge`. Align
+  the glyph, not its button's frame.
+- Rhythm: New session and search sit together, 34px apart like the session rows; a wider step
+  parts them from the section label. Group headers carry their own space above, so
+  `sidebar_list_gap` takes it off the gap.
+- Default width: 284px; minimum 272px (the wordmark and titlebar controls must
   clear each other). A width the user dragged is kept.
-- One tile column and one text edge (the B layout, 2026-12-18): a project
-  header's 24px tile, the New session tile and the "Needs you" glyph slot sit
-  in one column (`sidebar_tile`, `sidebar_row_inset`); project names, session
-  titles, the New session label and queue names start at one x. A grouped
-  session steps in by a tile and its gap; the tree guide runs down the tile's
-  centre. A header's disclosure chevron rides the trailing edge.
-- Order, top to bottom: wordmark, **New session** (a row with an accent tile),
-  search, the section row ("PROJECTS" and its count, then New project and the
-  view options at the trailing edge, no rule), the list, "Needs you" on one
-  flat `surface` plate (a quiet hairline instead in light palettes), footer.
+- Icons are bare: 16px, no tile and no wash. A grouped session steps in 28px, past the tree
+  guide that runs down the icon's centre. A header's disclosure chevron shows on hover, and
+  stays while the group is folded.
+- Order, top to bottom: wordmark, **New session**, search (each with its shortcut in plain muted
+  text), the section row ("PROJECTS" and its count, then New project and the view options at the
+  trailing edge, no rule), the list, "Needs you" on one flat `surface` plate (a quiet hairline
+  instead in light palettes), footer. New session holds the selected wash on the new-task page.
+- A state the reader may act on takes the place of the age: beside the title on a one-line row,
+  at the end of the meta line on a flat card. It is ink and a glyph, with no fill behind it.
 - Collapse/hide the sidebar before forcing the workspace to become cramped.
 - Sidebar sections use whitespace and labels rather than excessive containers.
-- Project marks sit on small tiles washed with their own hue
-  (`Theme::tile_wash`, one strength, `TILE_WASH_ALPHA` 0.10, holding the glyph
-  at ≥3:1 in every palette); the default inherits the accent, a logo fills its
-  tile with no wash. A quiet tonal session counter follows the name.
-  Session titles use primary ink and one medium weight on every row, so a title
-  never changes shape when the selection moves; previews use secondary ink and
-  metadata stays muted. Real
-  execution states get semantic badge washes, never invented activity. Selection
-  is the `surface_selected` fill alone, at rest and under the pointer: no outline, no
+- An untinted project mark is neutral; only a tint the user picked adds a hue, to the mark and the
+  name. Session titles under a project are regular `text_secondary`, and the open one is
+  `text_primary`; a flat card's title is medium `text_primary` over a muted preview. Each kind of
+  row keeps one weight, so a title never changes shape when the selection moves. Selection
+  is the selected fill alone, at rest and under the pointer: no outline, no
   "current" badge and no heavier title repeat it. Keyboard focus
   has its own full-strength outline, including on the selected row. Resting rows
   stay unboxed, and provider marks keep their individual hover targets.
@@ -1254,22 +1314,27 @@ The sidebar is quiet infrastructure.
   for the currently running session treatment already defined above.
 - Sidebar width and collapsed state should persist per workspace/window when practical.
 
-### Status Row
+### Context Row
 
-The status row under the composer is a readout, not a toolbar.
+The foot of the composer's frame, under the input card (`ui/status_bar.rs`): where the work runs on
+the left, what it is using on the right. One 44px row, on the new-task page and in a session.
 
-- It carries live state only: where the workspace is, which branch it is on, and how much
-  context is left. Anything that restates a control sitting a few pixels above it belongs
-  to that control, not here.
+- Left: project (new-task page only, since a session's is fixed and the top bar names it), branch,
+  Work in. Remote work shows the host. All are 28px pickers. Menus open upward, and downward on the
+  new-task page when the window is tall enough for its text size.
+- Right: the quota on the new-task page, where there is no context to measure; the context meter in a
+  session, joined by the quota once 75% of its window is used.
+- It carries live state only. Anything that restates a control a few pixels above it belongs to
+  that control, not here.
 - **Ahead/behind counts appear only when they are non-zero.** `↑0 ↓0` is a row of arrows
   that says nothing; a clean branch shows its name alone.
 - **Send hints appear only while a run is in flight.** Idle they restate the send button —
   a hint the user already acted on is instruction, not information. Running they carry the
   one thing the button cannot say: which chord steers the live turn and which queues a
   follow-up.
-- **The MCP chip appears only when a server needs attention.** A fully connected fleet is
-  the steady state, and the steady state earns no pixels. Its label names the counts, so
-  colour is never the only signal.
+- **MCP state lives in the top bar**, as `MCP 5/5` with a dot. Its label names the counts, so colour is
+  never the only signal. It opens the usage popover, which holds a pane each for quota and MCP. With no
+  server configured the pill shows the quota.
 - **The "Work in" chip is always present in a session inside a repository.** It is not a readout of the default:
   it is the control that decides where the next task runs, and its rows include the places — a
   linked worktree, a new one, an existing folder, a remote branch, or a clone — that have no other
@@ -1280,11 +1345,6 @@ The status row under the composer is a readout, not a toolbar.
   there; a running session is parked, and an idle session's transcript remains on disk. Creating a worktree opens a dialog. See
   `the_work_in_chip_is_absent_outside_a_repository` and
   `the_chip_names_the_project_at_the_main_checkout`.
-- **On the new-task page both status controls stand down.** The composer's context header already
-  provides folder, branch and working-directory controls, so the status row does not duplicate
-  them. The session status row takes those roles back after the dock. See
-  `the_folder_row_is_the_only_folder_control_on_the_page` and
-  `the_branch_and_working_directory_share_the_composer_header`.
 - Workspace and branch chips yield before the row can crowd; the context indicator holds
   the right edge.
 
@@ -1332,10 +1392,8 @@ under a name; applying one restores that snapshot, and later edits never rewrite
 it. A named layout is the user's own, so applying one leaves the custom slot
 alone. Eight at most — past that the menu stops being a menu.
 
-**The window has a floor.** Below 880px the sidebar yields whatever the toggle
-says, because a cramped column beside a cramped transcript is worse than a
-transcript with ⌘⇧B to bring the list back. The window's own minimum is 960px,
-so this rarely engages; see §Yield Order for the full sequence and what ships.
+**The window has a floor.** It is 720×640. A preset opens panels; the window's width decides how they
+are shown. See §Yield Order.
 
 Sizes, open panels, sidebar visibility and collapsed workspace groups all land in
 the same store a drag writes to, so a preset — and a hand-built layout — survive a
@@ -1462,7 +1520,7 @@ them per component. A control that already carries its resting look takes
 | Disclosure | chevron, expandable section | `Interaction` | the chevron turns a quarter turn (`helpers::disclosure_chevron`); the section's height snaps. In the transcript the opened content fades in on the chevron's own clock (`fold_arrival`), and a "show more" fold fades only the lines it adds; closing is immediate | rotation completes instantly, content and height land at once |
 | Copy confirmation | transcript copy controls | `Interaction` | the copy glyph and the check cross-fade in one fixed slot (`copy_confirm_icon`) | the glyph swaps at once |
 | Picker caret | chip, dropdown trigger | `Interaction` | the trailing caret points down at rest and turns a half turn to point up while the menu is open (`helpers::dropdown_chevron`); the menu opens below the trigger | rotation completes instantly |
-| Switch | settings toggle (`helpers::switch`) | `Interaction` | the knob travels 18px (the track's inner span) and the track crossfades `surface_elevated` → `accent` | the knob jumps |
+| Switch | settings toggle (`ui::switch`) | `Travel` | the knob slides 12px and the track crossfades from `border_control` to `accent` | the knob jumps |
 | Menu / popover open | anchored card, context menu | `Interaction` + travel | fade plus a 6px travel out of the anchor edge, as one card; `anchored_popover_at` (a context menu at the pointer) fades only, because it has no edge | the card appears at once |
 | Dialog open | modal card | `Layout` | the card fades in over the scrim; it cannot scale for the reason below | the card appears at once |
 | Page open | Files, Git, Usage, Worktrees, the expanded terminal, a Settings section | `Layout` | only the page's content fades, in place, over the card's own canvas (`motion::arrive`); the card, its gutter and the nav beside it never move | the page is painted opaque at once |
@@ -1486,7 +1544,7 @@ down.
 A **dock tab switch** is deliberately still instant. It swaps between transcripts (Review's
 diff and a delegated child's), and the transcript is exempt from every entry animation.
 | Send morph | composer submit | `Travel` (state) + `Interaction` (hover) | while idle, the disabled square grows into a labelled Send button when a draft becomes sendable and folds back when cleared; width and label share a retargetable transition. While a turn runs, Stop occupies the empty slot and a draft exposes the named send lanes | the end state is drawn immediately |
-| Composer dock | first send from the new-task page | `Travel` | the composer leaves the page's centered column for the session's: the space below it closes, the column widens 800 → 960, the folder row collapses, and the transcript's ink fades in, all on one clock (`new_task::settle`) | the session frame is painted on the frame of the send |
+| Composer dock | first send from the new-task page | `Travel` | the composer leaves the page's centered column for the session's: the space below it closes, the column widens from 800px to the panel, the project picker folds away, and the transcript's ink fades in, all on one clock (`new_task::settle`) | the session frame is painted on the frame of the send |
 
 Four rules hold across the table:
 
@@ -1747,23 +1805,25 @@ The composer is a primary work surface.
 - **The new-task page is the same composer in the middle of the page.** There is no second
   composer and no second page template: the chat column with an empty transcript centers the
   column it already owns, at `new_task::COMPOSER_MAX_W` (800px, still narrowing with the
-  window) instead of the session's 960. It is centered by *weight*, not measurement — the
+  window) instead of the session's, which fills the panel. It is centered by *weight*, not measurement — the
   transcript's slot above takes 44 % of the free space and a spacer below takes the rest —
   because the composer's height moves with its content and the UI scale. Nothing is drawn
   above it: no headline, mark, or card. The field and its context explain the task.
-- **The context header shares the composer surface.** A hairline separates it from the input.
-  The folder and branch controls sit together on the left; the working-directory control sits
-  at the right when a repository is available. The folder chip shows the folder name, project
-  mark or folder glyph, and caret; its tooltip and picker expose the full path. It remains a
-  keyboard button: Tab reaches it, Enter/Space opens the picker, and Escape returns focus. The
-  branch and working-directory controls reuse the session's existing pickers. The status row
-  waits for the dock to finish before taking the controls back, so they are not duplicated
-  mid-transition. The composer border remains a quiet hairline while its input is focused;
-  the caret indicates text focus. The empty footer leaves out the
-  context meter until real usage exists rather than decorating a task with a zero-valued ring.
+- **An input card on a frame.** The frame is the canvas with a quiet edge; the input card on it is
+  `composer_fill` with a `border_strong` edge and the card shadow, and covers the frame's outline so the
+  two draw one silhouette. The context row is the frame's foot. The cards stacked above the
+  composer take the frame's fill, so together they read as one panel.
+- **A conversation fills its panel.** Messages, cards and the composer share one width,
+  `transcript_view::conversation_width`: the panel less 20px a side, or less the navigation rail's gutter
+  on both sides once there is room for it. Never give the composer a width of its own.
+- **One toolbar line.** Add, access, workflow, then model, thinking and a 32px round Send. On a narrow
+  column access and workflow show their icons alone; only when that still cannot fit does the
+  send half wrap.
+- The project picker is a keyboard button: Tab reaches it, Enter/Space opens the picker, and Escape
+  returns focus. The edges stay steady while the input is focused; the caret indicates text focus.
 - **The first send docks it.** One `Motion::Travel` (260ms) carries the composer from the page's
   centered column into the session's: the gap below it eases to nothing, the column widens from
-  800 to 960, the folder row collapses, and the transcript's ink fades in. All four read the same
+  800px to the panel, the project picker folds away, and the transcript's ink fades in. All four read the same
   role and easing, from `new_task::settle`, so the page cannot arrive in pieces. The slide uses a
   gentle cubic ease-out and starts on the first visible frame, rather than expiring before paint.
   Reduce Motion paints the session frame on the frame of the send. A session resumed from the sidebar
@@ -1851,6 +1911,8 @@ The editor is a primary workspace.
 Diffs prioritize comprehension.
 
 - Added/removed content is differentiated by semantic treatment and non-color cues.
+- In Orbit and Orbit Light one wash runs the whole line, gutter included. Other palettes keep
+  a lighter gutter.
 - File-level metadata remains compact.
 - Actions are contextual.
 - Line numbers and code remain the strongest visual anchors.
@@ -1971,10 +2033,10 @@ accounts for:
 
 - default (`Rest`)
 - hover (`Hover`)
-- focus — a 2px `focus_ring` edge on keyboard focus only
+- focus — a `focus_ring` ring on keyboard focus only
 - active/pressed (`Pressed`)
 - selected (`Selected`)
-- disabled (`Disabled` — non-interactive, not faded)
+- disabled (the same control at 64%, non-interactive)
 - loading (the spinner/shimmer roles; must not shift layout when it resolves)
 - error (semantic role **and** a word or icon)
 - destructive (separated from the primary action; never the default focus)
@@ -2090,7 +2152,7 @@ frames       shared component shells          app/helpers.rs
   `DynamicSpacing::Base08.px(&theme)`, `panel::RADIUS.px(&theme)`,
   `InteractionState::Hover.fill(&theme)`, `Motion::Interaction.duration(&theme)`.
 - **`frames`** are the shared shells: `button_frame`, `icon_button_frame`,
-  `input_field_frame`, `context_menu_surface`, `segmented_segment`, `empty_state`.
+  `input_field_frame`, `context_menu_surface`, `modal_footer`, `empty_state`.
   A new surface composes these; it does not re-derive their geometry.
 
 ### Palettes
@@ -2127,19 +2189,22 @@ them.
 
 | Role | Value | Token |
 | -- | -- | -- |
-| Control radius | 6px compact / 8px standard | `button::radius(size)` |
-| Input radius | 8px | `input::RADIUS` |
+| Control radius | 6px compact / 10px standard | `button::radius(size)` |
+| Input radius | 10px | `input::RADIUS` |
 | Chat composer radius | fixed 16px | `input::composer_radius` |
-| Panel radius | 12px | `panel::RADIUS` |
+| Card and panel radius | 14px | `panel::RADIUS` |
+| Menu / popover radius | 16px | `ElevationIndex::ElevatedSurface` |
 | Modal radius | 16px | `modal::radius` |
-| Row / menu-entry radius | 6px | `list_item::RADIUS` |
-| Badge radius | Full | `Badge` capsule |
-| Control heights | 16 / 18 / 22 / 28 / 32px | `ButtonSize` |
+| Row / menu-entry radius | 8px | `list_item::RADIUS` |
+| Badge radius | 4px | `Badge` |
+| Menu entry | 28px | `context_menu::entry_height` |
+| Pointer target | 24px or more | `ButtonSize::target_spill` |
+| Control heights | 16 / 18 / 24 / 28 / 32px | `ButtonSize` |
 | Icons | Hugeicons Stroke Rounded (1.5px stroke) for standard controls; 16px; 14px for chevrons and compact buttons, 12px for status marks | `IconSize`, or `ButtonSize::icon_size` inside a button |
-| Type | 11 / 12 / 14 / 16px | `TextSize` |
+| Type | 11 / 12 / 13 / 14 / 16px | `TextSize` |
 | Spacing | 1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48px | `DynamicSpacing` |
 | Separators | 1px | `BORDER_WIDTH` |
-| Focus ring | none painted | the 1px edge stays reserved, transparent |
+| Focus ring | 3px outside, or 2px inside | `focus_ring_outside`, `focus_ring_reserved` |
 | Motion | 150 / 200 / 260ms | `Motion` |
 
 ### Verification
@@ -2162,7 +2227,7 @@ these tests, which run over every shipped palette:
   `a_disclosure_measures_at_the_current_width`, `travel_moves_a_card_never_a_row`,
   `popovers_enter_through_the_chokepoint`.
 - Geometry — `default_settings_resolve_to_zeds_default_pixels`,
-  `elevation_shadows_match_zed`.
+  `elevation_shadows_separate_floating_surfaces`.
 
 `scripts/check_motion.py` enforces the two negative rules mechanically: no animation
 types its own duration, and no file outside `theme/tokens.rs` calls `.nominal()`.

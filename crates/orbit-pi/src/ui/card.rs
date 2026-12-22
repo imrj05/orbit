@@ -10,7 +10,7 @@ use gpui::{div, prelude::*, AnyElement, FontWeight, IntoElement, SharedString};
 use crate::theme::tokens::{DynamicSpacing, TextSize};
 use crate::theme::Theme;
 use crate::ui::style::surface::SurfaceExt;
-use crate::ui::style::text::{num_font, section_label};
+use crate::ui::style::text::num_font;
 use crate::ui::text::EllipsizedLine;
 
 /// A card with a padded content area, for a section inside a page.
@@ -125,7 +125,14 @@ pub(crate) fn stat_tile(
         .flex()
         .flex_col()
         .gap(DynamicSpacing::Base02.px(theme))
-        .child(section_label(label.as_ref(), theme))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_size(TextSize::Small.px(theme))
+                .text_color(theme.text_muted)
+                .child(EllipsizedLine::new(label.as_ref().to_owned())),
+        )
         .child(
             div()
                 .min_w_0()
@@ -140,7 +147,7 @@ pub(crate) fn stat_tile(
             div()
                 .min_w_0()
                 .overflow_hidden()
-                .text_size(TextSize::XSmall.px(theme))
+                .text_size(TextSize::Small.px(theme))
                 .text_color(theme.text_muted)
                 .child(EllipsizedLine::new(detail))
         }))

@@ -6,8 +6,8 @@
 //! light and which dark palette to use, and optionally follows the system
 //! appearance. Every palette — the Orbit family, Flexoki and the near-black
 //! Operational pair — belongs to one design system: they differ in colour,
-//! never in geometry. The UI face is Zed's bundled IBM Plex Sans
-//! (`.ZedSans`); code surfaces use Zed's Lilex (`.ZedMono`).
+//! never in geometry. The UI face is the bundled Inter; code
+//! surfaces use Zed's Lilex (`.ZedMono`).
 
 use std::path::PathBuf;
 use std::sync::RwLock;
@@ -335,13 +335,6 @@ impl Default for SurfaceTreatment {
 /// (`hairline_subtle` ≥ 1.06 against every surface) holds in place.
 const SEAM_SHARE: f32 = 0.78;
 
-/// The one strength a tinted tile washes its glyph's hue at
-/// ([`Theme::tile_wash`]): enough to read as the mark's colour on the rail,
-/// quiet enough that the glyph on it keeps 3:1 in every palette. The tightest
-/// case is the `accent` project tint on Orbit Azure (3.03:1 at this strength;
-/// 0.12 already drops it under the floor).
-pub(crate) const TILE_WASH_ALPHA: f32 = 0.10;
-
 /// Semantic palette. Copy so list closures and hover styles can capture it
 /// without a lifetime.
 ///
@@ -460,6 +453,17 @@ pub struct Theme {
 }
 
 impl Global for Theme {}
+
+/// What a badge, a notice or a status mark reports. The word or the icon
+/// carries the meaning; the tone only backs it up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tone {
+    Neutral,
+    Accent,
+    Success,
+    Warning,
+    Error,
+}
 
 /// Interface language for the workbench chrome. Re-exported from
 /// [`crate::i18n`] so every persisted pref reads as a locale id while the
@@ -718,20 +722,20 @@ impl UiPrefs {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::for_id(ThemeId::OrbitAzure)
+        Self::for_id(ThemeId::Orbit)
     }
 }
 
 /// Current UI / code font families. Stored as statics (readable without an
 /// app handle) so transcript helpers, which don't carry `cx`, can look them
 /// up — keeping [`Theme`] itself `Copy`. Persisted to `~/.orbit-pi/fonts.json`.
-static UI_FONT_FAMILY: RwLock<SharedString> = RwLock::new(SharedString::new_static(".ZedSans"));
+static UI_FONT_FAMILY: RwLock<SharedString> = RwLock::new(SharedString::new_static("Inter"));
 static CODE_FONT_FAMILY: RwLock<SharedString> = RwLock::new(SharedString::new_static(".ZedMono"));
 
 /// The persisted font-families payload.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FontPrefs {
-    /// UI face family (`.ZedSans` → bundled IBM Plex Sans by default).
+    /// UI face family (bundled Inter by default).
     pub ui_font_family: SharedString,
     /// Code/monospace face family (`.ZedMono` → bundled Lilex by default).
     pub code_font_family: SharedString,
@@ -740,7 +744,7 @@ pub struct FontPrefs {
 impl Default for FontPrefs {
     fn default() -> Self {
         Self {
-            ui_font_family: ".ZedSans".into(),
+            ui_font_family: "Inter".into(),
             code_font_family: ".ZedMono".into(),
         }
     }
@@ -863,63 +867,59 @@ struct Palette {
     syn_operator: u32,
 }
 
-/// Orbit dark: a mid-graphite window with the workspace card set darker into
-/// it. The canvas and the bare sidebar are `#232325` and the card is
-/// `#18181A`, eleven levels apart, so the card reads as a recessed well rather
-/// than a slab on black; the composer and nested wells sit between the two
-/// (`#1D1D1F`), and the card's outline is a hair lighter than both. Ink is
-/// quieter than near-white so the chrome recedes and the work leads: body
-/// `#EDEDEF`, a dimmer secondary for the sidebar, a muted level for metadata.
-/// The ember interaction accent stays, rationed to selection, focus, the
-/// caret, links and the active series (still `#E2795B`, 5.3:1 on the new
-/// canvas); text selection is an ember-tinted wash, success a
-/// muted workbench green, error leans rose so it never reads as the accent,
-/// and primary buttons are white with dark ink. Orbit Azure carries the blue
-/// design.
+/// Orbit dark: neutral greys with no undertone. The window and sidebar are
+/// `#111111`, content sits on `#161616`, cards on `#1B1B1B` and menus on
+/// `#1E1E1E`. Controls and primary buttons are neutral; blue is kept for links
+/// and running work.
+///
+/// Hover, press and the two borders are translucent in the resolved theme
+/// ([`Theme::with_ink_states`]). The values here are those inks flattened on
+/// `elevated`, the lightest plane they are painted over, so the contrast tests
+/// measure the hardest case. `elevated` and `error` are a shade lighter than
+/// the design file: menus have to step off cards, and red words have to hold
+/// 4.5:1 on a pressed row.
 const ORBIT: Palette = Palette {
-    background: 0x232325,
-    surface: 0x18181A,
-    surface_secondary: 0x1D1D1F,
-    elevated: 0x262628,
-    hover: 0x2D2D30,
-    active: 0x353538,
-    selection: 0x523E35,
-    selection_fg: 0xF2F2F3,
-    border: 0x303033,
-    border_subtle: 0x2C2C2F,
-    text: 0xEDEDEF,
-    text_secondary: 0xC2C1C6,
-    text_muted: 0xA5A4A9,
-    text_disabled: 0x5E5E63,
-    success: 0x5BB585,
-    error: 0xEC7B8F,
-    error_hover: 0xF290A2,
-    error_fg: 0x17181C,
-    accent: 0xE2795B,
-    accent_hover: 0xEC8B72,
-    accent_pressed: 0xD9634A,
-    accent_fg: 0x17181C,
-    // Lifted from the accent so links still read 4.5:1 on the selection
-    // wash, which itself has to clear 1.55:1 on the lighter canvas.
-    accent_text: 0xEE9A83,
-    focus_ring: 0xF5F5F6,
-    action: 0xF2F2F3,
-    action_hover: 0xFFFFFF,
-    action_pressed: 0xE0E0E3,
-    action_fg: 0x0E0E10,
-    warning: 0xE4BA74,
-    info: 0x7CA5E6,
-    assistant_text: 0xE6E6E8,
-    code_bg: 0x141416,
-    code_text: 0xE6E6E8,
-    syn_string: 0x5BB585,
-    syn_number: 0xE4BA74,
-    syn_function: 0xF2F2F3,
-    syn_type: 0xF2F2F3,
-    syn_comment: 0xA8A7AC,
-    syn_literal: 0xE2795B,
-    syn_meta: 0xEC7B8F,
-    syn_operator: 0x98979C,
+    background: 0x111111,
+    surface: 0x161616,
+    surface_secondary: 0x1B1B1B,
+    elevated: 0x1E1E1E,
+    hover: 0x272727,
+    active: 0x323232,
+    selection: 0x1C3760,
+    selection_fg: 0xF5F5F5,
+    border: 0x2B2B2B,
+    border_subtle: 0x292929,
+    text: 0xF5F5F5,
+    text_secondary: 0xC8C8C8,
+    text_muted: 0x9A9A9A,
+    text_disabled: 0x636363,
+    success: 0x00D492,
+    error: 0xFF6C6F,
+    error_hover: 0xFF8A8C,
+    error_fg: 0x161616,
+    accent: 0xF5F5F5,
+    accent_hover: 0xDFDFDF,
+    accent_pressed: 0xD4D4D4,
+    accent_fg: 0x262626,
+    accent_text: 0x50A2FF,
+    focus_ring: 0x737373,
+    action: 0xF5F5F5,
+    action_hover: 0xDFDFDF,
+    action_pressed: 0xD4D4D4,
+    action_fg: 0x262626,
+    warning: 0xFFB900,
+    info: 0x50A2FF,
+    assistant_text: 0xF5F5F5,
+    code_bg: 0x1B1B1B,
+    code_text: 0xF5F5F5,
+    syn_string: 0x8CC8A8,
+    syn_number: 0xE0B072,
+    syn_function: 0xF5F5F5,
+    syn_type: 0xF5F5F5,
+    syn_comment: 0x9A9A9A,
+    syn_literal: 0xE0B072,
+    syn_meta: 0xC3A6F0,
+    syn_operator: 0xC8C8C8,
 };
 
 /// Orbit Darker ("Premium Graphite"): a deeper cut of Orbit — near-black
@@ -1173,54 +1173,52 @@ const ORBIT_AZURE_LIGHT: Palette = Palette {
     syn_operator: 0x5F5F5F,
 };
 
-/// Orbit Light: the ember accent on a cool, near-white canvas. Panels and the
-/// composer are white and lift off the canvas; wells, chips and menus step
-/// down from it in even, visible grey steps. Ink is near-black with a clearly
-/// separate secondary and muted level, primary buttons are near-black with
-/// white ink, and info is a clear blue that never competes with the ember.
-/// Orbit Azure Light carries the blue design.
+/// Orbit light: a `#FAFAFA` window under white content, cards and menus, which
+/// separate by hairline rather than by fill. Flattened states follow [`ORBIT`],
+/// measured on the darker `background`. Muted ink and success are a shade
+/// darker than the design file so they hold 4.5:1 on a pressed row.
 const ORBIT_LIGHT: Palette = Palette {
-    background: 0xF2F2F4,
+    background: 0xFAFAFA,
     surface: 0xFFFFFF,
-    surface_secondary: 0xF7F6F9,
-    elevated: 0xEDEDF0,
-    hover: 0xE6E6E9,
-    active: 0xDFDFE2,
-    selection: 0xF4DBD2,
-    selection_fg: 0x111113,
-    border: 0xDCDCE0,
-    border_subtle: 0xE4E4E7,
-    text: 0x111113,
-    text_secondary: 0x424246,
-    text_muted: 0x636267,
-    text_disabled: 0xA6A6AB,
-    success: 0x2A7F5E,
-    error: 0xB93A35,
-    error_hover: 0xA3302C,
+    surface_secondary: 0xFFFFFF,
+    elevated: 0xFFFFFF,
+    hover: 0xF0F0F0,
+    active: 0xE6E6E6,
+    selection: 0xDBE7FF,
+    selection_fg: 0x262626,
+    border: 0xE6E6E6,
+    border_subtle: 0xEBEBEB,
+    text: 0x262626,
+    text_secondary: 0x515151,
+    text_muted: 0x666666,
+    text_disabled: 0xA3A3A3,
+    success: 0x00734F,
+    error: 0xC10007,
+    error_hover: 0xA80006,
     error_fg: 0xFFFFFF,
-    accent: 0xB55035,
-    accent_hover: 0xA8482B,
-    accent_pressed: 0x8F3A22,
-    accent_fg: 0xFFFFFF,
-    accent_text: 0xA4462C,
-    focus_ring: 0x111113,
-    action: 0x111113,
-    action_hover: 0x2B2B2F,
-    action_pressed: 0x000000,
-    action_fg: 0xFFFFFF,
-    warning: 0x86650F,
-    info: 0x2F5BD6,
-    assistant_text: 0x111113,
-    code_bg: 0xF4F4F6,
-    code_text: 0x111113,
-    syn_string: 0x2A7F5E,
-    syn_number: 0x99631E,
-    syn_function: 0x111113,
-    syn_type: 0x111113,
-    syn_comment: 0x636267,
-    syn_literal: 0xB55035,
-    syn_meta: 0xC3433B,
-    syn_operator: 0x6A6A6F,
+    accent: 0x262626,
+    accent_hover: 0x3C3C3C,
+    accent_pressed: 0x474747,
+    accent_fg: 0xFAFAFA,
+    accent_text: 0x1447E6,
+    focus_ring: 0x8A8A8A,
+    action: 0x262626,
+    action_hover: 0x3C3C3C,
+    action_pressed: 0x474747,
+    action_fg: 0xFAFAFA,
+    warning: 0xA84500,
+    info: 0x1447E6,
+    assistant_text: 0x262626,
+    code_bg: 0xFAFAFA,
+    code_text: 0x262626,
+    syn_string: 0x1F6A45,
+    syn_number: 0x7F5206,
+    syn_function: 0x262626,
+    syn_type: 0x262626,
+    syn_comment: 0x666666,
+    syn_literal: 0x7F5206,
+    syn_meta: 0x6B3FB8,
+    syn_operator: 0x515151,
 };
 
 /// Orbit Paper: a cooler, neutral paper canvas in the Orbit grammar — a light
@@ -1614,17 +1612,207 @@ impl Theme {
     }
 
     pub fn for_id(id: ThemeId) -> Self {
-        Self::build(id.appearance(), UiPrefs::default(), id, palette(id))
+        Self::build(id.appearance(), UiPrefs::default(), id, palette(id)).with_ink_states()
+    }
+
+    /// Whether this palette's states and borders are ink at low alpha rather
+    /// than solid steps, so one value works on any surface.
+    pub(crate) fn has_ink_states(&self) -> bool {
+        matches!(self.theme_id, ThemeId::Orbit | ThemeId::OrbitLight)
+    }
+
+    /// Give the Orbit pair its translucent states and borders. Every other
+    /// palette keeps the solid steps it was tuned with.
+    fn with_ink_states(mut self) -> Self {
+        if !self.has_ink_states() {
+            return self;
+        }
+        let dark = self.mode == ThemeMode::Dark;
+        let ink = |alpha| hsla(0., 0., if dark { 1. } else { 0. }, alpha);
+        let (hover, selected, pressed) = if dark { (0.04, 0.07, 0.09) } else { (0.04, 0.06, 0.08) };
+        let (subtle, border, strong) = if dark { (0.05, 0.06, 0.08) } else { (0.06, 0.08, 0.10) };
+        self.surface_hover = ink(hover);
+        self.surface_selected = ink(selected);
+        self.surface_active = ink(pressed);
+        self.border_subtle = ink(subtle);
+        self.border = ink(border);
+        self.border_strong = ink(strong);
+        // The seam is `overlay_strong` at `SEAM_SHARE`, which lands on `border`.
+        self.overlay = ink(subtle);
+        self.overlay_strong = ink(border / SEAM_SHARE);
+        self
+    }
+
+    /// The face of a control that carries one: a secondary button, a field, a
+    /// select. In the Orbit pair it is a faint lift of the surface under it;
+    /// every other palette uses its raised step.
+    pub(crate) fn control(self) -> Hsla {
+        self.pair(hsla(0., 0., 1., 0.027), hsla(0., 0., 1., 1.))
+            .map_or_else(|| self.control_face(self.surface_elevated), |face| self.control_face(face))
+    }
+
+    /// [`Self::control`] under the pointer.
+    pub(crate) fn control_hover(self) -> Hsla {
+        match self.pair(hsla(0., 0., 1., 0.05), hex(0xFAFAFA)) {
+            Some(face) if !self.controls_on_glass() => face,
+            _ => self.hover_wash(),
+        }
+    }
+
+    /// [`Self::control`] held down, or with its list open.
+    pub(crate) fn control_pressed(self) -> Hsla {
+        match self.pair(hsla(0., 0., 1., 0.07), hex(0xF5F5F5)) {
+            Some(face) if !self.controls_on_glass() => face,
+            _ => self.pressed_wash(),
+        }
+    }
+
+    /// The edge of a control that is only an edge when off: a checkbox, a
+    /// radio, a switch's track. It clears 3:1 on the surfaces they sit on.
+    pub(crate) fn border_control(self) -> Hsla {
+        self.pair(hex(0x6F6F6F), hex(0x8F8F8F))
+            .unwrap_or(self.text_muted)
+    }
+
+    /// The chosen option of a segmented control, on its `hover_wash` track.
+    pub(crate) fn segment(self) -> Hsla {
+        match self.pair(hsla(0., 0., 1., 0.08), hsla(0., 0., 1., 1.)) {
+            Some(fill) if !self.controls_on_glass() => fill,
+            _ => self.pressed_wash(),
+        }
+    }
+
+    /// The solid fill of the action that confirms something irreversible.
+    pub(crate) fn danger(self) -> Hsla {
+        if self.has_ink_states() { hex(0xE2202B) } else { self.error }
+    }
+
+    pub(crate) fn danger_hover(self) -> Hsla {
+        self.pair(hex(0xCD1E28), hex(0xCC1B25))
+            .unwrap_or_else(|| self.away_from_danger_fg(0.08))
+    }
+
+    pub(crate) fn danger_pressed(self) -> Hsla {
+        self.pair(hex(0xC31E27), hex(0xB3161F))
+            .unwrap_or_else(|| self.away_from_danger_fg(0.14))
+    }
+
+    /// A step of `error` that adds contrast under its label, not one that
+    /// spends it: some palettes start close to the floor.
+    fn away_from_danger_fg(self, amount: f32) -> Hsla {
+        let end = if self.danger_fg().l > self.error.l { 0. } else { 1. };
+        self.error.blend(hsla(0., 0., end, amount))
+    }
+
+    /// Ink on [`Self::danger`]. A palette tunes `error` to be read as text, so
+    /// what reads on top of it is whichever of its own ends is further away.
+    pub(crate) fn danger_fg(self) -> Hsla {
+        if self.has_ink_states() {
+            return hsla(0., 0., 1., 1.);
+        }
+        [self.error_fg, self.background, self.text_primary]
+            .into_iter()
+            .max_by(|a, b| {
+                appearance::contrast(*a, self.error)
+                    .total_cmp(&appearance::contrast(*b, self.error))
+            })
+            .unwrap_or(self.error_fg)
+    }
+
+    /// `dark` or `light` in the Orbit pair, nothing in the other palettes.
+    fn pair(self, dark: Hsla, light: Hsla) -> Option<Hsla> {
+        self.has_ink_states().then_some(match self.mode {
+            ThemeMode::Dark => dark,
+            ThemeMode::Light => light,
+        })
+    }
+
+    /// A status's ink: the label and the mark.
+    pub(crate) fn tone_ink(self, tone: Tone) -> Hsla {
+        match tone {
+            Tone::Neutral => self.text_secondary,
+            Tone::Accent => self.accent_text,
+            Tone::Success => self.success,
+            Tone::Warning => self.warning,
+            Tone::Error => self.error,
+        }
+    }
+
+    /// The hue a status tints a surface with. The Orbit pair tints with a more
+    /// saturated step than its ink; the other palettes use the ink itself.
+    fn tone_tint(self, tone: Tone) -> Hsla {
+        let tint = match tone {
+            Tone::Neutral => return self.text_primary,
+            Tone::Accent => 0x2B7FFF,
+            Tone::Success => 0x00BC7D,
+            Tone::Warning => 0xFE9A00,
+            Tone::Error if self.mode == ThemeMode::Dark => 0xFB414A,
+            Tone::Error => 0xFB2C36,
+        };
+        if self.has_ink_states() { hex(tint) } else { self.tone_ink(tone) }
+    }
+
+    /// The tint behind a badge, or a quiet destructive button under the pointer.
+    pub(crate) fn tone_wash(self, tone: Tone) -> Hsla {
+        if tone == Tone::Neutral {
+            return self.hover_wash();
+        }
+        let alpha = match (self.has_ink_states(), self.mode) {
+            (true, ThemeMode::Dark) => 0.16,
+            (true, ThemeMode::Light) => 0.08,
+            (false, _) => 0.10,
+        };
+        self.tone_tint(tone).opacity(alpha)
+    }
+
+    /// The fainter tint behind a whole notice, where the text on top is body ink.
+    pub(crate) fn tone_faint(self, tone: Tone) -> Hsla {
+        if tone == Tone::Neutral {
+            return self.control();
+        }
+        self.tone_tint(tone).opacity(match self.mode {
+            ThemeMode::Dark => 0.06,
+            ThemeMode::Light => 0.04,
+        })
+    }
+
+    /// The edge of a tinted notice or an invalid field.
+    pub(crate) fn tone_border(self, tone: Tone) -> Hsla {
+        match tone {
+            Tone::Neutral => self.hairline(),
+            Tone::Error => self.tone_tint(tone).opacity(0.36),
+            _ => self.tone_tint(tone).opacity(0.32),
+        }
+    }
+
+    /// A control's edge: a contact shadow and the inner line that catches light.
+    pub(crate) fn control_shadow(self) -> Vec<BoxShadow> {
+        self.card_shadow()
+    }
+
+    /// [`Self::control_shadow`] for a filled action, whose inner line is
+    /// light in both modes.
+    pub(crate) fn action_shadow(self) -> Vec<BoxShadow> {
+        vec![
+            crate::theme::tokens::drop_shadow(1., 2., 0.05),
+            BoxShadow {
+                inset: true,
+                color: hsla(0., 0., 1., 0.16),
+                offset: gpui::point(px(0.), px(1.)),
+                blur_radius: px(0.),
+                spread_radius: px(0.),
+            },
+        ]
     }
 
     #[cfg(test)]
     pub fn dark() -> Self {
-        Self::for_id(ThemeId::OrbitAzure)
+        Self::for_id(ThemeId::Orbit)
     }
 
     #[cfg(test)]
     pub fn light() -> Self {
-        Self::for_id(ThemeId::OrbitAzureLight)
+        Self::for_id(ThemeId::OrbitLight)
     }
 
     /// Keep the current UI customization across a palette switch.
@@ -1704,16 +1892,6 @@ impl Theme {
         self.for_page().card_fill(base)
     }
 
-    /// A lifted top-bar chip's gradient stops (top, bottom) — hovered, or its
-    /// surface open; chips rest ghost: `overlay_strong`, denser at the top
-    /// edge and eased off at the bottom, so it catches light like a meter.
-    pub fn header_chip_lift(self) -> (Hsla, Hsla) {
-        (
-            self.overlay_strong.opacity(self.overlay_strong.a * 1.15),
-            self.overlay_strong.opacity(self.overlay_strong.a * 0.85),
-        )
-    }
-
     /// The composer uses the floating material, with an opaque fallback when
     /// backdrop blur is unavailable or reduced transparency is requested.
     ///
@@ -1725,6 +1903,14 @@ impl Theme {
     pub fn composer_fill(self) -> Hsla {
         self.on_page_glass_fill(self.surface_secondary)
             .unwrap_or_else(|| self.inspector_fill(self.surface_secondary))
+    }
+
+    /// The composer's frame, one step under its input card: the canvas, by the
+    /// same material rule as [`Self::composer_fill`]. The cards stacked above
+    /// the composer share it, so together they read as one panel.
+    pub fn composer_frame_fill(self) -> Hsla {
+        self.on_page_glass_fill(self.background)
+            .unwrap_or_else(|| self.inspector_fill(self.background))
     }
 
     // ── Inspector glass ────────────────────────────────────────────────
@@ -1877,7 +2063,7 @@ impl Theme {
 
     /// Whether a control here sits on something that shows through: the
     /// wallpaper, or a frosted floating layer ([`Self::for_floating`]).
-    fn controls_on_glass(self) -> bool {
+    pub(crate) fn controls_on_glass(self) -> bool {
         self.wallpaper.active || self.wallpaper.floating
     }
 
@@ -1965,20 +2151,11 @@ impl Theme {
     /// The open session relies on fill alone. On dark, opaque sidebars move
     /// one third of the remaining neutral step toward press.
     pub(crate) fn session_wash(self) -> Hsla {
-        if self.mode == ThemeMode::Dark && !self.controls_on_glass() {
+        if self.mode == ThemeMode::Dark && !self.controls_on_glass() && !self.has_ink_states() {
             self.surface_selected.blend(self.surface_active.opacity(1. / 3.))
         } else {
             self.selected_wash()
         }
-    }
-
-    /// The face of a tinted tile: a small square that carries a glyph in
-    /// `ink` (a sidebar project mark, the New session tile). It is the glyph's
-    /// own hue at one named strength, [`TILE_WASH_ALPHA`], so the tile reads as
-    /// the mark's colour without a second colour of its own, and every palette
-    /// keeps the glyph at 3:1 or better on it (`tile_wash_keeps_its_glyph`).
-    pub(crate) fn tile_wash(self, ink: Hsla) -> Hsla {
-        ink.opacity(TILE_WASH_ALPHA)
     }
 
     /// The face of a control that carries one (a Secondary, Outline or Danger
@@ -2006,14 +2183,6 @@ impl Theme {
         } else {
             face
         }
-    }
-
-    /// Hover on a control with its own face ([`Self::control_face`]). On an
-    /// opaque surface it is the palette's `surface_hover` step. On glass the
-    /// face is already an ink wash, so hover is the next wash up
-    /// ([`Self::hover_wash`]): translucent, one visible step above rest.
-    pub fn face_hover(self, _face: Hsla) -> Hsla {
-        self.hover_wash()
     }
 
     /// The held (pressed, open) wash on glass: `overlay_strong`'s
@@ -2196,19 +2365,20 @@ impl Theme {
     /// Number of distinct categorical data colors before the palette repeats.
     pub const DATA_COLOR_COUNT: usize = 12;
 
-    /// Curated categorical data ink, not action or status. Adjacent slots move
-    /// roughly a wheel-step apart, so neighboring models separate cleanly;
+    /// Curated categorical data ink, not action or status: blue, orange, green
+    /// and yellow first, then the rest. Adjacent slots sit far apart on the
+    /// wheel, so neighboring models separate cleanly;
     /// dark themes use bright swatches and light themes use darker, saturated
     /// counterparts readable as numeric ink on pale surfaces. Labels stay
     /// neutral and colors are resolved only at paint time.
     pub fn data_color(self, slot: usize) -> Hsla {
         const DARK: [u32; Theme::DATA_COLOR_COUNT] = [
-            0xef6f6c, 0xeba65d, 0xe8d15e, 0xc2e36b, 0x72d99a, 0x5ed8c5,
-            0x62c9ed, 0x6f9bf1, 0x8d8bf2, 0xb47df3, 0xd983e8, 0xef7fb4,
+            0x5aa2f5, 0xf08a4b, 0x34c7a5, 0xe3a92f, 0xb47df3, 0xef6f6c,
+            0x62c9ed, 0xef7fb4, 0xc2e36b, 0x8d8bf2, 0xd983e8, 0x72d99a,
         ];
         const LIGHT: [u32; Theme::DATA_COLOR_COUNT] = [
-            0xa12622, 0xa34d11, 0x6f6200, 0x316f24, 0x1f6f32, 0x0c7153,
-            0x0b6e8f, 0x2553b8, 0x5638c8, 0x7a4bbe, 0x9f39a1, 0xad2f68,
+            0x2553b8, 0xa34d11, 0x0c7153, 0x6f6200, 0x7a4bbe, 0xa12622,
+            0x0b6e8f, 0xad2f68, 0x316f24, 0x5638c8, 0x9f39a1, 0x1f6f32,
         ];
         let colors = match self.mode {
             ThemeMode::Dark => DARK,
@@ -2223,6 +2393,7 @@ impl Theme {
     /// syntax identity); comments are explicitly legible on the code wash.
     pub fn token_color(self, class: TokenClass) -> Hsla {
         match class {
+            TokenClass::Keyword if self.has_ink_states() => self.syn_meta,
             TokenClass::Keyword => self.accent_text,
             TokenClass::Literal => self.syn_literal,
             TokenClass::String => self.syn_string,
@@ -2265,13 +2436,11 @@ impl Theme {
     fn build(mode: ThemeMode, ui: UiPrefs, id: ThemeId, p: Palette) -> Self {
         let text = hex(p.text);
         let accent = hex(p.accent);
-        // Ink washes for painted edges. A control's frame now paints at
-        // `FRAME_WIDTH` (half a pixel), so the alpha carries its weight: the
-        // 1px `overlay_strong` seam and the half-pixel frame on a card read as
-        // the same line, but the frame is one crisp device pixel at 2x.
+        // Ink washes for painted edges. Every edge is a full 1px line, so the
+        // alpha alone carries its weight.
         let (wash, wash_strong, border_strong, contact) = match mode {
-            ThemeMode::Dark => (0.05, 0.09, 0.14, 0.32),
-            ThemeMode::Light => (0.06, 0.10, 0.16, 0.10),
+            ThemeMode::Dark => (0.05, 0.09, 0.08, 0.32),
+            ThemeMode::Light => (0.06, 0.10, 0.10, 0.10),
         };
         Self {
             theme_id: id,
@@ -2332,22 +2501,25 @@ impl Theme {
         }
     }
 
-    /// The soft contact shadow that lifts a card off the page.
-    ///
-    /// Two layers: a tight contact under the edge and a wide ambient falloff.
-    /// On a near-black canvas a shadow only reads as a darkening of the page,
-    /// so the contact layer carries the weight while the ambient one stays wide
-    /// and weak — it deepens the page beside the card instead of outlining it.
+    /// A card's edge: a faint contact shadow, and a 1px highlight inside the
+    /// top edge (dark) or a 1px shade inside the bottom one (light). Only
+    /// floating layers cast a real shadow.
     pub fn card_shadow(self) -> Vec<BoxShadow> {
-        match self.mode {
-            ThemeMode::Dark => vec![
-                crate::theme::tokens::drop_shadow(1., 3., 0.55),
-                crate::theme::tokens::drop_shadow(10., 26., 0.30),
-            ],
-            ThemeMode::Light => vec![
-                crate::theme::tokens::drop_shadow(1., 3., 0.06),
-                crate::theme::tokens::drop_shadow(10., 26., 0.05),
-            ],
+        vec![crate::theme::tokens::drop_shadow(1., 2., 0.05), self.inner_edge()]
+    }
+
+    /// The 1px inner line that gives cards and floating layers their edge.
+    pub(crate) fn inner_edge(self) -> BoxShadow {
+        let (y, color) = match self.mode {
+            ThemeMode::Dark => (1., hsla(0., 0., 1., 0.06)),
+            ThemeMode::Light => (-1., hsla(0., 0., 0., 0.04)),
+        };
+        BoxShadow {
+            inset: true,
+            color,
+            offset: gpui::point(px(0.), px(y)),
+            blur_radius: px(0.),
+            spread_radius: px(0.),
         }
     }
 
@@ -2739,8 +2911,8 @@ mod tests {
         }
     }
 
-    /// The toggle knob must read on both the accent (on) and the raised track
-    /// (off) in every palette. Light mode used `text` — a near-black dot on
+    /// The toggle knob must read on the off track (`text_disabled`) in every
+    /// palette. Light mode used `text` — a near-black dot on
     /// the pale track — so the knob is its own light token there.
     #[test]
     fn toggle_knob_stays_light_on_light_tracks() {
@@ -2748,7 +2920,7 @@ mod tests {
             let theme = Theme::for_id(id);
             match theme.mode {
                 ThemeMode::Light => assert!(
-                    theme.toggle_knob.l > theme.surface_elevated.l,
+                    theme.toggle_knob.l > theme.text_disabled.l,
                     "toggle knob is not lighter than the off track in {id:?}"
                 ),
                 ThemeMode::Dark => assert_eq!(
@@ -2866,10 +3038,10 @@ mod tests {
     fn resolved_text_hierarchy_survives_row_states() {
         for id in ThemeId::ALL {
             let t = Theme::for_id(id);
-            for face in [
-                t.background, t.surface, t.surface_secondary, t.surface_elevated,
-                t.surface_hover, t.surface_selected, t.surface_active,
-            ] {
+            for face in appearance::text_planes(&t)
+                .into_iter()
+                .chain([t.surface_elevated.blend(t.surface_selected)])
+            {
                 let primary = theme_contrast(t.foreground(), face);
                 let secondary = theme_contrast(t.text_secondary, face);
                 let muted = theme_contrast(t.text_muted, face);
@@ -2931,7 +3103,7 @@ mod tests {
                     theme.surface_selected,
                 ] {
                     assert!(
-                        theme_contrast(color, surface) >= 3.0,
+                        theme_contrast(color, theme.surface_elevated.blend(surface)) >= 3.0,
                         "{id:?}: data slot {slot} must remain visible on rows"
                     );
                 }
@@ -2939,10 +3111,8 @@ mod tests {
         }
     }
 
-    /// The sidebar's project ink is derived, not authored: primary ink leaned
-    /// toward the accent. Both inputs clear AA, and a shortest-arc blend of two
-    /// inks lands between them, so the derived name ink must clear AA too — on
-    /// the sidebar surface and on the hover pill it is painted over.
+    /// A tinted project's name ink is derived, not authored, so it must clear AA
+    /// on the sidebar surface and on the hover pill it is painted over.
     #[test]
     fn the_project_name_ink_stays_readable_in_every_palette() {
         for id in ThemeId::ALL {
@@ -2958,7 +3128,7 @@ mod tests {
                 ),
             ] {
                 for (surface_label, surface) in
-                    [("sidebar", theme.surface), ("hover", theme.surface_hover)]
+                    [("sidebar", theme.surface), ("hover", theme.surface.blend(theme.surface_hover))]
                 {
                     let ratio = theme_contrast(ink, surface);
                     assert!(
@@ -3056,70 +3226,102 @@ mod tests {
         }
     }
 
-    /// The two default appearances ship the agreed neutral/blue design
-    /// tokens. `text_muted` and the primary hover step are the two values
-    /// adjusted from the first draft: the draft muted gray failed AA on
-    /// elevated cards, and the draft hover blue failed AA with a white label.
+    /// The two default appearances ship the values of the design file, but
+    /// for four a contrast test moved by a shade: dark `surface_elevated` and
+    /// `error`, light `text_muted` and `success`.
     #[test]
     fn default_palettes_ship_the_agreed_tokens() {
         let dark = Theme::dark();
         let light = Theme::light();
-        let expected_dark = [
-            ("background", dark.background, 0x161719),
-            ("surface", dark.surface, 0x1B1C1F),
-            ("surface_secondary", dark.surface_secondary, 0x1F2023),
-            ("surface_elevated", dark.surface_elevated, 0x242528),
-            ("surface_hover", dark.surface_hover, 0x2A2B2F),
-            ("surface_active", dark.surface_active, 0x323438),
-            ("border", dark.border, 0x2C2E32),
-            ("border_subtle", dark.border_subtle, 0x2B2C30),
-            ("text_primary", dark.text_primary, 0xE6E7EA),
-            ("text_secondary", dark.text_secondary, 0xB4B6BB),
-            ("text_muted", dark.text_muted, 0x9A9DA5),
-            ("text_disabled", dark.text_disabled, 0x5D6067),
-            ("accent", dark.accent, 0x2F64CF),
-            ("accent_hover", dark.accent_hover, 0x3A6ED8),
-            ("accent_pressed", dark.accent_pressed, 0x2858B8),
-            ("selection", dark.selection, 0x303C4F),
-            ("focus_ring", dark.focus_ring, 0x7EA6F2),
-            ("success", dark.success, 0x5DB08C),
-            ("warning", dark.warning, 0xD9AE66),
-            ("error", dark.error, 0xE0787C),
-            ("info", dark.info, 0x8AA8C9),
-        ];
-        for (label, actual, expected) in expected_dark {
-            assert_eq!(actual, hex(expected), "dark {label}");
+        let white = |alpha| hsla(0., 0., 1., alpha);
+        let black = |alpha| hsla(0., 0., 0., alpha);
+        for (label, actual, expected) in [
+            ("dark background", dark.background, hex(0x111111)),
+            ("dark surface", dark.surface, hex(0x161616)),
+            ("dark surface_secondary", dark.surface_secondary, hex(0x1B1B1B)),
+            ("dark surface_elevated", dark.surface_elevated, hex(0x1E1E1E)),
+            ("dark hover", dark.surface_hover, white(0.04)),
+            ("dark selected", dark.surface_selected, white(0.07)),
+            ("dark pressed", dark.surface_active, white(0.09)),
+            ("dark border_subtle", dark.border_subtle, white(0.05)),
+            ("dark border", dark.border, white(0.06)),
+            ("dark border_strong", dark.border_strong, white(0.08)),
+            ("dark text", dark.text_primary, hex(0xF5F5F5)),
+            ("dark text_secondary", dark.text_secondary, hex(0xC8C8C8)),
+            ("dark text_muted", dark.text_muted, hex(0x9A9A9A)),
+            ("dark text_disabled", dark.text_disabled, hex(0x636363)),
+            ("dark accent", dark.accent, hex(0xF5F5F5)),
+            ("dark accent_text", dark.accent_text, hex(0x50A2FF)),
+            ("dark action", dark.action, hex(0xF5F5F5)),
+            ("dark action_fg", dark.action_fg, hex(0x262626)),
+            ("dark focus_ring", dark.focus_ring, hex(0x737373)),
+            ("dark success", dark.success, hex(0x00D492)),
+            ("dark warning", dark.warning, hex(0xFFB900)),
+            ("dark error", dark.error, hex(0xFF6C6F)),
+            ("light background", light.background, hex(0xFAFAFA)),
+            ("light surface", light.surface, hex(0xFFFFFF)),
+            ("light surface_secondary", light.surface_secondary, hex(0xFFFFFF)),
+            ("light surface_elevated", light.surface_elevated, hex(0xFFFFFF)),
+            ("light hover", light.surface_hover, black(0.04)),
+            ("light selected", light.surface_selected, black(0.06)),
+            ("light pressed", light.surface_active, black(0.08)),
+            ("light border_subtle", light.border_subtle, black(0.06)),
+            ("light border", light.border, black(0.08)),
+            ("light border_strong", light.border_strong, black(0.10)),
+            ("light text", light.text_primary, hex(0x262626)),
+            ("light text_secondary", light.text_secondary, hex(0x515151)),
+            ("light text_muted", light.text_muted, hex(0x666666)),
+            ("light text_disabled", light.text_disabled, hex(0xA3A3A3)),
+            ("light accent", light.accent, hex(0x262626)),
+            ("light accent_text", light.accent_text, hex(0x1447E6)),
+            ("light action", light.action, hex(0x262626)),
+            ("light action_fg", light.action_fg, hex(0xFAFAFA)),
+            ("light focus_ring", light.focus_ring, hex(0x8A8A8A)),
+            ("light success", light.success, hex(0x00734F)),
+            ("light warning", light.warning, hex(0xA84500)),
+            ("light error", light.error, hex(0xC10007)),
+        ] {
+            assert_eq!(actual, expected, "{label}");
         }
-        let expected_light = [
-            ("background", light.background, 0xF5F5F5),
-            ("surface", light.surface, 0xFFFFFF),
-            ("surface_secondary", light.surface_secondary, 0xF8F8F8),
-            ("surface_elevated", light.surface_elevated, 0xF0F0F0),
-            ("surface_hover", light.surface_hover, 0xEBEBEB),
-            ("surface_active", light.surface_active, 0xE2E2E2),
-            ("border", light.border, 0xE5E5E5),
-            ("border_subtle", light.border_subtle, 0xE8E8E8),
-            ("text_primary", light.text_primary, 0x171717),
-            ("text_secondary", light.text_secondary, 0x525252),
-            ("text_muted", light.text_muted, 0x646464),
-            ("text_disabled", light.text_disabled, 0xA3A3A3),
-            ("accent", light.accent, 0x286CF0),
-            ("accent_hover", light.accent_hover, 0x1F5DD8),
-            ("accent_pressed", light.accent_pressed, 0x194BB5),
-            ("selection", light.selection, 0xDBE4F7),
-            ("focus_ring", light.focus_ring, 0x286CF0),
-            ("success", light.success, 0x247A56),
-            ("warning", light.warning, 0x94600D),
-            ("error", light.error, 0xC03940),
-            ("info", light.info, 0x2864A8),
-        ];
-        for (label, actual, expected) in expected_light {
-            assert_eq!(actual, hex(expected), "light {label}");
-        }
-        // The canvas is charcoal / warm-neutral, never pure black or white.
-        assert_ne!(dark.background, hex(0x000000));
-        assert_ne!(light.background, hex(0xFFFFFF));
         assert_ne!(dark.text_primary, light.text_primary);
+    }
+
+    /// The Orbit pair prints status words at body size on rows, so they carry
+    /// the text floor in every state, not only on the canvas.
+    #[test]
+    fn orbit_status_words_stay_readable_on_every_row_state() {
+        for t in [Theme::dark(), Theme::light()] {
+            for (label, ink) in [
+                ("running", t.accent_text),
+                ("success", t.success),
+                ("warning", t.warning),
+                ("error", t.error),
+            ] {
+                for face in appearance::text_planes(&t) {
+                    let ratio = theme_contrast(ink, face);
+                    assert!(ratio >= 4.5, "{:?} {label}: {ratio:.2}", t.theme_id);
+                }
+            }
+        }
+    }
+
+    /// The flattened states in the Orbit palettes are what the contrast tests
+    /// read, so they have to be the inks that are really painted.
+    #[test]
+    fn orbit_flattened_states_match_the_painted_ink() {
+        for (id, plane) in [(ThemeId::Orbit, 0x1E1E1E), (ThemeId::OrbitLight, 0xFAFAFA)] {
+            let (t, p) = (Theme::for_id(id), palette(id));
+            for (label, flat, ink) in [
+                ("hover", p.hover, t.surface_hover),
+                ("pressed", p.active, t.surface_active),
+                ("border", p.border, t.border),
+                ("border_subtle", p.border_subtle, t.border_subtle),
+            ] {
+                let drawn = u32::from(gpui::Rgba::from(hex(plane).blend(ink))) >> 8;
+                let gap = (drawn & 0xFF).abs_diff(flat & 0xFF);
+                assert!(gap <= 1, "{id:?} {label}: drawn {drawn:06X}, listed {flat:06X}");
+            }
+        }
     }
 
     /// Every palette resolves the complete semantic vocabulary. A missing or
@@ -3453,10 +3655,10 @@ mod tests {
                         "{id:?}: active must sit above hover"
                     );
                 }
-                ThemeMode::Light if id == ThemeId::OperationalLight => {
-                    // Operational light is paper-canvas + white panels: the
+                ThemeMode::Light if matches!(id, ThemeId::OperationalLight | ThemeId::OrbitLight) => {
+                    // These two are a tinted canvas + white panels: the
                     // raised step is the brightest plane, so it lifts off the
-                    // warm canvas instead of recessing into it. The interaction
+                    // canvas instead of recessing into it. The interaction
                     // steps still recess from there.
                     assert!(
                         l(p.elevated) > l(p.background),
@@ -3566,12 +3768,19 @@ mod tests {
         }
     }
 
-    /// Every palette must carry a real accent hue (the composer derives
-    /// `@file` by inverting it), so a grey accent is a defect.
+    /// A palette carries a real accent hue, so a grey accent is a defect,
+    /// except in the Orbit pair, where controls are neutral on purpose. There
+    /// the hue lives in `accent_text`, which the composer inverts for `@file`.
     #[test]
     fn accent_carries_chroma() {
         for id in ThemeId::ALL {
-            let accent = Theme::for_id(id).accent;
+            let theme = Theme::for_id(id);
+            let accent = if theme.has_ink_states() {
+                assert_eq!(theme.accent, theme.action, "{id:?}: one neutral ink");
+                theme.accent_text
+            } else {
+                theme.accent
+            };
             assert!(
                 accent.s > 0.05,
                 "{id:?}: accent is nearly achromatic (s = {:.3})",
@@ -3605,11 +3814,11 @@ mod tests {
         assert_eq!(ThemeId::OrbitAzureLight.label(), "Orbit Azure Light");
         assert_eq!(ThemeId::Operational.label(), "Operational");
         assert_eq!(ThemeId::OperationalLight.label(), "Operational Light");
-        // The reverted default is the ember identity; Azure is the blue design.
+        // Orbit is neutral; Azure is the blue design.
         assert_eq!(
             Theme::for_id(ThemeId::Orbit).accent,
-            hex(0xE2795B),
-            "Orbit keeps its ember accent"
+            hex(0xF5F5F5),
+            "Orbit's controls are neutral"
         );
         assert_eq!(
             Theme::for_id(ThemeId::OrbitAzure).accent,
@@ -4250,7 +4459,7 @@ mod tests {
             let face = base.surface_elevated;
             assert_eq!(base.control_face(face), face);
             assert_eq!(base.control_inset(base.background), base.background);
-            assert_eq!(base.face_hover(face), base.surface_hover);
+            assert_eq!(base.hover_wash(), base.surface_hover);
             for floating in [false, true] {
                 let glass = if floating {
                     base.for_floating_with(false)
@@ -4262,7 +4471,7 @@ mod tests {
                 };
                 if !floating || glass.floating_glass_sigma_with(false).is_some() {
                     let rest = glass.control_face(face);
-                    let hover = glass.face_hover(face);
+                    let hover = glass.hover_wash();
                     assert_eq!(rest, glass.overlay, "an ink face");
                     assert!(rest.a < 0.5, "the frost shows through");
                     assert!(hover.a > rest.a, "hover is a visible step up");
@@ -4282,15 +4491,16 @@ mod tests {
         for id in ThemeId::ALL {
             let theme = Theme::for_id(id);
             let session = theme.session_wash();
-            let separation = |fill| theme_contrast(fill, theme.surface);
-            if theme.mode == ThemeMode::Dark {
+            let drawn = |fill| theme.surface.blend(fill);
+            let separation = |fill| theme_contrast(drawn(fill), theme.surface);
+            if theme.mode == ThemeMode::Dark && !theme.has_ink_states() {
                 assert!(separation(session) > separation(theme.selected_wash()), "{id:?}");
             } else {
                 assert_eq!(session, theme.selected_wash(), "{id:?}");
             }
             assert!(separation(session) > separation(theme.hover_wash()), "{id:?}");
             assert!(separation(session) < separation(theme.pressed_wash()), "{id:?}");
-            assert!(theme_contrast(theme.text_muted, session) >= 4.5, "{id:?}");
+            assert!(theme_contrast(theme.text_muted, drawn(session)) >= 4.5, "{id:?}");
         }
     }
 
@@ -4298,17 +4508,42 @@ mod tests {
     /// untinted accent ink hold 3:1 (non-text contrast) on their own wash,
     /// composited over the rail's canvas, in every palette.
     #[test]
-    fn tile_wash_keeps_its_glyph() {
+    fn control_edges_clear_the_non_text_floor() {
         for id in ThemeId::ALL {
             let theme = Theme::for_id(id);
-            let inks = crate::workspace_mark::TINTS
-                .iter()
-                .map(|(name, ink)| (*name, ink(&theme)))
-                .chain([("untinted", theme.accent_text)]);
-            for (name, ink) in inks {
-                let face = theme.background.blend(theme.tile_wash(ink));
-                let ratio = theme_contrast(ink, face);
-                assert!(ratio >= 3.0, "{id:?} {name}: {ratio:.2}");
+            for ground in [theme.background, theme.surface, theme.surface_elevated] {
+                let ratio = theme_contrast(theme.border_control(), ground);
+                assert!(ratio >= 3.0, "{id:?}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_danger_fill_keeps_its_label_readable_in_every_state() {
+        for id in ThemeId::ALL {
+            let theme = Theme::for_id(id);
+            for face in [theme.danger(), theme.danger_hover(), theme.danger_pressed()] {
+                let ratio = theme_contrast(theme.danger_fg(), face);
+                assert!(ratio >= 4.5, "{id:?}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn status_words_read_on_their_own_wash() {
+        for id in ThemeId::ALL {
+            let theme = Theme::for_id(id);
+            for tone in [Tone::Neutral, Tone::Accent, Tone::Success, Tone::Warning, Tone::Error] {
+                for ground in [theme.background, theme.surface, theme.surface_elevated] {
+                    let ratio = theme_contrast(
+                        theme.tone_ink(tone),
+                        ground.blend(theme.tone_wash(tone)),
+                    );
+                    // The other palettes keep the inks they shipped with, and
+                    // some start close to 4.5; this stops them from slipping.
+                    let floor = if theme.has_ink_states() { 4.5 } else { 4.0 };
+                    assert!(ratio >= floor, "{id:?} {tone:?}: {ratio:.2}");
+                }
             }
         }
     }
@@ -4429,8 +4664,8 @@ mod tests {
         let light = Theme::light();
         assert_ne!(dark.background, light.background);
         assert_ne!(dark.text_primary, light.text_primary);
-        assert_eq!(dark.theme_id, ThemeId::OrbitAzure);
-        assert_eq!(light.theme_id, ThemeId::OrbitAzureLight);
+        assert_eq!(dark.theme_id, ThemeId::Orbit);
+        assert_eq!(light.theme_id, ThemeId::OrbitLight);
         // Every palette is distinct from the default.
         for id in ThemeId::ALL {
             assert_eq!(Theme::for_id(id).theme_id, id);

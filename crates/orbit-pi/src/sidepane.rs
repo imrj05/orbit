@@ -83,6 +83,8 @@ const TREE_MAX_COL_W: f32 = 240.;
 const REVIEW_GAP_HEIGHT: f32 = 32.;
 /// The pane's header and toolbar rows; the dropdowns hang off their buttons.
 const PANE_ROW_H: f32 = 40.;
+/// Pane width at which the source, the counts and every tool fit one row.
+const ONE_ROW_MIN_PANE_W: f32 = 620.;
 
 /// How long the Review refresh button spins after a click, so a fast diff
 /// read still reads as acknowledged (the same floor Settings uses).
@@ -462,9 +464,9 @@ impl SidePane {
     pub fn set_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
         self.full_width = false;
         let clamped = width.clamp(px(PANE_MIN_W), px(PANE_MAX_W));
+        self.restore_width = clamped;
         if clamped != self.width {
             self.width = clamped;
-            self.restore_width = clamped;
             crate::layout::set_sidepane_width(f32::from(clamped));
             cx.notify();
         }
@@ -488,23 +490,14 @@ impl SidePane {
         }
         // A window that shrank under a docked pane tightens it to fit; the
         // user's stored width is untouched and comes back with a wider window.
-        if self.width > self.available_width {
-            self.apply_width(self.available_width, cx);
-        }
+        let fitted = self.restore_width.max(px(PANE_MIN_W)).min(self.available_width);
+        self.apply_width(fitted, cx);
     }
 
     fn apply_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
         if width != self.width {
             self.width = width;
             cx.notify();
-        }
-    }
-
-    /// The width Full width returns to: the pane's width before the first
-    /// transient mode, not the transient width itself.
-    fn remember_restore_width(&mut self) {
-        if !self.full_width {
-            self.restore_width = self.width;
         }
     }
 
@@ -516,7 +509,6 @@ impl SidePane {
             self.leave_full_width(cx);
             return;
         }
-        self.remember_restore_width();
         self.full_width = true;
         let width = self.available_width.max(px(PANE_MIN_W));
         self.apply_width(width, cx);
@@ -1659,6 +1651,99 @@ impl SidePane {
         // The header names the source on screen and, while a run is open,
         // that Last Turn is behind it rather than current.
         let title = self.header_title();
+        // With room, the source, the counts and every tool share one line; a
+        // narrower pane gives the source and the view tools their own. A host's
+        // review has no source picker to carry the title, so it keeps both.
+        let one_row = !self.embedded
+            && self.remote.is_none()
+            && self.pane_width() >= px(ONE_ROW_MIN_PANE_W);
+
+        // The source filter belongs to the docked Review pane. The Git page's
+        // embedded browser always shows the working tree split into Staged and
+        // Changes sections, so its chip is dropped.
+        let source_chip = (!self.embedded && self.remote.is_none()).then(|| {
+            ChipButton::new("review-source", ChipStyle::Picker)
+                .icon("icons/file-diff.svg")
+                .label(if one_row {
+                    title.clone()
+                } else {
+                    self.source_label(self.source)
+                })
+                .label_max_w(px(if one_row { 200. } else { 120. }))
+                .open(self.source_menu_open)
+                .on_click(&theme, cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_source_menu(cx)))
+        });
+
+        let partial = truncated.then(|| {
+            div()
+                .flex_none()
+                .text_size(TextSize::Small.px(&theme))
+                .text_color(theme.warning)
+                .child(tr!("sidepane.partial"))
+        });
+        // An embedded browser gives every grouped section strip its own copy
+        // of the view toggles, so its toolbar drops them.
+        let toggles = (!self.embedded)
+            .then(|| self.view_toggle_group("review", ButtonSize::Default, theme, cx));
+        let stats = (!compact).then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(TextSize::Small.px(&theme))
+                .font_weight(FontWeight::MEDIUM)
+                .children(show_file_count.then(|| {
+                    div()
+                        .debug_selector(|| "review-file-count".to_string())
+                        .whitespace_nowrap()
+                        .text_color(theme.text_secondary)
+                        .child(crate::ui::text::number("pane-files", file_count_label(files)))
+                }))
+                .child(
+                    div()
+                        .text_color(theme.success)
+                        .child(crate::ui::text::number("pane-added", format!("+{added}"))),
+                )
+                .child(
+                    div()
+                        .text_color(theme.error)
+                        .child(crate::ui::text::number("pane-removed", format!("-{removed}"))),
+                )
+        });
+        let nav = show_file_nav.then(|| {
+            let current = self
+                .review
+                .as_ref()
+                .and_then(|snapshot| self.current_file(snapshot));
+            self.file_nav("review", current, theme, cx)
+        });
+        // The view controls lead the one row, or fill a second one.
+        let controls = |row: gpui::Div| {
+            let (counts, trailing) = if one_row { (stats, None) } else { (None, stats) };
+            row.children(source_chip)
+                .children(counts)
+                .child(div().flex_1())
+                .children(partial)
+                .children(toggles)
+                .children(trailing)
+                .children(nav)
+        };
+        let (lead, toolbar) = if one_row {
+            (Some(controls), None)
+        } else {
+            let toolbar = controls(
+                div()
+                    .h(px(PANE_ROW_H))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px(px(10.))
+                    .border_b_1()
+                    .border_color(theme.hairline()),
+            );
+            (None, Some(toolbar))
+        };
 
         // Header row: title + tree toggle + refresh + the panel-window
         // controls (full width, close). Embedded drops the panel-window
@@ -1674,17 +1759,21 @@ impl SidePane {
             .pr(DynamicSpacing::Base06.px(&theme))
             .border_b_1()
             .border_color(theme.hairline())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_size(TextSize::Small.px(&theme))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text_primary)
-                    .child(title.clone()),
-            )
+            .map(|head| match lead {
+                Some(controls) => controls(head),
+                None => head.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(TextSize::Small.px(&theme))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text_primary)
+                        .debug_selector(|| "review-title".into())
+                        .child(title.clone()),
+                ),
+            })
             .children(tree_available.then(|| {
                 quiet_icon_button(
                     div()
@@ -1765,69 +1854,6 @@ impl SidePane {
                 );
         }
 
-        // The source filter belongs to the docked Review pane. The Git page's
-        // embedded browser always shows the working tree split into Staged and
-        // Changes sections, so its chip is dropped.
-        let source_chip = (!self.embedded && self.remote.is_none()).then(|| {
-            ChipButton::new("review-source", ChipStyle::Outlined { inset: false })
-                .icon("icons/file-diff.svg")
-                .label(self.source_label(self.source))
-                .label_max_w(px(120.))
-                .open(self.source_menu_open)
-                .on_click(&theme, cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_source_menu(cx)))
-        });
-
-        // Toolbar: the source filter chip, the diff view toggles, and the
-        // live ±stats.
-        let toolbar = div()
-            .h(px(PANE_ROW_H))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px(px(10.))
-            .border_b_1()
-            .border_color(theme.hairline())
-            .children(source_chip)
-            .child(div().flex_1())
-            .when(truncated, |row| {
-                row.child(
-                    div()
-                        .text_size(TextSize::Small.px(&theme))
-                        .text_color(theme.warning)
-                        .child(tr!("sidepane.partial")),
-                )
-            })
-            // An embedded browser gives every grouped section strip its own
-            // copy of the view toggles, so its toolbar drops them.
-            .children(
-                (!self.embedded)
-                    .then(|| self.view_toggle_group("review", ButtonSize::Default, theme, cx)),
-            )
-            .children((!compact).then(|| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(TextSize::Small.px(&theme))
-                    .font_weight(FontWeight::MEDIUM)
-                    .children(show_file_count.then(|| {
-                        div()
-                            .debug_selector(|| "review-file-count".to_string())
-                            .whitespace_nowrap()
-                            .text_color(theme.text_secondary)
-                            .child(crate::ui::text::number("pane-files", file_count_label(files)))
-                    }))
-                    .child(div().text_color(theme.success).child(crate::ui::text::number("pane-added", format!("+{added}"))))
-                    .child(div().text_color(theme.error).child(crate::ui::text::number("pane-removed", format!("-{removed}"))))
-            }))
-            .children(show_file_nav.then(|| {
-                let current = self
-                    .review
-                    .as_ref()
-                    .and_then(|snapshot| self.current_file(snapshot));
-                self.file_nav("review", current, theme, cx)
-            }));
-
         let content = self.render_content(window, theme, tree_visible, cx);
 
         // The embedded browser puts its controls on the grouped section
@@ -1849,7 +1875,7 @@ impl SidePane {
                 );
             }
         } else {
-            column = column.child(head).child(toolbar);
+            column = column.child(head).children(toolbar);
         }
         column.child(content).into_any_element()
     }
@@ -3173,6 +3199,36 @@ mod tests {
             cx.set_global(Theme::for_id(ThemeId::Orbit));
             cx.new(SidePane::new)
         })
+    }
+
+    /// A host's review has no source picker, so even a wide pane keeps the
+    /// title that says whose changes these are.
+    #[gpui::test]
+    fn a_wide_remote_review_keeps_its_title(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+        let (pane, cx) = cx.add_window_view(|_, cx| SidePane::new(cx));
+        let mut title = |remote: bool| {
+            pane.update(cx, |pane, cx| {
+                let host = crate::remote_hosts::RemoteHost {
+                    name: "dev".into(),
+                    ssh: "host".into(),
+                    user: None,
+                    port: None,
+                    dir: "/one".into(),
+                    enabled: true,
+                    local_dir: None,
+                };
+                pane.set_review_target(None, remote.then_some(host), cx);
+                pane.set_width(px(ONE_ROW_MIN_PANE_W + 80.), cx);
+                if !pane.is_open() {
+                    pane.toggle(cx);
+                }
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("review-title").is_some()
+        };
+        assert!(title(true), "the host's title");
+        assert!(!title(false), "here the source picker names the review");
     }
 
     #[gpui::test]

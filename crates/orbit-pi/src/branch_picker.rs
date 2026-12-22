@@ -321,7 +321,7 @@ impl Render for BranchPicker {
                                 .child(tr!("branch_picker.uncommitted_changes_come_with_you")),
                         )
                         .child(
-                            TextField::new(self.create_input.clone(), theme.background)
+                            TextField::new(self.create_input.clone())
                                 .render(&theme),
                         ),
                 )

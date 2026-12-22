@@ -137,7 +137,6 @@ impl RenderOnce for Selector {
             labels[active].clone(),
             None,
             cursor.is_some(),
-            true,
             theme,
             {
                 let state = state.clone();
@@ -281,8 +280,8 @@ pub(super) fn card(
         .gap(DynamicSpacing::Base08.px(&theme))
         .child(
             div()
-                .text_size(TextSize::Large.px(&theme))
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(TextSize::Default.px(&theme))
+                .text_color(theme.text_muted)
                 .child(tr!("usage.metric_cost")),
         );
     if available && totals.priced_requests < totals.requests {
@@ -305,15 +304,19 @@ pub(super) fn card(
         active,
         theme,
     });
-    let mut legend = div().flex().flex_col().min_h(theme.ui_px(112.));
+    let mut legend = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(DynamicSpacing::Base12.px(&theme));
     let mut arcs = [(0., theme.border); 4];
-    let mut lead = 0.;
-    let mut value = if available {
-        format::cost(0.)
+    let value = if available {
+        format::cost(total)
     } else {
         tr!("usage.unavailable")
     };
-    let mut name = String::new();
     for (i, part) in parts.iter().enumerate() {
         let slot = if active == 0 {
             part.row
@@ -333,41 +336,46 @@ pub(super) fn card(
         let fraction = (part.cost / total).clamp(0., 1.);
         let percent = format::percent(fraction * 100.);
         arcs[i] = (fraction as f32, color);
-        if part.cost > lead {
-            lead = part.cost;
-            value = percent.clone();
-            name = label.clone();
-        }
+        // The swatch never stands alone: its name, then what it cost and
+        // its share of the whole.
         legend = legend.child(
             div()
                 .flex()
-                .items_center()
-                .min_h(theme.ui_px(28.))
+                .items_start()
                 .gap(DynamicSpacing::Base08.px(&theme))
                 .child(
                     div()
                         .flex_none()
+                        .mt(theme.ui_px(5.))
                         .size(theme.ui_px(9.))
                         .rounded(px(2.))
                         .bg(color),
                 )
-                .child(div().flex_1().min_w_0().truncate().child(label))
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_right()
-                        .font(num_font())
-                        .child(crate::ui::text::number(("cost", i), format::cost(part.cost))),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(theme.ui_px(58.))
-                        .text_right()
-                        .font(num_font())
-                        .text_color(theme.text_muted)
-                        .child(crate::ui::text::number(("share", i), percent)),
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(TextSize::Default.px(&theme))
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(DynamicSpacing::Base06.px(&theme))
+                                .font(num_font())
+                                .text_color(theme.text_muted)
+                                .child(crate::ui::text::number(
+                                    ("cost", i),
+                                    format::cost(part.cost),
+                                ))
+                                .child("\u{00b7}")
+                                .child(crate::ui::text::number(("share", i), percent)),
+                        ),
                 ),
         );
     }
@@ -388,22 +396,24 @@ pub(super) fn card(
                 .w(px(110.))
                 .text_center()
                 .truncate()
+                .flex()
+                .justify_center()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(if parts.is_empty() {
                     TextSize::Small.px(&theme)
                 } else {
-                    theme.ui_px(25.)
+                    theme.ui_px(20.)
                 })
-                .child(crate::ui::text::number("donut-percent", value)),
+                .child(crate::ui::text::number("donut-total", value)),
         )
-        .when(!name.is_empty(), |ring| {
+        .when(!parts.is_empty(), |ring| {
             ring.child(
                 div()
                     .w(px(100.))
                     .text_center()
                     .truncate()
                     .text_color(theme.text_muted)
-                    .child(name),
+                    .child(tr!("usage.total").to_lowercase()),
             )
         });
     div()
@@ -411,7 +421,6 @@ pub(super) fn card(
         .board_surface(&theme, theme.surface_elevated)
         .w_full()
         .min_w_0()
-        .min_h(px(380.))
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -426,10 +435,11 @@ pub(super) fn card(
                 .flex()
                 .items_center()
                 .justify_center()
+                .gap(DynamicSpacing::Base24.px(&theme))
                 .min_h(px(148.))
-                .child(ring),
+                .child(ring)
+                .when(!parts.is_empty(), |row| row.child(legend)),
         )
-        .child(legend)
         .into_any_element()
 }
 

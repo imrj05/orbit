@@ -367,7 +367,7 @@ impl Render for ContextMenuProbe {
 }
 
 #[gpui::test]
-fn context_menu_shell_lays_out_on_zeds_metrics(cx: &mut gpui::TestAppContext) {
+fn context_menu_shell_lays_out_on_the_shared_metrics(cx: &mut gpui::TestAppContext) {
     use crate::theme::ThemeId;
 
     cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
@@ -395,17 +395,17 @@ fn context_menu_shell_lays_out_on_zeds_metrics(cx: &mut gpui::TestAppContext) {
         viewport.width - px(8.),
         "menu {menu:?} in {viewport:?}"
     );
-    // Entries: one Comfortable line of 14px text (23px), inset Base04 inside
+    // Entries: 28px, inset Base04 inside
     // a 1px hairline, below `List`'s Base04 top padding.
-    assert_eq!(a.size.height, px(23.));
-    assert_eq!(b.size.height, px(23.));
+    assert_eq!(a.size.height, px(28.));
+    assert_eq!(b.size.height, px(28.));
     assert_eq!(a.top() - menu.top(), px(5.));
     assert_eq!(a.left() - menu.left(), px(5.));
     assert_eq!(menu.right() - a.right(), px(5.));
-    // The separator is Zed's `ListSeparator`: 1px, Base06 above and below.
+    // The separator: 1px, Base04 above and below.
     assert_eq!(sep.size.height, px(1.));
-    assert_eq!(sep.top() - a.bottom(), px(6.));
-    assert_eq!(b.top() - sep.bottom(), px(6.));
+    assert_eq!(sep.top() - a.bottom(), px(4.));
+    assert_eq!(b.top() - sep.bottom(), px(4.));
     assert_eq!(menu.bottom() - b.bottom(), px(5.));
 }
 
@@ -458,8 +458,8 @@ impl Render for ModalCardProbe {
             );
         let footer = div()
             .debug_selector(|| "modal-footer".into())
-            .px(modal::footer_padding(&theme))
-            .py(modal::footer_padding(&theme))
+            .px(modal::header_padding_x(&theme))
+            .py(modal::footer_padding_y(&theme))
             .child(div().debug_selector(|| "modal-action".into()).h(px(10.)));
         div().size_full().flex().justify_center().child(
             div()
@@ -475,7 +475,7 @@ impl Render for ModalCardProbe {
 }
 
 #[gpui::test]
-fn modal_card_uses_zeds_header_and_footer_metrics(cx: &mut gpui::TestAppContext) {
+fn modal_card_uses_the_shared_header_and_footer_metrics(cx: &mut gpui::TestAppContext) {
     use crate::theme::ThemeId;
 
     cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
@@ -490,14 +490,13 @@ fn modal_card_uses_zeds_header_and_footer_metrics(cx: &mut gpui::TestAppContext)
     let footer = cx.debug_bounds("modal-footer").expect("footer laid out");
     let action = cx.debug_bounds("modal-action").expect("action laid out");
 
-    // Zed's `ModalHeader`: Base08 above, Base04 below, Base12 in from the sides.
-    assert_eq!(title.top() - header.top(), px(8.));
-    assert_eq!(header.bottom() - title.bottom(), px(4.));
-    assert_eq!(title.left() - header.left(), px(12.));
-    // Zed's `ModalFooter`: Base08 on all four sides.
-    assert_eq!(action.left() - footer.left(), px(8.));
-    assert_eq!(action.top() - footer.top(), px(8.));
-    assert_eq!(footer.bottom() - action.bottom(), px(8.));
+    // One 20px edge for the title and the actions.
+    assert_eq!(title.top() - header.top(), px(16.));
+    assert_eq!(header.bottom() - title.bottom(), px(12.));
+    assert_eq!(title.left() - header.left(), px(20.));
+    assert_eq!(action.left() - footer.left(), px(20.));
+    assert_eq!(action.top() - footer.top(), px(12.));
+    assert_eq!(footer.bottom() - action.bottom(), px(12.));
 }
 
 // ── model picker ↑/↓ end to end ───────────────────────────────────────
@@ -833,19 +832,19 @@ fn quota_popup_scrolls_instead_of_clipping_its_last_card(cx: &mut gpui::TestAppC
         body.size.height < popup.size.height,
         "the card list did not leave room for the header: body {body:?}, popup {popup:?}"
     );
-    // The chip is a top-bar meter: it sits above the composer, and its
-    // popover hangs below it without covering it.
+    // On the new-task page the meter ends the composer's context row, and its
+    // popover opens above it without covering it.
     let chip = cx
-        .debug_bounds("top-quota")
-        .expect("quota chip laid out in the top bar");
-    let composer = cx.debug_bounds("composer-box").expect("composer laid out");
+        .debug_bounds("context-quota")
+        .expect("quota laid out on the context row");
+    let row = cx.debug_bounds("composer-context-row").expect("context row");
     assert!(
-        chip.bottom() <= composer.top(),
-        "the quota chip is not in the top bar: chip {chip:?}, composer {composer:?}"
+        chip.top() >= row.top() && chip.bottom() <= row.bottom() && chip.right() <= row.right(),
+        "the quota is not on the context row: chip {chip:?}, row {row:?}"
     );
     assert!(
-        popup.top() >= chip.bottom(),
-        "the popover must open below its chip: popup {popup:?}, chip {chip:?}"
+        popup.bottom() <= chip.top(),
+        "the popover must open above its chip: popup {popup:?}, chip {chip:?}"
     );
     // The chip identifies the provider by its mark alone (the tooltip and the
     // popover's cards carry the name), so the identity is one icon wide.
@@ -1699,7 +1698,8 @@ fn appearance_theme_rows_are_compact_dropdowns(cx: &mut gpui::TestAppContext) {
         let chip = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} laid out"));
         assert!(chip.size.height <= px(40.), "{id} is a compact trigger: {chip:?}");
         assert!(
-            chip.right() <= mode.right() + px(1.),
+            // The segments sit inside their track's 2px padding.
+            chip.right() <= mode.right() + px(3.),
             "{id} shares the control column: {chip:?} vs {mode:?}"
         );
     }

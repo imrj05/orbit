@@ -120,9 +120,11 @@ pub fn open(cx: &mut App) {
     cx.default_global::<Shell>().opening = true;
     let app = shell(cx);
 
-    // Keep the window usable when shrunk: sidebar (min 200px) + a
-    // readable transcript + the composer.
-    let min_size = size(px(960.), px(640.));
+    // Below this the zones have nothing left to give (`app/window_fit.rs`).
+    let min_size = size(
+        px(crate::app::window_fit::MIN_W),
+        px(crate::app::window_fit::MIN_H),
+    );
     let (window_bounds, display_id, opened_as) = initial_bounds(min_size, cx);
     let opening = cx.open_window(
         WindowOptions {

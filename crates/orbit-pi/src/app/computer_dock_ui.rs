@@ -541,7 +541,7 @@ impl OrbitApp {
         windows: &[PreviewWindow],
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let size = ButtonSize::Default;
+        let size = ButtonSize::Medium;
         let pinned = self.computer_preview.pinned.as_ref();
         let app = cx.entity();
         let follow = app.clone();
@@ -743,7 +743,7 @@ impl OrbitApp {
         if self.computer_stoppable() {
             let stop = app.clone();
             actions = actions.child(
-                Button::new("computer-dock-stop", ButtonVariant::Danger)
+                Button::new("computer-dock-stop", ButtonVariant::QuietDestructive)
                     .size(ButtonSize::Default)
                     .icon("icons/stop-square.svg")
                     .label(tr!("computer_dock.stop"))

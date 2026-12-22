@@ -150,7 +150,7 @@ impl OrbitApp {
         };
         let icon_px = ButtonSize::Medium.icon_size().px(&theme);
         let mut button = Button::keyed("about-star-toggle", ButtonVariant::Secondary)
-            .size(ButtonSize::Medium)
+            .size(ButtonSize::Large)
             .label(label)
             .loading(loading)
             .tip(tip);

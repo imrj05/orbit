@@ -22,6 +22,7 @@
 //! of a workspace.
 
 use std::path::PathBuf;
+#[cfg(not(test))]
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
@@ -407,21 +408,45 @@ struct Store {
     changed_at: Option<Instant>,
 }
 
+impl Store {
+    fn holding(arrangement: Arrangement) -> Self {
+        Self {
+            arrangement,
+            changed_at: None,
+        }
+    }
+}
+
+#[cfg(not(test))]
 static STORE: RwLock<Option<Store>> = RwLock::new(None);
 
+#[cfg(not(test))]
 fn with_store<R>(f: impl FnOnce(&mut Store) -> R) -> R {
     let mut guard = STORE
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    f(guard.get_or_insert_with(|| Store {
-        arrangement: Arrangement::from_value(
+    f(guard.get_or_insert_with(|| {
+        Store::holding(Arrangement::from_value(
             &std::fs::read_to_string(persist_path())
                 .ok()
                 .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
                 .unwrap_or(Value::Null),
-        ),
-        changed_at: None,
+        ))
     }))
+}
+
+// Each test runs on its own thread, so each starts from an empty arrangement:
+// a dock one test opens is never the shape the next one launches in, and the
+// developer's own layout file is neither read nor written.
+#[cfg(test)]
+thread_local! {
+    static STORE: std::cell::RefCell<Store> =
+        std::cell::RefCell::new(Store::holding(Arrangement::default()));
+}
+
+#[cfg(test)]
+fn with_store<R>(f: impl FnOnce(&mut Store) -> R) -> R {
+    STORE.with(|store| f(&mut store.borrow_mut()))
 }
 
 /// The stored size for each panel, if the user has ever set one.
@@ -595,6 +620,9 @@ pub fn active_preset() -> Option<LayoutPreset> {
 
 impl Layout {
     fn persist(&self, arrangement: &Arrangement) {
+        if cfg!(test) {
+            return;
+        }
         let path = persist_path();
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);

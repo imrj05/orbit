@@ -7,12 +7,11 @@
 //! [`crate::skills`].
 
 use super::*;
+use crate::ui::field::page_search_field;
 use crate::skills::{self, Skill, SkillScope};
-use crate::theme::tokens::{list_item, DynamicSpacing, IconSize, Radius, TextSize};
-use crate::ui::field::search_field;
+use crate::theme::tokens::{DynamicSpacing, IconSize, Radius, TextSize};
 use crate::ui::prelude::*;
-use crate::ui::style::text::{section_count, section_label};
-use crate::ui::style::surface::SurfaceExt;
+use crate::ui::style::text::section_count;
 
 /// A Skills-page control, dispatched through one entry point.
 #[derive(Clone)]
@@ -23,6 +22,55 @@ pub(super) enum SkillAction {
     CopyPath,
     /// The Delete button: ask through the confirm prompt.
     AskDelete,
+}
+
+/// The head of a list pane in Settings: its name and, when it helps, how many
+/// it lists. A caller may add the pane's one action at the end.
+pub(super) fn pane_title(label: String, count: Option<usize>, theme: &Theme) -> gpui::Div {
+    div()
+        .flex_none()
+        .h(theme.ui_px(48.))
+        .px(DynamicSpacing::Base16.px(theme))
+        .flex()
+        .items_center()
+        .gap(DynamicSpacing::Base08.px(theme))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(TextSize::Default.px(theme))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text_primary)
+                .child(label),
+        )
+        .children(count.map(|count| {
+            div()
+                .text_size(TextSize::Small.px(theme))
+                .text_color(theme.text_muted)
+                .child(crate::ui::text::number("pane-title-count", count.to_string()))
+        }))
+}
+
+/// A group's name inside a list pane.
+pub(super) fn list_group_title(label: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .text_size(TextSize::Small.px(theme))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.text_muted)
+        .child(label.into())
+}
+
+/// The icon column of a two-line list row: bare, and level with both lines.
+pub(super) fn mark_slot(theme: &Theme) -> gpui::Div {
+    div()
+        .w(theme.ui_px(20.))
+        .flex_none()
+        .self_stretch()
+        .flex()
+        .items_center()
+        .justify_center()
 }
 
 impl OrbitApp {
@@ -43,8 +91,14 @@ impl OrbitApp {
             // Clear, like every other Settings section: the surface root
             // already paints `panel_fill(background)` behind it.
             .font_family(theme::ui_font_family())
-            .child(self.skills_list(theme, this.clone(), cx))
-            .child(self.skill_detail(theme, this))
+            .child(self.settings_columns(
+                self.skills_list(theme, this.clone(), cx),
+                self.skill_detail(theme, this.clone()),
+                tr!("settings.skills"),
+                false,
+                theme,
+                this,
+            ))
             .into_any_element()
     }
 
@@ -59,42 +113,11 @@ impl OrbitApp {
         };
         let filtered: Vec<&Skill> = self.skills.iter().filter(matches).collect();
 
-        let search = search_field(self.skills_filter.clone(), &theme)
+        let search = page_search_field(self.skills_filter.clone(), &theme)
             .mx(DynamicSpacing::Base12.px(&theme))
-            .mt(DynamicSpacing::Base12.px(&theme))
             .mb(DynamicSpacing::Base08.px(&theme));
 
-        let all_row = div()
-            .mx(DynamicSpacing::Base12.px(&theme))
-            .mb(px(10.))
-            .h(px(30.))
-            .px(DynamicSpacing::Base08.px(&theme))
-            .rounded(list_item::RADIUS.px(&theme))
-            .bg(theme.card_fill(theme.surface_elevated))
-            .border_1()
-            .border_color(theme.hairline())
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(icon(
-                "icons/magic-wand.svg",
-                IconSize::Medium.px(&theme),
-                theme.text_secondary,
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(TextSize::Small.px(&theme))
-                    .text_color(theme.text_secondary)
-                    .child(tr!("skills_ui.all_skills")),
-            )
-            .child(
-                div()
-                    .text_size(TextSize::Small.px(&theme))
-                    .text_color(theme.text_muted)
-                    .child(crate::ui::text::number("skill-total", self.skills.len().to_string())),
-            );
+        let title = pane_title(tr!("settings.skills"), Some(filtered.len()), &theme);
 
         let mut list = div()
             .id("skills-list")
@@ -145,36 +168,10 @@ impl OrbitApp {
             );
         }
 
-        let footer = div()
-            .px(px(14.))
-            .py(DynamicSpacing::Base08.px(&theme))
-            .border_t_1()
-            .border_color(theme.hairline())
-            .text_size(TextSize::Small.px(&theme))
-            .text_color(theme.text_muted)
-            .child(crate::ui::text::number("skill-filtered", tr!("skills_ui.skill_count", count = filtered.len())));
-
-        div()
-            .w(px(320.))
-            .h_full()
-            .flex_shrink_0()
-            // The Settings nav's twin: translucent and frosted over a
-            // full-window wallpaper, the palette's surface otherwise.
-            .bg(theme.panel_fill(theme.surface))
-            .frosted_pane(&theme.for_page())
-            // The column runs the Settings card's full height, so it owns the
-            // card's left corners: GPUI clips the card to a rectangle, and a
-            // square fill (frosted over a wallpaper) printed over the curve.
-            // Concentric with the card's outline (D31).
-            .rounded_l(crate::ui::style::surface::inspector_inner_radius(&theme))
-            .border_r_1()
-            .border_color(theme.hairline())
-            .flex()
-            .flex_col()
+        self.settings_list_pane(&theme)
+            .child(self.settings_list_title(title))
             .child(search)
-            .child(all_row)
             .child(list)
-            .child(footer)
             .into_any_element()
     }
 
@@ -186,7 +183,7 @@ impl OrbitApp {
             .flex()
             .items_center()
             .gap_2()
-            .child(section_label(scope.label(), &theme))
+            .child(list_group_title(scope.label(), &theme))
             .child(section_count(scope.label(), count, &theme))
             .into_any_element()
     }
@@ -253,16 +250,7 @@ impl OrbitApp {
         } else {
             theme.text_secondary
         };
-        div()
-            .size(px(26.))
-            .flex_none()
-            .rounded(Radius::Medium.px(&theme))
-            .bg(theme.control_face(theme.surface_elevated))
-            .border_1()
-            .border_color(theme.hairline())
-            .flex()
-            .items_center()
-            .justify_center()
+        mark_slot(&theme)
             .child(icon(
                 "icons/magic-wand.svg",
                 IconSize::Medium.px(&theme),
@@ -529,6 +517,7 @@ impl OrbitApp {
         div()
             .w_full()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
             .child(self.skill_button(
@@ -583,11 +572,11 @@ impl OrbitApp {
         action: SkillAction,
     ) -> AnyElement {
         let variant = if danger {
-            ButtonVariant::Danger
+            ButtonVariant::QuietDestructive
         } else {
             ButtonVariant::Secondary
         };
-        let mut button = Button::new(id, variant).label(label.to_string());
+        let mut button = Button::new(id, variant).size(crate::theme::tokens::ButtonSize::Large).label(label.to_string());
         if let Some(path) = icon_path {
             button = button.icon(path);
         }
@@ -618,6 +607,7 @@ impl OrbitApp {
     /// Select a skill and cache its rendered body.
     pub(super) fn select_skill(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.selected_skill = Some(path);
+        self.settings_detail_open = true;
         self.load_selected_skill();
         cx.notify();
     }
@@ -705,6 +695,7 @@ impl OrbitApp {
         match skills::delete(&skill, &self.workspace_dir()) {
             Ok(()) => {
                 self.selected_skill = None;
+                self.settings_detail_open = false;
                 self.toast_info(tr!("skills_ui.deleted_skill", name = skill.name));
                 self.refresh_skills(cx);
             }

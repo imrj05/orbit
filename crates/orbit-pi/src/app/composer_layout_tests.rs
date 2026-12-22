@@ -55,7 +55,7 @@ fn send_stays_inside_the_composer_with_long_model_names(cx: &mut gpui::TestAppCo
         let thinking = cx.debug_bounds("thinking-chip").expect("thinking");
         let access = cx.debug_bounds("access-chip").expect("access control");
         let workflow = cx.debug_bounds("workflow-chip").expect("workflow control");
-        let inset = crate::theme::tokens::DynamicSpacing::Base16.px(&theme);
+        let inset = crate::theme::tokens::DynamicSpacing::Base12.px(&theme);
         assert!(send.left() >= card.left() && send.right() <= card.right() - inset + px(1.),
             "send escapes composer at font {font_size}, density {density}, width {width}, session {session}: {send:?} vs {card:?}");
         assert!(
@@ -82,8 +82,12 @@ fn send_stays_inside_the_composer_with_long_model_names(cx: &mut gpui::TestAppCo
         }
         if !session && width == 520. && font_size == 14. {
             assert!(
-                workflow.bottom() <= model.top(),
-                "compact controls wrap to two rows"
+                (workflow.center().y - model.center().y).abs() <= px(1.),
+                "narrow, the icons still share the send row"
+            );
+            assert!(
+                access.size.width <= px(48.) && workflow.size.width <= px(64.),
+                "narrow, the modes are icons alone: {access:?} {workflow:?}"
             );
         }
     }
@@ -135,7 +139,7 @@ fn wide_composer_keeps_the_mode_controls_on_one_line(cx: &mut gpui::TestAppConte
     }
 }
 
-/// Both mode controls remain clickable after the toolbar wraps.
+/// Both mode controls remain clickable as icons alone.
 #[gpui::test]
 fn narrow_composer_mode_controls_open_their_menus(cx: &mut gpui::TestAppContext) {
     use crate::theme::{Theme, ThemeId};
@@ -155,6 +159,9 @@ fn narrow_composer_mode_controls_open_their_menus(cx: &mut gpui::TestAppContext)
             app.access_mode = AccessMode::FullAccess;
         });
     });
+    // The sidebar's slide moves the column under it, and these targets are one
+    // icon wide: start with it at rest.
+    crate::motion::panel::settle(crate::motion::panel::SIDEBAR, false);
     let draw = |cx: &mut gpui::VisualTestContext| {
         let _ = cx.draw(
             point(px(0.), px(0.)),
@@ -183,6 +190,13 @@ fn narrow_composer_mode_controls_open_their_menus(cx: &mut gpui::TestAppContext)
     }));
 }
 
+/// The context row's trailing inset, where its last readout ends.
+fn context_row_inset(cx: &mut gpui::VisualTestContext) -> Pixels {
+    use crate::theme::tokens::DynamicSpacing;
+    let theme = cx.update(|_, cx| *crate::theme::get(cx));
+    DynamicSpacing::Base12.px(&theme) + DynamicSpacing::Base02.px(&theme)
+}
+
 struct ComposerStatusProbe {
     app: Entity<OrbitApp>,
     width: Pixels,
@@ -193,7 +207,7 @@ impl Render for ComposerStatusProbe {
         self.app.update(cx, |app, cx| {
             div()
                 .w(self.width)
-                .child(app.status_bar("orbit", false, cx))
+                .child(app.status_bar("orbit", None, false, *crate::theme::get(cx), cx))
         })
     }
 }
@@ -287,14 +301,17 @@ fn queue_bar_is_one_compact_grouped_surface(cx: &mut gpui::TestAppContext) {
     // The clear control is the header's one action, inset from the right.
     let clear = cx.debug_bounds("clear-queue").expect("clear button drawn");
     assert!(clear.center().y < one.top() + px(30.));
-    assert!((one.right() - px(12.) - clear.right()).abs() <= px(1.));
+    // The button's 24px target reaches 3px past the 18px it lays out as.
+    assert!((one.right() - px(12.) - clear.right()).abs() <= px(4.));
 
     // The row's own actions sit on the row, at its right edge.
     let edit = cx
         .debug_bounds("queue-row-0-edit")
         .expect("edit control drawn");
     assert!(edit.center().y > one.top() + px(30.), "below the header");
-    assert!((one.right() - px(12.) - edit.right()).abs() <= px(30.));
+    let remove = cx.debug_bounds("queue-row-0-remove").expect("remove control drawn");
+    assert!((one.right() - px(12.) - remove.right()).abs() <= px(4.), "remove ends the row");
+    assert!(edit.right() < remove.left(), "edit leads the row's actions");
     // A follow-up can always jump the queue, whatever its position.
     assert!(
         cx.debug_bounds("queue-row-0-send-now").is_some(),
@@ -452,8 +469,9 @@ fn sending_hints_match_footer_metrics_and_share_the_context_row(cx: &mut gpui::T
             let keys = cx
                 .debug_bounds("composer-hint-keys")
                 .expect("hint shortcut laid out");
-            let label_size = button::label_size(ButtonSize::Default).px(&theme);
-            let key_size = ButtonSize::Compact.height(&theme);
+            let label_size = button::label_size(ButtonSize::Default).px(&theme)
+                * crate::theme::tokens::LABEL_LINE_HEIGHT;
+            let key_size = theme.ui_px(20.);
 
             // GPUI rounds layout to whole pixels, including scaled UI sizes.
             assert!((label.size.height - label_size).abs() <= px(1.));
@@ -462,7 +480,7 @@ fn sending_hints_match_footer_metrics_and_share_the_context_row(cx: &mut gpui::T
             assert!(hints.size.width > px(0.));
             assert!(hints.right() < indicator.left());
             assert!((hints.center().y - indicator.center().y).abs() <= px(1.));
-            assert_eq!(indicator.right(), width);
+            assert_eq!(indicator.right(), width - context_row_inset(cx));
         }
     }
 }
@@ -516,7 +534,7 @@ fn an_idle_status_row_keeps_the_send_hints_out_of_the_chrome(cx: &mut gpui::Test
             let indicator = cx
                 .debug_bounds("composer-context-indicator")
                 .expect("context indicator laid out");
-            assert_eq!(indicator.right(), width);
+            assert_eq!(indicator.right(), width - context_row_inset(cx));
         }
     }
 }
@@ -728,7 +746,7 @@ fn an_edited_row_holds_its_inline_field(cx: &mut gpui::TestAppContext) {
         .debug_bounds("queue-row-0-edit-cancel")
         .expect("cancel drawn");
     assert!(cancel.left() > save.left(), "cancel follows save");
-    assert!((edited.right() - px(12.) - cancel.right()).abs() <= px(1.));
+    assert!((edited.right() - px(12.) - cancel.right()).abs() <= px(4.));
 }
 
 struct WidgetsProbe {

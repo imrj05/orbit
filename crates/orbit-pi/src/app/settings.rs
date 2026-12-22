@@ -1,5 +1,7 @@
 use super::format::*;
 use super::*;
+use crate::ui::button::IconButton;
+use crate::ui::field::page_search_field;
 use crate::git_panel::widgets::check_box;
 use crate::motion::Hover;
 use crate::quota::note_should_render;
@@ -7,13 +9,14 @@ use crate::theme::tokens::{
     button, context_menu, input, modal, panel, picker, popover, BufferLineHeight, ButtonSize,
     DynamicSpacing, HeadlineSize, IconSize, Radius, TextSize, BORDER_WIDTH,
 };
+use crate::theme::Tone;
 use crate::clock::TimeFormat;
 use crate::theme::MotionPreference;
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::button::{Button, ButtonVariant};
-use crate::ui::button::{ButtonGroup, SegmentFill};
-use crate::ui::chip::{Badge, BadgeFill, ChipButton, ChipStyle};
-use crate::ui::feedback::{progress_bar, ProgressSize, ProgressTrack};
+use crate::ui::button::{ButtonGroup};
+use crate::ui::chip::{Badge, ChipButton, ChipStyle};
+use crate::ui::feedback::{progress_bar, ProgressSize};
 use crate::ui::field::search_field;
 use crate::ui::field::TextField;
 use crate::ui::kbd::chord_keycap;
@@ -95,6 +98,33 @@ const PLUGIN_REFRESH_FEEDBACK: Duration = Duration::from_millis(650);
 /// The settings select chip's size. Its dropdown is offset by this height
 /// plus `popover::MENU_OFFSET`, so the two must move together.
 const SELECT_CHIP_SIZE: ButtonSize = ButtonSize::Large;
+
+/// Widest a Settings page's column gets.
+const SETTINGS_MAX_W: f32 = 768.;
+/// The nav column's width.
+const SETTINGS_NAV_W: f32 = 248.;
+
+/// One of Settings' cards on the canvas: rounded, outlined and clipped like the
+/// workspace card.
+pub(super) fn settings_pane(el: gpui::Div, theme: &Theme) -> gpui::Div {
+    el.overflow_hidden()
+        .rounded(crate::theme::tokens::workspace::RADIUS.px(theme))
+        .border_1()
+        .border_color(theme.hairline())
+        .bg(theme.card_canvas())
+}
+
+/// The name of a group of settings, over its card. Sentence case at the row's
+/// own size: it titles a card, where the uppercase [`section_label`] heads a
+/// list.
+pub(super) fn group_title(label: &str, theme: &Theme) -> gpui::Div {
+    div()
+        .min_w_0()
+        .text_size(TextSize::Default.px(theme))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.text_primary)
+        .child(label.to_string())
+}
 
 /// Wallpaper slider geometry: the painted track width, rail height, handle
 /// diameter, and the row they are centered in. The drag math reads the same
@@ -698,7 +728,7 @@ impl OrbitApp {
             // ── nav column ──
             .child(
                 div()
-                    .w(px(256.))
+                    .w(px(SETTINGS_NAV_W))
                     .h_full()
                     .flex_shrink_0()
                     // Settings' nav is the session sidebar's twin: not a box,
@@ -720,9 +750,8 @@ impl OrbitApp {
                     ))
                     .child(
                         div()
-                            .px(DynamicSpacing::Base12.px(&theme))
-                            .pt(DynamicSpacing::Base08.px(&theme))
-                            .pb(DynamicSpacing::Base16.px(&theme))
+                            .px(DynamicSpacing::Base08.px(&theme))
+                            .pb(DynamicSpacing::Base02.px(&theme))
                             .child(crate::motion::fade(
                                     div()
                                         .id("settings-back")
@@ -730,7 +759,7 @@ impl OrbitApp {
                                         .focus_ring_reserved(&theme)
                                         .w_full()
                                         .h(ButtonSize::Large.height(&theme))
-                                        .px(DynamicSpacing::Base08.px(&theme))
+                                        .px(DynamicSpacing::Base12.px(&theme))
                                         .rounded(button::RADIUS.px(&theme))
                                         .flex()
                                         .items_center()
@@ -775,7 +804,7 @@ impl OrbitApp {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.settings_nav_scroll)
-                            .px(DynamicSpacing::Base12.px(&theme))
+                            .px(DynamicSpacing::Base08.px(&theme))
                             .pb(DynamicSpacing::Base12.px(&theme))
                             .flex()
                             .flex_col()
@@ -793,7 +822,6 @@ impl OrbitApp {
                                         SettingsSection::Runtime
                                             | SettingsSection::Skills
                                             | SettingsSection::About
-                                            | SettingsSection::ReportBug
                                     );
                                     let name: SharedString = format!("settings-nav-{label_key}").into();
                                     let row = div()
@@ -802,16 +830,18 @@ impl OrbitApp {
                                         .h(ButtonSize::Large.height(&theme))
                                         .flex_none()
                                         .debug_selector(move || format!("settings-nav-{label_key}"))
-                                        .px(DynamicSpacing::Base08.px(&theme))
+                                        .px(DynamicSpacing::Base12.px(&theme) - BORDER_WIDTH)
                                         .rounded(Radius::Medium.px(&theme))
                                         .border_1()
                                         .border_color(gpui::transparent_black())
                                         .text_size(TextSize::Default.px(&theme))
                                         .flex()
                                         .items_center()
-                                        .gap(DynamicSpacing::Base12.px(&theme))
+                                        .gap(DynamicSpacing::Base08.px(&theme))
                                         .cursor_pointer()
-                                        .when(selected, |row| row.font_weight(FontWeight::MEDIUM))
+                                        // One weight for every row, so choosing a section
+                                        // never changes a label's width.
+                                        .font_weight(FontWeight::MEDIUM)
                                         .on_click(move |_, window, cx| {
                                             this.update(cx, |app, cx| {
                                                 window.focus(&app.settings_nav_focus, cx);
@@ -822,9 +852,9 @@ impl OrbitApp {
                                             section_icon,
                                             IconSize::Medium.px(&theme),
                                             if selected {
-                                                theme.accent_text
+                                                theme.text_primary
                                             } else {
-                                                theme.text_muted
+                                                theme.text_secondary
                                             },
                                         ))
                                         .child(
@@ -863,7 +893,6 @@ impl OrbitApp {
                                             .flex_col()
                                             .gap(DynamicSpacing::Base02.px(&theme))
                                             .pt(DynamicSpacing::Base08.px(&theme))
-                                            .mt(DynamicSpacing::Base08.px(&theme))
                                             .child(row)
                                             .into_any_element()
                                     } else {
@@ -944,18 +973,17 @@ impl OrbitApp {
                 // window and the nav like the workspace card. It clips to a
                 // rectangle, so nothing inside may paint a full-bleed fill at
                 // its corners; the arrival fades the body inside it.
-                div()
+                // Skills and Subagents are two such cards, a list beside its
+                // detail, which they draw themselves (`settings_pane`).
+                let frame = div()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
                     .m(card_gap)
                     .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .rounded(panel::RADIUS.px(&theme))
-                    .border_1()
-                    .border_color(theme.hairline())
-                    .bg(theme.card_canvas())
+                    .flex_col();
+                let split = matches!(page, "settings.skills" | "settings.subagents");
+                (if split { frame } else { settings_pane(frame, &theme) })
                     .child(crate::motion::arrive(
                         div()
                             .flex_1()
@@ -1003,26 +1031,36 @@ impl OrbitApp {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(CONTENT_MAX_W))
+                    .max_w(px(SETTINGS_MAX_W))
                     .mx_auto()
                     .flex_none()
                     .child(
                         div()
                             .w_full()
                             .px(DynamicSpacing::Base24.px(&theme))
-                            .pt(DynamicSpacing::Base20.px(&theme))
-                            .pb(DynamicSpacing::Base12.px(&theme))
+                            .pt(DynamicSpacing::Base32.px(&theme))
+                            .pb(DynamicSpacing::Base16.px(&theme))
                             .flex()
                             .flex_col()
-                            .gap(DynamicSpacing::Base12.px(&theme))
-                            .child(self.settings_header(theme))
+                            .gap(DynamicSpacing::Base16.px(&theme))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(DynamicSpacing::Base16.px(&theme))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(self.settings_header(theme)),
+                                    )
+                                    .children(
+                                        self.settings_header_action(theme, this.clone())
+                                            .map(|action| div().flex_none().child(action)),
+                                    ),
+                            )
                             .children(self.settings_toolbar(theme, this.clone(), cx)),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .px(DynamicSpacing::Base24.px(&theme))
-                            .child(div().w_full().h(BORDER_WIDTH).bg(theme.hairline())),
                     ),
             )
             .child(
@@ -1032,7 +1070,7 @@ impl OrbitApp {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .max_w(px(CONTENT_MAX_W))
+                    .max_w(px(SETTINGS_MAX_W))
                     .mx_auto()
                     .overflow_y_scroll()
                     .track_scroll(&self.settings_content_scroll)
@@ -1041,11 +1079,11 @@ impl OrbitApp {
                             .debug_selector(|| format!("settings-body-{:?}", self.settings_section))
                             .w_full()
                             .px(DynamicSpacing::Base24.px(&theme))
-                            .pt(DynamicSpacing::Base20.px(&theme))
-                            .pb(DynamicSpacing::Base24.px(&theme))
+                            .pt(DynamicSpacing::Base08.px(&theme))
+                            .pb(DynamicSpacing::Base32.px(&theme))
                             .flex()
                             .flex_col()
-                            .gap(DynamicSpacing::Base20.px(&theme))
+                            .gap(DynamicSpacing::Base32.px(&theme))
                             .children(self.error_banner(theme, cx))
                             .children(self.settings_rows(&this, theme, cx)),
                     ),
@@ -1060,8 +1098,8 @@ impl OrbitApp {
         div()
             .w_full()
             .flex_shrink_0()
-            .px(DynamicSpacing::Base12.px(&theme))
-            .pb(DynamicSpacing::Base20.px(&theme))
+            .px(DynamicSpacing::Base08.px(&theme))
+            .pb(DynamicSpacing::Base16.px(&theme))
             .child(search)
             .into_any_element()
     }
@@ -1098,15 +1136,15 @@ impl OrbitApp {
             .flex_1()
             .min_h_0()
             .w_full()
-            .max_w(px(CONTENT_MAX_W))
+            .max_w(px(SETTINGS_MAX_W))
             .mx_auto()
             .overflow_y_scroll()
             .child(
                 div()
                     .w_full()
                     .px(DynamicSpacing::Base24.px(&theme))
-                    .pt(DynamicSpacing::Base20.px(&theme))
-                    .pb(DynamicSpacing::Base24.px(&theme))
+                    .pt(DynamicSpacing::Base32.px(&theme))
+                    .pb(DynamicSpacing::Base32.px(&theme))
                     .child(body),
             )
             .into_any_element()
@@ -1242,7 +1280,7 @@ impl OrbitApp {
                         div()
                             .debug_selector(|| "settings-page-title".to_string())
                             .text_size(HeadlineSize::Large.px(&theme))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .line_height(BufferLineHeight::Standard.relative())
                             .text_color(theme.text_primary)
                             .child(title.to_string()),
@@ -1265,7 +1303,7 @@ impl OrbitApp {
                 div()
                     .id("settings-section-description")
                     .text_size(TextSize::Default.px(&theme))
-                    .text_color(theme.text_secondary)
+                    .text_color(theme.text_muted)
                     .line_clamp(1)
                     .tooltip({
                         let subtitle = subtitle.clone();
@@ -1521,6 +1559,33 @@ impl OrbitApp {
     /// header already stacks them, and a nested auto-height column here measured
     /// shorter than the row it held — the toolbar then painted over the card
     /// below it.
+    /// What sits beside the page title: the machine the page describes, or
+    /// the page's one action.
+    fn settings_header_action(&self, theme: Theme, this: Entity<OrbitApp>) -> Option<AnyElement> {
+        match self.settings_section {
+            SettingsSection::Permissions
+            | SettingsSection::Skills
+            | SettingsSection::Plugins
+            | SettingsSection::Mcp => self.settings_machine_selector(theme, this),
+            // A host's own toolbar carries its actions.
+            SettingsSection::Providers if self.providers_remote_host().is_none() => Some(
+                Button::new("providers-add", ButtonVariant::Primary)
+                    .size(ButtonSize::Large)
+                    .icon("icons/plus.svg")
+                    .label(tr!("settings.add_provider"))
+                    .faded(&theme, |button| {
+                        button.on_mouse_up(MouseButton::Left, move |_, window, cx| {
+                            this.update(cx, |app, cx| app.provider_editor_open(None, window, cx));
+                        })
+                    })
+                    .into_any_element(),
+            ),
+            SettingsSection::RemoteHosts => Some(self.remote_hosts_toolbar(theme, this)),
+            SettingsSection::GitAccounts => Some(self.git_accounts_toolbar(theme, this)),
+            _ => None,
+        }
+    }
+
     pub(super) fn settings_toolbar(
         &self,
         theme: Theme,
@@ -1543,9 +1608,6 @@ impl OrbitApp {
             | SettingsSection::Plugins
             | SettingsSection::Mcp => {
                 let mut rows = Vec::new();
-                if let Some(selector) = self.settings_machine_selector(theme, this.clone()) {
-                    rows.push(selector);
-                }
                 if let Some(host) = self.settings_machine_host() {
                     rows.push(self.remote_machine_toolbar(&host, theme, this));
                 } else if self.settings_machine.is_none() {
@@ -1557,8 +1619,6 @@ impl OrbitApp {
                 }
                 rows
             }
-            SettingsSection::RemoteHosts => vec![self.remote_hosts_toolbar(theme, this)],
-            SettingsSection::GitAccounts => vec![self.git_accounts_toolbar(theme, this)],
             _ => Vec::new(),
         }
     }
@@ -1573,7 +1633,7 @@ impl OrbitApp {
         // accent wash, which is reserved for the favorite stars themselves.
         ChipButton::new(
             "models-favorites-filter",
-            ChipStyle::Outlined { inset: false },
+            ChipStyle::Select,
         )
         .size(ButtonSize::Large)
         .icon("icons/star.svg")
@@ -1746,11 +1806,11 @@ impl OrbitApp {
         // count trailing in its quiet ink.
         div()
             .w_full()
-            .px(DynamicSpacing::Base04.px(&theme))
+            .px(DynamicSpacing::Base02.px(&theme))
             .flex()
             .items_center()
             .gap(DynamicSpacing::Base06.px(&theme))
-            .child(section_label(&label, &theme))
+            .child(group_title(&label, &theme))
             .child(section_count(label, count, &theme))
             .into_any_element()
     }
@@ -1870,32 +1930,28 @@ impl OrbitApp {
             .pl(DynamicSpacing::Base40.px(&theme))
             .child(self.provider_badge(
                 package.scope.label(),
-                theme.text_muted,
-                theme.overlay_strong,
+                Tone::Neutral,
                 theme,
             ))
             .child(self.provider_badge(
                 package.kind.label(),
-                theme.text_muted,
-                theme.overlay_strong,
+                Tone::Neutral,
                 theme,
             ));
         if let Some(version) = &package.version {
             badges = badges.child(self.provider_badge(
                 &format!("v{version}"),
-                theme.text_muted,
-                theme.overlay_strong,
+                Tone::Neutral,
                 theme,
             ));
         }
         if !package.installed {
-            badges = badges.child(Badge::error(tr!("settings.not_installed"), &theme).render(&theme));
+            badges = badges.child(Badge::new(tr!("settings.not_installed"), Tone::Error).render(&theme));
         }
         if !package.enabled {
             badges = badges.child(self.provider_badge(
                 &tr!("settings.plugin_disabled_badge"),
-                theme.text_muted,
-                theme.overlay_strong,
+                Tone::Neutral,
                 theme,
             ));
         }
@@ -2048,6 +2104,7 @@ impl OrbitApp {
         let field = input_field_frame(div(), &theme)
             .flex_1()
             .min_w_0()
+            .child(focus_edge(&self.plugin_source_input, &theme))
             .child(icon(
                 "icons/extensions.svg",
                 IconSize::Medium.px(&theme),
@@ -2161,7 +2218,7 @@ impl OrbitApp {
             },
         };
 
-        let search = search_field(self.plugins_filter.clone(), &theme).w_full();
+        let search = page_search_field(self.plugins_filter.clone(), &theme).w_full();
 
         div()
             .w_full()
@@ -2206,7 +2263,7 @@ impl OrbitApp {
             "plugin-scope-{}",
             if project { "project" } else { "global" }
         );
-        ChipButton::new(id, ChipStyle::Outlined { inset: false })
+        ChipButton::new(id, ChipStyle::Select)
             .size(ButtonSize::Large)
             .label(label.to_string())
             .selected(active)
@@ -2231,7 +2288,7 @@ impl OrbitApp {
         action: PluginAction,
     ) -> AnyElement {
         let button_size = match size {
-            PluginButtonSize::Compact => ButtonSize::Medium,
+            PluginButtonSize::Compact => ButtonSize::Large,
             PluginButtonSize::Toolbar => ButtonSize::Large,
         };
         let variant = if primary {
@@ -2310,7 +2367,7 @@ impl OrbitApp {
         this: Entity<OrbitApp>,
         _cx: &Context<Self>,
     ) -> AnyElement {
-        let search = search_field(self.provider_filter.clone(), &theme).w_full();
+        let search = page_search_field(self.provider_filter.clone(), &theme).w_full();
 
         let refresh_icon = refresh_glyph(
             "providers-refresh-spin",
@@ -2319,34 +2376,14 @@ impl OrbitApp {
             theme.text_secondary,
             theme,
         );
-        let refresh_button = Button::keyed("providers-refresh", ButtonVariant::Secondary)
+        let refresh_button = IconButton::glyph("providers-refresh", refresh_icon)
             .size(ButtonSize::Large)
-            .faded(&theme, |button| {
-                button
-                    .on_mouse_up(MouseButton::Left, {
-                        let this = this.clone();
-                        move |_, _, cx| {
-                            this.update(cx, |app, cx| app.provider_refresh(cx));
-                        }
-                    })
-                    .child(refresh_icon)
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_secondary)
-                            .child(tr!("settings.refresh")),
-                    )
-            });
-
-        let add_button = Button::new("providers-add", ButtonVariant::Primary)
-            .size(ButtonSize::Large)
-            .icon("icons/plus.svg")
-            .label(tr!("settings.add_provider"))
-            .faded(&theme, |button| {
+            .tip(tr!("settings.refresh"))
+            .on_mouse_up(&theme, {
                 let this = this.clone();
-                button.on_mouse_up(MouseButton::Left, move |_, window, cx| {
-                    this.update(cx, |app, cx| app.provider_editor_open(None, window, cx));
-                })
+                move |_, _, cx| {
+                    this.update(cx, |app, cx| app.provider_refresh(cx));
+                }
             });
 
         // Search and the page's actions share one row; on a narrow window
@@ -2366,8 +2403,7 @@ impl OrbitApp {
                     .gap(DynamicSpacing::Base08.px(&theme))
                     .child(self.models_favorites_button(theme, this.clone()))
                     .child(self.models_update_button(theme, this.clone()))
-                    .child(refresh_button)
-                    .child(add_button),
+                    .child(refresh_button),
             );
 
         div()
@@ -3002,7 +3038,7 @@ impl OrbitApp {
                     .child(tr!("settings.usage")),
             );
         if let Some(plan) = &report.plan {
-            head = head.child(Badge::accent(plan.clone(), &theme).render(&theme));
+            head = head.child(Badge::new(plan.clone(), Tone::Accent).render(&theme));
         }
 
         let mut body = div()
@@ -3078,7 +3114,6 @@ impl OrbitApp {
                     fraction,
                     tint,
                     ProgressSize::Small,
-                    ProgressTrack::Glass,
                     None,
                 ));
             }
@@ -3254,7 +3289,7 @@ impl OrbitApp {
             )
             .child(status);
         if view.custom {
-            title = title.child(Badge::accent(tr!("settings.provider_custom"), &theme).render(&theme));
+            title = title.child(Badge::new(tr!("settings.provider_custom"), Tone::Accent).render(&theme));
         }
 
         // One quiet line: id, catalog size (when no model count states it),
@@ -3494,7 +3529,7 @@ impl OrbitApp {
                 bar.push(self.provider_button(
                     format!("provider-remove-{}", view.id),
                     &tr!("settings.remove"),
-                    ButtonVariant::Danger,
+                    ButtonVariant::QuietDestructive,
                     theme,
                     this.clone(),
                     ProviderAction::Remove {
@@ -3851,11 +3886,10 @@ impl OrbitApp {
     pub(super) fn provider_badge(
         &self,
         label: &str,
-        fg: Hsla,
-        bg: Hsla,
+        tone: Tone,
         theme: Theme,
     ) -> AnyElement {
-        Badge::new(label.to_string(), fg, BadgeFill::Solid(bg)).render(&theme)
+        Badge::new(label.to_string(), tone).render(&theme)
     }
 
     /// A provider-card action button. One closure per card would be a lot of
@@ -3870,7 +3904,7 @@ impl OrbitApp {
         this: Entity<OrbitApp>,
         action: ProviderAction,
     ) -> AnyElement {
-        self.provider_button_sized(id, label, style, ButtonSize::Medium, theme, this, action)
+        self.provider_button_sized(id, label, style, ButtonSize::Large, theme, this, action)
     }
 
     /// [`Self::provider_button`] at a caller-chosen frame height. A modal
@@ -4049,21 +4083,19 @@ impl OrbitApp {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(modal::section_padding_x(&theme, false))
+                    .px(modal::section_padding_x(&theme))
                     .py(DynamicSpacing::Base16.px(&theme))
                     .child(body),
             )
             .child(modal_footer(&theme).child(close));
 
-        // The backdrop every modal shares (`ui::dialog::modal_scrim`'s role).
-        let scrim = theme.scrim_modal();
         Some(
             div()
                 .id("provider-usage-layer")
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(scrim)
+                .child(crate::ui::dialog::scrim_tint(theme.scrim_modal(), &theme))
                 .p(DynamicSpacing::Base24.px(&theme))
                 .flex()
                 .items_center()
@@ -4104,11 +4136,9 @@ impl OrbitApp {
                     .flex_col()
                     .gap(input::gap(&theme))
                     .child(
-                        input_label(field_label, &theme)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_secondary),
+                        input_label(field_label, &theme),
                     )
-                    .child(TextField::new(editor.key.clone(), theme.background).render(&theme))
+                    .child(TextField::new(editor.key.clone()).render(&theme))
                     .child(
                         div()
                             .text_size(TextSize::Small.px(&theme))
@@ -4201,21 +4231,19 @@ impl OrbitApp {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(modal::section_padding_x(&theme, false))
+                    .px(modal::section_padding_x(&theme))
                     .py(DynamicSpacing::Base16.px(&theme))
                     .child(body.debug_selector(|| "provider-key-content".to_string())),
             )
             .child(modal_footer(&theme).child(cancel).child(save));
 
-        // The backdrop every modal shares (`ui::dialog::modal_scrim`'s role).
-        let scrim = theme.scrim_modal();
         Some(
             div()
                 .id("provider-key-layer")
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(scrim)
+                .child(crate::ui::dialog::scrim_tint(theme.scrim_modal(), &theme))
                 .p(DynamicSpacing::Base24.px(&theme))
                 .flex()
                 .items_center()
@@ -4250,6 +4278,7 @@ impl OrbitApp {
             .flex()
             .child(
                 Button::new("provider-fetch-models", ButtonVariant::Secondary)
+                    .size(ButtonSize::Large)
                     .label(label)
                     .icon("icons/refresh.svg")
                     .tip(tr!("settings.fetch_models_hint"))
@@ -4290,11 +4319,9 @@ impl OrbitApp {
                 .flex_col()
                 .gap(input::gap(&theme))
                 .child(
-                    input_label(label.to_string(), &theme)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_secondary),
+                    input_label(label.to_string(), &theme),
                 )
-                .child(TextField::new(input, theme.background).render(&theme));
+                .child(TextField::new(input).render(&theme));
             if let Some(hint) = hint {
                 column = column.child(
                     div()
@@ -4317,7 +4344,7 @@ impl OrbitApp {
             api_chips = api_chips.child(
                 ChipButton::new(
                     format!("provider-api-{api}"),
-                    ChipStyle::Outlined { inset: false },
+                    ChipStyle::Select,
                 )
                 .size(ButtonSize::Default)
                 .label(api)
@@ -4341,9 +4368,7 @@ impl OrbitApp {
                 .flex_col()
                 .gap(input::gap(&theme))
                 .child(
-                    input_label(tr!("settings.provider_id"), &theme)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_secondary),
+                    input_label(tr!("settings.provider_id"), &theme),
                 )
                 .child(
                     div()
@@ -4391,9 +4416,7 @@ impl OrbitApp {
                     .flex_col()
                     .gap(input::gap(&theme))
                     .child(
-                        input_label(tr!("settings.api_type"), &theme)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_secondary),
+                        input_label(tr!("settings.api_type"), &theme),
                     )
                     .child(api_chips),
             )
@@ -4438,7 +4461,7 @@ impl OrbitApp {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(modal::section_padding_x(&theme, false))
+                    .px(modal::section_padding_x(&theme))
                     .py(DynamicSpacing::Base16.px(&theme))
                     .child(body),
             );
@@ -4446,7 +4469,7 @@ impl OrbitApp {
         if let Some(error) = &editor.error {
             card = card.child(
                 Banner::note(BannerTone::Error, error.clone(), &theme)
-                    .mx(modal::section_padding_x(&theme, false))
+                    .mx(modal::section_padding_x(&theme))
                     .mb(DynamicSpacing::Base04.px(&theme)),
             );
         }
@@ -4483,15 +4506,13 @@ impl OrbitApp {
         };
         card = card.child(modal_footer(&theme).child(cancel).child(save));
 
-        // The backdrop every modal shares (`ui::dialog::modal_scrim`'s role).
-        let scrim = theme.scrim_modal();
         Some(
             div()
                 .id("provider-editor-layer")
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(scrim)
+                .child(crate::ui::dialog::scrim_tint(theme.scrim_modal(), &theme))
                 .px(DynamicSpacing::Base24.px(&theme))
                 .flex()
                 .items_center()
@@ -4537,17 +4558,17 @@ impl OrbitApp {
             .gap(DynamicSpacing::Base08.px(&theme))
             .child(
                 div()
-                    .px(DynamicSpacing::Base04.px(&theme))
+                    .px(DynamicSpacing::Base02.px(&theme))
                     .flex()
                     .flex_col()
                     .gap(DynamicSpacing::Base02.px(&theme))
-                    .child(section_label(label, &theme))
+                    .child(group_title(label, &theme))
                     // The description belongs to the label: one quiet header
                     // over the board, never louder than the name it explains.
                     .children(desc.map(|desc| {
                         div()
                             .min_w_0()
-                            .text_size(TextSize::Small.px(&theme))
+                            .text_size(TextSize::Default.px(&theme))
                             .text_color(theme.text_muted)
                             .whitespace_normal()
                             .child(desc.to_string())
@@ -4633,7 +4654,7 @@ impl OrbitApp {
     /// project's GitHub page in the OS browser.
     pub(super) fn about_github_button(&self, theme: Theme) -> AnyElement {
         Button::keyed("about-github", ButtonVariant::Secondary)
-            .size(ButtonSize::Medium)
+            .size(ButtonSize::Large)
             .render(&theme)
             .child(icon(
                 "icons/arrow-up-right.svg",
@@ -4926,7 +4947,7 @@ impl OrbitApp {
             )),
         ));
         if prefs.alerts {
-            let mut group = ButtonGroup::new(SegmentFill::Selected);
+            let mut group = ButtonGroup::new().size(ButtonSize::Large);
             for (index, threshold) in crate::quota_alerts::THRESHOLDS.into_iter().enumerate() {
                 let this = this.clone();
                 group = group.segment(
@@ -5320,6 +5341,7 @@ impl OrbitApp {
                 let this = this.clone();
                 let target = path.clone();
                 let button = Button::new(format!("continue-parked-{pid}"), ButtonVariant::Secondary)
+                    .size(ButtonSize::Large)
                     .label(tr!("settings.continue_session"))
                     .tip(path.to_string_lossy().into_owned())
                     .on_click(&theme, move |_, window, cx| {
@@ -5356,13 +5378,16 @@ impl OrbitApp {
             .map(|line| self.mcp.redact_text(line))
             .collect();
         let body: AnyElement = if stderr.is_empty() {
-            div()
-                .px(DynamicSpacing::Base16.px(&theme))
-                .py(DynamicSpacing::Base12.px(&theme))
-                .text_size(TextSize::Small.px(&theme))
-                .text_color(theme.text_muted)
-                .child(tr!("settings.no_output_from_the_pi_process"))
-                .into_any_element()
+            self.settings_group(
+                theme,
+                vec![div()
+                    .px(DynamicSpacing::Base16.px(&theme))
+                    .py(DynamicSpacing::Base12.px(&theme))
+                    .text_size(TextSize::Default.px(&theme))
+                    .text_color(theme.text_muted)
+                    .child(tr!("settings.no_output_from_the_pi_process"))
+                    .into_any_element()],
+            )
         } else {
             let mut block = div()
                 .flex()
@@ -5395,12 +5420,8 @@ impl OrbitApp {
                 .flex_col()
                 .gap(DynamicSpacing::Base08.px(&theme))
                 .child(
-                    div()
-                        .px(DynamicSpacing::Base04.px(&theme))
-                        .text_size(TextSize::XSmall.px(&theme))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
-                        .child(tr!("settings.recent_stderr")),
+                    group_title(&tr!("settings.recent_stderr"), &theme)
+                        .px(DynamicSpacing::Base02.px(&theme)),
                 )
                 .child(body)
                 .into_any_element(),
@@ -5812,7 +5833,7 @@ impl OrbitApp {
         let Some(model) = self.default_model_entry() else {
             return ChipButton::new(
                 "default-thinking-select",
-                ChipStyle::Outlined { inset: false },
+                ChipStyle::Select,
             )
             .size(SELECT_CHIP_SIZE)
             .selector("default-thinking-select")
@@ -5849,7 +5870,7 @@ impl OrbitApp {
 
     /// Orbit-only preference; existing pi queues are left untouched.
     fn composer_send_mode_toggle(&self, theme: Theme, this: Entity<OrbitApp>) -> AnyElement {
-        let mut group = ButtonGroup::new(SegmentFill::Active);
+        let mut group = ButtonGroup::new().size(ButtonSize::Large);
         for (index, mode) in [SendMode::FollowUp, SendMode::Steer]
             .into_iter()
             .enumerate()
@@ -5881,7 +5902,7 @@ impl OrbitApp {
             (CloseBehavior::Quit, tr!("settings.quit_on_close")),
         ];
         let current = theme.ui.close_behavior;
-        let mut group = ButtonGroup::new(SegmentFill::Selected);
+        let mut group = ButtonGroup::new().size(ButtonSize::Large);
         for (index, (behavior, label)) in options.into_iter().enumerate() {
             let this = this.clone();
             group = group.segment(
@@ -5923,7 +5944,7 @@ impl OrbitApp {
     /// user's own answer.
     fn motion_preference_control(&self, theme: Theme, this: Entity<OrbitApp>) -> AnyElement {
         let active = theme.ui.motion;
-        let mut group = ButtonGroup::new(SegmentFill::Active);
+        let mut group = ButtonGroup::new().size(ButtonSize::Large);
         for (index, preference) in MotionPreference::ALL.into_iter().enumerate() {
             let this = this.clone();
             group = group.segment(
@@ -5940,7 +5961,7 @@ impl OrbitApp {
 
     /// Appearance → Time format: which clock every time in the app is on.
     fn time_format_control(&self, theme: Theme, this: Entity<OrbitApp>) -> AnyElement {
-        let mut group = ButtonGroup::new(SegmentFill::Active);
+        let mut group = ButtonGroup::new().size(ButtonSize::Large);
         for (index, format) in TimeFormat::ALL.into_iter().enumerate() {
             let this = this.clone();
             group = group.segment(
@@ -5996,7 +6017,7 @@ impl OrbitApp {
         theme: Theme,
         this: Entity<OrbitApp>,
     ) -> AnyElement {
-        let mut group = ButtonGroup::new(SegmentFill::Selected);
+        let mut group = ButtonGroup::new().size(ButtonSize::Large);
         for (label, value_all, id) in [
             (tr!("settings.one_at_a_time"), false, ids[0]),
             (tr!("settings.all"), true, ids[1]),
@@ -6675,7 +6696,7 @@ impl OrbitApp {
         this: Entity<OrbitApp>,
     ) -> AnyElement {
         use theme::AppearanceMode;
-        let mut group = ButtonGroup::new(SegmentFill::Active);
+        let mut group = ButtonGroup::new().size(ButtonSize::Large);
         for (index, mode) in AppearanceMode::ALL.into_iter().enumerate() {
             let this = this.clone();
             let label = match mode {
@@ -7025,6 +7046,7 @@ impl OrbitApp {
         ));
         let preset_app = this.clone();
         let apply_preset = Button::new("wallpaper-dithered-hero", ButtonVariant::Secondary)
+            .size(ButtonSize::Large)
             .label(tr!("wallpaper.apply_preset"))
             .focus(&self.wallpaper_preset_focus)
             .on_click(&theme, move |_, _, cx| {
@@ -7310,7 +7332,7 @@ impl OrbitApp {
                 });
             })
             .child({
-                let mut group = ButtonGroup::new(SegmentFill::Selected);
+                let mut group = ButtonGroup::new().size(ButtonSize::Large);
                 for mode in WallpaperMode::ALL {
                     let this = this.clone();
                     group = group.segment(
@@ -8158,7 +8180,7 @@ impl OrbitApp {
             // dropdown anchored below the chip when open
             .children(self.settings_select_popup(kind, size, options, selected, theme, &this, cx))
             .child({
-                let chip = ChipButton::new(id, ChipStyle::Outlined { inset: false })
+                let chip = ChipButton::new(id, ChipStyle::Select)
                     .size(size)
                     .label(label)
                     .open(open)
@@ -8981,6 +9003,85 @@ impl OrbitApp {
         self.set_settings_section_unchecked(section, cx);
     }
 
+    /// Whether a list-and-detail page shows one of the two at a time: beside the
+    /// nav, a compact window leaves the detail too little to be read.
+    fn settings_columns_collapse(&self) -> bool {
+        self.window_step == super::window_fit::Step::Compact
+    }
+
+    /// The list pane's width: its own beside the detail, all of it alone.
+    pub(super) fn settings_list_pane(&self, theme: &Theme) -> gpui::Div {
+        let pane = settings_pane(div(), theme).h_full().flex().flex_col();
+        if self.settings_columns_collapse() {
+            pane.flex_1().min_w_0()
+        } else {
+            pane.w(px(320.)).flex_shrink_0()
+        }
+    }
+
+    /// A list pane's title row, clear of the window's own buttons when the list
+    /// reaches the window's right edge.
+    pub(super) fn settings_list_title(&self, title: gpui::Div) -> gpui::Div {
+        title.when(
+            self.settings_columns_collapse() && platform::draws_window_controls(),
+            |row| row.pr(px(platform::WINDOW_CONTROLS_W)),
+        )
+    }
+
+    /// A Settings page of a list and the detail of what is chosen in it. In a
+    /// compact window only one shows, and the detail leads back to the list
+    /// under `list_name`. `ask` holds the detail open for a question it shows.
+    pub(super) fn settings_columns(
+        &self,
+        list: AnyElement,
+        detail: AnyElement,
+        list_name: String,
+        ask: bool,
+        theme: Theme,
+        this: Entity<OrbitApp>,
+    ) -> gpui::Div {
+        let collapse = self.settings_columns_collapse();
+        let detail_shown = !collapse || self.settings_detail_open || ask;
+        let list_shown = !collapse || !detail_shown;
+        let back = collapse.then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .px(DynamicSpacing::Base12.px(&theme))
+                .pt(DynamicSpacing::Base08.px(&theme))
+                .child(
+                    Button::new("settings-detail-back", ButtonVariant::Ghost)
+                        .icon("icons/arrow-left.svg")
+                        .label(list_name)
+                        .on_click(&theme, move |_, _, cx| {
+                            this.update(cx, |app, cx| {
+                                app.settings_detail_open = false;
+                                cx.notify();
+                            });
+                        })
+                        .debug_selector(|| "settings-detail-back".into()),
+                )
+        });
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .gap(DynamicSpacing::Base08.px(&theme))
+            .children(list_shown.then_some(list))
+            .children(detail_shown.then(|| {
+                settings_pane(div(), &theme)
+                    .debug_selector(|| "settings-detail".into())
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .children(back)
+                    .child(detail)
+            }))
+    }
+
     pub(super) fn set_settings_section_unchecked(
         &mut self,
         section: SettingsSection,
@@ -8992,6 +9093,7 @@ impl OrbitApp {
             self.subagent_editor = None;
         }
         self.settings_section = section;
+        self.settings_detail_open = false;
         // A section is a new page: open it at its top, not at wherever the
         // previous page happened to be scrolled to.
         self.settings_content_scroll

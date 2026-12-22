@@ -300,6 +300,27 @@ fn enter_during_an_ime_composition_does_not_save_the_queue_edit(cx: &mut gpui::T
     );
 }
 
+/// Removing one queued message leaves the others in their order, and leaves the
+/// run alone.
+#[gpui::test]
+fn removing_a_queued_message_keeps_the_rest(cx: &mut gpui::TestAppContext) {
+    let (app, _fake) = app_with_logging_pi(cx, "remove");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.busy = true;
+            app.submit_as("keep going".into(), SendMode::Steer, cx);
+            for text in ["first", "second", "third"] {
+                app.submit_as(text.into(), SendMode::FollowUp, cx);
+            }
+            app.remove_queued(follow_up(1), cx);
+            assert_eq!(app.queue, queue(&["keep going"], &["first", "third"]));
+            app.remove_queued(follow_up(7), cx);
+            assert_eq!(app.queue, queue(&["keep going"], &["first", "third"]));
+            assert!(app.busy);
+        });
+    });
+}
+
 /// "Send now" on a follow-up moves it into the steering lane at the front:
 /// steering is delivered before the next model call, which is the earliest
 /// point short of aborting the run.

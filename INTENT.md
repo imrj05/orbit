@@ -267,11 +267,11 @@ dialogs — every on-scale `p/px/py/pl/pr/pt/pb/m*/gap(px(N))` site in the app n
 legacy 6–10px rhythm values with no token equivalent (10/14/18/22 — folded into the scale or
 retired by design, pending), and bespoke geometry (widths, heights, icon and dot sizes).
 The palette set is fourteen, in one design system (D15): eight dark and six light. The blue
-design holds **Orbit Azure** / **Orbit Azure Light** and is the appearance default, while
-**Orbit** / **Orbit Light** carry the original ember identity, and **Operational** /
+design holds **Orbit Azure** / **Orbit Azure Light** and was the appearance default until D33, while
+**Orbit** / **Orbit Light** are the neutral default pair, and **Operational** /
 **Operational Light** sit in the same Dark and Light galleries as every other palette. Primary
 buttons fill from a role separate from the identity accent — `action` / `action_hover` /
-`action_pressed` with `action_fg` ink — because the ember palettes key their buttons to a light
+`action_pressed` with `action_fg` ink — because some palettes key their buttons to a light
 neutral with dark ink while Azure keys them to its accent; `accent` / `accent_hover` /
 `accent_pressed` stay the identity hue for selection washes, focus, tints, and accent text
 (see DESIGN.md, *The Primary-Action Role*).
@@ -589,7 +589,7 @@ credentials are the host's, not this store's.
 
 **Choice:** every UI element family has exactly one defining file under
 `crates/orbit-pi/src/ui/` — `Button`, `IconButton`, `ButtonGroup`,
-`LinkButton`, `ChipButton`, `Badge`, `Pill`, `Banner`, `TextField`, `FormRow`,
+`LinkButton`, `ChipButton`, `Badge`, `Banner`, `TextField`, `FormRow`,
 `TreeRow`, `DiffRow`, `StatusBar`, `ModalHeader`, the table, tabs, menus,
 popovers and the rest (DESIGN.md §Components lists them). Surfaces import
 `crate::ui::prelude::*` and the named components; they own content, state and
@@ -975,6 +975,51 @@ keeps later surfaces from drifting back.
 - The theme contrast test still pins the internal divider's floor and the
   seam > divider ordering for every palette.
 
+### D33 — One neutral default palette, with states made of ink
+
+**Choice:** Orbit and Orbit Light are neutral grey and are the default for new
+installs (2026-12-21, phase 1 of `docs/plans/new-design.md`). They keep their saved
+keys, so whoever chose Orbit gets the new colours. The ember hue stays as the Coral
+accent, with its own values. The other twelve palettes keep their colours; every
+palette takes the new shapes.
+
+- **States are ink, not steps, in this pair.** Hover, selected, pressed and the
+  borders are white or black at low alpha, so one value works on every surface.
+- **One geometry:** corners 4 / 6 / 8 / 10 / 14 / 16, 1px frames, 13px interface text
+  and 14px reading text, a 24px smallest default control.
+- **Depth:** a floating layer casts one soft shadow; cards and floating layers share a
+  1px inner edge.
+- **Inter is the default interface font.** A saved font choice is untouched.
+- **Fewer variants, named by meaning** (phase 2). Six buttons, one picker, one select, one
+  badge with five tones. Outline, Glass, Tinted and Danger buttons, header chips and
+  `Pill` are gone.
+- **A switch is the accent when on, not green.** Green says something succeeded; a
+  switch states a preference.
+- **One card, one composer, one bottom row** (phase 3). The workspace card has a 16px corner
+  and a 48px top bar. The composer is an input card on a frame whose foot is one context row, the
+  same row on the new-task page and in a session. The terminal is the card's last row, under any dock.
+- **A dialog is for a decision, a drawer for a form about the page** (phase 6). A dialog blocks and centres;
+  a drawer keeps the page readable beside it and does not lose typed work to a stray click.
+- **The window has three widths, decided in one place** (phase 4). `app/window_fit.rs` maps the window's
+  size to what floats and what hides. A step changes how a panel is shown, never whether it is open, so
+  there is nothing to undo when the window widens.
+- **The rail is plain** (phase 3). Icons lose their tiles, which revises D32's sidebar B layout; a
+  state replaces the age it matters more than.
+- **Disabled is the same control at 64%.** Swapping the fill lost what the button meant.
+- **Every shared button and switch has a 24px pointer target**, taken back in negative
+  margins or an overlay so dense rows keep their height.
+
+**Rationale:** solid state steps have to be retuned for each surface they land on, and
+the light half of the new design is white on white, where a solid step has nothing to
+step from.
+
+**Consequences:**
+- A state colour is no longer always opaque. Contrast is measured after flattening it
+  over the surface below (`theme::appearance::text_planes`).
+- Four design values moved a shade to hold 4.5:1 text or a visible step: dark
+  `surface_elevated` and `error`, light `text_muted` and `success`.
+- Component work (six button styles, nothing clickable under 24px) is phase 2.
+
 ## The feature parity contract
 
 Everything below must behave identically in the GPUI app (against the pi CLI) as it does in the
@@ -1002,6 +1047,14 @@ legacy app today:
 Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
 (1.5px). New Session, the Send/Stop morph and provider marks keep their own artwork.
 
+- **New design, phase 1 (D33).** Neutral Orbit and Orbit Light palettes as the default, translucent states and borders in that pair, the new corner, type and shadow scales in every palette, and Inter as the default face. Component and screen work follows in `docs/plans/new-design.md`.
+
+- **New design, phase 2 (D33).** The shared components take the new look: buttons, pickers, selects, badges, fields, switches, choices, segments, tabs, menus, dialogs, toasts, notices, empty states, progress, tables and diffs. Status colours resolve through `theme::Tone`. Every screen inherits them; screen layouts are phases 3–6.
+
+- **New design, phase 3 (D33).** The window, sidebar and conversation. The sidebar defaults to 284px with bare icons, New session and search as plain rows, and `Running` or a waiting state in place of the age (`sidebar_row_inset`, `sidebar_tile`, `session_indent`). The composer is `composer_card` on `composer_frame`, with `status_bar` as its context row; `project_chip` replaces the new-task folder header, and narrow columns show access and workflow as icons. The conversation fills its panel instead of the board's 760px, by choice: messages and composer share `transcript_view::conversation_width`. The top bar's pill shows MCP state, and the quota moves to the context row (`quota_on_context_row`: always on the new-task page, in a session from 75% used); both open one popover. `+N −N` and the Review toggle are now two controls. Queued messages can be removed one at a time (`remove_queued`). The terminal runs under the chat and any dock with pill tabs, and Review puts its source, counts and tools on one row from 620px. The live line is a spinner, the elapsed time and the rate. The command palette is 640px with 36px rows. Checked against the boards in headless Metal renders of the dark and light pair; not checked in a running window, on a wallpaper, or against `docs/performance-baseline.md`.
+
+- **Child processes keep to their own pipes.** macOS cannot create a private pipe in one step, so a child started from another thread at that moment inherits a copy, and `Command::output` then waits until that child exits. `orbit_rpc::isolate_descriptors` marks everything a child was not given close-on-exec. Call it on any child that outlives the call starting it: pi, SSH bridges, port forwards, the computer-use helper and MCP sign-in do. Terminal shells do not yet: `alacritty_terminal` starts them and offers no hook.
+
 - **Workspace watches.** `watch::WorkspaceWatch` starts watchers off the UI
   thread; the heartbeat adopts them and refreshes once, covering edits made
   before the watch was registered. The home directory and trees over 4,096
@@ -1023,7 +1076,19 @@ Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
 - **New session responsiveness.** The sidebar button, workspace + and ⌘N reset the view before pi replies. Idle local sessions reuse pi; a running session stays parked while the replacement process launches on the background executor. Navigation cancels adoption. Send stays disabled until the matching `new_session` succeeds, and cancellation or failure keeps the draft separate from the old process.
 
 - **Sidebar attention section.** Docked between the session list and the footer, a **Needs you** section lists four queues in urgency order — *Waiting on you* (approval or question), *Failed* (unread), *Needs review* (unread result) and *Running* — each with its status-lane glyph and a count. *Running* shows the session rows' turning spinner while its count is above zero, and holds still under Reduce Motion or behind another window. Counts are read from each session's `StatusLane` by the rule its row paints with (`app/attention.rs`), so they never disagree with the glyphs; they are taken before search or the filter narrows the list, and follow the archived filter. Only non-empty queues show; with nothing waiting the section is absent. Clicking a queue turns the list into a flat list of that queue's sessions (the same flat path search uses; reordering is off), plus the open session, so a row opened from the queue — which clears its unread mark — does not vanish under the pointer. Clicking the queue again, Escape in the sidebar, or the empty state's **Show all sessions** gives the full list back. **Show Next Attention Queue** in the command palette steps through the non-empty queues, then back to all. The filter is transient and never persisted. Local sessions only: an SSH host's rows carry status only for its active session, so they are not counted. Covered by `attention::` tests and `sidebar_attention_tests`, which draws the real view and checks the painted list and keyboard navigation narrow together (the first build filtered navigation but painted every session). The section docks *below* the list, not above it: it comes and goes as runs start and settle, and above the list that moved every session row by its height — the first live test opened the wrong session three times. The list is top-anchored, so below it the section moves only the list's bottom edge; `the_section_appearing_does_not_move_the_session_list` pins the list head's position.
-- **Sidebar B layout (2026-12-18).** The sidebar follows the design chosen in
+- **New design, phase 4 (D33).** The window gives way in steps (`app/window_fit.rs`): below 1280px a right dock floats over the conversation, below 960px the sidebar hides and opens over the page, and the minimum window is 720×640 (was 960×640). The composer moves clear of a floating dock, or typing closes the dock when there is no room (`uncover_composer`). The terminal shortens with the window. Escape closes floating panels before it stops a run. Review now returns to the width it was dragged to after the window narrows and widens; before, narrowing overwrote it. Git's title bar and Usage fit at 720px. Covered by `window_fit::` and `window_fit_tests`, and by renders at 720, 960 and 1200px and at the largest text size. Not checked: a running window, or a wallpaper.
+
+- **New design, phase 5 (D33).** Settings, Git, Usage and the small cards. Settings is a 248px nav beside a 720px column: groups take a sentence-case title (`group_title`) over one card, and a page's machine or main action sits beside its title (`settings_header_action`). Skills and Subagents are a list card beside a detail card (`settings_pane`). Git's bar uses words, History puts search over its filters and the age at the row's end, and refs are neutral except the current branch. Usage's donut shows the total with named series, its filters are quiet pickers, and its tables sit on the page. `Theme::data_color` starts with blue, orange, green and yellow. An approval is one line with ordinary buttons. A number that fits is never cut: `EllipsizedLine` shapes the whole line before it truncates, because GPUI's truncation ignores kerning. Checked in headless Metal renders of both Orbit palettes with sample data; not checked in a running window, on a wallpaper, or on GitHub's tabs with a signed-in account. Below 960px `settings_columns` shows the list or the detail, not both, and the detail has a button back (`settings_detail_open`).
+
+- **One control height per row.** Buttons, selects, segmented controls and tabs in a row share a `ButtonSize`: 28px in toolbars and panels, 32px in Settings, forms and dialogs. `ButtonGroup::size` gives a segmented control the 32px form, and the Subagents and Computer docks' tabs are 28px like every other strip. This departs from the design file in two places, on purpose: its dialog buttons are 28px, and its bordered selects are 32px everywhere. Wrapping option chips and list-row icons stay compact. Covered by `a_rows_controls_are_one_height`.
+
+- **File viewer layout.** The toolbar names the file ahead of its folder, keeps the save state and the facts (lines or pixels, then size) as quiet text, and badges only a conflict or a failed save. It gains Copy Path and Reveal in File Manager beside Copy GitHub link; Markdown's views are a Preview / Edit segmented control. The editor has a wider gutter (`composer::gutter_width`), room above the first line and a wash on the caret's line, painted without touching layout. A binary or oversized file offers Reveal and Open in Default App. An image inside a line of Markdown (README badges) reads as its alt text, linked. No board draws this page. Limits: relative links and local images in the Markdown preview still don't open. Covered by `the_toolbars_facts_fit_the_kind_of_file`, `markdown_switches_between_preview_and_edit` and `the_viewers_toolbar_fits_the_smallest_window`.
+
+- **Files in chat open in the app.** A click on a project file in the main transcript (inline code, a Markdown link, a tool row's path, a changed-files row) opens it in the Files viewer through `FileAction::View`. A name is drawn as a link only when `mentions::ProjectFiles` finds it in the `@` index: an exact path, or the one file whose path ends in it. The index is built when a chat opens and refreshed when a run ends. A plain click never hands a file to the system, which could run it; a folder or a file outside the project is shown in the file manager. The menu's Open uses the viewer for what it can show and the system's app for the rest. Limits: local sessions only; ignored files are not underlined; a `:12` line number is dropped; the links have no Tab stop, so the keyboard route is Shift+F10 on a selected path. Covered by `file_open_tests`, `clicking_a_project_file_views_it` and `a_written_name_finds_its_one_file`.
+
+- **New design, phase 6 (D33).** Adding or editing an MCP server opens a drawer (`ui/drawer.rs`) beside the list instead of a dialog over it. A click on the page closes it only while nothing was typed (`mcp_editor_page_click`). Every backdrop fades in on `Motion::Interaction` through `ui::dialog::scrim_tint`. That completes the design plan. Covered by `mcp_drawer_tests` and by renders in both Orbit palettes at 720 and 1440px; the motion was read against the board, not watched in a running window.
+
+- **Sidebar B layout (2026-12-18; its tiles, 300px default and trailing chevron were replaced by new design phase 3).** The sidebar follows the design chosen in
   Cape ("Orbit App Redesign" › Sidebar, option B), with its content unchanged.
   Default width is 300px (minimum still 272px; a saved width is kept). Every
   row — project header, session, Show more, remote server — is 32px
@@ -2165,10 +2230,7 @@ These persistent hints, button tooltips, and the Shortcuts reference track the
 preference, with dedicated chat-only shortcut context to protect other fields.
 Non-blocking optional model questions remain outside this change.
 
-Terminal tabs wear the attached look (`Tab::attached`, `attached_strip`, `attached_band` in
-`ui/tab.rs`): the active tab is a drawn path that curves out into a band in the same fill,
-which replaces the header's hairline, and resting tabs are faded labels parted by dividers.
-Only the terminal uses it; the viewer, Git, Subagents and computer dock keep the pill tab.
+Terminal tabs are the shared pill tabs (`ui/tab.rs`).
 
 Follow-up suggestions (opt-in, Settings → Agent) are one next message painted as ghost
 text in the empty composer, replacing the earlier row of three chips. The bundled

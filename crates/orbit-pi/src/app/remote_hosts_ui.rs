@@ -1090,11 +1090,9 @@ impl OrbitApp {
                     .flex_col()
                     .gap(input::gap(&theme))
                     .child(
-                        input_label(label, &theme)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_secondary),
+                        input_label(label, &theme),
                     )
-                    .child(TextField::new(input, theme.background).render(&theme))
+                    .child(TextField::new(input).render(&theme))
                     .children(hint.map(|hint| {
                         div()
                             .text_size(TextSize::Small.px(&theme))
@@ -1129,7 +1127,7 @@ impl OrbitApp {
                 );
             for (ix, alias) in suggestions.into_iter().enumerate() {
                 let this = this.clone();
-                chips = chips.child(ChipButton::new(format!("remote-host-alias-{ix}"), ChipStyle::Outlined { inset: false })
+                chips = chips.child(ChipButton::new(format!("remote-host-alias-{ix}"), ChipStyle::Select)
                             .size(ButtonSize::Default)
                             .label(alias.clone())
                             .mono()
@@ -1292,7 +1290,7 @@ impl OrbitApp {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(modal::section_padding_x(&theme, false))
+                    .px(modal::section_padding_x(&theme))
                     .py(DynamicSpacing::Base16.px(&theme))
                     .child(body),
             )

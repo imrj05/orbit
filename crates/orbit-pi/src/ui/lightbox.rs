@@ -28,7 +28,7 @@ pub(crate) fn lightbox(
         .absolute()
         .inset_0()
         .occlude()
-        .bg(theme.scrim_media())
+        .child(crate::ui::dialog::scrim_tint(theme.scrim_media(), theme))
         .p(DynamicSpacing::Base48.px(theme))
         .flex()
         .items_center()

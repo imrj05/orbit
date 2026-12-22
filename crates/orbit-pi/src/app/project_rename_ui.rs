@@ -154,7 +154,7 @@ impl OrbitApp {
                 description: tr!("remote_sessions.rename_body"),
                 field: FormRow::new(
                     tr!("session.name"),
-                    TextField::new(rename.input.clone(), theme.background).render(&theme),
+                    TextField::new(rename.input.clone()).render(&theme),
                 ),
                 save_enabled: true,
             },
@@ -205,7 +205,7 @@ impl OrbitApp {
                 description: tr!("sidebar.project_name_hint"),
                 field: FormRow::new(
                     tr!("sidebar.project_name"),
-                    TextField::new(rename.input.clone(), theme.background).render(&theme),
+                    TextField::new(rename.input.clone()).render(&theme),
                 ),
                 save_enabled: true,
             },
@@ -224,7 +224,7 @@ impl OrbitApp {
             let theme = theme.for_floating();
             let mut field = FormRow::new(
                 tr!("session.name"),
-                TextField::new(self.session_name_input.clone(), theme.background).render(&theme),
+                TextField::new(self.session_name_input.clone()).render(&theme),
             );
             let active = self.session_rename_target.is_none();
             let wand = if active {
@@ -284,7 +284,7 @@ impl OrbitApp {
         let cancel_button = modal_button(
             format!("{id}-cancel"),
             tr!("view.cancel"),
-            ButtonVariant::Outline,
+            ButtonVariant::Secondary,
             &self.modal_cancel_focus,
         )
         .size(ButtonSize::Large)

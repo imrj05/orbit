@@ -430,7 +430,7 @@ impl Render for RewindPicker {
             .debug_selector(|| "rewind-layer".to_string())
             .absolute()
             .inset_0()
-            .bg(theme.scrim())
+            .child(crate::ui::dialog::scrim_tint(theme.scrim(), &theme))
             .px(DynamicSpacing::Base24.px(&theme))
             .py(DynamicSpacing::Base24.px(&theme))
             .flex()

@@ -9,9 +9,10 @@ use gpui::{div, prelude::*, px, AnyElement, ClickEvent, FontWeight, Hsla, Window
 
 use crate::git::RefKind;
 use crate::theme::tokens::{ButtonSize, DynamicSpacing, IconSize, Radius, TextSize};
+use crate::theme::Tone;
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonVariant, IconButton};
-use crate::ui::chip::{Badge, BadgeFill};
+use crate::ui::chip::{Badge};
 use crate::ui::prelude::empty_state_glyph;
 use crate::ui::prelude::icon;
 use crate::ui::prelude::refresh_glyph;
@@ -70,9 +71,42 @@ pub fn action_button(
     let variant = if primary {
         ButtonVariant::Primary
     } else {
-        ButtonVariant::Outline
+        ButtonVariant::Secondary
     };
+    sized_action_button(id, label, leading, variant, ButtonSize::Medium, disabled, theme, listener)
+}
+
+/// [`action_button`] at a form's height, for a Settings row or a dialog.
+pub fn form_action_button(
+    id: &'static str,
+    label: &str,
+    leading: Option<AnyElement>,
+    primary: bool,
+    disabled: bool,
+    theme: Theme,
+    listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let variant = if primary {
+        ButtonVariant::Primary
+    } else {
+        ButtonVariant::Secondary
+    };
+    sized_action_button(id, label, leading, variant, ButtonSize::Large, disabled, theme, listener)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sized_action_button(
+    id: &'static str,
+    label: &str,
+    leading: Option<AnyElement>,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    disabled: bool,
+    theme: Theme,
+    listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
     let mut button = Button::new(id, variant)
+        .size(size)
         .label(label.to_string())
         .disabled(disabled);
     if let Some(leading) = leading {
@@ -131,18 +165,11 @@ pub fn row_refresh_button(
 
 /// A small ref badge (`main`, `origin/main`, `v1.2.0`), colored by kind.
 pub fn ref_badge(name: &str, kind: RefKind, theme: Theme) -> AnyElement {
-    let (fg, border) = match kind {
-        RefKind::Head => (theme.accent_text, theme.accent),
-        RefKind::Branch => (theme.text_secondary, theme.border_strong),
-        RefKind::Remote => (theme.text_muted, theme.hairline()),
-        RefKind::Tag => (theme.warning, theme.warning),
+    let tone = match kind {
+        RefKind::Head => Tone::Accent,
+        RefKind::Branch | RefKind::Remote | RefKind::Tag => Tone::Neutral,
     };
-    Badge::new(
-        name.to_string(),
-        fg,
-        BadgeFill::Outline(border.opacity(0.6)),
-    )
-    .render(&theme)
+    Badge::new(name.to_string(), tone)    .render(&theme)
 }
 
 /// The pager at the end of a paginated list.

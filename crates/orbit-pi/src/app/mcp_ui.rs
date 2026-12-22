@@ -18,7 +18,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::ui::chip::{ChipButton, ChipStyle};
+use crate::ui::choice::{ChoiceMark, ChoiceRow};
+use crate::ui::drawer::{drawer_enter, drawer_layer, Drawer};
+use crate::ui::field::page_search_field;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::mcp::config::{self as mcp_config, SecretUpdate};
 use crate::mcp::manager::McpProbe;
@@ -27,12 +29,12 @@ use crate::mcp::{
     McpTransport, McpTransportKind,
 };
 use crate::theme::tokens::{
-    button, input, list_item, modal, panel, ButtonSize, DynamicSpacing, IconSize, Radius, TextSize,
+    button, input, list_item, panel, ButtonSize, DynamicSpacing, IconSize, TextSize,
 };
+use crate::theme::Tone;
 use crate::ui::button::IconButton;
-use crate::ui::chip::Pill;
+use crate::ui::chip::Badge;
 use crate::ui::dialog::modal_button;
-use crate::ui::field::search_field;
 use crate::ui::prelude::*;
 use crate::ui::banner::{Banner, BannerTone};
 
@@ -69,11 +71,44 @@ pub(super) struct McpEditor {
     pub(super) oauth_callback_port: Entity<ComposerInput>,
     pub(super) oauth_callback_url: Entity<ComposerInput>,
     pub(super) oauth_scope: Entity<ComposerInput>,
-    /// Validation/save error shown inside the modal.
+    /// Validation/save error shown inside the drawer.
     pub(super) error: Option<String>,
+    /// Everything the form held when it opened. A click on the page beside the
+    /// drawer closes it only while this still matches.
+    opened: String,
 }
 
 impl McpEditor {
+    /// Every value the form holds, for telling an edited form from an opened
+    /// one. Never shown, logged or stored: it includes typed secrets.
+    fn snapshot(&self, cx: &App) -> String {
+        let fields = [
+            &self.name,
+            &self.description,
+            &self.command,
+            &self.args,
+            &self.env,
+            &self.url,
+            &self.headers,
+            &self.oauth_client_id,
+            &self.oauth_client_secret,
+            &self.oauth_callback_port,
+            &self.oauth_callback_url,
+            &self.oauth_scope,
+        ];
+        let mut all = format!(
+            "{}|{}|{}",
+            self.kind.label_key(),
+            self.exposure.as_str(),
+            self.scope.as_str()
+        );
+        for field in fields {
+            all.push('\u{0}');
+            all.push_str(&field.read(cx).text());
+        }
+        all
+    }
+
     /// Whether any field is mid-composition. Save reads `text()`, which
     /// includes the preedit, so it waits for the IME like every other
     /// confirm (issue #100).
@@ -517,7 +552,7 @@ impl OrbitApp {
         );
         let target = name.read(cx).focus_handle(cx);
         self.mcp_editor_focus.open(&target, window, cx);
-        self.mcp_editor = Some(McpEditor {
+        let mut editor = McpEditor {
             original: server,
             kind,
             name,
@@ -536,13 +571,29 @@ impl OrbitApp {
             oauth_callback_url,
             oauth_scope,
             error: None,
-        });
+            opened: String::new(),
+        };
+        editor.opened = editor.snapshot(cx);
+        self.mcp_editor = Some(editor);
         cx.notify();
     }
 
     pub(super) fn mcp_editor_close(&mut self, cx: &mut Context<Self>) {
         if self.mcp_editor.take().is_some() {
             cx.notify();
+        }
+    }
+
+    /// A click on the page beside the drawer. The page is in plain sight and
+    /// easy to click, so this never throws away something typed: an edited
+    /// form stays until Cancel, Save, its close button or Escape.
+    pub(super) fn mcp_editor_page_click(&mut self, cx: &mut Context<Self>) {
+        let edited = self
+            .mcp_editor
+            .as_ref()
+            .is_some_and(|editor| editor.snapshot(cx) != editor.opened);
+        if !edited {
+            self.mcp_editor_close(cx);
         }
     }
 
@@ -958,48 +1009,7 @@ impl OrbitApp {
 
     // ── rendering: toolbar ────────────────────────────────────────────────
 
-    /// The status bar's MCP chip: enabled-server count and aggregate state.
-    /// `None` when nothing is configured, so it costs no toolbar space for
-    /// users who do not use MCP. Clicking opens Settings → MCP.
-    pub(super) fn mcp_status_chip(&self, theme: Theme, cx: &Context<Self>) -> Option<AnyElement> {
-        let (dot, label) = self.mcp_chip_parts(theme)?;
-        // A fully connected fleet is the steady state; the chip only earns
-        // its place when a server needs attention, so the status bar stays
-        // quiet when there is nothing to act on.
-        if self.mcp_all_connected() {
-            return None;
-        }
-        let entity = cx.entity();
-        Some(
-            Button::new("status-mcp", ButtonVariant::Ghost)
-                .size(ButtonSize::Default)
-                .leading(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(crate::theme::tokens::button::gap(&theme))
-                        .child(icon(
-                            "icons/tools/mcp.svg",
-                            ButtonSize::Default.icon_size().px(&theme),
-                            theme.text_muted,
-                        ))
-                        .child(div().size(px(6.)).rounded_full().bg(dot)),
-                )
-                .label(label)
-                .tip(tr!("mcp.command_open"))
-                .on_mouse_up(&theme, move |_, _, cx| {
-                    entity.update(cx, |app, cx| {
-                        app.settings_open = true;
-                        app.set_settings_section(SettingsSection::Mcp, cx);
-                        app.sync_terminal_active(cx);
-                    });
-                })
-                .into_any_element(),
-        )
-    }
-
-    /// The aggregate MCP state shared by the status-bar chip and the quiet
-    /// top-bar usage pill: a tone dot plus a label that names the counts.
+    /// The aggregate MCP state the top bar's pill shows: a tone dot plus a label that names the counts.
     /// `None` when no enabled server is configured.
     pub(super) fn mcp_chip_parts(&self, theme: Theme) -> Option<(Hsla, String)> {
         let enabled: Vec<&McpServer> = self
@@ -1052,24 +1062,6 @@ impl OrbitApp {
         Some((dot, label))
     }
 
-    /// Whether every enabled MCP server is connected — the quiet steady state
-    /// where the status-bar chip hides.
-    pub(super) fn mcp_all_connected(&self) -> bool {
-        let enabled: Vec<_> = self
-            .mcp
-            .servers()
-            .iter()
-            .filter(|server| server.def.enabled)
-            .collect();
-        !enabled.is_empty()
-            && enabled.iter().all(|server| {
-                matches!(
-                    self.mcp.runtime(&server.name).status,
-                    McpServerStatus::Connected
-                )
-            })
-    }
-
     /// The pinned MCP toolbar: search, a status line, Refresh, and Add.
     pub(super) fn mcp_toolbar(
         &self,
@@ -1077,7 +1069,7 @@ impl OrbitApp {
         this: Entity<OrbitApp>,
         _cx: &Context<Self>,
     ) -> AnyElement {
-        let search = search_field(self.mcp_filter.clone(), &theme).w_full();
+        let search = page_search_field(self.mcp_filter.clone(), &theme).w_full();
 
         let refresh = IconButton::glyph(
             "mcp-refresh",
@@ -1164,18 +1156,38 @@ impl OrbitApp {
             .when(!self.mcp.servers().is_empty(), |row| {
                 row.child(tr!("mcp.keys_hint"))
             })
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(mcp_config_dir_label(self.mcp.global_path())),
+            .into_any_element()
+    }
+
+    /// Where the list above is stored, closing the page: the file for every
+    /// project, then this project's.
+    fn mcp_file_lines(&self, theme: Theme) -> AnyElement {
+        let line = |label: String, path: &std::path::Path| {
+            div()
+                .flex()
+                .gap(DynamicSpacing::Base12.px(&theme))
+                .child(div().flex_none().w(theme.ui_px(84.)).child(label))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(crate::theme::code_font_family())
+                        .child(mcp_config_dir_label(path)),
+                )
+        };
+        div()
+            .px(DynamicSpacing::Base02.px(&theme))
+            .flex()
+            .flex_col()
+            .gap(DynamicSpacing::Base04.px(&theme))
+            .text_size(TextSize::Small.px(&theme))
+            .text_color(theme.text_muted)
+            .child(line(tr!("mcp.global_file"), self.mcp.global_path()))
+            .children(
+                self.mcp
+                    .project_path()
+                    .map(|path| line(tr!("mcp.project_file"), path)),
             )
-            .when_some(self.mcp.project_path(), |row, path| {
-                row.child(div().min_w_0().truncate().child(tr!(
-                    "mcp.project_dir_label",
-                    path = mcp_config_dir_label(path)
-                )))
-            })
             .into_any_element()
     }
 
@@ -1241,6 +1253,7 @@ impl OrbitApp {
 
         if self.mcp.is_empty() {
             rows.push(self.mcp_empty_card(theme, this.clone(), cx));
+            rows.push(self.mcp_file_lines(theme));
             return rows;
         }
         if visible.is_empty() {
@@ -1295,10 +1308,11 @@ impl OrbitApp {
             list = list.child(self.settings_section(
                 theme,
                 &tr!(scope.label_key()),
-                vec![self.settings_group(theme, group)],
+                group,
             ));
         }
         rows.push(list.into_any_element());
+        rows.push(self.mcp_file_lines(theme));
         rows
     }
 
@@ -1395,7 +1409,7 @@ impl OrbitApp {
             .px(DynamicSpacing::Base16.px(&theme))
             .py(DynamicSpacing::Base12.px(&theme))
             .flex()
-            .items_start()
+            .items_center()
             .gap(DynamicSpacing::Base16.px(&theme))
             .when(first, |row| row.rounded_t(panel::RADIUS.px(&theme)))
             .when(last, |row| row.rounded_b(panel::RADIUS.px(&theme)))
@@ -1557,9 +1571,8 @@ impl OrbitApp {
         let mut right = div()
             .flex_none()
             .flex()
-            .flex_col()
-            .items_end()
-            .gap(DynamicSpacing::Base08.px(&theme))
+            .items_center()
+            .gap(DynamicSpacing::Base16.px(&theme))
             .child(mcp_status_pill(&server.name, status, theme));
 
         if pending {
@@ -1612,13 +1625,6 @@ impl OrbitApp {
                 .flex()
                 .items_center()
                 .gap(DynamicSpacing::Base06.px(&theme))
-                .child(mcp_switch(
-                    format!("mcp-enable-{name}"),
-                    server.def.enabled,
-                    theme,
-                    this.clone(),
-                    move |app, cx| app.mcp_toggle_server(name_toggle.clone(), cx),
-                ))
                 .child(mcp_glyph_action(
                     format!("mcp-test-{name}"),
                     refresh_glyph(
@@ -1649,7 +1655,13 @@ impl OrbitApp {
                     this.clone(),
                     move |app, _, cx| app.mcp_request_remove(name_remove.clone(), cx),
                 ));
-            right = right.child(actions);
+            right = right.child(actions).child(mcp_switch(
+                format!("mcp-enable-{name}"),
+                server.def.enabled,
+                theme,
+                this.clone(),
+                move |app, cx| app.mcp_toggle_server(name_toggle.clone(), cx),
+            ));
         }
         row = row.child(right);
         row.into_any_element()
@@ -1708,7 +1720,7 @@ impl OrbitApp {
                 )
                 .child(
                     Button::keyed("mcp-empty-add", ButtonVariant::Primary)
-.size(ButtonSize::Medium)
+.size(ButtonSize::Large)
 .render(&theme)
                         .on_mouse_up(MouseButton::Left, {
                             let this = this.clone();
@@ -1852,14 +1864,13 @@ impl OrbitApp {
                     .flex_col()
                     .gap(input::gap(&theme))
                     .child(
-                        input_label(label, &theme)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_secondary),
+                        input_label(label, &theme),
                     )
                     .child(
                         input_field_frame(div(), &theme)
                             .w_full()
                             .items_start()
+                            .child(focus_edge(&input, &theme))
                             .child(input),
                     );
                 if let Some(hint) = hint {
@@ -1873,29 +1884,21 @@ impl OrbitApp {
                 column.into_any_element()
             };
 
-        // Transport segmented control.
-        let mut transport_chips = div()
-            .flex()
-            .items_center()
-            .gap(DynamicSpacing::Base06.px(&theme));
+        let mut transport = crate::ui::button::ButtonGroup::new().size(ButtonSize::Large);
         for kind in [McpTransportKind::Stdio, McpTransportKind::StreamableHttp] {
-            let selected = editor.kind == kind;
-            transport_chips = transport_chips.child(
-                ChipButton::new(format!("mcp-editor-kind-{}", kind_label(kind)), ChipStyle::Outlined { inset: false })
-.size(ButtonSize::Default)
-.label(tr!(kind.label_key()))
-.selected(selected)
-.on_mouse_up(&theme, {
-                    let this = this.clone();
-                    move |_, _, cx| {
-                        this.update(cx, |app, cx| {
-                            if let Some(editor) = app.mcp_editor.as_mut() {
-                                editor.kind = kind;
-                                cx.notify();
-                            }
-                        });
-                    }
-                }),
+            let this = this.clone();
+            transport = transport.segment(
+                ElementId::Name(format!("mcp-editor-kind-{}", kind_label(kind)).into()),
+                tr!(kind.label_key()),
+                editor.kind == kind,
+                move |_, _, cx| {
+                    this.update(cx, |app, cx| {
+                        if let Some(editor) = app.mcp_editor.as_mut() {
+                            editor.kind = kind;
+                            cx.notify();
+                        }
+                    });
+                },
             );
         }
 
@@ -1906,9 +1909,7 @@ impl OrbitApp {
                 .flex_col()
                 .gap(input::gap(&theme))
                 .child(
-                    input_label(tr!("mcp.name"), &theme)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_secondary),
+                    input_label(tr!("mcp.name"), &theme),
                 )
                 .child(
                     div()
@@ -2051,182 +2052,62 @@ impl OrbitApp {
             }
         };
 
-        // Exposure radio rows.
-        let mut exposure_list = div()
-            .flex()
-            .flex_col()
-            .gap(DynamicSpacing::Base06.px(&theme));
-        for mode in McpExposure::ALL {
-            let selected = editor.exposure == mode;
-            exposure_list = exposure_list.child(
-                div()
-                    .id(ElementId::Name(
-                        format!("mcp-editor-exposure-{}", mode.as_str()).into(),
-                    ))
-                    .w_full()
-                    .px(DynamicSpacing::Base08.px(&theme))
-                    .py(DynamicSpacing::Base06.px(&theme))
-                    .rounded(Radius::Medium.px(&theme))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .focusable()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .cursor_pointer()
-                    .when(selected, |row| row.bg(theme.selected_wash()))
-                    .lift(&theme, Lift::state(&theme))
-                    .on_key_down({
-                        let this = this.clone();
-                        move |event, _, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                cx.stop_propagation();
-                                this.update(cx, |app, cx| {
-                                    if let Some(editor) = app.mcp_editor.as_mut() {
-                                        editor.exposure = mode;
-                                        cx.notify();
-                                    }
-                                });
-                            }
+        // One radio row; `set` writes the choice into the form.
+        let radio = |id: String,
+                     label: String,
+                     hint: String,
+                     on: bool,
+                     set: Rc<dyn Fn(&mut McpEditor)>| {
+            let choose = {
+                let this = this.clone();
+                move |cx: &mut App| {
+                    this.update(cx, |app, cx| {
+                        if let Some(editor) = app.mcp_editor.as_mut() {
+                            set(editor);
+                            cx.notify();
                         }
-                    })
-                    .on_mouse_up(MouseButton::Left, {
-                        let this = this.clone();
-                        move |_, _, cx| {
-                            this.update(cx, |app, cx| {
-                                if let Some(editor) = app.mcp_editor.as_mut() {
-                                    editor.exposure = mode;
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(DynamicSpacing::Base08.px(&theme))
-                            .child(icon(
-                                if selected {
-                                    "icons/circle-check.svg"
-                                } else {
-                                    "icons/circle-dot.svg"
-                                },
-                                IconSize::XSmall.px(&theme),
-                                if selected {
-                                    theme.accent_text
-                                } else {
-                                    theme.text_muted
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if selected {
-                                        theme.text_primary
-                                    } else {
-                                        theme.text_secondary
-                                    })
-                                    .child(tr!(mode.label_key())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .pl(DynamicSpacing::Base24.px(&theme))
-                            .text_size(TextSize::Small.px(&theme))
-                            .text_color(theme.text_muted)
-                            .child(tr!(mode.description_key())),
-                    ),
-            );
-        }
-
-        // Scope radio rows.
-        let mut scope_list = div()
-            .flex()
-            .flex_col()
-            .gap(DynamicSpacing::Base06.px(&theme));
-        for scope in McpScope::ALL {
-            let selected = editor.scope == scope;
-            scope_list = scope_list.child(
-                div()
-                    .id(ElementId::Name(
-                        format!("mcp-editor-scope-{}", scope.as_str()).into(),
-                    ))
-                    .w_full()
-                    .px(DynamicSpacing::Base08.px(&theme))
-                    .py(DynamicSpacing::Base06.px(&theme))
-                    .rounded(Radius::Medium.px(&theme))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .focusable()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .cursor_pointer()
-                    .when(selected, |row| row.bg(theme.selected_wash()))
-                    .lift(&theme, Lift::state(&theme))
-                    .on_key_down({
-                        let this = this.clone();
-                        move |event, _, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                cx.stop_propagation();
-                                this.update(cx, |app, cx| {
-                                    if let Some(editor) = app.mcp_editor.as_mut() {
-                                        editor.scope = scope;
-                                        cx.notify();
-                                    }
-                                });
-                            }
-                        }
-                    })
-                    .on_mouse_up(MouseButton::Left, {
-                        let this = this.clone();
-                        move |_, _, cx| {
-                            this.update(cx, |app, cx| {
-                                if let Some(editor) = app.mcp_editor.as_mut() {
-                                    editor.scope = scope;
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(DynamicSpacing::Base08.px(&theme))
-                            .child(icon(
-                                if selected {
-                                    "icons/circle-check.svg"
-                                } else {
-                                    "icons/circle-dot.svg"
-                                },
-                                IconSize::XSmall.px(&theme),
-                                if selected {
-                                    theme.accent_text
-                                } else {
-                                    theme.text_muted
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if selected {
-                                        theme.text_primary
-                                    } else {
-                                        theme.text_secondary
-                                    })
-                                    .child(tr!(scope.label_key())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .pl(DynamicSpacing::Base24.px(&theme))
-                            .text_size(TextSize::Small.px(&theme))
-                            .text_color(theme.text_muted)
-                            .child(tr!(match scope {
-                                McpScope::Global => "mcp.scope_global_hint",
-                                McpScope::Project => "mcp.scope_project_hint",
-                            })),
-                    ),
-            );
-        }
+                    });
+                }
+            };
+            let by_key = choose.clone();
+            ChoiceRow::new(ElementId::Name(id.into()), ChoiceMark::Radio(on), &label)
+                .description(&hint)
+                .render(&theme)
+                .focusable()
+                .focus_ring_reserved(&theme)
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_key_down(move |event, _, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        cx.stop_propagation();
+                        by_key(cx);
+                    }
+                })
+                .on_mouse_up(MouseButton::Left, move |_, _, cx| choose(cx))
+        };
+        // The rows' own padding hangs out, so their marks line up with the
+        // fields above.
+        let list = || div().flex().flex_col().mx(px(-10.));
+        let exposure_list = list().children(McpExposure::ALL.into_iter().map(|mode| {
+            radio(
+                format!("mcp-editor-exposure-{}", mode.as_str()),
+                tr!(mode.label_key()),
+                tr!(mode.description_key()),
+                editor.exposure == mode,
+                Rc::new(move |editor| editor.exposure = mode),
+            )
+        }));
+        let scope_list = list().children(McpScope::ALL.into_iter().map(|scope| {
+            radio(
+                format!("mcp-editor-scope-{}", scope.as_str()),
+                tr!(scope.label_key()),
+                tr!(match scope {
+                    McpScope::Global => "mcp.scope_global_hint",
+                    McpScope::Project => "mcp.scope_project_hint",
+                }),
+                editor.scope == scope,
+                Rc::new(move |editor| editor.scope = scope),
+            )
+        }));
 
         let mut body = div()
             .flex()
@@ -2238,11 +2119,9 @@ impl OrbitApp {
                     .flex_col()
                     .gap(DynamicSpacing::Base08.px(&theme))
                     .child(
-                        input_label(tr!("mcp.transport"), &theme)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_secondary),
+                        input_label(tr!("mcp.transport"), &theme),
                     )
-                    .child(transport_chips)
+                    .child(div().flex().child(transport.render(&theme)))
                     .child(
                         div()
                             .text_size(TextSize::Small.px(&theme))
@@ -2263,9 +2142,7 @@ impl OrbitApp {
                     .flex_col()
                     .gap(DynamicSpacing::Base06.px(&theme))
                     .child(
-                        input_label(tr!("mcp.exposure"), &theme)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_secondary),
+                        input_label(tr!("mcp.exposure"), &theme),
                     )
                     .child(exposure_list),
             )
@@ -2275,9 +2152,7 @@ impl OrbitApp {
                     .flex_col()
                     .gap(DynamicSpacing::Base06.px(&theme))
                     .child(
-                        input_label(tr!("mcp.scope"), &theme)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_secondary),
+                        input_label(tr!("mcp.scope"), &theme),
                     )
                     .child(scope_list),
             );
@@ -2293,7 +2168,6 @@ impl OrbitApp {
             ButtonVariant::Secondary,
             &self.modal_cancel_focus,
         )
-        .size(ButtonSize::Large)
         .on_click(&theme, {
             let this = this.clone();
             move |_, _, cx| this.update(cx, |app, cx| app.mcp_editor_close(cx))
@@ -2304,58 +2178,28 @@ impl OrbitApp {
             ButtonVariant::Primary,
             &self.modal_confirm_focus,
         )
-        .size(ButtonSize::Large)
         .on_click(&theme, {
             let this = this.clone();
             move |_, _, cx| this.update(cx, |app, cx| app.mcp_editor_save(cx))
         });
 
-        let card = modal_card(&theme)
-            .modal_width(px(560.))
-            .max_h(relative(1.))
-            .on_action(cx.listener(Self::mcp_editor_cancel))
-            .on_action(cx.listener(Self::mcp_editor_confirm))
-            .child(modal_header(
-                &theme,
-                title,
-                Some(ModalSubtitle::Text(tr!("mcp.editor_subtitle").into())),
-            ))
-            .child(
-                div()
-                    .id("mcp-editor-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(modal::section_padding_x(&theme, false))
-                    .py(DynamicSpacing::Base16.px(&theme))
-                    .child(body),
-            )
-            .child(modal_footer(&theme).child(cancel).child(save));
+        let close = this.clone();
+        let panel = Drawer::new("mcp-editor", title, move |_, _, cx| {
+            close.update(cx, |app, cx| app.mcp_editor_close(cx))
+        })
+        .body(body)
+        .actions([cancel.into_any_element(), save.into_any_element()])
+        .render(&theme)
+        .on_action(cx.listener(Self::mcp_editor_cancel))
+        .on_action(cx.listener(Self::mcp_editor_confirm));
 
-        // The backdrop every modal shares (`ui::dialog::modal_scrim`'s role).
-        let scrim = theme.scrim_modal();
         Some(
-            div()
+            drawer_layer(&theme)
                 .id("mcp-editor-layer")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(scrim)
-                .p(DynamicSpacing::Base24.px(&theme))
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_mouse_down(MouseButton::Left, {
-                    let this = this;
-                    move |_, _, cx| this.update(cx, |app, cx| app.mcp_editor_close(cx))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    this.update(cx, |app, cx| app.mcp_editor_page_click(cx))
                 })
-                .child(crate::motion::enter(
-                    card,
-                    "mcp-editor-card-in",
-                    &theme,
-                    crate::theme::tokens::Motion::Layout,
-                    None,
-                ))
+                .child(drawer_enter(panel, "mcp-editor-in", &theme))
                 .into_any_element(),
         )
     }
@@ -2607,7 +2451,7 @@ impl OrbitApp {
                                 let name = name.clone();
                                 move || format!("quota-mcp-name-{name}")
                             })
-                            .text_size(TextSize::Small.px(&theme))
+                            .text_size(TextSize::Default.px(&theme))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if server.def.enabled {
                                 theme.text_primary
@@ -2622,7 +2466,7 @@ impl OrbitApp {
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_size(TextSize::XSmall.px(&theme))
+                    .text_size(TextSize::Small.px(&theme))
                     .text_color(theme.text_muted)
                     .child(mcp_popup_meta(server)),
             );
@@ -2703,7 +2547,7 @@ impl OrbitApp {
             .py(DynamicSpacing::Base06.px(&theme))
             .rounded(list_item::RADIUS.px(&theme))
             .flex()
-            .items_start()
+            .items_center()
             .gap(DynamicSpacing::Base08.px(&theme))
             .cursor_pointer()
             .lift(&theme, Lift::state(&theme))
@@ -2715,8 +2559,10 @@ impl OrbitApp {
                     });
                 }
             })
-            .child(div().flex_none().pt(px(1.)).child(glyph))
             .child(facts)
+            // A connected server is said by its tools; every other state has
+            // its mark beside its word.
+            .children((status != McpServerStatus::Connected || pending).then_some(glyph))
             .child(right)
             .into_any_element()
     }
@@ -2738,6 +2584,14 @@ impl OrbitApp {
             .flex()
             .items_center()
             .gap(DynamicSpacing::Base06.px(&theme))
+            .pl(DynamicSpacing::Base08.px(&theme))
+            .child(
+                div()
+                    .text_size(TextSize::Small.px(&theme))
+                    .text_color(theme.text_muted)
+                    .child(checked),
+            )
+            .child(div().flex_1())
             .child(mcp_popup_action(
                 "quota-mcp-open-settings".to_string(),
                 tr!("mcp.popup_open_settings"),
@@ -2746,13 +2600,6 @@ impl OrbitApp {
                 this,
                 move |app, cx| app.mcp_popup_open_settings(None, cx),
             ))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .text_size(TextSize::XSmall.px(&theme))
-                    .text_color(theme.text_muted)
-                    .child(checked),
-            )
             .into_any_element()
     }
 }
@@ -2794,7 +2641,7 @@ fn mcp_popup_action(
     let variant = if primary {
         ButtonVariant::Primary
     } else {
-        ButtonVariant::Glass
+        ButtonVariant::Tertiary
     };
     Button::new(id, variant)
         .size(ButtonSize::Compact)
@@ -2852,7 +2699,8 @@ fn mcp_status_pill(id: &str, status: McpServerStatus, theme: Theme) -> AnyElemen
     } else {
         icon(mcp_status_glyph(status), IconSize::XSmall.px(&theme), color).into_any_element()
     };
-    Pill::new(tr!(status.label_key()), color)
+    Badge::new(tr!(status.label_key()), Tone::Neutral)
+        .bare()
         .leading(glyph)
         .render(&theme)
         .into_any_element()
@@ -2884,17 +2732,9 @@ fn mcp_error_hint(error: &str) -> Option<String> {
 }
 
 fn mcp_chip(label: String, theme: Theme) -> AnyElement {
-    // An informational tag (scope, exposure, a tool): the shared badge on a
-    // card-tinted face, so it is translucent on a glass page.
-    crate::ui::chip::Badge::new(
-        label,
-        theme.text_muted,
-        crate::ui::chip::BadgeFill::Framed {
-            face: theme.card_fill(theme.surface_elevated),
-            edge: theme.hairline(),
-        },
-    )
-    .render(&theme)
+    // An informational tag (scope, exposure, a tool): the shared
+    // neutral badge.
+    Badge::new(label, Tone::Neutral).render(&theme)
 }
 
 /// The per-row enable switch: `settings_toggle`'s shared switch, with an
@@ -2970,6 +2810,7 @@ pub(super) fn mcp_text_button(
         ButtonVariant::Secondary
     };
     Button::new(id, variant)
+        .size(ButtonSize::Large)
         .label(label)
         .on_mouse_up(&theme, move |_, window, cx| {
             this.update(cx, |app, cx| action(app, window, cx));

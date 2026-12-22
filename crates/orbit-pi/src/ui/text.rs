@@ -117,6 +117,15 @@ impl Element for EllipsizedLine {
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
         let runs = [style.to_run(self.text.len())];
+        // Truncation adds up single letters, without kerning, so it can cut a
+        // line that fits: the box above is measured from the shaped text.
+        let whole = window
+            .text_system()
+            .shape_line(self.text.clone(), font_size, &runs, None);
+        if whole.width <= bounds.size.width {
+            *self.painted.borrow_mut() = self.text.clone();
+            return Some(whole);
+        }
         let (display, runs) = window
             .text_system()
             .line_wrapper(style.font(), font_size)

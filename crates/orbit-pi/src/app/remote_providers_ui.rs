@@ -371,7 +371,7 @@ impl OrbitApp {
         let button = div()
             .relative()
             .child(
-                ChipButton::new("providers-machine", ChipStyle::Outlined { inset: false })
+                ChipButton::new("providers-machine", ChipStyle::Select)
                     .size(ButtonSize::Large)
                     .selector("providers-machine")
                     .icon(glyph)
@@ -821,17 +821,13 @@ impl OrbitApp {
             .flex_col()
             .gap(DynamicSpacing::Base12.px(&theme))
             .child(
-                input_label(tr!("providers_remote.key_provider"), &theme)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text_secondary),
+                input_label(tr!("providers_remote.key_provider"), &theme),
             )
             .child(list)
             .child(
-                input_label(tr!("providers_remote.key_label"), &theme)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text_secondary),
+                input_label(tr!("providers_remote.key_label"), &theme),
             )
-            .child(TextField::new(editor.input.clone(), theme.background).render(&theme))
+            .child(TextField::new(editor.input.clone()).render(&theme))
             .child(
                 div()
                     .text_size(TextSize::Small.px(&theme))
@@ -847,15 +843,7 @@ impl OrbitApp {
             );
         }
 
-        let footer = div()
-            .flex_none()
-            .px(crate::theme::tokens::modal::footer_padding(&theme))
-            .py(crate::theme::tokens::modal::footer_padding(&theme))
-            .flex()
-            .items_center()
-            .gap(crate::theme::tokens::modal::footer_gap(&theme))
-            .border_t_1()
-            .border_color(theme.hairline())
+        let footer = crate::ui::dialog::modal_footer(&theme)
             .children(local_key.then(|| {
                 mcp_text_button(
                     "remote-key-use-local".into(),
@@ -922,8 +910,7 @@ impl OrbitApp {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px(crate::theme::tokens::modal::section_padding_x(
-                        &theme, false,
-                    ))
+                        &theme))
                     .py(DynamicSpacing::Base16.px(&theme))
                     .child(body),
             )

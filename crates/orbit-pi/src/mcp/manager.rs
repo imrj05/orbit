@@ -647,6 +647,8 @@ fn run_auth_command(
     server: &str,
     op: AuthOp,
 ) -> Result<(), McpError> {
+    // A sign-in waits for the browser, so this child can live for minutes.
+    orbit_rpc::isolate_descriptors(command);
     let mut child = command.spawn().map_err(|err| {
         McpError::ProcessStartFailed(tr!("mcp.error_pi_spawn", detail = err.to_string()))
     })?;

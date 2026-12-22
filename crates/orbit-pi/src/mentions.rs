@@ -14,8 +14,9 @@
 //! (they already dispatch there as `Submit`/`AbortRun`).
 
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Which surface the active trigger opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -388,18 +389,29 @@ pub struct MentionIndex {
     /// Byte offset of the basename inside `lower[i]`.
     name_at: Vec<u32>,
     hidden: Vec<bool>,
+    /// The entries that are files, ordered by basename, so a name written on
+    /// its own finds its file without a scan ([`Self::file`]).
+    files_by_name: Vec<u32>,
 }
 
 impl MentionIndex {
     /// Build from the workspace walk's directories and files.
     pub fn build(dirs: &[String], files: &[String]) -> Self {
-        let mut order: Vec<&String> = dirs.iter().chain(files.iter()).collect();
-        order.sort_by(|a, b| path_depth(a).cmp(&path_depth(b)).then_with(|| a.cmp(b)));
+        let mut order: Vec<(&String, bool)> = dirs
+            .iter()
+            .map(|path| (path, false))
+            .chain(files.iter().map(|path| (path, true)))
+            .collect();
+        order.sort_by(|(a, _), (b, _)| path_depth(a).cmp(&path_depth(b)).then_with(|| a.cmp(b)));
         let mut paths = Vec::with_capacity(order.len());
         let mut lower = Vec::with_capacity(order.len());
         let mut name_at = Vec::with_capacity(order.len());
         let mut hidden = Vec::with_capacity(order.len());
-        for path in &order {
+        let mut files_by_name = Vec::with_capacity(files.len());
+        for (ix, (path, is_file)) in order.iter().enumerate() {
+            if *is_file {
+                files_by_name.push(ix as u32);
+            }
             let lowered = path.to_lowercase();
             let offset = lowered
                 .rfind('/')
@@ -411,12 +423,44 @@ impl MentionIndex {
             lower.push(lowered);
             paths.push((*path).clone());
         }
+        files_by_name.sort_by(|a, b| {
+            basename(&paths[*a as usize]).cmp(basename(&paths[*b as usize]))
+        });
         Self {
             paths,
             lower,
             name_at,
             hidden,
+            files_by_name,
         }
+    }
+
+    /// The file `written` names: that exact path, or else the only file whose
+    /// path ends in it (`view.rs`, `usage/view.rs`). `None` for a folder, a
+    /// name nothing has, and one that several files share.
+    pub fn file(&self, written: &str) -> Option<&str> {
+        let name = basename(written);
+        let start = self
+            .files_by_name
+            .partition_point(|ix| basename(&self.paths[*ix as usize]) < name);
+        let mut only = None;
+        for ix in &self.files_by_name[start..] {
+            let path = self.paths[*ix as usize].as_str();
+            if basename(path) != name {
+                break;
+            }
+            if path == written {
+                return Some(path);
+            }
+            let ends_in_it = path
+                .strip_suffix(written)
+                .is_some_and(|before| before.ends_with('/'));
+            if ends_in_it {
+                // Keep looking after a second one: an exact match still wins.
+                only = Some(if only.is_none() { Some(path) } else { None });
+            }
+        }
+        only.flatten()
     }
 
     /// Seed an index straight from paths, for tests.
@@ -460,6 +504,38 @@ impl MentionIndex {
             .into_iter()
             .map(|(_, _, ix)| self.paths[ix].clone())
             .collect()
+    }
+}
+
+fn basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The open project's files, for telling a file the agent named from text that
+/// only looks like a path (`self.body`, `and/or`).
+#[derive(Clone)]
+pub struct ProjectFiles {
+    pub root: PathBuf,
+    pub index: Arc<MentionIndex>,
+}
+
+impl ProjectFiles {
+    /// The project-relative path of the file `written` names, if there is one.
+    /// Reads only the index, so it is safe to ask while drawing.
+    pub fn find(&self, written: &str) -> Option<&str> {
+        let written = crate::path_ref::clean(written)?;
+        let path = crate::path_ref::resolve(written, &self.root, &crate::platform::home_dir());
+        let mut relative = String::new();
+        for part in path.strip_prefix(&self.root).ok()?.components() {
+            let std::path::Component::Normal(part) = part else {
+                return None;
+            };
+            if !relative.is_empty() {
+                relative.push('/');
+            }
+            relative.push_str(part.to_str()?);
+        }
+        self.index.file(&relative)
     }
 }
 
@@ -885,6 +961,66 @@ mod tests {
     }
 
     /// The index takes directories as well as files, so `@dir` still resolves.
+    /// A name the agent wrote is a link only when it can mean one file.
+    #[test]
+    fn a_written_name_finds_its_one_file() {
+        let paths = |list: &[&str]| list.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        let index = MentionIndex::build(
+            &paths(&["src", "src/usage", "docs.md"]),
+            &paths(&[
+                "README.md",
+                "docs/README.md",
+                "src/main.rs",
+                "src/usage/mod.rs",
+                "src/usage/view.rs",
+                "src/git/mod.rs",
+                "src/ui/mod.rs",
+                "src/preview.rs",
+                "Makefile",
+                "deploy/Dockerfile",
+                "a/LICENSE",
+                "b/LICENSE",
+            ]),
+        );
+        let files = ProjectFiles {
+            root: PathBuf::from("/work/orbit"),
+            index: Arc::new(index),
+        };
+        for (written, found) in [
+            ("src/main.rs", "src/main.rs"),
+            ("./src/main.rs:12", "src/main.rs"),
+            ("/work/orbit/src/main.rs", "src/main.rs"),
+            ("usage/view.rs", "src/usage/view.rs"),
+            // The whole name has to match: not `preview.rs`.
+            ("view.rs", "src/usage/view.rs"),
+            ("usage/mod.rs", "src/usage/mod.rs"),
+            // An exact path wins over a longer one that ends the same.
+            ("README.md", "README.md"),
+            // No extension to go by, but the project has it.
+            ("Makefile", "Makefile"),
+            ("Dockerfile:3", "deploy/Dockerfile"),
+        ] {
+            assert_eq!(files.find(written), Some(found), "{written}");
+        }
+        for written in [
+            "mod.rs",
+            // Two files share it, a folder has it, nothing has it.
+            "LICENSE",
+            "usage",
+            "body",
+            "docs.md",
+            "src/usage",
+            "self.body",
+            "and/or",
+            "src/gone.rs",
+            "/etc/hosts",
+            "../orbit/src/main.rs",
+            "/work/orbit/../secret.rs",
+        ] {
+            assert_eq!(files.find(written), None, "{written}");
+        }
+    }
+
     #[test]
     fn mention_index_includes_directories() {
         let index = MentionIndex::build(&["src".to_string()], &["src/main.rs".to_string()]);

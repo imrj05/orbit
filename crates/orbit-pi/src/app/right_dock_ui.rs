@@ -11,13 +11,13 @@
 use super::*;
 use crate::right_dock::SubagentTab;
 use crate::theme::tokens::{ButtonSize, DynamicSpacing, IconSize, TextSize};
+use crate::theme::Tone;
 use crate::ui::button::IconButton;
-use crate::ui::chip::{Badge, BadgeFill};
+use crate::ui::chip::{Badge};
 use crate::ui::prelude::*;
 
-/// A subagent tab's size: the terminal's tighter density, since the dock is
-/// narrow and several children usually run side by side.
-const DOCK_TAB_SIZE: ButtonSize = ButtonSize::Default;
+/// A subagent tab's size: every tab strip in the app is this tall.
+const DOCK_TAB_SIZE: ButtonSize = ButtonSize::Medium;
 
 /// A tab's label truncates past this width (the full name is its tooltip).
 pub(super) const DOCK_TAB_MAX_W: f32 = 180.;
@@ -235,11 +235,7 @@ impl OrbitApp {
                     .child(tr!("right_dock.subagents")),
             )
             .children((count > 0).then(|| {
-                Badge::new(
-                    count.to_string(),
-                    theme.text_muted,
-                    BadgeFill::Solid(theme.overlay),
-                )
+                Badge::new(count.to_string(), Tone::Neutral)
                 .render(&theme)
             }))
             .child(div().flex_1())

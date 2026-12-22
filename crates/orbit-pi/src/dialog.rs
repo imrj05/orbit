@@ -21,7 +21,7 @@ use crate::motion::{Lift, LiftExt};
 use crate::composer::ComposerInput;
 use crate::theme::tokens::{list_item, modal, ButtonSize, DynamicSpacing, TextSize};
 use crate::theme::{self, Theme};
-use crate::ui::button::{Button, ButtonVariant, IconButton, IconButtonVariant};
+use crate::ui::button::{Button, ButtonVariant, IconButton};
 use crate::ui::choice::{split_recommended, ChoiceMark, ChoiceRow};
 use crate::ui::icon::icon;
 use crate::ui::style::surface::SurfaceExt;
@@ -416,13 +416,13 @@ impl Render for Dialog {
                     // A modal section holding a Zed `InputField`-sized box.
                     card = card.child(
                         div()
-                            .px(modal::section_padding_x(&theme, false))
+                            .px(modal::section_padding_x(&theme))
                             .pb(modal::section_padding_bottom(&theme))
                             .flex_none()
                             // The shared field, on `background` like every
                             // other field inside a dialog card.
                             .child(
-                                crate::ui::field::TextField::new(input.clone(), theme.background)
+                                crate::ui::field::TextField::new(input.clone())
                                     .render(&theme),
                             ),
                     );
@@ -436,19 +436,9 @@ impl Render for Dialog {
             DialogKind::Confirm => "⏎ Confirm · esc Cancel",
             DialogKind::Input { .. } | DialogKind::Editor { .. } => "⏎ Submit · esc Cancel",
         };
-        // Zed's `ModalFooter` pads Base08 all round because its slots hold
-        // buttons, whose own padding brings their labels in line with the
-        // header; a bare hint takes the header's inset directly.
         card = card.child(
-            div()
-                .py(modal::footer_padding(&theme))
-                .px(modal::header_padding_x(&theme))
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(modal::footer_gap(&theme))
-                .border_t_1()
-                .border_color(theme.hairline())
+            crate::ui::dialog::modal_footer(&theme)
+                .justify_start()
                 .text_size(TextSize::Small.px(&theme))
                 .text_color(theme.text_muted)
                 .child(hint),
@@ -509,7 +499,6 @@ impl Dialog {
             .child(
                 IconButton::new("dialog-close", "icons/x.svg")
                     .size(ButtonSize::Compact)
-                    .variant(IconButtonVariant::Glass)
                     .ink(theme.text_muted)
                     .tip(tr!("common.close"))
                     .on_click(
@@ -650,7 +639,7 @@ impl Dialog {
     ) -> AnyElement {
         if options.is_empty() {
             return div()
-                .px(modal::section_padding_x(&theme, false))
+                .px(modal::section_padding_x(&theme))
                 .pb(modal::section_padding_bottom(&theme))
                 .text_size(TextSize::Default.px(&theme))
                 .text_color(theme.text_muted)
@@ -734,7 +723,7 @@ impl Dialog {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
-            .px(modal::section_padding_x(&theme, false))
+            .px(modal::section_padding_x(&theme))
             .pb(modal::section_padding_bottom(&theme))
             .flex_none()
             .flex()

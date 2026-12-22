@@ -442,7 +442,7 @@ fn send_and_stop_share_one_height_and_centre(cx: &mut gpui::TestAppContext) {
     let send = window.debug_bounds("send-btn").expect("send");
     let stop = window.debug_bounds("stop-btn").expect("stop");
     let alternate = window.debug_bounds("send-alternate-btn").expect("alternate lane");
-    let side = crate::theme::tokens::ButtonSize::Medium.height(&theme);
+    let side = crate::theme::tokens::ButtonSize::Large.height(&theme);
     assert_eq!(stop.size.width, side, "Stop is a circle of the control height");
     assert_eq!(stop.size.height, side);
     for (name, bounds) in [("send", send), ("alternate", alternate)] {

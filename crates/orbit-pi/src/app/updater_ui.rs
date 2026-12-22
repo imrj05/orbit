@@ -617,7 +617,7 @@ impl OrbitApp {
                 icon_button_frame(
                     div().id("settings-update-action"),
                     &theme,
-                    ButtonSize::Medium,
+                    ButtonSize::Large,
                 )
                 .group(BUTTON_GROUP)
                 .raised(theme.action, &theme)
@@ -636,17 +636,19 @@ impl OrbitApp {
                 .into_any_element()
             }
             UpdateStatus::Downloading => Button::new("settings-update-action", ButtonVariant::Secondary)
+                .size(ButtonSize::Large)
                 .label(tr!("updater_ui.downloading"))
                 .loading(true)
                 .render(&theme)
                 .into_any_element(),
             UpdateStatus::Updating => Button::new("settings-update-action", ButtonVariant::Secondary)
+                .size(ButtonSize::Large)
                 .label(tr!("updater_ui.updating"))
                 .loading(true)
                 .render(&theme)
                 .into_any_element(),
             UpdateStatus::Idle => Button::keyed("settings-update-action", ButtonVariant::Secondary)
-.size(ButtonSize::Medium)
+.size(ButtonSize::Large)
 .render(&theme)
             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
                 this.update(cx, |app, cx| app.begin_update_check(cx));
@@ -894,13 +896,7 @@ impl OrbitApp {
                 _ => tr!("settings.close"),
             }
         };
-        let mut footer = div()
-            .px(modal::footer_padding(&theme))
-            .py(modal::footer_padding(&theme))
-            .flex_none()
-            .flex()
-            .justify_end()
-            .gap(modal::footer_gap(&theme));
+        let mut footer = crate::ui::dialog::modal_footer(&theme);
         if !self.updater_history_open
             && !self.updater_history.is_empty()
             && matches!(
@@ -1296,7 +1292,7 @@ fn update_dialog_body(theme: Theme, content: AnyElement) -> AnyElement {
     div()
         .id("update-dialog-body")
         .debug_selector(|| "update-dialog-body".to_string())
-        .px(modal::section_padding_x(&theme, false))
+        .px(modal::section_padding_x(&theme))
         .pb(modal::section_padding_bottom(&theme))
         .flex()
         .flex_1()
@@ -1548,7 +1544,7 @@ mod tests {
             "the probe stands in for the modal card"
         );
         assert!(
-            copy.right() <= card.right() - modal::section_padding_x(&Theme::dark(), false),
+            copy.right() <= card.right() - modal::section_padding_x(&Theme::dark()),
             "long copy must wrap inside the card padding: copy {copy:?}, card {card:?}"
         );
     }

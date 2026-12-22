@@ -6,10 +6,11 @@ use crate::quota::{canonical_provider, is_five_hour_window, note_should_render, 
 use crate::theme::tokens::{
     panel, popover, ButtonSize, DynamicSpacing, IconSize, Motion, Radius, StyledExt, TextSize,
 };
+use crate::theme::Tone;
 use crate::ui::button::IconButton;
 use crate::ui::button::{Button, ButtonVariant};
-use crate::ui::button::{ButtonGroup, SegmentFill};
-use crate::ui::feedback::{progress_bar, ProgressSize, ProgressTrack};
+use crate::ui::button::{ButtonGroup};
+use crate::ui::feedback::{progress_bar, ProgressSize};
 use crate::ui::popover::PopoverExt;
 use crate::ui::popover::{dropdown_below_on, DropdownAlign};
 use crate::ui::prelude::*;
@@ -434,6 +435,10 @@ impl OrbitApp {
         // reuses the clock without a run behind it.
         if let Some(turn) = turn.filter(|_| self.session_id.is_some()) {
             self.spawn_turn_worktree_read(turn, true, cx);
+            // The run may have made files its answer names. They become links
+            // once the index has them.
+            self.mention_index_stale = true;
+            self.ensure_mention_index(false, cx);
         }
     }
 
@@ -776,6 +781,17 @@ impl OrbitApp {
         cx.notify();
     }
 
+    /// Drop one queued message, leaving the rest in order.
+    pub(super) fn remove_queued(&mut self, target: QueuedMessage, cx: &mut Context<Self>) {
+        if self.queue_images.blocks_rebuild() || self.queued_message(target).is_none() {
+            return;
+        }
+        let mut queue = self.queue.clone();
+        queue.lane_mut(target.lane).remove(target.index);
+        self.replace_queue(queue);
+        cx.notify();
+    }
+
     /// Re-point an open editor after pi reported a new queue: the message keeps
     /// its text, so find it again by text. Nothing found means pi delivered or
     /// dropped it — the field was editing a message that is no longer queued.
@@ -1069,6 +1085,10 @@ impl OrbitApp {
             cx.notify();
             return;
         }
+        if self.close_sidebar_over(cx) {
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
+            return;
+        }
         if self.workspace_picker.take().is_some() {
             window.focus(&self.input.read(cx).focus_handle(cx), cx);
             cx.notify();
@@ -1172,6 +1192,12 @@ impl OrbitApp {
         if self.sidepane.read(cx).is_source_menu_open() {
             self.sidepane
                 .update(cx, |pane, cx| pane.close_source_menu(cx));
+            return;
+        }
+        // A dock floating over the conversation is on top of the run.
+        if self.dock_floats(cx) && self.right_dock_open(cx) {
+            self.close_right_dock(cx);
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
             return;
         }
         // An idle composer offering a suggestion has no run to stop: Escape
@@ -1363,6 +1389,7 @@ impl OrbitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_sidebar_over(cx);
         if self.rewind_transition_pending(cx) {
             return;
         }
@@ -1464,6 +1491,7 @@ impl OrbitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_sidebar_over(cx);
         if self.rewind_transition_pending(cx) {
             return;
         }
@@ -2035,6 +2063,7 @@ impl OrbitApp {
     }
 
     pub(super) fn on_open_session(&mut self, session: SessionInfo, cx: &mut Context<Self>) {
+        self.close_sidebar_over(cx);
         self.switch_to_session(session, true, cx);
     }
 
@@ -2893,7 +2922,7 @@ impl OrbitApp {
             let dirty = self.added > 0 || self.removed > 0;
             let action = |id: &'static str, label: String, open_git: bool| {
                 let this = this.clone();
-                Button::keyed(gpui::ElementId::Name(id.into()), ButtonVariant::Outline)
+                Button::keyed(gpui::ElementId::Name(id.into()), ButtonVariant::Secondary)
                     .label(label)
                     .on_click(&theme, move |_, _, cx| {
                         this.update(cx, |app, cx| {
@@ -3028,126 +3057,100 @@ impl OrbitApp {
             .into_any_element()
     }
 
-    /// The top-bar quota chip: the rolling 5-hour limit of the provider the
-    /// active model is using — provider mark, window label, percentage, and
-    /// a context-style ring gauge — falling back to that provider's
-    /// most-constrained window or balance, then to the account that will run
-    /// out first. It stays provider-independent: everything comes from the
-    /// normalized [`QuotaReport`] list, so a new adapter needs no UI change.
-    /// `None` (hidden) when pi lacks `quota.*` or nothing has been reported.
-    pub(super) fn render_quota_chip(
-        &self,
-        compact: bool,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        // The chip is the only way into the usage popover, and the popover now
-        // carries the MCP status pane too. Render it when either side has
-        // something to show, so an MCP-only setup is not left without the
-        // control. `None` (hidden) when pi lacks `quota.*` and no MCP server
-        // is configured.
-        let mcp_chip = self.mcp_chip_parts(*theme::get(cx));
-        if self.quota.usage_reports(&self.model_provider).is_empty() && mcp_chip.is_none() {
-            return None;
+    /// Whether the composer's context row carries the quota: always on the
+    /// new-task page, where there is no context to measure yet, and in a
+    /// session once the window is running out and the reader should know.
+    pub(super) fn quota_on_context_row(&self) -> bool {
+        match self.quota.headline(&self.model_provider) {
+            QuotaHeadline::Window { window, .. } => {
+                self.transcript.is_empty()
+                    || window
+                        .fraction()
+                        .is_some_and(|fraction| fraction >= QUOTA_WARN_FRACTION)
+            }
+            QuotaHeadline::Balance { .. } => self.transcript.is_empty(),
+            QuotaHeadline::Quiet => false,
         }
-        let theme = *theme::get(cx);
+    }
 
-        // A top-bar chip like its neighbours: the meter's ink rests on the
-        // titlebar, and the hover/open state lifts it onto the shared chip
-        // glass (fill, stronger border), so the whole row reads as one quiet
-        // instrument line until the pointer reaches it.
-        let mut chip = header_chip(
-            div()
-                .id("top-quota")
-                .debug_selector(|| "top-quota".to_string())
-                .group(BUTTON_GROUP)
-                .relative()
-                .h(px(HEADER_CTRL_H))
-                // A Medium button's padding; the left keeps its extra 2px.
-                .pl(ButtonSize::Medium.padding_x(&theme) + DynamicSpacing::Base02.px(&theme))
-                .pr(ButtonSize::Medium.padding_x(&theme))
-                // The quota meter is a header chip: it takes the
-                // same button radius as the rest of the top-bar controls.
-                .rounded(header_ctrl_radius(&theme))
-                .flex()
-                .items_center()
-                .gap(DynamicSpacing::Base06.px(&theme))
-                .cursor_pointer(),
-            &theme,
-        )
-        .pressed()
-        .when(self.quota_popup_open, |s| header_lift(s, &theme))
-        .on_mouse_up(MouseButton::Left, cx.listener(Self::on_quota_click))
-        .children(self.render_quota_popup(cx));
-
-        // Hairline between the account identity and the meter block: the
-        // two halves of the chip answer different questions (whose usage /
-        // how much is left) and deserve a visible seam.
-        let divider = || div().flex_none().w(px(1.)).h(px(13.)).bg(theme.hairline());
-
-        // The provider mark anchors every headline: the meter is only
-        // truthful if the account it belongs to is identified beside it. The
-        // mark alone keeps the status row short; its tooltip names the
+    /// The account's headline: provider mark, the window it is measured in and
+    /// how much of it is used, with a context-style ring; or its balance. The
+    /// rolling 5-hour limit of the provider the active model is using leads,
+    /// then that provider's most-constrained window or balance, then the
+    /// account that will run out first. It stays provider-independent:
+    /// everything comes from the normalized [`QuotaReport`] list, so a new
+    /// adapter needs no UI change. Empty when nothing is metered.
+    fn quota_headline(&self, compact: bool, theme: Theme) -> Vec<AnyElement> {
+        // The mark alone keeps the line short; its tooltip names the
         // provider, and the popover's cards spell every name out.
         let provider_head = |report: &QuotaReport| {
             div()
                 .id("status-quota-provider")
                 .debug_selector(|| "status-quota-provider".to_string())
+                .flex_none()
                 .flex()
                 .items_center()
                 .tip(providers::provider_display_name(&report.provider))
                 .child(icon_dyn(
                     provider_icon(&report.provider),
-                    IconSize::XSmall.px(&theme),
+                    IconSize::Medium.px(&theme),
                     provider_mark_color(&report.provider, &theme, theme.text_muted),
                 ))
+                .into_any_element()
         };
-
         match self.quota.headline(&self.model_provider) {
             QuotaHeadline::Window { report, window } => {
-                chip = chip.child(provider_head(report)).child(divider());
-                // Drop the window label when the title bar is tight so the
-                // session name still has room to truncate instead of colliding.
+                let mut parts = vec![provider_head(report)];
+                // The window's name is the first thing to go on a tight line.
                 if !compact {
-                    chip = chip.child(
+                    parts.push(
                         div()
                             .max_w(px(72.))
                             .truncate()
-                            .text_size(TextSize::XSmall.px(&theme))
+                            .text_size(TextSize::Small.px(&theme))
                             .text_color(theme.text_muted)
                             .child(if is_five_hour_window(window) {
                                 "5h".to_string()
                             } else {
                                 window.label.clone()
-                            }),
+                            })
+                            .into_any_element(),
                     );
                 }
                 if let Some(fraction) = window.fraction() {
-                    // Tabular figures keep the number from jittering as
-                    // usage ticks during a run. Like the context meter beside
-                    // it, the chip stays neutral with room to spare and takes
-                    // amber, then red, as the window runs out — colour
-                    // appearing is the signal. The popover keeps the full
-                    // green → amber → red scale for its per-window meters.
-                    let tint = if fraction >= QUOTA_WARN_FRACTION {
-                        quota_tint(fraction, theme)
-                    } else {
-                        theme.text_secondary
-                    };
-                    chip = chip
-                        .child(
-                            div()
-                                .font(crate::usage::view::num_font())
-                                .text_size(TextSize::Small.px(&theme))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(tint)
-                                .child(crate::ui::text::number("session-percent", format!("{}%", (fraction * 100.0).round() as i32))),
-                        )
-                        .child(context_ring(
+                    // Tabular figures keep the number from jittering as usage
+                    // ticks during a run. The line stays neutral with room to
+                    // spare and takes amber, then red, as the window runs out
+                    // — colour appearing is the signal.
+                    let warned = fraction >= QUOTA_WARN_FRACTION;
+                    let ink = if warned { quota_tint(fraction, theme) } else { theme.text_primary };
+                    let ring = if warned { ink } else { theme.text_secondary };
+                    parts.push(
+                        div()
+                            .flex_none()
+                            .font(crate::usage::view::num_font())
+                            .text_size(TextSize::Small.px(&theme))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ink)
+                            .child(crate::ui::text::number(
+                                "session-percent",
+                                tr!(
+                                    "session.percent_used",
+                                    percent = (fraction * 100.0).round() as i32
+                                ),
+                            ))
+                            .into_any_element(),
+                    );
+                    parts.push(
+                        context_ring(
                             fraction,
-                            tint,
+                            ring,
                             crate::context_meter::ring_track(Some(fraction), &theme),
-                        ));
+                        )
+                        .into_any_element(),
+                    );
                 }
+                parts
             }
             // A balance-only account (DeepSeek, OpenRouter) has no window to
             // meter; the amount is the whole story.
@@ -3157,53 +3160,149 @@ impl OrbitApp {
                 } else {
                     format!("{} {}", quota_amount(balance.amount), balance.currency)
                 };
-                chip = chip.child(provider_head(report)).child(divider()).child(
+                vec![
+                    provider_head(report),
                     div()
+                        .flex_none()
                         .font(crate::usage::view::num_font())
                         .text_size(TextSize::Small.px(&theme))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text_primary)
-                        .child(crate::ui::text::number("session-balance", text)),
-                );
+                        .child(crate::ui::text::number("session-balance", text))
+                        .into_any_element(),
+                ]
             }
-            // Nothing metered anywhere (notes, errors): the chip keeps the
-            // popover reachable. With MCP servers configured it becomes the
-            // MCP status chip — the pane behind it is the only place their
-            // state is visible from the top bar.
-            QuotaHeadline::Quiet => match mcp_chip {
-                Some((dot, label)) => {
-                    chip = chip
-                        .child(icon(
-                            "icons/tools/mcp.svg",
-                            IconSize::Medium.px(&theme),
-                            theme.text_secondary,
-                        ))
-                        .child(div().size(px(6.)).rounded_full().bg(dot))
-                        .child(
-                            div()
-                                .text_size(TextSize::Small.px(&theme))
-                                .text_color(theme.text_secondary)
-                                .child(label),
-                        );
-                }
-                None => {
-                    chip = chip
-                        .child(icon(
-                            "icons/spark.svg",
-                            IconSize::Medium.px(&theme),
-                            theme.text_secondary,
-                        ))
-                        .child(
-                            div()
-                                .text_size(TextSize::Small.px(&theme))
-                                .text_color(theme.text_secondary)
-                                .child(tr!("session.usage")),
-                        );
-                }
-            },
+            QuotaHeadline::Quiet => Vec::new(),
         }
+    }
 
-        Some(chip.into_any_element())
+    /// The quota on the composer's context row. It opens the usage popover on
+    /// the providers, whatever the top bar's pill is showing.
+    pub(super) fn render_quota_readout(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let theme = theme::get(cx).for_floating();
+        let parts = self.quota_headline(false, theme);
+        if parts.is_empty() {
+            return None;
+        }
+        let open = self.quota_popup_open && self.quota_popup_on_row(cx);
+        Some(
+            // Bespoke: a readout of mark, words and a ring that opens a
+            // popover; `ChipButton` holds one icon and one label.
+            crate::ui::button::button_frame(div().id("context-quota"), &theme, ButtonSize::Medium)
+                .debug_selector(|| "context-quota".to_string())
+                .relative()
+                .cursor_pointer()
+                .lift(&theme, Lift::wash(&theme).only_if(!open))
+                .when(open, |chip| chip.bg(theme.pressed_wash()))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|app, _: &MouseUpEvent, _, cx| {
+                        if app.menu_dismissed_at.swallows() {
+                            return;
+                        }
+                        app.quota_popup_from_row = true;
+                        app.quota_popup_tab = QuotaPopupTab::Providers;
+                        app.quota_popup_open = !app.quota_popup_open;
+                        cx.notify();
+                    }),
+                )
+                .children(parts)
+                .children(if open { self.render_quota_popup(cx) } else { None })
+                .into_any_element(),
+        )
+    }
+
+    /// Whether the top bar has a usage pill to show: MCP servers, or a quota
+    /// the context row is not already carrying.
+    pub(super) fn quota_pill_shown(&self, cx: &App) -> bool {
+        self.mcp.servers().iter().any(|server| server.def.enabled)
+            || (!self.quota.usage_reports(&self.model_provider).is_empty()
+                && !self.quota_row_in_sight(cx))
+    }
+
+    /// Which of the two controls the open usage popover hangs from.
+    fn quota_popup_on_row(&self, cx: &App) -> bool {
+        self.quota_row_in_sight(cx)
+            && (self.quota_popup_from_row || !self.quota_pill_shown(cx))
+    }
+
+    /// Whether the context row carries the quota and the composer it sits under
+    /// is on screen. A page, an expanded panel or a dock over the composer takes
+    /// the row away, and the top bar has to offer the quota instead.
+    pub(super) fn quota_row_in_sight(&self, cx: &App) -> bool {
+        let terminal = self.terminal_panel.read(cx);
+        self.quota_on_context_row()
+            && !self.chat_column_covered(cx)
+            && self.covered_draft.is_none()
+            && !(terminal.is_open() && terminal.is_full_width())
+    }
+
+    /// The top bar's usage pill: the MCP servers' state when any is
+    /// configured, otherwise the quota headline. Both open the one popover,
+    /// which holds a pane for each. `None` (hidden) when pi lacks `quota.*`
+    /// and no MCP server is configured.
+    pub(super) fn render_quota_chip(
+        &self,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let theme = *theme::get(cx);
+        if !self.quota_pill_shown(cx) {
+            return None;
+        }
+        let open = self.quota_popup_open && !self.quota_popup_on_row(cx);
+        let chip = header_chip(
+            div()
+                .id("top-quota")
+                .debug_selector(|| "top-quota".to_string())
+                .group(BUTTON_GROUP)
+                .relative()
+                .h(px(HEADER_CTRL_H))
+                .px(ButtonSize::Medium.padding_x(&theme))
+                .rounded(header_ctrl_radius(&theme))
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base06.px(&theme))
+                .cursor_pointer(),
+            &theme,
+        )
+        .pressed()
+        .when(open, |s| header_lift(s, &theme))
+        .on_mouse_up(MouseButton::Left, cx.listener(Self::on_quota_click))
+        .children(if open { self.render_quota_popup(cx) } else { None });
+
+        let label = |text: String| {
+            div()
+                .text_size(TextSize::Default.px(&theme))
+                .text_color(theme.text_secondary)
+                .child(text)
+        };
+        if let Some((dot, text)) = self.mcp_chip_parts(theme) {
+            return Some(
+                chip.child(icon(
+                    "icons/tools/mcp.svg",
+                    IconSize::Medium.px(&theme),
+                    theme.text_secondary,
+                ))
+                .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+                .child(label(text))
+                .into_any_element(),
+            );
+        }
+        let headline = self.quota_headline(compact, theme);
+        Some(if headline.is_empty() {
+            // Nothing metered anywhere (notes, errors): the pill keeps the
+            // popover reachable.
+            chip.child(icon(
+                "icons/spark.svg",
+                IconSize::Medium.px(&theme),
+                theme.text_secondary,
+            ))
+            .child(label(tr!("session.usage")))
+            .into_any_element()
+        } else {
+            chip.children(headline).into_any_element()
+        })
     }
 
     /// The quota popover: every connected provider's windows and balances,
@@ -3248,7 +3347,7 @@ impl OrbitApp {
         // without adding a row (the body cap math below depends on this
         // header's height).
         let tab = self.quota_popup_tab;
-        let mut tabs = ButtonGroup::new(SegmentFill::Active).size(ButtonSize::Default);
+        let mut tabs = ButtonGroup::new();
         for candidate in QuotaPopupTab::ALL {
             let this = this.clone();
             tabs = tabs
@@ -3394,10 +3493,22 @@ impl OrbitApp {
             .child(header)
             .child(body);
 
-        // The chip sits in the top bar, so the popover hangs below it,
-        // end-aligned with the chip's right edge. It enters on `Travel`: this is
+        // Below the top bar's pill, or above the context row at the composer's
+        // foot; end-aligned with the control's right edge. It enters on `Travel`: this is
         // a panel of data that moves as a whole, not a menu that follows the
         // pointer.
+        if self.quota_popup_on_row(cx) {
+            return Some(
+                crate::ui::popover::dropdown_above(
+                    DropdownAlign::End,
+                    popover::MENU_OFFSET,
+                    popup,
+                    "anchored_popover-in-3",
+                    &theme,
+                )
+                .into_any_element(),
+            );
+        }
         Some(
             dropdown_below_on(
                 Motion::Travel,
@@ -3657,20 +3768,18 @@ impl OrbitApp {
     }
 
     /// Open or close the top-bar usage popover. Opening picks the pane that
-    /// matches the chip the user clicked: when the chip is showing the MCP
-    /// status chip (nothing metered), the popover opens on the MCP pane
-    /// instead of an empty provider list.
+    /// matches the pill: MCP when it shows the servers, the providers
+    /// otherwise.
     pub(super) fn toggle_quota_popup(&mut self, cx: &mut Context<Self>) {
         self.quota_popup_open = !self.quota_popup_open;
         if self.quota_popup_open {
             let theme = *theme::get(cx);
-            let quiet = matches!(
-                self.quota.headline(&self.model_provider),
-                QuotaHeadline::Quiet
-            );
-            if quiet && self.mcp_chip_parts(theme).is_some() {
-                self.quota_popup_tab = QuotaPopupTab::Mcp;
-            }
+            self.quota_popup_from_row = false;
+            self.quota_popup_tab = if self.mcp_chip_parts(theme).is_some() {
+                QuotaPopupTab::Mcp
+            } else {
+                QuotaPopupTab::Providers
+            };
         }
         cx.notify();
     }
@@ -3914,8 +4023,12 @@ impl OrbitApp {
     }
 
     /// Git opens full width. Its sidebar toggle never changes the saved chat layout.
+    /// In a window too narrow for it, the sidebar is a panel over the page, and
+    /// that is what its toggle opens.
     pub(super) fn active_sidebar_visible(&self) -> bool {
-        if self.git_open && !self.settings_open {
+        if self.window_step.sidebar_floats() {
+            self.sidebar_over
+        } else if self.git_open && !self.settings_open {
             self.git_sidebar_visible
         } else {
             self.sidebar_visible
@@ -3923,10 +4036,46 @@ impl OrbitApp {
     }
 
     pub(super) fn set_active_sidebar_visible(&mut self, visible: bool) {
-        if self.git_open && !self.settings_open {
+        if self.window_step.sidebar_floats() {
+            self.sidebar_over = visible;
+        } else if self.git_open && !self.settings_open {
             self.git_sidebar_visible = visible;
         } else {
             self.sidebar_visible = visible;
+        }
+    }
+
+    /// Close the sidebar where it lies over the page: a choice was made in it, or
+    /// the reader is done with it. Answers whether it was open.
+    pub(super) fn close_sidebar_over(&mut self, cx: &mut Context<Self>) -> bool {
+        if !std::mem::take(&mut self.sidebar_over) {
+            return false;
+        }
+        self.sidebar_cursor = None;
+        self.clear_session_card(cx);
+        cx.notify();
+        true
+    }
+
+    /// Close whichever right dock is open.
+    pub(super) fn close_right_dock(&mut self, cx: &mut Context<Self>) {
+        self.sidepane.update(cx, |pane, cx| pane.close(cx));
+        self.project_panel.update(cx, |panel, cx| panel.close(cx));
+        self.session_details_open = false;
+        self.subagent_dock_open = false;
+        self.covered_draft = None;
+        cx.notify();
+    }
+
+    /// A floating dock lies over the composer and the reader has started to
+    /// type: the dock closes, so the caret is never out of sight.
+    pub(crate) fn uncover_composer(&mut self, cx: &mut Context<Self>) {
+        let typed = self
+            .covered_draft
+            .as_ref()
+            .is_some_and(|draft| self.input.read(cx).text() != *draft);
+        if typed {
+            self.close_right_dock(cx);
         }
     }
 
@@ -3944,7 +4093,7 @@ impl OrbitApp {
                 window.focus(&self.input.read(cx).focus_handle(cx), cx);
             }
         }
-        if !self.git_open || self.settings_open {
+        if !self.window_step.sidebar_floats() && (!self.git_open || self.settings_open) {
             self.record_arrangement(cx);
         }
     }
@@ -4670,8 +4819,7 @@ pub(super) fn quota_provider_card(
     if let Some(plan) = &report.plan {
         header = header.child(app.provider_badge(
             plan,
-            theme.accent_text,
-            theme.accent.opacity(0.12),
+            Tone::Accent,
             theme,
         ));
     }
@@ -4749,7 +4897,6 @@ pub(super) fn quota_provider_card(
                 fraction,
                 quota_tint(fraction, theme),
                 ProgressSize::Medium,
-                ProgressTrack::Solid,
                 None,
             ));
         }

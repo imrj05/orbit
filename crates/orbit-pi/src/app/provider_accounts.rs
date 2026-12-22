@@ -474,11 +474,9 @@ impl OrbitApp {
                     .flex_col()
                     .gap(input::gap(&theme))
                     .child(
-                        input_label(tr!("accounts.name"), &theme)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_secondary),
+                        input_label(tr!("accounts.name"), &theme),
                     )
-                    .child(TextField::new(editor.label.clone(), theme.background).render(&theme))
+                    .child(TextField::new(editor.label.clone()).render(&theme))
                     .when(editor.rename.is_none(), |field| {
                         field.child(
                             div()
@@ -548,7 +546,7 @@ impl OrbitApp {
             ))
             .child(
                 div()
-                    .px(modal::section_padding_x(&theme, false))
+                    .px(modal::section_padding_x(&theme))
                     .py(DynamicSpacing::Base16.px(&theme))
                     .child(body),
             )
@@ -559,15 +557,13 @@ impl OrbitApp {
                     .child(create),
             );
 
-        // The backdrop every modal shares (`ui::dialog::modal_scrim`'s role).
-        let scrim = theme.scrim_modal();
         Some(
             div()
                 .id("provider-account-layer")
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(scrim)
+                .child(crate::ui::dialog::scrim_tint(theme.scrim_modal(), &theme))
                 .p(DynamicSpacing::Base24.px(&theme))
                 .flex()
                 .items_center()

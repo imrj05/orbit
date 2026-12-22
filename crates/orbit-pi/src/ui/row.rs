@@ -41,14 +41,14 @@ pub(crate) fn setting_row(
         .py(DynamicSpacing::Base12.px(&theme))
         .flex()
         .items_center()
-        .gap(DynamicSpacing::Base16.px(&theme))
+        .gap(DynamicSpacing::Base24.px(&theme))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(DynamicSpacing::Base03.px(&theme))
+                .gap(DynamicSpacing::Base02.px(&theme))
                 .child(
                     div()
                         .text_size(TextSize::Default.px(&theme))
@@ -60,7 +60,7 @@ pub(crate) fn setting_row(
                     div()
                         .min_w_0()
                         .text_size(TextSize::Default.px(&theme))
-                        .text_color(theme.text_secondary)
+                        .text_color(theme.text_muted)
                         // A long localized sentence wraps instead of running under the control.
                         .whitespace_normal()
                         .child(d.to_string())

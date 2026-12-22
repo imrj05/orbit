@@ -84,7 +84,7 @@ use crate::workflow::WorkflowMode;
 use crate::workspace_mark::{self, WorkspaceMark};
 use crate::workspace_picker::{WorkspaceEntry, WorkspacePicker};
 
-const SIDEBAR_DEFAULT_W: f32 = 300.;
+const SIDEBAR_DEFAULT_W: f32 = 284.;
 // Keep the wordmark (now with its own lead past the traffic lights), the window
 // buttons and the titlebar controls clear at minimum width: 80 clearance + 12
 // lead + 60 wordmark + 8 gap + 106 controls + 6 edge pad = 272.
@@ -105,7 +105,8 @@ impl Render for DragGhost {
         div()
     }
 }
-const CONTENT_MAX_W: f32 = 960.;
+/// Widest the composer's `/` and `@` list gets.
+const AUTOCOMPLETE_MAX_W: f32 = 960.;
 
 /// Rows shown in the `/`-command and `@`-file autocomplete menu.
 const AUTOCOMPLETE_LIMIT: usize = 8;
@@ -1316,6 +1317,9 @@ pub struct OrbitApp {
     rename_saved_at: Option<Instant>,
     /// Whether the top-bar provider-quota popover is open.
     quota_popup_open: bool,
+    /// The usage popover was opened from the composer's context row, so it
+    /// hangs there instead of under the top bar's pill.
+    quota_popup_from_row: bool,
     /// Which pane the top-bar usage popover shows: provider quotas or MCP
     /// server status.
     quota_popup_tab: mcp_ui::QuotaPopupTab,
@@ -1368,6 +1372,14 @@ pub struct OrbitApp {
     /// Whether the Git page replaces the chat area.
     git_open: bool,
     git_sidebar_visible: bool,
+    /// What the window's width allows, as of the last render.
+    window_step: window_fit::Step,
+    /// The sidebar, opened over the conversation in a window too narrow to give
+    /// it a place. Never saved: the reader's own choice is `sidebar_visible`.
+    sidebar_over: bool,
+    /// The draft as it was when a floating dock came to lie over the composer.
+    /// `None` while the composer is in the clear. See `uncover_composer`.
+    covered_draft: Option<String>,
     /// The full-page Git panel (tabs + commit bar).
     git_panel: Entity<GitPanel>,
     /// Whether the Usage page replaces the chat area.
@@ -1567,6 +1579,9 @@ pub struct OrbitApp {
     skills_filter: Entity<ComposerInput>,
     /// The skill selected in the master-detail page (its `SKILL.md` path).
     selected_skill: Option<PathBuf>,
+    /// In a window too narrow for a Settings page's list and detail side by
+    /// side, whether the detail is the one on screen.
+    settings_detail_open: bool,
     /// Cached `SKILL.md` body for the selected skill.
     skill_content: Option<String>,
     /// A destructive action waiting on the confirm prompt. One at a time:
@@ -2406,15 +2421,22 @@ impl OrbitApp {
         let computer_socket = computer.as_ref().map(|host| host.socket_path());
         #[cfg(not(target_os = "macos"))]
         let computer_socket: Option<&Path> = None;
-        let (client, connect_error) = match extensions.spawn(
-            &workspace,
-            true,
-            &initial_mcp_env,
-            initial_trusted,
-            computer_socket,
-        ) {
-            Ok(client) => (Some(client), String::new()),
-            Err(err) => (None, tr!("runtime.pi_spawn_failed", error = err)),
+        // A test's app starts without a pi: one that needs an agent brings a
+        // scripted one. Launching the machine's real pi in every test left a
+        // hundred node processes running side by side.
+        let (client, connect_error) = if cfg!(test) {
+            (None, String::new())
+        } else {
+            match extensions.spawn(
+                &workspace,
+                true,
+                &initial_mcp_env,
+                initial_trusted,
+                computer_socket,
+            ) {
+                Ok(client) => (Some(client), String::new()),
+                Err(err) => (None, tr!("runtime.pi_spawn_failed", error = err)),
+            }
         };
         // The host only ever serves the pi it was made for.
         #[cfg(target_os = "macos")]
@@ -2471,6 +2493,7 @@ impl OrbitApp {
         // one extra repaint on the next edit and nothing else.
         let input_sub = cx.observe(&input, |this, _, cx| {
             this.sync_autocomplete(cx);
+            this.uncover_composer(cx);
             let chrome = this.composer_chrome(cx);
             if chrome != this.composer_chrome {
                 this.composer_chrome = chrome;
@@ -3216,6 +3239,7 @@ impl OrbitApp {
             title_generation: None,
             rename_saved_at: None,
             quota_popup_open: false,
+            quota_popup_from_row: false,
             quota_popup_tab: mcp_ui::QuotaPopupTab::default(),
             quota_refreshing: false,
             quota_refresh_started: None,
@@ -3236,6 +3260,9 @@ impl OrbitApp {
             child_logs: HashMap::new(),
             git_open: false,
             git_sidebar_visible: false,
+            window_step: window_fit::Step::Wide,
+            sidebar_over: false,
+            covered_draft: None,
             git_panel: git_panel.clone(),
             usage_open: false,
             usage: usage.clone(),
@@ -3336,6 +3363,7 @@ impl OrbitApp {
             _plugins_filter_sub: plugins_filter_sub,
             skills_filter: skills_filter.clone(),
             selected_skill: None,
+            settings_detail_open: false,
             skill_content: None,
             pending_confirm: None,
             session_delete_scroll: ScrollHandle::new(),
@@ -5298,6 +5326,7 @@ mod git_activity_ui;
 mod mcp_ui;
 pub(crate) mod menubar_ui;
 mod new_task;
+pub(crate) mod window_fit;
 mod open_in;
 mod permissions_ui;
 mod pi_update_ui;
@@ -5377,7 +5406,13 @@ mod manage_models_tests;
 #[cfg(test)]
 mod mention_index_tests;
 #[cfg(test)]
+mod file_open_tests;
+#[cfg(test)]
+mod mcp_drawer_tests;
+#[cfg(test)]
 mod new_task_layout_tests;
+#[cfg(test)]
+mod window_fit_tests;
 #[cfg(test)]
 mod new_task_panels_tests;
 #[cfg(test)]

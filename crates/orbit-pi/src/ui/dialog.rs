@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::theme::{
     self,
-    tokens::{modal, DynamicSpacing, Motion, StyledExt, TextSize},
+    tokens::{modal, DynamicSpacing, Motion, StyledExt, TextSize, FRAME_WIDTH},
     Theme,
 };
 
@@ -48,6 +48,19 @@ pub(crate) trait ModalWidthExt: Styled + Sized {
 
 impl<T: Styled> ModalWidthExt for T {}
 
+/// A layer's dimming, as its first child: only the tint fades in. The layer
+/// catches input at once, and the card above keeps its own entrance rather than
+/// fading twice. Every backdrop dims through here, never with a plain `bg`.
+pub(crate) fn scrim_tint(color: gpui::Hsla, theme: &Theme) -> gpui::AnyElement {
+    crate::motion::enter(
+        div().absolute().inset_0().bg(color),
+        "scrim-in",
+        theme,
+        Motion::Interaction,
+        None,
+    )
+}
+
 /// The backdrop every modal shares: a full-window scrim that centres its card
 /// and dims the workbench beneath. Callers add the layer id, the dismissal
 /// handler, the key context, and the card.
@@ -56,15 +69,7 @@ pub(crate) fn modal_scrim(theme: &Theme) -> gpui::Div {
         .absolute()
         .inset_0()
         .occlude()
-        // Only the tint fades. The layer catches input immediately, and the
-        // card above it keeps its own Layout fade rather than fading twice.
-        .child(crate::motion::enter(
-            div().absolute().inset_0().bg(theme.scrim_modal()),
-            "modal-scrim-in",
-            theme,
-            Motion::Interaction,
-            None,
-        ))
+        .child(scrim_tint(theme.scrim_modal(), theme))
         .px(DynamicSpacing::Base24.px(theme))
         .py(DynamicSpacing::Base24.px(theme))
         .flex()
@@ -108,7 +113,6 @@ pub(crate) struct ModalHeader {
     leading: Option<gpui::AnyElement>,
     trailing: Option<gpui::AnyElement>,
     divider: bool,
-    centered: bool,
     heading_selector: Option<SharedString>,
 }
 
@@ -122,7 +126,6 @@ impl ModalHeader {
             leading: None,
             trailing: None,
             divider: true,
-            centered: false,
             heading_selector: None,
         }
     }
@@ -161,12 +164,6 @@ impl ModalHeader {
         self
     }
 
-    /// Stack the media, title and description on the same center axis.
-    pub(crate) fn centered(mut self) -> Self {
-        self.centered = true;
-        self
-    }
-
     /// A control after the text (a close button).
     pub(crate) fn trailing(mut self, trailing: impl gpui::IntoElement) -> Self {
         self.trailing = Some(trailing.into_any_element());
@@ -199,7 +196,7 @@ impl ModalHeader {
                     .whitespace_normal()
                     .text_size(modal::HEADLINE.px(theme))
                     .line_height(modal::HEADLINE.line_height(theme))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text_primary)
                     .child(self.title),
             )
@@ -220,33 +217,22 @@ impl ModalHeader {
                 div()
                     .whitespace_normal()
                     .text_size(TextSize::Default.px(theme))
-                    .text_color(theme.text_secondary)
+                    .text_color(theme.text_muted)
                     .child(description)
             }));
         if let Some(selector) = self.heading_selector {
             text = text.debug_selector(move || selector.to_string());
         }
         let frame = div().flex_none().flex();
-        let frame = if self.centered {
-            frame
-                .flex_col()
-                .items_center()
-                .gap(DynamicSpacing::Base16.px(theme))
-                .p(DynamicSpacing::Base16.px(theme))
-                .children(self.leading)
-                .child(text.w_full().flex_none().text_center())
-                .children(self.trailing)
-        } else {
-            frame
-                .px(modal::header_padding_x(theme))
-                .pt(modal::header_padding_top(theme))
-                .pb(modal::header_padding_bottom(theme))
-                .items_center()
-                .gap(DynamicSpacing::Base12.px(theme))
-                .children(self.leading)
-                .child(text)
-                .children(self.trailing)
-        };
+        let frame = frame
+            .px(modal::header_padding_x(theme))
+            .pt(modal::header_padding_top(theme))
+            .pb(modal::header_padding_bottom(theme))
+            .items_center()
+            .gap(DynamicSpacing::Base12.px(theme))
+            .children(self.leading)
+            .child(text)
+            .children(self.trailing);
         if self.divider {
             frame.border_b_1().border_color(theme.hairline())
         } else {
@@ -255,20 +241,25 @@ impl ModalHeader {
     }
 }
 
-/// A modal's footer: actions at the trailing edge (Cancel, then the primary),
-/// with a hairline above. A leading control goes first with a `flex_1`
-/// spacer after it.
+/// A modal's footer: actions at the trailing edge (Cancel, then the primary)
+/// on a quiet band with a hairline above. A leading control goes first with a
+/// `flex_1` spacer after it.
 pub(crate) fn modal_footer(theme: &Theme) -> gpui::Div {
+    // The card clips to a rectangle, not to its corners, so the band rounds
+    // its own, inside the card's 1px frame.
+    let corner = modal::radius(theme) - FRAME_WIDTH;
     div()
         .flex_none()
-        .px(modal::footer_padding(theme))
-        .py(modal::footer_padding(theme))
+        .px(modal::header_padding_x(theme))
+        .py(modal::footer_padding_y(theme))
         .flex()
         .items_center()
         .justify_end()
         .gap(modal::footer_gap(theme))
         .border_t_1()
         .border_color(theme.hairline())
+        .bg(theme.hover_wash())
+        .rounded_b(corner)
 }
 
 /// A form's left-aligned heading, with no rule between its copy and fields.
@@ -279,7 +270,7 @@ pub(crate) fn form_dialog_header(
     subtitle: Option<ModalSubtitle>,
     close: Option<gpui::AnyElement>,
 ) -> gpui::Div {
-    let inset = DynamicSpacing::Base16.px(theme);
+    let inset = modal::header_padding_x(theme);
     let header = ModalHeader::new(title).divider(false);
     let header = match subtitle {
         Some(ModalSubtitle::Text(description)) => header.description(description),
@@ -327,15 +318,12 @@ pub(crate) fn form_dialog_body(
         .min_w_0()
         .min_h_0()
         .overflow_y_scroll()
-        .p(DynamicSpacing::Base16.px(theme))
+        .p(modal::header_padding_x(theme))
 }
 
 /// The inset action band used by editable forms, not by destructive alerts.
 pub(crate) fn form_dialog_footer(theme: &Theme) -> gpui::Div {
-    modal_footer(theme)
-        .p(DynamicSpacing::Base16.px(theme))
-        .bg(theme.overlay)
-        .flex_wrap()
+    modal_footer(theme).flex_wrap()
 }
 
 /// A modal footer's button as a keyboard stop: a [`Button`] tracking `focus`,
@@ -348,6 +336,7 @@ pub(crate) fn modal_button(
     focus: &FocusHandle,
 ) -> crate::ui::button::Button {
     crate::ui::button::Button::new(id, variant)
+        .size(crate::theme::tokens::ButtonSize::Large)
         .label(label)
         .focus(focus)
 }

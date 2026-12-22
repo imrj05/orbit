@@ -18,7 +18,7 @@ use crate::ui::{
 use crate::{
     app::OrbitApp,
     composer::ComposerInput,
-    theme::{tokens::ButtonSize, MotionPreference, Theme, ThemeId, ThemeMode},
+    theme::{tokens::ButtonSize, MotionPreference, Theme, ThemeId},
     transcript_view::user_message_bubble,
 };
 
@@ -54,48 +54,23 @@ struct Probe {
 impl Probe {
     /// Every device pixel of a logical pixel is exactly `color`.
     fn at(&self, x: u32, y: u32, color: Hsla) {
+        self.within(x, y, color, 1);
+    }
+
+    /// [`Self::at`] with room for `steps` of 8-bit rounding: a translucent edge
+    /// over a translucent fill is rounded once per layer.
+    fn within(&self, x: u32, y: u32, color: Hsla, steps: u8) {
         let expected = u32::from(Rgba::from(color)).to_be_bytes();
         for dx in 0..2 {
             for dy in 0..2 {
                 let actual = self.image.get_pixel(x * 2 + dx, y * 2 + dy).0;
                 assert!(
-                    actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1),
+                    actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= steps),
                     "{:?} {:?} at ({x}, {y}): expected {expected:?}, got {actual:?}",
                     self.theme.theme_id, self.theme.ui.motion
                 );
             }
         }
-    }
-
-    /// The outermost device column of a logical pixel is lighter than `edge` and
-    /// darker than `face`: the signature of a frame narrower than one device
-    /// pixel, which paints as partial coverage. A whole-pixel frame would equal
-    /// `edge` here, and no frame at all would equal `face`.
-    fn sub_pixel_edge(&self, x: u32, y: u32, edge: Hsla, face: Hsla) {
-        let edge = u32::from(Rgba::from(edge)).to_be_bytes();
-        let face = u32::from(Rgba::from(face)).to_be_bytes();
-        let between = |got: [u8; 4]| {
-            got.iter().zip(edge).zip(face).take(3).any(|((&got, a), b)| {
-                let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-                got > lo && got < hi
-            })
-        };
-        // A sub-pixel frame may land in the first or the last device column of
-        // the logical pixel, so search the neighbourhood rather than assume.
-        let row = y * 2;
-        let width = self.image.width();
-        let mut seen = Vec::new();
-        let found = ((x * 2).saturating_sub(3)..=(x * 2 + 3).min(width - 1)).any(|column| {
-            let pixel = *self.image.get_pixel(column, row);
-            seen.push((column, pixel.0));
-            between(pixel.0)
-        });
-        assert!(
-            found,
-            "{:?} {:?} near ({x}, {y}): no device column is between the border \
-             {edge:?} and the face {face:?}; columns {seen:?}",
-            self.theme.theme_id, self.theme.ui.motion
-        );
     }
 }
 
@@ -134,13 +109,15 @@ fn check_controls(mut theme: Theme) {
     probe.at(8, 8, theme.background);
     probe.at(40, 9, theme.action);
     probe.at(40, 38, theme.action);
-    probe.at(40, 40, theme.background);
+    // Past the contact shadow a light palette adds.
+    probe.at(40, 46, theme.background);
     probe.at(75, 24, theme.background);
-    // Each 35×20 track must expose its own fill opposite the knob.
-    probe.at(90, 24, theme.toggle_knob);
-    probe.at(105, 24, theme.text_disabled);
-    probe.at(133, 24, theme.success);
-    probe.at(148, 24, theme.toggle_knob);
+    // Each 30×18 track shows its own fill opposite the knob.
+    let knob_off = if theme.has_ink_states() { theme.accent_fg } else { theme.background };
+    probe.at(89, 24, knob_off);
+    probe.at(104, 24, theme.border_control());
+    probe.at(125, 24, theme.accent);
+    probe.at(139, 24, theme.accent_fg);
 }
 
 #[test]
@@ -215,41 +192,35 @@ fn sidebar_navigation_transcript_bubble_and_composer_in_every_palette() {
         });
         // 32px sidebar items, clear corners, 4px gaps, and a flush pane seam.
         probe.at(8, 8, theme.surface);
-        probe.at(80, 10, theme.session_wash());
-        probe.at(80, 38, theme.session_wash());
+        probe.at(80, 10, theme.surface.blend(theme.session_wash()));
+        probe.at(80, 38, theme.surface.blend(theme.session_wash()));
         probe.at(80, 42, theme.surface);
-        probe.at(80, 58, theme.hover_wash());
+        probe.at(80, 58, theme.surface.blend(theme.hover_wash()));
         probe.at(80, 86, theme.surface);
         probe.at(159, 22, theme.surface);
         probe.at(160, 22, theme.background);
-        // The sent bubble is right-aligned, rounded and has no outline.
+        // The sent bubble is right-aligned, rounded; the Orbit pair outlines it.
         let bubble = theme
             .background
             .blend(theme.inspector_fill(theme.surface_elevated));
         probe.at(200, 30, theme.background);
         probe.at(463, 16, theme.background);
-        probe.at(420, 16, bubble);
+        probe.at(420, 18, bubble);
         probe.at(460, 34, bubble);
         probe.at(464, 34, theme.background);
-        // The composer spans the column and keeps its quiet hairline.
-        let edge = match theme.mode {
-            ThemeMode::Dark => theme.border_strong,
-            ThemeMode::Light => theme.hairline(),
-        };
+        // The composer's frame spans the column behind a quiet divider.
+        let edge = theme.hairline_subtle();
         let face = theme
             .background
-            .blend(theme.inspector_fill(theme.surface_secondary));
+            .blend(theme.composer_frame_fill());
         // On glass the outer border carries the blur marker; the hairline
         // is an inset child. An opaque composer paints its border directly.
         let inset = u32::from(theme.floating_glass_sigma().is_some());
-        // The composer's frame is 0.2px, i.e. 0.4 device pixels, so its outer
-        // column is partial coverage rather than the border colour. The
-        // dedicated frame test measures that coverage; here it only has to be
-        // present and between the border and the face.
-        probe.sub_pixel_edge(176 + inset, 100, edge, face);
+        // The composer's frame is one solid pixel of translucent ink.
+        probe.within(176 + inset, 100, face.blend(edge), 2);
         probe.at(320, 100, face);
         probe.at(320, 122, face);
-        probe.sub_pixel_edge(463 - inset, 100, edge, face);
+        probe.within(463 - inset, 100, face.blend(edge), 2);
     }
 }
 
@@ -282,13 +253,16 @@ fn confirmation_scrim_card_and_destructive_action_in_every_palette() {
             120,
             scrim.blend(theme.inspector_fill(theme.surface_elevated)),
         );
-        let alpha = match theme.mode {
-            ThemeMode::Dark => 0.20,
-            ThemeMode::Light => 0.10,
-        };
-        let destructive = theme.surface_elevated.blend(theme.error.opacity(alpha));
-        probe.at(280, 190, destructive);
-        probe.at(390, 190, destructive);
+        // The destructive answer is a solid fill at the card's lower right.
+        let danger = u32::from(Rgba::from(theme.danger())).to_be_bytes();
+        let filled = probe
+            .image
+            .enumerate_pixels()
+            .filter(|(x, y, pixel)| {
+                *x > 520 && *y > 300 && pixel.0.iter().zip(danger).all(|(a, b)| a.abs_diff(b) <= 1)
+            })
+            .count();
+        assert!(filled > 1_000, "{id:?}: {filled} pixels of the danger fill");
     }
 }
 
@@ -299,8 +273,7 @@ fn confirmation_scrim_card_and_destructive_action_in_every_palette() {
 /// Upstream clamps every non-zero stroke up to one device pixel, so 0.2px and
 /// 0.5px drew the same solid line; with the patch the shader's inner-edge
 /// antialias turns 0.4 device pixels into 40 % coverage instead. The test
-/// window is 2x, so 0.2px is 0.4 dp and 0.5px is 1.0 dp — the exact comparison
-/// `FrameExt::frame_half` relies on.
+/// window is 2x, so 0.2px is 0.4 dp and 0.5px is 1.0 dp.
 #[test]
 fn a_sub_pixel_frame_covers_less_than_a_half_pixel_frame() {
     struct Frames;

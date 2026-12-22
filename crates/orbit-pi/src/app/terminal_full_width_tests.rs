@@ -77,6 +77,38 @@ fn expanding_the_terminal_from_its_own_header_fills_the_page(cx: &mut gpui::Test
     );
 }
 
+/// The strip is the card's last row: it runs under the chat and the dock
+/// beside it, so opening Review does not narrow the shell.
+#[gpui::test]
+fn the_docked_strip_runs_under_the_review_pane(cx: &mut gpui::TestAppContext) {
+    use crate::theme::{MotionPreference, Theme, ThemeId};
+
+    let mut theme = Theme::for_id(ThemeId::Orbit);
+    theme.ui.motion = MotionPreference::Reduced;
+    cx.update(|cx| cx.set_global(theme));
+    let cx = cx.add_empty_window();
+    let app = cx.update(|_, cx| cx.new(OrbitApp::new));
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            for dependency in &mut app.deps {
+                dependency.installed = true;
+            }
+            app.setup_open = false;
+            app.layout_restored = true;
+            app.sidebar_visible = false;
+            app.terminal_panel
+                .update(cx, |panel, cx| panel.new_tab(window, cx));
+            app.sidepane.update(cx, |pane, cx| pane.toggle(cx));
+        });
+    });
+    let viewport = gpui::size(px(1400.), px(900.));
+    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
+    let strip = cx.debug_bounds("terminal-panel").expect("the strip");
+    let pane = cx.debug_bounds("side-pane").expect("Review");
+    assert!(pane.bottom() <= strip.top() + px(1.), "{pane:?} over {strip:?}");
+    assert!((pane.right() - strip.right()).abs() <= px(1.), "{pane:?} {strip:?}");
+}
+
 /// Closing the strip eases its own height away instead of dropping the row
 /// between two frames: it stays mounted for `Motion::Layout`, flush with the
 /// window's bottom edge, and the transcript above takes the height back on the

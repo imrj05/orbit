@@ -73,7 +73,7 @@ pub(crate) mod widgets;
 
 use failure::{ActionError, RecoveryAction};
 use widgets::{
-    action_button, check_box, empty_note, load_more, ref_badge, row_button, status_color,
+    action_button, check_box, empty_note, form_action_button, load_more, ref_badge, row_button, status_color,
 };
 
 /// Callback the app installs so a changed-file row can open its diff in the
@@ -2297,7 +2297,7 @@ impl GitPanel {
             .relative()
             .flex_none()
             .child(
-                ChipButton::new(id, ChipStyle::Outlined { inset: false })
+                ChipButton::new(id, ChipStyle::Select)
                     .size(ButtonSize::Medium)
                     .leading(icon(
                         "icons/spark.svg",
@@ -2430,7 +2430,7 @@ impl GitPanel {
                     } else {
                         "git-issue-mine"
                     },
-                    ChipStyle::Outlined { inset: false },
+                    ChipStyle::Select,
                 )
                 .icon("icons/filter.svg")
                 .label(mine_label(current))
@@ -3241,7 +3241,7 @@ impl GitPanel {
                         .px(DynamicSpacing::Base16.px(&theme))
                         .pt(DynamicSpacing::Base12.px(&theme))
                         .pb(DynamicSpacing::Base04.px(&theme))
-                        .child(crate::ui::style::text::section_label(
+                        .child(group_label(
                             day.clone().unwrap_or_default(),
                             &theme,
                         )),
@@ -3294,16 +3294,16 @@ impl GitPanel {
         if !run.url.is_empty() {
             let url = run.url.clone();
             actions = actions.child(
-                Button::new("git-run-detail-open", ButtonVariant::Outline)
-                    .size(ButtonSize::Default)
+                Button::new("git-run-detail-open", ButtonVariant::Secondary)
+                    .size(ButtonSize::Medium)
                     .label(tr!("git_panel.open_on_github"))
                     .on_click(&theme, move |_, _, cx| cx.open_url(&url)),
             );
         }
         if run.is_running() {
             actions = actions.child(
-                Button::new("git-run-detail-cancel", ButtonVariant::Danger)
-                    .size(ButtonSize::Default)
+                Button::new("git-run-detail-cancel", ButtonVariant::QuietDestructive)
+                    .size(ButtonSize::Medium)
                     .label(tr!("git_panel.run_cancel"))
                     .on_click(
                         &theme,
@@ -3317,7 +3317,7 @@ impl GitPanel {
         if run.bucket() == gh::CheckBucket::Failed {
             actions = actions.child(
                 Button::new("git-run-detail-rerun", ButtonVariant::Primary)
-                    .size(ButtonSize::Default)
+                    .size(ButtonSize::Medium)
                     .label(tr!("git_panel.rerun_failed_jobs"))
                     .on_click(
                         &theme,
@@ -3451,7 +3451,7 @@ impl GitPanel {
                     )
                     .child(
                         Button::new("git-run-fix", ButtonVariant::Secondary)
-                            .size(ButtonSize::Default)
+                            .size(ButtonSize::Medium)
                             .label(tr!("git_panel.fix_with_agent"))
                             .loading(self.run_fix_busy)
                             .disabled(!on_branch || self.run_fix_busy || jobs.is_none())
@@ -6067,11 +6067,11 @@ impl GitPanel {
             .child({
                 let model_label = self.commit_model_label();
                 let chip = if compact {
-                    ChipButton::new("git-commit-model", ChipStyle::Outlined { inset: false })
+                    ChipButton::new("git-commit-model", ChipStyle::Select)
                         .size(ButtonSize::Default)
                         .caret(false)
                 } else {
-                    ChipButton::new("git-commit-model", ChipStyle::Outlined { inset: false })
+                    ChipButton::new("git-commit-model", ChipStyle::Select)
                         .label(model_label.clone())
                         .label_max_w(px(150.))
                 };
@@ -7226,29 +7226,30 @@ impl GitPanel {
                         }
                     }))
                     .child(icon(
-                        "icons/chevron-left.svg",
+                        "icons/arrow-left.svg",
                         theme.ui_px(16.),
                         theme.text_secondary,
                     ))
-                    .child(
-                        div()
-                            .text_color(theme.text_secondary)
-                            .child(tr!("git_panel.back")),
-                    ),
+                    .tip(tr!("git_panel.back")),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(DynamicSpacing::Base08.px(&theme))
-                    .children(folder.as_ref().map(|name| {
+                    .child(icon(
+                        "icons/folder.svg",
+                        theme.ui_px(16.),
+                        theme.text_muted,
+                    ))
+                    .children(folder.as_ref().filter(|_| !self.tight_bar(theme)).map(|name| {
                         div()
                             .max_w(px(150.))
                             .truncate()
                             .text_color(theme.text_muted)
                             .child(name.clone())
                     }))
-                    .when(folder.is_some(), |row| {
+                    .when(folder.is_some() && !self.tight_bar(theme), |row| {
                         row.child(div().text_color(theme.text_muted).child("/"))
                     })
                     .child(
@@ -7276,6 +7277,12 @@ impl GitPanel {
             .into_any_element()
     }
 
+    /// Whether the title bar is too narrow for every label: the folder's name
+    /// goes first.
+    fn tight_bar(&self, theme: Theme) -> bool {
+        self.page_width < theme.ui_px(860.)
+    }
+
     fn inline_github_filters(&self, theme: Theme) -> bool {
         self.github_title_actions()
             && github_list_pane_width(self.page_width, self.github_list_width) >= theme.ui_px(420.)
@@ -7300,7 +7307,7 @@ impl GitPanel {
         let push_label = if ahead > 0 {
             format!("{} {ahead}", tr!("git_panel.push"))
         } else {
-            tr!("git_panel.push").to_string()
+            tr!("git_panel.push")
         };
         div()
             .debug_selector(|| "git-top-bar-trailing".into())
@@ -7345,7 +7352,7 @@ impl GitPanel {
                     return bar
                         .child(self.branch_controls(theme, cx))
                         .child(
-                            Button::new("git-top-fetch", ButtonVariant::Outline)
+                            Button::new("git-top-fetch", ButtonVariant::Secondary)
                                 .label(tr!("git_panel.fetch"))
                                 .disabled(busy || self.network_step.is_some() || !local_remote)
                                 .on_click(
@@ -7356,8 +7363,7 @@ impl GitPanel {
                                 ),
                         )
                         .child(
-                            Button::new("git-top-pull", ButtonVariant::Outline)
-                                .icon("icons/arrow-down.svg")
+                            Button::new("git-top-pull", ButtonVariant::Secondary)
                                 .label(tr!("git_panel.pull"))
                                 .disabled(busy || !local_remote)
                                 .on_click(
@@ -7368,8 +7374,7 @@ impl GitPanel {
                                 ),
                         )
                         .child(
-                            Button::new("git-top-push", ButtonVariant::Outline)
-                                .icon("icons/arrow-up.svg")
+                            Button::new("git-top-push", ButtonVariant::Secondary)
                                 .label(push_label)
                                 .disabled(busy || !self.has_remote)
                                 .on_click(
@@ -7399,7 +7404,7 @@ impl GitPanel {
                         cx.listener(|this, _: &ClickEvent, _, cx| this.open_pull_new(cx)),
                     )),
                     GitTab::Actions => bar.child(
-                        Button::new("git-runs-refresh", ButtonVariant::Outline)
+                        Button::new("git-runs-refresh", ButtonVariant::Secondary)
                             .icon("icons/refresh.svg")
                             .label(tr!("common.refresh"))
                             .loading(self.runs_loading || self.refresh_spin_until.is_some())
@@ -7425,13 +7430,11 @@ impl GitPanel {
             .branch
             .clone()
             .unwrap_or_else(|| tr!("git_panel.detached"));
-        let mut chip = ChipButton::new("git-branch-chip", ChipStyle::Quiet)
+        let mut chip = ChipButton::new("git-branch-chip", ChipStyle::Picker)
             .size(ButtonSize::Medium)
             .icon("icons/branch.svg")
-            .mono()
             .label(branch)
             .label_max_w(px(180.))
-            .caret(false)
             .open(self.branch_menu_open);
         if let Some((ahead, behind)) = self.ahead_behind.filter(|counts| *counts != (0, 0)) {
             chip = chip.trailing(
@@ -7641,7 +7644,7 @@ impl GitPanel {
                         .map(|row| crate::motion::hover(row, "git-repo-chip", &theme, Hover::row(&theme))),
                 )
                 .child(
-                    ChipButton::new("git-repo-star", ChipStyle::Quiet)
+                    ChipButton::new("git-repo-star", ChipStyle::Picker)
                         .caret(false)
                         .leading(if repo.starred {
                             icon("icons/star-filled.svg", glyph, theme.warning)
@@ -8230,7 +8233,7 @@ impl GitPanel {
                     .justify_center(),
             )
             .child(
-                Button::new("git-commit-push", ButtonVariant::Outline)
+                Button::new("git-commit-push", ButtonVariant::Secondary)
                     .size(ButtonSize::Large)
                     .label(tr!("git_panel.commit_and_push"))
                     .disabled(!can_commit)
@@ -8346,9 +8349,7 @@ impl GitPanel {
                 .child(line_delta(additions, deletions, theme))
                 .child(div().flex_1())
                 .child(
-                    crate::ui::button::ButtonGroup::new(crate::ui::button::SegmentFill::Selected)
-                        .size(ButtonSize::Medium)
-                        .inset(true)
+                    crate::ui::button::ButtonGroup::new()
                         .segment(
                             "git-diff-unified",
                             div().child(tr!("git_panel.unified")),
@@ -8368,7 +8369,7 @@ impl GitPanel {
                         .render(&theme),
                 )
                 .child(
-                    Button::new("git-diff-stage-file", ButtonVariant::Outline)
+                    Button::new("git-diff-stage-file", ButtonVariant::Secondary)
                         .size(ButtonSize::Medium)
                         .label(if staged {
                             tr!("git_panel.unstage_file")
@@ -8975,7 +8976,7 @@ impl GitPanel {
                                     .child(self.commit_model_controls(false, theme, cx))
                                     .child({
                                         let generate =
-                                            Button::keyed("git-generate", ButtonVariant::Outline)
+                                            Button::keyed("git-generate", ButtonVariant::Secondary)
                                                 .disabled(self.remote.is_some());
                                         // Generation reads this Mac's folder; a host page
                                         // keeps the control, disabled, with the reason.
@@ -9040,7 +9041,7 @@ impl GitPanel {
         if has_changes {
             header = header.child(
                 Button::new("git-stash-all", ButtonVariant::Secondary)
-                    .size(ButtonSize::Default)
+                    .size(ButtonSize::Medium)
                     .icon("icons/archive.svg")
                     .label(tr!("git_panel.stash_changes"))
                     .on_click(
@@ -9181,7 +9182,7 @@ impl GitPanel {
             1 => tr!("git_panel.stash_count_one", count = count),
             _ => tr!("git_panel.stash_count_other", count = count),
         };
-        let button = Button::new("git-stash-push", ButtonVariant::Primary)
+        let button = Button::new("git-stash-push", ButtonVariant::Secondary)
             .size(ButtonSize::Medium)
             .label(label)
             .disabled(busy || count == 0)
@@ -9304,7 +9305,7 @@ impl GitPanel {
             }));
         let action = |id: &'static str, variant: ButtonVariant, label: String| {
             Button::new(id, variant)
-                .size(ButtonSize::Default)
+                .size(ButtonSize::Medium)
                 .label(label)
                 .disabled(busy)
         };
@@ -9339,7 +9340,7 @@ impl GitPanel {
                     .child(
                         action(
                             "git-stash-detail-drop",
-                            ButtonVariant::Danger,
+                            ButtonVariant::QuietDestructive,
                             tr!("git_panel.stash_drop_action"),
                         )
                         .tip(tr!("git_panel.tip_stash_drop"))
@@ -9353,7 +9354,7 @@ impl GitPanel {
                     .child(
                         action(
                             "git-stash-detail-apply",
-                            ButtonVariant::Outline,
+                            ButtonVariant::Secondary,
                             tr!("git_panel.stash_apply_action"),
                         )
                         .tip(tr!("git_panel.tip_stash_apply"))
@@ -9438,7 +9439,7 @@ impl GitPanel {
                 .items_center()
                 .gap(DynamicSpacing::Base08.px(&theme))
                 .pb(DynamicSpacing::Base06.px(&theme))
-                .child(crate::ui::style::text::section_label(count_label, &theme))
+                .child(files_title(count_label, theme))
                 .child(line_delta(additions, deletions, theme)),
         );
         let open = self.stash_file.as_deref();
@@ -9560,7 +9561,7 @@ impl GitPanel {
                                 .px(theme.ui_px(20.))
                                 .pt(DynamicSpacing::Base16.px(&theme))
                                 .pb(DynamicSpacing::Base06.px(&theme))
-                                .child(crate::ui::style::text::section_label(
+                                .child(group_label(
                                     day.clone().unwrap_or_default(),
                                     &theme,
                                 )),
@@ -9684,8 +9685,8 @@ impl GitPanel {
             .into_any_element()
     }
 
-    /// The wide History column's search row: the message search, the Author
-    /// and Path filter dropdowns, and the all-branches toggle. Active filters
+    /// The wide History column's head: the message search, then the all-branches
+    /// toggle and the Author and Path filters on a row of their own. Active filters
     /// keep their removable chips on a second row.
     fn history_search_bar(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         div()
@@ -9711,10 +9712,18 @@ impl GitPanel {
                         cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.apply_history_search(cx)
                         }),
-                    ))
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(DynamicSpacing::Base04.px(&theme))
+                    .px(DynamicSpacing::Base12.px(&theme))
+                    .pt(DynamicSpacing::Base04.px(&theme))
+                    .child(self.history_branch_filter(theme, cx))
                     .child(self.history_author_filter(theme, cx))
-                    .child(self.history_path_filter(theme, cx))
-                    .child(self.history_branch_filter(theme, cx)),
+                    .child(self.history_path_filter(theme, cx)),
             )
             .when(self.history_filter.is_active(), |bar| {
                 bar.child(self.history_filter_bar(
@@ -10327,13 +10336,13 @@ impl GitPanel {
                 .flex()
                 .items_center()
                 .gap(theme.ui_px(8.))
-                .child(crate::ui::style::text::section_label(
+                .child(files_title(
                     if detail.files.len() == 1 {
                         tr!("git_panel.files_changed_one", count = detail.files.len())
                     } else {
                         tr!("git_panel.files_changed_other", count = detail.files.len())
                     },
-                    &theme,
+                    theme,
                 ))
                 .child(
                     div()
@@ -11423,7 +11432,7 @@ impl GitPanel {
                         .flex_col()
                         .items_start()
                         .gap(theme.ui_px(7.))
-                        .child(crate::ui::style::text::section_label(
+                        .child(group_label(
                             tr!("git_panel.labels"),
                             &theme,
                         ))
@@ -11453,7 +11462,7 @@ impl GitPanel {
                         .flex_col()
                         .items_start()
                         .gap(DynamicSpacing::Base08.px(&theme))
-                        .child(crate::ui::style::text::section_label(
+                        .child(group_label(
                             tr!("git_panel.assignees"),
                             &theme,
                         ))
@@ -14115,7 +14124,7 @@ impl GitPanel {
                         .into_iter()
                         .map(|(mode, key)| {
                             let selected = self.merge_mode == mode;
-                            ChipButton::new(format!("git-merge-mode-{key}"), ChipStyle::Quiet)
+                            ChipButton::new(format!("git-merge-mode-{key}"), ChipStyle::Picker)
                                 .size(ButtonSize::Medium)
                                 .selected(selected)
                                 .label(tr!(key).to_string())
@@ -14263,7 +14272,7 @@ impl GitPanel {
                     .child(title),
             )
             .child(
-                TextField::new(self.branch_input.clone(), theme.surface_secondary).render(&theme),
+                TextField::new(self.branch_input.clone()).render(&theme),
             )
             .children(private_toggle)
             .child(
@@ -14276,7 +14285,7 @@ impl GitPanel {
                     .items_center()
                     .justify_end()
                     .gap(DynamicSpacing::Base08.px(&theme))
-                    .child(action_button(
+                    .child(form_action_button(
                         "git-branch-prompt-cancel",
                         &tr!("git_panel.cancel"),
                         None,
@@ -14285,7 +14294,7 @@ impl GitPanel {
                         theme,
                         cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss_modal(cx)),
                     ))
-                    .child(action_button(
+                    .child(form_action_button(
                         "git-branch-prompt-ok",
                         &confirm_label,
                         None,
@@ -14300,7 +14309,7 @@ impl GitPanel {
                 .absolute()
                 .inset_0()
                 .px(DynamicSpacing::Base16.px(&theme))
-                .bg(theme.scrim())
+                .child(crate::ui::dialog::scrim_tint(theme.scrim(), &theme))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -14365,7 +14374,7 @@ impl GitPanel {
                     .items_center()
                     .justify_end()
                     .gap(DynamicSpacing::Base08.px(&theme))
-                    .child(action_button(
+                    .child(form_action_button(
                         "git-prompt-cancel",
                         &tr!("git_panel.cancel"),
                         None,
@@ -14387,7 +14396,7 @@ impl GitPanel {
                             }),
                         )
                     }))
-                    .child(action_button(
+                    .child(form_action_button(
                         "git-prompt-stage-all",
                         &tr!("git_panel.stage_all_and_generate"),
                         Some(
@@ -14409,7 +14418,7 @@ impl GitPanel {
                 .absolute()
                 .inset_0()
                 .px(DynamicSpacing::Base16.px(&theme))
-                .bg(theme.scrim())
+                .child(crate::ui::dialog::scrim_tint(theme.scrim(), &theme))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -14953,7 +14962,8 @@ fn history_day_label(timestamp: i64, now: chrono::DateTime<chrono::Local>) -> Op
 }
 
 /// One commit in History's column: the author's avatar beside the subject,
-/// with the short hash, author (a click filters to them) and age beneath.
+/// with the short hash and author (a click filters to them) beneath and the
+/// age at the end.
 fn history_list_row(
     commit: &CommitEntry,
     selected: bool,
@@ -14997,7 +15007,6 @@ fn history_list_row(
                 .child(commit.short.clone()),
         )
         .child(author_cell)
-        .child(div().flex_none().child(commit.relative.clone()))
         .children(
             commit
                 .refs
@@ -15033,10 +15042,17 @@ fn history_list_row(
                         .min_w_0()
                         .truncate()
                         .text_color(theme.text_primary)
-                        .when(selected, |subject| subject.font_weight(FontWeight::MEDIUM))
+                        .font_weight(FontWeight::MEDIUM)
                         .child(commit.subject.clone()),
                 )
                 .child(meta),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(TextSize::Small.px(&theme))
+                .text_color(theme.text_muted)
+                .child(commit.relative.clone()),
         );
     list_row(element, row_name, RowState::of(selected, cursor), &theme)
 }
@@ -15638,7 +15654,7 @@ fn github_state_tab(
     theme: Theme,
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    ChipButton::new(id, ChipStyle::Quiet)
+    ChipButton::new(id, ChipStyle::Picker)
         .label(label.to_string())
         .selected(active)
         .on_click(&theme, listener)
@@ -15718,7 +15734,7 @@ fn github_label_filter_button(
     theme: Theme,
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    let chip = ChipButton::new(id, ChipStyle::Outlined { inset: false })
+    let chip = ChipButton::new(id, ChipStyle::Select)
         .selector("github-label-filter")
         .applied(active)
         .open(open)
@@ -15829,7 +15845,8 @@ fn history_filter_trigger(
     let rest_bg = if active || open {
         theme.selected_wash()
     } else {
-        theme.page_fill(theme.surface_elevated)
+        // Quiet until it narrows the list or is open, like any picker.
+        theme.selected_wash().opacity(0.)
     };
     let ink = if disabled {
         theme.text_disabled
@@ -15846,7 +15863,7 @@ fn history_filter_trigger(
         .track_focus(focus)
         .focus_ring_reserved(&theme)
         .flex_none()
-        .h(theme.ui_px(26.))
+        .h(ButtonSize::Medium.height(&theme))
         // Less the ring's reserved edge.
         .px(theme.ui_px(9.) - px(1.))
         .rounded(Radius::Large.px(&theme))
@@ -15954,7 +15971,7 @@ fn filter_toggle_chip(
     theme: Theme,
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    let chip = ChipButton::new(id, ChipStyle::Outlined { inset: false })
+    let chip = ChipButton::new(id, ChipStyle::Select)
         .label(label.to_string())
         .checked(active);
     let chip = match glyph {
@@ -15975,7 +15992,7 @@ fn dropdown_chip(
     theme: Theme,
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    ChipButton::new(id, ChipStyle::Outlined { inset: false })
+    ChipButton::new(id, ChipStyle::Select)
         .icon(glyph)
         .label(label.to_string())
         .label_max_w(px(180.))
@@ -16534,7 +16551,7 @@ fn composer_field(
     input: Entity<crate::composer::ComposerInput>,
     min_h: Pixels,
 ) -> AnyElement {
-    TextField::new(input, theme.surface_secondary)
+    TextField::new(input)
         .multiline(min_h)
         .render(&theme)
         .into_any_element()
@@ -17246,6 +17263,27 @@ fn fix_checks_prompt(
     prompt
 }
 
+/// A quiet heading inside a Git card: a day in a list, a table's column, a
+/// facet. Sentence case; the uppercase register is the working tree's, whose
+/// Staged and Changes groups are the page's own structure.
+fn group_label(label: impl Into<gpui::SharedString>, theme: &Theme) -> gpui::Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .text_size(TextSize::Small.px(theme))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.text_muted)
+        .child(label.into())
+}
+
+/// The title over a list of changed files.
+fn files_title(label: impl Into<gpui::SharedString>, theme: Theme) -> gpui::Div {
+    group_label(label, &theme)
+        .flex_1()
+        .text_size(TextSize::Default.px(&theme))
+        .text_color(theme.text_primary)
+}
+
 fn list_section_label(theme: Theme, label: &str) -> AnyElement {
     crate::ui::style::text::section_label(label, &theme)
         .px(DynamicSpacing::Base12.px(&theme))
@@ -17662,7 +17700,7 @@ fn graph_table_header(lanes: usize, theme: Theme) -> AnyElement {
         let cell = div()
             .flex()
             .when(right, |cell| cell.justify_end())
-            .child(crate::ui::style::text::section_label(text, &theme));
+            .child(group_label(text, &theme));
         match width {
             Some(width) => cell.w(px(width)).flex_none(),
             None => cell.flex_1().min_w_0(),
@@ -19343,7 +19381,8 @@ mod tests {
             let link = cx.debug_bounds("github-row-link").unwrap();
             assert!(state.right() <= header.right(), "{state:?} {header:?}");
             assert!(time.right() <= header.right(), "{time:?} {header:?}");
-            assert!(link.right() <= header.right(), "{link:?} {header:?}");
+            // Its 24px target reaches 3px past the 18px it lays out as.
+            assert!(link.right() <= header.right() + px(3.), "{link:?} {header:?}");
             assert_eq!(
                 state.center().y,
                 time.center().y,

@@ -2762,10 +2762,17 @@ mod tests {
             -1
         );
         drop(lock);
-        assert_eq!(
-            unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-            0
-        );
+        // A child another test is starting holds a copy of the lock's
+        // descriptor until it execs, so the release can land a moment late.
+        let released = (0..200).any(|_| {
+            // SAFETY: `other` keeps the descriptor open for the whole call.
+            let free = unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+            if !free {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            free
+        });
+        assert!(released, "the lock outlived its guard");
     }
 
     #[cfg(unix)]

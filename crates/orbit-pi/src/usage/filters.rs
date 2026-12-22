@@ -12,7 +12,7 @@
 use crate::motion::{Lift, LiftExt};
 use crate::ui::popover::anchored_menu;
 use crate::ui::button::{Button, ButtonVariant};
-use crate::ui::button::{IconButton, IconButtonVariant};
+use crate::ui::button::{IconButton};
 use crate::ui::chip::{ChipButton, ChipStyle};
 use crate::ui::field::search_field;
 use crate::ui::popover::{popover_picker, PopoverExt};
@@ -100,11 +100,30 @@ pub fn chip(
     label: String,
     icon_path: Option<&'static str>,
     active: bool,
-    inset: bool,
     theme: Theme,
     on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let mut chip = ChipButton::new(id, ChipStyle::Outlined { inset })
+    let mut chip = ChipButton::new(id, ChipStyle::Select)
+        .label(label)
+        .label_max_w(px(180.))
+        .open(active);
+    if let Some(path) = icon_path {
+        chip = chip.icon(path);
+    }
+    chip.on_mouse_down(&theme, on_click)
+}
+
+/// A filter in the page's toolbar: the same trigger, quiet at rest. The
+/// toolbar is a row of pickers on the canvas, so none needs a face of its own.
+pub fn toolbar_chip(
+    id: &'static str,
+    label: String,
+    icon_path: Option<&'static str>,
+    active: bool,
+    theme: Theme,
+    on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let mut chip = ChipButton::new(id, ChipStyle::Picker)
         .label(label)
         .label_max_w(px(180.))
         .open(active);
@@ -123,7 +142,7 @@ pub fn toggle_button(
     theme: Theme,
     on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    ChipButton::new(id, ChipStyle::Outlined { inset: true })
+    ChipButton::new(id, ChipStyle::Select)
         .size(TRIGGER_SIZE)
         .label(label)
         .checked(on)
@@ -1271,7 +1290,6 @@ pub fn toggle_chip(
     .child(
         IconButton::new(ElementId::Name(SharedString::from(clear_id)), "icons/x.svg")
             .size(ButtonSize::None)
-            .variant(IconButtonVariant::Glass)
             .ink(theme.text_primary)
             .tip(tr!("usage.clear_filter"))
             .on_mouse_down(&theme, on_clear),

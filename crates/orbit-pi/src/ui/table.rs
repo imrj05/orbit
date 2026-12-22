@@ -22,7 +22,9 @@ use gpui::{
 };
 
 use crate::motion::{Lift, LiftExt, Lifted};
-use crate::theme::tokens::{panel, DynamicSpacing, IconSize, Radius, TextSize};
+use crate::theme::tokens::{panel, DynamicSpacing, IconSize, TextSize};
+use crate::theme::Tone;
+use crate::ui::chip::Badge;
 use crate::theme::Theme;
 use crate::ui::icon::icon;
 use crate::ui::style::control::TipExt;
@@ -246,15 +248,14 @@ pub(crate) fn data_table(
         content_h
     };
 
-    // The header is a quiet tinted band — a well inside the card — so the
-    // labels read as the table's frame rather than as a first row.
+    // Muted labels over one line: the rule parts the header from the rows, so
+    // it needs no band of its own.
     let mut header = div()
         .flex_none()
         .h(px(HEADER_H))
         .min_w(px(total_w))
         .flex()
         .items_center()
-        .bg(theme.page_fill(theme.surface_secondary))
         .border_b_1()
         .border_color(theme.hairline());
     for (ix, column) in columns.iter().enumerate() {
@@ -570,30 +571,12 @@ pub(crate) fn two_line_cell(
         .into_any_element()
 }
 
-/// A status badge: a hairline frame, a small dot in the status role and the
-/// label in readable ink. The dot reinforces a label that already reads, so
-/// status is never carried by colour alone, and no tint is painted with an
-/// ad-hoc opacity.
+/// A status badge: a small dot in the status role and the label in readable
+/// ink. The dot reinforces a label that already reads.
 pub(crate) fn status_badge(label: String, status: Hsla, theme: Theme) -> AnyElement {
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(DynamicSpacing::Base06.px(&theme))
-        .px(DynamicSpacing::Base08.px(&theme))
-        .h(theme.ui_px(22.))
-        .rounded(Radius::Small.px(&theme))
-        .border_1()
-        .border_color(theme.hairline())
-        .child(div().flex_none().size(px(6.)).rounded_full().bg(status))
-        .child(
-            div()
-                .whitespace_nowrap()
-                .text_size(TextSize::Small.px(&theme))
-                .text_color(theme.text_secondary)
-                .child(label),
-        )
-        .into_any_element()
+    Badge::new(label, Tone::Neutral)
+        .leading(div().flex_none().size(px(6.)).rounded_full().bg(status))
+        .render(&theme)
 }
 
 /// The empty state, centered in the table body.

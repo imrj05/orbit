@@ -99,7 +99,6 @@ pub(super) fn mode_switch(
         ),
     )
     .size(ButtonSize::Default)
-    .variant(IconButtonVariant::Glass)
     .tip(tip)
     .on_click(&theme, move |_, _, cx| click(cx));
     ActivityToggleKeys {

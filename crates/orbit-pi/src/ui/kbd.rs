@@ -1,7 +1,7 @@
 //! Keyboard keys for inline shortcut hints: one keycap, a chord of keycaps,
 //! and the working-folder pickers' key legend.
 
-use crate::theme::tokens::{picker, ButtonSize, DynamicSpacing, Radius, TextSize};
+use crate::theme::tokens::{picker, DynamicSpacing, Radius, TextSize};
 use crate::theme::Theme;
 use gpui::{div, AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString, Styled};
 
@@ -33,16 +33,16 @@ fn key_icon(label: &str) -> Option<char> {
 pub(crate) fn kbd_key(label: impl Into<SharedString>, theme: &Theme) -> AnyElement {
     let label = label.into();
     let cap = div()
-        .h(ButtonSize::Compact.height(theme))
-        .min_w(ButtonSize::Compact.height(theme))
+        .h(theme.ui_px(20.))
+        .min_w(theme.ui_px(20.))
         .px(DynamicSpacing::Base04.px(theme))
         .rounded(Radius::Small.px(theme))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        // Quiet chrome (D32): the lighter wash; a key hint is a footnote.
-        .bg(theme.overlay)
+        .bg(theme.selected_wash())
+        .font_weight(gpui::FontWeight::MEDIUM)
         .text_size(TextSize::XSmall.px(theme))
         .text_color(theme.text_secondary);
     match key_icon(&label) {
@@ -62,17 +62,17 @@ pub(crate) fn chord_keycap(
     theme: &Theme,
 ) -> gpui::Div {
     div()
-        .h(ButtonSize::Default.height(theme))
-        .min_w(gpui::px(28.))
+        .h(theme.ui_px(20.))
+        .min_w(theme.ui_px(20.))
         .px(inset.px(theme))
-        .rounded(Radius::Large.px(theme))
+        .rounded(Radius::Medium.px(theme))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .bg(theme.overlay_strong)
         .text_size(TextSize::Small.px(theme))
-        .text_color(theme.text_muted)
+        .text_color(theme.text_secondary)
         .child(label.into())
 }
 
@@ -90,6 +90,22 @@ pub(crate) fn kbd_shortcut(chord: &str, theme: &Theme) -> AnyElement {
                 .map(|part| kbd_key(crate::platform::shortcuts::label(part), theme)),
         )
         .into_any_element()
+}
+
+/// A chord as plain muted text, `⌘ N`: the quiet form for a row that names its
+/// own shortcut at the trailing edge, where a keycap would outweigh the label.
+pub(crate) fn shortcut_text(chord: &str, theme: &Theme) -> gpui::Div {
+    let keys = chord
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .map(crate::platform::shortcuts::label)
+        .collect::<Vec<_>>()
+        .join(" ");
+    div()
+        .flex_none()
+        .text_size(TextSize::Small.px(theme))
+        .text_color(theme.text_muted)
+        .child(keys)
 }
 
 /// Keyboard legend shared by the working-folder pickers, as their whole footer
