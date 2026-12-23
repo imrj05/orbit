@@ -62,6 +62,9 @@ pub struct File {
     /// input, empty sections counted. Always 0 when ungrouped. With the path
     /// it names one copy of a file that is both staged and changed.
     pub section: usize,
+    /// Whether the rows, with those hidden in gaps, are all lines of the old
+    /// and of the new file. Not so in a compact patch or one that was cut.
+    pub whole: [bool; 2],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -215,6 +218,14 @@ impl Snapshot {
             })
             .max()
             .unwrap_or(0)
+    }
+
+    /// These rows come from recorded calls, which do not say what a file held
+    /// before it was written.
+    pub fn forget_old_files(&mut self) {
+        for file in &mut self.files {
+            file.whole[0] = false;
+        }
     }
 
     /// Reveal retained context without touching Git or the filesystem.
@@ -437,7 +448,7 @@ pub fn parse_sections(source: Source, sections: &[SectionInput<'_>]) -> Snapshot
         }
         files.append(&mut parsed.files);
     }
-    let (lines, capped) = cap_visible_lines(lines);
+    let (lines, capped) = cap_visible_lines(lines, &mut files);
     truncated |= capped;
     let (file_header_lines, section_header_lines) = recompute_diff_lines(&mut files, &lines);
     let additions = files.iter().map(|file| file.additions).sum();
@@ -472,6 +483,7 @@ fn parse(source: Source, numstat: &str, patch: &str, complete_context: bool) -> 
     let mut next_gap_id = 0u64;
     // Whether the current hunk told us where in the file it sits.
     let mut positioned = true;
+    let mut hunks: HashMap<usize, HunkTally> = HashMap::new();
 
     for raw in patch.lines() {
         if let Some(path) = parse_diff_header_path(raw) {
@@ -484,6 +496,7 @@ fn parse(source: Source, numstat: &str, patch: &str, complete_context: bool) -> 
                     status: FileStatus::Modified,
                     diff_line: None,
                     section: 0,
+                    whole: [false; 2],
                 });
                 path_indexes.insert(path, index);
                 index
@@ -544,6 +557,7 @@ fn parse(source: Source, numstat: &str, patch: &str, complete_context: bool) -> 
         // report, so its rows are numbered `None` rather than from 1.
         if raw.starts_with("@@") && parse_hunk_starts(raw).is_none() {
             positioned = false;
+            hunks.entry(file_index).or_default().unpositioned = true;
             if !lines
                 .last()
                 .is_none_or(|line| line.kind == LineKind::FileHeader)
@@ -564,6 +578,10 @@ fn parse(source: Source, numstat: &str, patch: &str, complete_context: bool) -> 
 
         if let Some((next_old, next_new)) = parse_hunk_starts(raw) {
             positioned = true;
+            let tally = hunks.entry(file_index).or_default();
+            let (old_count, new_count) = parse_hunk_counts(raw);
+            tally.announced[0] += old_count;
+            tally.announced[1] += new_count;
             let old_gap = next_old.saturating_sub(previous_old_next);
             let new_gap = next_new.saturating_sub(previous_new_next);
             let gap = old_gap.max(new_gap);
@@ -642,6 +660,9 @@ fn parse(source: Source, numstat: &str, patch: &str, complete_context: bool) -> 
         };
         previous_old_next = old_line;
         previous_new_next = new_line;
+        let tally = hunks.entry(file_index).or_default();
+        tally.read[0] += u64::from(shown_old.is_some());
+        tally.read[1] += u64::from(shown_new.is_some());
         lines.push(Line {
             file_index,
             old_line: shown_old,
@@ -652,12 +673,20 @@ fn parse(source: Source, numstat: &str, patch: &str, complete_context: bool) -> 
         });
     }
 
+    for (file_index, tally) in hunks {
+        let file = &mut files[file_index];
+        // A new or deleted file is all there without any context.
+        let all_context =
+            complete_context || matches!(file.status, FileStatus::Added | FileStatus::Deleted);
+        file.whole = tally.whole().map(|whole| whole && all_context);
+    }
+
     let lines = if complete_context {
         collapse_context(lines)
     } else {
         lines
     };
-    let (lines, truncated) = cap_visible_lines(lines);
+    let (lines, truncated) = cap_visible_lines(lines, &mut files);
     let (file_header_lines, section_header_lines) = recompute_diff_lines(&mut files, &lines);
     let additions = files.iter().map(|file| file.additions).sum();
     let deletions = files.iter().map(|file| file.deletions).sum();
@@ -789,8 +818,31 @@ fn is_change_line(line: &Line) -> bool {
     matches!(line.kind, LineKind::Addition | LineKind::Deletion)
 }
 
-fn cap_visible_lines(lines: Vec<Line>) -> (Vec<Line>, bool) {
+/// The lines of one file's hunks, on the old and the new side: how many their
+/// headers announce and how many came. Files without hunks have none.
+#[derive(Default)]
+struct HunkTally {
+    announced: [u64; 2],
+    read: [u64; 2],
+    /// A hunk did not say where it is.
+    unpositioned: bool,
+}
+
+impl HunkTally {
+    /// Per side, whether every hunk is there to its end.
+    fn whole(&self) -> [bool; 2] {
+        [0, 1].map(|side| !self.unpositioned && self.read[side] >= self.announced[side])
+    }
+}
+
+/// Files that lose rows are not whole any more.
+fn cap_visible_lines(lines: Vec<Line>, files: &mut [File]) -> (Vec<Line>, bool) {
     let truncated = lines.len() > MAX_RENDERED_DIFF_LINES;
+    for line in lines.iter().skip(MAX_RENDERED_DIFF_LINES) {
+        if let Some(file) = files.get_mut(line.file_index) {
+            file.whole = [false; 2];
+        }
+    }
     let mut visible = Vec::with_capacity(lines.len().min(MAX_RENDERED_DIFF_LINES));
     for line in lines {
         if !push_line(&mut visible, line) {
@@ -849,6 +901,7 @@ fn parse_numstat(output: &str) -> Vec<File> {
                 },
                 diff_line: None,
                 section: 0,
+                whole: [false; 2],
             })
         })
         .collect()
@@ -894,6 +947,23 @@ pub fn parse_hunk_starts(line: &str) -> Option<(u32, u32)> {
     let old = parts.next()?.strip_prefix('-')?;
     let new = parts.next()?.strip_prefix('+')?;
     Some((parse_range_start(old)?, parse_range_start(new)?))
+}
+
+/// How many old and new lines a hunk header announces; without a number, one.
+fn parse_hunk_counts(line: &str) -> (u64, u64) {
+    let ranges = line
+        .strip_prefix("@@ ")
+        .and_then(|line| line.split_once(" @@"));
+    let mut counts = ranges
+        .map_or("", |(ranges, _)| ranges)
+        .split_whitespace()
+        .map(|range| {
+            range
+                .split_once(',')
+                .map_or(Some(1), |(_, count)| count.parse().ok())
+        });
+    let mut next = || counts.next().flatten().unwrap_or(0);
+    (next(), next())
 }
 
 fn parse_range_start(range: &str) -> Option<u32> {
@@ -1424,6 +1494,7 @@ index 3333333..4444444 100644
             status: FileStatus::Modified,
             diff_line: None,
             section: 0,
+            whole: [false; 2],
         }
     }
 }

@@ -1143,6 +1143,7 @@ impl SidePane {
             review::MAX_RENDERED_DIFF_LINES,
         );
         let mut snapshot = review::parse_collected(self.source, &numstat, &patch, true);
+        snapshot.forget_old_files();
         if clipped {
             snapshot.truncated = true;
         }
@@ -6869,6 +6870,83 @@ mod tests {
             let before = top(cx);
             wheel(list.center(), 12., cx);
             assert_eq!(top(cx) - before, px(12.), "step {step}");
+        }
+    }
+
+    /// Rows a diff over SSH does not carry say nothing about their threads.
+    #[gpui::test]
+    fn threads_a_compact_diff_does_not_show_are_not_in_this_view(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        let patch = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n\
+                     @@ -40,2 +40,3 @@\n one\n }\n+two\n@@ -200,1 +201,2 @@\n three\n+four\n";
+        pane.update(cx, |pane, cx| {
+            let snapshot =
+                review::parse_collected(pane.source, "2\t0\tsrc/lib.rs\n", patch, false);
+            pane.use_listed_paths();
+            pane.show_snapshot(snapshot, cx);
+        });
+        let threads = vec![
+            thread("r000001", anchor(Side::New, 120, &["}"]), &["Between."]),
+            thread("r000002", anchor(Side::New, 42, &["two"]), &["Here."]),
+        ];
+        give_threads(&pane, threads, cx);
+        assert!(!drawn("review-thread-r000001", cx) && drawn("review-thread-r000002", cx));
+        let said = spoken(cx);
+        assert!(said.contains("Not in this view (1)") && said.contains("2 open comments"));
+        assert!(!said.contains("Outdated"));
+        focus_tree(&pane, cx);
+        for id in ["r000002", "r000001", "r000002"] {
+            press("t", cx);
+            pane.read_with(cx, |pane, _| assert_eq!(pane.comments.current.as_deref(), Some(id)));
+        }
+        pane.update(cx, |pane, cx| assert!(pane.reveal_thread("r000001", cx)));
+        cx.run_until_parked();
+        assert!(drawn("review-thread-r000001", cx) && drawn("review-code-r000001", cx));
+        click("review-reply-r000001", cx);
+        assert!(drawn("review-comment-field", cx), "it can be answered there");
+    }
+
+    #[gpui::test]
+    fn recorded_edits_never_outdate_a_thread(cx: &mut gpui::TestAppContext) {
+        use crate::turn_review::{FileCall, RecordedCall, TextEdit, TurnRecords};
+        cx.executor().allow_parking();
+        let (pane, _, cx) = docked(cx);
+        let folder = tempfile::tempdir().unwrap();
+        pane.update(cx, |pane, cx| {
+            pane.set_workspace(Some(folder.path().to_path_buf()), cx)
+        });
+        let edit = FileCall::Edits(vec![TextEdit {
+            old: "changed();".into(),
+            new: "changed_again();".into(),
+        }]);
+        let call = |path: &str, call| RecordedCall { path: path.into(), call };
+        let calls = vec![
+            call("src/lib.rs", edit),
+            call("src/new.rs", FileCall::Write("one\ntwo\n".into())),
+        ];
+        let threads = vec![
+            thread("r000001", anchor(Side::New, 6, &["changed();"]), &["Before."]),
+            thread("r000002", anchor(Side::New, 9, &["elsewhere();"]), &["Far off."]),
+            // What a written file held before is not recorded.
+            thread(
+                "r000003",
+                Anchor { side: Side::Old, ..at_path("src/new.rs", 1, &["zero"]) },
+                &["Old."],
+            ),
+            thread("r000004", at_path("src/new.rs", 2, &["two"]), &["Here."]),
+        ];
+        give_threads(&pane, threads, cx);
+        for source in [Source::AllChanges, Source::LastTurn { turn_count: 1 }] {
+            pane.update(cx, |pane, cx| {
+                pane.source = source;
+                pane.set_turn_records(TurnRecords { turns: vec![(1, calls.clone())] }, cx);
+                pane.load_conversation_review(cx);
+            });
+            cx.run_until_parked();
+            let said = spoken(cx);
+            assert!(said.contains("Not in this view (3)"), "{source:?}");
+            assert!(!said.contains("Outdated"), "{source:?}");
+            assert!(drawn("review-thread-r000004", cx), "{source:?}");
         }
     }
 }

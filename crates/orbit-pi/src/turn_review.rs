@@ -555,7 +555,8 @@ fn push_write_hunk(
     if emitted == 0 {
         return false;
     }
-    patch.push_str(&format!("@@ -0,0 +1,{emitted} @@\n"));
+    // The count of the whole file: the parser sees that a clipped one is cut.
+    patch.push_str(&format!("@@ -0,0 +1,{} @@\n", lines.len()));
     patch.push_str(&body);
     true
 }
@@ -765,6 +766,15 @@ mod tests {
 
     fn snapshot(calls: &[RecordedCall]) -> Snapshot {
         snapshot_from_calls(Source::LastTurn { turn_count: 1 }, calls, None)
+    }
+
+    #[test]
+    fn a_clipped_write_is_not_the_whole_file() {
+        let calls = [write_call("a.txt", "1\n2\n3\n4\n5\n")];
+        let new_side =
+            |limit| snapshot_capped(Source::AllChanges, &calls, None, limit).files[0].whole[1];
+        assert!(new_side(5));
+        assert!(!new_side(3));
     }
 
     #[test]

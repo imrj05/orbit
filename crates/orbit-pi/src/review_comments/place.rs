@@ -11,11 +11,15 @@ use crate::review::{self, LineKind};
 pub(crate) struct Placement {
     /// Snapshot line index to the anchors on that row.
     pub at: HashMap<usize, Vec<usize>>,
-    /// File index to the anchors whose lines are no longer there.
+    /// File index to the anchors whose lines it shows, with other text.
     pub outdated: HashMap<usize, Vec<usize>>,
-    /// Anchors on files this view does not list.
+    /// Anchors on files this view does not list, or on lines it does not show.
     pub elsewhere: Vec<usize>,
 }
+
+/// Letters and digits that make a quote distinctive: enough that lines with the
+/// same text are taken for the lines it was made on.
+const DISTINCTIVE_CHARS: usize = 12;
 
 /// Why a range of rows has no anchor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,7 +42,11 @@ pub(crate) fn place(snapshot: &review::Snapshot, anchors: &[&Anchor]) -> Placeme
         }
         if let Some(listed) = copies.get_mut(file.path.as_str()) {
             listed.push(file_index);
-            sides.insert(file_index, Default::default());
+            let side = |whole| SideRows {
+                whole,
+                ..SideRows::default()
+            };
+            sides.insert(file_index, file.whole.map(side));
         }
     }
 
@@ -52,11 +60,17 @@ pub(crate) fn place(snapshot: &review::Snapshot, anchors: &[&Anchor]) -> Placeme
             _ => std::slice::from_ref(line),
         };
         for row in rows {
-            if let Some(number) = row.old_line {
-                old.push(number, at, &row.content);
+            let (in_old, in_new) = match row.kind {
+                LineKind::Context => (true, true),
+                LineKind::Deletion => (true, false),
+                LineKind::Addition => (false, true),
+                _ => continue,
+            };
+            if in_old {
+                old.push(row.old_line, at, &row.content);
             }
-            if let Some(number) = row.new_line {
-                new.push(number, at, &row.content);
+            if in_new {
+                new.push(row.new_line, at, &row.content);
             }
         }
     }
@@ -64,19 +78,20 @@ pub(crate) fn place(snapshot: &review::Snapshot, anchors: &[&Anchor]) -> Placeme
     let mut placement = Placement::default();
     for (index, anchor) in anchors.iter().enumerate() {
         let listed = &copies[anchor.path.as_str()];
-        let Some(&first) = listed.first() else {
-            placement.elsewhere.push(index);
-            continue;
-        };
         // The lines where they were, in any copy, before lines that moved.
         let side = |file: &usize| &sides[file][anchor.side as usize];
         let found = listed
             .iter()
             .find_map(|file| side(file).unmoved(anchor))
-            .or_else(|| listed.iter().find_map(|file| side(file).nearest(anchor)));
-        match found {
-            Some(at) => placement.at.entry(at).or_default().push(index),
-            None => placement.outdated.entry(first).or_default().push(index),
+            .or_else(|| listed.iter().find_map(|file| side(file).moved(anchor)));
+        // Only a copy that shows the lines can tell that they changed.
+        let judge = || listed.iter().find(|file| side(file).covers(anchor));
+        if let Some(at) = found {
+            placement.at.entry(at).or_default().push(index);
+        } else if let Some(&file) = judge() {
+            placement.outdated.entry(file).or_default().push(index);
+        } else {
+            placement.elsewhere.push(index);
         }
     }
     placement
@@ -158,10 +173,19 @@ struct SideRows {
     /// In file order: line number, row it shows on, text.
     rows: Vec<(u32, usize, String)>,
     by_text: HashMap<String, Vec<usize>>,
+    /// These are all lines of the file.
+    whole: bool,
+    /// Some lines came without a number, from an edit whose place was not
+    /// recorded. The numbers of the others may be from before it.
+    unnumbered: bool,
 }
 
 impl SideRows {
-    fn push(&mut self, number: u32, at: usize, content: &str) {
+    fn push(&mut self, number: Option<u32>, at: usize, content: &str) {
+        let Some(number) = number else {
+            self.unnumbered = true;
+            return;
+        };
         let text = quote_line(content);
         self.by_text
             .entry(text.clone())
@@ -178,7 +202,37 @@ impl SideRows {
             .map(|end| self.rows[end].1)
     }
 
-    /// The same for the place nearest to them where the whole quote stands.
+    /// Whether the lines the anchor was made on are known here, whatever they
+    /// say now.
+    fn covers(&self, anchor: &Anchor) -> bool {
+        if self.whole {
+            return true;
+        }
+        let first = self.rows.partition_point(|row| row.0 < anchor.start);
+        // The numbers rise by at least one from row to row.
+        let last = first + anchor.end.saturating_sub(anchor.start) as usize;
+        let number = |at: usize| self.rows.get(at).map(|row| row.0);
+        !self.unnumbered && number(first) == Some(anchor.start) && number(last) == Some(anchor.end)
+    }
+
+    /// Where the anchor's lines went, when they are not at their numbers. Among
+    /// lines that are not all known, the same text may be other code: it counts
+    /// only if it is distinctive and stands there once.
+    fn moved(&self, anchor: &Anchor) -> Option<usize> {
+        if self.covers(anchor) {
+            return self.nearest(anchor);
+        }
+        let letters = |line: &String| line.chars().filter(|c| c.is_alphanumeric()).count();
+        if anchor.quote.iter().map(letters).sum::<usize>() < DISTINCTIVE_CHARS {
+            return None;
+        }
+        let mut ends = self.ends(anchor);
+        let end = ends.next()?;
+        ends.next().is_none().then(|| self.rows[end].1)
+    }
+
+    /// The row of the anchor's last line in the place nearest to its numbers
+    /// where the whole quote stands.
     fn nearest(&self, anchor: &Anchor) -> Option<usize> {
         self.ends(anchor)
             .min_by_key(|&end| {
@@ -213,6 +267,7 @@ mod tests {
     use super::*;
     use crate::review::{
         parse_collected, parse_sections, ExpansionDirection, SectionInput, Snapshot, Source,
+        MAX_RENDERED_DIFF_LINES,
     };
 
     /// The anchor on the side row `from` is on in the unified diff.
@@ -227,18 +282,30 @@ mod tests {
 
     /// A patch of one hunk in `path`; each row starts with its diff marker.
     fn patch(path: &str, old_start: u32, new_start: u32, rows: &[&str]) -> String {
-        let mut patch = format!(
-            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n\
-             @@ -{old_start} +{new_start} @@\n"
-        );
-        for row in rows {
-            patch.push_str(row);
-            patch.push('\n');
-        }
-        patch
+        format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n{}",
+            hunk(old_start, new_start, rows)
+        )
     }
 
+    fn hunk(old_start: u32, new_start: u32, rows: &[&str]) -> String {
+        let count = |other| rows.iter().filter(|row| !row.starts_with(other)).count();
+        let (old, new) = (count('+'), count('-'));
+        let mut hunk = format!("@@ -{old_start},{old} +{new_start},{new} @@\n");
+        for row in rows {
+            hunk.push_str(row);
+            hunk.push('\n');
+        }
+        hunk
+    }
+
+    /// The diff of a file whose lines are all in `patch`.
     fn snapshot(patch: &str) -> Snapshot {
+        parse_collected(Source::Uncommitted, "1\t1\tsrc/lib.rs\n", patch, true)
+    }
+
+    /// The diff of a file of which `patch` holds only the hunks, as over SSH.
+    fn compact(patch: &str) -> Snapshot {
         parse_collected(Source::Uncommitted, "1\t1\tsrc/lib.rs\n", patch, false)
     }
 
@@ -514,7 +581,7 @@ mod tests {
     fn a_range_over_lines_that_were_not_kept_has_no_anchor() {
         let mut two_hunks = patch("src/lib.rs", 1, 1, &["+a"]);
         two_hunks.push_str("@@ -9 +10 @@\n+b\n");
-        let snapshot = snapshot(&two_hunks);
+        let snapshot = compact(&two_hunks);
         assert_eq!(
             anchor_for(&snapshot, row(&snapshot, "a"), row(&snapshot, "b")),
             Err(AnchorError::NoLine)
@@ -599,6 +666,241 @@ mod tests {
         assert_eq!(
             anchor_for(&snapshot, row(&snapshot, "b"), a),
             Ok(anchor(Side::Old, 4, &["a", "b"]))
+        );
+    }
+
+    /// Where one anchor went: its row, or the list it is on.
+    #[derive(Debug, PartialEq)]
+    enum Went {
+        Row(usize),
+        Outdated(usize),
+        Elsewhere,
+    }
+
+    fn went(snapshot: &Snapshot, anchor: &Anchor) -> Went {
+        let placed = place(snapshot, &[anchor]);
+        let count = placed.at.len() + placed.outdated.len() + placed.elsewhere.len();
+        assert_eq!(count, 1, "in one place");
+        if let Some(row) = placed.at.keys().next() {
+            Went::Row(*row)
+        } else if let Some(file) = placed.outdated.keys().next() {
+            Went::Outdated(*file)
+        } else {
+            Went::Elsewhere
+        }
+    }
+
+    /// Two hunks, at lines 40 and 201 of a longer file.
+    fn two_hunks() -> String {
+        let mut diff = patch("src/lib.rs", 40, 40, &[" let a = 1;", " }", "+new", " end"]);
+        diff.push_str(&hunk(200, 201, &[" }", "-old", "+other"]));
+        diff
+    }
+
+    #[test]
+    fn a_thread_between_the_hunks_of_a_compact_diff_is_elsewhere() {
+        let diff = compact(&two_hunks());
+        for side in [Side::Old, Side::New] {
+            // Reproduced over SSH: this one went to line 41.
+            assert_eq!(went(&diff, &anchor(side, 120, &["}"])), Went::Elsewhere);
+            // Lines the diff does not show may well be as they were.
+            let distinct = anchor(side, 120, &["let height = room.height;"]);
+            assert_eq!(went(&diff, &distinct), Went::Elsewhere);
+        }
+        // Half of it is on show.
+        let across = anchor(Side::New, 43, &["end", "after the hunk"]);
+        assert_eq!(went(&diff, &across), Went::Elsewhere);
+    }
+
+    #[test]
+    fn a_line_at_its_number_in_a_compact_diff_keeps_its_thread() {
+        let diff = compact(&two_hunks());
+        let brace = anchor(Side::New, 41, &["}"]);
+        assert_eq!(went(&diff, &brace), Went::Row(row(&diff, "}")));
+    }
+
+    #[test]
+    fn lines_a_compact_diff_shows_are_judged_as_in_a_whole_file() {
+        let diff = compact(&two_hunks());
+        let changed = anchor(Side::New, 42, &["gone"]);
+        assert_eq!(went(&diff, &changed), Went::Outdated(0));
+        // "end" was at line 42 before a line came in above it.
+        let pushed = anchor(Side::New, 42, &["end"]);
+        assert_eq!(went(&diff, &pushed), Went::Row(row(&diff, "end")));
+    }
+
+    #[test]
+    fn a_distinctive_line_shifted_out_of_a_compact_hunk_is_found() {
+        let line = " let width = room.width;";
+        let diff = compact(&patch("src/lib.rs", 40, 340, &[line, "+new", " }"]));
+        let at = |quote: &[&str]| went(&diff, &anchor(Side::New, 40, quote));
+        assert_eq!(
+            at(&["let width = room.width;"]),
+            Went::Row(row(&diff, "let width = room.width;"))
+        );
+        // Too little to go by, although each stands there once.
+        assert_eq!(at(&["new"]), Went::Elsewhere);
+        assert_eq!(at(&["}"]), Went::Elsewhere);
+        // The whole quote counts, over all its lines.
+        assert_eq!(
+            at(&["let width = room.width;", "new", "}"]),
+            Went::Row(row(&diff, "}"))
+        );
+
+        let twice = compact(&patch("src/lib.rs", 40, 340, &[line, "+new", line]));
+        let repeated = anchor(Side::New, 40, &["let width = room.width;"]);
+        assert_eq!(went(&twice, &repeated), Went::Elsewhere);
+    }
+
+    #[test]
+    fn twelve_letters_or_digits_are_distinctive() {
+        let diff = compact(&patch(
+            "src/lib.rs",
+            40,
+            340,
+            &["+abcdef(12345);", "+abcdef(123456);"],
+        ));
+        let at = |quote: &str| went(&diff, &anchor(Side::New, 40, &[quote]));
+        assert_eq!(at("abcdef(12345);"), Went::Elsewhere);
+        assert_eq!(
+            at("abcdef(123456);"),
+            Went::Row(row(&diff, "abcdef(123456);"))
+        );
+    }
+
+    #[test]
+    fn a_file_cut_at_the_row_cap_is_not_whole() {
+        let rows: Vec<String> = (1..=MAX_RENDERED_DIFF_LINES + 10)
+            .map(|n| {
+                if n == 9 {
+                    "+}".into()
+                } else {
+                    format!("+line {n}")
+                }
+            })
+            .collect();
+        let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let mut diff = patch("src/first.rs", 0, 1, &["+first"]);
+        diff.push_str(&patch("src/lib.rs", 0, 1, &rows));
+        let diff = snapshot(&diff);
+        assert!(diff.truncated);
+        let below = MAX_RENDERED_DIFF_LINES as u32 + 5;
+        assert_eq!(
+            went(&diff, &anchor(Side::New, below, &["}"])),
+            Went::Elsewhere
+        );
+        assert_eq!(
+            went(&diff, &anchor(Side::New, 5, &["gone"])),
+            Went::Outdated(0)
+        );
+        // The file before the cut has all its lines.
+        let mut first = anchor(Side::New, 5, &["gone"]);
+        first.path = "src/first.rs".into();
+        assert_eq!(went(&diff, &first), Went::Outdated(1));
+    }
+
+    /// The host cuts a long diff between lines, so a new file can end early.
+    #[test]
+    fn a_new_file_is_whole_unless_its_hunk_was_cut() {
+        let added = |header: &str| {
+            compact(&format!(
+                "diff --git a/src/lib.rs b/src/lib.rs\nnew file mode 100644\n\
+                 --- /dev/null\n+++ b/src/lib.rs\n{header}\n+one\n+two\n"
+            ))
+        };
+        let gone = anchor(Side::New, 5, &["gone"]);
+        assert_eq!(went(&added("@@ -0,0 +1,2 @@"), &gone), Went::Outdated(0));
+        assert_eq!(went(&added("@@ -0,0 +1,9 @@"), &gone), Went::Elsewhere);
+    }
+
+    #[test]
+    fn a_file_listed_for_its_mode_alone_shows_no_line() {
+        let diff =
+            snapshot("diff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n");
+        assert_eq!(went(&diff, &anchor(Side::New, 1, &["a"])), Went::Elsewhere);
+    }
+
+    #[test]
+    fn rows_without_numbers_place_nothing_and_outdate_nothing() {
+        let header = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n";
+        let edits = snapshot(&format!(
+            "{header}@@\n let width = room.width;\n-old\n+changed line of code\n"
+        ));
+        // A file that was written and then edited: the numbers are from before.
+        let mixed = snapshot(&format!(
+            "{header}@@ -0,0 +1,2 @@\n+one\n+two\n@@\n-two\n+a line of code\n"
+        ));
+        for quote in ["let width = room.width;", "changed line of code", "gone"] {
+            for side in [Side::Old, Side::New] {
+                assert_eq!(
+                    went(&edits, &anchor(side, 1, &[quote])),
+                    Went::Elsewhere,
+                    "{quote}"
+                );
+            }
+        }
+        assert_eq!(
+            went(&mixed, &anchor(Side::New, 2, &["a line of code"])),
+            Went::Elsewhere
+        );
+        assert_eq!(
+            went(&mixed, &anchor(Side::New, 9, &["gone"])),
+            Went::Elsewhere
+        );
+        assert_eq!(
+            went(&mixed, &anchor(Side::New, 1, &["one"])),
+            Went::Row(row(&mixed, "one"))
+        );
+    }
+
+    #[test]
+    fn only_a_copy_that_shows_the_lines_outdates_a_thread() {
+        let section = |label: &str, patch| SectionInput {
+            label: label.into(),
+            icon: None,
+            numstat: "1\t1\tsrc/lib.rs\n",
+            patch,
+            complete_context: false,
+        };
+        let staged = patch("src/lib.rs", 10, 10, &["+staged", " }"]);
+        let changes = patch("src/lib.rs", 40, 40, &["+changed", " }"]);
+        let sections = [section("Staged", &staged), section("Changes", &changes)];
+        let diff = parse_sections(Source::Uncommitted, &sections);
+        assert_eq!(
+            went(&diff, &anchor(Side::New, 40, &["gone"])),
+            Went::Outdated(1)
+        );
+        assert_eq!(
+            went(&diff, &anchor(Side::New, 10, &["gone"])),
+            Went::Outdated(0)
+        );
+        assert_eq!(
+            went(&diff, &anchor(Side::New, 90, &["gone"])),
+            Went::Elsewhere
+        );
+        assert_eq!(went(&diff, &anchor(Side::New, 90, &["}"])), Went::Elsewhere);
+        // At its own line in the second copy, before a move in the first.
+        let second = diff.lines.iter().position(|line| line.new_line == Some(41));
+        assert_eq!(
+            went(&diff, &anchor(Side::New, 41, &["}"])),
+            Went::Row(second.unwrap())
+        );
+    }
+
+    #[test]
+    fn a_thread_on_hidden_context_of_a_whole_file_stays_placed_or_outdated() {
+        let diff = snapshot(&long_patch());
+        assert_eq!(
+            went(&diff, &anchor(Side::New, 5, &["line 5"])),
+            Went::Row(gap(&diff))
+        );
+        assert_eq!(
+            went(&diff, &anchor(Side::New, 5, &["gone"])),
+            Went::Outdated(0)
+        );
+        assert_eq!(
+            went(&diff, &anchor(Side::Old, 400, &["gone"])),
+            Went::Outdated(0)
         );
     }
 }
