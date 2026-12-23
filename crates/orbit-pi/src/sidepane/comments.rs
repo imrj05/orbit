@@ -69,6 +69,9 @@ pub(super) struct Comments {
     pub(super) focus: FocusHandle,
     /// A thread or draft to show once the diff under way has loaded.
     reveal: Option<String>,
+    /// A row to bring into view once it is measured, after the next draw, and
+    /// how often the diff has jumped towards it.
+    follow: Option<(usize, u8)>,
     /// The open thread `t` went to last.
     stepped: Option<String>,
     paths: Paths,
@@ -230,7 +233,7 @@ fn lines_name(anchor: &Anchor) -> String {
     };
     match anchor.side {
         Side::New => name,
-        Side::Old => format!("{name} ({})", tr!("composer.review_removed")),
+        Side::Old => format!("{name} ({})", tr!("composer.review_old_version")),
     }
 }
 
@@ -247,6 +250,7 @@ impl Comments {
             // Not a tab stop: without a cursor there is nothing to see here.
             focus: cx.focus_handle(),
             reveal: None,
+            follow: None,
             stepped: None,
             paths: Paths::Listed,
             prefix: None,
@@ -287,6 +291,7 @@ impl Comments {
         self.hover = None;
         self.drag = None;
         self.cursor = None;
+        self.follow = None;
         self.stepped = None;
         if let Some(field) = &mut self.field {
             field.spot = None;
@@ -356,8 +361,11 @@ impl SidePane {
         if !self.open {
             self.show_review(cx);
         }
-        // The diff under way replaces this one, and starts at its top.
-        let loading = self.review_loading || self.review.is_none();
+        // The diff under way replaces this one, and starts at its top. While
+        // paths are awaited, nothing in this one can be found yet.
+        let loading = self.review_loading
+            || self.review.is_none()
+            || matches!(self.comments.paths, Paths::Waiting(_));
         self.comments.reveal = loading.then(|| thread.to_string());
         let loose = |field: &Field| field.id == thread && field.spot.is_none();
         if self.comments.field.as_ref().is_some_and(loose) {
@@ -555,10 +563,16 @@ impl SidePane {
     /// Show a freshly read diff, keeping what the person is doing on it.
     pub(super) fn show_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
         let before = self.review.clone();
-        let bookmark = self.bookmark();
+        let mut bookmark = self.bookmark();
+        let opening_file = self.pending_select.is_some();
         self.apply_snapshot(snapshot);
         if self.embedded {
             return;
+        }
+        if opening_file {
+            // The person asked for a file, not for the place they were at.
+            bookmark.top = None;
+            self.scroll_to_selected_file();
         }
         let same = |(old, new): (&Arc<Snapshot>, &Arc<Snapshot>)| Arc::ptr_eq(old, new);
         if !before.as_ref().zip(self.review.as_ref()).is_some_and(same) {
@@ -585,12 +599,15 @@ impl SidePane {
             return;
         }
         let source = self.source;
+        let worth_keeping = self.open_draft(cx).is_some();
         let Some(field) = &mut self.comments.field else {
             return;
         };
         if field.spot.is_some() {
             field.source = source;
-        } else if field.source != source || self.open_draft(cx).is_none() {
+        } else if field.source != source || !worth_keeping {
+            // Refused, it stays here, and later reloads need not ask again.
+            field.source = source;
             self.stow_field(cx);
         }
     }
@@ -631,6 +648,7 @@ impl SidePane {
         self.comments.hover = None;
         self.comments.drag = None;
         self.comments.cursor = None;
+        self.comments.follow = None;
         let Some(snapshot) = &self.review else {
             return;
         };
@@ -686,7 +704,12 @@ impl SidePane {
         Ok(anchor)
     }
 
-    fn comment_on(&mut self, picked: Picked, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn comment_on(
+        &mut self,
+        picked: Picked,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match self.anchor(picked) {
             Ok(anchor) => self.open_new_field(anchor, window, cx),
             Err(AnchorError::TooLong) => {
@@ -770,14 +793,8 @@ impl SidePane {
             return_focus: before,
         });
         self.place_comments();
-        // The row has its height after the next frame.
-        cx.on_next_frame(window, |this, _, cx| {
-            let field = this.comments.field.as_ref();
-            if let Some(spot) = field.and_then(|field| field.spot) {
-                this.follow_row(spot.row, true);
-                cx.notify();
-            }
-        });
+        let field = self.comments.field.as_ref();
+        self.comments.follow = field.and_then(|field| field.spot).map(|spot| (spot.row, 0));
         cx.notify();
     }
 
@@ -793,11 +810,13 @@ impl SidePane {
     /// refuses the draft: the field stays open, and the app says why.
     pub(super) fn stow_field(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some(draft) = self.open_draft(cx) {
-            let refused = draft_refusal(&draft, &self.comments.view.drafts).is_some();
-            cx.emit(ReviewCommentEvent::Save(draft));
-            if refused {
+            // Never offered to the app: by the time the event arrives another
+            // session may be open, which would take it.
+            if let Some(message) = draft_refusal(&draft, &self.comments.view.drafts) {
+                self.notice(message, cx);
                 return false;
             }
+            cx.emit(ReviewCommentEvent::Save(draft));
         }
         self.close_field(cx);
         true
@@ -814,6 +833,9 @@ impl SidePane {
             return;
         }
         let before = field.return_focus.clone();
+        if field.saved.is_some() && field.input.read(cx).text().trim().is_empty() {
+            cx.emit(ReviewCommentEvent::Remove(field.id.clone()));
+        }
         if self.stow_field(cx) {
             if let Some(before) = before {
                 window.focus(&before, cx);
@@ -1078,7 +1100,7 @@ impl SidePane {
         };
         if let Some(cursor) = moved {
             self.comments.cursor = Some(cursor);
-            self.follow_row(self.drawn_at(cursor.to), direction > 0);
+            self.bring_into_view(self.drawn_at(cursor.to), 0);
             cx.notify();
         }
     }
@@ -1292,31 +1314,62 @@ impl SidePane {
         if self.collapsed_files.remove(&file) {
             self.remeasure_diff_rows();
         }
-        if !self.is_in_sight(row) {
-            self.diff_list.scroll_to(ListOffset {
-                item_ix: row.saturating_sub(ROWS_ABOVE),
-                offset_in_item: px(0.),
-            });
-        }
+        self.comments.follow = Some((row, 0));
     }
 
-    /// Scroll just far enough to see a row next to the ones on screen.
-    fn follow_row(&self, row: usize, down: bool) {
-        if self.is_in_sight(row) {
-            return;
-        }
+    /// Drawn right after the diff while a row waits to be followed: only then
+    /// is it known how tall the row is, and whether it is in view already.
+    pub(super) fn follow_after_draw(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        self.comments.follow?;
+        let pane = cx.weak_entity();
+        Some(
+            gpui::canvas(
+                move |_, _, cx| {
+                    // A notify is dropped while the window draws.
+                    cx.defer(move |cx| {
+                        let _ = pane.update(cx, |pane, cx| {
+                            if let Some((row, jumps)) = pane.comments.follow.take() {
+                                pane.bring_into_view(row, jumps);
+                                cx.notify();
+                            }
+                        });
+                    })
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0(),
+        )
+    }
+
+    /// Scroll by the least that shows a whole row, or a row taller than the
+    /// pane from its line on. One that is far off is jumped to, with a few rows
+    /// above it, and settled after the next draw. What is under those rows can
+    /// fill the pane; the second jump goes to the row itself.
+    fn bring_into_view(&mut self, row: usize, jumps: u8) {
         let view = self.diff_list.viewport_bounds();
-        match self.diff_list.bounds_for_item(row) {
-            Some(bounds) if down && bounds.bottom() > view.bottom() => {
-                // A row taller than the pane shows from its line on.
-                let past = bounds.bottom() - view.bottom();
-                let above = bounds.top() - view.top() - px(REVIEW_FILE_HEADER_HEIGHT);
-                self.diff_list.scroll_by(past.min(above));
+        let top = view.top() + px(REVIEW_FILE_HEADER_HEIGHT);
+        // Rows are measured a little past the pane, and further on only where
+        // the reader has been: positions there are not to be trusted.
+        let bounds = self.diff_list.bounds_for_item(row);
+        match bounds.filter(|bounds| bounds.top() <= view.bottom() + view.size.height * 0.25) {
+            Some(bounds) if bounds.top() < top => {
+                self.diff_list.scroll_by(bounds.top() - top);
             }
-            _ => self.diff_list.scroll_to(ListOffset {
-                item_ix: row.saturating_sub(ROWS_ABOVE),
-                offset_in_item: px(0.),
-            }),
+            Some(bounds) => {
+                let past = bounds.bottom() - view.bottom();
+                self.diff_list
+                    .scroll_by(past.min(bounds.top() - top).max(px(0.)));
+            }
+            None if jumps < 2 => {
+                let above = if jumps == 0 { ROWS_ABOVE } else { 0 };
+                self.diff_list.scroll_to(ListOffset {
+                    item_ix: row.saturating_sub(above),
+                    offset_in_item: px(0.),
+                });
+                self.comments.follow = Some((row, jumps + 1));
+            }
+            None => {}
         }
     }
 }

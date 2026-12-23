@@ -3589,7 +3589,7 @@ composer.review_draft_limit: "1 つのメッセージに含められるレビュ
 composer.review_lines_limit: "1 つのレビューコメントの対象にできるのは %{count} 行までです"
 composer.review_body_limit: "1 つのレビューコメントは %{count} 文字までです"
 transcript.review_reply: "返信"
-composer.review_removed: "削除済み"
+composer.review_old_version: "旧バージョン"
 sidepane.comment_on_changes: "変更にコメント"
 sidepane.next_thread: "次の未解決スレッド"
 sidepane.previous_thread: "前の未解決スレッド"

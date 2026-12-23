@@ -542,12 +542,37 @@ impl OrbitApp {
         }
     }
 
+    /// Check every comment a send of `text` would carry, the one still open in
+    /// Review included. Past a limit it says why, shows the comment that is in
+    /// the way and returns true.
+    pub(super) fn refuse_over_limit(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let (recalled, _) = format::split(text.trim());
+        let mut drafts = merge(recalled, self.review_drafts.clone());
+        if let Some(open) = self.sidepane.read(cx).open_draft(cx) {
+            match drafts.iter_mut().find(|held| held.id == open.id) {
+                Some(held) => *held = open,
+                None => drafts.push(open),
+            }
+        }
+        let refused = drafts.iter().enumerate().find_map(|(ix, draft)| {
+            Some((draft_refusal(draft, &drafts[..ix])?, draft.id.clone()))
+        });
+        let Some((message, id)) = refused else {
+            return false;
+        };
+        self.toast_warning(message);
+        self.reveal_review_draft_row(&id);
+        self.show_in_review(&id, cx);
+        cx.notify();
+        true
+    }
+
     /// Close the Review pane. Its open comment is taken first: as an event it
     /// would arrive after the caller moved on, perhaps to another session.
     pub(super) fn close_review(&mut self, cx: &mut Context<Self>) {
         if self.sidepane.read(cx).is_open() {
             self.keep_open_comment(cx);
-            self.sidepane.update(cx, |pane, cx| pane.close(cx));
+            self.sidepane.update(cx, |pane, cx| pane.hide(cx));
         }
     }
 
@@ -827,7 +852,7 @@ pub(crate) fn lines_suffix(anchor: &Anchor) -> String {
     let lines = anchor.lines_label();
     match anchor.side {
         Side::New => format!(":{lines}"),
-        Side::Old => format!(":{lines} ({})", tr!("composer.review_removed")),
+        Side::Old => format!(":{lines} ({})", tr!("composer.review_old_version")),
     }
 }
 

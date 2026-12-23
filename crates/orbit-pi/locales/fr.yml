@@ -3589,7 +3589,7 @@ composer.review_draft_limit: "Un message peut contenir jusqu’à %{count} comme
 composer.review_lines_limit: "Un commentaire de révision peut porter sur %{count} lignes au maximum"
 composer.review_body_limit: "Un commentaire de révision peut contenir jusqu’à %{count} caractères"
 transcript.review_reply: "Réponse"
-composer.review_removed: "supprimé"
+composer.review_old_version: "ancienne version"
 sidepane.comment_on_changes: "Commenter les modifications"
 sidepane.next_thread: "Fil de commentaires ouvert suivant"
 sidepane.previous_thread: "Fil de commentaires ouvert précédent"

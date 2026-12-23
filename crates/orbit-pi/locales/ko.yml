@@ -3589,7 +3589,7 @@ composer.review_draft_limit: "메시지 하나에 최대 %{count}개의 검토 �
 composer.review_lines_limit: "검토 댓글 하나는 최대 %{count}줄까지 다룰 수 있습니다"
 composer.review_body_limit: "검토 댓글 하나는 최대 %{count}자까지 쓸 수 있습니다"
 transcript.review_reply: "답글"
-composer.review_removed: "삭제됨"
+composer.review_old_version: "이전 버전"
 sidepane.comment_on_changes: "변경 사항에 댓글 달기"
 sidepane.next_thread: "다음 미해결 댓글 스레드"
 sidepane.previous_thread: "이전 미해결 댓글 스레드"

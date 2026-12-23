@@ -334,6 +334,7 @@ impl SidePane {
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
         self.open = !self.open;
         if !self.open {
+            self.comments.cursor = None;
             self.stow_field(cx);
             self.source_menu_open = false;
             // No filesystem watcher runs on the host.
@@ -732,8 +733,15 @@ impl SidePane {
         if !self.open {
             return;
         }
-        self.open = false;
         self.stow_field(cx);
+        self.hide(cx);
+    }
+
+    /// [`Self::close`] without a word about an open comment: the app knows of
+    /// it, and that it stays.
+    pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        self.comments.cursor = None;
         self.source_menu_open = false;
         self.review_stale |= self.remote.is_some();
         // A pane that comes back later must not come back as a full-width
@@ -2269,6 +2277,7 @@ impl SidePane {
             .overflow_hidden();
         self.watch_pointer(diff, cx)
             .child(rows)
+            .children(self.follow_after_draw(cx))
             .children(sticky)
             .into_any_element()
     }
@@ -5694,5 +5703,235 @@ mod tests {
             assert_eq!(field_text(&pane, cx).as_deref(), left);
         }
         assert!(asked.borrow().saved.is_empty());
+    }
+
+    /// 400 added lines in a list 700px tall, read from row 100 on.
+    fn long_diff(pane: &Entity<SidePane>, cx: &mut VisualTestContext) {
+        cx.simulate_resize(gpui::size(px(900.), px(700.)));
+        let rows: Vec<String> = (1..=400).map(|n| format!("+row {n}")).collect();
+        show(pane, &hunk(&rows), cx);
+        pane.update(cx, |pane, cx| {
+            pane.diff_list.scroll_to(ListOffset {
+                item_ix: 100,
+                offset_in_item: px(5.),
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn scroll_top(pane: &Entity<SidePane>, cx: &mut VisualTestContext) -> (usize, Pixels) {
+        pane.read_with(cx, |pane, _| {
+            let top = pane.diff_list.logical_scroll_top();
+            (top.item_ix, top.offset_in_item)
+        })
+    }
+
+    /// Comment on a row and let the window's next frame come before its draw,
+    /// as it does outside tests.
+    fn comment_on_row(pane: &Entity<SidePane>, row: usize, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            pane.update(cx, |pane, cx| {
+                let side = Side::New;
+                let picked = comments::Picked { from: row, to: row, side };
+                pane.comment_on(picked, window, cx);
+            });
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn nothing_scrolls_while_the_line_is_in_view(cx: &mut gpui::TestAppContext) {
+        use crate::review_comments::Thread;
+        let (pane, asked, cx) = docked(cx);
+        long_diff(&pane, cx);
+        let before = scroll_top(&pane, cx);
+        let row = line_of(&pane, "row 110", cx);
+        comment_on_row(&pane, row, cx);
+        assert_eq!(scroll_top(&pane, cx), before, "opening");
+        cx.simulate_input("x");
+        cx.simulate_keystrokes("secondary-enter");
+        let drafts = asked.borrow().saved.clone();
+        let id = drafts[0].id.clone();
+        let thread = Thread {
+            id: "r000001".into(),
+            anchor: anchor(Side::New, 112, &["row 112"]),
+            comments: Vec::new(),
+            resolved: false,
+        };
+        // Each request comes together with the change it is about, before the
+        // rows are measured again.
+        cx.update(|window, cx| {
+            pane.update(cx, |pane, cx| {
+                let threads = vec![thread];
+                let view = ReviewThreads { threads, drafts, can_set_state: false };
+                pane.set_review_threads(Rc::new(view), cx);
+                assert!(pane.reveal_thread(&id, cx));
+            });
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(scroll_top(&pane, cx), before, "saving and revealing");
+        let tree = pane.read_with(cx, |pane, _| pane.tree_focus.clone());
+        cx.update(|window, cx| {
+            window.focus(&tree, cx);
+            pane.update(cx, |pane, _| pane.place_comments());
+        });
+        cx.simulate_keystrokes("t");
+        cx.run_until_parked();
+        assert_eq!(scroll_top(&pane, cx), before, "stepping to a thread");
+    }
+
+    #[gpui::test]
+    fn a_field_that_does_not_fit_scrolls_just_enough(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        long_diff(&pane, cx);
+        let view = pane.read_with(cx, |pane, _| pane.diff_list.viewport_bounds());
+        let row = pane.read_with(cx, |pane, _| {
+            let shown = |ix: &usize| {
+                let bounds = pane.diff_list.bounds_for_item(*ix);
+                bounds.is_some_and(|bounds| bounds.bottom() <= view.bottom())
+            };
+            (100..400).take_while(shown).last().unwrap()
+        });
+        comment_on_row(&pane, row, cx);
+        let bounds = pane
+            .read_with(cx, |pane, _| pane.diff_list.bounds_for_item(row))
+            .expect("in view");
+        assert!((bounds.bottom() - view.bottom()).abs() < px(1.), "{bounds:?} in {view:?}");
+        assert!(cx.debug_bounds("review-comment-field").is_some());
+    }
+
+    #[gpui::test]
+    fn opening_a_file_lands_on_it_after_the_line_cursor_was_used(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        cx.simulate_resize(gpui::size(px(900.), px(700.)));
+        let file = |name: &str, extra: &str| {
+            let mut patch = format!(
+                "diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -0,0 +1,200 @@\n"
+            );
+            for n in 1..=200 {
+                patch.push_str(&format!("+{name} {n}{extra}\n"));
+            }
+            patch
+        };
+        let load = |extra: &str, cx: &mut VisualTestContext| {
+            let patch = format!("{}{}", file("a.rs", ""), file("b.rs", extra));
+            let snapshot = review::parse_collected(
+                Source::Uncommitted,
+                "200\t0\ta.rs\n200\t0\tb.rs\n",
+                &patch,
+                true,
+            );
+            pane.update(cx, |pane, cx| {
+                pane.show_snapshot(snapshot, cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        load("", cx);
+        cx.update(|window, cx| {
+            pane.update(cx, |pane, cx| pane.start_line_cursor(window, cx));
+        });
+        cx.simulate_keystrokes("down down");
+        pane.update(cx, |pane, _| pane.pending_select = Some(("b.rs".into(), 0)));
+        load(" new", cx);
+        let header = pane.read_with(cx, |pane, _| {
+            pane.review.as_ref().unwrap().files[1].diff_line.unwrap()
+        });
+        assert_eq!(scroll_top(&pane, cx), (header, px(0.)));
+
+        pane.update(cx, |pane, cx| {
+            assert!(pane.comments.cursor.is_some());
+            pane.close(cx);
+            assert!(pane.comments.cursor.is_none(), "closing leaves the lines");
+        });
+    }
+
+    #[gpui::test]
+    fn saving_an_emptied_draft_removes_it(cx: &mut gpui::TestAppContext) {
+        let (pane, asked, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        let held = draft("r7k2mq4", anchor(Side::New, 6, &["changed();"]), "Races.");
+        hold(&pane, vec![held], cx);
+        let card = cx.debug_bounds("review-draft-open-r7k2mq4").expect("the card");
+        cx.simulate_click(card.center(), Modifiers::default());
+        cx.simulate_keystrokes("secondary-a backspace secondary-enter");
+        assert_eq!(field_text(&pane, cx), None);
+        assert_eq!(asked.borrow().removed, ["r7k2mq4"]);
+        assert!(asked.borrow().saved.is_empty());
+    }
+
+    #[gpui::test]
+    fn a_refused_field_without_its_line_says_so_once(cx: &mut gpui::TestAppContext) {
+        let (pane, asked, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        comment_at(&pane, "changed();", cx);
+        let long = "x".repeat(MAX_BODY_CHARS + 1);
+        pane.update(cx, |pane, cx| {
+            let input = pane.comments.field.as_ref().unwrap().input.clone();
+            input.update(cx, |input, cx| input.set_text(long.clone(), cx));
+            pane.source = Source::Committed;
+            pane.clear_diff();
+        });
+        for n in 0..3 {
+            show(&pane, &hunk(&[format!("+other {n}")]), cx);
+        }
+        assert_eq!(field_text(&pane, cx), Some(long));
+        assert_eq!(asked.borrow().notices.len(), 1);
+        assert!(asked.borrow().saved.is_empty(), "a refused draft is not offered");
+    }
+
+    /// Until the workspace's place in its repository is known nothing recorded
+    /// can be found, which is not the same as not being there.
+    #[gpui::test]
+    fn revealing_waits_for_the_repository_paths(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let (pane, _, cx) = docked(cx);
+        let folder = tempfile::tempdir().unwrap();
+        let mut at = anchor(Side::New, 1, &["content"]);
+        at.path = "call.txt".into();
+        hold(&pane, vec![draft("r7k2mq4", at, "Here.")], cx);
+        pane.update(cx, |pane, cx| {
+            pane.source = Source::AllChanges;
+            pane.set_workspace(Some(folder.path().into()), cx);
+            pane.set_turn_records(
+                crate::turn_review::TurnRecords {
+                    turns: vec![(
+                        1,
+                        vec![crate::turn_review::RecordedCall {
+                            path: "call.txt".into(),
+                            call: crate::turn_review::FileCall::Write("content\n".into()),
+                        }],
+                    )],
+                },
+                cx,
+            );
+            assert!(!pane.reveal_thread("r7k2mq4", cx));
+            pane.collapsed_files.insert(0);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("review-draft-open-r7k2mq4").is_some(), "unfolded");
+    }
+
+    #[gpui::test]
+    fn a_far_draft_is_shown_below_tall_neighbours(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        long_diff(&pane, cx);
+        let tall = "line\n".repeat(40);
+        let mut drafts: Vec<ReviewDraft> = (297..300)
+            .map(|n| {
+                let at = anchor(Side::New, n, &[&format!("row {n}")]);
+                draft(&format!("r{n:06}"), at, tall.trim())
+            })
+            .collect();
+        drafts.push(draft("r7k2mq4", anchor(Side::New, 300, &["row 300"]), "Here."));
+        hold(&pane, drafts, cx);
+        pane.update(cx, |pane, cx| assert!(pane.reveal_thread("r7k2mq4", cx)));
+        cx.run_until_parked();
+        let card = cx.debug_bounds("review-draft-open-r7k2mq4").expect("the card");
+        let view = pane.read_with(cx, |pane, _| pane.diff_list.viewport_bounds());
+        assert!(card.top() > view.top() && card.bottom() <= view.bottom());
     }
 }

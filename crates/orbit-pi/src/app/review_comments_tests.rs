@@ -665,7 +665,7 @@ fn a_row_on_removed_lines_says_so(cx: &mut gpui::TestAppContext) {
     cx.update(|_| {
         assert_eq!(super::review_comments_ui::lines_suffix(&anchor), ":10–14");
         anchor.side = Side::Old;
-        assert_eq!(super::review_comments_ui::lines_suffix(&anchor), ":10–14 (removed)");
+        assert_eq!(super::review_comments_ui::lines_suffix(&anchor), ":10–14 (old version)");
     });
 }
 
@@ -1745,4 +1745,84 @@ fn a_draft_row_opens_review(cx: &mut gpui::TestAppContext) {
     let row = cx.debug_bounds("review-draft-show-r000000").expect("the row");
     cx.simulate_click(row.center(), gpui::Modifiers::default());
     app.update(cx, |app, cx| assert!(app.sidepane.read(cx).is_open()));
+}
+
+/// Leaving a session keeps an over-long comment; sending it needs an edit.
+#[cfg(unix)]
+#[gpui::test]
+fn a_draft_over_a_limit_is_never_sent(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let first = open_thread(&app, cx);
+    let second = ReviewPi::start();
+    let long = "x".repeat(MAX_BODY_CHARS + 1);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            write_comment(app, &long, window, cx);
+            app.on_open_session(second.listed(), cx);
+        });
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, cx| app.on_open_session(first.listed(), cx));
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        assert_eq!(bodies(&app.review_drafts), [&long]);
+        app.sidepane.update(cx, |pane, cx| pane.close(cx));
+        let toasts = app.toasts.len();
+        app.submit_as("Fix it.".into(), SendMode::FollowUp, cx);
+        assert!(!app.is_running(), "nothing goes out");
+        assert_eq!(bodies(&app.review_drafts), [&long]);
+        assert_eq!(app.toasts.len(), toasts + 1);
+        assert!(app.sidepane.read(cx).is_open(), "the draft is shown");
+
+        // More than a message carries, as a dropped queue can leave behind.
+        app.review_drafts.clear();
+        for ix in 0..=MAX_DRAFTS as u32 {
+            let id = format!("r{ix:06}");
+            app.review_drafts.push(comment(&id, ix + 1..=ix + 1, "note"));
+        }
+        app.submit_as("Fix it.".into(), SendMode::FollowUp, cx);
+        assert!(!app.is_running());
+        assert_eq!(app.review_drafts.len(), MAX_DRAFTS + 1);
+
+        // One fewer is a message.
+        app.review_drafts.pop();
+        app.submit_as("Fix it.".into(), SendMode::FollowUp, cx);
+        assert!(app.is_running());
+    });
+}
+
+/// The new session's empty list would take what the old one refused.
+#[cfg(unix)]
+#[gpui::test]
+fn a_refused_comment_never_reaches_the_new_task(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            write_comment(app, "one too many", window, cx);
+            save_comments(app, MAX_DRAFTS, cx);
+            app.on_new_session_in_workspace(pi.dir.path().to_path_buf(), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        assert_eq!(bodies(&app.review_drafts), Vec::<&str>::new());
+        let left = &app.drafts[&pi.session()].review_drafts;
+        assert_eq!(left.len(), MAX_DRAFTS + 1);
+        assert_eq!(left[MAX_DRAFTS].body, "one too many");
+    });
+}
+
+#[gpui::test]
+fn an_open_comment_alone_makes_send_live(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    for (text, live) in [("", false), ("half-written", true)] {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                write_comment(app, text, window, cx);
+                assert_eq!(app.send_has_payload(cx), live);
+                app.sidepane.update(cx, |pane, cx| pane.take_open_draft(cx));
+            });
+        });
+    }
 }

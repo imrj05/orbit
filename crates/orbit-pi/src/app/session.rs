@@ -289,12 +289,13 @@ impl OrbitApp {
         if self.rewind_transition_pending(cx) {
             return;
         }
-        // A comment still open in Review goes along. One over a limit does not,
-        // so nothing is sent without it, and it is brought back in sight.
-        if !self.keep_open_comment(cx) {
-            self.open_review(cx);
+        // Leaving a session, a dropped queue and a recalled prompt can all hold
+        // comments past a limit. Nothing is sent without them.
+        if self.refuse_over_limit(&text, cx) {
             return;
         }
+        // A comment still open in Review goes along.
+        self.keep_open_comment(cx);
         // A manual send supersedes a regenerate still waiting for its branch
         // reload; otherwise the queued prompt would follow this one.
         self.pending_regenerate = None;
@@ -4084,7 +4085,11 @@ impl OrbitApp {
         self.sync_review_target(cx);
         let pane_open = self.sidepane.read(cx).is_open();
         if pane_open {
-            self.keep_open_comment(cx);
+            if !self.keep_open_comment(cx) {
+                self.sidepane.update(cx, |pane, cx| pane.hide(cx));
+                cx.notify();
+                return;
+            }
         } else {
             // Opening Review replaces the Git page, which shares the window.
             self.close_git_for_review(cx);

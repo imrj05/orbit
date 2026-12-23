@@ -5132,14 +5132,15 @@ impl OrbitApp {
     }
 
     /// Whether the composer holds anything a send would deliver: typed text,
-    /// an image, a file, a collapsed paste, a quote, or a review draft. The one
-    /// rule the control's enabled state reads, so it can never disagree with
+    /// an image, a file, a collapsed paste, a quote, or a review draft, saved
+    /// or still open in the Review pane. The one rule the control's enabled state reads, so it can never disagree with
     /// `submit_as`.
     pub(super) fn send_has_payload(&self, cx: &Context<Self>) -> bool {
         !self.input.read(cx).text().trim().is_empty()
             || self.attachment_slots_used() > 0
             || !self.annotations.is_empty()
             || !self.review_drafts.is_empty()
+            || self.sidepane.read(cx).open_draft(cx).is_some()
     }
 
     /// How many messages are waiting behind the live turn — a quiet count of
