@@ -319,7 +319,7 @@ fn shared_controls_carry_their_name_state_and_action(cx: &mut gpui::TestAppConte
         .nodes()
         .find(|node| node["aria"]["role"] == "PasswordInput")
         .expect("the secret field");
-    assert!(secret["aria"]["on_action"].to_string().contains("SetValue"), "{secret}");
+    assert!(secret["aria"]["on_action"].to_string().contains("SetValue"));
     assert_eq!(secret["aria"]["value"].as_str().map(|v| v.chars().count()), Some(7));
     assert!(!tree.0.to_string().contains("hunter2"), "a secret never reaches the tree");
 

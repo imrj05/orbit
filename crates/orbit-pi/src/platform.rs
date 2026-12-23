@@ -2424,7 +2424,6 @@ fn macos_clipboard_png() -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn tests_never_resolve_the_real_home() {
         let home = home_dir();
@@ -2443,6 +2442,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn scratch_root_is_private_and_hostile_entries_are_rejected() {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
