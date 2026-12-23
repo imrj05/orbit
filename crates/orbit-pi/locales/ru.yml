@@ -3589,3 +3589,4 @@ composer.review_draft_limit: "В одном сообщении можно отп
 composer.review_lines_limit: "Один комментарий ревью может охватывать до %{count} строк"
 composer.review_body_limit: "Один комментарий ревью может содержать до %{count} символов"
 transcript.review_reply: "Ответ"
+composer.review_removed: "удалено"

@@ -256,10 +256,10 @@ impl OrbitApp {
         self.reset_queue();
         if let Some(run) = reattach {
             self.default_model_armed = false;
+            self.swap_to_session_draft(run.path.as_deref(), cx);
             self.current_session_path = run.path.clone();
             self.session_id = None;
             self.supervised_run = Some(run);
-            self.composer_is_new_task = false;
             self.composer_focus_pending = true;
             self.reconnect_remote(cx);
             return;

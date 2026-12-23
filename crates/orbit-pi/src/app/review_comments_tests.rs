@@ -5,7 +5,7 @@ use super::annotation_tests::window_app;
 use super::review_comments_ui::{DraftKind, ReviewDraft};
 use super::*;
 use crate::composer_send::SendMode;
-use crate::review_comments::{Anchor, Side, MAX_BODY_CHARS, MAX_DRAFTS, MAX_LINES};
+use crate::review_comments::{format, Anchor, Block, Side, MAX_BODY_CHARS, MAX_DRAFTS, MAX_LINES};
 
 fn comment(id: &str, lines: std::ops::RangeInclusive<u32>, body: &str) -> ReviewDraft {
     ReviewDraft {
@@ -345,4 +345,303 @@ fn drafts_send_without_typed_text(cx: &mut gpui::TestAppContext) {
     });
     let message = fake.prompt_message();
     assert!(message.ends_with("\n\n[review-reply r3f9aa1]\n  Still flickers."));
+}
+
+/// The thread and body of every block a message leads with, and its text.
+fn read(message: &str) -> (Vec<(String, String)>, &str) {
+    let (blocks, rest) = format::split(message);
+    let blocks = blocks
+        .into_iter()
+        .map(|block| match block {
+            Block::Comment { thread, body, .. } | Block::Reply { thread, body } => (thread, body),
+        })
+        .collect();
+    (blocks, rest)
+}
+
+/// A prompt as pi stored it: one comment, one reply and `typed`.
+fn sent(typed: &str) -> String {
+    let (comment, reply) = (comment("r7k2mq4", 1..=2, "Races."), reply("r3f9aa1", "Flickers."));
+    let DraftKind::Comment(anchor) = comment.kind else {
+        unreachable!()
+    };
+    let blocks = [
+        Block::Comment {
+            thread: comment.id,
+            anchor,
+            body: comment.body,
+        },
+        Block::Reply {
+            thread: "r3f9aa1".into(),
+            body: reply.body,
+        },
+    ];
+    format::fold(typed, &blocks)
+}
+
+/// Resuming an SSH session, by either route, passes through the New Task page.
+/// Neither draft may end up in the other's place.
+#[gpui::test]
+fn resuming_an_ssh_session_keeps_both_drafts_apart(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let path = PathBuf::from("/sessions/current.jsonl");
+    let host = crate::remote_hosts::RemoteHost {
+        name: "vps".into(),
+        ssh: "vps.example".into(),
+        user: None,
+        port: None,
+        dir: "/srv/app".into(),
+        enabled: true,
+        local_dir: None,
+    };
+    for reattach in [true, false] {
+        app.update(cx, |app, cx| {
+            app.client = None;
+            app.remote_hosts = vec![host.clone()];
+            // One draft parked for the SSH session, another on the New Task page.
+            app.drafts.clear();
+            app.current_session_path = Some(path.clone());
+            app.composer_is_new_task = false;
+            app.load_composer_draft(None, cx);
+            assert!(app.save_review_draft(reply("r3f9aa1", "for the session"), cx));
+            app.swap_to_new_task_draft(cx);
+            app.current_session_path = None;
+            app.load_composer_draft(None, cx);
+            assert!(app.save_review_draft(comment("r7k2mq4", 1..=1, "for the task"), cx));
+            app.input
+                .update(cx, |input, cx| input.set_text("task text", cx));
+
+            if reattach {
+                let run = remote_ui::SupervisedRun {
+                    run_id: "run-42".into(),
+                    account: host.account_key(),
+                    workspace: host.dir.clone().into(),
+                    trust: false,
+                    path: Some(path.clone()),
+                    session_id: Some("current".into()),
+                };
+                app.start_task_at(TaskPlace::Reattach(host.clone(), run), cx);
+            } else {
+                app.switch_to_remote_session("vps".into(), path.display().to_string(), cx);
+            }
+            assert_eq!(app.current_session_path.as_ref(), Some(&path));
+            assert_eq!(ids(app), ["reply-r3f9aa1"], "reattach: {reattach}");
+            assert!(app.input.read(cx).text().is_empty());
+
+            app.swap_to_new_task_draft(cx);
+            assert_eq!(ids(app), ["r7k2mq4"], "reattach: {reattach}");
+            assert_eq!(app.input.read(cx).text(), "task text");
+            assert_eq!(app.drafts[&path].review_drafts.len(), 1);
+        });
+    }
+}
+
+/// A run whose session has no name yet starts with an empty composer, and
+/// leaving it does not wipe the page's draft.
+#[gpui::test]
+fn an_unnamed_session_leaves_the_new_task_draft_alone(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    app.update(cx, |app, cx| {
+        app.current_session_path = None;
+        app.composer_is_new_task = true;
+        save_comments(app, 1, cx);
+        app.swap_to_session_draft(None, cx);
+        assert!(app.review_drafts.is_empty());
+        app.swap_to_new_task_draft(cx);
+        assert_eq!(app.review_drafts.len(), 1);
+    });
+}
+
+/// A rewound prompt comes back as drafts and text, so whatever is added next
+/// still leaves every comment readable in the message.
+#[cfg(unix)]
+#[gpui::test]
+fn a_rewound_review_can_be_added_to_and_sent_again(cx: &mut gpui::TestAppContext) {
+    use super::annotation_tests::{quote, RecordingPi};
+
+    let (app, cx) = window_app(cx);
+    let old = [("r7k2mq4", "Races."), ("r3f9aa1", "Flickers.")];
+    for add_quote in [false, true] {
+        let fake = RecordingPi::start();
+        app.update(cx, |app, cx| {
+            app.busy = false;
+            app.adopt_client(fake.client());
+            app.current_workspace = Some(fake.dir.path().to_path_buf());
+            app.current_session_path = Some(fake.dir.path().join("source.jsonl"));
+            app.composer_is_new_task = false;
+            let data = serde_json::json!({"text": sent("Fix these."), "cancelled": false});
+            app.on_fork_response(Some(&data), &mut false, cx);
+            assert_eq!(app.input.read(cx).text(), "Fix these.");
+            assert_eq!(ids(app), ["r7k2mq4", "reply-r3f9aa1"]);
+
+            if add_quote {
+                let source = crate::annotation::QuoteSource::Assistant;
+                app.add_annotation(quote("a passage"), source, None, cx);
+            } else {
+                assert!(app.save_review_draft(comment("r000001", 9..=9, "New."), cx));
+            }
+            let text = app.input.read(cx).text();
+            app.submit_as(text, SendMode::FollowUp, cx);
+        });
+        let message = fake.prompt_message();
+        let (blocks, rest) = read(&message);
+        let blocks: Vec<_> = blocks.iter().map(|(t, b)| (t.as_str(), b.as_str())).collect();
+        if add_quote {
+            assert_eq!(blocks, old);
+            assert_eq!(rest, "> a passage\n\nFix these.");
+        } else {
+            assert_eq!(blocks, [old[0], old[1], ("r000001", "New.")]);
+            assert_eq!(rest, "Fix these.");
+        }
+    }
+}
+
+/// ↑ recalls a prompt as raw text; its blocks still lead the message.
+#[cfg(unix)]
+#[gpui::test]
+fn a_recalled_review_joins_the_drafts_when_it_is_sent(cx: &mut gpui::TestAppContext) {
+    use super::annotation_tests::RecordingPi;
+
+    let (app, cx) = window_app(cx);
+    let fake = RecordingPi::start();
+    app.update(cx, |app, cx| {
+        app.adopt_client(fake.client());
+        app.current_workspace = Some(fake.dir.path().to_path_buf());
+        assert!(app.save_review_draft(comment("r000001", 9..=9, "New."), cx));
+        app.submit_as(sent("Fix these."), SendMode::FollowUp, cx);
+    });
+    let message = fake.prompt_message();
+    let (blocks, rest) = read(&message);
+    let threads: Vec<_> = blocks.iter().map(|(thread, _)| thread.as_str()).collect();
+    assert_eq!(threads, ["r7k2mq4", "r3f9aa1", "r000001"]);
+    assert_eq!(rest, "Fix these.");
+}
+
+/// A dropped queue comes back whole: every message's comments as drafts, two
+/// replies in one thread as one, and the texts joined.
+#[gpui::test]
+fn a_dropped_queue_gives_its_comments_back(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let queued = |body: &str, typed: &str| {
+        let reply = Block::Reply {
+            thread: "r3f9aa1".into(),
+            body: body.into(),
+        };
+        format::fold(typed, &[reply])
+    };
+    app.update(cx, |app, cx| {
+        save_comments(app, 1, cx);
+        app.restore_queue_on_clear = true;
+        app.queue.follow_up = vec![queued("Two.", ""), queued("Three.", "typed")];
+        let rows = app.queued_transcript_rows(cx).expect("queued rows");
+        assert_eq!(rows.previews, ["Two.", "typed"], "never the intro");
+        let data = serde_json::json!({
+            "steering": [queued("One.", "first")],
+            "followUp": ["plain", queued("Two.", "")],
+        });
+        app.on_response("clear_queue", true, Some(&data), None, "c", &mut false, cx);
+        assert_eq!(ids(app), ["reply-r3f9aa1", "r000000"]);
+        assert_eq!(app.review_drafts[0].body, "One.\n\nTwo.");
+        assert_eq!(app.input.read(cx).text(), "first\n\nplain");
+    });
+}
+
+/// A follow-up pi refuses gives its comments back even when something else has
+/// been typed since.
+#[gpui::test]
+fn a_refused_follow_up_gives_its_comments_back(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    app.update(cx, |app, cx| {
+        app.pending_follow_up = Some(sent("Fix these."));
+        app.input
+            .update(cx, |input, cx| input.set_text("typed since", cx));
+        app.on_command_failure("follow_up", Some("no"), cx);
+        assert_eq!(ids(app), ["r7k2mq4", "reply-r3f9aa1"]);
+        assert_eq!(app.input.read(cx).text(), "typed since");
+    });
+}
+
+/// The resend of a regenerate is its own message: whatever is held meanwhile
+/// stays in the composer.
+#[cfg(unix)]
+#[gpui::test]
+fn a_regenerate_sends_only_its_own_text(cx: &mut gpui::TestAppContext) {
+    use super::annotation_tests::RecordingPi;
+
+    let (app, cx) = window_app(cx);
+    let fake = RecordingPi::start();
+    let prompt = sent("Fix these.");
+    app.update(cx, |app, cx| {
+        app.adopt_client(fake.client());
+        app.current_workspace = Some(fake.dir.path().to_path_buf());
+        app.pending_regenerate = Some(PendingRegenerate {
+            state_id: "wanted".into(),
+            text: prompt.clone(),
+            images: Vec::new(),
+        });
+        save_comments(app, 1, cx);
+        app.input
+            .update(cx, |input, cx| input.set_text("next message", cx));
+        let state = serde_json::json!({});
+        app.on_response("get_state", true, Some(&state), None, "wanted", &mut false, cx);
+        assert_eq!(ids(app), ["r000000"]);
+        assert_eq!(app.input.read(cx).text(), "next message");
+    });
+    assert_eq!(fake.prompt_message(), prompt);
+}
+
+/// A new draft, and a row whose button takes the keyboard, scroll into view.
+#[gpui::test]
+fn the_row_in_use_scrolls_into_view(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    show_composer(&app, cx);
+    let shows = |row: &'static str, cx: &mut gpui::VisualTestContext| {
+        let area = cx.debug_bounds("review-drafts-row").expect("the rows");
+        let row = cx.debug_bounds(row).expect("a row");
+        row.top() >= area.top() - px(1.) && row.bottom() <= area.bottom() + px(1.)
+    };
+    app.update(cx, |app, cx| save_comments(app, 8, cx));
+    cx.run_until_parked();
+    assert!(shows("review-draft-r000007", cx), "the newest is in view");
+    assert!(!shows("review-draft-r000000", cx));
+
+    // From the message box, Shift+Tab walks back up through the buttons.
+    cx.update(|window, cx| {
+        window.activate_window();
+        app.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
+    });
+    cx.run_until_parked();
+    for _ in 0..8 {
+        cx.update(|window, cx| window.focus_prev(cx));
+        cx.run_until_parked();
+    }
+    assert!(shows("review-draft-r000000", cx), "the focused row is in view");
+    cx.simulate_keystrokes("enter");
+    // A press is the key coming back up; `simulate_keystrokes` only sends it down.
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    let left = app.read_with(cx, |app, _| ids(app).len());
+    assert_eq!(left, 7, "Enter presses the button");
+    cx.update(|window, cx| {
+        let input = app.read(cx).input.read(cx);
+        assert!(input.focus_handle(cx).is_focused(window));
+    });
+}
+
+/// The numbers of removed lines are the old file's.
+#[gpui::test]
+fn a_row_on_removed_lines_says_so(cx: &mut gpui::TestAppContext) {
+    let ReviewDraft {
+        kind: DraftKind::Comment(mut anchor),
+        ..
+    } = comment("r7k2mq4", 10..=14, "note")
+    else {
+        unreachable!()
+    };
+    cx.update(|_| {
+        assert_eq!(super::review_comments_ui::lines_suffix(&anchor), ":10–14");
+        anchor.side = Side::Old;
+        assert_eq!(super::review_comments_ui::lines_suffix(&anchor), ":10–14 (removed)");
+    });
 }

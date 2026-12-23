@@ -88,6 +88,7 @@ impl OrbitApp {
                 if let Some(pos) = self.queue.follow_up.iter().position(|t| *t == text) {
                     self.queue.follow_up.remove(pos);
                 }
+                let text = self.take_back_prompts([text.as_str()]);
                 if self.input.read(cx).text().trim().is_empty() {
                     self.input.update(cx, |input, cx| input.set_text(text, cx));
                 }

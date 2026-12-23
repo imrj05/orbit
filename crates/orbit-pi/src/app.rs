@@ -1217,6 +1217,7 @@ pub struct OrbitApp {
     /// Review comments and replies waiting to go out, oldest first; they lead
     /// the prompt, ahead of the quotes.
     review_drafts: Vec<review_comments_ui::ReviewDraft>,
+    review_drafts_scroll: ScrollHandle,
     /// Unsent composer drafts, keyed by session file. Saved when a session is
     /// parked, restored when it is re-opened — switching sessions never
     /// carries one task's half-written prompt into another.
@@ -3245,6 +3246,7 @@ impl OrbitApp {
             pasted_texts: Vec::new(),
             annotations: Vec::new(),
             review_drafts: Vec::new(),
+            review_drafts_scroll: ScrollHandle::new(),
             drafts: HashMap::new(),
             new_task_draft: None,
             composer_is_new_task: true,

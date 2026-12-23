@@ -21,6 +21,8 @@
 //! Comment lines keep their two-space indent when blank, so an empty line
 //! always ends a block. The markers are read back, so they are never translated.
 
+use std::borrow::Cow;
+
 use super::{Anchor, Block, Side};
 
 /// The line that leads a message carrying review comments.
@@ -65,6 +67,30 @@ pub(crate) fn split(text: &str) -> (Vec<Block>, &str) {
         return (blocks, text);
     }
     (blocks, rest)
+}
+
+/// What a one-line preview of a sent message shows: the text after the blocks,
+/// or the first comment when there is none. The intro is for the model; it
+/// would fill a title. Any other message is returned as it is.
+pub(crate) fn preview(text: &str) -> Cow<'_, str> {
+    let Some(after_intro) = text
+        .strip_prefix(INTRO)
+        .and_then(|rest| rest.strip_prefix("\n\n"))
+    else {
+        return Cow::Borrowed(text);
+    };
+    let (blocks, rest) = split(text);
+    match blocks.into_iter().next() {
+        // A host sends only the start of a long message, so its last block may
+        // be cut. That is not what the person typed.
+        Some(Block::Comment { body, .. } | Block::Reply { body, .. })
+            if rest.trim().is_empty() || rest.starts_with("[review") =>
+        {
+            Cow::Owned(body)
+        }
+        Some(_) => Cow::Borrowed(rest),
+        None => Cow::Borrowed(after_intro),
+    }
 }
 
 fn write_block(block: &Block) -> String {
@@ -255,6 +281,36 @@ mod tests {
             let (read, rest) = split(&message);
             assert_eq!(read, blocks(&case), "{}", case["name"]);
             assert_eq!(rest, string(&case["text"]), "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn a_preview_shows_what_the_person_wrote() {
+        let comment = |body: &str| Block::Comment {
+            thread: "r7k2mq4".to_string(),
+            anchor: Anchor {
+                path: "src/move.rs".to_string(),
+                side: Side::New,
+                start: 1,
+                end: 1,
+                quote: vec!["code".to_string()],
+            },
+            body: body.to_string(),
+        };
+        let blocks = [comment("This races.\n\nLock it."), comment("Second.")];
+        assert_eq!(preview(&fold("Fix these.", &blocks)), "Fix these.");
+        assert_eq!(preview(&fold("", &blocks)), "This races.\n\nLock it.");
+
+        // Cut inside the second block, then inside the first.
+        let whole = fold("Fix these.", &blocks);
+        let second = whole.rfind("> code").unwrap();
+        assert_eq!(preview(&whole[..second]), "This races.\n\nLock it.");
+        let first = whole.find("> code").unwrap();
+        assert!(!preview(&whole[..first]).contains("Review comments."));
+
+        // Anything else is not even copied.
+        for text in ["", "plain", "> a quote\n\ntext", INTRO] {
+            assert!(matches!(preview(text), Cow::Borrowed(same) if same == text));
         }
     }
 

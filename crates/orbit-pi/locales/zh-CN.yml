@@ -3589,3 +3589,4 @@ composer.review_draft_limit: "一条消息最多可包含 %{count} 条审查评�
 composer.review_lines_limit: "一条审查评论最多可覆盖 %{count} 行"
 composer.review_body_limit: "一条审查评论最多可包含 %{count} 个字符"
 transcript.review_reply: "回复"
+composer.review_removed: "已删除"

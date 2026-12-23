@@ -3589,3 +3589,4 @@ composer.review_draft_limit: "Un mensaje puede incluir hasta %{count} comentario
 composer.review_lines_limit: "Un comentario de revisión puede abarcar hasta %{count} líneas"
 composer.review_body_limit: "Un comentario de revisión puede tener hasta %{count} caracteres"
 transcript.review_reply: "Respuesta"
+composer.review_removed: "eliminado"

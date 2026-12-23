@@ -2314,7 +2314,8 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
             let messages = messages.borrow();
             // The hovered index is persistent panel state and can outlive a
             // transcript swap (session switch), so never index unguarded.
-            let prompt = snippet(&messages.get(ix)?.text(), 100);
+            let prompt = messages.get(ix)?.text();
+            let prompt = snippet(&crate::review_comments::format::preview(&prompt), 100);
             let response = messages
                 .get(ix + 1..)
                 .unwrap_or(&[])
@@ -3366,6 +3367,7 @@ fn user_review_card(
     block_ix: usize,
     theme: Theme,
 ) -> AnyElement {
+    use crate::app::review_comments_ui::lines_suffix;
     use crate::review_comments::Block;
 
     /// Lines of code on show.
@@ -3377,7 +3379,7 @@ fn user_review_card(
     };
     // The lines stay in view however long the path is.
     let (place, lines) = match anchor {
-        Some(anchor) => (anchor.path.clone(), format!(":{}", anchor.lines_label())),
+        Some(anchor) => (anchor.path.clone(), lines_suffix(anchor)),
         None => (tr!("transcript.review_reply"), String::new()),
     };
     div()

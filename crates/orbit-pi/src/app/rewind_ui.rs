@@ -509,6 +509,7 @@ impl OrbitApp {
         let can_resend = can_prefill && !text.trim().is_empty();
         if intent == ForkIntent::Edit {
             if can_resend {
+                let text = self.take_back_prompts([text.as_str()]);
                 self.input.update(cx, |input, cx| input.set_text(text, cx));
             }
             self.toast_success(tr!("rewind.done"));

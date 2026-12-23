@@ -3599,3 +3599,4 @@ composer.review_draft_limit: "A message can carry up to %{count} review comments
 composer.review_lines_limit: "A review comment can cover up to %{count} lines"
 composer.review_body_limit: "A review comment can have up to %{count} characters"
 transcript.review_reply: "Reply"
+composer.review_removed: "removed"

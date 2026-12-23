@@ -1515,10 +1515,15 @@ impl OrbitApp {
                     .is_some_and(|pending| pending.state_id == id)
                 {
                     if let Some(pending) = self.pending_regenerate.take() {
+                        // Whatever was written meanwhile is another message.
+                        let held = self.take_composer_draft(cx);
                         // The prompt's own images ride the resend, so the
                         // model sees the prompt it answered the first time.
                         self.attachments = pending.images;
                         self.submit(pending.text, cx);
+                        if !held.is_empty() {
+                            self.load_composer_draft(Some(held), cx);
+                        }
                     }
                 }
             }
@@ -1666,8 +1671,11 @@ impl OrbitApp {
                 let queue = PendingQueue::from_value(data);
                 if self.restore_queue_on_clear {
                     self.restore_queue_on_clear = false;
-                    if let Some(text) = queue.restore_text() {
-                        self.input.update(cx, |input, cx| input.set_text(text, cx));
+                    if !queue.is_empty() {
+                        let text = self.take_back_queue(&queue);
+                        if !text.is_empty() {
+                            self.input.update(cx, |input, cx| input.set_text(text, cx));
+                        }
                     }
                 }
                 // `queue_update` mirrors the same fact; this keeps the row

@@ -188,11 +188,20 @@ fn review_drafts_are_named_rows_with_a_button_that_can_be_pressed(cx: &mut gpui:
         };
         assert!(app.save_review_draft(comment, cx));
         assert!(app.save_review_draft(reply, cx));
+        let long = ReviewDraft {
+            id: "reply-r0000l0".into(),
+            kind: DraftKind::Reply {
+                thread: "r0000l0".into(),
+            },
+            body: "x".repeat(4_000),
+        };
+        assert!(app.save_review_draft(long, cx));
     });
     let tree = Tree::of(cx);
-    tree.find("Group", "Review comments to send: 2");
+    tree.find("Group", "Review comments to send: 3");
     tree.find("Group", "src/move.rs:10–11 This races. Lock it.");
     tree.find("Group", "Reply: Still flickers.");
+    tree.find("Group", &format!("Reply: {}…", "x".repeat(200)));
     tree.find("Button", "Remove comment");
     let broken = tree.broken_controls();
     assert!(broken.is_empty(), "{broken:#?}");

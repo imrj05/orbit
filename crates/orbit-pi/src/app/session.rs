@@ -297,7 +297,10 @@ impl OrbitApp {
         self.drain_pasted_files(cx);
         self.drain_pasted_images(cx);
         self.drain_pasted_texts(cx);
-        let text = Self::fold_pasted_texts(text.trim(), &self.pasted_texts);
+        // A prompt recalled with ↑ brings its review blocks as text; they join
+        // the drafts at the front, or a quote would end up ahead of them.
+        let (recalled, text) = crate::review_comments::format::split(text.trim());
+        let text = Self::fold_pasted_texts(text, &self.pasted_texts);
         // Quotes lead the prompt, ahead of everything typed (issue #187).
         let annotations = std::mem::take(&mut self.annotations);
         let text = Self::fold_annotations(&text, &annotations, cx);
@@ -320,7 +323,7 @@ impl OrbitApp {
         let text = Self::fold_attached_files(&text, &files, fold_cwd);
         // Review comments lead everything else. They are only read here and
         // cleared once the message is written, so no refusal can lose them.
-        let text = self.fold_review_drafts(&text);
+        let text = self.fold_review_drafts(recalled, &text);
         if text.trim().is_empty() {
             // Nothing to send. A file on its own would have folded into its
             // mention above, so the tray was empty too — put it back anyway,
@@ -1354,10 +1357,14 @@ impl OrbitApp {
         // Nothing pi never acknowledged can still be delivered, so hand the
         // queued text back before the drop resets the queue: a stop must not eat
         // what the user typed while they waited.
-        if let Some(queued) = self.queue.restore_text() {
+        if !self.queue.is_empty() {
+            let queue = std::mem::take(&mut self.queue);
+            let queued = self.take_back_queue(&queue);
             let typed = self.input.read(cx).text();
             let restored = if typed.trim().is_empty() {
                 queued
+            } else if queued.is_empty() {
+                typed
             } else {
                 // Something was typed while the stop was waiting: keep both,
                 // the queued text first, because it was written first.

@@ -3589,3 +3589,4 @@ composer.review_draft_limit: "Eine Nachricht kann bis zu %{count} Review-Komment
 composer.review_lines_limit: "Ein Review-Kommentar kann bis zu %{count} Zeilen umfassen"
 composer.review_body_limit: "Ein Review-Kommentar kann bis zu %{count} Zeichen lang sein"
 transcript.review_reply: "Antwort"
+composer.review_removed: "entfernt"

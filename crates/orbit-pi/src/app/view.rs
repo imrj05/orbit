@@ -1820,7 +1820,7 @@ impl Render for OrbitApp {
                                                                 // Room for two lines before the box grows,
                                                                 // so a short prompt does not resize it.
                                                                 .min_h(theme.ui_px(COMPOSER_INPUT_MIN_H))
-                                                                .children(self.review_drafts_row(composer_theme.for_floating(), cx))
+                                                                .children(self.review_drafts_row(composer_theme.for_floating(), window, cx))
                                                                 .children(self.annotations_row(composer_theme.for_floating(), cx))
                                                                 .children(self.attachments_row(composer_theme.for_floating(), cx))
                                                                 .child(self.composer_field(composer_theme.for_floating(), cx)),
@@ -6182,7 +6182,7 @@ impl OrbitApp {
                         .text_size(TextSize::Default.px(&theme))
                         .line_height(theme.ui_px(18.))
                         .text_color(theme.text_primary)
-                        .child(queue_preview(text)),
+                        .child(queue_preview(&crate::review_comments::format::preview(text))),
                 )
                 .when(!actions_inert, |row| {
                     row.child(
@@ -6453,6 +6453,7 @@ impl OrbitApp {
                 .iter()
                 .map(|text| {
                     // Bound work per frame even for a pasted file.
+                    let text = crate::review_comments::format::preview(text);
                     let prefix: String = text.chars().take(512).collect();
                     queue_preview(&prefix)
                 })

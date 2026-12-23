@@ -149,7 +149,7 @@ impl OrbitApp {
         let Some(message) = transcript::ChatMessage::from_value(message) else {
             return;
         };
-        let text = message.text();
+        let text = self.take_back_prompts([message.text().as_str()]);
         self.input.update(cx, |input, cx| input.set_text(text, cx));
         for (index, image) in message.images.iter().enumerate() {
             self.push_attachment(Attachment::from_image(image, index), cx);

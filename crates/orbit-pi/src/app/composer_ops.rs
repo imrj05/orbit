@@ -255,17 +255,7 @@ impl OrbitApp {
     /// drops the draft instead of parking a blank one. Call before leaving a
     /// session for another.
     pub(super) fn save_composer_draft(&mut self, cx: &mut Context<Self>) {
-        self.drain_pasted_files(cx);
-        self.drain_pasted_images(cx);
-        self.drain_pasted_texts(cx);
-        let draft = ComposerDraft {
-            text: self.input.read(cx).text(),
-            attachments: std::mem::take(&mut self.attachments),
-            files: std::mem::take(&mut self.files),
-            pasted_texts: std::mem::take(&mut self.pasted_texts),
-            annotations: std::mem::take(&mut self.annotations),
-            review_drafts: std::mem::take(&mut self.review_drafts),
-        };
+        let draft = self.take_composer_draft(cx);
         let draft = (!draft.is_empty()).then_some(draft);
         match self
             .current_session_path
@@ -280,7 +270,26 @@ impl OrbitApp {
                     self.drafts.remove(&path);
                 }
             },
-            None => self.new_task_draft = draft,
+            // A session pi has not named yet has no slot of its own. An empty
+            // composer there must not wipe the page's draft.
+            None if draft.is_some() || self.composer_is_new_task => self.new_task_draft = draft,
+            None => {}
+        }
+    }
+
+    /// Everything unsent, leaving only the typed text on screen: the caller
+    /// replaces it.
+    pub(super) fn take_composer_draft(&mut self, cx: &mut Context<Self>) -> ComposerDraft {
+        self.drain_pasted_files(cx);
+        self.drain_pasted_images(cx);
+        self.drain_pasted_texts(cx);
+        ComposerDraft {
+            text: self.input.read(cx).text(),
+            attachments: std::mem::take(&mut self.attachments),
+            files: std::mem::take(&mut self.files),
+            pasted_texts: std::mem::take(&mut self.pasted_texts),
+            annotations: std::mem::take(&mut self.annotations),
+            review_drafts: std::mem::take(&mut self.review_drafts),
         }
     }
 
@@ -293,6 +302,15 @@ impl OrbitApp {
             Some(path) => self.drafts.remove(path),
             None => self.new_task_draft.take(),
         };
+        self.load_composer_draft(draft, cx);
+    }
+
+    /// Show `draft`, or an empty composer.
+    pub(super) fn load_composer_draft(
+        &mut self,
+        draft: Option<ComposerDraft>,
+        cx: &mut Context<Self>,
+    ) {
         match draft {
             Some(draft) => {
                 self.attachments = draft.attachments;
@@ -324,6 +342,21 @@ impl OrbitApp {
     pub(super) fn swap_to_new_task_draft(&mut self, cx: &mut Context<Self>) {
         self.save_composer_draft(cx);
         self.restore_composer_draft(None, cx);
+    }
+
+    /// The New Task page turned out to be a session after all (an SSH one being
+    /// resumed): put the page's draft back in its slot and load the session's.
+    /// Call before `current_session_path` changes. Without a `path` pi has yet
+    /// to name the session, so it starts with an empty composer.
+    pub(super) fn swap_to_session_draft(&mut self, path: Option<&Path>, cx: &mut Context<Self>) {
+        self.save_composer_draft(cx);
+        match path {
+            Some(path) => self.restore_composer_draft(Some(path), cx),
+            None => {
+                self.composer_is_new_task = false;
+                self.load_composer_draft(None, cx);
+            }
+        }
     }
 
     /// What the app-level composer chrome reads out of an edit: the send
