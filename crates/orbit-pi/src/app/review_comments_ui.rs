@@ -203,6 +203,36 @@ impl OrbitApp {
         }
     }
 
+    /// pi stands on another branch now: read which threads it has.
+    pub(super) fn review_branch_moved(&mut self) {
+        self.review_log.branch_moved();
+        self.sync_review_log();
+    }
+
+    /// Whether the log holds every thread the open branch has.
+    pub(super) fn review_log_is_current(&self) -> bool {
+        // One more read is wanted when the one under way may be too old.
+        self.review_log.is_read() && !self.review_sync.read_again
+    }
+
+    /// Whether a reply would be in no thread. A comment that waits in the queue
+    /// will have opened its thread by the time the reply arrives.
+    fn has_no_thread(&self, draft: &ReviewDraft) -> bool {
+        let DraftKind::Reply { thread } = &draft.kind else {
+            return false;
+        };
+        let mut threads = self.review_log.threads().iter();
+        self.review_log_is_current()
+            && !threads.any(|open| open.id == *thread)
+            && !self.queued_comments().any(|id| id == *thread)
+    }
+
+    /// The threads that comments waiting in the queue will open.
+    fn queued_comments(&self) -> impl Iterator<Item = String> + '_ {
+        let queued = self.queue.steering.iter().chain(&self.queue.follow_up);
+        comment_ids(queued.flat_map(|message| format::split(message).0))
+    }
+
     /// Read the threads of a session whose entries were not read yet.
     pub(super) fn read_new_review_log(&mut self) {
         if self.review_log.cursor().is_none() && self.review_sync.read.is_none() {
@@ -590,9 +620,10 @@ impl OrbitApp {
     }
 
     /// Check every comment a send of `text` would carry, the one still open in
-    /// Review included. Past a limit it says why, shows the comment that is in
-    /// the way and returns true.
-    pub(super) fn refuse_over_limit(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+    /// Review included. Past a limit, or with a reply to a thread this session
+    /// does not have, it says why, shows the comment that is in the way and
+    /// returns true.
+    pub(super) fn refuse_comments(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         let (recalled, _) = format::split(text.trim());
         let mut drafts = merge(recalled, self.review_drafts.clone());
         if let Some(emptied) = self.sidepane.read(cx).emptied_draft(cx) {
@@ -605,7 +636,12 @@ impl OrbitApp {
             }
         }
         let refused = drafts.iter().enumerate().find_map(|(ix, draft)| {
-            Some((draft_refusal(draft, &drafts[..ix])?, draft.id.clone()))
+            let lost = || {
+                self.has_no_thread(draft)
+                    .then(|| tr!("composer.review_thread_missing"))
+            };
+            let why = draft_refusal(draft, &drafts[..ix]).or_else(lost)?;
+            Some((why, draft.id.clone()))
         });
         let Some((message, id)) = refused else {
             return false;
@@ -692,14 +728,10 @@ impl OrbitApp {
     /// id would be ignored. A recalled one always was, whatever the log, which
     /// may not be read yet, says.
     pub(super) fn fold_review_drafts(&self, recalled: Vec<Block>, text: &str) -> String {
-        let queued = self.queue.steering.iter().chain(&self.queue.follow_up);
-        let sent = queued.flat_map(|message| format::split(message).0);
         let threads = self.review_log.threads().iter();
         let mut used: HashSet<String> = threads.map(|thread| thread.id.clone()).collect();
-        used.extend(sent.chain(recalled.clone()).filter_map(|block| match block {
-            Block::Comment { thread, .. } => Some(thread),
-            Block::Reply { .. } => None,
-        }));
+        used.extend(self.queued_comments());
+        used.extend(comment_ids(recalled.iter().cloned()));
         let mut drafts = merge(recalled, self.review_drafts.clone());
         for ix in 0..drafts.len() {
             if matches!(drafts[ix].kind, DraftKind::Comment(_)) && used.contains(&drafts[ix].id) {
@@ -894,6 +926,14 @@ impl OrbitApp {
             )
             .into_any_element()
     }
+}
+
+/// The threads these blocks open.
+fn comment_ids(blocks: impl Iterator<Item = Block>) -> impl Iterator<Item = String> {
+    blocks.filter_map(|block| match block {
+        Block::Comment { thread, .. } => Some(thread),
+        Block::Reply { .. } => None,
+    })
 }
 
 /// Why `draft` cannot join the `held` ones, for the person to read. Its body is

@@ -290,8 +290,9 @@ impl OrbitApp {
             return;
         }
         // Leaving a session, a dropped queue and a recalled prompt can all hold
-        // comments past a limit. Nothing is sent without them.
-        if self.refuse_over_limit(&text, cx) {
+        // comments past a limit, or replies to threads that are not here. Nothing
+        // is sent without them.
+        if self.refuse_comments(&text, cx) {
             return;
         }
         // A comment still open in Review goes along.

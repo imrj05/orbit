@@ -2547,6 +2547,26 @@ impl SidePane {
         row.into_any_element()
     }
 
+    /// Whether a row draws nothing itself and has no height.
+    fn is_empty_row(&self, index: usize, line: &review::Line) -> bool {
+        let header = matches!(
+            line.kind,
+            LineKind::FileHeader | LineKind::SectionHeader { .. }
+        );
+        // One file at a time: the host draws the file's header, so only its
+        // body lines paint, and they do so also when the file is collapsed.
+        match self.single_file.then_some(self.selected_file).flatten() {
+            Some(focused) if line.file_index != focused || header => return true,
+            // A collapsed file keeps its header and nothing else. The group
+            // divider stays even while every file beneath it is collapsed.
+            None if !header && self.collapsed_files.contains(&line.file_index) => return true,
+            _ => {}
+        }
+        // The paired deletion's row already draws this line; its own row
+        // collapses so the pair reads as one row.
+        self.split && self.split_pairing.secondary.get(index) == Some(&true)
+    }
+
     fn render_diff_line(
         &self,
         index: usize,
@@ -2562,23 +2582,14 @@ impl SidePane {
         if snapshot.files.get(line.file_index).is_none() {
             return div().into_any_element();
         }
-        let theme = *theme::get(cx);
-        // One file at a time: the host draws the file's header, so only its
-        // body lines paint; everything else collapses to nothing.
-        let focused = self.single_file.then_some(self.selected_file).flatten();
-        if let Some(focused) = focused {
-            if line.file_index != focused
-                || matches!(line.kind, LineKind::FileHeader | LineKind::SectionHeader { .. })
-            {
-                return div().h(px(0.)).into_any_element();
-            }
+        if self.is_empty_row(index, line) {
+            return div().h(px(0.)).into_any_element();
         }
+        let theme = *theme::get(cx);
         match &line.kind {
             LineKind::FileHeader => {
                 self.pinned_row(self.file_header_row(line.file_index, false, theme, cx))
             }
-            // The group divider stays put even while every file beneath it is
-            // collapsed, so it is handled before the collapse gate.
             LineKind::SectionHeader {
                 label,
                 icon,
@@ -2594,11 +2605,6 @@ impl SidePane {
                     .into_any_element(),
                 )
             }
-            // A collapsed file keeps its header and nothing else; the one
-            // file shown in single-file mode is always open.
-            _ if focused.is_none() && self.collapsed_files.contains(&line.file_index) => {
-                div().h(px(0.)).into_any_element()
-            }
             LineKind::Gap(gap) => self.render_gap(index, gap.clone(), theme, cx),
             LineKind::HunkHeader => {
                 render_hunk_header(&line.content, theme, self.wrap, self.single_file)
@@ -2611,17 +2617,6 @@ impl SidePane {
             LineKind::Context | LineKind::Addition | LineKind::Deletion => {
                 if !self.split {
                     return render_code_row(line, theme, self.wrap, self.single_file);
-                }
-                if self
-                    .split_pairing
-                    .secondary
-                    .get(index)
-                    .copied()
-                    .unwrap_or(false)
-                {
-                    // The paired deletion's row already draws this line; its
-                    // own row collapses so the pair reads as one row.
-                    return div().h(px(0.)).into_any_element();
                 }
                 let partner = self.split_pairing.partner.get(index).copied().flatten();
                 match (&line.kind, partner) {
@@ -6947,6 +6942,118 @@ mod tests {
             assert!(said.contains("Not in this view (3)"), "{source:?}");
             assert!(!said.contains("Outdated"), "{source:?}");
             assert!(drawn("review-thread-r000004", cx), "{source:?}");
+        }
+    }
+
+    /// Opening, leaving and saving a reply at the end of a long card moves none
+    /// of the text the reader has in front of them.
+    #[gpui::test]
+    fn a_reply_field_leaves_the_cards_text_in_place(cx: &mut gpui::TestAppContext) {
+        let (pane, asked, cx) = docked(cx);
+        long_diff(&pane, cx);
+        let content = pane.read_with(cx, |pane, _| {
+            pane.review.as_ref().unwrap().lines[100].content.clone()
+        });
+        let line: u32 = content.trim_start_matches("row ").parse().unwrap();
+        let long = "text\n\n".repeat(14);
+        let open = thread("r000001", anchor(Side::New, line, &[&content]), &[&long]);
+        give_threads(&pane, vec![open.clone()], cx);
+        cut_top_row(&pane, px(400.), cx);
+        let top = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("review-comment-r000001-0").expect("the comment").top()
+        };
+        let before = top(cx);
+        let view = pane.read_with(cx, |pane, _| pane.diff_list.viewport_bounds());
+        let left = on_row(&pane, 101, 0., cx).y - view.top();
+        assert!(left < view.size.height * 0.5, "mostly other rows are on show: {left:?}");
+        click("review-reply-r000001", cx);
+        assert_eq!(top(cx), before, "opened");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(field_text(&pane, cx), None);
+        assert_eq!(top(cx), before, "cancelled");
+        click("review-reply-r000001", cx);
+        cx.simulate_input("Still flickers.");
+        cx.simulate_keystrokes("secondary-enter");
+        cx.run_until_parked();
+        assert_eq!(top(cx), before, "saved");
+        let drafts = asked.borrow().saved.clone();
+        assert_eq!(drafts.len(), 1);
+        let view = |drafts| ReviewThreads {
+            threads: vec![open.clone()],
+            drafts,
+            ..Default::default()
+        };
+        give(&pane, view(drafts), cx);
+        assert!(drawn("review-draft-open-reply-r000001", cx));
+        assert_eq!(top(cx), before, "and the draft is there");
+
+        // What someone else changes still leaves the code below in place.
+        let seen = on_row(&pane, 101, 0., cx);
+        give(&pane, view(Vec::new()), cx);
+        assert_eq!(on_row(&pane, 101, 0., cx), seen);
+    }
+
+    /// A fold at the top of the diff brings in what is above it. Rows that draw
+    /// nothing are not laid out one by one to find that.
+    #[gpui::test]
+    fn a_fold_below_a_collapsed_file_measures_few_rows(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        cx.simulate_resize(gpui::size(px(900.), px(700.)));
+        let count = 5_000;
+        let long = "text\n\n".repeat(30);
+        let open = thread("r000001", at_path("src/b.rs", 1, &["b 1"]), &[&long]);
+        for split in [false, true] {
+            // Collapsed, or side by side with every addition in its pair's row.
+            let mut patch = format!(
+                "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n\
+                 @@ -1,{count} +1,{count} @@\n"
+            );
+            for marker in ["-old", "+new"] {
+                for n in 0..count {
+                    patch.push_str(&format!("{marker} {n}\n"));
+                }
+            }
+            patch.push_str(
+                "diff --git a/src/b.rs b/src/b.rs\n--- a/src/b.rs\n+++ b/src/b.rs\n@@ -0,0 +1,40 @@\n",
+            );
+            for n in 1..=40 {
+                patch.push_str(&format!("+b {n}\n"));
+            }
+            show(&pane, &patch, cx);
+            pane.update(cx, |pane, cx| {
+                pane.set_split(split, cx);
+                pane.collapsed_files.clear();
+                if !split {
+                    let first = pane.review.as_ref().unwrap().lines[0].file_index;
+                    pane.collapsed_files.insert(first);
+                }
+                pane.remeasure_diff_rows();
+            });
+            give_threads(&pane, vec![open.clone()], cx);
+            let row = line_of(&pane, "b 1", cx);
+            let mut scroll = |offset_in_item: Pixels| {
+                pane.update(cx, |pane, cx| {
+                    pane.diff_list.scroll_to(ListOffset { item_ix: row, offset_in_item });
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let bounds = |pane: &SidePane, _: &gpui::App| pane.diff_list.bounds_for_item(row);
+                pane.read_with(cx, bounds).expect("the row is drawn").size.height
+            };
+            let height = scroll(px(0.));
+            scroll(height - px(250.));
+            let seen = on_row(&pane, row + 1, 0., cx);
+            pane.read_with(cx, |pane, _| pane.comments.measured.set(0));
+            give_threads(&pane, vec![resolved(open.clone())], cx);
+            let measured = pane.read_with(cx, |pane, _| pane.comments.measured.get());
+            assert!((1..40).contains(&measured), "split {split}: {measured} rows");
+            if split {
+                let now = on_row(&pane, row + 1, 0., cx);
+                assert!((now.y - seen.y).abs() < px(0.5), "{seen:?} to {now:?}");
+            } else {
+                assert_eq!(scroll_top(&pane, cx).0, 0, "there is no more above");
+            }
         }
     }
 }

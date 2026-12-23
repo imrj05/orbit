@@ -559,6 +559,8 @@ fn a_refused_follow_up_gives_its_comments_back(cx: &mut gpui::TestAppContext) {
     let (app, cx) = window_app(cx);
     let pi = ReviewPi::start();
     pi.write("refuse", "no");
+    let answered = user_entry("u1", None, &commented("r3f9aa1", "Here."));
+    pi.store("entries", &[answered], Some("u1"));
     pi.open(&app, cx);
     app.update(cx, |app, cx| {
         app.busy = true;
@@ -566,7 +568,8 @@ fn a_refused_follow_up_gives_its_comments_back(cx: &mut gpui::TestAppContext) {
         assert!(app.save_review_draft(comment("r7k2mq4", 1..=2, "Races."), cx));
         assert!(app.save_review_draft(reply("r3f9aa1", "Flickers."), cx));
         app.submit_as("Fix these.".into(), SendMode::FollowUp, cx);
-        assert!(review_threads(app).is_empty(), "it shows in the queue");
+        let shown = [("r3f9aa1", vec!["Here."], false)];
+        assert_eq!(review_threads(app), shown, "it shows in the queue");
         assert_eq!(app.queue.follow_up.len(), 1);
         app.input
             .update(cx, |input, cx| input.set_text("typed since", cx));
@@ -1839,7 +1842,7 @@ fn an_emptied_draft_is_not_sent(cx: &mut gpui::TestAppContext) {
             assert!(app.keep_open_comment(cx));
             let id = app.review_drafts[0].id.clone();
             app.push_review_threads(cx);
-            app.sidepane.update(cx, |pane, cx| pane.empty_test_draft(&id, window, cx));
+            app.sidepane.update(cx, |pane, cx| pane.edit_test_draft(&id, "", window, cx));
             assert_eq!(app.review_drafts.len(), 1, "Escape would keep it");
             assert!(!app.send_has_payload(cx));
             app.submit_as(String::new(), SendMode::FollowUp, cx);
@@ -1995,4 +1998,115 @@ fn a_review_round_trip_survives_a_reload(cx: &mut gpui::TestAppContext) {
     pi.open(&app, cx);
     pump(&app, cx, |app| app.review_log.cursor() == Some("c1"));
     assert_eq!(pane(&app, cx), before);
+}
+
+/// After a move in the session tree, or with an old prompt recalled, a reply can
+/// be about a thread this session does not have. Sent, it would be in none.
+#[cfg(unix)]
+#[gpui::test]
+fn a_reply_to_no_thread_of_this_session_holds_the_send(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    app.update(cx, |app, cx| {
+        assert!(app.save_review_draft(comment("r000001", 9..=9, "New."), cx));
+        assert!(app.save_review_draft(reply("r3f9aa1", "Flickers."), cx));
+        app.input.update(cx, |input, cx| input.set_text("Fix it.", cx));
+        let toasts = app.toasts.len();
+        app.submit_as("Fix it.".into(), SendMode::FollowUp, cx);
+        assert!(!app.is_running(), "nothing goes out");
+        assert_eq!(ids(app), ["r000001", "reply-r3f9aa1"]);
+        assert_eq!(app.input.read(cx).text(), "Fix it.");
+        assert_eq!(app.toasts.len(), toasts + 1);
+        let notice = tr!("composer.review_thread_missing").to_string();
+        assert!(format!("{:?}", app.toasts).contains(&notice));
+        assert!(app.sidepane.read(cx).is_open(), "the reply is shown");
+    });
+    // There is no diff to read here, so it is under Not in this view.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.read_with(cx, |app, cx| {
+        app.sidepane.read(cx).current_test_thread() != Some("r3f9aa1")
+    }) {
+        assert!(Instant::now() < deadline, "the reply was never brought up");
+        std::thread::sleep(Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+    app.update(cx, |app, cx| {
+        // Recalled with the arrow keys, it is still text.
+        app.remove_review_draft("reply-r3f9aa1", cx);
+        app.submit_as(sent("Again."), SendMode::FollowUp, cx);
+        assert!(!app.is_running());
+        assert_eq!(ids(app), ["r000001"]);
+
+        // Without it, and with a reply to a thread that is here, all is sent.
+        assert!(app.save_review_draft(reply("r7k2mq4", "Still."), cx));
+        app.submit_as("Fix it.".into(), SendMode::FollowUp, cx);
+        assert!(app.is_running());
+        assert!(app.review_drafts.is_empty());
+    });
+    pump(&app, cx, |_| !pi.received("prompt").is_empty());
+    assert_eq!(pi.received("prompt").len(), 1);
+}
+
+/// The reply can be the one still open in Review.
+#[cfg(unix)]
+#[gpui::test]
+fn an_open_reply_to_no_thread_holds_the_send(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let _pi = open_thread(&app, cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.review_drafts.push(reply("r3f9aa1", "Flickers."));
+            app.push_review_threads(cx);
+            app.sidepane.update(cx, |pane, cx| {
+                pane.edit_test_draft("reply-r3f9aa1", "Still flickers.", window, cx)
+            });
+            app.submit_as("Fix it.".into(), SendMode::FollowUp, cx);
+            assert!(!app.is_running());
+            assert!(app.sidepane.read(cx).has_open_field(), "the text stays");
+        });
+    });
+}
+
+/// A session with nothing in it was read as well.
+#[cfg(unix)]
+#[gpui::test]
+fn a_reply_waits_in_an_empty_session_but_not_before_it_is_read(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let empty = ReviewPi::start();
+    empty.open(&app, cx);
+    app.update(cx, |app, cx| {
+        assert_eq!(app.review_log.cursor(), None);
+        assert!(app.save_review_draft(reply("r3f9aa1", "Flickers."), cx));
+        app.submit_as("Fix it.".into(), SendMode::FollowUp, cx);
+        assert!(!app.is_running(), "there is no such thread");
+    });
+
+    let held = ReviewPi::start();
+    held.write("hold", "");
+    held.adopt(&app, cx);
+    app.update(cx, |app, cx| {
+        app.submit_as("Fix it.".into(), SendMode::FollowUp, cx);
+        assert!(app.is_running(), "nobody knows yet");
+    });
+}
+
+/// pi moved to another branch: until that is read, the log is of the old one.
+#[cfg(unix)]
+#[gpui::test]
+fn after_a_tree_move_the_log_is_unread_until_it_is_read(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    pi.store("after-u1", &[], None);
+    app.update(cx, |app, _| {
+        assert!(app.review_log_is_current());
+        app.review_branch_moved();
+        assert!(!app.review_log_is_current());
+    });
+    pump(&app, cx, |app| app.review_sync_is_idle());
+    app.update(cx, |app, cx| {
+        assert!(review_threads(app).is_empty(), "the thread is on the other branch");
+        assert!(app.save_review_draft(reply("r7k2mq4", "Still."), cx));
+        app.submit_as(String::new(), SendMode::FollowUp, cx);
+        assert!(!app.is_running());
+    });
 }

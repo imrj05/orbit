@@ -74,6 +74,8 @@ pub(super) struct Comments {
     /// What shows under each list row, by the row that draws it.
     pub(super) rows: HashMap<usize, Vec<Item>>,
     pub(super) field: Option<Field>,
+    /// The draft the last field was saved as, until the app hands it back.
+    saved_field: Option<String>,
     /// The line under the pointer, which shows the + button.
     hover: Option<Spot>,
     /// Lines being picked with the pointer.
@@ -110,6 +112,9 @@ pub(super) struct Comments {
     narrow: Cell<bool>,
     /// The row at the top of the diff is about to change its height.
     regrow: Cell<Option<Regrow>>,
+    /// Rows laid out to settle the top row.
+    #[cfg(test)]
+    pub(super) measured: Cell<usize>,
     /// How tall what stands above the diff is, `None` for a new diff.
     above: Rc<Cell<Option<Pixels>>>,
     paths: Paths,
@@ -148,8 +153,7 @@ struct Regrow {
     /// How much of it was scrolled off, and how much was left.
     hidden: Pixels,
     left: Pixels,
-    /// What stands below it is to stay where it is: always, only if the row
-    /// gets shorter, or never.
+    /// When what stands below it, not its own text, is to stay where it is.
     keep_below: KeepBelow,
 }
 
@@ -160,8 +164,22 @@ enum KeepBelow {
     /// The reader is in the row, whose text stays while there is more of it.
     /// When some goes, as in a fold, what is below is what can be kept.
     IfShorter,
+    /// The reader's own comment field came or went, at the end of the text they
+    /// are in. That stays unless none of it is left.
+    IfGone,
     /// The reader changed the row, or sees nothing below it.
     Never,
+}
+
+/// Who changed what stands under a row.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Change {
+    /// The reader folded or opened something in it.
+    Reader,
+    /// The reader's comment field opened or closed, or became a draft.
+    Field,
+    /// The diff, the session or the agent.
+    Other,
 }
 
 /// A list row to bring into view.
@@ -189,6 +207,7 @@ impl Regrow {
         let keep_below = match self.keep_below {
             KeepBelow::Always => true,
             KeepBelow::IfShorter => shorter,
+            KeepBelow::IfGone => height <= self.hidden,
             KeepBelow::Never => false,
         };
         let mut offset_in_item = if keep_below {
@@ -385,6 +404,7 @@ impl Comments {
             view: Rc::default(),
             rows: HashMap::new(),
             field: None,
+            saved_field: None,
             hover: None,
             drag: None,
             cursor: None,
@@ -417,6 +437,8 @@ impl Comments {
             },
             narrow: Cell::new(false),
             regrow: Cell::new(None),
+            #[cfg(test)]
+            measured: Cell::new(0),
             above: Rc::default(),
             paths: Paths::Listed,
             prefix: None,
@@ -471,8 +493,11 @@ impl Comments {
                         DraftKind::Comment(anchor) => {
                             Some((Item::Draft(ix), &*draft.id, Some(anchor)))
                         }
-                        DraftKind::Reply { thread } => (!ids.contains(&**thread))
-                            .then_some((Item::Draft(ix), &*draft.id, None)),
+                        DraftKind::Reply { thread } => (!ids.contains(&**thread)).then_some((
+                            Item::Draft(ix),
+                            &*draft.id,
+                            None,
+                        )),
                     }),
             )
             .chain(field.map(|field| (Item::Field, &*field.id, self.anchor_of(&field.kind))))
@@ -536,6 +561,19 @@ impl SidePane {
                 self.comments.unfolded.remove(&thread.id);
             }
         }
+        // Saving a reply is one act, though the draft comes back from the app.
+        let saved = self.comments.saved_field.take();
+        let before = &self.comments.view;
+        let others = |view: &ReviewThreads| -> Vec<ReviewDraft> {
+            let drafts = view.drafts.iter();
+            let others = drafts.filter(|draft| Some(&draft.id) != saved.as_ref());
+            others.cloned().collect()
+        };
+        let own = saved.is_some()
+            && before.session == view.session
+            && before.threads == view.threads
+            && others(before) == others(&view);
+        let change = if own { Change::Field } else { Change::Other };
         self.comments.view = view;
         let open = |thread: &&Thread| !thread.resolved;
         self.comments.open_threads = self.comments.view.threads.iter().filter(open).count();
@@ -551,7 +589,7 @@ impl SidePane {
                 field.saved = None;
             }
         }
-        self.place_comments();
+        self.place_comments_after(change);
         cx.notify();
     }
 
@@ -600,10 +638,13 @@ impl SidePane {
             return true;
         }
         let thread = thread_of(id);
-        let resolved = self.comments.thread(thread).is_some_and(|open| open.resolved);
+        let resolved = self
+            .comments
+            .thread(thread)
+            .is_some_and(|open| open.resolved);
         if let Some(row) = self.row_of(id) {
             if resolved && self.comments.unfolded.insert(thread.to_string()) {
-                self.remeasure_rows([row], false);
+                self.remeasure_rows([row], Change::Reader);
             }
             self.show_row(row, Some(thread.to_string()));
         } else if loading {
@@ -620,7 +661,7 @@ impl SidePane {
         for id in before.iter().map(String::as_str).chain([thread]) {
             // The list has to know which row the keyboard may be in.
             if let Some(row) = self.row_of(id) {
-                self.remeasure_rows([row], false);
+                self.remeasure_rows([row], Change::Reader);
             }
         }
         self.comments.spoken = self.comments.words_for(thread);
@@ -653,6 +694,10 @@ impl SidePane {
     /// Work out where every thread, draft and the open field stand. Reads the
     /// whole diff, so only after the diff, the layout or what is placed changed.
     pub(super) fn place_comments(&mut self) {
+        self.place_comments_after(Change::Other);
+    }
+
+    fn place_comments_after(&mut self, change: Change) {
         if self.embedded {
             return;
         }
@@ -740,15 +785,13 @@ impl SidePane {
         self.comments.set_away(away);
         let mut changed: Vec<usize> = before.into_keys().collect();
         changed.extend(self.comments.rows.keys());
-        self.remeasure_rows(changed, true);
+        self.remeasure_rows(changed, change);
     }
 
     /// Measure these list rows again, where the reader is. The rows of the field
     /// and of the current thread are also told to the list, which then keeps
-    /// drawing them out of sight while they have the keyboard. `below` is for
-    /// changes that are not the reader's own to a row: what stands below it is
-    /// not to move.
-    pub(super) fn remeasure_rows(&self, rows: impl IntoIterator<Item = usize>, below: bool) {
+    /// drawing them out of sight while they have the keyboard.
+    pub(super) fn remeasure_rows(&self, rows: impl IntoIterator<Item = usize>, change: Change) {
         let comments = &self.comments;
         let field = comments.field.as_ref();
         let field_row = field.and_then(|field| field.spot).map(|spot| spot.row);
@@ -759,7 +802,7 @@ impl SidePane {
                 continue;
             }
             if row == top.item_ix && top.offset_in_item > px(0.) {
-                self.note_top_row(top, below);
+                self.note_top_row(top, change);
             }
             let focus = match field.filter(|_| field_row == Some(row)) {
                 Some(field) => Some(field.focus.clone()),
@@ -772,16 +815,16 @@ impl SidePane {
 
     /// Remember what the reader sees of the top row, unless its height is gone
     /// already.
-    fn note_top_row(&self, top: ListOffset, below: bool) {
+    fn note_top_row(&self, top: ListOffset, change: Change) {
         let view = self.diff_list.viewport_bounds();
         if let Some(bounds) = self.diff_list.bounds_for_item(top.item_ix) {
             let left = bounds.bottom() - view.top();
-            let keep_below = if !below || left >= view.size.height {
-                KeepBelow::Never
-            } else if left < view.size.height * 0.5 {
-                KeepBelow::Always
-            } else {
-                KeepBelow::IfShorter
+            let keep_below = match change {
+                Change::Reader => KeepBelow::Never,
+                Change::Field => KeepBelow::IfGone,
+                Change::Other if left >= view.size.height => KeepBelow::Never,
+                Change::Other if left < view.size.height * 0.5 => KeepBelow::Always,
+                Change::Other => KeepBelow::IfShorter,
             };
             self.comments.regrow.set(Some(Regrow {
                 row: top.item_ix,
@@ -814,6 +857,14 @@ impl SidePane {
                     let width = list.viewport_bounds().size.width;
                     let space = gpui::size(width.into(), gpui::AvailableSpace::MinContent);
                     regrow.settle(&list, |ix| {
+                        if pane.read(cx).has_no_height(ix) {
+                            return px(0.);
+                        }
+                        #[cfg(test)]
+                        {
+                            let measured = &pane.read(cx).comments.measured;
+                            measured.set(measured.get() + 1);
+                        }
                         let mut row = pane.update(cx, |pane, cx| {
                             let row = pane.render_diff_line(ix, current_file, cx);
                             pane.with_comments(ix, row, window, cx)
@@ -828,11 +879,22 @@ impl SidePane {
         )
     }
 
+    /// Known without laying the row out: there can be thousands of these in a
+    /// row, as in a collapsed file. A comment field stays in sight even there.
+    fn has_no_height(&self, row: usize) -> bool {
+        let line = self
+            .review
+            .as_ref()
+            .and_then(|review| review.lines.get(row));
+        line.is_some_and(|line| self.is_empty_row(row, line))
+            && !self.comments.rows.contains_key(&row)
+    }
+
     /// Tell a list that was reset which row holds the field.
     pub(super) fn restore_field_row(&self) {
         let field = self.comments.field.as_ref();
         let row = field.and_then(|field| field.spot).map(|spot| spot.row);
-        self.remeasure_rows(row, false);
+        self.remeasure_rows(row, Change::Reader);
     }
 
     /// The row that draws a line in the current layout.
@@ -1175,7 +1237,7 @@ impl SidePane {
             spot: None,
             return_focus: before,
         });
-        self.place_comments();
+        self.place_comments_after(Change::Field);
         let field = self.comments.field.as_ref();
         self.comments.follow = field.and_then(|field| {
             let row = field.spot?.row;
@@ -1191,7 +1253,7 @@ impl SidePane {
     /// Drop the field, whatever it holds. Returns what had the keyboard before.
     fn close_field(&mut self, cx: &mut Context<Self>) -> Option<FocusHandle> {
         let field = self.comments.field.take()?;
-        self.place_comments();
+        self.place_comments_after(Change::Field);
         cx.notify();
         field.return_focus
     }
@@ -1210,6 +1272,7 @@ impl SidePane {
                 self.notice(message, cx);
                 return false;
             }
+            self.comments.saved_field = Some(draft.id.clone());
             cx.emit(ReviewCommentEvent::Save(draft));
         }
         self.close_field(cx);
@@ -1515,7 +1578,13 @@ impl SidePane {
         let top = self.diff_list.logical_scroll_top().item_ix;
         let below = placed.partition_point(|(row, _)| *row < top);
         let mut stops: Vec<usize> = placed.into_iter().map(|(_, ix)| ix).collect();
-        stops.extend(comments.away.items.iter().filter_map(|(item, _)| open(item)));
+        stops.extend(
+            comments
+                .away
+                .items
+                .iter()
+                .filter_map(|(item, _)| open(item)),
+        );
         if stops.is_empty() {
             return;
         }
@@ -1648,9 +1717,7 @@ impl SidePane {
                 .child(announcer(
                     "review-line-status",
                     match cursor {
-                        Some(cursor) if self.comments.spoken.is_empty() => {
-                            self.cursor_text(cursor)
-                        }
+                        Some(cursor) if self.comments.spoken.is_empty() => self.cursor_text(cursor),
                         _ => self.comments.spoken.clone(),
                     },
                 ))
@@ -1831,17 +1898,23 @@ impl SidePane {
             .update(cx, |input, cx| input.set_text(text, cx));
     }
 
-    /// Open a draft and delete its text.
-    pub(crate) fn empty_test_draft(
+    /// Open a draft and replace its text.
+    pub(crate) fn edit_test_draft(
         &mut self,
         id: &str,
+        text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.edit_draft(id, window, cx);
         let field = self.comments.field.as_ref().expect("the field opened");
         let input = field.input.clone();
-        input.update(cx, |input, cx| input.set_text("", cx));
+        input.update(cx, |input, cx| input.set_text(text, cx));
+    }
+
+    /// The thread the reader was brought to last.
+    pub(crate) fn current_test_thread(&self) -> Option<&str> {
+        self.comments.current.as_deref()
     }
 
     pub(crate) fn has_open_field(&self) -> bool {

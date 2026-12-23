@@ -80,6 +80,8 @@ pub(crate) struct ReviewLog {
     index: HashMap<String, usize>,
     cursor: Option<String>,
     leaf: Option<String>,
+    /// The open branch was read, so a thread that is not here is not on it.
+    read: bool,
     /// The tool calls whose results are stored.
     stored_calls: HashSet<String>,
     live: Vec<Live>,
@@ -130,6 +132,16 @@ impl ReviewLog {
         self.cursor.as_deref()
     }
 
+    /// Whether the open branch was read: until then a thread may be missing.
+    pub fn is_read(&self) -> bool {
+        self.read
+    }
+
+    /// The session stands on another branch, which the next read tells.
+    pub fn branch_moved(&mut self) {
+        self.read = false;
+    }
+
     /// Take the entries newer than [`Self::cursor`] and the leaf the session
     /// stands on. True when the threads changed.
     pub fn extend(&mut self, entries: &[Value], leaf: Option<&str>) -> bool {
@@ -161,6 +173,7 @@ impl ReviewLog {
             self.nodes.push(Node { parent, records });
         }
         self.leaf = leaf.map(str::to_string);
+        self.read = true;
         self.live.retain(|live| live.wait != Wait::LastRead);
         self.refold()
     }

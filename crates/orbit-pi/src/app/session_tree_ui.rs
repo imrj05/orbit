@@ -130,7 +130,7 @@ impl OrbitApp {
             return;
         };
         if success {
-            self.sync_review_log();
+            self.review_branch_moved();
         }
         if !success || self.is_running() {
             return;

@@ -258,7 +258,7 @@ impl SidePane {
     /// A thread's card changed its height where it stands.
     fn remeasure_thread(&self, id: &str) {
         match (self.row_of(id), self.comments.away_at(id)) {
-            (Some(row), _) => self.remeasure_rows([row], false),
+            (Some(row), _) => self.remeasure_rows([row], Change::Reader),
             (None, Some(at)) => self.comments.remeasure_away(at),
             (None, None) => {}
         }
