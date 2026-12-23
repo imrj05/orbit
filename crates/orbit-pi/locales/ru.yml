@@ -3635,3 +3635,5 @@ transcript.review_resolve_failed: "Не удалось пометить решё
 transcript.review_reopened: "Открыто снова: %{place}"
 transcript.review_reopening: "Повторное открытие: %{place}"
 transcript.review_reopen_failed: "Не удалось открыть снова"
+transcript.review_read_action: "Комментарии ревью"
+transcript.review_comment_action: "Комментировать"

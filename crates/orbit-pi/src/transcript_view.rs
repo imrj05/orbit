@@ -11079,6 +11079,45 @@ pub(crate) fn render_markdown_document(
     id_namespace: u64,
     theme: Theme,
 ) -> impl IntoElement + use<> {
+    render_document(text, LineBreaks::Markdown, ix, id_namespace, theme)
+}
+
+/// [`render_markdown_document`] for a review comment. What a person `typed`
+/// keeps its line breaks, as their messages do in the transcript. The buttons
+/// in it scroll into view when the keyboard reaches them, `covered` below the
+/// top of their list.
+pub(crate) fn render_review_comment(
+    text: &str,
+    typed: bool,
+    covered: Pixels,
+    ix: usize,
+    id_namespace: u64,
+    theme: Theme,
+) -> impl IntoElement + use<> {
+    let breaks = if typed {
+        LineBreaks::Typed
+    } else {
+        LineBreaks::Markdown
+    };
+    let before = REVEAL_COPY.replace(Some(covered));
+    let document = render_document(text, breaks, ix, id_namespace, theme);
+    REVEAL_COPY.set(before);
+    document
+}
+
+thread_local! {
+    /// Set while a review comment is built: how much of the top of its list is
+    /// covered. Its copy buttons then scroll into view for the keyboard.
+    static REVEAL_COPY: Cell<Option<Pixels>> = const { Cell::new(None) };
+}
+
+fn render_document(
+    text: &str,
+    breaks: LineBreaks,
+    ix: usize,
+    id_namespace: u64,
+    theme: Theme,
+) -> impl IntoElement + use<> {
     let copied: CopiedSections = Rc::new(RefCell::new(HashMap::new()));
     let expanded: ExpandedBlocks = Rc::new(RefCell::new(HashSet::new()));
     // Not collapsible: the page has no persistent fold state for a document
@@ -11086,7 +11125,7 @@ pub(crate) fn render_markdown_document(
     // a broken affordance.
     render_prose(
         text,
-        LineBreaks::Markdown,
+        breaks,
         ix,
         id_namespace,
         theme,
@@ -11906,8 +11945,9 @@ fn code_copy_button(
         .borrow()
         .get(&(ix, block_key, CODE_COPY_SECTION))
         .is_some_and(|at| at.elapsed() < COPY_FEEDBACK);
-    IconButton::glyph(
-        ElementId::NamedInteger("copy-code".into(), (ix as u64) << 32 | block_key as u64),
+    let id = (ix as u64) << 32 | block_key as u64;
+    let button = IconButton::glyph(
+        ElementId::NamedInteger("copy-code".into(), id),
         copy_confirm_icon(
             format!("code-copy-confirm-{ix}-{block_key}"),
             copied,
@@ -11923,8 +11963,17 @@ fn code_copy_button(
             .borrow_mut()
             .insert((ix, block_key, CODE_COPY_SECTION), Instant::now());
         cx.refresh_windows();
-    })
-    .into_any_element()
+    });
+    match REVEAL_COPY.get() {
+        Some(covered) => crate::ui::list::RevealOnFocus::new(
+            ElementId::NamedInteger("copy-code-reveal".into(), id),
+            button.tab_index(0),
+        )
+        .below(covered)
+        .ringed()
+        .into_any_element(),
+        None => button.into_any_element(),
+    }
 }
 
 /// One code block's body: syntax-highlighted monospace lines that scroll
@@ -20588,7 +20637,7 @@ mod tests {
             .iter()
             .map(|(name, args, details, state, _)| {
                 let tool = review_call(name, args.clone(), details.clone(), *state);
-                review_rows::spoken(&tool, Some(&links)).expect("a row")
+                review_rows::spoken(&tool, *state == Running, Some(&links)).expect("a row")
             })
             .collect();
         assert_eq!(labels, cases.clone().map(|case| case.4));
@@ -20641,5 +20690,30 @@ mod tests {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
         });
         assert_eq!(opened.borrow().len(), 2, "the keyboard reaches it");
+    }
+
+    /// Only the turn's newest call can be running. One without a result that is
+    /// not says what it was for, not that it is going on.
+    #[gpui::test]
+    fn an_unfinished_review_call_does_not_go_on(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        let args = || json!({"thread": "r7k2mq4", "body": "Fixed."});
+        let calls = [
+            ("review_reply", args()),
+            ("review_resolve", args()),
+            ("review_comment", json!({"path": "src/room.rs", "line": 7, "body": "Hm."})),
+            ("review_comments", json!({})),
+            ("review_reply", args()),
+        ];
+        let tools = calls.map(|(name, args)| review_call(name, args, Value::Null, CallState::Running));
+        let links = review_links(&Rc::default());
+        let (tree, _) = review_rows_window(tools.into(), Some(links), cx);
+        assert_eq!(tree.matches("Replying on src/move.rs:42").count(), 1, "the newest");
+        for text in ["Resolving", "Commenting", "Reading"] {
+            assert!(!tree.contains(text), "{text}");
+        }
+        for text in ["Reply ", "Resolve ", "Comment ", "Review comments"] {
+            assert!(tree.contains(text), "{text}");
+        }
     }
 }

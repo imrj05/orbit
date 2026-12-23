@@ -1394,6 +1394,33 @@ pub static BINDINGS: &[Binding] = &[
         context: Some("ReviewDiffTree"),
         id: CommandId::ReviewThreadPrev,
     },
+    // On a thread's own controls, never around its text field: Enter and Space
+    // press what has the keyboard.
+    Binding {
+        chord: "down",
+        context: Some("ReviewThread"),
+        id: CommandId::ReviewTreeNext,
+    },
+    Binding {
+        chord: "up",
+        context: Some("ReviewThread"),
+        id: CommandId::ReviewTreePrev,
+    },
+    Binding {
+        chord: "t",
+        context: Some("ReviewThread"),
+        id: CommandId::ReviewThreadNext,
+    },
+    Binding {
+        chord: "shift-t",
+        context: Some("ReviewThread"),
+        id: CommandId::ReviewThreadPrev,
+    },
+    Binding {
+        chord: "escape",
+        context: Some("ReviewThread"),
+        id: CommandId::ReviewClose,
+    },
     Binding {
         chord: "escape",
         context: Some("ReviewDiffTree"),

@@ -38,7 +38,10 @@ pub(crate) struct ReviewThreads {
     pub state_off: Option<StateOff>,
     /// Threads pi has yet to store, whose state cannot be set until then.
     pub unstored: HashSet<String>,
-    /// Another number is another session: what the reader opened is forgotten.
+    /// [`ReviewLog::session`]: with another number, what the reader opened is
+    /// forgotten.
+    ///
+    /// [`ReviewLog::session`]: crate::review_comments::log::ReviewLog::session
     pub session: u64,
 }
 
@@ -90,7 +93,11 @@ pub(super) struct Comments {
     /// The thread or draft the reader was brought to last, which is marked.
     /// `t` goes on from it.
     pub(super) current: Option<String>,
-    /// Said to screen readers when `current` changes.
+    /// Holds the keyboard for the card of `current`, when it got there from
+    /// inside the threads.
+    pub(super) card_focus: FocusHandle,
+    /// Said to screen readers when `current` changes, until the line cursor
+    /// moves.
     spoken: String,
     /// Open threads in the session.
     pub(super) open_threads: usize,
@@ -101,6 +108,8 @@ pub(super) struct Comments {
     away: Away,
     /// The diff is narrow, as of the last draw.
     narrow: Cell<bool>,
+    /// The row at the top of the diff is about to change its height.
+    regrow: Cell<Option<Regrow>>,
     /// How tall what stands above the diff is, `None` for a new diff.
     above: Rc<Cell<Option<Pixels>>>,
     paths: Paths,
@@ -120,8 +129,28 @@ struct Away {
     height: Option<Pixels>,
     /// The entry of the thread the open field answers in.
     field_at: Option<usize>,
+    /// The entry the arrow keys are at. Its row is the list's one tab stop.
+    cursor: Cell<usize>,
+    /// The keyboard is on that row, or on the section's own.
+    focus: FocusHandle,
+    header_focus: FocusHandle,
+    /// Around all of the cursor's entry: while the keyboard is in it, the list
+    /// draws it even out of sight.
+    holder: FocusHandle,
     /// An entry whose end is to be brought into view.
     follow: Option<usize>,
+}
+
+/// The partly hidden row at the top of the diff, before it is measured again.
+#[derive(Clone, Copy)]
+struct Regrow {
+    row: usize,
+    /// How much of it was scrolled off, and how much was left.
+    hidden: Pixels,
+    left: Pixels,
+    /// What the reader sees is mostly below it, and stays where it is. Else
+    /// they are in the row, and that stays.
+    below: bool,
 }
 
 /// A list row to bring into view.
@@ -131,6 +160,33 @@ struct Follow {
     jumps: u8,
     /// The card in it that matters, when the row is taller than the pane.
     card: Option<String>,
+}
+
+impl Regrow {
+    fn settle(self, list: &ListState, height: Pixels) {
+        let top = list.logical_scroll_top();
+        if top.item_ix != self.row {
+            // The list was sent elsewhere meanwhile.
+            return;
+        }
+        // What stands above the diff may have moved it already.
+        let moved = top.offset_in_item - self.hidden;
+        let offset = if self.below {
+            height - self.left + moved
+        } else if top.offset_in_item < height {
+            top.offset_in_item
+        } else {
+            px(0.)
+        };
+        list.scroll_to(ListOffset {
+            item_ix: self.row,
+            offset_in_item: offset.max(px(0.)),
+        });
+        if offset < px(0.) {
+            // Shorter now than what was left of it: rows above it come in.
+            list.scroll_by(offset);
+        }
+    }
 }
 
 impl Follow {
@@ -316,6 +372,7 @@ impl Comments {
             follow: None,
             card_bounds: Rc::default(),
             current: None,
+            card_focus: cx.focus_handle(),
             spoken: String::new(),
             open_threads: 0,
             unfolded: HashSet::new(),
@@ -329,9 +386,14 @@ impl Comments {
                 list: ListState::new(0, ListAlignment::Top, px(1_000.)),
                 height: None,
                 field_at: None,
+                cursor: Cell::new(0),
+                focus: cx.focus_handle().tab_stop(true),
+                header_focus: cx.focus_handle().tab_stop(true),
+                holder: cx.focus_handle(),
                 follow: None,
             },
             narrow: Cell::new(false),
+            regrow: Cell::new(None),
             above: Rc::default(),
             paths: Paths::Listed,
             prefix: None,
@@ -404,6 +466,7 @@ impl Comments {
         self.away.items.clear();
         self.away.field_at = None;
         self.away.list.reset(0);
+        self.regrow.set(None);
         self.above.set(None);
         if let Some(field) = &mut self.field {
             field.spot = None;
@@ -437,6 +500,18 @@ impl SidePane {
             comments.whole_code.clear();
             comments.away.open = false;
             comments.away.shown.clear();
+        }
+        // A thread folds when it is resolved, however it was opened before.
+        let before = &self.comments.view.threads;
+        let was_open: HashSet<&str> = before
+            .iter()
+            .filter(|thread| !thread.resolved)
+            .map(|thread| &*thread.id)
+            .collect();
+        for thread in view.threads.iter().filter(|thread| thread.resolved) {
+            if was_open.contains(&*thread.id) {
+                self.comments.unfolded.remove(&thread.id);
+            }
         }
         self.comments.view = view;
         let open = |thread: &&Thread| !thread.resolved;
@@ -505,7 +580,7 @@ impl SidePane {
         let resolved = self.comments.thread(thread).is_some_and(|open| open.resolved);
         if let Some(row) = self.row_of(id) {
             if resolved && self.comments.unfolded.insert(thread.to_string()) {
-                self.remeasure_rows([row]);
+                self.remeasure_rows([row], false);
             }
             self.show_row(row, Some(thread.to_string()));
         } else if loading {
@@ -518,7 +593,13 @@ impl SidePane {
             };
             self.show_away(at);
         }
-        self.comments.current = Some(thread.to_string());
+        let before = self.comments.current.replace(thread.to_string());
+        for id in before.iter().map(String::as_str).chain([thread]) {
+            // The list has to know which row the keyboard may be in.
+            if let Some(row) = self.row_of(id) {
+                self.remeasure_rows([row], false);
+            }
+        }
         self.comments.spoken = self.comments.words_for(thread);
         cx.notify();
         true
@@ -636,32 +717,91 @@ impl SidePane {
         self.comments.set_away(away);
         let mut changed: Vec<usize> = before.into_keys().collect();
         changed.extend(self.comments.rows.keys());
-        self.remeasure_rows(changed);
+        self.remeasure_rows(changed, true);
     }
 
-    /// Measure these list rows again, where the reader is. The field's row is
-    /// also told to the list, which then keeps drawing it out of sight while it
-    /// has the keyboard.
-    pub(super) fn remeasure_rows(&self, rows: impl IntoIterator<Item = usize>) {
-        let field = self.comments.field.as_ref();
+    /// Measure these list rows again, where the reader is. The rows of the field
+    /// and of the current thread are also told to the list, which then keeps
+    /// drawing them out of sight while they have the keyboard. `below` is for
+    /// changes that are not the reader's own to a row: what stands below it is
+    /// not to move.
+    pub(super) fn remeasure_rows(&self, rows: impl IntoIterator<Item = usize>, below: bool) {
+        let comments = &self.comments;
+        let field = comments.field.as_ref();
         let field_row = field.and_then(|field| field.spot).map(|spot| spot.row);
+        let current_row = comments.current.as_ref().and_then(|id| self.row_of(id));
         let top = self.diff_list.logical_scroll_top();
         for row in rows {
             if row >= self.diff_list.item_count() {
                 continue;
             }
-            let focus = field
-                .filter(|_| field_row == Some(row))
-                .map(|field| field.focus.clone());
+            if row == top.item_ix && top.offset_in_item > px(0.) {
+                self.note_top_row(top, below);
+            }
+            let focus = match field.filter(|_| field_row == Some(row)) {
+                Some(field) => Some(field.focus.clone()),
+                None => (current_row == Some(row)).then(|| comments.card_focus.clone()),
+            };
             self.diff_list.splice_focusable(row..row + 1, [focus]);
         }
         self.diff_list.scroll_to(top);
     }
 
+    /// Remember what the reader sees of the top row, unless its height is gone
+    /// already.
+    fn note_top_row(&self, top: ListOffset, below: bool) {
+        let view = self.diff_list.viewport_bounds();
+        if let Some(bounds) = self.diff_list.bounds_for_item(top.item_ix) {
+            let left = bounds.bottom() - view.top();
+            self.comments.regrow.set(Some(Regrow {
+                row: top.item_ix,
+                hidden: top.offset_in_item,
+                left,
+                below: below && left < view.size.height * 0.5,
+            }));
+        }
+    }
+
+    /// Measures the top row anew just before the diff is laid out, and scrolls
+    /// so that what the reader saw stays where it is.
+    pub(super) fn settle_top_row(
+        &self,
+        current_file: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        self.comments.regrow.get()?;
+        let pane = cx.weak_entity();
+        Some(
+            gpui::canvas(
+                move |_, window, cx| {
+                    let Some(pane) = pane.upgrade() else {
+                        return;
+                    };
+                    let Some(regrow) = pane.read(cx).comments.regrow.take() else {
+                        return;
+                    };
+                    let (list, mut row) = pane.update(cx, |pane, cx| {
+                        let row = pane.render_diff_line(regrow.row, current_file, cx);
+                        let row = pane.with_comments(regrow.row, row, window, cx);
+                        (pane.diff_list.clone(), row)
+                    });
+                    let width = list.viewport_bounds().size.width;
+                    let space = gpui::size(width.into(), gpui::AvailableSpace::MinContent);
+                    let height = row.layout_as_root(space, window, cx).height;
+                    regrow.settle(&list, height);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0(),
+        )
+    }
+
     /// Tell a list that was reset which row holds the field.
     pub(super) fn restore_field_row(&self) {
         let field = self.comments.field.as_ref();
-        self.remeasure_rows(field.and_then(|field| field.spot).map(|spot| spot.row));
+        let row = field.and_then(|field| field.spot).map(|spot| spot.row);
+        self.remeasure_rows(row, false);
     }
 
     /// The row that draws a line in the current layout.
@@ -794,23 +934,23 @@ impl SidePane {
     }
 
     /// The field's lines may be gone from the diff. In another source it
-    /// becomes a draft; after a reload it stays open, above the diff.
+    /// becomes a draft; after a reload it stays open, whatever it holds.
     fn settle_field(&mut self, cx: &mut Context<Self>) {
         if self.review.is_none() || matches!(self.comments.paths, Paths::Waiting(_)) {
             return;
         }
         let source = self.source;
-        let worth_keeping = self.open_draft(cx).is_some();
-        // A reply can stand outside the diff with its thread.
-        let has_place = self.comments.field_is_away();
         let Some(field) = &mut self.comments.field else {
             return;
         };
-        if field.spot.is_some() || (has_place && field.source == source) {
-            field.source = source;
-        } else if field.source != source || !worth_keeping {
-            // Refused, it stays here, and later reloads need not ask again.
-            field.source = source;
+        // Last Turn goes on to the next turn by itself.
+        let same = match (field.source, source) {
+            (Source::LastTurn { .. }, Source::LastTurn { .. }) => true,
+            (before, now) => before == now,
+        };
+        // Refused, it stays here, and later reloads need not ask again.
+        field.source = source;
+        if field.spot.is_none() && !same {
             self.stow_field(cx);
         }
     }
@@ -1282,6 +1422,7 @@ impl SidePane {
 
     /// Put the cursor on the first line from `start` on.
     fn cursor_to(&mut self, start: usize) {
+        self.comments.spoken.clear();
         if let Some(spot) = self.next_spot(start, 1) {
             self.comments.cursor = Some(Picked {
                 from: spot.line,
@@ -1319,6 +1460,7 @@ impl SidePane {
             })
         };
         if let Some(cursor) = moved {
+            self.comments.spoken.clear();
             self.comments.cursor = Some(cursor);
             self.bring_into_view(Follow::new(self.drawn_at(cursor.to), None));
             cx.notify();
@@ -1475,8 +1617,10 @@ impl SidePane {
                 .child(announcer(
                     "review-line-status",
                     match cursor {
-                        Some(cursor) => self.cursor_text(cursor),
-                        None => self.comments.spoken.clone(),
+                        Some(cursor) if self.comments.spoken.is_empty() => {
+                            self.cursor_text(cursor)
+                        }
+                        _ => self.comments.spoken.clone(),
                     },
                 ))
                 .into_any_element(),
@@ -1611,6 +1755,17 @@ impl SidePane {
             }
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+impl Comments {
+    /// As a wheel does, without the reader's keyboard.
+    pub(super) fn scroll_away_to_end(&self) {
+        self.away.list.scroll_to(ListOffset {
+            item_ix: self.away.items.len() - 1,
+            offset_in_item: px(0.),
+        });
     }
 }
 

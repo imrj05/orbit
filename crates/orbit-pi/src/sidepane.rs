@@ -2284,6 +2284,7 @@ impl SidePane {
             .relative()
             .overflow_hidden();
         self.watch_pointer(diff, cx)
+            .children(self.settle_top_row(current_file, cx))
             .child(rows)
             .children(self.follow_after_draw(cx))
             .children(sticky)
@@ -6491,6 +6492,297 @@ mod tests {
         give_threads(&pane, threads, cx);
         for selector in ["review-thread-r000001", "review-away", "review-open-threads"] {
             assert!(!drawn(selector, cx), "{selector}");
+        }
+    }
+
+    /// Put row 100 at the top of the list with `cut` of it scrolled off.
+    fn cut_top_row(pane: &Entity<SidePane>, cut: Pixels, cx: &mut VisualTestContext) {
+        pane.update(cx, |pane, cx| {
+            pane.diff_list.scroll_to(ListOffset {
+                item_ix: 100,
+                offset_in_item: cut,
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn text_below_a_partly_hidden_row_stays_put(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        long_diff(&pane, cx);
+        let content = pane.read_with(cx, |pane, _| {
+            pane.review.as_ref().unwrap().lines[100].content.clone()
+        });
+        let line: u32 = content.trim_start_matches("row ").parse().unwrap();
+        let on_top = |bodies: &[&str]| {
+            let at = anchor(Side::New, line, &[&format!("row {line}")]);
+            thread("r000001", at, bodies)
+        };
+        let one = on_top(&["One."]);
+        let two = on_top(&["One.", "Two.\n\nThree."]);
+        let cases = [
+            ("a new thread", vec![], vec![one.clone()], 5.),
+            ("a reply", vec![one.clone()], vec![two.clone()], 5.),
+            ("a reply, line hidden", vec![one.clone()], vec![two.clone()], 60.),
+            ("resolved", vec![two.clone()], vec![resolved(two.clone())], 40.),
+            ("resolved, mostly hidden", vec![two.clone()], vec![resolved(two.clone())], 170.),
+            ("gone", vec![two], vec![], 100.),
+        ];
+        for (name, before, after, cut) in cases {
+            give_threads(&pane, before, cx);
+            cut_top_row(&pane, px(cut), cx);
+            let seen = on_row(&pane, 108, 0., cx);
+            give_threads(&pane, after, cx);
+            let now = on_row(&pane, 108, 0., cx);
+            assert!((now.y - seen.y).abs() < px(0.5), "{name}: {seen:?} to {now:?}");
+        }
+    }
+
+    /// Someone reading inside a card that fills the pane keeps their place in it.
+    #[gpui::test]
+    fn a_card_that_fills_the_pane_keeps_its_text_in_place(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        long_diff(&pane, cx);
+        let content = pane.read_with(cx, |pane, _| {
+            pane.review.as_ref().unwrap().lines[100].content.clone()
+        });
+        let line: u32 = content.trim_start_matches("row ").parse().unwrap();
+        let long = "text\n\n".repeat(60);
+        let at = || anchor(Side::New, line, &[&content]);
+        give_threads(&pane, vec![thread("r000001", at(), &[&long])], cx);
+        cut_top_row(&pane, px(500.), cx);
+        let before = cx.debug_bounds("review-comment-r000001-0").expect("read");
+        let answered = thread("r000001", at(), &[&long, "Answer."]);
+        give_threads(&pane, vec![answered.clone()], cx);
+        let after = cx.debug_bounds("review-comment-r000001-0").expect("read");
+        assert_eq!(after.top(), before.top());
+        // Folded, the row is shorter than what was scrolled off.
+        give_threads(&pane, vec![resolved(answered)], cx);
+        let top = scroll_top(&pane, cx);
+        assert_eq!(top.0, 100);
+        let height = pane.read_with(cx, |pane, _| pane.diff_list.bounds_for_item(100).unwrap());
+        assert!(top.1 < height.size.height, "{top:?} of {height:?}");
+    }
+
+    #[gpui::test]
+    fn a_reload_keeps_a_field_that_was_emptied(cx: &mut gpui::TestAppContext) {
+        let (pane, asked, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        let held = draft("r7k2mq4", anchor(Side::New, 3, &["gone"]), "Races.");
+        hold(&pane, vec![held], cx);
+        click("review-draft-open-r7k2mq4", cx);
+        cx.simulate_keystrokes("secondary-a backspace");
+        for n in 0..2 {
+            show(&pane, &hunk(&[format!("+other {n}")]), cx);
+            assert_eq!(field_text(&pane, cx).as_deref(), Some(""), "still open");
+        }
+        assert!(asked.borrow().removed.is_empty(), "and still saved");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(field_text(&pane, cx), None);
+        assert!(asked.borrow().removed.is_empty());
+        assert!(drawn("review-draft-open-r7k2mq4", cx));
+
+        // The next turn's diff takes the place of the last one's by itself.
+        pane.update(cx, |pane, _| pane.source = Source::LastTurn { turn_count: 1 });
+        show(&pane, &hunk(&["+turn 1".into()]), cx);
+        click("review-draft-open-r7k2mq4", cx);
+        cx.simulate_keystrokes("secondary-a backspace");
+        pane.update(cx, |pane, _| {
+            pane.source = Source::LastTurn { turn_count: 2 };
+            pane.clear_diff();
+        });
+        show(&pane, &hunk(&["+turn 2".into()]), cx);
+        assert_eq!(field_text(&pane, cx).as_deref(), Some(""));
+        assert!(asked.borrow().removed.is_empty());
+    }
+
+    #[gpui::test]
+    fn a_persons_line_breaks_stay(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        let at = anchor(Side::New, 6, &["changed();"]);
+        let body = "first\n    indented";
+        give_threads(&pane, vec![thread("r7k2mq4", at, &[body, body])], cx);
+        let yours = cx.debug_bounds("review-comment-r7k2mq4-0").expect("yours");
+        let agents = cx.debug_bounds("review-comment-r7k2mq4-1").expect("the agent's");
+        assert!(yours.size.height > agents.size.height + px(15.), "{yours:?} {agents:?}");
+        assert!(spoken(cx).contains("    indented"));
+    }
+
+    /// Key down and up: what presses a focused button.
+    fn press(key: &'static str, cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes(key);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        });
+        cx.run_until_parked();
+    }
+
+    fn in_view(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+        let list = cx.debug_bounds("review-away-list").expect("the entries");
+        let bounds = cx.debug_bounds(selector);
+        bounds.is_some_and(|b| b.top() >= list.top() && b.bottom() <= list.bottom() + px(0.5))
+    }
+
+    #[gpui::test]
+    fn arrows_walk_not_in_this_view(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        let threads = (0..60)
+            .map(|n| thread(&format!("r{n:06}"), at_path("a.rs", n + 1, &["x"]), &["Text."]))
+            .collect();
+        give_threads(&pane, threads, cx);
+        click("review-away", cx);
+        assert!(!in_view("review-away-r000039", cx));
+        for _ in 0..40 {
+            press("down", cx);
+        }
+        assert!(in_view("review-away-r000039", cx), "the fortieth entry");
+        press("enter", cx);
+        assert!(drawn("review-thread-r000039", cx), "Enter opens it");
+        press("space", cx);
+        assert!(!drawn("review-thread-r000039", cx), "and folds it");
+        for _ in 0..30 {
+            press("up", cx);
+        }
+        assert!(in_view("review-away-r000009", cx));
+        // The wheel can take the entry in use away; the keyboard is not lost.
+        pane.update(cx, |pane, cx| {
+            pane.comments.scroll_away_to_end();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        press("down", cx);
+        assert!(in_view("review-away-r000010", cx));
+        for _ in 0..12 {
+            press("up", cx);
+        }
+        press("enter", cx);
+        assert!(!drawn("review-away-list", cx), "above the first is the section's own row");
+    }
+
+    #[gpui::test]
+    fn a_control_in_a_tall_card_comes_into_view(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        let long = format!("{}```rust\nlock();\n```", "text\n\n".repeat(60));
+        let tall = thread("r7k2mq4", at_path("a.rs", 1, &["x"]), &["Short.", &long]);
+        give_threads(&pane, vec![tall], cx);
+        click("review-away", cx);
+        press("down", cx);
+        press("enter", cx);
+        assert!(!in_view("review-reply-r7k2mq4", cx));
+        let next = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+        };
+        next(cx);
+        assert!(!in_view("review-reply-r7k2mq4", cx), "the code's Copy is first");
+        assert!(!in_view("review-away-r7k2mq4", cx), "and is far down");
+        next(cx);
+        assert!(in_view("review-reply-r7k2mq4", cx));
+        // The reader can still scroll away from the focused button.
+        let list = cx.debug_bounds("review-away-list").unwrap();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: list.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(400.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert!(!in_view("review-reply-r7k2mq4", cx));
+        cx.update(|window, cx| window.focus_prev(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_prev(cx));
+        cx.run_until_parked();
+        assert!(in_view("review-away-r7k2mq4", cx));
+    }
+
+    #[gpui::test]
+    fn t_works_from_inside_the_threads(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        let rows: Vec<String> = (1..=400).map(|n| format!("+row {n}")).collect();
+        show(&pane, &hunk(&rows), cx);
+        let at = |n: u32| anchor(Side::New, n, &[&format!("row {n}")]);
+        let threads = vec![
+            resolved(thread("r000001", at(2), &["Done."])),
+            thread("r000002", at(5), &["Near."]),
+            thread("r000003", at(390), &["Far."]),
+            thread("r000004", at_path("other.rs", 7, &["x"]), &["Away."]),
+        ];
+        give_threads(&pane, threads, cx);
+        let current = |cx: &mut VisualTestContext| {
+            pane.read_with(cx, |pane, _| pane.comments.current.clone().unwrap_or_default())
+        };
+        click("review-thread-toggle-r000001", cx);
+        // Each step goes on from the card the last one led to.
+        for id in ["r000002", "r000003", "r000004", "r000002"] {
+            press("t", cx);
+            assert_eq!(current(cx), id);
+        }
+        press("shift-t", cx);
+        assert_eq!(current(cx), "r000004");
+        assert!(drawn("review-thread-r000004", cx));
+        // Tab goes on to that card's buttons.
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        press("enter", cx);
+        cx.simulate_input("tt");
+        assert_eq!(field_text(&pane, cx).as_deref(), Some("tt"), "a field keeps its letters");
+        assert_eq!(current(cx), "r000004");
+        cx.simulate_keystrokes("escape escape");
+        cx.run_until_parked();
+        click("review-away-r000004", cx);
+        press("t", cx);
+        assert_eq!(current(cx), "r000002", "from an entry");
+    }
+
+    #[gpui::test]
+    fn a_step_to_a_thread_is_said_over_the_line_cursor(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        let at = anchor(Side::New, 5, &["context line 5"]);
+        give_threads(&pane, vec![thread("r7k2mq4", at, &["Races."])], cx);
+        focus_tree(&pane, cx);
+        let said = "src/lib.rs:5 You: Races.";
+        press("m", cx);
+        assert!(!spoken(cx).contains(said));
+        press("t", cx);
+        assert!(spoken(cx).contains(said));
+        press("down", cx);
+        assert!(!spoken(cx).contains(said), "the cursor moved since");
+    }
+
+    /// A thread folds when it is resolved, not when a button is pressed.
+    #[gpui::test]
+    fn a_thread_folds_with_its_new_state(cx: &mut gpui::TestAppContext) {
+        let (pane, asked, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        let open = thread("r7k2mq4", anchor(Side::New, 6, &["changed();"]), &["Races."]);
+        // Pressed from the keyboard, the button keeps it through the change.
+        give_threads(&pane, vec![open.clone()], cx);
+        focus_tree(&pane, cx);
+        press("t", cx);
+        cx.update(|window, cx| window.focus(&pane.read(cx).comments.card_focus.clone(), cx));
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+        }
+        press("enter", cx);
+        give_threads(&pane, vec![resolved(open.clone())], cx);
+        press("enter", cx);
+        let states = [("r7k2mq4".to_string(), true), ("r7k2mq4".to_string(), false)];
+        assert_eq!(asked.borrow().states, states);
+
+        give_threads(&pane, vec![resolved(open.clone())], cx);
+        click("review-thread-toggle-r7k2mq4", cx);
+        click("review-state-r7k2mq4", cx);
+        assert!(drawn("review-comment-r7k2mq4-0", cx), "pi has not answered");
+        for state in [open.clone(), resolved(open)] {
+            let full = !state.resolved;
+            give_threads(&pane, vec![state], cx);
+            assert_eq!(drawn("review-comment-r7k2mq4-0", cx), full);
         }
     }
 }

@@ -88,7 +88,7 @@ pub(crate) struct ReviewLog {
     stored_threads: HashSet<String>,
     /// Goes up when what [`Self::threads`] or [`Self::is_stored`] says changes.
     revision: u64,
-    /// Goes up when the log is cleared for another session.
+    /// Goes up when the log is cleared.
     session: u64,
 }
 
@@ -106,7 +106,8 @@ impl ReviewLog {
         self.revision
     }
 
-    /// Stays the same for as long as one session is open.
+    /// Goes up whenever the log starts over: another session, a fork, a rewind
+    /// or a new process.
     pub fn session(&self) -> u64 {
         self.session
     }

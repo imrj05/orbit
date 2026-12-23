@@ -5,6 +5,7 @@
 use gpui::Role;
 
 use super::*;
+use super::threads::reachable;
 use crate::app::review_comments_ui::lines_suffix;
 use crate::theme::Tone;
 use crate::ui::chip::Badge;
@@ -285,7 +286,7 @@ impl SidePane {
             DraftKind::Reply { .. } => None,
         };
         let code = anchor.filter(|_| at != Place::Line);
-        let code = code.map(|anchor| self.original_code(&draft.id, anchor, theme, cx));
+        let code = code.map(|anchor| self.original_code(&draft.id, anchor, at, theme, cx));
         let (edit, remove) = (draft.id.clone(), draft.id.clone());
         let (open_id, remove_id) = (
             format!("review-draft-open-{}", draft.id),
@@ -350,7 +351,8 @@ impl SidePane {
                 .bg(theme.overlay)
         } else {
             let current = self.comments.current.as_ref() == Some(&draft.id);
-            Self::card(id, &theme)
+            let away = self.comments.away_at(&draft.id).filter(|_| at == Place::Away);
+            self.thread_keys(Self::card(id, &theme), away.map(|at| at as isize), cx)
                 .relative()
                 .when(current, |card| card.border_color(theme.accent))
                 .children(self.measured(&draft.id))
@@ -360,12 +362,14 @@ impl SidePane {
             .min_w_0()
             .flex()
             .items_start()
-        .child(open)
+        .child(reachable(&format!("review-draft-open-{}", draft.id), at, open).grow())
         .child(
             div()
                 .flex_none()
                 .p(DynamicSpacing::Base06.px(&theme))
-                .child(
+                .child(reachable(
+                    &format!("review-draft-drop-{}", draft.id),
+                    at,
                     IconButton::new(
                         gpui::ElementId::Name(remove_id.clone().into()),
                         "icons/x.svg",
@@ -381,7 +385,7 @@ impl SidePane {
                     )
                     .tab_index(0)
                     .debug_selector(move || remove_id.clone()),
-                ),
+                )),
         );
         card.child(row)
             .children(code.map(|code| {

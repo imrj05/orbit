@@ -96,8 +96,40 @@ pub(super) fn failure(
     Some((label, format!("{path}{lines}")))
 }
 
+/// How far a call that has not failed got.
+#[derive(Clone, Copy, PartialEq)]
+enum Progress {
+    Done,
+    Running,
+    /// It has no result and is not running, as when the run was stopped, or it
+    /// waits for its turn. The row says only what the call is for.
+    Unfinished,
+}
+
+fn progress(tool: &ToolCall, pulse: bool) -> Progress {
+    if tool.output.is_some() {
+        Progress::Done
+    } else if pulse {
+        Progress::Running
+    } else {
+        Progress::Unfinished
+    }
+}
+
 /// The row's sentence, with [`PLACE`] where the path and lines go.
-fn sentence(action: Action, done: bool) -> String {
+fn sentence(action: Action, progress: Progress) -> String {
+    let verb = match action {
+        Action::Read => tr!("transcript.review_read_action"),
+        Action::Comment => tr!("transcript.review_comment_action"),
+        Action::Reply => tr!("sidepane.comment_reply"),
+        Action::Resolve => tr!("sidepane.comment_resolve"),
+        Action::Reopen => tr!("sidepane.comment_reopen"),
+    };
+    let done = match (progress, action) {
+        (Progress::Unfinished, Action::Read) => return verb,
+        (Progress::Unfinished, _) => return format!("{verb} {PLACE}"),
+        (progress, _) => progress == Progress::Done,
+    };
     match (action, done) {
         (Action::Read, true) => tr!("transcript.review_read"),
         (Action::Read, false) => tr!("transcript.review_reading"),
@@ -140,15 +172,15 @@ pub(super) fn render(
     links: Option<&ReviewThreadLinks>,
 ) -> Option<AnyElement> {
     let action = action(tool)?;
-    let done = tool.output.is_some();
-    let sentence = sentence(action, done);
+    let progress = progress(tool, pulse);
+    let sentence = sentence(action, progress);
     let (path, lines) = place(tool, links);
     let name = sentence.replace(PLACE, &format!("{path}{lines}"));
     let (before, after) = match sentence.split_once(PLACE) {
         Some((before, after)) => (before.to_string(), Some(after.to_string())),
         None => (sentence, None),
     };
-    let working = pulse && !done;
+    let working = progress == Progress::Running;
     let id = (key.0 as u64) << 16 | key.1 as u64;
     let words = |text: String| div().flex_none().child(text);
     let row = flat_activity_row(div(), &theme)
@@ -208,8 +240,12 @@ pub(super) fn render(
 
 /// What the row of a call says.
 #[cfg(test)]
-pub(super) fn spoken(tool: &ToolCall, links: Option<&ReviewThreadLinks>) -> Option<String> {
+pub(super) fn spoken(
+    tool: &ToolCall,
+    pulse: bool,
+    links: Option<&ReviewThreadLinks>,
+) -> Option<String> {
     let (path, lines) = place(tool, links);
-    let sentence = sentence(action(tool)?, tool.output.is_some());
+    let sentence = sentence(action(tool)?, progress(tool, pulse));
     Some(sentence.replace(PLACE, &format!("{path}{lines}")))
 }
