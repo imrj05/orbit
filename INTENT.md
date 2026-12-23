@@ -1050,6 +1050,8 @@ work this way. A file per repository would let sessions share a review, but need
 host-side copy for SSH and cleanup, and disagrees with a rewound session.
 
 **Consequences:**
+- Threads and the bridge's quota snapshots come from the same entries, so opening a session reads
+  them in full once for both. Later reads are separate, and neither waits for a lost one.
 - The prompt format is a stored format. Markers are never translated, and a change must still
   read what older sessions hold.
 - A typed message that opens with the exact block shape reads back as comments.

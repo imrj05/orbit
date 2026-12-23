@@ -1202,7 +1202,7 @@ impl OrbitApp {
         // The bundled bridge appends quota snapshots as session entries; poll
         // responses merge them and must not surface a stale-cursor error as a
         // user-facing banner.
-        if command == "get_entries" && self.on_review_entries(id, success, data, error) {
+        if command == "get_entries" && self.on_review_entries(id, success, data, error, cx) {
             cx.notify();
             return;
         }
@@ -1212,6 +1212,9 @@ impl OrbitApp {
         }
         if command == "get_entries" {
             self.on_entries_response(success, data, error, cx);
+            if success {
+                self.replace_lost_first_read();
+            }
             return;
         }
         if command == "prompt" && self.on_review_state_answer(id, success, error, cx) {
@@ -1437,6 +1440,7 @@ impl OrbitApp {
                     if let Some(id) = data.get("sessionId").and_then(Value::as_str) {
                         self.session_id = Some(id.to_string());
                         self.reset_quota_entries();
+                        self.hold_quota_entries();
                     }
                 }
                 self.sync_review_context(cx);
@@ -1483,13 +1487,15 @@ impl OrbitApp {
                     if self.session_id.as_deref() != Some(id) {
                         // A session that had no id yet cleared the log when it
                         // opened, and may have sent comments since.
-                        if self.session_id.is_some() {
-                            self.reset_review_log();
-                        }
-                        self.session_id = Some(id.to_string());
+                        let renamed = self.session_id.replace(id.to_string()).is_some();
                         // Entry ids are per-session; a different session means
                         // the bridge cursor must start over.
-                        self.reset_quota_entries();
+                        if renamed {
+                            self.reset_review_log();
+                            self.reset_quota_entries();
+                        } else {
+                            self.name_quota_entries();
+                        }
                         self.recover_latest_turn(cx);
                         self.sync_review_context(cx);
                         self.push_turn_records(cx);

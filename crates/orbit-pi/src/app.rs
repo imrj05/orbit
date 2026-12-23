@@ -170,6 +170,9 @@ const ABORT_RETRY_GRACE: Duration = Duration::from_millis(1500);
 /// — or the bootstrap budget runs out for an account with no providers.
 const QUOTA_ENTRY_BOOTSTRAP_INTERVAL: Duration = Duration::from_secs(3);
 const QUOTA_ENTRY_BOOTSTRAP_POLLS: u8 = 10;
+/// How long the first poll waits for pi to name the session it stands on. The
+/// review log reads all entries then, and that read serves the poll as well.
+const QUOTA_ENTRY_NAME_WAIT: Duration = Duration::from_secs(15);
 
 /// Rows in the composer's "+" add menu (icon, label key, trailing hint).
 const ADD_MENU_ITEMS: [(&str, &str, &str); 5] = [
@@ -1574,6 +1577,9 @@ pub struct OrbitApp {
     quota_entries_cursor: Option<String>,
     /// One bridge poll in flight at a time.
     quota_entries_inflight: bool,
+    /// The review log (`ReviewLog::session`) this poll last shared a read with.
+    /// While it is the open one, the cursor is of the open session.
+    quota_entries_log: Option<u64>,
     /// Remaining fast (bootstrap) polls for a fresh session; 0 = steady state.
     quota_entries_bootstrap: u8,
     /// When the next bridge poll is due; throttles the 90 ms heartbeat.
@@ -3412,6 +3418,7 @@ impl OrbitApp {
             workflow_menu_focus: cx.focus_handle(),
             quota_entries_cursor: None,
             quota_entries_inflight: false,
+            quota_entries_log: None,
             quota_entries_bootstrap: QUOTA_ENTRY_BOOTSTRAP_POLLS,
             quota_entries_next_poll: Instant::now(),
             provider_auth_dirty: false,

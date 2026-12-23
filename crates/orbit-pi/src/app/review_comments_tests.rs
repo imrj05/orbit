@@ -676,7 +676,7 @@ fn a_row_on_removed_lines_says_so(cx: &mut gpui::TestAppContext) {
 
 /// A pi that answers from files beside it, in 1.11's shapes. `entries` is the
 /// whole session and `after-<id>` what follows an entry; any other cursor is a
-/// dead one. A `hold` file stops the reads, `refuse` makes it refuse messages
+/// dead one. A `hold` file stops the reads, `broken` fails them, `refuse` makes it refuse messages
 /// with that error, and `events` is printed after a message is answered.
 #[cfg(unix)]
 struct ReviewPi {
@@ -706,9 +706,11 @@ while IFS= read -r line; do
     *'"type":"get_entries"'*)
       since=$(printf '%s' "$line" | sed -n 's/.*"since":"\([^"]*\)".*/\1/p')
       if [ -f hold ]; then :
+      elif [ -f broken ]; then no get_entries "Cannot read the session"
       elif [ -z "$since" ]; then ok get_entries "$(cat entries)"
       elif [ -f "after-$since" ]; then ok get_entries "$(cat "after-$since")"
       else no get_entries "Entry not found: $since"; fi ;;
+    *'"type":"switch_session"'*) ok switch_session '{"cancelled":false}' ;;
     *'/orbit-review-state '*) message prompt handled ;;
     *'"type":"prompt"'*) message prompt started ;;
     *'"type":"steer"'*) message steer queued ;;
@@ -789,7 +791,6 @@ done
     fn adopt(&self, app: &Entity<OrbitApp>, cx: &mut gpui::VisualTestContext) {
         app.update(cx, |app, cx| {
             app.adopt_client(self.client());
-            app.quota_entries_next_poll = Instant::now() + Duration::from_secs(600);
             app.session_id = None;
             app.current_workspace = Some(self.dir.path().to_path_buf());
             app.mcp_stamp = app.mcp.fingerprint_for(Some(self.dir.path()));
@@ -815,12 +816,37 @@ fn state_command(app: &mut OrbitApp, cx: &mut Context<OrbitApp>) {
 fn pump(
     app: &Entity<OrbitApp>,
     cx: &mut gpui::VisualTestContext,
+    done: impl FnMut(&OrbitApp) -> bool,
+) {
+    // Keep the quota poll out of the log these tests read.
+    pump_with(app, cx, |app| app.quota_entries_next_poll = in_minutes(10), done);
+}
+
+#[cfg(unix)]
+fn in_minutes(minutes: u64) -> Instant {
+    Instant::now() + Duration::from_secs(minutes * 60)
+}
+
+/// [`pump`] with the quota poll on its own clock.
+#[cfg(unix)]
+fn pump_with_quota(
+    app: &Entity<OrbitApp>,
+    cx: &mut gpui::VisualTestContext,
+    done: impl FnMut(&OrbitApp) -> bool,
+) {
+    pump_with(app, cx, |_| (), done);
+}
+
+#[cfg(unix)]
+fn pump_with(
+    app: &Entity<OrbitApp>,
+    cx: &mut gpui::VisualTestContext,
+    mut before: impl FnMut(&mut OrbitApp),
     mut done: impl FnMut(&OrbitApp) -> bool,
 ) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !app.update(cx, |app, cx| {
-        // Keep the quota poll out of the log these tests read.
-        app.quota_entries_next_poll = Instant::now() + Duration::from_secs(600);
+        before(app);
         app.tick(cx);
         done(app)
     }) {
@@ -935,7 +961,7 @@ fn what_changes_the_entries_is_followed_by_a_read(cx: &mut gpui::TestAppContext)
         (serde_json::json!({"type": "compaction_end", "result": {}}), 1),
         (serde_json::json!({"type": "agent_settled", "aborted": false}), 1),
     ];
-    // The quota poll, which a settle asks for too, has no place yet.
+    // The quota poll, which a settle asks for too, is kept without a cursor.
     let read = || {
         let all = pi.received("get_entries");
         all.iter().filter(|read| read["since"] == "u1").count()
@@ -947,6 +973,7 @@ fn what_changes_the_entries_is_followed_by_a_read(cx: &mut gpui::TestAppContext)
         pi.write("events", &format!("{event}\n{done}\n"));
         app.update(cx, |app, cx| {
             app.busy = false;
+            app.quota_entries_cursor = None;
             app.submit_as("go".into(), SendMode::FollowUp, cx);
         });
         let name = event.to_string();
@@ -1242,7 +1269,7 @@ fn quota_polling_is_not_affected(cx: &mut gpui::TestAppContext) {
     let pi = open_thread(&app, cx);
     pi.write("hold", "");
     app.update(cx, |app, cx| {
-        assert_eq!(app.quota_entries_cursor, None);
+        assert_eq!(app.quota_entries_cursor.as_deref(), Some("u1"), "both read that far");
         app.sync_review_log();
         let review = app.review_read_id().expect("a read").to_string();
         app.quota_entries_inflight = true;
@@ -2208,4 +2235,288 @@ fn a_read_from_before_a_branch_move_does_not_count(cx: &mut gpui::TestAppContext
             assert!(review_threads(app).is_empty());
         });
     }
+}
+
+/// A session with one stored thread and one stored quota snapshot, `q1` last.
+#[cfg(unix)]
+fn session_with_quota() -> ReviewPi {
+    let pi = ReviewPi::start();
+    let thread = user_entry("u1", None, &commented("r7k2mq4", "Races."));
+    let quota = serde_json::json!({
+        "type": "custom", "id": "q1", "parentId": "u1", "customType": "orbit:quota",
+        "data": {"providers": [{
+            "provider": "anthropic", "kind": "subscription", "plan": "Max",
+            "windows": [{"id": "weekly", "label": "Weekly", "usedPercent": 50.0}]
+        }]}
+    });
+    pi.store("entries", &[thread, quota], Some("q1"));
+    pi.store("after-q1", &[], Some("q1"));
+    pi
+}
+
+#[cfg(unix)]
+impl ReviewPi {
+    /// The cursors of the entry reads it received, the first `from` left out.
+    fn reads(&self, from: usize) -> Vec<Option<String>> {
+        let reads = self.received("get_entries").into_iter().skip(from);
+        reads
+            .map(|read| read["since"].as_str().map(str::to_string))
+            .collect()
+    }
+}
+
+/// Both the review log and the quota poll have read up to `id`.
+#[cfg(unix)]
+fn both_read(app: &OrbitApp, id: &str) -> bool {
+    app.review_log.cursor() == Some(id) && app.quota_entries_cursor.as_deref() == Some(id)
+}
+
+/// Let what is still to be asked for arrive, short of the next quota poll.
+#[cfg(unix)]
+fn settle(app: &Entity<OrbitApp>, cx: &mut gpui::VisualTestContext) {
+    let until = Instant::now() + Duration::from_millis(300);
+    pump_with_quota(app, cx, |_| Instant::now() > until);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn opening_a_session_reads_its_entries_once(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = session_with_quota();
+    pi.adopt(&app, cx);
+    pump_with_quota(&app, cx, |app| both_read(app, "q1"));
+    settle(&app, cx);
+    assert_eq!(pi.reads(0), [None], "one full read for both");
+    app.update(cx, |app, _| {
+        assert_eq!(review_threads(app), [("r7k2mq4", vec!["Races."], false)]);
+        let plan = app.quota.report("anthropic").and_then(|r| r.plan.clone());
+        assert_eq!(plan.as_deref(), Some("Max"));
+        assert_eq!(app.quota_entries_bootstrap, 0, "a snapshot landed");
+        // From here each goes its own way.
+        app.quota_entries_next_poll = Instant::now();
+        app.poll_quota_entries();
+        assert!(app.quota_entries_inflight);
+        assert!(app.review_sync_is_idle());
+        app.sync_review_log();
+    });
+    pump_with_quota(&app, cx, |app| {
+        app.review_sync_is_idle() && !app.quota_entries_inflight
+    });
+    assert_eq!(pi.reads(1), [Some("q1".to_string()), Some("q1".to_string())]);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn switching_sessions_reads_each_once(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let first = session_with_quota();
+    first.adopt(&app, cx);
+    pump_with_quota(&app, cx, |app| both_read(app, "q1"));
+
+    // A cold one: a new process is told which session to open.
+    app.update(cx, |app, _| {
+        app.park_active_session();
+        app.busy = false;
+    });
+    let second = session_with_quota();
+    second.write("entries", r#"{"entries": [{"type": "message", "id": "x1"}], "leafId": "x1"}"#);
+    app.update(cx, |app, _| {
+        app.adopt_client(second.client());
+        app.session_id = None;
+        app.current_session_path = Some(second.session());
+        let session_path = second.session().to_string_lossy().into_owned();
+        app.send(CommandBody::SwitchSession { session_path }, "switch_session");
+    });
+    pump_with_quota(&app, cx, |app| both_read(app, "x1"));
+    settle(&app, cx);
+    assert_eq!(second.reads(0), [None]);
+
+    // A warm one: its process is still there.
+    let before = first.reads(0).len();
+    app.update(cx, |app, cx| {
+        app.quota_entries_next_poll = Instant::now();
+        app.switch_to_session(first.listed(), true, cx);
+    });
+    pump_with_quota(&app, cx, |app| both_read(app, "q1"));
+    settle(&app, cx);
+    assert_eq!(first.reads(before), [None]);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_fork_or_a_clone_reads_the_new_session_once(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = session_with_quota();
+    pi.adopt(&app, cx);
+    pump_with_quota(&app, cx, |app| both_read(app, "q1"));
+    for named in [None, Some(false), Some(true)] {
+        let before = pi.reads(0).len();
+        app.update(cx, |app, cx| match named {
+            None => {
+                let data = serde_json::json!({"text": "old", "cancelled": false});
+                app.on_fork_response(Some(&data), &mut false, cx);
+            }
+            Some(named) => {
+                let state = std::fs::read_to_string(pi.dir.path().join("state")).unwrap();
+                let id: Value = serde_json::from_str(&state).unwrap();
+                let data = if named { id } else { serde_json::json!({}) };
+                app.on_response("clone", true, Some(&data), None, "c", &mut false, cx);
+            }
+        });
+        pump_with_quota(&app, cx, |app| app.session_id.is_some() && both_read(app, "q1"));
+        settle(&app, cx);
+        assert_eq!(pi.reads(before), [None], "clone: {named:?}");
+    }
+}
+
+/// A failed first read is made again by the next quota poll, for both.
+#[cfg(unix)]
+#[gpui::test]
+fn a_failed_first_read_is_made_again_for_both(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = session_with_quota();
+    pi.write("broken", "");
+    pi.adopt(&app, cx);
+    pump_with_quota(&app, cx, |app| app.session_id.is_some() && app.review_sync_is_idle());
+    settle(&app, cx);
+    assert_eq!(pi.reads(0), [None], "not before the next poll is due");
+    pi.remove("broken");
+    app.update(cx, |app, _| {
+        assert!(app.error.is_none(), "nothing for a person to act on");
+        assert!(!app.quota_entries_inflight);
+        app.quota_entries_next_poll = Instant::now();
+    });
+    pump_with_quota(&app, cx, |app| both_read(app, "q1"));
+    settle(&app, cx);
+    assert_eq!(pi.reads(1), [None]);
+}
+
+/// pi can fail to answer the first read. The quota poll then goes on alone, and
+/// its answer shows that the other will not come.
+#[cfg(unix)]
+#[gpui::test]
+fn an_unanswered_first_read_holds_nobody_up(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = session_with_quota();
+    pi.write("hold", "");
+    pi.adopt(&app, cx);
+    pump_with_quota(&app, cx, |app| app.review_read_id().is_some());
+    let first = app.update(cx, |app, _| {
+        app.quota_entries_next_poll = Instant::now();
+        app.poll_quota_entries();
+        assert!(!app.quota_entries_inflight, "it waits for the first read");
+        app.review_read_id().unwrap().to_string()
+    });
+    // Once the next command arrives, the read was passed over.
+    app.update(cx, |app, _| app.send(CommandBody::GetState, "get_state"));
+    pump_with_quota(&app, cx, |_| pi.received("get_state").len() == 2);
+    pi.remove("hold");
+    app.update(cx, |app, _| {
+        app.age_first_read();
+        app.poll_quota_entries();
+        assert!(app.quota_entries_inflight, "it waits no longer");
+        assert_eq!(app.review_read_id(), Some(first.as_str()), "it may still come");
+    });
+    pump_with_quota(&app, cx, |app| both_read(app, "q1"));
+    assert_eq!(pi.reads(0), [None, None, None]);
+
+    // Asked for again, the review log does not wait for it either.
+    app.update(cx, |app, cx| {
+        app.reset_review_log();
+        app.quota_entries_cursor = None;
+        app.sync_review_log();
+        let lost = app.review_read_id().unwrap().to_string();
+        app.age_first_read();
+        app.sync_review_log();
+        let next = app.review_read_id().unwrap().to_string();
+        assert_ne!(next, lost);
+        // Late after all, it is nobody's.
+        let data = serde_json::json!({"entries": [{"type": "custom", "id": "z"}], "leafId": "z"});
+        app.on_response("get_entries", true, Some(&data), None, &lost, &mut false, cx);
+        assert_eq!(app.review_log.cursor(), None);
+        assert_eq!(app.quota_entries_cursor, None);
+    });
+}
+
+/// The session is left while the first read is under way: its reply is ignored,
+/// and the quota poll does not wait for it.
+#[cfg(unix)]
+#[gpui::test]
+fn an_ignored_first_read_leaves_the_quota_poll_free(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = session_with_quota();
+    pi.write("hold", "");
+    pi.adopt(&app, cx);
+    pump_with_quota(&app, cx, |app| app.review_read_id().is_some());
+    app.update(cx, |app, cx| {
+        let first = app.review_read_id().unwrap().to_string();
+        app.reset_review_log();
+        app.quota_entries_next_poll = Instant::now();
+        app.poll_quota_entries();
+        assert!(app.quota_entries_inflight);
+        let data = serde_json::json!({"entries": [{"type": "custom", "id": "z"}], "leafId": "z"});
+        app.on_response("get_entries", true, Some(&data), None, &first, &mut false, cx);
+        assert_eq!(app.quota_entries_cursor, None);
+        assert!(app.quota_entries_inflight, "its own read is still to be answered");
+    });
+}
+
+/// Quota shows for people whose pi never names its session, too, but what such
+/// a pi stands on is not taken for the session on screen.
+#[cfg(unix)]
+#[gpui::test]
+fn quota_does_not_wait_for_a_name_for_ever(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = session_with_quota();
+    for restarted in [false, true] {
+        app.update(cx, |app, _| {
+            app.session_id = restarted.then(|| "restarted".to_string());
+            app.adopt_client(pi.client());
+        });
+        let before = pi.reads(0).len();
+        settle(&app, cx);
+        assert_eq!(pi.reads(before), [], "the name may still come");
+        app.update(cx, |app, _| {
+            assert!(app.quota_entries_next_poll < in_minutes(1));
+            app.quota_entries_next_poll = Instant::now();
+        });
+        pump_with_quota(&app, cx, |app| app.quota_entries_cursor.is_some());
+        app.update(cx, |app, _| assert_eq!(app.review_log.cursor(), None));
+        assert_eq!(pi.reads(before), [None]);
+    }
+}
+
+/// Without the quota bridge the review log reads alone, and nothing polls.
+#[cfg(unix)]
+#[gpui::test]
+fn the_first_read_works_without_the_quota_bridge(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = session_with_quota();
+    app.update(cx, |app, _| app.extensions = Default::default());
+    pi.adopt(&app, cx);
+    pump_with_quota(&app, cx, |app| app.review_log.cursor() == Some("q1"));
+    settle(&app, cx);
+    assert_eq!(pi.reads(0), [None]);
+    app.update(cx, |app, _| assert_eq!(app.quota_entries_cursor, None));
+}
+
+/// Each finds its own cursor dead and starts over, whatever the other has.
+#[cfg(unix)]
+#[gpui::test]
+fn a_dead_cursor_after_a_shared_read_is_its_owners(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = session_with_quota();
+    pi.adopt(&app, cx);
+    pump_with_quota(&app, cx, |app| both_read(app, "q1"));
+    pi.remove("after-q1");
+    pi.write("entries", r#"{"entries": [{"type": "message", "id": "n1"}], "leafId": "n1"}"#);
+    app.update(cx, |app, _| app.sync_review_log());
+    pump_with_quota(&app, cx, |app| app.review_log.cursor() == Some("n1"));
+    app.update(cx, |app, _| {
+        assert_eq!(app.quota_entries_cursor.as_deref(), Some("q1"));
+        app.quota_entries_next_poll = Instant::now();
+    });
+    pump_with_quota(&app, cx, |app| both_read(app, "n1"));
+    let q1 = || Some("q1".to_string());
+    assert_eq!(pi.reads(1), [q1(), None, q1(), None]);
 }

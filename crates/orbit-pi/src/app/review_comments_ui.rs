@@ -102,6 +102,8 @@ pub(super) struct ReviewSync {
     read: Option<String>,
     /// Something happened since it was sent, so one more follows it.
     read_again: bool,
+    /// When the read under way was sent, if the quota poll waits for it too.
+    shared: Option<Instant>,
     /// Requests from before the log was cleared. Their replies are not for it,
     /// nor for the quota poll.
     old_reads: Vec<String>,
@@ -129,6 +131,13 @@ impl ReviewSync {
     fn forget_reads(&mut self) {
         self.old_reads.extend(self.read.take());
         self.read_again = false;
+        self.shared = None;
+    }
+
+    /// The quota poll waited long enough for the read under way.
+    fn first_read_is_overdue(&self) -> bool {
+        self.shared
+            .is_some_and(|sent| sent.elapsed() >= QUOTA_ENTRY_POLL_INTERVAL)
     }
 
     /// Settle a request answered while its session is parked: there is no log
@@ -177,6 +186,12 @@ impl OrbitApp {
         self.review_sync.read.as_deref()
     }
 
+    /// Make the first read look as if it went unanswered for long.
+    pub(super) fn age_first_read(&mut self) {
+        let sent = self.review_sync.shared.as_mut().expect("a shared read");
+        *sent = sent.checked_sub(QUOTA_ENTRY_POLL_INTERVAL).expect("a past");
+    }
+
     /// The request id of the Resolve or Reopen sent last.
     pub(super) fn review_state_id(&self) -> Option<String> {
         let sent = self.review_sync.states.last();
@@ -192,8 +207,13 @@ impl OrbitApp {
 
 impl OrbitApp {
     /// Read the entries pi stored since the last read into the review log. One
-    /// read runs at a time; asking meanwhile makes one more follow it.
+    /// read runs at a time; asking meanwhile makes one more follow it. The first
+    /// one reads all entries, so it serves the quota poll too if that has read
+    /// none yet.
     pub(super) fn sync_review_log(&mut self) {
+        if self.review_sync.first_read_is_overdue() {
+            self.review_sync.forget_reads();
+        }
         if self.review_sync.read.is_some() {
             self.review_sync.read_again = true;
             return;
@@ -202,9 +222,31 @@ impl OrbitApp {
             return;
         }
         let since = self.review_log.cursor().map(str::to_string);
+        let shared = since.is_none() && self.join_first_read();
         self.review_sync.read = self.send_tracked(CommandBody::GetEntries { since }, "get_entries");
         if self.review_sync.read.is_some() {
             self.review_log.read_started();
+            self.review_sync.shared = shared.then(Instant::now);
+        }
+    }
+
+    /// Whether the quota poll has to wait for the read under way.
+    pub(super) fn first_read_is_shared(&self) -> bool {
+        self.review_sync.shared.is_some() && !self.review_sync.first_read_is_overdue()
+    }
+
+    /// Whether the open session's entries were asked for and none came. Before
+    /// the log asks itself, pi may stand on another session.
+    pub(super) fn review_log_wants_first_read(&self) -> bool {
+        self.review_log.was_asked()
+            && self.review_log.cursor().is_none()
+            && self.review_sync.read.is_none()
+    }
+
+    /// pi answered a later read, so an overdue first one is lost.
+    pub(super) fn replace_lost_first_read(&mut self) {
+        if self.review_sync.first_read_is_overdue() {
+            self.sync_review_log();
         }
     }
 
@@ -265,13 +307,15 @@ impl OrbitApp {
         self.review_sync = ReviewSync::default();
     }
 
-    /// Take a `get_entries` reply if the review log asked for it.
+    /// Take a `get_entries` reply if the review log asked for it, and hand it to
+    /// the quota poll if that waits for it as well.
     pub(super) fn on_review_entries(
         &mut self,
         id: &str,
         success: bool,
         data: Option<&Value>,
         error: Option<&str>,
+        cx: &mut Context<Self>,
     ) -> bool {
         if let Some(at) = self.review_sync.old_reads.iter().position(|old| old == id) {
             self.review_sync.old_reads.remove(at);
@@ -279,6 +323,11 @@ impl OrbitApp {
         }
         if self.review_sync.read.take_if(|read| read == id).is_none() {
             return false;
+        }
+        // Overdue, the poll may have gone on alone.
+        let alone = self.quota_entries_inflight || self.quota_entries_cursor.is_some();
+        if self.review_sync.shared.take().is_some() && !alone {
+            self.on_entries_response(success, data, error, cx);
         }
         let mut again = std::mem::take(&mut self.review_sync.read_again);
         let entries = data

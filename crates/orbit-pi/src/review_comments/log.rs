@@ -85,6 +85,8 @@ pub(crate) struct ReviewLog {
     /// The branch moved and no read was sent since: one still under way may
     /// tell of the branch before.
     moved: bool,
+    /// A read was sent since the log started over.
+    asked: bool,
     /// The tool calls whose results are stored.
     stored_calls: HashSet<String>,
     live: Vec<Live>,
@@ -138,6 +140,11 @@ impl ReviewLog {
     /// Whether the open branch was read: until then a thread may be missing.
     pub fn is_read(&self) -> bool {
         self.read
+    }
+
+    /// Whether the open session's entries were asked for, answered or not.
+    pub fn was_asked(&self) -> bool {
+        self.asked
     }
 
     /// The session stands on another branch, which the next read tells.
@@ -277,6 +284,7 @@ impl ReviewLog {
 
     /// The entries after [`Self::cursor`] are being asked for.
     pub fn read_started(&mut self) {
+        self.asked = true;
         self.moved = false;
         for live in &mut self.live {
             if live.wait == Wait::Ended {

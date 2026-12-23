@@ -280,6 +280,9 @@ Where this differs from the text above, this is what was built.
   new one.
 - **Previews.** Titles, the sidebar, the queue bar, the session tree and the
   rewind list show the typed text, or else the first comment, never the intro.
+- **The first read is shared.** A session's entries are read once from the start,
+  for the threads and for the quota poll; from there each has its own cursor and
+  timing. If pi does not answer, the quota poll goes on alone after a minute.
 - **The New Task page keeps its drafts** when its folder changes, as it keeps
   quotes. Each row shows its path.
 
