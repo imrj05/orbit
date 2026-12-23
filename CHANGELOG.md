@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The model picker labels your **Default** model and the model pi recommends for each provider (**Recommended**).
 - The thinking picker labels the level new sessions start on (**Default**) and, where the model's maker publishes one, the level it advises (**Recommended**).
 - **Fast** switch in the message box for OpenAI models that support it. Replies come sooner and use more: the switch says how much (2× or 2.5×) before you turn it on, and its bolt turns gold while it is on. It is off by default and set per session.
+- Computer use shows what the agent is doing. A pointer glides to each target in the live picture and over the real app window, with a ring where a click lands, and a badge names the action under way ("Clicking", "Typing"). It never moves your own mouse and your clicks go through it.
+- Turn **App control** on from the chat. When the agent asks for an app while it is off, a card offers to turn it on and the agent carries on. You still allow each app once per chat.
 - Take a model off **Recents** in the model picker: hover its row and click **×**, or press `Shift+Delete` (`⇧⌫` works too).
 
 ### Changed

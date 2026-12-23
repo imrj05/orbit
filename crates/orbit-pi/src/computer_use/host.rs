@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use serde_json::Value;
 
-use super::preview::{self, Acted, Preview};
+use super::preview::{self, Acted, Acting, Preview};
 use super::screen::{self, EndReason, FullControlEvent, FullControlState, ScreenState};
 use super::{
     peer, relay, wire, Action, AppIdentity, ErrorCode, Failure, Grants, HelperError, Locks,
@@ -63,12 +63,22 @@ pub(crate) enum HostEvent {
     AccessWithdrawn {
         request: String,
     },
+    /// `request_access` came while app control is off: the card that offers
+    /// to turn it on. Answered by [`ComputerUseHost::decline_app_control`] or,
+    /// once the setting is written, [`ComputerUseHost::app_control_changed`].
+    AppControlRequested {
+        request: String,
+    },
     Granted(Vec<AppIdentity>),
     Revoked(Vec<AppIdentity>),
     Failed(String),
     /// An app tool succeeded (after its grant re-check): what the dock draws.
     /// A full-control action has an empty `app` and its display as `window`.
     Acted(Acted),
+    /// A tool is starting, and later has ended (whether or not it worked):
+    /// what the activity badge and the agent's pointer draw.
+    Acting(Acting),
+    ActingEnded(u64),
     /// Full-screen control: its card, start, pause, resume and end.
     FullControl(FullControlEvent),
     /// The clipboard card for relay request `request`. A card withdrawn
@@ -109,6 +119,7 @@ pub(super) enum Answer {
 }
 
 pub(super) struct PendingAccess {
+    /// Empty for the card that offers to turn app control on.
     pub apps: Vec<AppIdentity>,
     pub answer: Sender<Answer>,
 }
@@ -216,11 +227,17 @@ pub(super) struct State {
     /// The helper's element-table generation of the latest `app_ax_find`,
     /// keyed by (bundle, window id).
     pub elements: HashMap<(String, u64), u64>,
+    /// The middle of each element of that `app_ax_find`, as a fraction of its
+    /// window, by (generation, id). Only for drawing where an element click
+    /// lands: the helper finds the element itself.
+    pub element_points: HashMap<(u64, u64), [f32; 2]>,
     /// `app_batch` ids still running, registered before their thread starts
     /// so a cancel can never overtake them; `true` once cancelled.
     pub batches: HashMap<String, bool>,
     /// Pending access cards, keyed by the relay request id.
     pub access: HashMap<String, PendingAccess>,
+    /// The person kept app control off when this chat asked.
+    pub app_control_declined: bool,
     /// Relay request id → the helper command it is waiting on.
     pub inflight: HashMap<String, u64>,
     /// `request_access` ids still resolving, registered before their thread
@@ -1163,6 +1180,39 @@ impl ComputerUseHost {
             for (request, pending) in pending {
                 let _ = pending.answer.send(Answer::Withdrawn(why));
                 st.outbox.push(HostEvent::AccessWithdrawn { request });
+            }
+        }
+        self.shared.settle();
+    }
+
+    /// The person kept app control off on the card `request` raised.
+    pub(crate) fn decline_app_control(&self, request: &str) {
+        let pending = self.shared.lock().access.remove(request);
+        if let Some(pending) = pending {
+            let _ = pending.answer.send(Answer::Denied);
+        }
+    }
+
+    /// The app control setting was written (or failed to be): a request
+    /// waiting for it reads the setting again and goes on, or says it is still
+    /// off, and its card goes. Never blocks.
+    pub(crate) fn app_control_changed(&self) {
+        {
+            let mut st = self.shared.lock();
+            let waiting: Vec<String> = st
+                .access
+                .iter()
+                .filter(|(_, pending)| pending.apps.is_empty())
+                .map(|(request, _)| request.clone())
+                .collect();
+            for request in waiting {
+                if let Some(pending) = st.access.remove(&request) {
+                    let _ = pending.answer.send(Answer::Granted {
+                        granted: Vec::new(),
+                        in_use: Vec::new(),
+                    });
+                    st.outbox.push(HostEvent::AccessWithdrawn { request });
+                }
             }
         }
         self.shared.settle();
@@ -2352,29 +2402,78 @@ done
         assert_eq!(c.recv().unwrap(), json!({"id": "s", "error": "not_granted"}));
     }
 
+    fn enabling(e: &HostEvent) -> bool {
+        matches!(e, HostEvent::AppControlRequested { .. })
+    }
+
     #[test]
-    fn app_control_off_says_which_switch_before_resolving() {
-        // The real helper refuses every app while the policy has app
-        // control off: a bare `blocked` would not say why.
-        let blocked = FAKE_HELPER.replace(
-            r#"    *'"cmd":"resolve"'*)"#,
-            r#"    *'"cmd":"resolve"'*) printf '{"id":%s,"error":"blocked"}\n' "$id" ;;
-    *'"cmd":"never"'*)"#,
-        );
-        assert_ne!(blocked, FAKE_HELPER);
-        let fx = fixture_with(&blocked);
+    fn app_control_off_asks_to_turn_it_on_and_then_for_the_app() {
+        let fx = fixture();
         fx.host.bind_peer(std::process::id());
         let mut c = Client::connect(&fx.host);
-        let off = |id: &str, text: &str| json!({"id": id, "error": "blocked", "message": text});
-        fx.host.set_capabilities(vec!["clipboard"]);
-        let reply = c.call("a", "request_access", json!({"apps": ["TextEdit"]}));
-        assert_eq!(reply, off("a", crate::computer_use::wire::APP_CONTROL_OFF));
+        for (id, master) in [("a", true), ("b", false)] {
+            fx.host.set_capabilities(vec![]);
+            fx.host.set_computer_use_enabled(master);
+            let resolved = fx.logged("resolve");
+            c.send(json!({"id": id, "tool": "request_access", "params": {"apps": ["TextEdit"]}}));
+            wait_for(&fx.host, enabling);
+            assert_eq!(fx.logged("resolve"), resolved, "nothing resolves while it is off");
+            // The person turned it on: the same call goes on to the app's card.
+            fx.host.set_capabilities(vec!["app"]);
+            fx.host.set_computer_use_enabled(true);
+            fx.host.app_control_changed();
+            wait_for(&fx.host, requested);
+            assert!(fx.host.granted().is_empty(), "turning it on grants no app");
+            fx.host.answer_access(id, true);
+            let reply = c.recv().expect("the reply");
+            assert_eq!(reply["result"]["granted"][0]["name"], "TextEdit", "{reply}");
+            fx.host.revoke_all();
+        }
+    }
+
+    #[test]
+    fn keeping_app_control_off_holds_for_the_chat() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        fx.host.set_capabilities(vec![]);
+        let declined = |id: &str| {
+            json!({"id": id, "error": "blocked", "message": crate::computer_use::wire::APP_CONTROL_DECLINED})
+        };
+        c.send(json!({"id": "a", "tool": "request_access", "params": {"apps": ["TextEdit"]}}));
+        wait_for(&fx.host, enabling);
+        fx.host.decline_app_control("a");
+        assert_eq!(c.recv().unwrap(), declined("a"));
+        let again = c.call("b", "request_access", json!({"apps": ["TextEdit"]}));
+        assert_eq!(again, declined("b"));
+        assert!(!fx.host.drain().iter().any(enabling), "the agent cannot keep asking");
+        // Turned on in Settings, it works as usual.
         fx.host.set_capabilities(vec!["app"]);
-        fx.host.set_computer_use_enabled(false);
-        let reply = c.call("b", "request_access", json!({"apps": ["TextEdit"]}));
-        assert_eq!(reply, off("b", crate::computer_use::wire::COMPUTER_USE_OFF));
-        assert_eq!(fx.logged("resolve"), 0, "nothing was resolved");
-        assert!(!fx.host.drain().iter().any(requested));
+        c.send(json!({"id": "d", "tool": "request_access", "params": {"apps": ["TextEdit"]}}));
+        wait_for(&fx.host, requested);
+        fx.host.answer_access("d", false);
+        assert!(c.recv().is_some());
+    }
+
+    #[test]
+    fn a_setting_that_could_not_be_written_says_app_control_is_off() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        fx.host.set_capabilities(vec![]);
+        c.send(json!({"id": "a", "tool": "request_access", "params": {"apps": ["TextEdit"]}}));
+        wait_for(&fx.host, enabling);
+        fx.host.app_control_changed();
+        assert_eq!(
+            c.recv().unwrap(),
+            json!({"id": "a", "error": "blocked", "message": crate::computer_use::wire::APP_CONTROL_OFF})
+        );
+        // A cancelled call takes its card along.
+        c.send(json!({"id": "b", "tool": "request_access", "params": {"apps": ["TextEdit"]}}));
+        wait_for(&fx.host, enabling);
+        c.send(json!({"cancel": "b"}));
+        assert_eq!(c.recv().unwrap()["error"], "cancelled");
+        wait_for(&fx.host, |e| matches!(e, HostEvent::AccessWithdrawn { request } if request == "b"));
     }
 
     #[test]
@@ -2398,19 +2497,14 @@ done
     }
 
     #[test]
-    fn app_control_off_raises_no_card() {
+    fn app_control_turned_off_while_resolving_raises_no_app_card() {
         let fx = fixture();
         fx.host.bind_peer(std::process::id());
         let mut c = Client::connect(&fx.host);
         let off = |id: &str, text: &str| json!({"id": id, "error": "blocked", "message": text});
-        // Off before the request.
-        fx.host.set_capabilities(vec!["clipboard"]);
-        let reply = c.call("a", "request_access", json!({"apps": ["TextEdit"]}));
-        assert_eq!(reply, off("a", crate::computer_use::wire::APP_CONTROL_OFF));
         // Off while the helper resolves the app ("Slow" takes a second).
         fx.host.set_capabilities(vec!["app"]);
         c.send(json!({"id": "b", "tool": "request_access", "params": {"apps": ["Slow"]}}));
-        // The refusal above resolved nothing: this is the first resolve.
         let deadline = Instant::now() + Duration::from_secs(2);
         while fx.logged("resolve") < 1 {
             assert!(Instant::now() < deadline, "the resolve never reached the helper");
@@ -2419,11 +2513,6 @@ done
         fx.host.set_capabilities(vec![]);
         let reply = c.recv().expect("the reply");
         assert_eq!(reply, off("b", crate::computer_use::wire::APP_CONTROL_OFF));
-        // The master switch off says so.
-        fx.host.set_capabilities(vec!["app"]);
-        fx.host.set_computer_use_enabled(false);
-        let reply = c.call("c", "request_access", json!({"apps": ["TextEdit"]}));
-        assert_eq!(reply, off("c", crate::computer_use::wire::COMPUTER_USE_OFF));
         assert!(
             !fx.host.drain().iter().any(requested),
             "no card was ever raised"
@@ -3031,6 +3120,12 @@ done
             json!({"id": 0, "generation": 3}),
             "{click}"
         );
+        // The pointer goes to the middle of the element's frame.
+        let aim = fx.host.drain().into_iter().rev().find_map(|event| match event {
+            HostEvent::Acting(acting) => acting.aim,
+            _ => None,
+        });
+        assert_eq!(aim.map(|aim| aim.at), Some([50. / 1600., 80. / 1200.]));
         assert_eq!(sent["window"], 7);
         for bad in ["2:0", "x", "3:"] {
             let out = c.call("c", "app_click", json!({"app": "TextEdit", "element": bad}));

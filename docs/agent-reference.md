@@ -247,7 +247,10 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         state, pause/Resume, Esc Esc, end reasons, the screen tools' routing
   src/app/computer_badge_ui.rs  the full-control badge: a non-activating, capture-excluded panel on every
                         Space with Stop / Resume, synced from the holder's state on the heartbeat
-  src/computer_dock.rs  the live computer-use view's per-session state (steps, last action, fading ring)
+  src/app/computer_pointer_ui.rs  the agent's pointer: `paint_agent_pointer` (also used over the live
+                        picture) and the click-through window over the real app, hidden while covered
+  src/computer_dock.rs  the live computer-use view's per-session state (steps, activity, gliding pointer,
+                        last action, fading ring)
   src/app/computer_dock_ui.rs  the live band on the composer tray (thumbnail, step and last action,
                         Open app / Stop / Enlarge) and its enlarged full-window view with the window
                         switcher; the picture decoded off-thread and the heartbeat wiring

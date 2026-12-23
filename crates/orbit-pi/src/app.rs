@@ -1364,6 +1364,9 @@ pub struct OrbitApp {
     /// The full-control badge window, app-wide (`computer_badge_ui.rs`).
     #[cfg(target_os = "macos")]
     computer_badge: computer_badge_ui::BadgeSlot,
+    /// The agent's pointer over the real window (`computer_pointer_ui.rs`).
+    #[cfg(target_os = "macos")]
+    computer_pointer: computer_pointer_ui::PointerSlot,
     /// Every chat's grants as Settings → Permissions → Active grants last
     /// painted them (`computer_grants_ui.rs`): refreshed on the heartbeat
     /// while that page shows, so a paint never reads a host.
@@ -1528,6 +1531,8 @@ pub struct OrbitApp {
     /// Last local computer-use policy read (or the failure, never a guessed default).
     computer_permissions: Option<Result<crate::computer_permissions::ComputerPermissions, String>>,
     computer_permissions_busy: bool,
+    /// A chat's card asked for App control while another change was being written.
+    app_control_wanted: bool,
     computer_grants: permissions_ui::ComputerGrants,
     /// Policy edits Settings asked for, recorded instead of written (tests).
     #[cfg(test)]
@@ -3346,6 +3351,8 @@ impl OrbitApp {
             #[cfg(target_os = "macos")]
             computer_badge: Default::default(),
             #[cfg(target_os = "macos")]
+            computer_pointer: Default::default(),
+            #[cfg(target_os = "macos")]
             computer_active_grants: Vec::new(),
             session_name_editing: false,
             session_rename_focus: ModalFocus::default(),
@@ -3419,6 +3426,7 @@ impl OrbitApp {
             permission_rules: crate::permissions::Rules::load(),
             computer_permissions: None,
             computer_permissions_busy: false,
+            app_control_wanted: false,
             computer_grants: Default::default(),
             #[cfg(test)]
             computer_changes: Vec::new(),
@@ -5440,6 +5448,8 @@ mod computer_badge_ui;
 mod computer_dock_ui;
 #[cfg(target_os = "macos")]
 mod computer_grants_ui;
+#[cfg(target_os = "macos")]
+mod computer_pointer_ui;
 #[cfg(target_os = "macos")]
 mod computer_use_ui;
 mod confirm_ui;

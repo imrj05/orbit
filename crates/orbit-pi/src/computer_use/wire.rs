@@ -78,6 +78,9 @@ pub(crate) const APP_ENDED_MIDWAY: &str = "App access ended while this action wa
 /// `request_access` while Settings has app control off.
 pub(crate) const APP_CONTROL_OFF: &str =
     "App control is off. The person can enable it in Settings → Permissions.";
+/// `request_access` while app control is off and the person, asked on a card
+/// in this chat, kept it off.
+pub(crate) const APP_CONTROL_DECLINED: &str = "App control is off, and the person chose to keep it off in this chat. Do not ask again. They can enable it in Settings → Permissions.";
 /// A clipboard write whose grant ended while the helper worked.
 pub(crate) const CLIPBOARD_WRITE_ENDED_MIDWAY: &str = "Clipboard access ended while this write was in progress; it may or may not have happened. Read the clipboard to check.";
 /// A full-control tool called while this chat does not hold full control.

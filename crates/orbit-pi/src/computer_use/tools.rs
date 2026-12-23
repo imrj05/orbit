@@ -4,6 +4,7 @@
 //! and gets back are always image pixels of the window's latest
 //! `app_screenshot`; the helper works in window points.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -88,6 +89,8 @@ fn open_application(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
         // Nothing was opened: no "Opened …" step for the dock.
         return Ok(json!({"app": grant.name, "launched": false}));
     }
+    let step = preview::opened(&grant);
+    let _acting = preview::acting(shared, step, None);
     let result = shared.helper_call_full(
         Some(&request.id),
         Some(Guard::Granted(&grant)),
@@ -223,6 +226,7 @@ fn ax_find(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
                 .ok_or(ErrorCode::Internal)?;
             let [sw, sh] = shot.size;
             let mut elements = Vec::new();
+            let mut points = HashMap::new();
             for e in found {
                 let id = e
                     .get("id")
@@ -234,6 +238,7 @@ fn ax_find(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
                 if !((0.0..sw).contains(&cx) && (0.0..sh).contains(&cy)) {
                     continue;
                 }
+                points.insert((generation, id), [(cx / sw) as f32, (cy / sh) as f32]);
                 elements.push(json!({
                     "element": format!("{generation}:{id}"),
                     "role": e.get("role").cloned().unwrap_or(Value::Null),
@@ -243,6 +248,8 @@ fn ax_find(shared: &Arc<Shared>, request: &RelayRequest) -> Outcome {
             }
             st.elements
                 .insert((grant.bundle.clone(), window), generation);
+            // A new find makes every earlier handle refused.
+            st.element_points = points;
             Ok(json!({"elements": elements}))
         },
     )

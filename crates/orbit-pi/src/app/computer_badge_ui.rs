@@ -220,6 +220,24 @@ fn open_badge(
     })
 }
 
+/// The AppKit window under a GPUI one. Test windows have none (their raw
+/// handle panics).
+#[cfg(not(test))]
+pub(super) fn native_window(
+    window: &Window,
+) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+    use objc2_app_kit::NSView;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    // SAFETY: GPUI's AppKit handle points at the window's live content view,
+    // which stays alive while `window` is borrowed; `NSView` is its class.
+    let view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+    view.window()
+}
+
 /// Never key, status level, every Space, never captured, and placed under
 /// the menu bar. Test windows have no AppKit window (their raw handle
 /// panics).
@@ -227,19 +245,9 @@ fn open_badge(
 fn configure_native(window: &Window) {
     use objc2::runtime::AnyObject;
     use objc2_app_kit::{
-        NSPanel, NSStatusWindowLevel, NSView, NSWindowCollectionBehavior, NSWindowSharingType,
+        NSPanel, NSStatusWindowLevel, NSWindowCollectionBehavior, NSWindowSharingType,
     };
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return;
-    };
-    // SAFETY: GPUI's AppKit handle points at the window's live content view,
-    // which stays alive while `window` is borrowed; `NSView` is its class.
-    let view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-    let Some(native) = view.window() else {
+    let Some(native) = native_window(window) else {
         return;
     };
     // `.none` hides it from every capture (the agent's screenshots, its
@@ -277,17 +285,7 @@ fn configure_native(_: &Window) {}
 /// Fit the window's width to the pill, keeping it centred where it is.
 #[cfg(not(test))]
 fn fit_width(window: &Window, width: f32) {
-    use objc2_app_kit::NSView;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return;
-    };
-    // SAFETY: as in `configure_native`.
-    let view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-    let Some(native) = view.window() else {
+    let Some(native) = native_window(window) else {
         return;
     };
     let mut frame = native.frame();

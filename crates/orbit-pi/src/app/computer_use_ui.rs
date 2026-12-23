@@ -22,19 +22,20 @@
 //! one request together.
 //!
 //! **Card kinds.** The same card, keyboard, Deny default and ⏎ guard answer
-//! three questions ([`CardKind`]): apps (`request_access`), full-screen
-//! control and the clipboard. Each answer goes back to the host call that
+//! four questions ([`CardKind`]): apps (`request_access`), full-screen
+//! control, the clipboard, and turning App control on when `request_access`
+//! finds it off (its yes writes the setting; the app's own card follows). Each answer goes back to the host call that
 //! asked it; a withdrawn card of any kind arrives as `AccessWithdrawn`.
 //! While a session holds full control, the floating badge
 //! (`computer_badge_ui.rs`) shows, whichever session it is.
 
-use super::permissions_ui::CapabilitiesOff;
+use super::permissions_ui::{CapabilitiesOff, ComputerChange};
 use super::sidebar::ComputerMark;
 use super::*;
 use crate::computer_use::host::{ComputerUseHost, HostEvent};
 use crate::computer_use::screen::FullControlEvent;
 use crate::computer_use::{AppIdentity, Level, Locks};
-use crate::theme::tokens::{button, ButtonSize, DynamicSpacing, IconSize, TextSize};
+use crate::theme::tokens::{button, ButtonSize, DynamicSpacing, IconSize, Motion, TextSize};
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::prelude::*;
 
@@ -57,6 +58,9 @@ pub(crate) enum CardKind {
     FullControl,
     /// The first `read_clipboard` / `write_clipboard` of the session.
     Clipboard,
+    /// `request_access` while App control is off: turn it on? Each app still
+    /// gets its own card afterwards.
+    AppControl,
 }
 
 /// An unanswered card.
@@ -104,6 +108,9 @@ impl PendingComputerAccess {
             HostEvent::ClipboardRequested { request } => {
                 Self::of(CardKind::Clipboard, request.clone(), Vec::new())
             }
+            HostEvent::AppControlRequested { request } => {
+                Self::of(CardKind::AppControl, request.clone(), Vec::new())
+            }
             _ => return None,
         })
     }
@@ -118,6 +125,7 @@ impl PendingComputerAccess {
             ),
             CardKind::FullControl => tr!("computer_use.parked_full_control", chat = chat),
             CardKind::Clipboard => tr!("computer_use.parked_clipboard", chat = chat),
+            CardKind::AppControl => tr!("computer_use.parked_app_control", chat = chat),
         }
     }
 
@@ -198,6 +206,10 @@ fn answer_card(host: &ComputerUseHost, card: &PendingComputerAccess, allow: bool
         CardKind::Apps => host.answer_access(&card.request, allow),
         CardKind::FullControl => host.answer_full_control(&card.request, allow),
         CardKind::Clipboard => host.answer_clipboard(&card.request, allow),
+        // A yes is the setting, not an answer: the request goes on once
+        // `finish_computer_change` has written it.
+        CardKind::AppControl if !allow => host.decline_app_control(&card.request),
+        CardKind::AppControl => {}
     }
 }
 
@@ -355,6 +367,7 @@ impl OrbitApp {
             self.apply_computer_events(active, cx);
             changed = true;
         }
+        let glide = Motion::Travel.duration(theme::get(cx));
         let mut notices = Vec::new();
         for (path, parked) in self.lives.iter_mut() {
             let chat = self
@@ -367,12 +380,12 @@ impl OrbitApp {
                     super::format::session_display_title(None, None)
                 }));
             }
-            changed |= apply_parked_computer_events(parked, chat, &mut notices);
+            changed |= apply_parked_computer_events(parked, chat, &mut notices, glide);
         }
         // A pending park has no session file yet, so no list title: its
         // host keeps the label it had while it was the active chat.
         for parked in &mut self.pending_parks {
-            changed |= apply_parked_computer_events(parked, None, &mut notices);
+            changed |= apply_parked_computer_events(parked, None, &mut notices, glide);
         }
         for notice in notices {
             match notice {
@@ -387,6 +400,8 @@ impl OrbitApp {
         self.tick_computer_dock(cx);
         // The badge follows whichever session holds full control.
         self.sync_computer_badge(cx);
+        // The agent's pointer, over the real window it works in.
+        self.sync_computer_pointer(cx);
         if changed {
             cx.notify();
         }
@@ -395,6 +410,7 @@ impl OrbitApp {
 
     /// Apply the active host's events (the test seam).
     pub(crate) fn apply_computer_events(&mut self, events: Vec<HostEvent>, cx: &mut Context<Self>) {
+        let glide = Motion::Travel.duration(theme::get(cx));
         for event in events {
             if let Some(card) = PendingComputerAccess::from_event(&event) {
                 // The relay runs one tool at a time, so a second card while
@@ -414,6 +430,7 @@ impl OrbitApp {
             match event {
                 HostEvent::AccessRequested { .. }
                 | HostEvent::ClipboardRequested { .. }
+                | HostEvent::AppControlRequested { .. }
                 | HostEvent::FullControl(FullControlEvent::Requested { .. }) => {}
                 HostEvent::AccessWithdrawn { request } => {
                     if self
@@ -432,12 +449,14 @@ impl OrbitApp {
                     self.toast_error(tr!("computer_use.helper_failed"));
                 }
                 // The Computer dock: the first grant opens it, actions count.
-                HostEvent::Granted(_) | HostEvent::Revoked(_) | HostEvent::Acted(_) => {
-                    self.apply_dock_event(&event);
-                }
+                HostEvent::Granted(_)
+                | HostEvent::Revoked(_)
+                | HostEvent::Acted(_)
+                | HostEvent::Acting(_)
+                | HostEvent::ActingEnded(_) => self.apply_dock_event(&event, glide),
                 // Started, paused, resumed or ended (an end may come with
                 // no start: Stop during the start): the host's state now.
-                HostEvent::FullControl(_) => self.apply_dock_event(&event),
+                HostEvent::FullControl(_) => self.apply_dock_event(&event, glide),
             }
         }
         cx.notify();
@@ -458,7 +477,23 @@ impl OrbitApp {
         };
         self.computer_access_focus_pending = false;
         self.send_computer_answer(&card, allow);
+        if allow && card.kind == CardKind::AppControl {
+            self.update_computer_permissions(ComputerChange::AppControlOn, cx);
+        }
         cx.notify();
+    }
+
+    /// App control's setting was written, or could not be: every chat waiting
+    /// on its card reads it again.
+    pub(super) fn app_control_changed(&self) {
+        let parked = self.lives.values().chain(self.pending_parks.iter());
+        for host in self
+            .computer
+            .iter()
+            .chain(parked.filter_map(|parked| parked.computer.as_ref()))
+        {
+            host.app_control_changed();
+        }
     }
 
     fn computer_access_choose(
@@ -586,6 +621,18 @@ impl OrbitApp {
                 tr!("computer_use.clipboard_title"),
                 Some(tr!("computer_use.clipboard_body")),
             ),
+            CardKind::AppControl => (
+                "icons/monitor.svg",
+                tr!("computer_use.app_control_title"),
+                Some(tr!("computer_use.app_control_body")),
+            ),
+        };
+        let (deny, allow) = match card.kind {
+            CardKind::AppControl => (
+                tr!("computer_use.app_control_keep_off"),
+                tr!("computer_use.app_control_turn_on"),
+            ),
+            _ => (tr!("computer_use.deny"), tr!("computer_use.allow")),
         };
         // Where what the agent sees goes: screenshots and on-screen text for
         // apps and the screen, the clipboard's text for the clipboard card.
@@ -704,7 +751,19 @@ impl OrbitApp {
             .label(label)
             .on_mouse_up(
                 &theme,
-                cx.listener(move |this, _, window, cx| this.computer_access_choose(ix, window, cx)),
+                cx.listener(move |this, _, window, cx| {
+                    // One card can follow another in the same place (turn App
+                    // control on, then allow the app): a double click must
+                    // not answer both.
+                    let fresh = this
+                        .computer_access
+                        .as_ref()
+                        .is_some_and(|card| card.confirm_choice(Instant::now()).is_none());
+                    if ix == ALLOW && fresh {
+                        return;
+                    }
+                    this.computer_access_choose(ix, window, cx)
+                }),
             );
             // The keyboard cursor reads as a strong edge, as on the access bar.
             if card.highlight == ix {
@@ -720,13 +779,13 @@ impl OrbitApp {
             .child(choice(
                 DENY,
                 ButtonVariant::Secondary,
-                tr!("computer_use.deny"),
+                deny,
                 cx,
             ))
             .child(choice(
                 ALLOW,
                 ButtonVariant::Tertiary,
-                tr!("computer_use.allow"),
+                allow,
                 cx,
             ));
 
@@ -772,7 +831,9 @@ fn apply_parked_computer_events(
     parked: &mut ParkedSession,
     chat: Option<String>,
     notices: &mut Vec<Notice>,
+    glide: Duration,
 ) -> bool {
+    parked.computer_dock.settle_activity(Instant::now());
     let Some(host) = parked.computer.as_ref() else {
         return false;
     };
@@ -797,6 +858,7 @@ fn apply_parked_computer_events(
         match event {
             HostEvent::AccessRequested { .. }
             | HostEvent::ClipboardRequested { .. }
+            | HostEvent::AppControlRequested { .. }
             | HostEvent::FullControl(FullControlEvent::Requested { .. }) => {}
             HostEvent::AccessWithdrawn { request } => {
                 if parked
@@ -816,7 +878,15 @@ fn apply_parked_computer_events(
             HostEvent::Granted(_) | HostEvent::Revoked(_) => {
                 parked.computer_dock.set_apps(granted_names(host));
             }
-            HostEvent::Acted(acted) => parked.computer_dock.on_acted(acted, Instant::now()),
+            HostEvent::Acted(acted) => {
+                parked.computer_dock.on_acted(acted, Instant::now(), glide);
+            }
+            HostEvent::Acting(acting) => {
+                parked.computer_dock.on_acting(acting, Instant::now(), glide);
+            }
+            HostEvent::ActingEnded(serial) => {
+                parked.computer_dock.on_acting_ended(serial, Instant::now());
+            }
             // The badge reads the cached state, whichever session holds it.
             HostEvent::FullControl(_) => {
                 parked.computer_dock.set_full_control(host.full_control());
@@ -849,6 +919,95 @@ pub(crate) mod tests {
         cx.update(|cx| app.update(cx, |app, cx| app.answer_computer_access(true, cx)));
         let reply = c.recv().expect("the access reply");
         assert_eq!(reply["result"]["granted"][0]["name"], name, "{reply}");
+    }
+
+    fn policy(autonomous: serde_json::Value) -> crate::computer_permissions::ComputerPermissions {
+        serde_json::from_value(
+            json!({"version": 2, "enabled": true, "blocked": [], "autonomous": autonomous}),
+        )
+        .unwrap()
+    }
+
+    #[gpui::test]
+    fn app_control_is_turned_on_from_the_chat_and_the_request_goes_on(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let app = new_app(cx);
+        let (fx, mut c) = host("");
+        let (_dir, live) = take_host(fx);
+        live.set_capabilities(vec![]);
+        cx.update(|cx| app.update(cx, |app, _| app.computer = Some(live)));
+        let kind = |app: &OrbitApp| app.computer_access.as_ref().map(|card| card.kind);
+        c.send(json!({"id": "a", "tool": "request_access", "params": {"apps": ["TextEdit"]}}));
+        until(cx, &app, "the turn-on card", |app, _| kind(app) == Some(CardKind::AppControl));
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                assert_eq!(app.computer_access.as_ref().unwrap().highlight, DENY);
+                app.answer_computer_access(true, cx);
+                assert_eq!(app.computer_changes, vec![ComputerChange::AppControlOn]);
+                let host = app.computer.as_ref().unwrap();
+                assert!(host.granted().is_empty(), "nothing is granted by it");
+                // The write lands.
+                host.set_capabilities(vec!["app"]);
+                app.finish_computer_change(
+                    ComputerChange::AppControlOn,
+                    Ok(policy(json!(["app"]))),
+                    None,
+                    cx,
+                );
+            })
+        });
+        until(cx, &app, "the app's own card", |app, _| kind(app) == Some(CardKind::Apps));
+        cx.update(|cx| app.update(cx, |app, cx| app.answer_computer_access(true, cx)));
+        let reply = c.recv().expect("the reply");
+        assert_eq!(reply["result"]["granted"][0]["name"], "TextEdit", "{reply}");
+    }
+
+    #[gpui::test]
+    fn keeping_app_control_off_or_failing_to_write_it_answers_the_agent(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let app = new_app(cx);
+        let (fx, mut c) = host("");
+        let (_dir, live) = take_host(fx);
+        live.set_capabilities(vec![]);
+        cx.update(|cx| app.update(cx, |app, _| app.computer = Some(live)));
+        let ask = |cx: &mut gpui::TestAppContext, c: &mut Client, id: &str, allow: bool| {
+            c.send(json!({"id": id, "tool": "request_access", "params": {"apps": ["TextEdit"]}}));
+            until(cx, &app, "the turn-on card", |app, _| app.computer_access.is_some());
+            cx.update(|cx| app.update(cx, |app, cx| app.answer_computer_access(allow, cx)));
+        };
+        ask(cx, &mut c, "a", true);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                let failed = Err("disk full".to_string());
+                app.finish_computer_change(ComputerChange::AppControlOn, failed, None, cx);
+            })
+        });
+        assert_eq!(c.recv().unwrap()["message"], crate::computer_use::wire::APP_CONTROL_OFF);
+        ask(cx, &mut c, "b", false);
+        assert_eq!(c.recv().unwrap()["message"], crate::computer_use::wire::APP_CONTROL_DECLINED);
+        cx.update(|cx| {
+            assert_eq!(
+                app.read(cx).computer_changes,
+                vec![ComputerChange::AppControlOn],
+                "keeping it off writes nothing"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn turning_app_control_on_waits_for_the_write_under_way(cx: &mut gpui::TestAppContext) {
+        let app = new_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.computer_permissions_busy = true;
+                app.update_computer_permissions(ComputerChange::AppControlOn, cx);
+                assert!(app.computer_changes.is_empty(), "one write at a time");
+                app.finish_computer_change(ComputerChange::Reload, Ok(policy(json!([]))), None, cx);
+                assert_eq!(app.computer_changes, vec![ComputerChange::AppControlOn]);
+            })
+        });
     }
 
     #[gpui::test]
