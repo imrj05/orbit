@@ -175,6 +175,8 @@ pub struct PaletteSnapshot {
     pub project_panel_visible: bool,
     pub can_choose_model: bool,
     pub can_choose_thinking: bool,
+    /// Fast mode as it stands, or `None` where the switch does not show.
+    pub fast_mode: Option<bool>,
     /// The bundled extension can move between branches, and none is running.
     pub can_open_tree: bool,
     /// The open session is a file on this machine.
@@ -295,6 +297,7 @@ fn command_title(spec: &CommandSpec, snapshot: &PaletteSnapshot) -> String {
         CommandId::ToggleTerminal => snapshot.terminal_visible,
         CommandId::ToggleProjectPanel => snapshot.project_panel_visible,
         CommandId::PinSession => snapshot.active_pinned,
+        CommandId::ToggleFastMode => snapshot.fast_mode == Some(true),
         _ => false,
     };
     commands::title(spec.id, alternate)
@@ -305,6 +308,7 @@ fn command_enabled(id: CommandId, snapshot: &PaletteSnapshot) -> bool {
     match id {
         CommandId::ChooseModel | CommandId::CycleModel => snapshot.can_choose_model,
         CommandId::ChooseThinking | CommandId::CycleThinking => snapshot.can_choose_thinking,
+        CommandId::ToggleFastMode => snapshot.fast_mode.is_some(),
         CommandId::OpenSessionTree => snapshot.can_open_tree,
         CommandId::ExportSessionHtml
         | CommandId::OpenParentSession
@@ -1337,6 +1341,7 @@ mod tests {
             project_panel_visible: false,
             can_choose_model: false,
             can_choose_thinking: false,
+            fast_mode: None,
             can_open_tree: false,
             has_local_session: false,
             mcp_servers,

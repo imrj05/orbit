@@ -1,6 +1,6 @@
 //! Orbit's bundled pi extensions.
 //!
-//! Orbit ships seven small pi extensions under `contrib/` and loads them with
+//! Orbit ships eight small pi extensions under `contrib/` and loads them with
 //! `pi --extension <path>` on every session process it spawns:
 //!
 //! - **quota bridge** (`contrib/orbit-quota-extension/`) — fetches each
@@ -29,6 +29,10 @@
 //!   and answers review comment threads with. Its entry point is exported as
 //!   `ORBIT_REVIEW_EXTENSION`, which the guard and workflow extensions trust
 //!   those tools by. Never forwarded to subagents.
+//! - **fast mode** (`contrib/orbit-fast-mode-extension/`) — asks OpenAI for its
+//!   Fast service tier in the sessions the user turned it on for (see
+//!   [`crate::fast_mode`]). Never forwarded: it costs more, and a child was not
+//!   what the user turned it on for.
 //!
 //! Nothing is installed and no settings file is touched: each extension is
 //! materialized under `~/.orbit-pi/` and rewritten only when its contents
@@ -150,6 +154,14 @@ const REVIEW_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+const FAST_MODE_FILES: &[(&str, &str)] = &[
+    (
+        "index.js",
+        include_str!("../../../contrib/orbit-fast-mode-extension/index.js"),
+    ),
+    ("models.json", crate::fast_mode::MODELS_JSON),
+];
+
 const REMOTE_ENTRY: &[RemoteFile<'static>] = &[
     RemoteFile {
         name: "index.js",
@@ -230,6 +242,9 @@ pub(crate) struct BundledExtensions {
     /// The review extension's `index.js`; `None` when it could not be written
     /// (the agent then has no review tools).
     review: Option<PathBuf>,
+    /// The fast mode extension's `index.js`; `None` when it could not be written
+    /// (the switch is then hidden).
+    fast_mode: Option<PathBuf>,
 }
 
 impl BundledExtensions {
@@ -241,6 +256,19 @@ impl BundledExtensions {
             computer_use: Some((PathBuf::from("index.js"), PathBuf::from("helper"))),
             ..Default::default()
         }
+    }
+
+    /// A bundle whose fast mode extension counts as installed.
+    #[cfg(test)]
+    pub(crate) fn with_fast_mode() -> Self {
+        Self {
+            fast_mode: Some(PathBuf::from("index.js")),
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn has_fast_mode(&self) -> bool {
+        self.fast_mode.is_some()
     }
 
     /// Materialize the bundled extensions under `~/.orbit-pi/`. Best-effort:
@@ -256,6 +284,7 @@ impl BundledExtensions {
             subagents: install_subagents_extension(),
             accounts: install_accounts_extension(),
             review: install_review_extension(),
+            fast_mode: install_fast_mode_extension(),
         }
     }
 
@@ -598,6 +627,7 @@ impl BundledExtensions {
             &self.subagents,
             &self.accounts,
             &self.review,
+            &self.fast_mode,
         ]
         .into_iter()
         .flatten()
@@ -691,6 +721,10 @@ fn install_subagents_extension() -> Option<PathBuf> {
 
 fn install_review_extension() -> Option<PathBuf> {
     install_extension(&home_dir()?, "review-extension", REVIEW_FILES)
+}
+
+fn install_fast_mode_extension() -> Option<PathBuf> {
+    install_extension(&home_dir()?, "fast-mode-extension", FAST_MODE_FILES)
 }
 
 fn install_workflow_extension() -> Option<PathBuf> {

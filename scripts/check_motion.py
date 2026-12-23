@@ -12,7 +12,7 @@ primitive*, never a number. There are three:
 * `chart` (`theme/tokens.rs`) — the data-visualisation cadence, deliberately
   longer than any transition.
 
-Four checks, each a real defect rather than a style preference:
+Six checks, each a real defect rather than a style preference:
 
 1. `Animation::new(Duration::from_millis(…))` — a typed millisecond duration.
 2. `Animation::new(some_binding)` — a duration laundered through a variable, so
@@ -23,6 +23,12 @@ Four checks, each a real defect rather than a style preference:
 4. `.nominal()` outside `theme/tokens.rs` — the role's duration *before* the
    Reduce Motion guard. A surface that calls it animates for a user who asked for
    reduced motion.
+5. Two glyphs swapped by an `if` where one should move: a pair of chevrons
+   (`ui::icon::disclosure_chevron` turns one instead) or copy and check
+   (`copy_confirm_icon` fades between them). A swap cannot be animated.
+6. `anchored_hover_card` outside the files whose hover cards use it. It has no
+   entrance on purpose, so a menu that calls it appears all at once; a menu uses
+   `anchored_popover`.
 
 Run from the repo root:
 
@@ -39,6 +45,14 @@ ROOT = "crates/orbit-pi/src"
 ROLE_DEFINITIONS = {"theme/tokens.rs"}
 # Countdowns over data, by verdict: the toast's life bar runs its own TTL.
 DATA_DURATION_FILES = {"app/toast_ui.rs"}
+
+# Where a card follows the pointer down a list, and the helper it opens through.
+HOVER_CARD_FILES = {"app/sidebar.rs", "ui/popover.rs"}
+HOVER_CARD = re.compile(r"\banchored_hover_card\(")
+GLYPH_SWAP = re.compile(
+    r'"icons/(chevron-\w+|copy|check)\.svg"\s*\}\s*else\s*\{\s*'
+    r'"icons/(chevron-\w+|copy|check)\.svg"'
+)
 
 ANIMATION_CALL = re.compile(r"Animation::new\(\s*(.*)")
 # A bare binding as the whole argument, wherever it sits in the line:
@@ -79,7 +93,18 @@ def main():
             path = os.path.join(base, name)
             rel = os.path.relpath(path, ROOT)
             with open(path, encoding="utf-8") as handle:
-                lines = handle.readlines()
+                text = handle.read()
+            lines = text.splitlines(keepends=True)
+
+            for swap in GLYPH_SWAP.finditer(text):
+                violations.append(
+                    (
+                        rel,
+                        text.count("\n", 0, swap.start()) + 1,
+                        "two glyphs swap where one should move",
+                        f"{swap.group(1)} / {swap.group(2)}",
+                    )
+                )
 
             for ix, line in enumerate(lines):
                 if "Animation::new(" in line:
@@ -115,6 +140,11 @@ def main():
                                 )
                             )
 
+                if rel not in HOVER_CARD_FILES and HOVER_CARD.search(line):
+                    violations.append(
+                        (rel, ix + 1, "a menu with no entrance", line.strip())
+                    )
+
                 if rel not in ROLE_DEFINITIONS and NOMINAL.search(line):
                     violations.append(
                         (rel, ix + 1, "`.nominal()` skips the Reduce Motion guard", line.strip())
@@ -123,7 +153,9 @@ def main():
     if violations:
         print("Animations must use a motion primitive, never a number.")
         print("Use Motion::<role>.duration(&theme) for a transition,")
-        print("looping::<cadence> for a state loop, chart::<cadence> for a chart.\n")
+        print("looping::<cadence> for a state loop, chart::<cadence> for a chart.")
+        print("Use disclosure_chevron or copy_confirm_icon for a glyph that changes,")
+        print("and anchored_popover for a menu.\n")
         for rel, line, problem, source in violations:
             print(f"  {rel}:{line}")
             print(f"      {problem}")
@@ -132,6 +164,8 @@ def main():
 
     print("motion check: 0 animations type their own duration")
     print("motion check: 0 call sites resolve a role's `nominal()` duration")
+    print("motion check: 0 glyphs swap where one should move")
+    print("motion check: 0 menus open without an entrance")
     return 0
 
 

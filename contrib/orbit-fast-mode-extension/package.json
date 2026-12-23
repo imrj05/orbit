@@ -1,0 +1,11 @@
+{
+  "name": "orbit-fast-mode",
+  "version": "0.2.32",
+  "private": true,
+  "type": "module",
+  "description": "Orbit's fast mode: a pi extension loaded with --extension that asks OpenAI for its Fast service tier in the sessions the user turned it on for.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test"
+  }
+}

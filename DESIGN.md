@@ -781,7 +781,10 @@ Every component below has **one owner** in `crates/orbit-pi/src/ui/`
 - **Picker** (`ChipStyle::Picker`): 28px, 10px radius, no face until hover, a downward
   caret. For a control that opens a menu inside a toolbar or the composer.
 - **Select** (`ChipStyle::Select`): the same size on the control face with an up-and-down
-  caret (`chevrons-up-down.svg`). For a value among settings, filters and forms.
+  caret (`chevrons-up-down.svg`, 14px). For a value among settings, filters and forms.
+  With nothing chosen, `ChipButton::placeholder` puts its prompt or the default it follows in
+  `text_muted`, like an empty field. Settings selects are at least 144px wide, label first and
+  caret last. Their menu has a filter only when it lists more than eight options.
 - **Open** = `selected_wash`; **hover** = `hover_wash`. A row of peers uses one size.
 - **Badge** (`Badge::new(label, Tone)`): one shape, 4px radius, for a status, a count or a
   tag. `Tone` is Neutral, Accent, Success, Warning or Error, and gives the ink and its wash.
@@ -1056,6 +1059,9 @@ The command palette is a first-class navigation surface.
 640px wide, hung an eighth of the window from the top: a 52px search row over a line, 36px results, and
 key hints in plain muted text. A result reads icon, name, muted project, then its age or shortcut at the
 trailing edge as plain text, not a keycap.
+
+Where a key does get a cap (`ui/kbd.rs`), the cap is 20px high with a 16px icon for a mark (`⌘`, `↵`, `↑`) or
+12px text for a word or letter. Keys in one group sit 4px apart, their label 6px after, the next group 12px on.
 
 - Default shortcut: `Cmd+K` on macOS, `Ctrl+K` elsewhere.
 - Search commands, pages, sessions, files, and supported actions from one surface.
@@ -1522,7 +1528,7 @@ them per component. A control that already carries its resting look takes
 | Copy confirmation | transcript copy controls | `Interaction` | the copy glyph and the check cross-fade in one fixed slot (`copy_confirm_icon`) | the glyph swaps at once |
 | Picker caret | chip, dropdown trigger | `Interaction` | the trailing caret points down at rest and turns a half turn to point up while the menu is open (`helpers::dropdown_chevron`); the menu opens below the trigger | rotation completes instantly |
 | Switch | settings toggle (`ui::switch`) | `Travel` | the knob slides 12px and the track crossfades from `border_control` to `accent` | the knob jumps |
-| Menu / popover open | anchored card, context menu | `Interaction` + travel | fade plus a 6px travel out of the anchor edge, as one card; `anchored_popover_at` (a context menu at the pointer) fades only, because it has no edge | the card appears at once |
+| Menu / popover open | anchored card, context menu | `Interaction` + travel | fade plus a 6px travel out of the anchor edge, as one card; `anchored_popover_at` (a context menu at the pointer) fades only, because it has no edge. A menu beside its row travels sideways out of it (`popover_enter_from` with `LeftCenter`); a hover card (`anchored_hover_card`) has no entrance, because the pointer opens one after another down a list | the card appears at once |
 | Dialog open | modal card | `Layout` | the card fades in over the scrim; it cannot scale for the reason below | the card appears at once |
 | Page open | Files, Git, Usage, Worktrees, the expanded terminal, a Settings section | `Layout` | only the page's content fades, in place, over the card's own canvas (`motion::arrive`); the card, its gutter and the nav beside it never move | the page is painted opaque at once |
 | Notification dismissed | toast card | `toast::FADE` (180ms) | the card fades where it stands, then leaves; the pointer still over the stack does not hold it | the card leaves at once |
@@ -1847,6 +1853,13 @@ The composer is a primary work surface.
     never disagree about whether the picker has options.
   - **Workflow mode** and **model** stay on the row in every state; both are the live
     state of the run.
+  - **Fast** is absent unless the active model has a fast rate Orbit can ask for
+    (`fast_rate`, also behind the palette row). It is the one chip past the ceiling, because
+    it changes what the run costs, and only OpenAI models have it. Its label carries the cost
+    (`Fast 2×`), never the tip alone, except in a narrow column, where the bolt stands alone.
+    It sits before the model. Off, the bolt is an outline; on, it is filled and gold
+    (`flash-filled`, `warning`), as a favorite's star, with no check or button fill, so the
+    row does not move.
   - **Steer** appears only while a run is in flight with something to send.
 - **The model picker is one searchable list, not a dashboard.** Search, then a quiet
   horizontally scrolling scope rail (All, Recents/Favorites, then provider chips); the
@@ -1857,7 +1870,8 @@ The composer is a primary work surface.
   rows carry the model name and its context window, with the provider mark and name stated
   once in the group header. The current model keeps the row fill and an accent check;
   favorites keep a filled gold star (`star-filled`, `warning`, as a starred repository in
-  the Git panel); an outline star only appears on hover for the rest. A **Recommended**
+  the Git panel); an outline star only appears on hover for the rest. A row that is in Recents also reveals an
+  **×** before the star, which takes it off that list (`shift-delete` from the keyboard). A **Recommended**
   (accent) or **Default** (neutral) badge sits before the star; Recommended has no star glyph
   of its own, because here a star means a favorite. In the thinking picker the same badges follow
   the level's name on its own line, so the hint below keeps the full width. The footer is a
@@ -2234,8 +2248,10 @@ these tests, which run over every shipped palette:
 - Geometry — `default_settings_resolve_to_zeds_default_pixels`,
   `elevation_shadows_separate_floating_surfaces`.
 
-`scripts/check_motion.py` enforces the two negative rules mechanically: no animation
-types its own duration, and no file outside `theme/tokens.rs` calls `.nominal()`.
+`scripts/check_motion.py` enforces the negative rules mechanically: no animation
+types its own duration, no file outside `theme/tokens.rs` calls `.nominal()`, no two
+glyphs swap where one should turn or cross-fade, and no menu opens through the hover
+card's helper, which has no entrance.
 `scripts/check_states.py` enforces that a call site does not name a state colour, which
 is the same contract one layer down. `scripts/check_hovers.py` fails on any
 `.hover(|s| …)`, `.active(|s| …)` or `.group_hover(…)` style outside `src/motion/`, since those swap on one

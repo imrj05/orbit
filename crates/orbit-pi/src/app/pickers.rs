@@ -516,6 +516,7 @@ impl OrbitApp {
             project_panel_visible: self.project_panel.read(cx).is_open(),
             can_choose_model: !self.available_models.is_empty() && !running,
             can_choose_thinking: self.can_choose_thinking() && !running,
+            fast_mode: self.fast_rate().map(|_| self.fast_mode),
             mcp_servers: self
                 .mcp
                 .servers()
@@ -674,6 +675,7 @@ impl OrbitApp {
             // Same shape: the scope chip is the pointer path, the palette the
             // keyboard one.
             CommandId::ChooseWorkflowMode => self.toggle_workflow_menu(window, cx),
+            CommandId::ToggleFastMode => self.toggle_fast_mode(cx),
             CommandId::TrustWorkspace => self.open_project_trust_prompt(cx),
             CommandId::AbortRun => self.on_abort(&crate::AbortRun, window, cx),
             CommandId::ToggleCommandPalette => {

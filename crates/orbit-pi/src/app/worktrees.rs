@@ -1866,8 +1866,10 @@ impl OrbitApp {
                                 px(0.),
                                 ButtonSize::Medium.height(&theme) + popover::MENU_OFFSET,
                             ))
-                            .child(deferred(
-                                picker_surface(div(), &theme)
+                            .child(deferred(crate::ui::popover::popover_enter_from(
+                                Anchor::TopRight,
+                                "worktrees-advanced-in",
+                                div().child(picker_surface(div(), &theme)
                                     .debug_selector(|| "worktrees-advanced-popup".to_string())
                                     .w(px(240.))
                                     .py(picker::list_padding_y(&theme))
@@ -1932,8 +1934,9 @@ impl OrbitApp {
                                         theme,
                                         this,
                                         |app, cx| app.repair_worktrees(cx),
-                                    )),
-                            )),
+                                    ))),
+                                &theme,
+                            ))),
                     ),
             );
         }
@@ -3972,7 +3975,13 @@ impl OrbitApp {
                 .position_mode(gpui::AnchoredPositionMode::Window)
                 .position(point(x, y))
                 .snap_to_window_with_margin(crate::theme::tokens::popover::WINDOW_MARGIN)
-                .child(surface)
+                // It opens beside its row, so it travels sideways out of it.
+                .child(crate::ui::popover::popover_enter_from(
+                    Anchor::LeftCenter,
+                    "work-in-worktrees-in",
+                    div().child(surface),
+                    theme,
+                ))
                 .into_any_element(),
         )
     }
@@ -4408,7 +4417,7 @@ fn worktree_row_menu(
             }
         })
         .child(body);
-    row_menu(menu.at, Anchor::TopRight, ButtonSize::Compact.height(&theme) + popover::MENU_OFFSET, popup)
+    row_menu(menu.at, Anchor::TopRight, ButtonSize::Compact.height(&theme) + popover::MENU_OFFSET, popup, "worktree-menu-in", &theme)
 }
 
 /// The worktree state marker: locked / prunable / main / linked.

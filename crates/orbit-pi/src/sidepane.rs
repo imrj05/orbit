@@ -2513,6 +2513,7 @@ impl SidePane {
             nerd.as_ref(),
             dark,
             collapsed,
+            sticky,
             note.as_deref(),
         )
         .id(gpui::ElementId::Name(
@@ -2929,17 +2930,6 @@ impl SidePane {
             return None;
         }
         let mut menu = picker_surface(div().id("review-source-menu"), &theme)
-            .absolute()
-            // Below the toolbar's source button.
-            .top(menu_top(
-                // Embedded drops the head row, so the toolbar is flush with the
-                // pane top; docked panes push it down by the head row's height
-                // plus its 1px bottom border.
-                if self.embedded { 0. } else { 1. + PANE_ROW_H },
-                ButtonSize::Medium,
-                &theme,
-            ))
-            .left(px(10.))
             .w(px(200.))
             .py(picker::list_padding_y(&theme))
             .flex()
@@ -2988,7 +2978,29 @@ impl SidePane {
                 cx,
             ));
         }
-        Some(menu.into_any_element())
+        // The frame holds the position and the menu inside it moves: the
+        // entrance owns its element's own `top` and `left`.
+        Some(
+            div()
+                .absolute()
+                // Below the toolbar's source button.
+                .top(menu_top(
+                    // Embedded drops the head row, so the toolbar is flush with
+                    // the pane top; docked panes push it down by the head row's
+                    // height plus its 1px bottom border.
+                    if self.embedded { 0. } else { 1. + PANE_ROW_H },
+                    ButtonSize::Medium,
+                    &theme,
+                ))
+                .left(px(10.))
+                .child(crate::ui::popover::popover_enter_from(
+                    gpui::Anchor::TopLeft,
+                    "review-source-in",
+                    menu,
+                    &theme,
+                ))
+                .into_any_element(),
+        )
     }
 }
 

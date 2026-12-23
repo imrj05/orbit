@@ -99,6 +99,30 @@ const PLUGIN_REFRESH_FEEDBACK: Duration = Duration::from_millis(650);
 /// plus `popover::MENU_OFFSET`, so the two must move together.
 const SELECT_CHIP_SIZE: ButtonSize = ButtonSize::Large;
 
+/// The least width of a settings select, so short values ("High", "13 px")
+/// line up instead of each taking its own.
+const SELECT_MIN_W: f32 = 144.;
+
+/// How many options a settings select shows at once. A list that fits needs no
+/// filter over it.
+const SELECT_MAX_VISIBLE_ROWS: usize = 8;
+
+/// Whether a select's first option means "nothing chosen": it follows pi, the
+/// session or Orbit's own pick rather than naming a value.
+fn select_is_unset(kind: SettingsSelect, selected: usize) -> bool {
+    selected == 0
+        && matches!(
+            kind,
+            SettingsSelect::DefaultModel
+                | SettingsSelect::DefaultThinking
+                | SettingsSelect::SubagentModel
+                | SettingsSelect::TitleModel
+                | SettingsSelect::SuggestionsModel
+                | SettingsSelect::ReportModel
+                | SettingsSelect::PinnedProvider
+        )
+}
+
 /// Widest a Settings page's column gets, the Skills and Subagents detail panes
 /// included.
 pub(super) const SETTINGS_MAX_W: f32 = 1040.;
@@ -5879,6 +5903,8 @@ impl OrbitApp {
             .size(SELECT_CHIP_SIZE)
             .selector("default-thinking-select")
             .label(tr!("settings.pi_default"))
+            .placeholder(true)
+            .min_w(theme.ui_px(SELECT_MIN_W))
             .caret(false)
             .disabled(true)
             .render(&theme);
@@ -8222,6 +8248,7 @@ impl OrbitApp {
             _ => None,
         };
         let chip_this = this.clone();
+        let searchable = options.len() > SELECT_MAX_VISIBLE_ROWS;
         div()
             .flex()
             .flex_col()
@@ -8232,6 +8259,8 @@ impl OrbitApp {
                 let chip = ChipButton::new(id, ChipStyle::Select)
                     .size(size)
                     .label(label)
+                    .placeholder(select_is_unset(kind, selected))
+                    .min_w(theme.ui_px(SELECT_MIN_W))
                     .open(open)
                     .selector(id);
                 let chip = match model_provider {
@@ -8268,7 +8297,11 @@ impl OrbitApp {
                             app.settings_select_query.clear();
                             app.settings_filter
                                 .update(cx, |filter, cx| filter.clear(cx));
-                            let handle = app.settings_filter.read(cx).focus_handle(cx);
+                            let handle = if searchable {
+                                app.settings_filter.read(cx).focus_handle(cx)
+                            } else {
+                                app.settings_select_focus.clone()
+                            };
                             window.focus(&handle, cx);
                         }
                         cx.notify();
@@ -8303,6 +8336,7 @@ impl OrbitApp {
             .map(|ix| (ix, options[ix].clone()))
             .collect();
         let empty = rows.is_empty();
+        let searchable = options.len() > SELECT_MAX_VISIBLE_ROWS;
         let model_rows = matches!(
             kind,
             SettingsSelect::TitleModel
@@ -8317,6 +8351,8 @@ impl OrbitApp {
                 .map(|model| (model.provider.clone(), model.name.clone()))
                 .collect::<Vec<_>>()
         });
+        // A model row names its provider too; a filter needs room to type.
+        let width = if searchable || model_rows.is_some() { 360. } else { 240. };
         let active_provider = self.model_provider.clone();
         let active_model = self.model_label.clone();
         let marks = self.select_marks(kind, cx);
@@ -8338,7 +8374,6 @@ impl OrbitApp {
         // The cap counts rows rather than pixels so the whole dark palette
         // catalog shows without scrolling, and a larger UI font keeps the
         // same number of visible rows instead of fewer.
-        const SELECT_MAX_VISIBLE_ROWS: usize = 8;
         let row_h = picker::entry_height(&theme);
         let list_pad_y = picker::list_padding_y(&theme);
         let list_h = row_h * rows.len().min(SELECT_MAX_VISIBLE_ROWS) as f32 + list_pad_y * 2.;
@@ -8487,7 +8522,13 @@ impl OrbitApp {
             div().debug_selector(|| "settings-select-popup".to_string()),
             &theme,
         )
-        .w(px(360.))
+        .w(px(width))
+        // A short list has no filter to hold the keyboard, so it does.
+        .when(!searchable, |popup| {
+            popup
+                .key_context("Picker")
+                .track_focus(&self.settings_select_focus)
+        })
         .dismiss_on_outside({
             let this = this.clone();
             move |_: &MouseDownEvent, _, cx: &mut App| {
@@ -8502,7 +8543,8 @@ impl OrbitApp {
                 });
             }
         })
-        // The filter input carries the `Picker` context, so these ride
+        // The filter input (or a short list itself) carries the `Picker`
+        // context, so these ride
         // the same dispatch node as the model picker's: arrows move the
         // cursor, Enter chooses it, Escape (global) closes.
         .on_action({
@@ -8527,7 +8569,9 @@ impl OrbitApp {
             }
         })
         // Search field — filters the options below.
-        .child(search_field(self.settings_filter.clone(), &theme))
+        .when(searchable, |popup| {
+            popup.child(search_field(self.settings_filter.clone(), &theme))
+        })
         .child(list);
         // Anchor to the chip's top-right corner (via a zero-size point) and
         // drop the popup `popover::MENU_OFFSET` below the chip

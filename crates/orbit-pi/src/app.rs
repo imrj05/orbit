@@ -844,6 +844,8 @@ pub struct OrbitApp {
     settings_select: Option<SettingsSelect>,
     /// Filter text for the open settings dropdown.
     settings_filter: Entity<ComposerInput>,
+    /// Holds the keyboard while a dropdown too short to need a filter is open.
+    settings_select_focus: FocusHandle,
     wallpaper_preset_focus: FocusHandle,
     /// Keyboard cursor in the open settings dropdown: an original option
     /// index. Filtering resets it to the first visible option; `<Enter>`
@@ -1553,6 +1555,15 @@ pub struct OrbitApp {
     /// A mode chosen on the New Task page, before a session id exists to key
     /// it to.
     workflow_pending: Option<WorkflowMode>,
+    /// Whether the active session asks OpenAI for its Fast tier, kept in
+    /// `~/.orbit-pi/fast-mode.json`. Read through [`Self::fast_rate`]: it stays
+    /// set while the session is on a model that has no such tier.
+    fast_mode: bool,
+    /// Turned on on the New Task page, before a session id exists to key it to.
+    fast_pending: bool,
+    /// The model switch in flight. Until it settles, the level on screen is the
+    /// previous model's.
+    model_switch: Option<ModelSwitch>,
     /// The model new sessions start on, from
     /// `~/.orbit-pi/session-defaults.json`, loaded at launch.
     session_default: crate::session_defaults::SessionDefault,
@@ -2205,6 +2216,16 @@ pub(crate) struct ModelEntry {
 
 /// pi's thinking-level ladder, in the order pi itself uses.
 pub(crate) const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// A model switch pi has not settled yet: it answers `set_model`, then reports
+/// the new model and its level in a `get_state`.
+struct ModelSwitch {
+    /// pi's id for the request whose answer comes next.
+    awaiting: String,
+    /// The level to put back once pi has made the switch (see
+    /// [`crate::last_thinking`]).
+    level: Option<String>,
+}
 
 /// The thinking levels a `get_available_models` entry supports — the
 /// client-side mirror of pi-ai's `getSupportedThinkingLevels`. `xhigh` and
@@ -3108,6 +3129,7 @@ impl OrbitApp {
             git_identity_busy: false,
             git_identity_error: None,
             settings_select: None,
+            settings_select_focus: cx.focus_handle(),
             settings_filter,
             wallpaper_preset_focus: cx.focus_handle().tab_stop(true),
             settings_search: settings_search.clone(),
@@ -3410,6 +3432,9 @@ impl OrbitApp {
             access_menu_focus: cx.focus_handle(),
             workflow_mode: WorkflowMode::default(),
             workflow_pending: None,
+            fast_mode: false,
+            fast_pending: false,
+            model_switch: None,
             session_default: crate::session_defaults::SessionDefault::load(),
             default_model_armed: false,
             default_model_pushed: DefaultModelPushed::default(),

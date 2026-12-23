@@ -1024,3 +1024,118 @@ fn the_queue_tray_is_layered_onto_the_composer(cx: &mut gpui::TestAppContext) {
         assert!(card.bottom() > next && card.bottom() <= next + radius + px(1.5));
     }
 }
+
+/// The composer card with an OpenAI model on it, drawn at `width`.
+fn fast_mode_composer<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    width: f32,
+    model: (&str, &str),
+    on: bool,
+) -> (Entity<OrbitApp>, &'a mut gpui::VisualTestContext) {
+    use crate::theme::{Theme, ThemeId};
+
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
+    cx.simulate_resize(gpui::size(px(width), px(720.)));
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            for dependency in &mut app.deps {
+                dependency.installed = true;
+            }
+            app.setup_open = false;
+            app.layout_restored = true;
+            app.sidebar_visible = false;
+            app.current_workspace = Some(std::env::temp_dir());
+            app.extensions = BundledExtensions::with_fast_mode();
+            app.model_provider = model.0.into();
+            app.model_id = model.1.into();
+            app.model_label = "GPT-6.3 Astra with a long name".into();
+            app.available_thinking_levels = vec!["off".into(), "high".into()];
+            app.thinking_label = "high".into();
+            app.fast_mode = on;
+        });
+    });
+    crate::motion::panel::settle(crate::motion::panel::SIDEBAR, false);
+    draw_composer(cx, &app, width);
+    (app, cx)
+}
+
+fn draw_composer(cx: &mut gpui::VisualTestContext, app: &Entity<OrbitApp>, width: f32) {
+    let _ = cx.draw(
+        point(px(0.), px(0.)),
+        gpui::size(px(width), px(720.)),
+        |_, _| app.clone().into_element(),
+    );
+}
+
+/// The switch is offered only where it would do something, by one rule the
+/// palette row reads too.
+#[gpui::test]
+fn the_fast_mode_switch_shows_only_where_it_works(cx: &mut gpui::TestAppContext) {
+    for (provider, model, expected) in [
+        ("openai-codex", "gpt-6.2-sol", true),
+        ("openai-codex~work", "gpt-6.2-sol", true),
+        ("openai", "gpt-5.6-sol", true),
+        ("openai-codex", "gpt-5.6-sol", false),
+        ("openrouter", "gpt-6.2-sol", false),
+        ("claude-code", "claude-opus-5-6", false),
+    ] {
+        let (app, cx) = fast_mode_composer(cx, 1200., (provider, model), false);
+        let shown = cx.debug_bounds("fast-mode-chip").is_some();
+        assert_eq!(shown, expected, "{provider}/{model}");
+        app.update(cx, |app, _| {
+            assert_eq!(app.fast_rate().is_some(), expected);
+            // Without the extension nothing would ask for the tier.
+            app.extensions = BundledExtensions::default();
+            assert!(app.fast_rate().is_none());
+        });
+    }
+}
+
+#[gpui::test]
+fn the_fast_mode_switch_stays_in_the_composer(cx: &mut gpui::TestAppContext) {
+    for width in [1200., 960., 520., 400., 320.] {
+        for on in [false, true] {
+            let (_, cx) = fast_mode_composer(cx, width, ("openai-codex", "gpt-6.3-astra"), on);
+            let bounds = |cx: &mut gpui::VisualTestContext, name| cx.debug_bounds(name).expect(name);
+            let card = bounds(cx, "composer-box");
+            let model = bounds(cx, "model-chip");
+            let thinking = bounds(cx, "thinking-chip");
+            let fast = bounds(cx, "fast-mode-chip");
+            let send = bounds(cx, "send-btn");
+            assert!(
+                fast.right() <= model.left()
+                    && model.right() <= thinking.left()
+                    && thinking.right() <= send.left()
+                    && send.right() <= card.right(),
+                "width {width}, on {on}: {fast:?} {model:?} {thinking:?} {send:?} in {card:?}"
+            );
+            assert!((fast.center().y - thinking.center().y).abs() <= px(1.));
+            assert!(model.size.width > px(24.), "width {width}: {model:?}");
+        }
+    }
+}
+
+/// A new task has no session to save the choice under yet, so it waits for one,
+/// and the next new task does not inherit it.
+#[gpui::test]
+fn clicking_the_switch_turns_fast_mode_on_and_off(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = fast_mode_composer(cx, 1200., ("openai-codex", "gpt-6.2-sol"), false);
+    let off = cx.debug_bounds("fast-mode-chip").expect("switch");
+    cx.simulate_mouse_move(off.center(), None, gpui::Modifiers::none());
+    draw_composer(cx, &app, 1200.);
+    cx.simulate_click(off.center(), gpui::Modifiers::none());
+    app.update(cx, |app, _| {
+        assert!(app.fast_mode && app.fast_pending);
+    });
+    draw_composer(cx, &app, 1200.);
+    let on = cx.debug_bounds("fast-mode-chip").expect("switch");
+    assert!(
+        (on.size.width - off.size.width).abs() <= px(1.),
+        "turning it on must not move the row: {off:?} {on:?}"
+    );
+    cx.simulate_click(on.center(), gpui::Modifiers::none());
+    app.update(cx, |app, _| {
+        assert!(!app.fast_mode && !app.fast_pending);
+    });
+}

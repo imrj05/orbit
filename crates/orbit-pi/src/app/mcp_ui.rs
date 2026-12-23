@@ -2025,14 +2025,12 @@ impl OrbitApp {
                                             });
                                         }
                                     })
-                                    .child(icon(
-                                        if editor.oauth_open {
-                                            "icons/chevron-down.svg"
-                                        } else {
-                                            "icons/chevron-right.svg"
-                                        },
+                                    .child(crate::ui::icon::disclosure_chevron(
+                                        "mcp-editor-oauth-caret",
+                                        editor.oauth_open,
                                         IconSize::XSmall.px(&theme),
                                         theme.text_muted,
+                                        &theme,
                                     ))
                                     .child(
                                         div()

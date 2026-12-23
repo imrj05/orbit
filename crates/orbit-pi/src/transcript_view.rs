@@ -6511,18 +6511,11 @@ fn subagent_report_section(
         })
         .cursor_pointer()
         .when(copied, |button| button.bg(theme.success.opacity(0.10)))
-        .child(glyph(
-            if copied {
-                "icons/check.svg"
-            } else {
-                "icons/copy.svg"
-            },
+        .child(copy_confirm_icon(
+            format!("subagent-copy-confirm-{}-{}-{section}", key.0, key.1),
+            copied,
             ButtonSize::Compact.icon_size().px(&theme),
-            if copied {
-                theme.success
-            } else {
-                theme.text_muted
-            },
+            theme,
         ))
         .on_click(move |_, _, cx| {
             // The whole report the card holds, not the display-capped copy.
@@ -6942,10 +6935,15 @@ fn render_activity_card(
                             state.file_link(path).zip(state.files.clone())
                         });
                         let label = match link {
-                            Some((path, open)) => file_link_label(
-                                label.debug_selector(move || {
-                                    format!("tool-file-{}-{}", key.0, key.1)
-                                }),
+                            Some((path, open)) => file_link(
+                                label
+                                    // The wash reaches past the name, which
+                                    // stays where an unlinked one sits.
+                                    .px(DynamicSpacing::Base04.px(&theme))
+                                    .mx(-DynamicSpacing::Base04.px(&theme))
+                                    .debug_selector(move || {
+                                        format!("tool-file-{}-{}", key.0, key.1)
+                                    }),
                                 ElementId::NamedInteger(
                                     "tool-file".into(),
                                     (key.0 as u64) << 16 | key.1 as u64,
@@ -6953,8 +6951,7 @@ fn render_activity_card(
                                 path,
                                 open,
                                 theme,
-                            )
-                            .into_any_element(),
+                            ),
                             None => label.into_any_element(),
                         };
                         row.child(
@@ -6998,18 +6995,11 @@ fn render_activity_card(
                                 "copy-edit-diff".into(),
                                 (key.0 as u64) << 16 | key.1 as u64,
                             ),
-                            glyph(
-                                if copied {
-                                    "icons/check.svg"
-                                } else {
-                                    "icons/copy.svg"
-                                },
+                            copy_confirm_icon(
+                                format!("header-copy-confirm-{}-{}-{section}", key.0, key.1),
+                                copied,
                                 ButtonSize::Compact.icon_size().px(&theme),
-                                if copied {
-                                    theme.success
-                                } else {
-                                    theme.text_muted
-                                },
+                                theme,
                             ),
                         )
                         .size(ButtonSize::Compact)
@@ -8539,18 +8529,11 @@ fn render_message_footer(
     let response_text = copy_text.clone();
     let button = IconButton::glyph(
         ElementId::NamedInteger("copy-response".into(), ix as u64),
-        glyph(
-            if copied {
-                "icons/check.svg"
-            } else {
-                "icons/copy.svg"
-            },
+        copy_confirm_icon(
+            format!("response-copy-confirm-{ix}"),
+            copied,
             FOOTER_BUTTON.icon_size().px(&theme),
-            if copied {
-                theme.success
-            } else {
-                theme.text_muted
-            },
+            theme,
         ),
     )
     .size(FOOTER_BUTTON)
@@ -9969,15 +9952,14 @@ fn inline_runs(
     (body.into(), runs, links, marks)
 }
 
-/// Make each inline-code span that names a project file open it. The name keeps
-/// its code ink and gains a quiet underline: the accent stays with web links,
-/// and an underline moves nothing.
+/// Make each inline-code span that names a project file open it. It looks like
+/// any other code; the pointer says it opens. Underlines are for web links, so a
+/// Markdown link to a project file drops its own.
 fn link_project_files(
     spans: &[InlineSpan],
     runs: &mut [TextRun],
     links: &mut Vec<(Range<usize>, String)>,
     state: &TextSelection,
-    theme: Theme,
 ) {
     let mut start = 0;
     let mut run_ix = 0;
@@ -9987,8 +9969,11 @@ fn link_project_files(
         let len: usize = runs[run_ix..run_ix + run_count].iter().map(|run| run.len).sum();
         if span.code && span.link.is_none() {
             if let Some(path) = state.file_link(&span.text) {
-                runs[run_ix].underline = Some(file_link_underline(theme));
                 links.push((start..start + len, format!("{FILE_LINK}{path}")));
+            }
+        } else if let Some(path) = span.link.as_deref().and_then(crate::path_ref::from_link) {
+            if state.file_link(&path).is_some() {
+                runs[run_ix].underline = None;
             }
         }
         start += len;
@@ -9996,31 +9981,25 @@ fn link_project_files(
     }
 }
 
-fn file_link_underline(theme: Theme) -> UnderlineStyle {
-    UnderlineStyle {
-        thickness: px(1.),
-        color: Some(theme.text_muted),
-        wavy: false,
-    }
-}
-
-/// `label` as the name of project file `path`: a click opens it in the viewer
-/// without also acting on the row it sits in.
-fn file_link_label(
+/// Make `el`, a file's name or its whole row, open project file `path` in the
+/// viewer, without also acting on the row it sits in. It lights up under the
+/// pointer; the caller gives the wash its room.
+fn file_link(
     el: gpui::Div,
     id: ElementId,
     path: String,
     open: FileOpener,
     theme: Theme,
-) -> gpui::Stateful<gpui::Div> {
+) -> AnyElement {
     el.id(id)
+        .rounded(Radius::Small.px(&theme))
         .cursor_pointer()
-        .underline()
-        .text_decoration_color(theme.text_muted)
+        .lift(&theme, Lift::glass(&theme))
         .on_click(move |_, window, cx| {
             open(path.clone(), FileAction::View, window, cx);
             cx.stop_propagation();
         })
+        .into_any_element()
 }
 
 /// Highlight colour literals in place. Text and byte offsets never change,
@@ -10267,7 +10246,7 @@ fn paragraph_text_live(
     let spans = parse_inline(text);
     let (body, mut runs, mut links, marks) = inline_runs(&spans, weight, color, theme);
     if let Some(scope) = text_scope() {
-        link_project_files(&spans, &mut runs, &mut links, &scope.state.borrow(), theme);
+        link_project_files(&spans, &mut runs, &mut links, &scope.state.borrow());
     }
     let (runs, links) = if text_scope().is_some_and(|scope| scope.color_swatches) {
         highlight_color_values(body.as_ref(), runs, links, live, theme)
@@ -12652,9 +12631,64 @@ pub(crate) fn render_changed_files(
             let state = text_selection.borrow();
             state.file_link(path).zip(state.files.clone())
         };
-        let name = match link {
-            Some((path, open)) => file_link_label(
-                name.debug_selector(move || format!("changed-file-{message_ix}-{file_ix}")),
+        let row = div()
+            // Only the files "Show more" adds fade in.
+            .opacity(if file_ix < CHANGED_FILES_PREVIEW_LIMIT {
+                1.
+            } else {
+                arrival
+            })
+            .h(px(32.))
+            // Inset so a hovered row's wash clears the card's edge; the two
+            // together put the content on the header's 14px.
+            .mx(DynamicSpacing::Base06.px(&theme))
+            .px(px(14.) - DynamicSpacing::Base06.px(&theme))
+            .flex()
+            .items_center()
+            .gap(DynamicSpacing::Base08.px(&theme))
+            .child(file_glyph(
+                path,
+                theme.mode == ThemeMode::Dark,
+                nerd,
+                IconSize::Medium.px(&theme),
+                file_badge(path, theme),
+            ))
+            // The name leads and the folder follows in muted ink: files
+            // are told apart by name, and a long folder truncates first.
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .items_baseline()
+                    .gap(DynamicSpacing::Base08.px(&theme))
+                    .child(name)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(TextSize::Small.px(&theme))
+                            .text_color(theme.text_muted)
+                            .child(folder),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(TextSize::XSmall.px(&theme))
+                    .text_color(theme.success)
+                    .child(crate::ui::text::number(("file-added", file_ix), format!("+{added}"))),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(TextSize::XSmall.px(&theme))
+                    .text_color(theme.error)
+                    .child(crate::ui::text::number(("file-removed", file_ix), format!("-{removed}"))),
+            );
+        rows = rows.child(match link {
+            Some((path, open)) => file_link(
+                row.debug_selector(move || format!("changed-file-{message_ix}-{file_ix}")),
                 ElementId::NamedInteger(
                     "changed-file".into(),
                     (message_ix as u64) << 16 | file_ix as u64,
@@ -12662,64 +12696,9 @@ pub(crate) fn render_changed_files(
                 path,
                 open,
                 theme,
-            )
-            .into_any_element(),
-            None => name.into_any_element(),
-        };
-        rows = rows.child(
-            div()
-                // Only the files "Show more" adds fade in.
-                .opacity(if file_ix < CHANGED_FILES_PREVIEW_LIMIT {
-                    1.
-                } else {
-                    arrival
-                })
-                .h(px(32.))
-                .px(px(14.))
-                .flex()
-                .items_center()
-                .gap(DynamicSpacing::Base08.px(&theme))
-                .child(file_glyph(
-                    path,
-                    theme.mode == ThemeMode::Dark,
-                    nerd,
-                    IconSize::Medium.px(&theme),
-                    file_badge(path, theme),
-                ))
-                // The name leads and the folder follows in muted ink: files
-                // are told apart by name, and a long folder truncates first.
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .flex()
-                        .items_baseline()
-                        .gap(DynamicSpacing::Base08.px(&theme))
-                        .child(name)
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(TextSize::Small.px(&theme))
-                                .text_color(theme.text_muted)
-                                .child(folder),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(TextSize::XSmall.px(&theme))
-                        .text_color(theme.success)
-                        .child(crate::ui::text::number(("file-added", file_ix), format!("+{added}"))),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(TextSize::XSmall.px(&theme))
-                        .text_color(theme.error)
-                        .child(crate::ui::text::number(("file-removed", file_ix), format!("-{removed}"))),
-                ),
-        );
+            ),
+            None => row.into_any_element(),
+        });
     }
 
     // Review affordance: opens the changed-files diff in the right side
@@ -19755,6 +19734,36 @@ mod tests {
                 ("docs/notes.md".to_string(), FileAction::View),
             ]
         );
+    }
+
+    /// A name Orbit opens itself is not underlined; a web link is.
+    #[test]
+    fn only_web_links_are_underlined() {
+        let mut state = TextSelection::new();
+        state.files = Some(Rc::new(|_, _, _, _| {}));
+        state.project_files = Some(crate::mentions::ProjectFiles {
+            root: "/work/orbit".into(),
+            index: std::sync::Arc::new(crate::mentions::MentionIndex::from_paths(vec![
+                "docs/notes.md".to_string(),
+            ])),
+        });
+        let theme = Theme::dark();
+        let spans = parse_inline(
+            "`docs/notes.md` [notes](docs/notes.md) [gone](docs/gone.md) [pi](https://pi.dev)",
+        );
+        let (body, mut runs, mut links, _) =
+            inline_runs(&spans, FontWeight::NORMAL, theme.text_primary, theme);
+        link_project_files(&spans, &mut runs, &mut links, &state);
+        let mut start = 0;
+        let mut underlined = Vec::new();
+        for run in &runs {
+            if run.underline.is_some() {
+                underlined.push(&body[start..start + run.len]);
+            }
+            start += run.len;
+        }
+        assert_eq!(underlined, ["gone", "pi"]);
+        assert_eq!(links.len(), 4, "all of them still open");
     }
 
     /// A plain click selects nothing, so it shows no toolbar.

@@ -397,6 +397,15 @@ fn settings_app(cx: &mut gpui::TestAppContext) -> Entity<OrbitApp> {
     app
 }
 
+/// The app as the window's root, so a click is hit-tested against the real
+/// frame (an empty window repaints its empty root before dispatching).
+struct Root(Entity<OrbitApp>);
+impl Render for Root {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.0.clone()
+    }
+}
+
 fn draw(cx: &mut gpui::VisualTestContext, app: &Entity<OrbitApp>) {
     let _ = cx.draw(
         point(px(0.), px(0.)),
@@ -894,6 +903,57 @@ fn the_machine_selector_appears_only_with_an_enabled_host(cx: &mut gpui::TestApp
     );
 }
 
+/// The menu hangs just under its button, on the side the button sits, and the
+/// button's second click closes it. That click's press is outside the menu and
+/// closes it first, so its release must not open it again.
+#[gpui::test]
+fn the_machine_menu_hangs_under_its_button_which_toggles_it(cx: &mut gpui::TestAppContext) {
+    let app = providers_app(cx);
+    // The menu's resting place, without the travel of its entrance.
+    cx.update(|cx| {
+        let mut theme = *theme::get(cx);
+        theme.ui.motion = crate::theme::MotionPreference::Reduced;
+        cx.set_global(theme);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Root(app.clone()));
+    for (section, button, menu, at_end) in [
+        (SettingsSection::Providers, "providers-machine", "providers-machine-menu", false),
+        (SettingsSection::Mcp, "settings-machine", "settings-machine-menu", true),
+    ] {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.settings_section = section;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let trigger = cx.debug_bounds(button).expect("the machine button");
+        assert!(cx.debug_bounds(menu).is_none());
+
+        cx.simulate_click(trigger.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        let shown = cx.debug_bounds(menu).expect("the first click opens it");
+        let gap = shown.top() - trigger.bottom();
+        let wanted = crate::theme::tokens::popover::MENU_OFFSET;
+        assert!((gap - wanted).abs() < px(1.), "{button}: {gap}");
+        let off = if at_end {
+            shown.right() - trigger.right()
+        } else {
+            shown.left() - trigger.left()
+        };
+        assert!(off.abs() < px(1.), "{button} is off by {off}");
+
+        cx.simulate_click(trigger.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(menu).is_none(), "{button}: the second click closes it");
+        cx.simulate_click(trigger.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(menu).is_some(), "{button}: the third opens it again");
+        cx.simulate_click(trigger.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+}
+
 #[gpui::test]
 fn a_selected_host_shows_its_own_signed_in_providers(cx: &mut gpui::TestAppContext) {
     let app = providers_app(cx);
@@ -1098,15 +1158,6 @@ fn the_card_menu_fits_its_longest_label(cx: &mut gpui::TestAppContext) {
 /// same press's mouse-up must not re-open it.
 #[gpui::test]
 fn pressing_the_more_button_toggles_the_card_menu(cx: &mut gpui::TestAppContext) {
-    /// The app as the window's root, so a click is hit-tested against the real
-    /// frame (an empty window repaints its empty root before dispatching).
-    struct Root(Entity<OrbitApp>);
-    impl Render for Root {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            self.0.clone()
-        }
-    }
-
     let app = settings_app(cx);
     cx.update(|cx| {
         app.update(cx, |app, _| {

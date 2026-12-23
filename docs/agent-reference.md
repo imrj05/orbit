@@ -255,6 +255,8 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/app/computer_dock_ui.rs  the Computer dock: window switcher with Follow the agent, Stop, the
                         picture decoded off-thread, the top-bar chip and the heartbeat wiring
   src/layout.rs         persisted workbench layout: resizable panel sizes in `~/.orbit-pi/layout.json` (recorded on drag, flushed by the heartbeat once a drag settles)
+  src/last_thinking.rs  the thinking level last used on each model, `~/.orbit-pi/last-thinking.json`, put back after a model switch
+  src/fast_mode.rs      OpenAI fast mode: the models with a fast rate (the extension's `models.json`) and the sessions that turned it on, `~/.orbit-pi/fast-mode.json`
   src/workflow.rs       workflow mode (Plan / Build / Ask): per-session persistence to `~/.orbit-pi/workflow.json`, which the workflow extension reads
   src/subagent_file.rs  the agent file format: a lenient reader for `~/.pi/agent/agents/*.md` and a surgical writer that changes only the five keys Orbit owns (name, description, model, thinking, tools), preserving comments, key order, foreign keys and the body
   src/subagents.rs      the Orbit-only half of an agent: `~/.orbit-pi/subagents.json` (enabled, pinned workflow mode, limits), lenient + atomic, preserved for unknown entry fields
@@ -336,6 +338,12 @@ contrib/orbit-review-extension/  Orbit's bundled pi extension (loaded with
                         The guard and workflow extensions let these tools run unprompted
                         only when pi reports the `ORBIT_REVIEW_EXTENSION` path as their
                         source. All `node --test` covered
+contrib/orbit-fast-mode-extension/  Orbit's bundled pi extension (loaded with
+                        `pi --extension`, never in a subagent or over SSH): adds
+                        `service_tier: "priority"` to OpenAI requests of the sessions in
+                        `~/.orbit-pi/fast-mode.json`, read on every request, and prices
+                        Codex replies at the fast rate. models.json is shared with
+                        `src/fast_mode.rs`; `node --test` covered
 contrib/orbit-accounts-extension/  Orbit's bundled pi extension (loaded with
                         `pi --extension`): registers every extra account in
                         `~/.orbit-pi/accounts.json` as a copy of its built-in
@@ -720,6 +728,7 @@ on both crates.
 | `enter` / `cmd-enter` | Submit prompt | `Composer` |
 | `shift-enter` | Newline | `Composer` |
 | `enter` / `escape` / `up` / `down` | Confirm / cancel / move | `Picker` (registered after Composer) |
+| `shift-delete` / `shift-backspace` | Take the highlighted model off Recents | `Picker` (model picker) |
 | `enter` / `escape` / `up` / `down` | Run / close / move | `AddMenu` (composer "+" menu; registered after Picker) |
 | `enter` / `escape` / `up` / `down` | Select / close / move | `AccessMenu` (composer access-mode picker) |
 | `enter` / `escape` / `up` / `down` / `home` / `end` / `right` | Open / close / move / first / last / open the Existing worktrees flyout | `WorkInMenu` (worktree "Work in" picker); inside the flyout its search field takes `Composer Picker` keys (↑/↓/Enter, Escape back to the picker) |

@@ -174,10 +174,13 @@ impl OrbitApp {
         .when(self.open_in_menu_open, |s| {
             s.bg(theme.pressed_wash()).text_color(theme.text_primary)
         })
-        .child(icon(
-            "icons/chevron-down.svg",
+        .aria_expanded(self.open_in_menu_open)
+        .child(crate::ui::icon::dropdown_chevron(
+            "header-open-in-caret-turn",
+            self.open_in_menu_open,
             IconSize::XSmall.px(&theme),
             theme.text_muted,
+            &theme,
         ))
         // Pin the dropdown to the caret's bottom-right — same zero-size
         // anchor trick as the session row menu, so flex centering doesn't

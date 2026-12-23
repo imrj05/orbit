@@ -10,19 +10,18 @@
 //! object drives every panel on the page (§10).
 
 use crate::motion::{Lift, LiftExt};
-use crate::ui::popover::anchored_menu;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::button::{IconButton};
 use crate::ui::chip::{ChipButton, ChipStyle};
 use crate::ui::field::search_field;
-use crate::ui::popover::{popover_picker, PopoverExt};
+use crate::ui::popover::{dropdown_below, popover_picker, DropdownAlign, PopoverExt};
 use crate::ui::prelude::{
     button_frame, context_menu_separator, menu_section_header, picker_entry, picker_header,
     refresh_glyph, PressedRamp,
 };
 use chrono::Datelike;
 use gpui::{
-    div, point, prelude::*, px, AnyElement, App, Anchor, ElementId, Entity,
+    div, prelude::*, px, AnyElement, App, Anchor, ElementId, Entity,
     FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString, Window,
 };
 
@@ -71,26 +70,34 @@ pub fn chip_with_menu(
         .items_start()
         .child(chip)
         .children(open.then(|| {
-            // The anchor corner sits at the chip's own top edge, so the offset
-            // must clear the full trigger height before the menu gap —
-            // otherwise the panel hangs over the chip that opened it (and a
-            // second click lands inside the popup). See the same fix in
-            // `settings.rs`.
-            anchored_menu(corner, point(
-                    px(-1.),
-                    TRIGGER_SIZE.height(&theme) + popover::MENU_OFFSET,
-                ), panel())
+            // Off the chip's own edge: anchored to a bare corner of this frame,
+            // a right-aligned panel hung from the chip's left side.
+            let align = match corner {
+                Anchor::TopRight => DropdownAlign::End,
+                _ => DropdownAlign::Start,
+            };
+            dropdown_below(
+                align,
+                popover::MENU_OFFSET,
+                panel(),
+                format!("{id}-in"),
+                &theme,
+            )
         }))
         .into_any_element()
 }
 
-/// A filter chip: a [`TRIGGER_SIZE`] button, hairline, and unmistakably "on"
-/// when it narrows the view (active fill, `selection_fg` text — never accent
-/// alone).
-///
-/// `inset` picks the resting fill for the surface the chip sits on: a chip on
-/// the canvas takes `surface_elevated`, while a chip inside a raised card takes
-/// `background` so it reads as a recessed well instead of vanishing into the card.
+/// What a filter chip shows: whether its filter narrows the view, and whether
+/// its menu is up. They are separate — a set filter with its menu closed must
+/// not turn its caret or report itself expanded.
+#[derive(Clone, Copy, Default)]
+pub struct ChipState {
+    pub applied: bool,
+    pub open: bool,
+}
+
+/// A filter chip in a card or a table header: a select, with the control edge
+/// while it narrows the view.
 ///
 /// `icon_path` is the optional leading icon. A plain picker (rows-per-page)
 /// passes `None`: the trailing chevron already marks it as a dropdown, and a
@@ -99,18 +106,40 @@ pub fn chip(
     id: &'static str,
     label: String,
     icon_path: Option<&'static str>,
-    active: bool,
+    state: ChipState,
     theme: Theme,
     on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let mut chip = ChipButton::new(id, ChipStyle::Select)
         .label(label)
         .label_max_w(px(180.))
-        .open(active);
+        .applied(state.applied)
+        .open(state.open);
     if let Some(path) = icon_path {
         chip = chip.icon(path);
     }
     chip.on_mouse_down(&theme, on_click)
+}
+
+/// A [`chip`] that may hold nothing: `prompt` in placeholder ink until there is
+/// a `value`.
+pub fn optional_chip(
+    id: &'static str,
+    value: Option<String>,
+    prompt: String,
+    icon_path: &'static str,
+    open: bool,
+    theme: Theme,
+    on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    ChipButton::new(id, ChipStyle::Select)
+        .applied(value.is_some())
+        .open(open)
+        .placeholder(value.is_none())
+        .label(value.unwrap_or(prompt))
+        .label_max_w(px(180.))
+        .icon(icon_path)
+        .on_mouse_down(&theme, on_click)
 }
 
 /// A filter in the page's toolbar: the same trigger, quiet at rest. The
@@ -119,14 +148,15 @@ pub fn toolbar_chip(
     id: &'static str,
     label: String,
     icon_path: Option<&'static str>,
-    active: bool,
+    state: ChipState,
     theme: Theme,
     on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let mut chip = ChipButton::new(id, ChipStyle::Picker)
         .label(label)
         .label_max_w(px(180.))
-        .open(active);
+        .applied(state.applied)
+        .open(state.open);
     if let Some(path) = icon_path {
         chip = chip.icon(path);
     }
@@ -134,7 +164,7 @@ pub fn toolbar_chip(
 }
 
 /// An on/off control in a chip's geometry: the same hairline and active fill
-/// as [`chip`], a check when on, and no chevron — it opens nothing.
+/// as a held [`chip`], a check when on, and no chevron — it opens nothing.
 pub fn toggle_button(
     id: &'static str,
     label: String,

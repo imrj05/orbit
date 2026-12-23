@@ -1181,6 +1181,13 @@ pub mod shortcuts {
     pub const NEWLINE: &str = "shift-enter";
     pub const ACCEPT: &str = "tab";
     pub const STOP: &str = "escape";
+    /// The model picker binds both keys on every platform; this is the one it
+    /// names, since a Mac laptop has no Delete key.
+    pub const REMOVE_RECENT: &str = if cfg!(target_os = "macos") {
+        "shift-backspace"
+    } else {
+        "shift-delete"
+    };
 
     /// Render one canonical chord the way this platform labels it: macOS
     /// glyphs (`⌘⇧B`) or explicit names (`Ctrl+Shift+B`).

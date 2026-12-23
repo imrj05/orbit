@@ -15,6 +15,7 @@ use crate::review::{self, LineKind};
 use crate::theme::tokens::{DynamicSpacing, IconSize, TextSize};
 use crate::theme::{self, Theme};
 use crate::ui::diff::{DiffGutter, DiffRow, DiffTone};
+use crate::ui::icon::disclosure_chevron;
 use crate::ui::prelude::{file_glyph, icon};
 
 /// Review diff row metrics, shared by every surface that paints rows.
@@ -36,6 +37,9 @@ pub fn render_file_header(
     nerd: Option<&SharedString>,
     dark: bool,
     collapsed: bool,
+    // The pinned copy of a header and the row in the list each keep their own
+    // caret, since both can be on screen at once.
+    sticky: bool,
     note: Option<&str>,
 ) -> Div {
     let fallback = icon(
@@ -56,14 +60,16 @@ pub fn render_file_header(
         .border_b_1()
         .border_color(theme.hairline())
         .bg(theme.page_fill(theme.surface_elevated))
-        .child(icon(
-            if collapsed {
-                "icons/chevron-right.svg"
-            } else {
-                "icons/chevron-down.svg"
-            },
+        .child(disclosure_chevron(
+            format!(
+                "review-caret-{}-{}",
+                if sticky { "sticky" } else { "row" },
+                file.path
+            ),
+            !collapsed,
             IconSize::Medium.px(&theme),
             theme.text_muted,
+            &theme,
         ))
         .child(glyph)
         .child(

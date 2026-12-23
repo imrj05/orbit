@@ -1275,14 +1275,50 @@ impl OrbitApp {
         // A manual choice supersedes the session-birth default push. The push
         // itself sends `SetModel` directly so it doesn't disarm itself.
         self.default_model_armed = false;
-        self.send(
+        let level = self.level_to_restore(&provider, &id);
+        let request = self.send_tracked(
             CommandBody::SetModel {
                 model_id: id,
                 provider,
             },
             "set_model",
         );
+        self.model_switch = request.map(|awaiting| ModelSwitch { awaiting, level });
         cx.notify();
+    }
+
+    /// The level to put back after pi switches to a model, since pi starts every
+    /// switch at the level in its settings. The active model keeps the level it
+    /// has; another gets the one last used on it, or Orbit's own default when it
+    /// is the default model. `None` leaves it to pi, as does a level the model
+    /// no longer has.
+    fn level_to_restore(&self, provider: &str, id: &str) -> Option<String> {
+        let settled = self.model_switch.is_none();
+        let level = if settled && self.model_provider == provider && self.model_id == id {
+            Some(self.thinking_label.clone())
+        } else {
+            crate::last_thinking::last(provider, id).or_else(|| {
+                self.default_model_entry()
+                    .filter(|model| model.provider == provider && model.id == id)
+                    .and_then(|_| self.session_default.thinking.clone())
+            })
+        }?;
+        self.available_models
+            .iter()
+            .find(|model| model.provider == provider && model.id == id)
+            .filter(|model| model.thinking_levels.contains(&level))
+            .map(|_| level)
+    }
+
+    /// The person used the active model at the level on screen.
+    pub(super) fn note_thinking_used(&self) {
+        if self.can_choose_thinking() && self.model_switch.is_none() {
+            crate::last_thinking::note(
+                &self.model_provider,
+                &self.model_id,
+                &self.thinking_label,
+            );
+        }
     }
 
     /// Step to the next model the picker offers, which leaves out the ones
@@ -1311,12 +1347,13 @@ impl OrbitApp {
             return;
         };
         let (id, provider) = (model.id.clone(), model.provider.clone());
+        let name = model.name.clone();
+        self.set_model(id.clone(), provider.clone(), cx);
         // Name it now, so a second press before pi answers steps on from here.
         // pi's state follows the reply, also when it refuses.
-        self.model_label = model.name.clone();
-        self.model_id = id.clone();
-        self.model_provider = provider.clone();
-        self.set_model(id, provider, cx);
+        self.model_label = name;
+        self.model_id = id;
+        self.model_provider = provider;
     }
 
     /// Step to the model's next thinking level.
@@ -1343,6 +1380,10 @@ impl OrbitApp {
         }
         // A manual level choice likewise supersedes the pending default.
         self.default_model_armed = false;
+        if let Some(switch) = &mut self.model_switch {
+            switch.level = None;
+        }
+        crate::last_thinking::note(&self.model_provider, &self.model_id, &level);
         self.send(
             CommandBody::SetThinkingLevel { level },
             "set_thinking_level",
@@ -1599,6 +1640,51 @@ impl OrbitApp {
             self.set_status(tr!("workflow.mode_set", mode = mode.label()));
         }
         cx.notify();
+    }
+
+    // ── fast mode (per session; the fast mode extension's setting) ────
+
+    /// What fast mode costs on the active model, or `None` where it could not
+    /// take effect: another provider's model, a host without the extension, or
+    /// an extension that was not installed. One rule for the switch and the
+    /// palette row.
+    pub(super) fn fast_rate(&self) -> Option<crate::fast_mode::FastRate> {
+        if self.remote.is_some() || !self.extensions.has_fast_mode() {
+            return None;
+        }
+        crate::fast_mode::FastRate::of(&self.model_provider, &self.model_id)
+    }
+
+    /// Turn fast mode on or off for this session. The extension reads the store
+    /// on every request, so a run in flight changes speed at its next one.
+    pub(super) fn toggle_fast_mode(&mut self, cx: &mut Context<Self>) {
+        if self.fast_rate().is_none() {
+            return;
+        }
+        let on = !self.fast_mode;
+        match self.session_id.clone() {
+            Some(id) => {
+                if !self.save_fast_mode(&id, on) {
+                    cx.notify();
+                    return;
+                }
+            }
+            None => self.fast_pending = on,
+        }
+        self.fast_mode = on;
+        self.set_status(if on {
+            tr!("fast_mode.on")
+        } else {
+            tr!("fast_mode.off")
+        });
+        cx.notify();
+    }
+
+    /// Whether the store took the change; a failure is shown.
+    pub(super) fn save_fast_mode(&mut self, session_id: &str, on: bool) -> bool {
+        crate::fast_mode::persist_for(session_id, on)
+            .map_err(|error| self.toast_error(error))
+            .is_ok()
     }
 
     /// Drop workflow-store entries for sessions that no longer exist, keeping

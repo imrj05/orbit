@@ -1128,6 +1128,9 @@ impl OrbitApp {
         refresh_sessions: &mut bool,
         cx: &mut Context<Self>,
     ) {
+        // Only the latest switch's own answers move it on: after a quick second
+        // one, the first answer is for a model that is on its way out.
+        let switch = self.model_switch.take_if(|switch| switch.awaiting == id);
         // An earlier session's state or history must not refill the blank page.
         if self.new_task_request.is_some()
             && matches!(
@@ -1311,7 +1314,11 @@ impl OrbitApp {
                 // overridden by the configured thinking level.
                 "set_model" => {
                     self.default_model_armed = false;
-                    self.send(CommandBody::GetState, "get_state");
+                    let state = self.send_tracked(CommandBody::GetState, "get_state");
+                    if switch.is_some() {
+                        self.model_switch =
+                            state.map(|awaiting| ModelSwitch { awaiting, level: None });
+                    }
                 }
                 // These changed local UI optimistically; re-read pi's state.
                 "set_thinking_level"
@@ -1331,7 +1338,18 @@ impl OrbitApp {
         // data-required branch below.
         match command {
             "set_model" => {
-                self.send(CommandBody::GetState, "get_state");
+                let latest = switch.is_some();
+                if let Some(level) = switch.and_then(|switch| switch.level) {
+                    self.send(
+                        CommandBody::SetThinkingLevel { level },
+                        "set_thinking_level",
+                    );
+                }
+                let state = self.send_tracked(CommandBody::GetState, "get_state");
+                if latest {
+                    self.model_switch =
+                        state.map(|awaiting| ModelSwitch { awaiting, level: None });
+                }
                 self.send(
                     CommandBody::GetAvailableThinkingLevels,
                     "get_available_thinking_levels",
@@ -1345,6 +1363,14 @@ impl OrbitApp {
                 return;
             }
             "set_thinking_level" | "cycle_thinking_level" => {
+                // A cycle picks a level too, and only pi knows which.
+                if let Some(level) = data
+                    .as_ref()
+                    .and_then(|data| data.get("level"))
+                    .and_then(Value::as_str)
+                {
+                    crate::last_thinking::note(&self.model_provider, &self.model_id, level);
+                }
                 self.send(CommandBody::GetState, "get_state");
                 return;
             }

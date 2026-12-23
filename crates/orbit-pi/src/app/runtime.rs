@@ -190,6 +190,7 @@ impl OrbitApp {
         self.tree_moves = false;
         self.tree_fetch_id = None;
         self.tree_move = None;
+        self.model_switch = None;
         self.html_exports.clear();
         self.runtime = RuntimeStatus {
             started_at: Some(Instant::now()),
@@ -320,6 +321,11 @@ impl OrbitApp {
                 }
                 None => self.workflow_mode = crate::workflow::load_for(&id),
             }
+            self.fast_mode = if std::mem::take(&mut self.fast_pending) {
+                self.save_fast_mode(&id, true)
+            } else {
+                crate::fast_mode::load_for(&id)
+            };
             // A different session is a different pushed-default record.
             self.default_model_pushed = DefaultModelPushed::default();
         }

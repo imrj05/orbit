@@ -978,6 +978,33 @@ impl ModelSelector {
         self.step(-1, cx);
     }
 
+    /// The keyboard's route to a Recents row's remove button.
+    fn on_remove_recent(
+        &mut self,
+        _: &crate::PickerRemoveRecent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = self.rows(&self.last_filter);
+        let Some(Row::Model { model_ix, .. }) = rows.get(self.highlighted) else {
+            return;
+        };
+        let model = &self.models[*model_ix];
+        if self.shown_recents().contains(&model.provider, &model.id) {
+            self.remove_recent(*model_ix, cx);
+        }
+    }
+
+    /// The recents whose rows can be taken off the list. The Favorites scope
+    /// lists favorites, recent or not.
+    fn shown_recents(&self) -> Recents {
+        if self.scope == Scope::Favorites {
+            Recents::default()
+        } else {
+            crate::recent_models::all()
+        }
+    }
+
     /// The settings chord, while the model picker has focus, opens its
     /// models page instead of Settings → General: the keyboard route to the
     /// footer's **Manage models…**.
@@ -1007,6 +1034,25 @@ impl ModelSelector {
     }
 
     // ── internals ─────────────────────────────────────────────────────────
+
+    /// Take a model off Recents. It stays in the list, under its provider or
+    /// Favorites. The scroll stays put, so several can go in a row.
+    fn remove_recent(&mut self, model_ix: usize, cx: &mut Context<Self>) {
+        let Some(model) = self.models.get(model_ix) else {
+            return;
+        };
+        crate::recent_models::remove(&model.provider, &model.id);
+        let left = Self::scope_count(
+            &Scope::Recents,
+            &self.models,
+            &Favorites::default(),
+            &crate::recent_models::all(),
+        );
+        if self.scope == Scope::Recents && left == 0 {
+            self.set_scope(Scope::All, cx);
+        }
+        cx.notify();
+    }
 
     /// Re-apply the scroll after the deferred popover has laid out (its
     /// `max_offset` is unknown until then). Targets the **current** highlight,
@@ -1166,11 +1212,13 @@ impl Render for ModelSelector {
             .flex_col()
             .gap(px(metrics.row_gap));
         let level_labels = self.level_labels();
+        let recents = self.shown_recents();
         for ix in 0..rows.len() {
             list = list.child(render_row(
                 &rows,
                 &self.models,
                 self.default_model.as_ref(),
+                &recents,
                 &level_labels,
                 ix,
                 ix == self.highlighted,
@@ -1232,7 +1280,9 @@ impl Render for ModelSelector {
             .on_action(cx.listener(Self::on_next))
             .on_action(cx.listener(Self::on_prev))
             .when(self.kind == PickerKind::Model, |surface| {
-                surface.on_action(cx.listener(Self::on_open_settings))
+                surface
+                    .on_action(cx.listener(Self::on_open_settings))
+                    .on_action(cx.listener(Self::on_remove_recent))
             })
             // search field — grouped above the list with a divider
             .child(
@@ -1471,6 +1521,31 @@ fn favorite_button(
     }
     crate::motion::follow_group(div(), "picker-row", crate::motion::Follow::Reveal)
         .flex_none()
+        .child(button)
+        .into_any_element()
+}
+
+/// Row action that takes a model off Recents, shown while the row is hovered.
+fn remove_recent_button(
+    ix: usize,
+    theme: Theme,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::AnyElement {
+    let button = IconButton::new("model-remove-recent", "icons/x.svg")
+        .ink(theme.text_muted)
+        .tip(format!(
+            "{} ({})",
+            tr!("model_selector.remove_recent"),
+            crate::platform::shortcuts::label(crate::platform::shortcuts::REMOVE_RECENT)
+        ))
+        .on_mouse_down(&theme, move |_, window, cx| {
+            // Keep the row's own click (model selection) from also firing.
+            cx.stop_propagation();
+            on_click(window, cx);
+        });
+    crate::motion::follow_group(div(), "picker-row", crate::motion::Follow::Reveal)
+        .flex_none()
+        .debug_selector(move || format!("picker-remove-recent-{ix}"))
         .child(button)
         .into_any_element()
 }
@@ -1759,6 +1834,7 @@ fn render_row(
     rows: &[Row],
     models: &[ModelEntry],
     default_model: Option<&(String, String)>,
+    recents: &Recents,
     level_labels: &LevelLabels,
     ix: usize,
     highlighted: bool,
@@ -1909,6 +1985,8 @@ fn render_row(
                 .unwrap_or_default();
             let model_ix = *model_ix;
             let this_fav = this.clone();
+            let this_recent = this.clone();
+            let in_recents = recents.contains(&model.provider, &model.id);
             row_shell(div())
                 .child(icon_tile(
                     icon_dyn(
@@ -1931,6 +2009,13 @@ fn render_row(
                 .children(
                     RowLabel::of_model(model, default_model).map(|label| label.badge(ix, &theme)),
                 )
+                .when(in_recents, |row| {
+                    row.child(remove_recent_button(ix, theme, move |_, cx| {
+                        this_recent.update(cx, |selector, cx| {
+                            selector.remove_recent(model_ix, cx);
+                        });
+                    }))
+                })
                 .child(favorite_button(is_favorite, theme, move |_, cx| {
                     this_fav.update(cx, |selector, cx| {
                         selector.toggle_favorite(model_ix, cx);
@@ -2968,6 +3053,74 @@ mod tests {
             Some("other"),
             "a provider scope names the provider in view"
         );
+    }
+
+    /// Taking a model off Recents leaves it in the list and is not a pick; the
+    /// button and the key do the same, and an emptied Recents falls back to All.
+    #[gpui::test]
+    fn a_model_can_be_taken_off_recents(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit));
+            cx.bind_keys([gpui::KeyBinding::new(
+                "shift-delete",
+                crate::PickerRemoveRecent,
+                Some("Picker"),
+            )]);
+        });
+        let models = test_models();
+        for model in [&models[1], &models[0]] {
+            crate::recent_models::record(&model.provider, &model.id);
+        }
+        let picked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (selector, cx) = {
+            let (models, picked) = (models.clone(), picked.clone());
+            cx.add_window_view(|_, cx| {
+                ModelSelector::new(
+                    PickerKind::Model,
+                    models,
+                    Vec::new(),
+                    "Model 0".into(),
+                    "m0".into(),
+                    "opencode-go".into(),
+                    "low".into(),
+                    Box::new(move |_, _, _, _| picked.set(true)),
+                    Box::new(|_, _, _| {}),
+                    Box::new(|_, _, _| {}),
+                    Box::new(|_, _, _| {}),
+                    cx,
+                )
+            })
+        };
+        cx.update(|window, cx| {
+            window.focus(&selector.read(cx).focus_handle(cx), cx);
+            selector.update(cx, |selector, cx| selector.set_scope(Scope::Recents, cx));
+        });
+        cx.run_until_parked();
+        let left = || crate::recent_models::all().entries().len();
+
+        // The second row is Model 1: hover it, then click its button.
+        let row = cx.debug_bounds("picker-row-1").expect("two recents");
+        cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let button = cx.debug_bounds("picker-remove-recent-1").expect("its button");
+        assert!(row.contains(&button.center()));
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(left(), 1);
+        assert!(!crate::recent_models::all().contains(&models[1].provider, &models[1].id));
+
+        // The highlight fell back to the row that is left.
+        cx.simulate_keystrokes("shift-delete");
+        cx.run_until_parked();
+        assert_eq!(left(), 0);
+        selector.read_with(cx, |selector, _| {
+            assert!(selector.scope == Scope::All, "nothing recent is left to show");
+            assert_eq!(selector.models.len(), models.len());
+        });
+        assert!(cx.debug_bounds("picker-remove-recent-1").is_none());
+        // On a row that is not recent the key does nothing.
+        cx.simulate_keystrokes("shift-delete");
+        assert!(!picked.get());
     }
 
     /// *Recommended* and *Default* sit on the models they describe and nowhere

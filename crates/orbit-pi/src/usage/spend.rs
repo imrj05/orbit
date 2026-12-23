@@ -136,7 +136,10 @@ impl RenderOnce for Selector {
             "usage-cost-group",
             labels[active].clone(),
             None,
-            cursor.is_some(),
+            filters::ChipState {
+                open: cursor.is_some(),
+                ..Default::default()
+            },
             theme,
             {
                 let state = state.clone();
