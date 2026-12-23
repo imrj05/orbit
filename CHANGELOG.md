@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Comment on lines in Review. Use the **+** in the gutter, drag it for a range, or press `m`. Comments wait above the message box as drafts and go out together with what you type.
+- The agent answers in the thread: it replies, resolves what it fixed and can leave comments of its own. **Resolve**, **Reopen** and **Reply** are on each thread, and `t` / `Shift+t` step through the open ones. Threads are saved in the pi session; one whose code has changed is marked **Outdated**.
+
+### Fixed
+
+- Resuming an SSH session from New Task no longer mixes the two places' unsent text, quotes and attachments, and leaving a chat that pi has not named yet with an empty message box no longer clears the New Task draft.
+- Opening a file's diff in Review from the Git page lands on that file.
+- In a partly staged diff, collapsed lines you expand belong to the right file.
+
 ## [0.2.32] - 2026-12-23
 
 ### Added

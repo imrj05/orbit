@@ -151,12 +151,12 @@ Three kinds of record, all in the session file:
    Review comments. Answer each in its thread with review_reply; call
    review_resolve when it is done.
 
-   [review r7k2mq new 42-42] src/move.rs
+   [review r7k2mq4 new 42-42] src/move.rs
    > move_piece(&mut room, width);
      This races with the resize handler.
      It needs the lock.
 
-   [review-reply r3f9aa]
+   [review-reply r3f9aa1]
      Still flickers on a slow resize.
 
    Fix these, then run the tests.
@@ -225,6 +225,44 @@ components, names and roles for screen readers, focus rings, Reduce Motion.
 - `check_i18n.py`, `check_a11y.py`, `check_states.py`.
 - By hand in the app: unified and split, wrapped and panned, mouse and keyboard,
   local and SSH, light and dark.
+
+## Changed while building
+
+Where this differs from the text above, this is what was built.
+
+- **Matching takes the whole quote.** A thread sits on lines only if every
+  quoted line still matches, at its old position as well as anywhere else. A
+  range with one edited line is Outdated. The unmoved position in any copy of a
+  file wins over a moved one. A trailing `\r` is ignored, and a quoted line is
+  stored and compared cut to 2,000 characters.
+- **Collapsed context.** A thread in it shows under the "unchanged lines" row.
+  Compact diffs, such as some SSH ones, do not keep those lines, so a thread on
+  them can read as Outdated.
+- **A listed file with no rows** (cut from a very large diff) sends its threads
+  to **Not in this view**.
+- **The root is found without running git.** `review_comment` walks up to the
+  nearest `.git` and starts no process, and an absolute path outside the root is
+  refused before the disk is touched. With `GIT_DIR` or `core.worktree` setups
+  the root is the folder that holds `.git`.
+- **Resolve waits for the comment to be saved.** It is also disabled, with a
+  reason, while a new thread's first comment is not yet in the session, so the
+  state cannot land before the comment.
+- **A person's reply reopens a resolved thread.** An agent's reply does not.
+- **Half-written comments are kept.** A field with text becomes a draft when the
+  person sends, opens another field, closes the pane or switches session.
+- **An emptied draft counts as removed** on send, close or source change.
+  Escape still restores its text.
+- **Old-side lines are labelled "old version"**, not "removed", because an
+  unchanged line can be commented on from its old side.
+- **Which drafts come back.** A message pi refuses, or one dropped from the
+  queue, returns its comments as drafts. A prompt pi took and never answered (it
+  died, or was force-stopped) does not; it stays in ↑ history and becomes drafts
+  when sent again. A comment whose id already belongs to a thread then gets a
+  new one.
+- **Previews.** Titles, the sidebar, the queue bar, the session tree and the
+  rewind list show the typed text, or else the first comment, never the intro.
+- **The New Task page keeps its drafts** when its folder changes, as it keeps
+  quotes. Each row shows its path.
 
 ## Left to the builder
 

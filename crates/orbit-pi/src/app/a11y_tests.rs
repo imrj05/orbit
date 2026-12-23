@@ -249,6 +249,58 @@ fn commenting_in_review_is_named(cx: &mut gpui::TestAppContext) {
     assert!(broken.is_empty(), "{broken:#?}");
 }
 
+#[gpui::test]
+fn review_threads_are_named_open_and_resolved(cx: &mut gpui::TestAppContext) {
+    use crate::review_comments::{format, Anchor, Block, Side};
+
+    let (app, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    let block = |thread: &str, line: u32, text: &str| Block::Comment {
+        thread: thread.into(),
+        anchor: Anchor {
+            path: "src/lib.rs".into(),
+            side: Side::New,
+            start: line,
+            end: line,
+            quote: vec![text.into()],
+        },
+        body: format!("About {text}."),
+    };
+    let sent = format::fold("", &[block("r7k2mq4", 2, "two"), block("r3f9aa1", 1, "one")]);
+    let entries = [
+        serde_json::json!({
+            "type": "message", "id": "u1", "parentId": null,
+            "message": {"role": "user", "content": sent}
+        }),
+        serde_json::json!({
+            "type": "custom", "id": "c1", "parentId": "u1", "customType": "orbit:review",
+            "data": {"v": 1, "thread": "r3f9aa1", "resolved": true}
+        }),
+    ];
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            for dependency in &mut app.deps {
+                dependency.installed = true;
+            }
+            app.review_log.extend(&entries, Some("c1"));
+            app.sidepane
+                .update(cx, |pane, cx| pane.write_test_comment("half", window, cx));
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let tree = Tree::of(cx);
+    // The field, the open thread on its line and the folded one above it.
+    tree.find("Button", "Add comment");
+    tree.find("Button", "Reply");
+    tree.find("Button", "Resolve");
+    tree.find("Button", "Reopen");
+    tree.find("Group", "Comments on: Line 2");
+    tree.find("Group", "Comments on: Line 1");
+    let broken = tree.broken_controls();
+    assert!(broken.is_empty(), "{broken:#?}");
+}
+
 /// The row and the card inside it are two elements; a press lands on the card.
 #[gpui::test]
 fn a_screen_reader_opens_a_chat_from_the_sidebar(cx: &mut gpui::TestAppContext) {

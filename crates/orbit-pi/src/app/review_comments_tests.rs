@@ -5,7 +5,9 @@ use super::annotation_tests::window_app;
 use super::review_comments_ui::{DraftKind, ReviewDraft};
 use super::*;
 use crate::composer_send::SendMode;
-use crate::review_comments::{format, Anchor, Block, Side, MAX_BODY_CHARS, MAX_DRAFTS, MAX_LINES};
+use crate::review_comments::{
+    format, Anchor, Author, Block, Side, MAX_BODY_CHARS, MAX_DRAFTS, MAX_LINES,
+};
 
 fn comment(id: &str, lines: std::ops::RangeInclusive<u32>, body: &str) -> ReviewDraft {
     ReviewDraft {
@@ -1881,4 +1883,116 @@ fn the_pane_hears_why_resolve_is_off(cx: &mut gpui::TestAppContext) {
         assert!(app.review_thread_links(cx).places.is_empty());
     });
     assert_eq!(shown(&app, cx).2, 0);
+}
+
+/// What the Review pane holds: each thread as its id, path, line, comments and
+/// whether it is resolved, then how many drafts wait.
+#[cfg(unix)]
+type Pane = (Vec<(String, String, u32, Vec<(Author, String)>, bool)>, usize);
+
+#[cfg(unix)]
+fn pane(app: &Entity<OrbitApp>, cx: &mut gpui::VisualTestContext) -> Pane {
+    app.update(cx, |app, cx| {
+        app.push_review_threads(cx);
+        let view = app.sidepane.read(cx).review_threads();
+        let threads = view.threads.iter().map(|thread| {
+            let comments = thread.comments.iter();
+            (
+                thread.id.clone(),
+                thread.anchor.path.clone(),
+                thread.anchor.start,
+                comments.map(|c| (c.author, c.body.clone())).collect(),
+                thread.resolved,
+            )
+        });
+        (threads.collect(), view.drafts.len())
+    })
+}
+
+/// Draft, send, the agent's reply and resolve, a Reopen, then the session read
+/// from the start by a new pi: the pane shows the same before and after.
+#[cfg(unix)]
+#[gpui::test]
+fn a_review_round_trip_survives_a_reload(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = ReviewPi::start();
+    pi.open(&app, cx);
+    app.update(cx, |app, cx| {
+        assert!(app.save_review_draft(comment("r7k2mq4", 1..=1, "Races."), cx));
+    });
+    assert_eq!(pane(&app, cx), (Vec::new(), 1));
+
+    // What this pi holds once the run is over, and what it says during it.
+    let sent = commented("r7k2mq4", "Races.");
+    let call = |id: &str, parent: &str, call: &str, tool: &str, details: Value| {
+        serde_json::json!({
+            "type": "message", "id": id, "parentId": parent,
+            "message": {
+                "role": "toolResult", "toolCallId": call, "toolName": tool,
+                "content": [{"type": "text", "text": "ok"}],
+                "details": details, "isError": false
+            }
+        })
+    };
+    let reply = serde_json::json!({
+        "v": 1, "review": "reply", "thread": "r7k2mq4", "body": "Fixed."
+    });
+    let resolve = serde_json::json!({
+        "v": 1, "review": "state", "thread": "r7k2mq4", "resolved": true
+    });
+    let mut entries = vec![
+        user_entry("u1", None, &sent),
+        call("t1", "u1", "call-1", "review_reply", reply),
+        call("t2", "t1", "call-2", "review_resolve", resolve),
+    ];
+    pi.store("entries", &entries, Some("t2"));
+    let events: String = entries[1..]
+        .iter()
+        .map(|entry| {
+            let message = &entry["message"];
+            serde_json::json!({
+                "type": "tool_execution_end",
+                "toolCallId": message["toolCallId"], "toolName": message["toolName"],
+                "isError": false,
+                "result": {"content": message["content"], "details": message["details"]}
+            })
+        })
+        .chain([serde_json::json!({"type": "agent_settled", "aborted": false})])
+        .map(|event| format!("{event}\n"))
+        .collect();
+    pi.write("events", &events);
+    app.update(cx, |app, cx| app.submit_as(String::new(), SendMode::FollowUp, cx));
+    pump(&app, cx, |app| {
+        app.review_log.cursor() == Some("t2") && app.review_sync_is_idle() && !app.is_running()
+    });
+    assert_eq!(pi.received("prompt")[0]["message"], sent.as_str());
+    let thread = |resolved| {
+        let comments = vec![
+            (Author::You, "Races.".to_string()),
+            (Author::Agent, "Fixed.".to_string()),
+        ];
+        let path = "src/move.rs".to_string();
+        (vec![("r7k2mq4".to_string(), path, 1, comments, resolved)], 0)
+    };
+    assert_eq!(pane(&app, cx), thread(true), "answered and resolved");
+
+    // Reopen is the person's, stored by the extension's command.
+    pi.remove("events");
+    pi.store("after-t2", &[state_entry("c1", "t2", false)], Some("c1"));
+    pi.store("after-c1", &[], Some("c1"));
+    app.update(cx, |app, cx| app.set_review_resolved("r7k2mq4", false, cx));
+    pump(&app, cx, |app| {
+        app.review_log.cursor() == Some("c1") && app.review_sync_is_idle()
+    });
+    let before = pane(&app, cx);
+    assert_eq!(before, thread(false));
+
+    // Nothing is kept in Orbit: forget it all and open the session again.
+    entries.push(state_entry("c1", "t2", false));
+    pi.store("entries", &entries, Some("c1"));
+    app.update(cx, |app, _| app.reset_review_log());
+    assert_eq!(pane(&app, cx), (Vec::new(), 0));
+    pi.open(&app, cx);
+    pump(&app, cx, |app| app.review_log.cursor() == Some("c1"));
+    assert_eq!(pane(&app, cx), before);
 }
