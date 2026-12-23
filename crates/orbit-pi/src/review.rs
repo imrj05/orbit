@@ -99,6 +99,12 @@ impl Gap {
     pub fn is_expandable(&self) -> bool {
         self.count > 0 && self.hidden.len() == self.count as usize
     }
+
+    /// The context still hidden here, in file order. Empty for a gap whose
+    /// lines a compact patch did not keep.
+    pub fn hidden_lines(&self) -> &[Line] {
+        &self.hidden
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -419,11 +425,15 @@ pub fn parse_sections(source: Source, sections: &[SectionInput<'_>]) -> Snapshot
             content: section.label.clone(),
             tokens: Vec::new(),
         });
-        for line in parsed.lines {
-            lines.push(Line {
-                file_index: line.file_index + offset,
-                ..line
-            });
+        for mut line in parsed.lines {
+            line.file_index += offset;
+            // Rows still hidden show up later, on expansion.
+            if let LineKind::Gap(gap) = &mut line.kind {
+                for hidden in &mut gap.hidden {
+                    hidden.file_index += offset;
+                }
+            }
+            lines.push(line);
         }
         files.append(&mut parsed.files);
     }

@@ -5,6 +5,7 @@
 
 pub(crate) mod format;
 pub(crate) mod log;
+pub(crate) mod place;
 
 use std::hash::{BuildHasher, RandomState};
 

@@ -1,0 +1,526 @@
+//! Threads placed on the rows of a diff, and a range of rows made into an
+//! anchor.
+
+use std::collections::HashMap;
+
+use super::{quote_line, Anchor, Side, MAX_LINES};
+use crate::review::{self, LineKind};
+
+/// Where each anchor shows. Values are indexes into the anchors given.
+#[derive(Default)]
+pub(crate) struct Placement {
+    /// Snapshot line index to the anchors on that row.
+    pub at: HashMap<usize, Vec<usize>>,
+    /// File index to the anchors whose lines are no longer there.
+    pub outdated: HashMap<usize, Vec<usize>>,
+    /// Anchors on files this view does not list.
+    pub elsewhere: Vec<usize>,
+}
+
+/// Why a range of rows has no anchor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnchorError {
+    NoLine,
+    TooLong,
+}
+
+pub(crate) fn place(snapshot: &review::Snapshot, anchors: &[&Anchor]) -> Placement {
+    // The copies of each anchored path, in listed order: a partly staged file
+    // has one per section. A file without rows has no header to sit under.
+    let mut copies: HashMap<&str, Vec<usize>> = anchors
+        .iter()
+        .map(|anchor| (anchor.path.as_str(), Vec::new()))
+        .collect();
+    let mut sides: HashMap<usize, [SideRows; 2]> = HashMap::new();
+    for (file_index, file) in snapshot.files.iter().enumerate() {
+        if file.diff_line.is_none() {
+            continue;
+        }
+        if let Some(listed) = copies.get_mut(file.path.as_str()) {
+            listed.push(file_index);
+            sides.insert(file_index, Default::default());
+        }
+    }
+
+    for (at, line) in snapshot.lines.iter().enumerate() {
+        let Some([old, new]) = sides.get_mut(&line.file_index) else {
+            continue;
+        };
+        // A hidden line shows on its gap row.
+        let rows = match &line.kind {
+            LineKind::Gap(gap) => gap.hidden_lines(),
+            _ => std::slice::from_ref(line),
+        };
+        for row in rows {
+            if let Some(number) = row.old_line {
+                old.push(number, at, &row.content);
+            }
+            if let Some(number) = row.new_line {
+                new.push(number, at, &row.content);
+            }
+        }
+    }
+
+    let mut placement = Placement::default();
+    for (index, anchor) in anchors.iter().enumerate() {
+        let listed = &copies[anchor.path.as_str()];
+        let Some(&first) = listed.first() else {
+            placement.elsewhere.push(index);
+            continue;
+        };
+        let found = listed
+            .iter()
+            .find_map(|file| sides[file][anchor.side as usize].find(anchor));
+        match found {
+            Some(at) => placement.at.entry(at).or_default().push(index),
+            None => placement.outdated.entry(first).or_default().push(index),
+        }
+    }
+    placement
+}
+
+/// The anchor for rows `from..=to`, or why there is none. The side is that of
+/// row `from`, where the drag began; `to` may be above it.
+pub(crate) fn anchor_for(
+    snapshot: &review::Snapshot,
+    from: usize,
+    to: usize,
+) -> Result<Anchor, AnchorError> {
+    let first = snapshot.lines.get(from).ok_or(AnchorError::NoLine)?;
+    let side = match first.kind {
+        LineKind::Deletion => Side::Old,
+        _ => Side::New,
+    };
+    let number_of = |line: &review::Line| match side {
+        Side::Old => line.old_line,
+        Side::New => line.new_line,
+    };
+    let path = &snapshot
+        .files
+        .get(first.file_index)
+        .ok_or(AnchorError::NoLine)?
+        .path;
+    // The prompt format writes the path on one line.
+    if number_of(first).is_none() || path.contains('\n') {
+        return Err(AnchorError::NoLine);
+    }
+
+    // Walk towards `to`, no further than the file's own rows.
+    let mut last = from;
+    while last != to {
+        let next = if to > from { last + 1 } else { last - 1 };
+        match snapshot.lines.get(next).map(|line| &line.kind) {
+            None | Some(LineKind::FileHeader | LineKind::SectionHeader { .. }) => break,
+            Some(_) => last = next,
+        }
+    }
+
+    let (mut start, mut end) = (0, 0);
+    let mut quote = Vec::new();
+    for line in &snapshot.lines[from.min(last)..=from.max(last)] {
+        let rows = match &line.kind {
+            // A compact patch counts these lines but did not keep them.
+            LineKind::Gap(gap) if gap.count() > 0 && !gap.is_expandable() => {
+                return Err(AnchorError::NoLine)
+            }
+            LineKind::Gap(gap) => gap.hidden_lines(),
+            _ => std::slice::from_ref(line),
+        };
+        for row in rows {
+            let Some(number) = number_of(row) else {
+                continue;
+            };
+            if quote.is_empty() {
+                start = number;
+            } else if number != end + 1 {
+                // Hunks that do not join up cannot be quoted as one range.
+                return Err(AnchorError::NoLine);
+            }
+            end = number;
+            quote.push(quote_line(&row.content));
+        }
+    }
+    if quote.len() > MAX_LINES {
+        return Err(AnchorError::TooLong);
+    }
+    Ok(Anchor {
+        path: path.clone(),
+        side,
+        start,
+        end,
+        quote,
+    })
+}
+
+/// The numbered lines of one side of one file, indexed by their text.
+#[derive(Default)]
+struct SideRows {
+    /// In file order: line number, row it shows on, text.
+    rows: Vec<(u32, usize, String)>,
+    by_text: HashMap<String, Vec<usize>>,
+}
+
+impl SideRows {
+    fn push(&mut self, number: u32, at: usize, content: &str) {
+        let text = quote_line(content);
+        self.by_text
+            .entry(text.clone())
+            .or_default()
+            .push(self.rows.len());
+        self.rows.push((number, at, text));
+    }
+
+    /// The row of the anchor's last line: the line with its number if that
+    /// still reads the same, else the nearest place where the whole quote
+    /// stands together.
+    fn find(&self, anchor: &Anchor) -> Option<usize> {
+        let ends = self.by_text.get(anchor.quote.last()?)?;
+        let number = |&end: &usize| self.rows[end].0;
+        let found = ends
+            .iter()
+            .find(|&end| number(end) == anchor.end)
+            .or_else(|| {
+                ends.iter()
+                    .filter(|&&end| self.stands_together(end, &anchor.quote))
+                    .min_by_key(|&end| (number(end).abs_diff(anchor.end), number(end)))
+            })?;
+        Some(self.rows[*found].1)
+    }
+
+    /// Whether the lines up to `end` are `quote`, with consecutive numbers.
+    fn stands_together(&self, end: usize, quote: &[String]) -> bool {
+        let Some(start) = (end + 1).checked_sub(quote.len()) else {
+            return false;
+        };
+        let lines = &self.rows[start..=end];
+        lines.iter().zip(quote).all(|(line, text)| line.2 == *text)
+            && lines.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::review::{
+        parse_collected, parse_sections, ExpansionDirection, SectionInput, Snapshot, Source,
+    };
+
+    /// A patch of one hunk in `path`; each row starts with its diff marker.
+    fn patch(path: &str, old_start: u32, new_start: u32, rows: &[&str]) -> String {
+        let mut patch = format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n\
+             @@ -{old_start} +{new_start} @@\n"
+        );
+        for row in rows {
+            patch.push_str(row);
+            patch.push('\n');
+        }
+        patch
+    }
+
+    fn snapshot(patch: &str) -> Snapshot {
+        parse_collected(Source::Uncommitted, "1\t1\tsrc/lib.rs\n", patch, false)
+    }
+
+    /// The whole of a file whose lines are `line N`, with line 30 changed, so
+    /// that lines 1 to 26 are hidden.
+    fn long_patch() -> String {
+        let mut rows: Vec<String> = (1..30).map(|n| format!(" line {n}")).collect();
+        rows.push("-before".into());
+        rows.push("+after".into());
+        let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+        patch("src/lib.rs", 1, 1, &rows)
+    }
+
+    fn anchor(side: Side, start: u32, quote: &[&str]) -> Anchor {
+        Anchor {
+            path: "src/lib.rs".into(),
+            side,
+            start,
+            end: start + quote.len() as u32 - 1,
+            quote: quote.iter().map(|line| line.to_string()).collect(),
+        }
+    }
+
+    fn row(snapshot: &Snapshot, content: &str) -> usize {
+        snapshot
+            .lines
+            .iter()
+            .position(|line| line.content == content)
+            .unwrap()
+    }
+
+    fn gap(snapshot: &Snapshot) -> usize {
+        snapshot
+            .lines
+            .iter()
+            .position(|line| matches!(line.kind, LineKind::Gap(_)))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_thread_sits_at_its_line() {
+        let snapshot = snapshot(&patch("src/lib.rs", 1, 1, &[" a", "+b", "+c"]));
+        let one = anchor(Side::New, 2, &["b"]);
+        let range = anchor(Side::New, 2, &["b", "c"]);
+        let placed = place(&snapshot, &[&one, &range]);
+        assert_eq!(placed.at.len(), 2);
+        assert_eq!(placed.at[&row(&snapshot, "b")], [0]);
+        assert_eq!(placed.at[&row(&snapshot, "c")], [1]);
+        assert!(placed.outdated.is_empty());
+        assert!(placed.elsewhere.is_empty());
+    }
+
+    #[test]
+    fn a_moved_line_takes_its_thread_along() {
+        let snapshot = snapshot(&patch("src/lib.rs", 8, 8, &[" x", " a", " b"]));
+        let moved = anchor(Side::New, 2, &["a", "b"]);
+        let placed = place(&snapshot, &[&moved]);
+        assert_eq!(placed.at[&row(&snapshot, "b")], [0]);
+    }
+
+    #[test]
+    fn a_range_that_no_longer_stands_together_is_outdated() {
+        let snapshot = snapshot(&patch("src/lib.rs", 8, 8, &[" a", "+new", " b"]));
+        let split = anchor(Side::New, 2, &["a", "b"]);
+        let placed = place(&snapshot, &[&split]);
+        assert!(placed.at.is_empty());
+        assert_eq!(placed.outdated[&0], [0]);
+    }
+
+    #[test]
+    fn repeated_text_goes_to_the_nearest_match() {
+        let mut rows = vec![" x"; 41];
+        rows[9] = " }";
+        rows[39] = " }";
+        let snapshot = snapshot(&patch("src/lib.rs", 1, 1, &rows));
+        let at_line = |number| {
+            snapshot
+                .lines
+                .iter()
+                .position(|line| line.new_line == Some(number))
+                .unwrap()
+        };
+        let near_the_second = anchor(Side::New, 38, &["}"]);
+        let halfway = anchor(Side::New, 25, &["}"]);
+        let placed = place(&snapshot, &[&near_the_second, &halfway]);
+        assert_eq!(placed.at[&at_line(40)], [0]);
+        // A tie goes to the earlier match.
+        assert_eq!(placed.at[&at_line(10)], [1]);
+    }
+
+    #[test]
+    fn a_crlf_line_still_matches() {
+        let mut snapshot = snapshot(&patch("src/lib.rs", 1, 1, &[" a", "+b"]));
+        for line in &mut snapshot.lines {
+            line.content.push('\r');
+        }
+        let one = anchor(Side::New, 2, &["b"]);
+        let placed = place(&snapshot, &[&one]);
+        assert_eq!(placed.at[&row(&snapshot, "b\r")], [0]);
+        assert_eq!(
+            anchor_for(&snapshot, row(&snapshot, "b\r"), row(&snapshot, "b\r")),
+            Ok(one)
+        );
+    }
+
+    fn partly_staged(staged: &str, changes: &str) -> Snapshot {
+        let section = |label: &str, patch| SectionInput {
+            label: label.into(),
+            icon: None,
+            numstat: "1\t1\tsrc/lib.rs\n",
+            patch,
+            complete_context: true,
+        };
+        parse_sections(
+            Source::Uncommitted,
+            &[section("Staged", staged), section("Changes", changes)],
+        )
+    }
+
+    #[test]
+    fn a_partly_staged_file_shows_a_thread_once() {
+        let snapshot = partly_staged(
+            &patch("src/lib.rs", 1, 1, &["+staged", " both"]),
+            &patch("src/lib.rs", 1, 1, &["+changed", " both", "+later"]),
+        );
+        let in_both = anchor(Side::New, 2, &["both"]);
+        let in_the_second = anchor(Side::New, 3, &["later"]);
+        let gone = anchor(Side::New, 3, &["gone"]);
+        let placed = place(&snapshot, &[&in_both, &in_the_second, &gone]);
+        assert_eq!(placed.at.len(), 2);
+        assert_eq!(placed.at[&row(&snapshot, "both")], [0]);
+        assert_eq!(placed.at[&row(&snapshot, "later")], [1]);
+        assert_eq!(placed.outdated.len(), 1);
+        assert_eq!(placed.outdated[&0], [2]);
+    }
+
+    #[test]
+    fn context_revealed_in_a_later_section_belongs_to_its_file() {
+        let long = long_patch();
+        let mut snapshot = partly_staged(&patch("src/lib.rs", 90, 90, &["+staged"]), &long);
+        snapshot
+            .expand_gap(gap(&snapshot), ExpansionDirection::All)
+            .unwrap();
+        let revealed = row(&snapshot, "line 5");
+        assert_eq!(snapshot.lines[revealed].file_index, 1);
+        let five = anchor(Side::New, 5, &["line 5"]);
+        let placed = place(&snapshot, &[&five]);
+        assert_eq!(placed.at[&revealed], [0]);
+        assert_eq!(anchor_for(&snapshot, revealed, revealed), Ok(five));
+    }
+
+    #[test]
+    fn a_changed_line_is_outdated_under_its_file() {
+        let snapshot = snapshot(&patch("src/lib.rs", 1, 1, &[" a", "-b", "+B"]));
+        let changed = anchor(Side::New, 2, &["b"]);
+        let placed = place(&snapshot, &[&changed]);
+        assert!(placed.at.is_empty());
+        assert_eq!(placed.outdated[&0], [0]);
+        assert!(placed.elsewhere.is_empty());
+    }
+
+    #[test]
+    fn a_file_not_listed_goes_elsewhere() {
+        let snapshot = snapshot(&patch("src/lib.rs", 1, 1, &["+a"]));
+        let mut other = anchor(Side::New, 1, &["a"]);
+        other.path = "src/other.rs".into();
+        let placed = place(&snapshot, &[&other]);
+        assert!(placed.at.is_empty());
+        assert!(placed.outdated.is_empty());
+        assert_eq!(placed.elsewhere, [0]);
+    }
+
+    #[test]
+    fn a_file_without_rows_goes_elsewhere() {
+        // Listed by numstat with no patch body, so it has no header to sit under.
+        let snapshot = snapshot("");
+        let one = anchor(Side::New, 1, &["a"]);
+        assert_eq!(place(&snapshot, &[&one]).elsewhere, [0]);
+    }
+
+    #[test]
+    fn old_and_new_sides_do_not_mix() {
+        let snapshot = snapshot(&patch("src/lib.rs", 1, 1, &["-gone", "+came", " kept"]));
+        let old = anchor(Side::Old, 1, &["gone"]);
+        let new = anchor(Side::New, 1, &["came"]);
+        let wrong_new = anchor(Side::New, 1, &["gone"]);
+        let wrong_old = anchor(Side::Old, 1, &["came"]);
+        let context_old = anchor(Side::Old, 2, &["kept"]);
+        let context_new = anchor(Side::New, 2, &["kept"]);
+        let placed = place(
+            &snapshot,
+            &[
+                &old,
+                &new,
+                &wrong_new,
+                &wrong_old,
+                &context_old,
+                &context_new,
+            ],
+        );
+        assert_eq!(placed.at[&row(&snapshot, "gone")], [0]);
+        assert_eq!(placed.at[&row(&snapshot, "came")], [1]);
+        assert_eq!(placed.at[&row(&snapshot, "kept")], [4, 5]);
+        assert_eq!(placed.outdated[&0], [2, 3]);
+    }
+
+    #[test]
+    fn a_thread_in_hidden_context_sits_on_the_gap_row() {
+        let long = long_patch();
+        let snapshot = parse_collected(Source::Uncommitted, "1\t1\tsrc/lib.rs\n", &long, true);
+        let at_its_number = anchor(Side::New, 5, &["line 5"]);
+        let moved = anchor(Side::New, 100, &["line 6", "line 7"]);
+        let placed = place(&snapshot, &[&at_its_number, &moved]);
+        assert_eq!(placed.at[&gap(&snapshot)], [0, 1]);
+    }
+
+    #[test]
+    fn a_range_over_hidden_lines_includes_them() {
+        let long = long_patch();
+        let snapshot = parse_collected(Source::Uncommitted, "1\t1\tsrc/lib.rs\n", &long, true);
+        let from = row(&snapshot, "after");
+        let made = anchor_for(&snapshot, from, gap(&snapshot)).unwrap();
+        assert_eq!((made.start, made.end), (1, 30));
+        assert_eq!(made.quote.len(), 30);
+        assert_eq!(made.quote[0], "line 1");
+        assert_eq!(made.quote[29], "after");
+    }
+
+    #[test]
+    fn a_range_over_lines_that_were_not_kept_has_no_anchor() {
+        let mut two_hunks = patch("src/lib.rs", 1, 1, &["+a"]);
+        two_hunks.push_str("@@ -9 +10 @@\n+b\n");
+        let snapshot = snapshot(&two_hunks);
+        assert_eq!(
+            anchor_for(&snapshot, row(&snapshot, "a"), row(&snapshot, "b")),
+            Err(AnchorError::NoLine)
+        );
+    }
+
+    #[test]
+    fn a_range_over_fifty_lines_is_refused() {
+        let rows: Vec<String> = (1..=MAX_LINES + 1).map(|n| format!("+line {n}")).collect();
+        let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let snapshot = snapshot(&patch("src/lib.rs", 1, 1, &rows));
+        let first = row(&snapshot, "line 1");
+        assert_eq!(
+            anchor_for(&snapshot, first, first + MAX_LINES - 1)
+                .unwrap()
+                .end,
+            MAX_LINES as u32
+        );
+        assert_eq!(
+            anchor_for(&snapshot, first, first + MAX_LINES),
+            Err(AnchorError::TooLong)
+        );
+    }
+
+    #[test]
+    fn a_row_without_a_number_has_no_anchor() {
+        let one_file = snapshot(&patch("src/lib.rs", 1, 1, &["+a"]));
+        // The file header, and a row past the end.
+        assert_eq!(anchor_for(&one_file, 0, 0), Err(AnchorError::NoLine));
+        assert_eq!(anchor_for(&one_file, 99, 99), Err(AnchorError::NoLine));
+    }
+
+    #[test]
+    fn a_path_with_a_newline_has_no_anchor() {
+        let mut snapshot = snapshot(&patch("src/lib.rs", 1, 1, &["+a"]));
+        snapshot.files[0].path = "src/two\nlines.rs".into();
+        let a = row(&snapshot, "a");
+        assert_eq!(anchor_for(&snapshot, a, a), Err(AnchorError::NoLine));
+    }
+
+    #[test]
+    fn a_range_stops_at_the_files_edge() {
+        let mut two_files = patch("src/lib.rs", 1, 1, &["+a", "+b"]);
+        two_files.push_str(&patch("src/other.rs", 1, 1, &["+c"]));
+        let snapshot = snapshot(&two_files);
+        let (a, b, c) = (
+            row(&snapshot, "a"),
+            row(&snapshot, "b"),
+            row(&snapshot, "c"),
+        );
+        let down = anchor_for(&snapshot, a, c).unwrap();
+        assert_eq!((down.path.as_str(), down.end), ("src/lib.rs", 2));
+        assert_eq!(down.quote, ["a", "b"]);
+        let up = anchor_for(&snapshot, c, b).unwrap();
+        assert_eq!(up.path, "src/other.rs");
+        assert_eq!(up.quote, ["c"]);
+    }
+
+    #[test]
+    fn a_drag_backwards_gives_the_same_range() {
+        let snapshot = snapshot(&patch("src/lib.rs", 4, 4, &[" a", "-b", "+B", " c"]));
+        let (a, c) = (row(&snapshot, "a"), row(&snapshot, "c"));
+        let new = anchor(Side::New, 4, &["a", "B", "c"]);
+        assert_eq!(anchor_for(&snapshot, a, c), Ok(new.clone()));
+        assert_eq!(anchor_for(&snapshot, c, a), Ok(new));
+        // Starting on the removed line picks the old side.
+        assert_eq!(
+            anchor_for(&snapshot, row(&snapshot, "b"), a),
+            Ok(anchor(Side::Old, 4, &["a", "b"]))
+        );
+    }
+}
