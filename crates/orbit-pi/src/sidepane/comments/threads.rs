@@ -125,7 +125,13 @@ impl Comments {
 
     /// What the list watches for the keyboard in an entry.
     fn away_focus(&self, at: usize) -> Option<FocusHandle> {
-        (self.away.cursor.get() == at).then(|| self.away.holder.clone())
+        if self.away.cursor.get() == at {
+            return Some(self.away.holder.clone());
+        }
+        // The field keeps the keyboard, and what is typed, wherever the arrows
+        // have been since.
+        let field = self.field.as_ref().filter(|_| self.away.field_at == Some(at));
+        field.map(|field| field.focus.clone())
     }
 
     fn remeasure_away(&self, at: usize) {
@@ -957,10 +963,14 @@ impl SidePane {
                     // It only holds what is in it.
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             })
-            .child(RevealOnFocus::new(
-                gpui::ElementId::Name(format!("review-away-{id}-reveal").into()),
-                row,
-            ))
+            .child(if cursor {
+                let reveal = gpui::ElementId::Name(format!("review-away-{id}-reveal").into());
+                RevealOnFocus::new(reveal, row)
+                    .focused_by(&comments.away.focus)
+                    .into_any_element()
+            } else {
+                row.into_any_element()
+            })
             .children(card.map(|card| {
                 div()
                     .w_full()

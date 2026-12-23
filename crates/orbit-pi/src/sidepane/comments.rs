@@ -148,9 +148,20 @@ struct Regrow {
     /// How much of it was scrolled off, and how much was left.
     hidden: Pixels,
     left: Pixels,
-    /// What the reader sees is mostly below it, and stays where it is. Else
-    /// they are in the row, and that stays.
-    below: bool,
+    /// What stands below it is to stay where it is: always, only if the row
+    /// gets shorter, or never.
+    keep_below: KeepBelow,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum KeepBelow {
+    /// The reader sees mostly that.
+    Always,
+    /// The reader is in the row, whose text stays while there is more of it.
+    /// When some goes, as in a fold, what is below is what can be kept.
+    IfShorter,
+    /// The reader changed the row, or sees nothing below it.
+    Never,
 }
 
 /// A list row to bring into view.
@@ -163,29 +174,41 @@ struct Follow {
 }
 
 impl Regrow {
-    fn settle(self, list: &ListState, height: Pixels) {
+    /// Scroll to where the reader's text is in place again. `height_of`
+    /// measures a row.
+    fn settle(self, list: &ListState, mut height_of: impl FnMut(usize) -> Pixels) {
         let top = list.logical_scroll_top();
         if top.item_ix != self.row {
             // The list was sent elsewhere meanwhile.
             return;
         }
+        let height = height_of(self.row);
         // What stands above the diff may have moved it already.
         let moved = top.offset_in_item - self.hidden;
-        let offset = if self.below {
+        let shorter = height < self.hidden + self.left;
+        let keep_below = match self.keep_below {
+            KeepBelow::Always => true,
+            KeepBelow::IfShorter => shorter,
+            KeepBelow::Never => false,
+        };
+        let mut offset_in_item = if keep_below {
             height - self.left + moved
         } else if top.offset_in_item < height {
             top.offset_in_item
         } else {
             px(0.)
         };
-        list.scroll_to(ListOffset {
-            item_ix: self.row,
-            offset_in_item: offset.max(px(0.)),
-        });
-        if offset < px(0.) {
-            // Shorter now than what was left of it: rows above it come in.
-            list.scroll_by(offset);
+        // Shorter now than what was left of it, rows above it come in. The list
+        // need not have measured those yet.
+        let mut item_ix = self.row;
+        while offset_in_item < px(0.) && item_ix > 0 {
+            item_ix -= 1;
+            offset_in_item += height_of(item_ix);
         }
+        list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: offset_in_item.max(px(0.)),
+        });
     }
 }
 
@@ -753,11 +776,18 @@ impl SidePane {
         let view = self.diff_list.viewport_bounds();
         if let Some(bounds) = self.diff_list.bounds_for_item(top.item_ix) {
             let left = bounds.bottom() - view.top();
+            let keep_below = if !below || left >= view.size.height {
+                KeepBelow::Never
+            } else if left < view.size.height * 0.5 {
+                KeepBelow::Always
+            } else {
+                KeepBelow::IfShorter
+            };
             self.comments.regrow.set(Some(Regrow {
                 row: top.item_ix,
                 hidden: top.offset_in_item,
                 left,
-                below: below && left < view.size.height * 0.5,
+                keep_below,
             }));
         }
     }
@@ -780,15 +810,16 @@ impl SidePane {
                     let Some(regrow) = pane.read(cx).comments.regrow.take() else {
                         return;
                     };
-                    let (list, mut row) = pane.update(cx, |pane, cx| {
-                        let row = pane.render_diff_line(regrow.row, current_file, cx);
-                        let row = pane.with_comments(regrow.row, row, window, cx);
-                        (pane.diff_list.clone(), row)
-                    });
+                    let list = pane.read(cx).diff_list.clone();
                     let width = list.viewport_bounds().size.width;
                     let space = gpui::size(width.into(), gpui::AvailableSpace::MinContent);
-                    let height = row.layout_as_root(space, window, cx).height;
-                    regrow.settle(&list, height);
+                    regrow.settle(&list, |ix| {
+                        let mut row = pane.update(cx, |pane, cx| {
+                            let row = pane.render_diff_line(ix, current_file, cx);
+                            pane.with_comments(ix, row, window, cx)
+                        });
+                        row.layout_as_root(space, window, cx).height
+                    });
                 },
                 |_, _, _, _| {},
             )

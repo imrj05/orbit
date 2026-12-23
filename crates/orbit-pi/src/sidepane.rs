@@ -6785,4 +6785,90 @@ mod tests {
             assert_eq!(drawn("review-comment-r7k2mq4-0", cx), full);
         }
     }
+
+    /// Folding takes the card's text away, so the code below is what is kept,
+    /// also when the card reached far down the pane.
+    #[gpui::test]
+    fn code_below_a_long_card_stays_put_when_it_folds(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        long_diff(&pane, cx);
+        let content = pane.read_with(cx, |pane, _| {
+            pane.review.as_ref().unwrap().lines[100].content.clone()
+        });
+        let line: u32 = content.trim_start_matches("row ").parse().unwrap();
+        let long = "text\n\n".repeat(20);
+        let open = thread("r000001", anchor(Side::New, line, &[&content]), &[&long]);
+        for cut in [300., 400.] {
+            give_threads(&pane, vec![open.clone()], cx);
+            cut_top_row(&pane, px(cut), cx);
+            let view = pane.read_with(cx, |pane, _| pane.diff_list.viewport_bounds());
+            let seen = on_row(&pane, 101, 0., cx);
+            assert!(seen.y > view.center().y && seen.y < view.bottom(), "{seen:?} in {view:?}");
+            give_threads(&pane, vec![resolved(open.clone())], cx);
+            let now = on_row(&pane, 101, 0., cx);
+            assert!((now.y - seen.y).abs() < px(0.5), "{cut}: {seen:?} to {now:?}");
+        }
+    }
+
+    fn wheel(over: gpui::Point<Pixels>, by: f32, cx: &mut VisualTestContext) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: over,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(by))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_reply_out_of_sight_keeps_its_letters(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        let threads = (0..60)
+            .map(|n| thread(&format!("r{n:06}"), at_path("a.rs", n + 1, &["x"]), &["Text."]))
+            .collect();
+        give_threads(&pane, threads, cx);
+        click("review-away", cx);
+        click("review-away-r000000", cx);
+        click("review-reply-r000000", cx);
+        cx.simulate_input("a");
+        let list = cx.debug_bounds("review-away-list").unwrap();
+        wheel(list.center(), -120., cx);
+        click("review-away-r000001", cx);
+        wheel(list.center(), 120., cx);
+        let field = cx.debug_bounds("review-comment-field").expect("the field");
+        cx.simulate_click(field.center(), Modifiers::default());
+        cx.simulate_input("b");
+        wheel(list.center(), -1200., cx);
+        assert!(!in_view("review-comment-field", cx));
+        for key in ["c", "d"] {
+            cx.simulate_input(key);
+            cx.run_until_parked();
+        }
+        let text = field_text(&pane, cx).unwrap();
+        assert_eq!(text.len(), 4, "{text:?}");
+    }
+
+    #[gpui::test]
+    fn the_wheel_moves_on_right_after_an_arrow_key(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        let threads = (0..60)
+            .map(|n| thread(&format!("r{n:06}"), at_path("a.rs", n + 1, &["x"]), &["Text."]))
+            .collect();
+        give_threads(&pane, threads, cx);
+        click("review-away", cx);
+        // Ten entries fit, so the list has scrolled to the fifteenth.
+        for _ in 0..15 {
+            press("down", cx);
+        }
+        let list = cx.debug_bounds("review-away-list").unwrap();
+        let top = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("review-away-r000008").expect("on show").top()
+        };
+        for step in 1..=4 {
+            let before = top(cx);
+            wheel(list.center(), 12., cx);
+            assert_eq!(top(cx) - before, px(12.), "step {step}");
+        }
+    }
 }

@@ -39,6 +39,7 @@ pub(crate) struct RevealOnFocus {
     /// Room for a ring that is drawn around the control.
     ring: Pixels,
     grow: bool,
+    focus: Option<FocusHandle>,
     child: AnyElement,
 }
 
@@ -49,6 +50,7 @@ impl RevealOnFocus {
             covered: px(0.),
             ring: px(0.),
             grow: false,
+            focus: None,
             child: child.into_any_element(),
         }
     }
@@ -60,6 +62,15 @@ impl RevealOnFocus {
 
     pub(crate) fn ringed(mut self) -> Self {
         self.ring = px(4.);
+        self
+    }
+
+    /// The control's own focus, needed when it goes from one row to another.
+    /// Whether the keyboard is *inside* something is known from the last frame,
+    /// when it was in the other row: the list would jump one frame late, over
+    /// what the reader did since.
+    pub(crate) fn focused_by(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
         self
     }
 
@@ -78,7 +89,7 @@ impl RenderOnce for RevealOnFocus {
             (handle, Rc::new(Cell::new(false)))
         });
         let (handle, had_focus) = state.read(cx).clone();
-        let (covered, ring) = (self.covered, self.ring);
+        let (covered, ring, focus) = (self.covered, self.ring, self.focus);
         let frame = div().track_focus(&handle.clone()).relative().min_w_0();
         let frame = if self.grow { frame.flex_1() } else { frame };
         frame
@@ -86,7 +97,10 @@ impl RenderOnce for RevealOnFocus {
             .child(
                 canvas(
                     move |bounds, window, cx| {
-                        let focused = handle.contains_focused(window, cx);
+                        let focused = match &focus {
+                            Some(focus) => focus.is_focused(window),
+                            None => handle.contains_focused(window, cx),
+                        };
                         if focused && !had_focus.replace(focused) {
                             window.request_autoscroll(bounds.extend(Edges {
                                 top: covered,
