@@ -8,6 +8,9 @@ use crate::theme::tokens::{
 use crate::ui::popover::{popover_list, PopoverExt};
 use crate::ui::prelude::*;
 
+/// How often the Fast switch is checked against the file that sets it.
+pub(super) const FAST_MODE_SYNC: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Why the completion gate was invoked. The gate behaves the same either way
 /// for a completion that changes the text; they differ only when accepting
 /// would be a no-op, which is the difference between "take this entry" and
@@ -1661,6 +1664,8 @@ impl OrbitApp {
         if self.fast_rate().is_none() {
             return;
         }
+        // A read already under way would bring back the setting from before.
+        self.fast_sync = None;
         let on = !self.fast_mode;
         match self.session_id.clone() {
             Some(id) => {
@@ -1672,12 +1677,45 @@ impl OrbitApp {
             None => self.fast_pending = on,
         }
         self.fast_mode = on;
-        self.set_status(if on {
+        self.announce_fast_mode();
+        cx.notify();
+    }
+
+    /// Keep the switch on what is really being sent. The extension reads the
+    /// store on every request, and anything running as the user can write it
+    /// (another Orbit window, or the agent), so a setting read once could show
+    /// off while requests are billed at the fast rate.
+    pub(super) fn tick_fast_mode(&mut self, cx: &mut Context<Self>) {
+        if self.fast_sync.is_some() || self.fast_rate().is_none() {
+            return;
+        }
+        let Some(id) = self.session_id.clone() else {
+            return;
+        };
+        self.fast_sync = Some(cx.spawn(async move |this, cx| {
+            let session = id.clone();
+            let on = cx
+                .background_spawn(async move { crate::fast_mode::load_for(&session) })
+                .await;
+            this.update(cx, |app, cx| {
+                if app.session_id.as_ref() == Some(&id) && app.fast_mode != on {
+                    app.fast_mode = on;
+                    app.announce_fast_mode();
+                    cx.notify();
+                }
+            })
+            .ok();
+            cx.background_executor().timer(FAST_MODE_SYNC).await;
+            this.update(cx, |app, _| app.fast_sync = None).ok();
+        }));
+    }
+
+    fn announce_fast_mode(&mut self) {
+        self.set_status(if self.fast_mode {
             tr!("fast_mode.on")
         } else {
             tr!("fast_mode.off")
         });
-        cx.notify();
     }
 
     /// Whether the store took the change; a failure is shown.

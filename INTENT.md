@@ -1759,7 +1759,9 @@ keeps its level, and returns to Recents when it is next picked.
 `contrib/orbit-fast-mode-extension/` adds `service_tier: "priority"` in
 `before_provider_request` for sessions listed in `~/.orbit-pi/fast-mode.json`, read on every
 request. The composer's **Fast** switch (`fast_mode.rs`) writes that file: off by default, per
-session, so a new task, a clone and a subagent start at the standard speed. Both sides use one
+session, so a new task, a clone and a subagent start at the standard speed. The file can also be
+written by another Orbit window or by the agent, so an open session's switch is checked against it
+every second and says so when it changes. Both sides use one
 `models.json`: the models with a fast rate and how many times the usage each takes (ChatGPT
 sign-in 2× or 2.5×, API key 2×), hand-kept from OpenAI's pricing pages. The switch is hidden for
 every other model, in SSH sessions (the extension is not in their bundle) and when the extension

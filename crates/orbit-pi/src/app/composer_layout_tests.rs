@@ -1139,3 +1139,32 @@ fn clicking_the_switch_turns_fast_mode_on_and_off(cx: &mut gpui::TestAppContext)
         assert!(!app.fast_mode && !app.fast_pending);
     });
 }
+
+/// The extension reads the store on every request, so a change made outside
+/// this window has to show here: the switch never says off while requests are
+/// billed at the fast rate.
+#[gpui::test]
+fn the_switch_follows_a_change_made_outside_the_window(cx: &mut gpui::TestAppContext) {
+    const SESSION: &str = "fast-mode-changed-outside";
+    let (app, cx) = fast_mode_composer(cx, 1200., ("openai-codex", "gpt-6.2-sol"), false);
+    app.update(cx, |app, _| app.session_id = Some(SESSION.into()));
+    for on in [true, false] {
+        crate::fast_mode::persist_for(SESSION, on).expect("writes the store");
+        app.update(cx, |app, cx| app.tick_fast_mode(cx));
+        cx.run_until_parked();
+        app.update(cx, |app, _| assert_eq!(app.fast_mode, on));
+        cx.executor()
+            .advance_clock(super::composer_ops::FAST_MODE_SYNC);
+        cx.run_until_parked();
+    }
+
+    // A press while a read is under way wins over what that read finds.
+    app.update(cx, |app, cx| {
+        app.tick_fast_mode(cx);
+        app.toggle_fast_mode(cx);
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, _| assert!(app.fast_mode));
+    assert!(crate::fast_mode::load_for(SESSION));
+    crate::fast_mode::persist_for(SESSION, false).expect("cleans up");
+}

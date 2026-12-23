@@ -1728,6 +1728,7 @@ impl OrbitApp {
         self.workflow_pending = None;
         self.workflow_mode = WorkflowMode::default();
         self.fast_pending = false;
+        self.fast_sync = None;
         self.fast_mode = false;
         self.remote = None;
         self.supervised_run = None;

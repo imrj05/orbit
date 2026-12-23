@@ -1566,6 +1566,9 @@ pub struct OrbitApp {
     fast_mode: bool,
     /// Turned on on the New Task page, before a session id exists to key it to.
     fast_pending: bool,
+    /// The next look at that file, or the wait after the last one. Dropping it
+    /// calls off a read that a press or another session has overtaken.
+    fast_sync: Option<gpui::Task<()>>,
     /// The model switch in flight. Until it settles, the level on screen is the
     /// previous model's.
     model_switch: Option<ModelSwitch>,
@@ -3442,6 +3445,7 @@ impl OrbitApp {
             workflow_pending: None,
             fast_mode: false,
             fast_pending: false,
+            fast_sync: None,
             model_switch: None,
             session_default: crate::session_defaults::SessionDefault::load(),
             default_model_armed: false,

@@ -99,6 +99,8 @@ impl OrbitApp {
         // the active session's and every parked one's.
         #[cfg(target_os = "macos")]
         self.tick_computer_use(cx);
+        // The Fast switch follows its file, which others can write too.
+        self.tick_fast_mode(cx);
         // A workspace trusted mid-run reloads project resources only once
         // the current run has settled.
         self.tick_project_trust(cx);

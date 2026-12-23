@@ -321,6 +321,7 @@ impl OrbitApp {
                 }
                 None => self.workflow_mode = crate::workflow::load_for(&id),
             }
+            self.fast_sync = None;
             self.fast_mode = if std::mem::take(&mut self.fast_pending) {
                 self.save_fast_mode(&id, true)
             } else {
