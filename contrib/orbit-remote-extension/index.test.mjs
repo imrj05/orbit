@@ -59,6 +59,12 @@ test('the installed entry registers all bridges and discovers only host agents a
   const hooks = new Map();
   const tools = [];
   const commands = [];
+  // Record the options the entry hands to subagents; a child gets exactly `env`.
+  const bridge = path.join(dir, 'assets/subagents/index.js');
+  fs.renameSync(bridge, path.join(dir, 'assets/subagents/real.js'));
+  fs.writeFileSync(bridge, `import real from './real.js';
+export default (pi, options) => { globalThis.orbitSubagentOptions = options; return real(pi, options); };`);
+  t.after(() => { delete globalThis.orbitSubagentOptions; });
   const { default: activate } = await import(pathToFileURL(entry));
   await activate({
     on(name, handler) { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(handler); },
@@ -67,6 +73,7 @@ test('the installed entry registers all bridges and discovers only host agents a
     registerCommand(name) { commands.push(name); },
   });
   assert.equal(process.env.ORBIT_REVIEW_EXTENSION, entry);
+  assert.equal(globalThis.orbitSubagentOptions.env.ORBIT_REVIEW_EXTENSION, '');
   assert.ok(commands.includes('generate-title'));
   assert.ok(commands.includes('orbit-review-state'));
   const review = ['review_comments', 'review_comment', 'review_reply', 'review_resolve'];

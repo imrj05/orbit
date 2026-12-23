@@ -274,6 +274,16 @@ impl BundledExtensions {
             .flatten()
     }
 
+    /// The value of `ORBIT_REVIEW_EXTENSION`: the installed entry point, or
+    /// `""`, which proves no tool.
+    fn review_extension_env(&self) -> &str {
+        self.review
+            .as_deref()
+            .filter(|entry| entry.is_absolute())
+            .and_then(Path::to_str)
+            .unwrap_or("")
+    }
+
     pub(crate) fn computer_use_helper(&self) -> Option<&Path> {
         self.computer_use
             .as_ref()
@@ -390,9 +400,9 @@ impl BundledExtensions {
         }
         // The guard and the workflow extension trust the review tools only
         // when registered from exactly this entry point.
-        if let Some(entry) = self.review.as_deref().and_then(Path::to_str) {
-            env_refs.push(("ORBIT_REVIEW_EXTENSION", entry));
-        }
+        // Always set, so a value inherited from Orbit's own environment
+        // never reaches pi.
+        env_refs.push(("ORBIT_REVIEW_EXTENSION", self.review_extension_env()));
         // The relay socket only means something beside the extension that
         // reads it, and only as an absolute, UTF-8 path.
         let computer_socket = computer_socket
@@ -942,6 +952,23 @@ mod tests {
         assert!(REMOTE_EXTENSIONS
             .iter()
             .all(|e| !e.dir.contains("computer")));
+    }
+
+    #[test]
+    fn the_review_extension_variable_never_keeps_an_inherited_value() {
+        let entry = std::env::temp_dir().join("review-extension/index.js");
+        let extensions = BundledExtensions {
+            review: Some(entry.clone()),
+            ..Default::default()
+        };
+        assert_eq!(Some(extensions.review_extension_env()), entry.to_str());
+        assert_eq!(BundledExtensions::default().review_extension_env(), "");
+        // A relative entry can't be matched against pi's provenance.
+        let extensions = BundledExtensions {
+            review: Some("review-extension/index.js".into()),
+            ..Default::default()
+        };
+        assert_eq!(extensions.review_extension_env(), "");
     }
 
     #[test]

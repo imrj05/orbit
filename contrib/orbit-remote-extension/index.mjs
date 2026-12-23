@@ -22,6 +22,7 @@ export default async function activate(pi) {
       ...process.env,
       ORBIT_BUNDLED_EXTENSIONS: JSON.stringify(guardrails),
       ORBIT_SUBAGENT_STATUS_TOKEN: '',
+      ORBIT_REVIEW_EXTENSION: '',
     },
   });
   title(pi);
