@@ -97,8 +97,6 @@ pub(crate) struct ReviewLog {
     moved: bool,
     /// A read was sent since the log started over.
     asked: bool,
-    /// The tool calls whose results are stored.
-    stored_calls: HashSet<String>,
     live: Vec<Live>,
     threads: Vec<Thread>,
     /// The threads whose first comment is on the open branch, not only live, and
@@ -183,12 +181,11 @@ impl ReviewLog {
             let (key, records) = read_entry(entry);
             if let Some(key) = key {
                 // One entry answers for one live record: the same words can
-                // be sent twice.
-                if let Some(at) = self.live.iter().position(|live| live.key == key) {
+                // be sent twice. It has to say the same, too: some providers
+                // use a call id again, and an older entry can be read late.
+                let waits = |live: &Live| live.key == key && live.records == records;
+                if let Some(at) = self.live.iter().position(waits) {
                     self.live.remove(at);
-                }
-                if let LiveKey::Tool(call) = key {
-                    self.stored_calls.insert(call);
                 }
             }
             self.index.insert(id.to_string(), self.nodes.len());
@@ -200,19 +197,20 @@ impl ReviewLog {
         self.refold()
     }
 
-    /// Show a finished review tool call before its entry is read.
+    /// Show a finished review tool call before its entry is read. pi says that a
+    /// call ended before it stores the result, so the entry is never here yet,
+    /// even if one with the same call id is.
     pub fn apply_tool_result(&mut self, tool_call_id: &str, details: &Value) -> bool {
-        if self.stored_calls.contains(tool_call_id) {
-            return false;
-        }
         let Some(record) = tool_record(details) else {
             return false;
         };
         let key = LiveKey::Tool(tool_call_id.to_string());
-        if self.live.iter().any(|live| live.key == key) {
+        let records = vec![record];
+        let mut live = self.live.iter();
+        if live.any(|live| live.key == key && live.records == records) {
             return false;
         }
-        self.show(key, vec![record])
+        self.show(key, records)
     }
 
     /// Show the comments of a prompt that was just sent.
@@ -740,10 +738,40 @@ mod tests {
         let changed = log.extend(&[result("t1", "u1", "call-1", &details)], Some("t1"));
         assert!(changed, "its state can be set again");
         assert_eq!(bodies(&log), ["why?", "done"]);
-        // The event can also come after the entry was read.
-        assert!(!log.apply_tool_result("call-1", &details));
-        assert_eq!(bodies(&log), ["why?", "done"]);
         assert!(!log.apply_tool_result("call-2", &json!({"v": 2})));
+    }
+
+    /// Some providers count their call ids from 0 in every turn.
+    #[test]
+    fn a_call_id_used_again_shows_live_and_then_once() {
+        let details =
+            |body: &str| json!({"v": 1, "review": "reply", "thread": "r7k2mq4", "body": body});
+        let (first, second) = (details("first"), details("second"));
+        let mut log = opened();
+        log.apply_tool_result("call_0", &first);
+        // The next turn's call can end before the entry of the last one is read.
+        assert!(log.apply_tool_result("call_0", &second));
+        assert_eq!(bodies(&log), ["why?", "first", "second"]);
+        log.extend(&[result("t1", "u1", "call_0", &first)], Some("t1"));
+        assert_eq!(bodies(&log), ["why?", "first", "second"]);
+        log.extend(&[result("t2", "t1", "call_0", &second)], Some("t2"));
+        assert_eq!(bodies(&log), ["why?", "first", "second"]);
+        // And after it is.
+        let third = details("third");
+        assert!(log.apply_tool_result("call_0", &third));
+        assert_eq!(bodies(&log), ["why?", "first", "second", "third"]);
+        // Read again from the start, the older entries are not what it waits for.
+        log.restart();
+        let mut entries = vec![
+            user("u1", None, &comment("r7k2mq4")),
+            result("t1", "u1", "call_0", &first),
+            result("t2", "t1", "call_0", &second),
+        ];
+        log.extend(&entries, Some("t2"));
+        assert_eq!(bodies(&log), ["why?", "first", "second", "third"]);
+        entries.push(result("t3", "t2", "call_0", &third));
+        log.extend(&entries, Some("t3"));
+        assert_eq!(bodies(&log), ["why?", "first", "second", "third"]);
     }
 
     #[test]
