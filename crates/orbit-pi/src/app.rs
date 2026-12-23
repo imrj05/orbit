@@ -2204,7 +2204,7 @@ pub(crate) struct ModelEntry {
 }
 
 /// pi's thinking-level ladder, in the order pi itself uses.
-const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+pub(crate) const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// The thinking levels a `get_available_models` entry supports — the
 /// client-side mirror of pi-ai's `getSupportedThinkingLevels`. `xhigh` and

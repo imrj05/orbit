@@ -4157,7 +4157,7 @@ impl OrbitApp {
                     header.child(
                         div()
                             .flex_none()
-                            .pr(DynamicSpacing::Base06.px(theme))
+                            .pr(crate::theme::tokens::list::sub_header_inset_x(theme))
                             .child(crate::ui::chip::experimental_tag(theme)),
                     )
                 })

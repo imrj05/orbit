@@ -1625,8 +1625,8 @@ impl OrbitApp {
     /// the page to providers with a starred model, and to those models.
     fn models_favorites_button(&self, theme: Theme, this: Entity<OrbitApp>) -> AnyElement {
         // A filter chip in the toolbar's button language: `surface_elevated` + a
-        // hairline when off, the standard `selection` fill when on — never an
-        // accent wash, which is reserved for the favorite stars themselves.
+        // hairline when off, the standard `selection` fill when on — never the
+        // gold of the favorite stars themselves.
         ChipButton::new(
             "models-favorites-filter",
             ChipStyle::Select,
@@ -6292,7 +6292,7 @@ impl OrbitApp {
                             cx,
                         );
                     } else {
-                        app.run_session_retention(cx);
+                        app.clean_up_sessions_now(cx);
                     }
                 });
             })

@@ -124,6 +124,12 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         prose, and the AppKit `NSSpellChecker` calls behind them
                         (macOS; no grammar, no autocorrect)
   src/model_selector.rs model / thinking picker popover
+  src/recommended_models.rs  pi's recommended model per provider (a copy of pi's
+                        `defaultModelPerProvider`; refresh when pi's list changes)
+  src/recommended_thinking.rs  the thinking level each model's maker publishes as
+                        the one to start on (hand-kept, sources in the header)
+  src/thinking_defaults.rs  the level a new session starts at per model: Orbit's
+                        default, then pi's settings files, clamped as pi clamps
   src/notifications.rs  background notifications + channel prefs in ~/.orbit-pi/notifications.json: desktop banners (UNUserNotificationCenter; its delegate routes a clicked banner back to the session; osascript fallback when unbundled), system alert sound, and in-app toasts (the frontmost-window stand-in for the banner)
   src/toast.rs          the toast stack model: kinds, TTLs, fade, dedupe, cap (painted by app/toast_ui.rs)
   src/gpu_crash.rs      panic hook: a lost GPU ("GPU has crashed" from the pinned renderer)

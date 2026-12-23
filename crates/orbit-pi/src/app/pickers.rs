@@ -382,6 +382,10 @@ impl OrbitApp {
             },
         ) as Box<dyn Fn(Option<&str>, &mut Window, &mut App)>;
 
+        let thinking_defaults = match kind {
+            PickerKind::Thinking => self.thinking_defaults(),
+            PickerKind::Model => Default::default(),
+        };
         let selector = cx.new(|cx| {
             ModelSelector::new(
                 kind,
@@ -398,6 +402,8 @@ impl OrbitApp {
                 cx,
             )
             .with_trigger_top(self.chip_top.clone())
+            .with_default_model(self.resolve_default_model())
+            .with_thinking_defaults(thinking_defaults)
         });
         // Focus the popup's filter input so typing filters immediately.
         window.focus(&selector.read(cx).focus_handle(cx), cx);
@@ -1063,8 +1069,10 @@ impl OrbitApp {
             let model_id = self.model_id.clone();
             let provider = self.model_provider.clone();
             let level = self.thinking_label.clone();
+            let default_model = self.resolve_default_model();
             selector.update(cx, |selector, cx| {
-                selector.set_catalog(models, levels, model, model_id, provider, level, cx)
+                selector.set_catalog(models, levels, model, model_id, provider, level, cx);
+                selector.set_default_model(default_model, cx);
             });
         }
     }

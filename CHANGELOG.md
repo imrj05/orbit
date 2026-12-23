@@ -11,10 +11,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Comment on lines in Review. Use the **+** in the gutter, drag it for a range, or press `m`. Comments wait above the message box as drafts and go out together with what you type.
 - The agent answers in the thread: it replies, resolves what it fixed and can leave comments of its own. **Resolve**, **Reopen** and **Reply** are on each thread, and `t` / `Shift+t` step through the open ones. Threads are saved in the pi session; one whose code has changed is marked **Outdated**.
+- The model picker labels your **Default** model and the model pi recommends for each provider (**Recommended**).
+- The thinking picker labels the level new sessions start on (**Default**) and, where the model's maker publishes one, the level it advises (**Recommended**).
+
+### Changed
+
+- Favorite models in the model picker carry a filled gold star.
 
 ### Fixed
 
+- Highlighted rows in menus and pickers follow the menu's rounded corners, so the gap around them is even.
+- Section titles in menus and pickers, and the counts beside them, line up with the rows under them.
 - Resuming an SSH session from New Task no longer mixes the two places' unsent text, quotes and attachments, and leaving a chat that pi has not named yet with an empty message box no longer clears the New Task draft.
+- Automatic clean-up no longer says it archived the same old sessions at every launch. **Clean up now** tells you when there is nothing to clean up.
 - Opening a file's diff in Review from the Git page lands on that file.
 - In a partly staged diff, collapsed lines you expand belong to the right file.
 - Diffs no longer drop a removed line that starts with `-- `, as SQL and Lua comments do, or an added one that starts with `++ `. The line numbers after it are right too.

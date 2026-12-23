@@ -1720,6 +1720,26 @@ The row's **Models**/**Configure** dialog edits the ids, endpoint
 and key (the text field is the bulk-paste path; **Fetch models** adds the endpoint's ids to
 it) and does not repeat the list.
 
+The composer's model picker labels two kinds of model. **Default** is the model
+new sessions start on (`session_default`, resolved against the live catalog, so
+an unset or missing default labels nothing). **Recommended** is pi's own pick for
+the provider (`recommended_models.rs`): RPC does not expose pi's
+`defaultModelPerProvider`, so this is a copy from pi 1.11.0 to refresh when pi's
+changes. Extra accounts follow their provider; a provider pi has no pick for gets
+no label.
+
+The thinking picker labels levels the same way. **Default** is the level a new
+session on the current model starts at (`thinking_defaults.rs`): Orbit's session
+default for its own model, else pi's order over `settings.json` (user, then a
+trusted project's), `modelThinkingLevels` → `defaultThinkingLevel` → `medium`,
+clamped to the model's levels as pi clamps it. pi does not expose the answer over
+RPC, so the files are read once when the picker opens; in a remote session, whose
+pi reads the host's files, only Orbit's own default is labelled. **Recommended** is
+the level the model's maker publishes as the one to start on
+(`recommended_thinking.rs`, a hand-kept table with its sources): no provider sends
+one, so a model without published advice gets no label, and an API default alone
+does not count as advice.
+
 Provider **accounts** (D21) ship as an **Accounts** panel in each provider's row
 (add, rename, remove, and each account's sign-in state) and as one provider row per
 account right after its provider, where that account signs in and manages its

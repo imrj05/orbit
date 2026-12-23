@@ -609,6 +609,8 @@ list-board rows (`settings_group`, the MCP server rows).
 
 Corners are soft but restrained and fixed. List
 items use 8px and compact button frames 6px, standard buttons and inputs use 10px,
+rows inset in a menu take the menu's corner less the gap around them (11px at the default
+density, `popover::entry_radius`) so the two curves run concentric,
 cards use 14px, and menus, popovers, dialogs and the chat composer use 16px. `full` is
 reserved for circular or pill-shaped elements such as status dots, avatar
 monograms, the send button, and the toggle-switch track.
@@ -1854,7 +1856,11 @@ The composer is a primary work surface.
   Provider-grouped one-line
   rows carry the model name and its context window, with the provider mark and name stated
   once in the group header. The current model keeps the row fill and an accent check;
-  favorites keep their star, which only appears on hover for the rest. The footer is a
+  favorites keep a filled gold star (`star-filled`, `warning`, as a starred repository in
+  the Git panel); an outline star only appears on hover for the rest. A **Recommended**
+  (accent) or **Default** (neutral) badge sits before the star; Recommended has no star glyph
+  of its own, because here a star means a favorite. In the thinking picker the same badges follow
+  the level's name on its own line, so the hint below keeps the full width. The footer is a
   single quiet count, not a repeated key legend. Arrow keys, Enter, and Escape still work
   without the legend. Long names truncate; the full provider/id is the row's tooltip.
 - Advanced controls belong behind contextual disclosure when they are not needed. A
