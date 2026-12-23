@@ -1,6 +1,6 @@
 # Review comments — design
 
-Status: draft for approval · 2026-12-23 · adds a new decision to INTENT.md
+Status: approved · 2026-12-23 · adds a new decision to INTENT.md
 
 ## Intent
 
