@@ -266,7 +266,9 @@ Where this differs from the text above, this is what was built.
   is fine, and one leading outside is only called outside.
 - **Resolve waits for the comment to be saved.** It is also disabled, with a
   reason, while a new thread's first comment is not yet in the session, so the
-  state cannot land before the comment.
+  state cannot land before the comment. The same goes for anything the agent just
+  did in the thread: pi stores a batch's results at its end, and a Reopen stored
+  before an older resolve would lose to it.
 - **A person's reply reopens a resolved thread.** An agent's reply does not.
 - **Half-written comments are kept.** A field with text becomes a draft when the
   person sends, opens another field, closes the pane or switches session.

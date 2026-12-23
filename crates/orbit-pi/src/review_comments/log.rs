@@ -65,6 +65,16 @@ enum Record {
     },
 }
 
+impl Record {
+    fn thread(&self) -> &str {
+        match self {
+            Self::Open { thread, .. } | Self::Reply { thread, .. } | Self::State { thread, .. } => {
+                thread
+            }
+        }
+    }
+}
+
 /// What is kept of an entry: its place in the tree and its records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Node {
@@ -91,7 +101,8 @@ pub(crate) struct ReviewLog {
     stored_calls: HashSet<String>,
     live: Vec<Live>,
     threads: Vec<Thread>,
-    /// The threads whose first comment is on the open branch, not only live.
+    /// The threads whose first comment is on the open branch, not only live, and
+    /// that no live tool result is about.
     stored_threads: HashSet<String>,
     /// Goes up when what [`Self::threads`] or [`Self::is_stored`] says changes.
     revision: u64,
@@ -154,7 +165,7 @@ impl ReviewLog {
     }
 
     /// Take the entries newer than [`Self::cursor`] and the leaf the session
-    /// stands on. True when the threads changed.
+    /// stands on. True when the threads, or [`Self::is_stored`], changed.
     pub fn extend(&mut self, entries: &[Value], leaf: Option<&str>) -> bool {
         for entry in entries {
             let Some(id) = entry.get("id").and_then(Value::as_str) else {
@@ -298,8 +309,10 @@ impl ReviewLog {
         &self.threads
     }
 
-    /// Whether the thread's first comment is in the session's entries. Until it
-    /// is, the extension does not know the thread.
+    /// Whether all the agent did in the thread, and its first comment, is in the
+    /// session's entries. Without the comment the extension does not know the
+    /// thread. pi stores tool results only when their whole batch is done, so a
+    /// person's state would come before an older one of the agent's and lose.
     pub fn is_stored(&self, thread: &str) -> bool {
         self.stored_threads.contains(thread)
     }
@@ -317,12 +330,18 @@ impl ReviewLog {
             at = self.nodes[ix].parent;
         }
         let stored = branch.iter().rev().flat_map(|&ix| &self.nodes[ix].records);
+        let tools = self.live.iter();
+        let tools = tools.filter(|live| matches!(live.key, LiveKey::Tool(_)));
+        let waiting: HashSet<&str> = tools
+            .flat_map(|live| &live.records)
+            .map(Record::thread)
+            .collect();
         let stored_threads = stored
             .clone()
-            .filter_map(|record| match record {
-                Record::Open { thread, .. } => Some(thread.clone()),
-                _ => None,
-            })
+            .filter(|record| matches!(record, Record::Open { .. }))
+            .map(Record::thread)
+            .filter(|thread| !waiting.contains(thread))
+            .map(str::to_string)
             .collect();
         let live = self.live.iter().flat_map(|live| &live.records);
         let threads = fold(stored.chain(live));
@@ -337,12 +356,8 @@ impl ReviewLog {
 fn fold<'a>(records: impl Iterator<Item = &'a Record>) -> Vec<Thread> {
     let mut threads: Vec<Thread> = Vec::new();
     for record in records {
-        let id = match record {
-            Record::Open { thread, .. }
-            | Record::Reply { thread, .. }
-            | Record::State { thread, .. } => thread,
-        };
-        let found = threads.iter_mut().find(|thread| thread.id == *id);
+        let id = record.thread();
+        let found = threads.iter_mut().find(|thread| thread.id == id);
         match (record, found) {
             (
                 Record::Open {
@@ -353,7 +368,7 @@ fn fold<'a>(records: impl Iterator<Item = &'a Record>) -> Vec<Thread> {
                 },
                 None,
             ) => threads.push(Thread {
-                id: id.clone(),
+                id: id.to_string(),
                 anchor: anchor.clone(),
                 comments: vec![Comment {
                     author: *author,
@@ -722,7 +737,8 @@ mod tests {
         assert!(log.apply_tool_result("call-1", &details));
         assert!(!log.apply_tool_result("call-1", &details), "the same call");
         assert_eq!(bodies(&log), ["why?", "done"]);
-        assert!(!log.extend(&[result("t1", "u1", "call-1", &details)], Some("t1")));
+        let changed = log.extend(&[result("t1", "u1", "call-1", &details)], Some("t1"));
+        assert!(changed, "its state can be set again");
         assert_eq!(bodies(&log), ["why?", "done"]);
         // The event can also come after the entry was read.
         assert!(!log.apply_tool_result("call-1", &details));
@@ -828,6 +844,40 @@ mod tests {
         assert!(log.is_stored("r3f9aa1"));
         log.extend(&[], Some("u1"));
         assert!(!log.is_stored("r3f9aa1"), "not on this branch");
+    }
+
+    /// pi stores a batch's results at its end, so a person's state could be
+    /// stored before an agent's earlier one and lose to it.
+    #[test]
+    fn a_thread_waits_for_what_the_agent_just_did() {
+        let resolve = json!({"v": 1, "review": "state", "thread": "r7k2mq4", "resolved": true});
+        let answer = json!({"v": 1, "review": "reply", "thread": "r7k2mq4", "body": "done"});
+        for details in [resolve, answer] {
+            let mut log = opened();
+            log.extend(&[user("u2", Some("u1"), &comment("r3f9aa1"))], Some("u2"));
+            log.apply_tool_result("call-1", &details);
+            assert!(!log.is_stored("r7k2mq4"), "{details}");
+            assert!(log.is_stored("r3f9aa1"), "another thread is not held up");
+            let seen = log.revision();
+            assert!(log.extend(&[result("t1", "u2", "call-1", &details)], Some("t1")));
+            assert!(log.is_stored("r7k2mq4"), "{details}");
+            assert!(log.revision() > seen, "the pane hears of it");
+
+            // A result that is never stored holds nothing up for good.
+            log.apply_tool_result("call-2", &details);
+            log.run_ended();
+            log.read_started();
+            log.extend(&[], Some("t1"));
+            assert!(log.is_stored("r7k2mq4"), "{details}");
+        }
+    }
+
+    #[test]
+    fn a_person_is_not_held_up_by_their_own_act() {
+        let mut log = opened();
+        log.apply_state("r7k2mq4", true);
+        log.apply_prompt(&reply("r7k2mq4", "again"));
+        assert!(log.is_stored("r7k2mq4"));
     }
 
     #[test]

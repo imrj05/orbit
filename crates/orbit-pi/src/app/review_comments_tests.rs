@@ -1246,6 +1246,48 @@ fn resolve_waits_for_the_first_comment_to_be_stored(cx: &mut gpui::TestAppContex
     });
 }
 
+/// A Reopen stored before the agent's older resolve would lose to it.
+#[cfg(unix)]
+#[gpui::test]
+fn reopen_waits_for_the_agents_resolve_to_be_stored(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    let details = serde_json::json!({
+        "v": 1, "review": "state", "thread": "r7k2mq4", "resolved": true
+    });
+    let held = |app: &mut OrbitApp, cx: &mut Context<OrbitApp>| {
+        app.push_review_threads(cx);
+        app.sidepane.read(cx).review_threads().unstored.contains("r7k2mq4")
+    };
+    app.update(cx, |app, cx| {
+        app.on_review_tool_end(&serde_json::json!({
+            "toolCallId": "call-1", "toolName": "review_resolve", "isError": false,
+            "result": {"details": details}
+        }));
+        assert!(review_threads(app)[0].2, "it shows at once");
+        app.set_review_resolved("r7k2mq4", false, cx);
+        assert!(review_threads(app)[0].2, "not yet");
+        assert!(held(app, cx), "the pane says why");
+    });
+    let stored = serde_json::json!({
+        "type": "message", "id": "t1", "parentId": "u1", "message": {
+            "role": "toolResult", "toolCallId": "call-1", "toolName": "review_resolve",
+            "isError": false, "content": [], "details": details
+        }
+    });
+    pi.store("after-u1", std::slice::from_ref(&stored), Some("t1"));
+    app.update(cx, |app, _| app.on_review_message_end(&stored));
+    pump(&app, cx, |app| app.review_log.cursor() == Some("t1"));
+    app.update(cx, |app, cx| {
+        assert!(!held(app, cx));
+        app.set_review_resolved("r7k2mq4", false, cx);
+        assert!(!review_threads(app)[0].2);
+        assert!(!held(app, cx), "their own Reopen does not hold them up");
+    });
+    pump(&app, cx, |_| !pi.received("prompt").is_empty());
+    assert_eq!(pi.received("prompt").len(), 1);
+}
+
 #[gpui::test]
 fn the_command_is_not_in_the_slash_menu(cx: &mut gpui::TestAppContext) {
     let (app, cx) = window_app(cx);

@@ -475,8 +475,8 @@ impl OrbitApp {
     }
 
     /// Resolve or reopen a thread. It shows at once, and pi stores it without
-    /// starting a turn. Quietly refused while the thread's first comment is not
-    /// stored: the extension would not know the thread.
+    /// starting a turn. Quietly refused while the thread waits for an entry, as
+    /// [`is_stored`](crate::review_comments::log::ReviewLog::is_stored) says.
     pub(crate) fn set_review_resolved(
         &mut self,
         thread: &str,
