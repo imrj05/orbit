@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub(crate) mod format;
+pub(crate) mod log;
 
 use std::hash::{BuildHasher, RandomState};
 
@@ -48,6 +49,29 @@ pub(crate) enum Block {
     },
     /// Answers in one.
     Reply { thread: String, body: String },
+}
+
+/// Who wrote a comment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Author {
+    You,
+    Agent,
+}
+
+/// One comment in a thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Comment {
+    pub author: Author,
+    pub body: String,
+}
+
+/// A comment on some lines and the answers to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Thread {
+    pub id: String,
+    pub anchor: Anchor,
+    pub comments: Vec<Comment>,
+    pub resolved: bool,
 }
 
 /// A new thread id, `r` and six base-36 characters, that `taken` does not hold.

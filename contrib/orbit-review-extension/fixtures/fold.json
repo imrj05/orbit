@@ -1,0 +1,1738 @@
+[
+  {
+    "name": "a comment, the agent's reply, then its resolve",
+    "entries": [
+      {
+        "type": "message",
+        "id": "u1",
+        "message": {
+          "role": "user",
+          "content": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 42-42] src/move.rs\n> move_piece();\n  This races.\n\nFix it."
+        },
+        "parentId": null
+      },
+      {
+        "type": "message",
+        "id": "a1",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Looking."
+            }
+          ]
+        },
+        "parentId": "u1"
+      },
+      {
+        "type": "message",
+        "id": "t1",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-t1",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "reply",
+            "thread": "r7k2mq4",
+            "body": "Locked now."
+          }
+        },
+        "parentId": "a1"
+      },
+      {
+        "type": "message",
+        "id": "t2",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-t2",
+          "toolName": "review_resolve",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "state",
+            "thread": "r7k2mq4",
+            "resolved": true
+          }
+        },
+        "parentId": "t1"
+      }
+    ],
+    "leafId": "t2",
+    "threads": [
+      {
+        "id": "r7k2mq4",
+        "path": "src/move.rs",
+        "side": "new",
+        "start": 42,
+        "end": 42,
+        "quote": [
+          "move_piece();"
+        ],
+        "comments": [
+          {
+            "author": "you",
+            "body": "This races."
+          },
+          {
+            "author": "agent",
+            "body": "Locked now."
+          }
+        ],
+        "resolved": true
+      }
+    ]
+  },
+  {
+    "name": "threads are listed oldest first, from content given as blocks",
+    "entries": [
+      {
+        "type": "message",
+        "id": "u1",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r3f9aa1 new 42-42] src/move.rs\n> move_piece();\n  first\n\n[review r7k2mq4 old 42-42] src/move.rs\n> move_piece();\n  second"
+            },
+            {
+              "type": "image",
+              "data": "x",
+              "mimeType": "image/png"
+            }
+          ]
+        },
+        "parentId": null
+      },
+      {
+        "type": "message",
+        "id": "u2",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done."
+            },
+            {
+              "type": "text",
+              "text": "[review-reply r7k2mq4]\n  split over two blocks"
+            }
+          ]
+        },
+        "parentId": "u1"
+      }
+    ],
+    "leafId": "u2",
+    "threads": [
+      {
+        "id": "r3f9aa1",
+        "path": "src/move.rs",
+        "side": "new",
+        "start": 42,
+        "end": 42,
+        "quote": [
+          "move_piece();"
+        ],
+        "comments": [
+          {
+            "author": "you",
+            "body": "first"
+          }
+        ],
+        "resolved": false
+      },
+      {
+        "id": "r7k2mq4",
+        "path": "src/move.rs",
+        "side": "old",
+        "start": 42,
+        "end": 42,
+        "quote": [
+          "move_piece();"
+        ],
+        "comments": [
+          {
+            "author": "you",
+            "body": "second"
+          },
+          {
+            "author": "you",
+            "body": "split over two blocks"
+          }
+        ],
+        "resolved": false
+      }
+    ]
+  },
+  {
+    "name": "a custom entry resolves and reopens",
+    "entries": [
+      {
+        "type": "message",
+        "id": "u1",
+        "message": {
+          "role": "user",
+          "content": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 42-42] src/move.rs\n> move_piece();\n  one\n\n[review r3f9aa1 new 42-42] src/move.rs\n> move_piece();\n  two"
+        },
+        "parentId": null
+      },
+      {
+        "type": "custom",
+        "id": "c1",
+        "customType": "orbit:review",
+        "data": {
+          "v": 1,
+          "thread": "r7k2mq4",
+          "resolved": true
+        },
+        "parentId": "u1"
+      },
+      {
+        "type": "custom",
+        "id": "c2",
+        "customType": "orbit:review",
+        "data": {
+          "v": 1,
+          "thread": "r3f9aa1",
+          "resolved": true
+        },
+        "parentId": "c1"
+      },
+      {
+        "type": "custom",
+        "id": "c3",
+        "customType": "orbit:review",
+        "data": {
+          "v": 1,
+          "thread": "r3f9aa1",
+          "resolved": false
+        },
+        "parentId": "c2"
+      }
+    ],
+    "leafId": "c3",
+    "threads": [
+      {
+        "id": "r7k2mq4",
+        "path": "src/move.rs",
+        "side": "new",
+        "start": 42,
+        "end": 42,
+        "quote": [
+          "move_piece();"
+        ],
+        "comments": [
+          {
+            "author": "you",
+            "body": "one"
+          }
+        ],
+        "resolved": true
+      },
+      {
+        "id": "r3f9aa1",
+        "path": "src/move.rs",
+        "side": "new",
+        "start": 42,
+        "end": 42,
+        "quote": [
+          "move_piece();"
+        ],
+        "comments": [
+          {
+            "author": "you",
+            "body": "two"
+          }
+        ],
+        "resolved": false
+      }
+    ]
+  },
+  {
+    "name": "a person's reply reopens a resolved thread and an agent's does not",
+    "entries": [
+      {
+        "type": "message",
+        "id": "u1",
+        "message": {
+          "role": "user",
+          "content": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 42-42] src/move.rs\n> move_piece();\n  one\n\n[review r3f9aa1 new 42-42] src/move.rs\n> move_piece();\n  two"
+        },
+        "parentId": null
+      },
+      {
+        "type": "custom",
+        "id": "c1",
+        "customType": "orbit:review",
+        "data": {
+          "v": 1,
+          "thread": "r7k2mq4",
+          "resolved": true
+        },
+        "parentId": "u1"
+      },
+      {
+        "type": "message",
+        "id": "t1",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-t1",
+          "toolName": "review_resolve",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "state",
+            "thread": "r3f9aa1",
+            "resolved": true
+          }
+        },
+        "parentId": "c1"
+      },
+      {
+        "type": "message",
+        "id": "u2",
+        "message": {
+          "role": "user",
+          "content": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review-reply r7k2mq4]\n  Still flickers."
+        },
+        "parentId": "t1"
+      },
+      {
+        "type": "message",
+        "id": "t2",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-t2",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "reply",
+            "thread": "r3f9aa1",
+            "body": "One more note."
+          }
+        },
+        "parentId": "u2"
+      }
+    ],
+    "leafId": "t2",
+    "threads": [
+      {
+        "id": "r7k2mq4",
+        "path": "src/move.rs",
+        "side": "new",
+        "start": 42,
+        "end": 42,
+        "quote": [
+          "move_piece();"
+        ],
+        "comments": [
+          {
+            "author": "you",
+            "body": "one"
+          },
+          {
+            "author": "you",
+            "body": "Still flickers."
+          }
+        ],
+        "resolved": false
+      },
+      {
+        "id": "r3f9aa1",
+        "path": "src/move.rs",
+        "side": "new",
+        "start": 42,
+        "end": 42,
+        "quote": [
+          "move_piece();"
+        ],
+        "comments": [
+          {
+            "author": "you",
+            "body": "two"
+          },
+          {
+            "author": "agent",
+            "body": "One more note."
+          }
+        ],
+        "resolved": true
+      }
+    ]
+  },
+  {
+    "name": "an agent comment",
+    "entries": [
+      {
+        "type": "message",
+        "id": "t1",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-t1",
+          "toolName": "review_comment",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r7k2mq4",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 3,
+            "end": 4,
+            "quote": [
+              "fn draw() {",
+              ""
+            ],
+            "body": "This can panic."
+          }
+        },
+        "parentId": null
+      },
+      {
+        "type": "message",
+        "id": "u1",
+        "message": {
+          "role": "user",
+          "content": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review-reply r7k2mq4]\n  Agreed."
+        },
+        "parentId": "t1"
+      }
+    ],
+    "leafId": "u1",
+    "threads": [
+      {
+        "id": "r7k2mq4",
+        "path": "src/room.rs",
+        "side": "new",
+        "start": 3,
+        "end": 4,
+        "quote": [
+          "fn draw() {",
+          ""
+        ],
+        "comments": [
+          {
+            "author": "agent",
+            "body": "This can panic."
+          },
+          {
+            "author": "you",
+            "body": "Agreed."
+          }
+        ],
+        "resolved": false
+      }
+    ]
+  },
+  {
+    "name": "a second comment with a used id is ignored",
+    "entries": [
+      {
+        "type": "message",
+        "id": "u1",
+        "message": {
+          "role": "user",
+          "content": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 42-42] src/move.rs\n> move_piece();\n  mine"
+        },
+        "parentId": null
+      },
+      {
+        "type": "custom",
+        "id": "c1",
+        "customType": "orbit:review",
+        "data": {
+          "v": 1,
+          "thread": "r7k2mq4",
+          "resolved": true
+        },
+        "parentId": "u1"
+      },
+      {
+        "type": "message",
+        "id": "t1",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-t1",
+          "toolName": "review_comment",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r7k2mq4",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 3,
+            "end": 4,
+            "quote": [
+              "fn draw() {",
+              ""
+            ],
+            "body": "other"
+          }
+        },
+        "parentId": "c1"
+      },
+      {
+        "type": "message",
+        "id": "u2",
+        "message": {
+          "role": "user",
+          "content": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 42-42] b.rs\n> move_piece();\n  again"
+        },
+        "parentId": "t1"
+      }
+    ],
+    "leafId": "u2",
+    "threads": [
+      {
+        "id": "r7k2mq4",
+        "path": "src/move.rs",
+        "side": "new",
+        "start": 42,
+        "end": 42,
+        "quote": [
+          "move_piece();"
+        ],
+        "comments": [
+          {
+            "author": "you",
+            "body": "mine"
+          }
+        ],
+        "resolved": true
+      }
+    ]
+  },
+  {
+    "name": "a reply or state for an unknown thread is ignored",
+    "entries": [
+      {
+        "type": "message",
+        "id": "u1",
+        "message": {
+          "role": "user",
+          "content": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review-reply r3f9aa1]\n  nobody"
+        },
+        "parentId": null
+      },
+      {
+        "type": "message",
+        "id": "t1",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-t1",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "reply",
+            "thread": "r3f9aa1",
+            "body": "nobody"
+          }
+        },
+        "parentId": "u1"
+      },
+      {
+        "type": "message",
+        "id": "t2",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-t2",
+          "toolName": "review_resolve",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "state",
+            "thread": "r3f9aa1",
+            "resolved": true
+          }
+        },
+        "parentId": "t1"
+      },
+      {
+        "type": "custom",
+        "id": "c1",
+        "customType": "orbit:review",
+        "data": {
+          "v": 1,
+          "thread": "r3f9aa1",
+          "resolved": true
+        },
+        "parentId": "t2"
+      },
+      {
+        "type": "message",
+        "id": "u2",
+        "message": {
+          "role": "user",
+          "content": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r3f9aa1 new 42-42] src/move.rs\n> move_piece();\n  opened later"
+        },
+        "parentId": "c1"
+      }
+    ],
+    "leafId": "u2",
+    "threads": [
+      {
+        "id": "r3f9aa1",
+        "path": "src/move.rs",
+        "side": "new",
+        "start": 42,
+        "end": 42,
+        "quote": [
+          "move_piece();"
+        ],
+        "comments": [
+          {
+            "author": "you",
+            "body": "opened later"
+          }
+        ],
+        "resolved": false
+      }
+    ]
+  },
+  {
+    "name": "other versions, missing or wrong fields and failed calls are skipped",
+    "entries": [
+      {
+        "type": "message",
+        "id": "u1",
+        "message": {
+          "role": "user",
+          "content": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 42-42] src/move.rs\n> move_piece();\n  kept"
+        },
+        "parentId": null
+      },
+      null,
+      "not an entry",
+      {
+        "id": "no-type",
+        "parentId": "u1"
+      },
+      {
+        "type": "message",
+        "id": "no-message",
+        "parentId": "no-type"
+      },
+      {
+        "type": "message",
+        "id": "null-message",
+        "message": null,
+        "parentId": "no-message"
+      },
+      {
+        "type": "message",
+        "id": "number-content",
+        "message": {
+          "role": "user",
+          "content": 7
+        },
+        "parentId": "null-message"
+      },
+      {
+        "type": "message",
+        "id": "odd-blocks",
+        "message": {
+          "role": "user",
+          "content": [
+            null,
+            3,
+            {
+              "type": "text"
+            },
+            {
+              "type": "text",
+              "text": 5
+            }
+          ]
+        },
+        "parentId": "number-content"
+      },
+      {
+        "type": "message",
+        "id": "assistant-text",
+        "message": {
+          "role": "assistant",
+          "content": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r3f9aa1 new 42-42] src/move.rs\n> move_piece();\n  not a person"
+        },
+        "parentId": "odd-blocks"
+      },
+      {
+        "type": "message",
+        "id": "no-details",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-no-details",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": null
+        },
+        "parentId": "assistant-text"
+      },
+      {
+        "type": "message",
+        "id": "text-details",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-text-details",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": "v1"
+        },
+        "parentId": "no-details"
+      },
+      {
+        "type": "message",
+        "id": "v2",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-v2",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 2,
+            "review": "comment",
+            "thread": "r3f9aa1",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 3,
+            "end": 4,
+            "quote": [
+              "fn draw() {",
+              ""
+            ],
+            "body": "new shape"
+          }
+        },
+        "parentId": "text-details"
+      },
+      {
+        "type": "message",
+        "id": "no-v",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-no-v",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "review": "comment",
+            "thread": "r3f9aa1",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 3,
+            "end": 4,
+            "quote": [
+              "fn draw() {",
+              ""
+            ],
+            "body": "x"
+          }
+        },
+        "parentId": "v2"
+      },
+      {
+        "type": "message",
+        "id": "failed",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-failed",
+          "toolName": "review_reply",
+          "isError": true,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r3f9aa1",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 3,
+            "end": 4,
+            "quote": [
+              "fn draw() {",
+              ""
+            ],
+            "body": "x"
+          }
+        },
+        "parentId": "no-v"
+      },
+      {
+        "type": "message",
+        "id": "other-tool",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-other-tool",
+          "toolName": "bash",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r3f9aa1",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 3,
+            "end": 4,
+            "quote": [
+              "fn draw() {",
+              ""
+            ],
+            "body": "x"
+          }
+        },
+        "parentId": "failed"
+      },
+      {
+        "type": "message",
+        "id": "odd-kind",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-odd-kind",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "delete",
+            "thread": "r3f9aa1",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 3,
+            "end": 4,
+            "quote": [
+              "fn draw() {",
+              ""
+            ],
+            "body": "x"
+          }
+        },
+        "parentId": "other-tool"
+      },
+      {
+        "type": "message",
+        "id": "bad-id",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-bad-id",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r7k2mq",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 3,
+            "end": 4,
+            "quote": [
+              "fn draw() {",
+              ""
+            ],
+            "body": "x"
+          }
+        },
+        "parentId": "odd-kind"
+      },
+      {
+        "type": "message",
+        "id": "upper-id",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-upper-id",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r7K2MQ4",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 3,
+            "end": 4,
+            "quote": [
+              "fn draw() {",
+              ""
+            ],
+            "body": "x"
+          }
+        },
+        "parentId": "bad-id"
+      },
+      {
+        "type": "message",
+        "id": "no-path",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-no-path",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r3f9aa1",
+            "side": "new",
+            "start": 3,
+            "end": 4,
+            "quote": [
+              "fn draw() {",
+              ""
+            ],
+            "body": "x"
+          }
+        },
+        "parentId": "upper-id"
+      },
+      {
+        "type": "message",
+        "id": "empty-path",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-empty-path",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r3f9aa1",
+            "path": "",
+            "side": "new",
+            "start": 3,
+            "end": 4,
+            "quote": [
+              "fn draw() {",
+              ""
+            ],
+            "body": "x"
+          }
+        },
+        "parentId": "no-path"
+      },
+      {
+        "type": "message",
+        "id": "bad-side",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-bad-side",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r3f9aa1",
+            "path": "src/room.rs",
+            "side": "left",
+            "start": 3,
+            "end": 4,
+            "quote": [
+              "fn draw() {",
+              ""
+            ],
+            "body": "x"
+          }
+        },
+        "parentId": "empty-path"
+      },
+      {
+        "type": "message",
+        "id": "zero-line",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-zero-line",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r3f9aa1",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 0,
+            "end": 4,
+            "quote": [
+              "fn draw() {",
+              ""
+            ],
+            "body": "x"
+          }
+        },
+        "parentId": "bad-side"
+      },
+      {
+        "type": "message",
+        "id": "backwards",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-backwards",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r3f9aa1",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 5,
+            "end": 4,
+            "quote": [
+              "fn draw() {",
+              ""
+            ],
+            "body": "x"
+          }
+        },
+        "parentId": "zero-line"
+      },
+      {
+        "type": "message",
+        "id": "fraction",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-fraction",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r3f9aa1",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 1.5,
+            "end": 4,
+            "quote": [
+              "fn draw() {",
+              ""
+            ],
+            "body": "x"
+          }
+        },
+        "parentId": "backwards"
+      },
+      {
+        "type": "message",
+        "id": "text-line",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-text-line",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r3f9aa1",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 3,
+            "end": "4",
+            "quote": [
+              "fn draw() {",
+              ""
+            ],
+            "body": "x"
+          }
+        },
+        "parentId": "fraction"
+      },
+      {
+        "type": "message",
+        "id": "huge-line",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-huge-line",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r3f9aa1",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 3,
+            "end": 4294967296,
+            "quote": [
+              "fn draw() {",
+              ""
+            ],
+            "body": "x"
+          }
+        },
+        "parentId": "text-line"
+      },
+      {
+        "type": "message",
+        "id": "quote-text",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-quote-text",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r3f9aa1",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 3,
+            "end": 4,
+            "quote": "fn",
+            "body": "x"
+          }
+        },
+        "parentId": "huge-line"
+      },
+      {
+        "type": "message",
+        "id": "quote-number",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-quote-number",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r3f9aa1",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 3,
+            "end": 4,
+            "quote": [
+              "fn",
+              1
+            ],
+            "body": "x"
+          }
+        },
+        "parentId": "quote-text"
+      },
+      {
+        "type": "message",
+        "id": "quote-empty",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-quote-empty",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r3f9aa1",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 3,
+            "end": 4,
+            "quote": [],
+            "body": "x"
+          }
+        },
+        "parentId": "quote-number"
+      },
+      {
+        "type": "message",
+        "id": "no-body",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-no-body",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "comment",
+            "thread": "r3f9aa1",
+            "path": "src/room.rs",
+            "side": "new",
+            "start": 3,
+            "end": 4,
+            "quote": [
+              "fn draw() {",
+              ""
+            ]
+          }
+        },
+        "parentId": "quote-empty"
+      },
+      {
+        "type": "message",
+        "id": "reply-number-body",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-reply-number-body",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "reply",
+            "thread": "r7k2mq4",
+            "body": 3
+          }
+        },
+        "parentId": "no-body"
+      },
+      {
+        "type": "message",
+        "id": "state-text",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-state-text",
+          "toolName": "review_resolve",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "state",
+            "thread": "r7k2mq4",
+            "resolved": "true"
+          }
+        },
+        "parentId": "reply-number-body"
+      },
+      {
+        "type": "custom",
+        "id": "custom-v2",
+        "customType": "orbit:review",
+        "data": {
+          "v": 2,
+          "thread": "r7k2mq4",
+          "resolved": true
+        },
+        "parentId": "state-text"
+      },
+      {
+        "type": "custom",
+        "id": "custom-other",
+        "customType": "orbit:branch",
+        "data": {
+          "v": 1,
+          "thread": "r7k2mq4",
+          "resolved": true
+        },
+        "parentId": "custom-v2"
+      },
+      {
+        "type": "custom",
+        "id": "custom-text",
+        "customType": "orbit:review",
+        "data": {
+          "v": 1,
+          "thread": "r7k2mq4",
+          "resolved": "yes"
+        },
+        "parentId": "custom-other"
+      },
+      {
+        "type": "custom",
+        "id": "custom-no-data",
+        "customType": "orbit:review",
+        "parentId": "custom-text"
+      },
+      {
+        "type": "message",
+        "id": "end",
+        "message": {
+          "role": "assistant",
+          "content": "done"
+        },
+        "parentId": "custom-no-data"
+      }
+    ],
+    "leafId": "end",
+    "threads": [
+      {
+        "id": "r7k2mq4",
+        "path": "src/move.rs",
+        "side": "new",
+        "start": 42,
+        "end": 42,
+        "quote": [
+          "move_piece();"
+        ],
+        "comments": [
+          {
+            "author": "you",
+            "body": "kept"
+          }
+        ],
+        "resolved": false
+      }
+    ]
+  },
+  {
+    "name": "only the leaf's branch counts",
+    "entries": [
+      {
+        "type": "message",
+        "id": "u1",
+        "message": {
+          "role": "user",
+          "content": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 42-42] src/move.rs\n> move_piece();\n  shared"
+        },
+        "parentId": null
+      },
+      {
+        "type": "message",
+        "id": "t1",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-t1",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "reply",
+            "thread": "r7k2mq4",
+            "body": "on the left"
+          }
+        },
+        "parentId": "u1"
+      },
+      {
+        "type": "custom",
+        "id": "c1",
+        "customType": "orbit:review",
+        "data": {
+          "v": 1,
+          "thread": "r7k2mq4",
+          "resolved": true
+        },
+        "parentId": "t1"
+      },
+      {
+        "type": "message",
+        "id": "u2",
+        "message": {
+          "role": "user",
+          "content": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r3f9aa1 new 42-42] src/move.rs\n> move_piece();\n  on the right"
+        },
+        "parentId": "u1"
+      },
+      {
+        "type": "message",
+        "id": "t2",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-t2",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "reply",
+            "thread": "r7k2mq4",
+            "body": "also right"
+          }
+        },
+        "parentId": "u2"
+      }
+    ],
+    "leafId": "t2",
+    "threads": [
+      {
+        "id": "r7k2mq4",
+        "path": "src/move.rs",
+        "side": "new",
+        "start": 42,
+        "end": 42,
+        "quote": [
+          "move_piece();"
+        ],
+        "comments": [
+          {
+            "author": "you",
+            "body": "shared"
+          },
+          {
+            "author": "agent",
+            "body": "also right"
+          }
+        ],
+        "resolved": false
+      },
+      {
+        "id": "r3f9aa1",
+        "path": "src/move.rs",
+        "side": "new",
+        "start": 42,
+        "end": 42,
+        "quote": [
+          "move_piece();"
+        ],
+        "comments": [
+          {
+            "author": "you",
+            "body": "on the right"
+          }
+        ],
+        "resolved": false
+      }
+    ]
+  },
+  {
+    "name": "the other branch of the same entries",
+    "entries": [
+      {
+        "type": "message",
+        "id": "u1",
+        "message": {
+          "role": "user",
+          "content": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 42-42] src/move.rs\n> move_piece();\n  shared"
+        },
+        "parentId": null
+      },
+      {
+        "type": "message",
+        "id": "t1",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-t1",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "reply",
+            "thread": "r7k2mq4",
+            "body": "on the left"
+          }
+        },
+        "parentId": "u1"
+      },
+      {
+        "type": "custom",
+        "id": "c1",
+        "customType": "orbit:review",
+        "data": {
+          "v": 1,
+          "thread": "r7k2mq4",
+          "resolved": true
+        },
+        "parentId": "t1"
+      },
+      {
+        "type": "message",
+        "id": "u2",
+        "message": {
+          "role": "user",
+          "content": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r3f9aa1 new 42-42] src/move.rs\n> move_piece();\n  on the right"
+        },
+        "parentId": "u1"
+      },
+      {
+        "type": "message",
+        "id": "t2",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-t2",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "reply",
+            "thread": "r7k2mq4",
+            "body": "also right"
+          }
+        },
+        "parentId": "u2"
+      }
+    ],
+    "leafId": "c1",
+    "threads": [
+      {
+        "id": "r7k2mq4",
+        "path": "src/move.rs",
+        "side": "new",
+        "start": 42,
+        "end": 42,
+        "quote": [
+          "move_piece();"
+        ],
+        "comments": [
+          {
+            "author": "you",
+            "body": "shared"
+          },
+          {
+            "author": "agent",
+            "body": "on the left"
+          }
+        ],
+        "resolved": true
+      }
+    ]
+  },
+  {
+    "name": "entries before a compaction still count",
+    "entries": [
+      {
+        "type": "message",
+        "id": "u1",
+        "message": {
+          "role": "user",
+          "content": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 42-42] src/move.rs\n> move_piece();\n  early"
+        },
+        "parentId": null
+      },
+      {
+        "type": "compaction",
+        "id": "k1",
+        "summary": "s",
+        "firstKeptEntryId": "k1",
+        "parentId": "u1"
+      },
+      {
+        "type": "message",
+        "id": "t1",
+        "message": {
+          "role": "toolResult",
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ],
+          "toolCallId": "call-t1",
+          "toolName": "review_reply",
+          "isError": false,
+          "details": {
+            "v": 1,
+            "review": "reply",
+            "thread": "r7k2mq4",
+            "body": "late"
+          }
+        },
+        "parentId": "k1"
+      }
+    ],
+    "leafId": "t1",
+    "threads": [
+      {
+        "id": "r7k2mq4",
+        "path": "src/move.rs",
+        "side": "new",
+        "start": 42,
+        "end": 42,
+        "quote": [
+          "move_piece();"
+        ],
+        "comments": [
+          {
+            "author": "you",
+            "body": "early"
+          },
+          {
+            "author": "agent",
+            "body": "late"
+          }
+        ],
+        "resolved": false
+      }
+    ]
+  }
+]

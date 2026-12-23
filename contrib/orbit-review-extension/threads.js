@@ -1,6 +1,7 @@
-// Review comments as they travel in a prompt. Orbit writes them
-// (crates/orbit-pi/src/review_comments/format.rs); both sides read them and run
-// fixtures/format.json, so a change here is a change there.
+// Review comments as they travel in a prompt, and the threads a session's
+// entries add up to. Orbit does both in crates/orbit-pi/src/review_comments/
+// (format.rs, log.rs) and runs the same fixtures/{format,fold}.json, so a change
+// here is a change there.
 
 export const INTRO =
 	"Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.";
@@ -70,4 +71,84 @@ function parseBlock(part) {
 function parseBody(lines) {
 	if (lines.length === 0 || !lines.every((line) => line.startsWith(INDENT))) return null;
 	return lines.map((line) => line.slice(INDENT.length)).join("\n");
+}
+
+/**
+ * The threads of an already-ordered branch, oldest first. Entries are pi's and
+ * an extension's: anything missing or of another type is skipped.
+ */
+export function foldEntries(entries) {
+	const threads = new Map();
+	for (const record of entries.flatMap(entryRecords)) {
+		const thread = threads.get(record.thread);
+		if (record.kind === "comment") {
+			// A used id keeps its first comment.
+			if (thread) continue;
+			const { kind, thread: id, author, body, ...anchor } = record;
+			threads.set(id, { id, ...anchor, comments: [{ author, body }], resolved: false });
+		} else if (!thread) {
+			continue;
+		} else if (record.kind === "reply") {
+			thread.comments.push({ author: record.author, body: record.body });
+			// The agent lists open threads, so a person's answer reopens.
+			if (record.author === "you") thread.resolved = false;
+		} else {
+			thread.resolved = record.resolved;
+		}
+	}
+	return [...threads.values()];
+}
+
+/** The changes one entry makes: a comment, a reply or a state. */
+function entryRecords(entry) {
+	if (entry?.type === "custom") {
+		const state = entry.customType === "orbit:review" ? stateRecord(entry.data) : null;
+		return state ? [state] : [];
+	}
+	const message = entry?.type === "message" ? entry.message : null;
+	if (message?.role === "user") {
+		return parseMessage(userText(message.content)).blocks.map((block) => ({ ...block, author: "you" }));
+	}
+	if (message?.role !== "toolResult" || message.isError === true) return [];
+	if (typeof message.toolName !== "string" || !message.toolName.startsWith("review_")) return [];
+	const record = toolRecord(message.details);
+	return record ? [record] : [];
+}
+
+/** A user message's text: `content` itself, or its text blocks. */
+function userText(content) {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return content
+		.filter((block) => block?.type === "text" && typeof block.text === "string")
+		.map((block) => block.text)
+		.join("\n\n");
+}
+
+/** The `details` of a review tool result. */
+function toolRecord(details) {
+	if (details?.review === "state") return stateRecord(details);
+	if (details?.v !== 1 || !isThreadId(details.thread) || typeof details.body !== "string") return null;
+	const { review, thread, body } = details;
+	if (review === "reply") return { kind: "reply", thread, author: "agent", body };
+	if (review !== "comment") return null;
+	const { path, side, start, end, quote } = details;
+	if (typeof path !== "string" || path === "" || (side !== "old" && side !== "new")) return null;
+	if (!isLine(start) || !isLine(end) || end < start) return null;
+	if (!Array.isArray(quote) || quote.length === 0 || !quote.every((line) => typeof line === "string")) return null;
+	return { kind: "comment", thread, path, side, start, end, quote: [...quote], author: "agent", body };
+}
+
+/** `{ v: 1, thread, resolved }`, from a tool result or the custom entry. */
+function stateRecord(data) {
+	if (data?.v !== 1 || !isThreadId(data.thread) || typeof data.resolved !== "boolean") return null;
+	return { kind: "state", thread: data.thread, resolved: data.resolved };
+}
+
+function isThreadId(id) {
+	return typeof id === "string" && THREAD_ID.test(id);
+}
+
+function isLine(line) {
+	return Number.isInteger(line) && line >= 1 && line <= MAX_LINE_NUMBER;
 }

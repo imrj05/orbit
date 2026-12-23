@@ -2,9 +2,30 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { INTRO, THREAD_ID, parseMessage, quoteLine } from "./threads.js";
+import { INTRO, THREAD_ID, foldEntries, parseMessage, quoteLine } from "./threads.js";
 
 const fixtures = JSON.parse(readFileSync(new URL("./fixtures/format.json", import.meta.url), "utf8"));
+
+const folds = JSON.parse(readFileSync(new URL("./fixtures/fold.json", import.meta.url), "utf8"));
+
+/** The entries from the root to `leafId`, as pi's `getBranch` gives them. */
+function branch(entries, leafId) {
+	const byId = new Map(entries.filter((entry) => entry?.id).map((entry) => [entry.id, entry]));
+	const path = [];
+	for (let at = byId.get(leafId); at; at = byId.get(at.parentId)) path.unshift(at);
+	return path;
+}
+
+test("every fold fixture gives its threads", () => {
+	assert.ok(folds.length > 0);
+	for (const { name, entries, leafId, threads } of folds) {
+		assert.deepEqual(foldEntries(branch(entries, leafId)), threads, name);
+	}
+});
+
+test("folding skips what is not an entry", () => {
+	assert.deepEqual(foldEntries([null, undefined, 3, "x", {}, []]), []);
+});
 
 test("parsing every fixture gives its blocks and text", () => {
 	assert.ok(fixtures.cases.length > 0);

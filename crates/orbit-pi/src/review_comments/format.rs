@@ -160,7 +160,7 @@ fn parse_body<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
     (!body.is_empty()).then(|| body.join("\n"))
 }
 
-fn thread_id(id: &str) -> Option<String> {
+pub(super) fn thread_id(id: &str) -> Option<String> {
     let digits = id.strip_prefix('r')?;
     (digits.len() == 6
         && digits
