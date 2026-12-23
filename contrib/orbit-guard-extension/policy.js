@@ -203,6 +203,7 @@ export function decide(mode, toolName, allowlist = [], options = {}) {
   if (kind === "delegate") return "allow";
   // A self-gated tool asks the person itself on every call (see
   // [`isSelfGated`]); a second Allow once here would only repeat the question.
+  // Orbit's own review tools come in the same way (see [`isReviewTool`]).
   if (options.selfGated === true) return "allow";
   if (grantable(name) && allowlist.includes(name)) return "allow";
   return defaultAction(mode, kind);
@@ -541,18 +542,20 @@ export const COMPUTER_USE_RELAY_TOOLS = [
 ];
 
 /**
- * Whether `toolName` is Orbit's own computer-use tool, which confirms every
- * call in pi and again in its native helper, so the guard need not ask first.
- *
- * Trust follows provenance, never the name: pi lets any extension register a
- * tool under any name, so the exemption needs exactly one tool of that name,
- * registered from the very entry point Orbit loaded (`expectedPath`, set by
- * Orbit as `ORBIT_COMPUTER_USE_EXTENSION`). Anything else — no path, a
- * relative one, a second registration, another source — is an ordinary
- * `other` tool and keeps the prompt. Rules still decide first in `decide`.
+ * Orbit's review comment tools: they read files under the repository and write
+ * only comments into the session. Source of truth:
+ * contrib/orbit-review-extension/tools.js — duplicated, because each extension
+ * is materialized separately and cannot import another.
  */
-export function isSelfGated(toolName, tools, expectedPath) {
-  if (toolName !== COMPUTER_USE_TOOL && !COMPUTER_USE_RELAY_TOOLS.includes(toolName)) return false;
+export const REVIEW_TOOLS = ["review_comments", "review_comment", "review_reply", "review_resolve"];
+
+/**
+ * Provenance, never the name: pi lets any extension register a tool under any
+ * name, so this needs exactly one tool of that name, registered from the very
+ * entry point Orbit names (`expectedPath`). Anything else — no path, a
+ * relative one, a second registration, another source — proves nothing.
+ */
+function registeredFrom(toolName, tools, expectedPath) {
   if (typeof expectedPath !== "string" || !path.isAbsolute(expectedPath)) return false;
   if (!Array.isArray(tools)) return false;
   const named = tools.filter((tool) => tool?.name === toolName);
@@ -560,4 +563,25 @@ export function isSelfGated(toolName, tools, expectedPath) {
   const source = named[0]?.sourceInfo?.path;
   return typeof source === "string" && path.isAbsolute(source)
     && path.resolve(source) === path.resolve(expectedPath);
+}
+
+/**
+ * Whether `toolName` is Orbit's own review tool, which needs no approval.
+ * `expectedPath` is `ORBIT_REVIEW_EXTENSION` (see `registeredFrom`).
+ */
+export function isReviewTool(toolName, tools, expectedPath) {
+  return REVIEW_TOOLS.includes(toolName) && registeredFrom(toolName, tools, expectedPath);
+}
+
+/**
+ * Whether `toolName` is Orbit's own computer-use tool, which confirms every
+ * call in pi and again in its native helper, so the guard need not ask first.
+ *
+ * Trust follows provenance (`registeredFrom`), with `expectedPath` set by
+ * Orbit as `ORBIT_COMPUTER_USE_EXTENSION`; anything unproven is an ordinary
+ * `other` tool and keeps the prompt. Rules still decide first in `decide`.
+ */
+export function isSelfGated(toolName, tools, expectedPath) {
+  if (toolName !== COMPUTER_USE_TOOL && !COMPUTER_USE_RELAY_TOOLS.includes(toolName)) return false;
+  return registeredFrom(toolName, tools, expectedPath);
 }

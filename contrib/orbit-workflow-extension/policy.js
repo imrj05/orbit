@@ -81,17 +81,24 @@ const OBSERVE_TOOLS = [...APP_OBSERVE_TOOLS, ...SCREEN_OBSERVE_TOOLS];
 const ACT_TOOLS = [...APP_ACT_TOOLS, ...SCREEN_ACT_TOOLS];
 
 /**
- * The app tool names this process may treat as Orbit's: exactly one tool of
- * that name, registered from the absolute entry point Orbit names in
- * `ORBIT_COMPUTER_USE_EXTENSION` (`expectedPath`). The guard's `isSelfGated`
- * applies the same rule. Anything else — no path, a relative one, a second
- * registration, another source — proves nothing.
+ * Orbit's review comment tools (source of truth:
+ * contrib/orbit-review-extension/tools.js; duplicated, because each extension
+ * is materialized separately). They change no file, so all of them stay in
+ * Plan/Ask — under the same provenance rule as the app tools.
  */
-export function provenAppTools(tools, expectedPath) {
+export const REVIEW_TOOLS = ["review_comments", "review_comment", "review_reply", "review_resolve"];
+
+/**
+ * The `names` proven to be Orbit's own: exactly one tool of that name,
+ * registered from the absolute entry point `expectedPath`. The guard's
+ * `registeredFrom` applies the same rule. Anything else — no path, a relative
+ * one, a second registration, another source — proves nothing.
+ */
+function provenTools(names, tools, expectedPath) {
   const proven = new Set();
   if (typeof expectedPath !== "string" || !path.isAbsolute(expectedPath) || !Array.isArray(tools)) return proven;
   const expected = path.resolve(expectedPath);
-  for (const name of APP_TOOLS) {
+  for (const name of names) {
     const named = tools.filter((tool) => tool?.name === name);
     if (named.length !== 1) continue;
     const source = named[0]?.sourceInfo?.path;
@@ -100,15 +107,26 @@ export function provenAppTools(tools, expectedPath) {
   return proven;
 }
 
+/** The app tool names proven against `ORBIT_COMPUTER_USE_EXTENSION`. */
+export function provenAppTools(tools, expectedPath) {
+  return provenTools(APP_TOOLS, tools, expectedPath);
+}
+
+/** The review tool names proven against `ORBIT_REVIEW_EXTENSION`. */
+export function provenReviewTools(tools, expectedPath) {
+  return provenTools(REVIEW_TOOLS, tools, expectedPath);
+}
+
 /**
  * Whether a tool may stay active in Plan/Ask. Everything else is untrusted.
- * `name` is lowercased for the built-ins; app tools match `rawName` exactly,
+ * `proven` holds Orbit's own app and review tools. `name` is lowercased for the
+ * built-ins; proven tools match `rawName` exactly,
  * as provenance does, so a foreign `App_Screenshot` never borrows the proof
  * of Orbit's `app_screenshot`.
  */
-function availableInReadOnlyMode(name, appTools, rawName) {
+function availableInReadOnlyMode(name, proven, rawName) {
   if (READ_ONLY_TOOLS.has(name) || EXEC_TOOLS.has(name) || DELEGATE_TOOLS.has(name)) return true;
-  return OBSERVE_TOOLS.includes(rawName) && appTools.has(rawName);
+  return (OBSERVE_TOOLS.includes(rawName) || REVIEW_TOOLS.includes(rawName)) && proven.has(rawName);
 }
 
 /** Coerce an arbitrary value to a known mode, falling back to the default. */

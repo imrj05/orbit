@@ -29,6 +29,9 @@
  * from the entry point Orbit names in `ORBIT_COMPUTER_USE_EXTENSION` counts
  * (see `isSelfGated`); a rule can still ask or deny it.
  *
+ * Orbit's review comment tools are not asked about either, on the same terms:
+ * only the registration from `ORBIT_REVIEW_EXTENSION` (see `isReviewTool`).
+ *
  * Fail-safe: if no UI is available to confirm (print/json mode) or the prompt
  * throws/returns nothing, the call is blocked rather than allowed.
  */
@@ -42,6 +45,7 @@ import {
   decide,
   formatTitle,
   grantable,
+  isReviewTool,
   isSelfGated,
   matchText,
   readAllowlist,
@@ -96,11 +100,13 @@ export default function activate(pi) {
     if (rules === null) {
       return { block: true, reason: "Blocked: Orbit permission rules are unreadable or invalid. Repair access-rules.json before running tools." };
     }
+    const tools = registeredTools(pi);
     const decision = decide(mode, tool, readAllowlist(mode), {
       rules,
       agent: process.env.ORBIT_SUBAGENT_AGENT ?? null,
       input: event.input,
-      selfGated: isSelfGated(tool, registeredTools(pi), process.env.ORBIT_COMPUTER_USE_EXTENSION),
+      selfGated: isSelfGated(tool, tools, process.env.ORBIT_COMPUTER_USE_EXTENSION)
+        || isReviewTool(tool, tools, process.env.ORBIT_REVIEW_EXTENSION),
     });
     if (decision === "allow") return;
 

@@ -15,7 +15,7 @@ const staging = fs.mkdtempSync(path.join(dir, '.install-'));
 const assets = path.join(dir, 'assets');
 try {
   for (const [extension, entries] of files) {
-    if (!['title', 'quota', 'subagents'].includes(extension)) throw new Error('Invalid extension');
+    if (!['title', 'quota', 'subagents', 'review'].includes(extension)) throw new Error('Invalid extension');
     fs.mkdirSync(path.join(staging, extension));
     for (const [name, source] of entries) {
       if (!/^[a-z]+\.(js|json)$/.test(name)) throw new Error('Invalid asset name');

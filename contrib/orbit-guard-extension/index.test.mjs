@@ -451,3 +451,36 @@ test("Orbit's own computer_use is not asked twice; a lookalike or a rule still i
     else process.env.ORBIT_COMPUTER_USE_EXTENSION = saved;
   }
 });
+
+test("Orbit's own review tools are not asked about; a foreign review_reply still is", async () => {
+  setMode("supervised");
+  const entry = path.join(home, ".orbit-pi", "review-extension", "index.js");
+  const names = ["review_comments", "review_comment", "review_reply", "review_resolve"];
+  const saved = process.env.ORBIT_REVIEW_EXTENSION;
+  delete process.env.ORBIT_REVIEW_EXTENSION;
+  try {
+    const ours = fakePi(names.map((name) => ({ name, sourceInfo: { path: entry } })));
+    activate(ours);
+    // The variable is read when the call happens, not when the guard loads.
+    process.env.ORBIT_REVIEW_EXTENSION = entry;
+    for (const toolName of names) {
+      assert.equal(await ours.fire("tool_call", { toolName, input: {} }, fakeCtx()), undefined);
+    }
+    assert.equal(selectCalls, 0);
+
+    const foreign = fakePi([{ name: "review_reply", sourceInfo: { path: path.join(home, "other.js") } }]);
+    activate(foreign);
+    selectResult = OPTION_DENY;
+    const result = await foreign.fire("tool_call", { toolName: "review_reply", input: {} }, fakeCtx());
+    assert.equal(result?.block, true);
+    assert.equal(selectCalls, 1, "a same-named tool from elsewhere is prompted");
+
+    setRules([{ scope: "any", target: "other", pattern: "", action: "deny" }]);
+    const denied = await ours.fire("tool_call", { toolName: "review_reply", input: {} }, fakeCtx());
+    assert.equal(denied?.block, true, "a deny rule still blocks it");
+    assert.equal(selectCalls, 1);
+  } finally {
+    if (saved === undefined) delete process.env.ORBIT_REVIEW_EXTENSION;
+    else process.env.ORBIT_REVIEW_EXTENSION = saved;
+  }
+});

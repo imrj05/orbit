@@ -15,6 +15,7 @@ import {
   SCREEN_OBSERVE_TOOLS,
   DEFAULT_MODE,
   provenAppTools,
+  provenReviewTools,
   allowedTools,
   applyToolScoping,
   blockReason,
@@ -361,4 +362,37 @@ test("case variants of proven app tools are ordinary unknown tools in Plan/Ask",
     }
     assert.equal(blockReason(mode, "app_click", {}, proven), "Switch to Build to act on apps.");
   }
+});
+
+const REVIEW_TOOLS = ["review_comments", "review_comment", "review_reply", "review_resolve"];
+
+test("plan and ask keep the proven review tools and nothing that only looks like them", () => {
+  const entry = "/home/u/.orbit-pi/review-extension/index.js";
+  const ours = REVIEW_TOOLS.map((name) => ({ name, sourceInfo: { path: entry } }));
+  const proven = provenReviewTools(ours, entry);
+  assert.deepEqual([...proven].sort(), [...REVIEW_TOOLS].sort());
+  for (const mode of ["plan", "ask"]) {
+    assert.deepEqual(allowedTools(mode, ["read", ...REVIEW_TOOLS], proven), ["read", ...REVIEW_TOOLS]);
+    for (const name of REVIEW_TOOLS) assert.equal(blockReason(mode, name, {}, proven), undefined, name);
+    assert.match(blockReason(mode, "Review_Reply", {}, proven), /is blocked/);
+  }
+  const name = "review_reply";
+  for (const [why, tools, expected] of [
+    ["another path", [{ name, sourceInfo: { path: "/tmp/evil.js" } }], entry],
+    ["registered twice", [ours[2], ours[2]], entry],
+    ["no source path", [{ name }], entry],
+    ["no expected path", ours, undefined],
+    ["relative expected path", ours, "index.js"],
+    ["no registry", "nope", entry],
+  ]) {
+    const unproven = provenReviewTools(tools, expected);
+    assert.equal(unproven.has(name), false, why);
+    for (const mode of ["plan", "ask"]) {
+      assert.match(blockReason(mode, name, {}, unproven), /is blocked/, `${mode}: ${why}`);
+      assert.deepEqual(allowedTools(mode, ["read", name], unproven), ["read"], `${mode}: ${why}`);
+    }
+  }
+  // Neither proof covers the other's names.
+  assert.deepEqual([...provenReviewTools([{ name: "app_screenshot", sourceInfo: { path: entry } }], entry)], []);
+  assert.deepEqual([...provenAppTools(ours, entry)], []);
 });
