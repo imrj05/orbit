@@ -6,12 +6,15 @@ use super::*;
 use crate::theme::{Theme, ThemeId};
 use std::os::unix::fs::PermissionsExt as _;
 
+/// One pixel.
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
 struct FakePi {
     dir: tempfile::TempDir,
 }
 
 impl FakePi {
-    /// `cycled` is the data both cycle commands answer with.
+    /// `cycled` is the data the thinking cycle answers with.
     fn start(cycled: &str) -> Self {
         let dir = tempfile::tempdir().expect("fake-pi dir");
         let entries = serde_json::json!({
@@ -20,7 +23,10 @@ impl FakePi {
                 {"type": "message", "id": "a1", "parentId": "u1", "message": {"role": "assistant", "content": []}},
                 {"type": "message", "id": "u2", "parentId": "a1", "message": {"role": "user", "content": "try A"}},
                 {"type": "message", "id": "a2", "parentId": "u2", "message": {"role": "assistant", "content": []}},
-                {"type": "message", "id": "u3", "parentId": "a1", "message": {"role": "user", "content": "try B"}},
+                {"type": "message", "id": "u3", "parentId": "a1", "message": {"role": "user", "content": [
+                    {"type": "text", "text": "try B:\n    let b = 1;"},
+                    {"type": "image", "mimeType": "image/png", "data": PNG}
+                ]}},
             ],
             "leafId": "a1"
         });
@@ -40,7 +46,6 @@ while IFS= read -r line; do
     *'"type":"get_entries"'*) ok get_entries "$(cat entries)" ;;
     *'"type":"get_messages"'*) ok get_messages "$(cat messages)" ;;
     *'"type":"prompt"'*) ok prompt '{{"disposition":"handled"}}' ;;
-    *'"type":"cycle_model"'*) ok cycle_model "$(cat cycled)" ;;
     *'"type":"cycle_thinking_level"'*) ok cycle_thinking_level "$(cat cycled)" ;;
     *'"type":"export_html"'*)
       out=$(printf '%s' "$line" | sed -n 's/.*"outputPath":"\([^"]*\)".*/\1/p')
@@ -152,7 +157,12 @@ fn an_unanswered_prompt_returns_to_the_composer(cx: &mut gpui::TestAppContext) {
     pump_until(&app, cx, |app| app.tree_fetch_id.is_none());
     cx.update(|_, cx| app.update(cx, |app, cx| app.go_to_tree_turn("u3".into(), cx)));
     pump_until(&app, cx, |app| app.transcript.find_messages("moved here") == [0]);
-    cx.update(|_, cx| assert_eq!(app.read(cx).input.read(cx).text(), "try B"));
+    cx.update(|_, cx| {
+        let app = app.read(cx);
+        assert_eq!(app.input.read(cx).text(), "try B:\n    let b = 1;", "as it was written");
+        assert_eq!(app.attachments.len(), 1, "with its image");
+        assert_eq!(app.attachments[0].data, PNG);
+    });
 }
 
 #[gpui::test]
@@ -266,8 +276,21 @@ fn html_is_saved_without_replacing_a_file(cx: &mut gpui::TestAppContext) {
     std::fs::write(&saved, "mine").unwrap();
     let toasts = cx.update(|_, cx| app.read(cx).toasts.len());
     cx.update(|_, cx| app.update(cx, |app, cx| app.request_html_export(saved.clone(), cx)));
-    pump_until(&app, cx, |app| app.html_export.is_none() && app.toasts.len() > toasts);
+    pump_until(&app, cx, |app| app.html_exports.is_empty() && app.toasts.len() > toasts);
     assert_eq!(std::fs::read_to_string(&saved).unwrap(), "mine");
+    // A second export does not cancel the one pi is still writing.
+    let both = ["first.html", "second.html"].map(|name| fake.dir.path().join(name));
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            both.iter().for_each(|path| app.request_html_export(path.clone(), cx));
+            assert_eq!(app.html_exports.len(), 2);
+        })
+    });
+    pump_until(&app, cx, |_| {
+        both.iter().all(|path| {
+            std::fs::read_to_string(path).is_ok_and(|page| page == "<html>session</html>")
+        })
+    });
     cx.update(|_, cx| {
         app.update(cx, |app, _| {
             app.remote = Some(
@@ -282,7 +305,7 @@ fn html_is_saved_without_replacing_a_file(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn cycling_rereads_the_state_or_says_there_is_nothing_else(cx: &mut gpui::TestAppContext) {
+fn cycling_thinking_rereads_the_state_or_says_there_is_nothing_else(cx: &mut gpui::TestAppContext) {
     for (cycled, rereads) in [(r#"{"model":{},"level":"high"}"#, true), ("null", false)] {
         let fake = FakePi::start(cycled);
         let app = app_on(&fake, cx);
@@ -302,7 +325,84 @@ fn cycling_rereads_the_state_or_says_there_is_nothing_else(cx: &mut gpui::TestAp
             pump_until(&app, cx, |app| !app.toasts.is_empty());
             assert!(!fake.sent().contains(r#""type":"get_state""#));
         }
-        assert!(!fake.sent().contains(r#""type":"cycle_model""#), "no models are known");
+        assert!(!fake.sent().contains(r#""type":"set_model""#), "no models are known");
         assert_eq!(fake.sent().matches("cycle_thinking_level").count(), 1);
     }
+}
+
+/// Until the new branch is on screen, a prompt would join a branch the chat
+/// does not show.
+#[gpui::test]
+fn a_move_holds_sends_until_its_history_is_read(cx: &mut gpui::TestAppContext) {
+    let fake = FakePi::start("null");
+    let app = app_on(&fake, cx);
+    let cx = cx.add_empty_window();
+    let send = |app: &mut OrbitApp, cx: &mut Context<OrbitApp>| {
+        app.input.update(cx, |input, cx| input.set_text("next", cx));
+        app.submit_typed("next".into(), SendMode::FollowUp, cx);
+        app.input.read(cx).text()
+    };
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            commands(app, &[GO_TO_COMMAND], cx);
+            app.open_session_tree(window, cx);
+        })
+    });
+    pump_until(&app, cx, |app| app.tree_fetch_id.is_none());
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.go_to_tree_turn("a2".into(), cx);
+            assert_eq!(send(app, cx), "next", "the draft stays");
+            // pi answered the move; its history is still on the way.
+            let id = app.tree_move.as_ref().unwrap().request_id.clone();
+            app.on_tree_move_response(&id, true, cx);
+            assert_eq!(send(app, cx), "next");
+            assert!(!app.busy);
+            let waiting = tr!("session_tree.in_progress");
+            assert!(app.toasts.items().iter().any(|toast| toast.title == waiting));
+        })
+    });
+    pump_until(&app, cx, |app| app.tree_move.is_none());
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            assert_eq!(app.transcript.find_messages("moved here"), [0]);
+            assert_eq!(send(app, cx), "", "sent");
+        })
+    });
+}
+
+#[gpui::test]
+fn the_next_model_is_one_the_picker_shows(cx: &mut gpui::TestAppContext) {
+    // The hide-list is shared by the whole process.
+    const PROVIDER: &str = "cycle-test";
+    let fake = FakePi::start("null");
+    let app = app_on(&fake, cx);
+    let cx = cx.add_empty_window();
+    crate::hidden_models::set(PROVIDER, "b", true);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let model = |id: &str| ModelEntry {
+                id: id.into(),
+                name: id.to_uppercase(),
+                provider: PROVIDER.into(),
+                context_window: None,
+                thinking_levels: Vec::new(),
+            };
+            app.available_models = ["a", "b", "c"].map(model).into();
+            app.model_provider = PROVIDER.into();
+            app.model_id = "a".into();
+            app.on_cycle_model(&crate::CycleModel, window, cx);
+            assert_eq!((app.model_id.as_str(), app.model_label.as_str()), ("c", "C"));
+            app.on_cycle_model(&crate::CycleModel, window, cx);
+            assert_eq!(app.model_id, "a", "a second press steps on, and wraps");
+            assert!(app.toasts.is_empty());
+            app.available_models.truncate(2);
+            app.on_cycle_model(&crate::CycleModel, window, cx);
+            assert_eq!(app.model_id, "a");
+            assert_eq!(app.toasts.len(), 1, "there is no other one");
+        })
+    });
+    crate::hidden_models::set(PROVIDER, "b", false);
+    pump_until(&app, cx, |_| fake.sent().matches(r#""type":"set_model""#).count() == 2);
+    assert!(!fake.sent().contains(r#""modelId":"b""#), "{}", fake.sent());
 }

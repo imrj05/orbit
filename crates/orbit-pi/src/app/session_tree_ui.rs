@@ -12,11 +12,13 @@ use crate::rewind_picker::RewindPicker;
 /// Registered by the bundled extension; never shown in the `/` menu.
 pub(super) const GO_TO_COMMAND: &str = "orbit-go-to";
 
-/// A move to another branch that pi has not answered yet.
+/// A move to another branch. It lasts until that branch's history has been
+/// read: a prompt sent before then would join a branch the chat does not show.
 pub(super) struct TreeMove {
+    /// The move itself, then the history request that follows it.
     request_id: String,
     /// The prompt pi steps back from, to be put in the composer.
-    prompt: Option<String>,
+    prompt: Option<Value>,
 }
 
 impl OrbitApp {
@@ -108,7 +110,7 @@ impl OrbitApp {
             )
             .map(|request_id| TreeMove {
                 request_id,
-                prompt: turn.unanswered.then_some(turn.text),
+                prompt: turn.unanswered,
             });
     }
 
@@ -121,13 +123,37 @@ impl OrbitApp {
             return;
         }
         if let Some(prompt) = moved.prompt {
-            if self.input.read(cx).text().trim().is_empty() {
-                self.input.update(cx, |input, cx| input.set_text(prompt, cx));
-            }
+            self.restore_prompt(&prompt, cx);
         }
-        self.send(CommandBody::GetMessages, "get_messages");
+        self.tree_move = self
+            .send_tracked(CommandBody::GetMessages, "get_messages")
+            .map(|request_id| TreeMove {
+                request_id,
+                prompt: None,
+            });
         self.send(CommandBody::GetState, "get_state");
         self.refresh_context_stats();
+    }
+
+    /// The history a move asked for arrived, or cannot be read.
+    pub(super) fn on_tree_history(&mut self, id: &str) {
+        self.tree_move.take_if(|moved| moved.request_id == id);
+    }
+
+    /// Put a stored prompt back in an empty composer, line breaks and images
+    /// included.
+    fn restore_prompt(&mut self, message: &Value, cx: &mut Context<Self>) {
+        if !self.input.read(cx).text().trim().is_empty() {
+            return;
+        }
+        let Some(message) = transcript::ChatMessage::from_value(message) else {
+            return;
+        };
+        let text = message.text();
+        self.input.update(cx, |input, cx| input.set_text(text, cx));
+        for (index, image) in message.images.iter().enumerate() {
+            self.push_attachment(Attachment::from_image(image, index), cx);
+        }
     }
 
     /// Open the session this one was forked, cloned or continued from.

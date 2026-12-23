@@ -1729,9 +1729,7 @@ impl OrbitApp {
         }
         // A live run still holds the process; swapping pi's catalog files under
         // it and restarting would kill the turn.
-        if self.busy || self.transcript.is_streaming() {
-            self.toast_warning(tr!("settings.finish_turn_before_restart"));
-            cx.notify();
+        if self.restart_blocked(cx) {
             return;
         }
         self.models_refreshing = true;
@@ -1778,9 +1776,7 @@ impl OrbitApp {
         if self.rewind_transition_pending(cx) {
             return;
         }
-        if self.busy || self.transcript.is_streaming() {
-            self.toast_warning(tr!("settings.finish_turn_before_restart"));
-            cx.notify();
+        if self.restart_blocked(cx) {
             return;
         }
         let resume = self
@@ -9550,9 +9546,7 @@ impl OrbitApp {
             return;
         }
         // Never yank the process out from under a live turn.
-        if self.busy || self.transcript.is_streaming() {
-            self.toast_warning(tr!("settings.finish_turn_before_restart"));
-            cx.notify();
+        if self.restart_blocked(cx) {
             return;
         }
         // A remote session's file lives on the host, not in the local list:

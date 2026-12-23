@@ -187,7 +187,7 @@ impl OrbitApp {
         self.tree_moves = false;
         self.tree_fetch_id = None;
         self.tree_move = None;
-        self.html_export = None;
+        self.html_exports.clear();
         self.runtime = RuntimeStatus {
             started_at: Some(Instant::now()),
             alive: true,

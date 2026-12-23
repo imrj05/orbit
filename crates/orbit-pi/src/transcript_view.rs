@@ -17222,6 +17222,38 @@ mod tests {
         assert!(many > few && many < px(700.), "{many:?}");
     }
 
+    /// The marks are drawn, so each state also has a name for a screen reader.
+    #[gpui::test]
+    fn a_checklist_says_each_items_state(cx: &mut gpui::TestAppContext) {
+        let mut tool = read_tool(
+            serde_json::json!({ "todos": [
+                { "content": "Look", "status": "completed" },
+                { "content": "Fix", "status": "in_progress" },
+                { "content": "Test", "status": "pending" },
+                { "content": "Ship", "status": "cancelled" },
+            ]}),
+            "",
+        );
+        tool.name = "todo_write".into();
+        tool.path = None;
+        tool.output = None;
+        let (_, cx) = cx.add_window_view(|_, _| ReadCardTestView { tool });
+        cx.simulate_accessibility_activation();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+        let tree: Value = serde_json::from_str(&tree).unwrap();
+        let mut spoken: Vec<_> = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|node| node["aria"]["role"] == "Image")
+            .filter_map(|node| node["aria"]["label"].as_str())
+            .collect();
+        spoken.sort_unstable();
+        assert_eq!(spoken, ["Cancelled", "Done", "In progress", "Not started"]);
+    }
+
     /// An open text read is bare code: no Arguments or Output label row, and
     /// its one copy control sits in the code's corner.
     #[gpui::test]

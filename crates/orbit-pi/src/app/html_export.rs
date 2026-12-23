@@ -92,18 +92,18 @@ impl OrbitApp {
             }
         };
         let page = HtmlExport::page(folder.path());
-        self.html_export = self
-            .send_tracked(
-                CommandBody::ExportHtml {
-                    output_path: Some(page.to_string_lossy().into_owned()),
-                },
-                "export_html",
-            )
-            .map(|request_id| HtmlExport {
-                request_id,
-                folder,
-                destination,
-            });
+        let request = self.send_tracked(
+            CommandBody::ExportHtml {
+                output_path: Some(page.to_string_lossy().into_owned()),
+            },
+            "export_html",
+        );
+        // Beside any export pi is still writing: each has its own folder.
+        self.html_exports.extend(request.map(|request_id| HtmlExport {
+            request_id,
+            folder,
+            destination,
+        }));
         cx.notify();
     }
 
@@ -114,9 +114,14 @@ impl OrbitApp {
         error: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        let Some(export) = self.html_export.take_if(|export| export.request_id == id) else {
+        let Some(at) = self
+            .html_exports
+            .iter()
+            .position(|export| export.request_id == id)
+        else {
             return;
         };
+        let export = self.html_exports.remove(at);
         if !success {
             let error = error.map_or_else(|| tr!("runtime.unspecified_error"), str::to_string);
             self.html_export_failed(error, cx);

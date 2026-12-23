@@ -1037,7 +1037,13 @@ pub fn home_dir_opt() -> Option<PathBuf> {
                 .ok()
                 .and_then(|modified| modified.elapsed().ok())
                 .is_some_and(|age| age > std::time::Duration::from_secs(3600));
-            if old && entry.file_name().to_string_lossy().starts_with(PREFIX) {
+            let name = entry.file_name();
+            let owner = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(PREFIX)?.parse().ok());
+            // A test run may take longer than that, so its owner must be gone.
+            // Windows cannot tell and keeps them.
+            if old && owner.is_some_and(|pid| !crate::updater::process_may_be_alive(pid)) {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }

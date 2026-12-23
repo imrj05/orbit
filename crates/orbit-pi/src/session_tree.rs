@@ -27,8 +27,9 @@ pub struct TreeTurn {
     /// The session stands at the end of this turn.
     pub current: bool,
     /// Nothing followed the prompt. pi cannot stand on a prompt: it goes to
-    /// the message before and leaves the text to be sent again.
-    pub unanswered: bool,
+    /// the message before and leaves the prompt to be sent again. This is that
+    /// message as stored: `text` is only a preview of it.
+    pub unanswered: Option<Value>,
 }
 
 /// Read a full `get_entries` reply into rows, parents before children and
@@ -111,7 +112,7 @@ pub fn turns(data: &Value) -> Vec<TreeTurn> {
                 depth,
                 on_branch: on_branch[ix],
                 current: current == Some(ix),
-                unanswered: end == ix,
+                unanswered: (end == ix).then(|| entries[ix]["message"].clone()),
             });
         }
         push(&mut stack, Some(ix), depth);
@@ -195,8 +196,10 @@ mod tests {
             "a1",
         );
         assert_eq!(rows[1].target, "u2");
-        assert!(rows[1].unanswered && !rows[1].current);
-        assert!(rows[0].current && !rows[0].unanswered);
+        let kept = rows[1].unanswered.as_ref().expect("the message as stored");
+        assert_eq!(kept["content"], "two");
+        assert!(!rows[1].current);
+        assert!(rows[0].current && rows[0].unanswered.is_none());
     }
 
     #[test]

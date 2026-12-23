@@ -298,3 +298,43 @@ fn the_composer_says_what_a_command_will_do(cx: &mut gpui::TestAppContext) {
     assert!(cx.debug_bounds("shell-run").is_none());
     assert!(cx.debug_bounds("shell-row-0").is_some(), "the result is in the transcript");
 }
+
+/// Reloading models or credentials restarts pi, which would end the command.
+#[gpui::test]
+fn a_restart_waits_for_the_command_and_an_mcp_change_follows_it(cx: &mut gpui::TestAppContext) {
+    let (app, fake) = test_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.current_session_path = Some(fake.dir.path().join("session.jsonl"));
+            typed(app, "!wait", cx);
+            // The catalog update may also have begun before the command did.
+            app.restart_pi_for_catalog(cx);
+            app.provider_apply_credentials(cx);
+            app.models_refresh(cx);
+            assert!(!app.models_refreshing);
+            assert!(app.client.is_some() && app.shell.is_running(), "pi was not replaced");
+            assert!(app.current_session_path.is_some());
+            let refusal = tr!("shell.stop_first");
+            assert!(app.toasts.items().iter().any(|toast| toast.title == refusal));
+
+            app.mcp_apply_at = Some(Instant::now());
+            app.tick_mcp(cx);
+            assert!(app.mcp_apply_pending && app.mcp_apply_at.is_none(), "put off");
+            app.client.as_ref().unwrap().send(CommandBody::AbortBash).unwrap();
+        })
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cx.update(|cx| app.read(cx).shell.is_running()) {
+        assert!(Instant::now() < deadline, "the command never ended");
+        std::thread::sleep(Duration::from_millis(10));
+        // Only the events: a full heartbeat would also run the apply.
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                for event in app.client.as_ref().unwrap().drain_events() {
+                    app.on_shell_event(&event, cx);
+                }
+            })
+        });
+    }
+    cx.update(|cx| assert!(app.read(cx).mcp_apply_at.is_some(), "due once it ended"));
+}

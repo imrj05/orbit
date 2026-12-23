@@ -90,6 +90,11 @@ const SESSION_DETAILS_ROW_H: f32 = 28.;
 /// row, since it carries one line of text and no glyph.
 const SESSION_DETAILS_STAT_H: f32 = 24.;
 
+/// Attached images as the request carries them, in base64.
+fn attached_bytes(attachments: &[Attachment]) -> usize {
+    attachments.iter().map(|image| image.data.len()).sum()
+}
+
 impl OrbitApp {
     /// True while a run is in flight: the busy flag, a streaming transcript, or
     /// a prompt that is still waiting on its first step.
@@ -247,8 +252,11 @@ impl OrbitApp {
         let Some(&cap) = self.request_caps.get(&key) else {
             return;
         };
-        let queued: usize = attachments.iter().map(|image| image.data.len()).sum();
-        let bytes = queued + self.transcript.history_image_bytes();
+        // Queued messages are not in the transcript yet, but this one follows
+        // them.
+        let bytes = attached_bytes(attachments)
+            + self.queue_images.queued_bytes()
+            + self.transcript.history_image_bytes();
         if bytes <= cap {
             self.oversize_warned = None;
             return;
@@ -344,7 +352,9 @@ impl OrbitApp {
         self.prompt_history.borrow_mut().record(&text);
         if running {
             if !attachments.is_empty() {
-                self.queue_images.in_flight.insert(id);
+                self.queue_images
+                    .in_flight
+                    .insert(id, attached_bytes(&attachments));
             }
             // Show it immediately; the next `queue_update` reconciles the list.
             match mode {
@@ -2239,6 +2249,7 @@ impl OrbitApp {
         if self.slash_commands.len() == before
             || self.branch_recovery.is_some()
             || self.rewind_fork_id.is_some()
+            || self.tree_move.is_some()
             || self.is_running()
         {
             return;

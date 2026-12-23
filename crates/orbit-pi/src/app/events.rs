@@ -1212,6 +1212,9 @@ impl OrbitApp {
         if command == "prompt" {
             self.on_tree_move_response(id, success, cx);
         }
+        if command == "get_messages" {
+            self.on_tree_history(id);
+        }
         if command == "export_html" {
             self.on_html_export_response(id, success, error, cx);
             return;
@@ -1261,8 +1264,7 @@ impl OrbitApp {
                     self.send(CommandBody::GetState, "get_state");
                 }
                 // These changed local UI optimistically; re-read pi's state.
-                "cycle_model"
-                | "set_thinking_level"
+                "set_thinking_level"
                 | "cycle_thinking_level"
                 | "set_session_name" => {
                     self.send(CommandBody::GetState, "get_state");
@@ -1287,22 +1289,9 @@ impl OrbitApp {
                 return;
             }
             // `null` says there was nothing to move to.
-            "cycle_model" | "cycle_thinking_level" if data.is_none_or(Value::is_null) => {
-                self.toast_info(if command == "cycle_model" {
-                    tr!("pickers.only_one_model")
-                } else {
-                    tr!("pickers.no_thinking_levels")
-                });
+            "cycle_thinking_level" if data.is_none_or(Value::is_null) => {
+                self.toast_info(tr!("pickers.no_thinking_levels"));
                 cx.notify();
-                return;
-            }
-            "cycle_model" => {
-                self.send(CommandBody::GetState, "get_state");
-                // Each model has its own levels.
-                self.send(
-                    CommandBody::GetAvailableThinkingLevels,
-                    "get_available_thinking_levels",
-                );
                 return;
             }
             "set_thinking_level" | "cycle_thinking_level" => {

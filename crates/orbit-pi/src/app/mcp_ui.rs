@@ -350,7 +350,7 @@ impl OrbitApp {
         cx.notify();
     }
 
-    /// Called on `agent_settled`: schedule the deferred MCP restart for the
+    /// Called on `agent_settled` and when a shell command ends: schedule the deferred MCP restart for the
     /// next heartbeat now that the run is over. Scheduling (rather than
     /// restarting inside the event drain) keeps the process swap out of the
     /// loop still processing that client's remaining events.

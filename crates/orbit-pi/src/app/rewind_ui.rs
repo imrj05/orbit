@@ -37,19 +37,24 @@ impl OrbitApp {
         self.pending_regenerate = None;
         self.rewind_prompt_images.clear();
         self.tree_fetch_id = None;
+        self.tree_move = None;
         interrupted
     }
 
-    /// Do not replace the process or submit into it while pi is forking.
-    /// The fork reply determines which session owns the process.
+    /// Do not replace the process or submit into it while pi is forking or
+    /// moving to another branch. The fork reply determines which session owns
+    /// the process, and a move decides which branch a prompt joins.
     pub(super) fn rewind_transition_pending(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.rewind_fork_id.is_some() {
-            self.toast_warning(tr!("rewind.in_progress"));
-            cx.notify();
-            true
+        let reason = if self.rewind_fork_id.is_some() {
+            tr!("rewind.in_progress")
+        } else if self.tree_move.is_some() {
+            tr!("session_tree.in_progress")
         } else {
-            false
-        }
+            return false;
+        };
+        self.toast_warning(reason);
+        cx.notify();
+        true
     }
 
     /// Quit now, or — while pi is forking — once that fork has settled.

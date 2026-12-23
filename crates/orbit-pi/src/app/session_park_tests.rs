@@ -1021,5 +1021,19 @@ fn an_oversized_request_is_called_out_before_it_is_sent(cx: &mut gpui::TestAppCo
         attach(app);
         app.submit("over again".into(), cx);
         assert_eq!(app.toasts.items()[0].revision, revision, "said once");
+
+        // Each queued message fits by itself; the second does not fit with the
+        // first, which is not in the transcript yet.
+        let size =
+            app.transcript.history_image_bytes() + app.queue_images.queued_bytes();
+        app.request_caps.insert(("p".into(), "m".into()), size + 60);
+        app.busy = true;
+        attach(app);
+        app.submit("queued".into(), cx);
+        assert_eq!(app.toasts.items()[0].revision, revision, "it fits");
+        attach(app);
+        app.submit("queued too".into(), cx);
+        let warned = app.toasts.items().len() > 1 || app.toasts.items()[0].revision > revision;
+        assert!(warned, "together they do not");
     }));
 }

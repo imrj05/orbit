@@ -196,6 +196,20 @@ impl OrbitApp {
         true
     }
 
+    /// Refuse, with the reason, a restart that would cut off a run or a
+    /// command. Work done off-thread first has to ask again when it lands.
+    pub(super) fn restart_blocked(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.shell_blocks(cx) {
+            return true;
+        }
+        if self.busy || self.transcript.is_streaming() {
+            self.toast_warning(tr!("settings.finish_turn_before_restart"));
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     /// The composer's text as the shell command a send would run.
     pub(super) fn typed_shell(&self, cx: &App) -> Option<ShellCommand> {
         ShellCommand::parse(&self.input.read(cx).text())
@@ -266,6 +280,8 @@ impl OrbitApp {
             ShellChange::None => return,
             ShellChange::Output => {}
             ShellChange::Finished { in_context } => {
+                // No settle follows a command, so pick up what waited for it.
+                self.mcp_after_settle(cx);
                 if in_context {
                     self.refresh_context_stats();
                 }
@@ -278,6 +294,7 @@ impl OrbitApp {
                 }
             }
             ShellChange::Failed(text) => {
+                self.mcp_after_settle(cx);
                 if self.input.read(cx).text().trim().is_empty() {
                     self.input.update(cx, |input, cx| input.set_text(text, cx));
                 }

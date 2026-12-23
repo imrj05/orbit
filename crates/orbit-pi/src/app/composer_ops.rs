@@ -1248,7 +1248,9 @@ impl OrbitApp {
         cx.notify();
     }
 
-    /// Step to pi's next model. Like the picker, only between turns.
+    /// Step to the next model the picker offers, which leaves out the ones
+    /// turned off in Settings; pi does not know about those. Like the picker,
+    /// only between turns.
     pub(super) fn on_cycle_model(
         &mut self,
         _: &crate::CycleModel,
@@ -1261,9 +1263,23 @@ impl OrbitApp {
         {
             return;
         }
-        self.default_model_armed = false;
-        self.send(CommandBody::CycleModel, "cycle_model");
-        cx.notify();
+        let models = self.picker_models();
+        let current = models
+            .iter()
+            .position(|model| model.provider == self.model_provider && model.id == self.model_id);
+        let next = current.map_or(0, |at| (at + 1) % models.len());
+        let Some(model) = models.get(next).filter(|_| current != Some(next)) else {
+            self.toast_info(tr!("pickers.only_one_model"));
+            cx.notify();
+            return;
+        };
+        let (id, provider) = (model.id.clone(), model.provider.clone());
+        // Name it now, so a second press before pi answers steps on from here.
+        // pi's state follows the reply, also when it refuses.
+        self.model_label = model.name.clone();
+        self.model_id = id.clone();
+        self.model_provider = provider.clone();
+        self.set_model(id, provider, cx);
     }
 
     /// Step to the model's next thinking level.

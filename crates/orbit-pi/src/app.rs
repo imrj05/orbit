@@ -278,8 +278,11 @@ pub(crate) struct QueuedMessage {
 /// cannot be lossless until pi drains the queue after accepting image sends.
 #[derive(Default)]
 struct QueueImageGuard {
-    in_flight: HashSet<String>,
+    /// Sends pi has not answered, with the base64 bytes of their images.
+    in_flight: HashMap<String, usize>,
     may_have_images: bool,
+    /// The same for messages pi queued and has not delivered.
+    waiting: Vec<usize>,
 }
 
 impl QueueImageGuard {
@@ -287,10 +290,34 @@ impl QueueImageGuard {
         self.may_have_images || !self.in_flight.is_empty()
     }
 
+    /// Image bytes that will join the history once pi delivers them.
+    fn queued_bytes(&self) -> usize {
+        self.in_flight.values().chain(&self.waiting).sum()
+    }
+
+    fn release(&mut self) {
+        self.may_have_images = false;
+        self.waiting.clear();
+    }
+
     fn observe(&mut self, event: &Event) {
         match event {
-            Event::Response { id, success, .. } if self.in_flight.remove(id) => {
-                self.may_have_images |= *success;
+            Event::Response { id, success, .. } if self.in_flight.contains_key(id) => {
+                let bytes = self.in_flight.remove(id).unwrap_or_default();
+                if *success {
+                    self.may_have_images = true;
+                    self.waiting.push(bytes);
+                }
+            }
+            // A delivered message is in the transcript now, which counts it.
+            // pi may have resized the images, so an unknown size takes the
+            // oldest one.
+            Event::MessageStart { value } => {
+                let bytes = delivered_image_bytes(value);
+                if bytes > 0 && !self.waiting.is_empty() {
+                    let at = self.waiting.iter().position(|&size| size == bytes);
+                    self.waiting.remove(at.unwrap_or(0));
+                }
             }
             // Earlier empty snapshots (and even settle) may cross a newer
             // submit. They retire acknowledged images, never in-flight IDs.
@@ -299,13 +326,30 @@ impl QueueImageGuard {
                     .iter()
                     .all(|lane| value[*lane].as_array().is_some_and(Vec::is_empty)) =>
             {
-                self.may_have_images = false;
+                self.release();
             }
-            Event::AgentSettled { .. } => self.may_have_images = false,
+            Event::AgentSettled { .. } => self.release(),
             Event::ProcessExited => *self = Self::default(),
             _ => {}
         }
     }
+}
+
+/// The base64 bytes of the images in a user message pi reports.
+fn delivered_image_bytes(value: &Value) -> usize {
+    let message = value.get("message").unwrap_or(value);
+    if message.get("role").and_then(Value::as_str) != Some("user") {
+        return 0;
+    }
+    message
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("image"))
+        .filter_map(|block| block.get("data")?.as_str())
+        .map(str::len)
+        .sum()
 }
 
 /// The queued message currently open in the queue bar's inline editor, with
@@ -1330,7 +1374,7 @@ pub struct OrbitApp {
     new_task_parent: Option<PathBuf>,
     /// The command the user typed with `!`, while pi runs it.
     shell: shell_run::ShellState,
-    html_export: Option<html_export::HtmlExport>,
+    html_exports: Vec<html_export::HtmlExport>,
     /// The title command in flight, with the draft it may update.
     title_generation: Option<TitleGeneration>,
     /// When the last session rename committed, for the brief check beside the
@@ -3260,7 +3304,7 @@ impl OrbitApp {
             tree_move: None,
             new_task_parent: None,
             shell: Default::default(),
-            html_export: None,
+            html_exports: Vec::new(),
             title_generation: None,
             rename_saved_at: None,
             quota_popup_open: false,

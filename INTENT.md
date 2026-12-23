@@ -1618,8 +1618,9 @@ not `get_tree`: pi nests each entry inside its parent, so an ordinary long
 conversation exceeds serde_json's 128-level limit. pi's RPC cannot move between
 branches, so the quota extension registers `/orbit-go-to` (hidden from the `/`
 menu) which calls `navigateTree`; without it the command is not offered. A
-prompt with no answer goes back to an empty composer, because pi steps to the
-message before it. **Open Parent Session** reads `parentSession` from the
+prompt with no answer goes back to an empty composer, line breaks and images
+included, because pi steps to the message before it. Sends and session changes
+wait until the new branch's history is read. **Open Parent Session** reads `parentSession` from the
 session header; **New Task Linked to This Session** passes it to `new_session`.
 **Shell commands** (`app/shell_run.rs`): `!command` sends pi's `bash`,
 `!!command` adds `excludeFromContext`. Only text typed in the composer can run;
@@ -1628,9 +1629,13 @@ cannot. One runs at a time per session. It counts as live work, so its process
 is not evicted, restarted, rewound or cloned under it, and it finishes in the
 background after a switch. pi sends no message event for the result, so the row
 is added from the response, or at `agent_settled` when a run is streaming,
-which is when pi stores it. Escape stops the command before the agent.
+which is when pi stores it. Escape stops the command before the agent. An MCP
+change made meanwhile is applied when the command ends.
+**Next Model** steps through the picker's list with `set_model`: pi's
+`cycle_model` does not know which models are hidden in Settings.
 **HTML export** (`app/html_export.rs`): pi would overwrite its target, so it
-writes to a private folder and Orbit copies with `create_new`. **Not offered:**
+writes to a private folder and Orbit copies with `create_new`. Exports can
+overlap. **Not offered:**
 `get_last_assistant_text`, because Copy Last Response already has the text.
 **Limits:** pi does not save a session holding only shell commands until the
 first answer; a reconnected remote session loses the live card, not the stored
@@ -2315,12 +2320,13 @@ the running app; nobody has yet listened to it with VoiceOver, Narrator or Orca.
 List tool cards (#150) — `transcript_view/tool_lists.rs` draws `todo` / `todo_write` /
 `plan` / `update_plan` as a checklist and `grep` / `search` / `find` / `glob` results as
 rows grouped by file, in place of the Arguments and Output sections. A list's state comes
-from the result's `details` first, then its arguments. Parsing is all or nothing: a payload
+from the result's `details` first, then its arguments. Each item's state is also named for
+screen readers. Parsing is all or nothing: a payload
 with any part it cannot read, and every failed call, keeps the generic card. Long lists fold
 through `render_folding_rows`, shared with the inline edit diff.
 
 Oversized-request warning (#146) — `request_budget.rs` adds up the base64 images in the
-history since the last compaction, plus the ones attached, and compares them with the
+history since the last compaction, plus the ones queued and attached, and compares them with the
 model's request cap: `inputLimits.maxRequestBytes` from pi's catalog, else the measured
 value in `docs/provider-request-limits.md`. Past it, a toast appears before the send, once
 per session, and the send still goes out. Without a known cap there is no warning. Only

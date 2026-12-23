@@ -234,7 +234,7 @@ fn an_older_drain_cannot_release_a_newer_image_send() {
     };
     guard
         .in_flight
-        .extend(["first", "second"].map(str::to_owned));
+        .extend(["first", "second"].map(|id| (id.to_owned(), 8)));
     guard.observe(&reply("first", true));
     guard.observe(&drained);
     guard.observe(&Event::AgentSettled { aborted: false });
@@ -246,7 +246,7 @@ fn an_older_drain_cannot_release_a_newer_image_send() {
     assert!(guard.blocks_rebuild(), "text cannot identify the image row");
     guard.observe(&drained);
     assert!(!guard.blocks_rebuild());
-    guard.in_flight.insert("failed".into());
+    guard.in_flight.insert("failed".into(), 8);
     guard.observe(&reply("failed", false));
     assert!(!guard.blocks_rebuild());
 }
@@ -551,4 +551,44 @@ fn queued_follow_ups_render_until_consumed_without_inventing_turns(cx: &mut gpui
     cx.update(|_, cx| {
         assert_eq!(app.read(cx).transcript.user_turn_texts(), ["first", "next"]);
     });
+}
+
+/// Queued images are not in the transcript, so the size warning counts them
+/// here, and only until pi delivers them.
+#[test]
+fn queued_image_bytes_count_until_they_are_delivered() {
+    let mut guard = QueueImageGuard::default();
+    let reply = |id: &str, success| Event::Response {
+        id: id.into(),
+        command: "follow_up".into(),
+        success,
+        data: None,
+        error: None,
+    };
+    let delivered = |data: &str| Event::MessageStart {
+        value: serde_json::json!({"role": "user", "content": [
+            {"type": "text", "text": "look"},
+            {"type": "image", "mimeType": "image/png", "data": data},
+        ]}),
+    };
+    for (id, bytes) in [("a", 4), ("b", 8), ("c", 16)] {
+        guard.in_flight.insert(id.into(), bytes);
+    }
+    assert_eq!(guard.queued_bytes(), 28);
+    guard.observe(&reply("a", true));
+    guard.observe(&reply("b", true));
+    guard.observe(&reply("c", false));
+    assert_eq!(guard.queued_bytes(), 12, "a refused one never joins");
+    guard.observe(&Event::MessageStart {
+        value: serde_json::json!({"role": "user", "content": "no image"}),
+    });
+    assert_eq!(guard.queued_bytes(), 12);
+    guard.observe(&delivered("AAAAAAAA"));
+    assert_eq!(guard.queued_bytes(), 4, "the lanes deliver in their own order");
+    guard.observe(&delivered("AA"));
+    assert_eq!(guard.queued_bytes(), 0, "pi made it smaller");
+    guard.in_flight.insert("d".into(), 4);
+    guard.observe(&reply("d", true));
+    guard.observe(&Event::AgentSettled { aborted: true });
+    assert_eq!(guard.queued_bytes(), 0);
 }

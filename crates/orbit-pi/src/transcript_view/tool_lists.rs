@@ -21,6 +21,18 @@ pub(super) enum ItemState {
     Cancelled,
 }
 
+impl ItemState {
+    /// What a screen reader says for the mark.
+    fn label(self) -> String {
+        match self {
+            Self::Pending => tr!("transcript.item_pending"),
+            Self::Current => tr!("transcript.item_current"),
+            Self::Done => tr!("transcript.item_done"),
+            Self::Cancelled => tr!("transcript.item_cancelled"),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Checklist {
     pub(super) items: Vec<(ItemState, String)>,
@@ -51,11 +63,13 @@ pub(super) struct SearchResults {
     raw: String,
 }
 
-type SearchCache = HashMap<u64, Option<Rc<SearchResults>>>;
+/// The output a parse was made from, and what it read as.
+type SearchCache = HashMap<u64, (Value, Option<Rc<SearchResults>>)>;
 
 thread_local! {
-    /// A card repaints every frame and pi returns up to 50 KB of results, so a
-    /// settled search is parsed once.
+    /// A card repaints every frame and pi returns up to 50 KB of results, so
+    /// each output is parsed once. A running tool replaces its output, so a hit
+    /// also needs the same output.
     static SEARCH_CACHE: RefCell<SearchCache> = RefCell::new(HashMap::new());
 }
 
@@ -252,6 +266,9 @@ impl ToolList {
                     .text_color(ink)
                     .child(
                         div()
+                            .id((id.clone(), "state"))
+                            .role(gpui::Role::Image)
+                            .aria_label(state.label())
                             .flex_none()
                             .h(theme.ui_px(18.))
                             .flex()
@@ -436,8 +453,7 @@ fn checklist_item(item: &Value) -> Option<(ItemState, String)> {
 }
 
 fn search(tool: &ToolCall) -> Option<Rc<SearchResults>> {
-    tool.output.as_ref()?;
-    // A result is final once it lands, so the call's id names it.
+    let output = tool.output.as_ref()?;
     let Some(id) = tool.id.as_deref() else {
         return build_search(tool).map(Rc::new);
     };
@@ -448,15 +464,17 @@ fn search(tool: &ToolCall) -> Option<Rc<SearchResults>> {
         hasher.finish()
     };
     SEARCH_CACHE.with(|cache| {
-        if let Some(hit) = cache.borrow().get(&key) {
-            return hit.clone();
+        if let Some((parsed, hit)) = cache.borrow().get(&key) {
+            if parsed == output {
+                return hit.clone();
+            }
         }
         let results = build_search(tool).map(Rc::new);
         let mut cache = cache.borrow_mut();
         if cache.len() >= 128 {
             cache.clear();
         }
-        cache.insert(key, results.clone());
+        cache.insert(key, (output.clone(), results.clone()));
         results
     })
 }
@@ -710,6 +728,17 @@ mod tests {
             .starts_with("3 matches limit reached"));
         // The total is unknown once a limit was hit.
         assert!(ToolList::Search(results).summary().starts_with("3+"));
+    }
+
+    #[test]
+    fn a_running_search_follows_its_output() {
+        let mut call = tool("grep", json!({ "pattern": "foo" }), text("a.rs:1: foo"), None);
+        call.id = Some("streamed-search".into());
+        assert_eq!(results(&call).matches, Some(1));
+        call.output = text("a.rs:1: foo\nb.rs:2: foo");
+        let first = results(&call);
+        assert_eq!((first.matches, first.files), (Some(2), 2));
+        assert!(Rc::ptr_eq(&first, &results(&call)), "the same output is parsed once");
     }
 
     #[test]
