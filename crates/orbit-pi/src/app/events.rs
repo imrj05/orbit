@@ -1213,7 +1213,7 @@ impl OrbitApp {
         if command == "get_entries" {
             self.on_entries_response(success, data, error, cx);
             if success {
-                self.replace_lost_first_read();
+                self.replace_lost_read();
             }
             return;
         }

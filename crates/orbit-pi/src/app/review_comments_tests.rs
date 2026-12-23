@@ -2454,7 +2454,7 @@ fn an_unanswered_first_read_holds_nobody_up(cx: &mut gpui::TestAppContext) {
     pump_with_quota(&app, cx, |_| pi.received("get_state").len() == 2);
     pi.remove("hold");
     app.update(cx, |app, _| {
-        app.age_first_read();
+        app.age_read();
         app.poll_quota_entries();
         assert!(app.quota_entries_inflight, "it waits no longer");
         assert_eq!(app.review_read_id(), Some(first.as_str()), "it may still come");
@@ -2468,7 +2468,7 @@ fn an_unanswered_first_read_holds_nobody_up(cx: &mut gpui::TestAppContext) {
         app.quota_entries_cursor = None;
         app.sync_review_log();
         let lost = app.review_read_id().unwrap().to_string();
-        app.age_first_read();
+        app.age_read();
         app.sync_review_log();
         let next = app.review_read_id().unwrap().to_string();
         assert_ne!(next, lost);
@@ -2478,6 +2478,55 @@ fn an_unanswered_first_read_holds_nobody_up(cx: &mut gpui::TestAppContext) {
         assert_eq!(app.review_log.cursor(), None);
         assert_eq!(app.quota_entries_cursor, None);
     });
+}
+
+/// A later read can go unanswered as well. The next one starts where it did, and
+/// the quota poll has nothing to do with it.
+#[cfg(unix)]
+#[gpui::test]
+fn an_unanswered_later_read_is_made_again(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = session_with_quota();
+    pi.adopt(&app, cx);
+    pump_with_quota(&app, cx, |app| both_read(app, "q1"));
+    pi.write("hold", "");
+    let q1 = || Some("q1".to_string());
+    for by_quota in [false, true] {
+        let before = pi.reads(0).len();
+        app.update(cx, |app, cx| {
+            app.quota_entries_next_poll = in_minutes(10);
+            app.sync_review_log();
+            let lost = app.review_read_id().expect("a read").to_string();
+            app.sync_review_log();
+            assert_eq!(app.review_read_id(), Some(lost.as_str()), "it may still come");
+            assert!(!app.first_read_is_shared(), "the poll does not wait for it");
+
+            app.age_read();
+            if by_quota {
+                // An answer to the poll shows that pi works.
+                let data = serde_json::json!({"entries": [], "leafId": "q1"});
+                app.on_response("get_entries", true, Some(&data), None, "quota", &mut false, cx);
+            } else {
+                app.sync_review_log();
+            }
+            let next = app.review_read_id().expect("a fresh read").to_string();
+            assert_ne!(next, lost);
+
+            // Late after all, it is nobody's.
+            let late = [state_entry("z", "q1", true)];
+            let data = serde_json::json!({"entries": late, "leafId": "z"});
+            app.on_response("get_entries", true, Some(&data), None, &lost, &mut false, cx);
+            assert_eq!(app.review_log.cursor(), Some("q1"));
+            assert_eq!(app.quota_entries_cursor, q1());
+            assert_eq!(app.review_read_id(), Some(next.as_str()));
+
+            let data = serde_json::json!({"entries": [], "leafId": "q1"});
+            app.on_response("get_entries", true, Some(&data), None, &next, &mut false, cx);
+            assert!(app.review_sync_is_idle(), "one read made up for both");
+        });
+        pump_with_quota(&app, cx, |_| pi.reads(before).len() == 2);
+        assert_eq!(pi.reads(before), [q1(), q1()]);
+    }
 }
 
 /// The session is left while the first read is under way: its reply is ignored,

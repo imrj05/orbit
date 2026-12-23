@@ -99,17 +99,30 @@ pub(super) struct ReviewSync {
     /// The process can store a person's Resolve and Reopen.
     state_command: bool,
     /// The `get_entries` request under way for the log.
-    read: Option<String>,
+    read: Option<LogRead>,
     /// Something happened since it was sent, so one more follows it.
     read_again: bool,
-    /// When the read under way was sent, if the quota poll waits for it too.
-    shared: Option<Instant>,
-    /// Requests from before the log was cleared. Their replies are not for it,
-    /// nor for the quota poll.
+    /// Requests from before the log was cleared, and those that went unanswered
+    /// for too long. Their replies are not for it, nor for the quota poll.
     old_reads: Vec<String>,
     states: Vec<SentState>,
     /// Messages that carry review blocks: request id and text.
     messages: Vec<SentMessage>,
+}
+
+/// A read of the session's entries pi has not answered.
+struct LogRead {
+    request_id: String,
+    sent: Instant,
+    /// The quota poll waits for it too.
+    shared: bool,
+}
+
+impl LogRead {
+    /// It went unanswered for so long that it counts as lost.
+    fn is_overdue(&self) -> bool {
+        self.sent.elapsed() >= QUOTA_ENTRY_POLL_INTERVAL
+    }
 }
 
 /// A Resolve or Reopen pi has not answered.
@@ -129,15 +142,13 @@ struct SentMessage {
 
 impl ReviewSync {
     fn forget_reads(&mut self) {
-        self.old_reads.extend(self.read.take());
+        let read = self.read.take();
+        self.old_reads.extend(read.map(|read| read.request_id));
         self.read_again = false;
-        self.shared = None;
     }
 
-    /// The quota poll waited long enough for the read under way.
-    fn first_read_is_overdue(&self) -> bool {
-        self.shared
-            .is_some_and(|sent| sent.elapsed() >= QUOTA_ENTRY_POLL_INTERVAL)
+    fn read_is_overdue(&self) -> bool {
+        self.read.as_ref().is_some_and(LogRead::is_overdue)
     }
 
     /// Settle a request answered while its session is parked: there is no log
@@ -183,13 +194,15 @@ impl OrbitApp {
     }
 
     pub(super) fn review_read_id(&self) -> Option<&str> {
-        self.review_sync.read.as_deref()
+        let read = self.review_sync.read.as_ref();
+        read.map(|read| read.request_id.as_str())
     }
 
-    /// Make the first read look as if it went unanswered for long.
-    pub(super) fn age_first_read(&mut self) {
-        let sent = self.review_sync.shared.as_mut().expect("a shared read");
-        *sent = sent.checked_sub(QUOTA_ENTRY_POLL_INTERVAL).expect("a past");
+    /// Make the read under way look as if it went unanswered for long.
+    pub(super) fn age_read(&mut self) {
+        let read = self.review_sync.read.as_mut().expect("a read");
+        let past = read.sent.checked_sub(QUOTA_ENTRY_POLL_INTERVAL);
+        read.sent = past.expect("a past");
     }
 
     /// The request id of the Resolve or Reopen sent last.
@@ -207,11 +220,11 @@ impl OrbitApp {
 
 impl OrbitApp {
     /// Read the entries pi stored since the last read into the review log. One
-    /// read runs at a time; asking meanwhile makes one more follow it. The first
-    /// one reads all entries, so it serves the quota poll too if that has read
-    /// none yet.
+    /// read runs at a time; asking meanwhile makes one more follow it, or takes
+    /// the place of one that is overdue. The first one reads all entries, so it
+    /// serves the quota poll too if that has read none yet.
     pub(super) fn sync_review_log(&mut self) {
-        if self.review_sync.first_read_is_overdue() {
+        if self.review_sync.read_is_overdue() {
             self.review_sync.forget_reads();
         }
         if self.review_sync.read.is_some() {
@@ -223,16 +236,21 @@ impl OrbitApp {
         }
         let since = self.review_log.cursor().map(str::to_string);
         let shared = since.is_none() && self.join_first_read();
-        self.review_sync.read = self.send_tracked(CommandBody::GetEntries { since }, "get_entries");
-        if self.review_sync.read.is_some() {
+        let request = self.send_tracked(CommandBody::GetEntries { since }, "get_entries");
+        if let Some(request_id) = request {
             self.review_log.read_started();
-            self.review_sync.shared = shared.then(Instant::now);
+            self.review_sync.read = Some(LogRead {
+                request_id,
+                sent: Instant::now(),
+                shared,
+            });
         }
     }
 
     /// Whether the quota poll has to wait for the read under way.
     pub(super) fn first_read_is_shared(&self) -> bool {
-        self.review_sync.shared.is_some() && !self.review_sync.first_read_is_overdue()
+        let read = self.review_sync.read.as_ref();
+        read.is_some_and(|read| read.shared && !read.is_overdue())
     }
 
     /// Whether the open session's entries were asked for and none came. Before
@@ -243,9 +261,9 @@ impl OrbitApp {
             && self.review_sync.read.is_none()
     }
 
-    /// pi answered a later read, so an overdue first one is lost.
-    pub(super) fn replace_lost_first_read(&mut self) {
-        if self.review_sync.first_read_is_overdue() {
+    /// pi answered the quota poll, so an overdue read of the log is lost.
+    pub(super) fn replace_lost_read(&mut self) {
+        if self.review_sync.read_is_overdue() {
             self.sync_review_log();
         }
     }
@@ -321,12 +339,13 @@ impl OrbitApp {
             self.review_sync.old_reads.remove(at);
             return true;
         }
-        if self.review_sync.read.take_if(|read| read == id).is_none() {
+        let answered = |read: &mut LogRead| read.request_id == id;
+        let Some(read) = self.review_sync.read.take_if(answered) else {
             return false;
-        }
+        };
         // Overdue, the poll may have gone on alone.
         let alone = self.quota_entries_inflight || self.quota_entries_cursor.is_some();
-        if self.review_sync.shared.take().is_some() && !alone {
+        if read.shared && !alone {
             self.on_entries_response(success, data, error, cx);
         }
         let mut again = std::mem::take(&mut self.review_sync.read_again);

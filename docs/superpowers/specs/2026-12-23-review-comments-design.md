@@ -292,6 +292,9 @@ Where this differs from the text above, this is what was built.
 - **The first read is shared.** A session's entries are read once from the start,
   for the threads and for the quota poll; from there each has its own cursor and
   timing. If pi does not answer, the quota poll goes on alone after a minute.
+- **A read without an answer is given up.** After the same minute, the next reason
+  to read, or an answer to the quota poll, sends a fresh one from the same place.
+  A late reply to the old one is ignored.
 - **The New Task page keeps its drafts** when its folder changes, as it keeps
   quotes. Each row shows its path.
 
