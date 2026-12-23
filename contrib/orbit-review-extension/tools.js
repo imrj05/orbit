@@ -2,7 +2,6 @@
 // `details` are what threads.js and Orbit (review_comments/log.rs) fold back
 // into threads.
 
-import { execFileSync } from "node:child_process";
 import { randomInt } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -199,58 +198,75 @@ function checkBody(body) {
 /** `{ path, side, start, end, quote }` for lines of a file under the root. */
 function readAnchor(cwd, { path: asked, line: start, endLine: end = start }) {
 	if (typeof asked !== "string" || asked === "") throw new Error("path must name a file.");
+	// A comment's header is one line.
+	if (/[\r\n\0]/.test(asked)) throw new Error("A path with a newline or NUL cannot be commented on.");
 	if (!Number.isInteger(start) || start < 1) throw new Error("line must be a whole number from 1.");
 	if (!Number.isInteger(end) || end < start) throw new Error("endLine must be a whole number, not before line.");
 	if (end - start + 1 > MAX_LINES) throw new Error("A comment covers at most 50 lines.");
 
-	const root = repositoryRoot(cwd);
-	const realRoot = fs.realpathSync(root);
-	const relative = underRoot(root, realRoot, asked);
-	const stored = relative.split(path.sep).join("/");
-	// A comment's header is one line.
-	if (/[\r\n]/.test(stored)) throw new Error("A path with a newline cannot be commented on.");
-
+	const root = repositoryRoot(fs.realpathSync(cwd));
+	const relative = underRoot(root, cwd, asked);
 	const real = fs.realpathSync(path.join(root, relative));
-	if (!isInside(realRoot, real)) throw outside(asked);
-	const stat = fs.statSync(real);
-	if (!stat.isFile()) throw new Error(`${asked} is not a file.`);
-	if (stat.size > MAX_FILE_BYTES) throw new Error(`${asked} is over 5 MB.`);
-	const content = fs.readFileSync(real);
-	if (content.includes(0)) throw new Error(`${asked} is a binary file.`);
+	if (!isInside(root, real)) throw outside(asked);
 
-	const lines = content.toString("utf8").split("\n");
+	const lines = readCapped(real, asked).toString("utf8").split("\n");
 	if (lines.at(-1) === "") lines.pop();
 	if (end > lines.length) throw new Error(`${asked} has ${lines.length} lines.`);
+	const stored = relative.split(path.sep).join("/");
 	return { path: stored, side: "new", start, end, quote: lines.slice(start - 1, end).map(quoteLine) };
 }
 
-/** The Git work tree holding `cwd`, or `cwd` itself. */
+/**
+ * The nearest folder from `cwd` up that holds `.git` (a file in a worktree), or
+ * `cwd` itself. Git is not asked: the project could supply the program, and its
+ * config could name any folder as the work tree.
+ */
 function repositoryRoot(cwd) {
-	try {
-		const output = execFileSync("git", ["rev-parse", "--show-toplevel"], {
-			cwd,
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "ignore"],
-			timeout: 10_000,
-			windowsHide: true,
-		});
-		return path.resolve(output.replace(/\r?\n$/, ""));
-	} catch {
-		return cwd;
+	for (let dir = cwd; ; dir = path.dirname(dir)) {
+		if (fs.existsSync(path.join(dir, ".git"))) return dir;
+		if (dir === path.dirname(dir)) return cwd;
 	}
 }
 
-/** `asked` as a path from the root, with links inside it left as written. */
-function underRoot(root, realRoot, asked) {
+/**
+ * `asked` as a path from the root, with links inside it left as written. The
+ * answer comes from the text alone, so a refused path is never touched: not
+ * even to resolve it, which for `\\host\share` would reach the network.
+ */
+function underRoot(root, cwd, asked) {
 	const absolute = path.resolve(root, asked);
 	if (isInside(root, absolute)) return path.relative(root, absolute);
-	// An absolute path may spell the root through a link (macOS's /var).
-	if (path.isAbsolute(asked)) {
-		for (let dir = path.dirname(absolute); dir !== path.dirname(dir); dir = path.dirname(dir)) {
-			if (fs.existsSync(dir) && fs.realpathSync(dir) === realRoot) return path.relative(dir, absolute);
-		}
+	// The path may spell the root as `cwd` does, through a link (macOS's /var).
+	for (let dir = path.resolve(cwd); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+		if (isInside(dir, absolute) && fs.realpathSync(dir) === root) return path.relative(dir, absolute);
 	}
 	throw outside(asked);
+}
+
+/**
+ * The bytes of a regular file of at most 5 MB. Everything is asked of one
+ * descriptor, so a file swapped or grown meanwhile is still held to that.
+ */
+function readCapped(file, asked) {
+	// O_NONBLOCK keeps a FIFO from stalling the open; neither flag is on Windows.
+	const { O_RDONLY, O_NONBLOCK = 0, O_NOFOLLOW = 0 } = fs.constants;
+	const fd = fs.openSync(file, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+	try {
+		if (!fs.fstatSync(fd).isFile()) throw new Error(`${asked} is not a file.`);
+		const buffer = Buffer.allocUnsafe(MAX_FILE_BYTES + 1);
+		let length = 0;
+		let read;
+		do {
+			read = fs.readSync(fd, buffer, length, buffer.length - length, null);
+			length += read;
+		} while (read > 0 && length < buffer.length);
+		if (length > MAX_FILE_BYTES) throw new Error(`${asked} is over 5 MB.`);
+		const content = buffer.subarray(0, length);
+		if (content.includes(0)) throw new Error(`${asked} is a binary file.`);
+		return content;
+	} finally {
+		fs.closeSync(fd);
+	}
 }
 
 function isInside(root, target) {

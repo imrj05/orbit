@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import test, { after } from "node:test";
+import test, { after, mock } from "node:test";
 
 import activate from "./index.js";
 
@@ -311,4 +311,59 @@ test("unlanded work is forgotten on another session or branch", async () => {
 	// Forgotten, not merely hidden.
 	s.branch.splice(0, 1, first);
 	assert.equal(await list(s), "No open review comments.");
+});
+
+test("a .git file, as in a worktree, marks the root", async () => {
+	const root = folder({ ".git": "gitdir: /nowhere\n", "sub/a.txt": "one\n" });
+	const made = await session(path.join(root, "sub")).call("review_comment", { path: "sub/a.txt", line: 1, body: "x" });
+	assert.equal(made.details.path, "sub/a.txt");
+});
+
+test("core.worktree does not widen the root", async () => {
+	const outside = folder({ "secret.txt": "secret\n" });
+	const root = repository({ "sub/a.txt": "one\n" });
+	execFileSync("git", ["config", "core.worktree", "/"], { cwd: root });
+	const s = session(path.join(root, "sub"));
+	const made = await s.call("review_comment", { path: "sub/a.txt", line: 1, body: "x" });
+	assert.equal(made.details.path, "sub/a.txt");
+	const secret = path.join(outside, "secret.txt");
+	await assert.rejects(s.call("review_comment", { path: secret, line: 1, body: "x" }), /outside/);
+});
+
+test("no process is spawned", () => {
+	for (const file of ["tools.js", "index.js", "threads.js"]) {
+		assert.doesNotMatch(fs.readFileSync(new URL(file, import.meta.url), "utf8"), /child_process/, file);
+	}
+});
+
+test("an outside absolute path is refused without touching it", async (t) => {
+	const outside = folder({ "deep/secret.txt": "secret\n" });
+	const s = session(repository({ "a.txt": "one\n" }));
+	const touched = [];
+	for (const name of ["accessSync", "existsSync", "lstatSync", "openSync", "readFileSync", "readlinkSync", "realpathSync", "statSync"]) {
+		const real = fs[name];
+		mock.method(fs, name, (file, ...rest) => {
+			touched.push(String(file));
+			return real(file, ...rest);
+		});
+	}
+	t.after(() => mock.restoreAll());
+	for (const asked of [path.join(outside, "deep", "secret.txt"), `../${path.basename(outside)}/deep/secret.txt`]) {
+		await assert.rejects(s.call("review_comment", { path: asked, line: 1, body: "x" }), /outside/);
+	}
+	assert.ok(touched.length > 0, "the root was looked for");
+	assert.deepEqual(touched.filter((file) => file.includes(path.basename(outside))), []);
+});
+
+test("a FIFO is refused without hanging", { skip: process.platform === "win32", timeout: 10_000 }, async () => {
+	const dir = folder();
+	execFileSync("mkfifo", [path.join(dir, "pipe")]);
+	await assert.rejects(session(dir).call("review_comment", { path: "pipe", line: 1, body: "x" }), /not a file/);
+});
+
+test("a NUL in the path is refused, and a leading dash is only a name", async () => {
+	const s = session(folder({ "-rf.txt": "one\n" }));
+	await assert.rejects(s.call("review_comment", { path: "a\0b", line: 1, body: "x" }), /newline or NUL/);
+	const made = await s.call("review_comment", { path: "-rf.txt", line: 1, body: "x" });
+	assert.equal(made.details.path, "-rf.txt");
 });
