@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.32] - 2026-12-23
+
 ### Added
 
 - Todo and plan tool calls open as a checklist that marks each item done, in progress, pending or cancelled. Search and find results open as a list grouped by file, with match counts. Long lists fold ([#150](https://github.com/imrj05/orbit/issues/150)).
@@ -16,7 +18,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Session Tree…** in the command palette shows every branch of a session and continues from the message you choose. **Open Parent Session** opens the session this one came from, and **New Task Linked to This Session** starts one that records it ([#240](https://github.com/imrj05/orbit/issues/240)).
 - **Export Whole Session as HTML…** saves everything in a session as one page, after saying what it contains ([#240](https://github.com/imrj05/orbit/issues/240)).
 - **Next Model** (⌘⇧I) and **Next Thinking Level** (⌘⇧L) switch without opening a menu. On Windows and Linux use Ctrl ([#240](https://github.com/imrj05/orbit/issues/240)).
-
 - Orbit now describes itself to screen readers. Buttons, switches, dialogs and settings have names and states; chats read as messages with headings; and run status, notifications and the highlighted row in the command palette and pickers are announced ([#151](https://github.com/imrj05/orbit/issues/151)).
 
 ### Changed
@@ -4053,7 +4054,7 @@ not asked on every turn.
 - In-transcript find (⌘F) and a full-window image lightbox.
 - Native macOS app bundle, Developer-ID signed and notarizable.
 
-[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.31...HEAD
+[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.32...HEAD
 [0.0.1]: https://github.com/imrj05/orbit/releases/tag/v0.0.1
 [0.0.2]: https://github.com/imrj05/orbit/releases/tag/v0.0.2
 [0.0.3]: https://github.com/imrj05/orbit/releases/tag/v0.0.3
@@ -4105,3 +4106,4 @@ not asked on every turn.
 [0.2.29]: https://github.com/imrj05/orbit/releases/tag/v0.2.29
 [0.2.30]: https://github.com/imrj05/orbit/releases/tag/v0.2.30
 [0.2.31]: https://github.com/imrj05/orbit/releases/tag/v0.2.31
+[0.2.32]: https://github.com/imrj05/orbit/releases/tag/v0.2.32
