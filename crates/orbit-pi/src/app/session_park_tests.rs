@@ -159,7 +159,7 @@ fn unclaimed_running_session_parks_pending_and_rekeys(cx: &mut gpui::TestAppCont
             app.adopt_client(client);
             app.current_session_path = None;
             app.busy = true;
-            app.send(CommandBody::NewSession, "new_session");
+            app.send(CommandBody::NewSession { parent_session: None }, "new_session");
 
             app.park_active_session();
 
@@ -259,6 +259,8 @@ fn missing_parked_session_stays_parked_and_shows_unavailable(cx: &mut gpui::Test
         app.park(session.path.clone(), ParkedSession {
             workspace: None,
             queue_images: Default::default(),
+            shell: Default::default(),
+            tree_moves: false,
             client,
             #[cfg(target_os = "macos")]
             computer: None,
@@ -266,7 +268,6 @@ fn missing_parked_session_stays_parked_and_shows_unavailable(cx: &mut gpui::Test
             computer_access: None,
             #[cfg(target_os = "macos")]
             computer_dock: Default::default(),
-            accounts: app.provider_accounts.selection(),
             transcript: Transcript::new(),
             busy: true,
             added: 0,
@@ -329,7 +330,8 @@ fn shortcut_switch_to_a_warm_session_keeps_the_running_process(cx: &mut gpui::Te
                 ParkedSession {
                     workspace: None,
                     queue_images: Default::default(),
-                    accounts: app.provider_accounts.selection(),
+                    shell: Default::default(),
+                    tree_moves: false,
                     client: parked_target,
                     #[cfg(target_os = "macos")]
                     computer: None,
@@ -424,7 +426,8 @@ exec cat >/dev/null
                 ParkedSession {
                     workspace: None,
                     queue_images: Default::default(),
-                    accounts: app.provider_accounts.selection(),
+                    shell: Default::default(),
+                    tree_moves: false,
                     client: parked_target,
                     #[cfg(target_os = "macos")]
                     computer: None,
@@ -588,7 +591,8 @@ fn cross_workspace_switch_back_resumes_the_running_session(cx: &mut gpui::TestAp
                 ParkedSession {
                     workspace: None,
                     queue_images: Default::default(),
-                    accounts: app.provider_accounts.selection(),
+                    shell: Default::default(),
+                    tree_moves: false,
                     client: parked_target,
                     #[cfg(target_os = "macos")]
                     computer: None,
@@ -678,7 +682,8 @@ fn queued_messages_survive_a_switch_away_and_back(cx: &mut gpui::TestAppContext)
                 ParkedSession {
                     workspace: None,
                     queue_images: Default::default(),
-                    accounts: app.provider_accounts.selection(),
+                    shell: Default::default(),
+                    tree_moves: false,
                     client: parked_target,
                     #[cfg(target_os = "macos")]
                     computer: None,
@@ -774,7 +779,8 @@ exec cat >/dev/null
                 ParkedSession {
                     workspace: None,
                     queue_images: Default::default(),
-                    accounts: app.provider_accounts.selection(),
+                    shell: Default::default(),
+                    tree_moves: false,
                     client: parked_target,
                     #[cfg(target_os = "macos")]
                     computer: None,
@@ -982,4 +988,38 @@ exec cat >/dev/null
             );
         });
     });
+}
+
+/// Images past the provider's cap are called out before the prompt leaves, once
+/// per session; a model with no known cap is never warned about.
+#[gpui::test]
+fn an_oversized_request_is_called_out_before_it_is_sent(cx: &mut gpui::TestAppContext) {
+    let app = cx.update(|cx| {
+        cx.set_global(Theme::for_id(ThemeId::Orbit));
+        cx.new(OrbitApp::new)
+    });
+    let fake = FakePi::start("oversize");
+    cx.update(|cx| app.update(cx, |app, cx| {
+        app.client = Some(spawn_fake(app, &fake));
+        app.runtime.alive = true;
+        app.model_provider = "p".into();
+        app.model_id = "m".into();
+        let attach = |app: &mut OrbitApp| {
+            let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0; 30]);
+            app.attachments = vec![Attachment::from_image(&image, 1)];
+        };
+        attach(app);
+        app.submit("no known cap".into(), cx);
+        assert_eq!(app.toasts.items().len(), 0);
+
+        app.request_caps.insert(("p".into(), "m".into()), 10);
+        attach(app);
+        app.submit("over".into(), cx);
+        assert_eq!(app.toasts.items().len(), 1);
+        assert!(app.attachments.is_empty(), "the prompt still went out");
+        let revision = app.toasts.items()[0].revision;
+        attach(app);
+        app.submit("over again".into(), cx);
+        assert_eq!(app.toasts.items()[0].revision, revision, "said once");
+    }));
 }

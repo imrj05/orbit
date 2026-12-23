@@ -783,6 +783,7 @@ impl OrbitApp {
                     .gap(DynamicSpacing::Base08.px(&theme))
                     .child(switch(
                         format!("remote-host-enabled-{name}"),
+                        name.to_string(),
                         host.enabled,
                         &theme,
                         {
@@ -821,7 +822,7 @@ impl OrbitApp {
                             .truncate()
                             .font_family(theme::code_font_family())
                             .text_color(theme.text_secondary)
-                            .tip(host.dir.clone())
+                            .text_tip(host.dir.clone())
                             .child(host.dir.clone()),
                     ),
             );
@@ -1022,7 +1023,7 @@ impl OrbitApp {
                                             .font_family(theme::code_font_family())
                                             .text_size(TextSize::XSmall.px(&theme))
                                             .text_color(theme.text_muted)
-                                            .tip(session.clone())
+                                            .text_tip(session.clone())
                                             .child(session),
                                     ),
                             )
@@ -1032,7 +1033,7 @@ impl OrbitApp {
                                     .truncate()
                                     .text_size(TextSize::XSmall.px(&theme))
                                     .text_color(theme.text_muted)
-                                    .tip(workspace.clone())
+                                    .text_tip(workspace.clone())
                                     .child(workspace),
                             ),
                     )
@@ -1270,7 +1271,7 @@ impl OrbitApp {
             .child(cancel)
             .child(save);
 
-        let card = modal_card(&theme)
+        let card = modal_card(&theme, title.clone())
             .debug_selector(|| "remote-host-editor".to_string())
             .modal_width(px(560.))
             .max_h(relative(1.))

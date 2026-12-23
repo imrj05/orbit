@@ -24,6 +24,7 @@ use crate::theme::{self as theme_mod, tokens::toast as toast_tokens, tokens::Ico
 use crate::toast::ToastKind;
 use crate::ui::button::{icon_button_frame, IconButton};
 use crate::ui::icon::icon;
+use crate::ui::style::control::TipExt;
 
 /// A kind's glyph and tint. Status reinforces the title; it is never the only
 /// signal. Info and success stay in secondary ink so the stack reads calm, and
@@ -116,6 +117,7 @@ impl ToastCard {
         let (glyph, tint) = self.glyph.unwrap_or_else(|| kind_glyph(self.kind, theme));
         let close_button = IconButton::new(close_id, "icons/x.svg")
             .size(toast_tokens::CLOSE_BUTTON)
+            .tip(tr!("common.close"))
             .faded(theme, move |button| {
                 button.on_mouse_up(MouseButton::Left, on_close)
             });
@@ -206,6 +208,7 @@ impl ToastCard {
             theme,
             toast_tokens::CLOSE_BUTTON,
         )
+        .tip(tr!("common.close"))
         .lift(theme, Lift::state(theme))
         .pressed()
         .child(icon(

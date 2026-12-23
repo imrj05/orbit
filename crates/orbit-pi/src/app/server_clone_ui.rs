@@ -662,7 +662,7 @@ impl OrbitApp {
                 })
             });
 
-        let card = modal_card(&theme)
+        let card = modal_card(&theme, tr!("server_clone.title"))
             .debug_selector(|| "server-clone-dialog".to_string())
             .modal_width(px(540.))
             .max_h(relative(1.))

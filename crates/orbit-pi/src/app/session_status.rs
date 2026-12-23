@@ -1,6 +1,8 @@
 //! Execution state shared by the foreground and parked event pumps. Read/unread
 //! state is deliberately separate: reading a result does not undo completion.
 
+use std::path::{Path, PathBuf};
+
 use orbit_rpc::{Event, SessionState};
 use serde_json::Value;
 
@@ -46,6 +48,33 @@ impl SessionStatus {
             Self::Stopped => tr!("sidebar.status_stopped"),
             Self::Disconnected => tr!("sidebar.status_disconnected"),
         }
+    }
+}
+
+/// What a screen reader is told about the open chat: each status it moves to.
+/// Opening another chat says nothing, since its status is not news.
+#[derive(Debug, Default)]
+pub(super) struct StatusVoice {
+    chat: Option<PathBuf>,
+    status: SessionStatus,
+    spoken: String,
+}
+
+impl StatusVoice {
+    pub fn update(&mut self, chat: Option<&Path>, status: SessionStatus) -> String {
+        // A new chat gains its path once pi saves it; that is the same chat.
+        let same = self.chat.as_deref() == chat || self.chat.is_none();
+        if !same {
+            self.spoken.clear();
+        } else if status != self.status {
+            self.spoken = match status {
+                SessionStatus::Idle => String::new(),
+                status => status.label(),
+            };
+        }
+        self.chat = chat.map(Path::to_path_buf);
+        self.status = status;
+        self.spoken.clone()
     }
 }
 
@@ -250,6 +279,25 @@ impl super::OrbitApp {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_voice_says_each_new_status_of_one_chat_and_nothing_on_a_switch() {
+        let (one, two) = (Path::new("/one"), Path::new("/two"));
+        let mut voice = StatusVoice::default();
+        assert_eq!(voice.update(None, SessionStatus::Idle), "");
+        assert_eq!(voice.update(None, SessionStatus::Running), "Running");
+        // Saved mid-turn: still the same chat.
+        assert_eq!(voice.update(Some(one), SessionStatus::Running), "Running");
+        assert_eq!(
+            voice.update(Some(one), SessionStatus::WaitingApproval),
+            "Waiting for approval"
+        );
+        assert_eq!(voice.update(Some(one), SessionStatus::Completed), "Completed");
+        // The other chat finished long ago.
+        assert_eq!(voice.update(Some(two), SessionStatus::Failed), "");
+        assert_eq!(voice.update(Some(two), SessionStatus::Failed), "");
+        assert_eq!(voice.update(None, SessionStatus::Idle), "");
+    }
 
     #[test]
     fn agent_end_does_not_complete_queued_or_retrying_work() {

@@ -247,6 +247,15 @@ fn node_to_json(
     if let Some(v) = node.keyboard_shortcut() {
         aria.insert("keyboard_shortcut".into(), json!(v));
     }
+    if node.is_disabled() {
+        aria.insert("disabled".into(), json!(true));
+    }
+    if node.is_modal() {
+        aria.insert("modal".into(), json!(true));
+    }
+    if let Some(v) = node.live() {
+        aria.insert("live".into(), json!(format!("{v:?}")));
+    }
     if let Some(v) = node.access_key() {
         aria.insert("access_key".into(), json!(v));
     }

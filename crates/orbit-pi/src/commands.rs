@@ -38,6 +38,12 @@ pub enum CommandId {
     /// Fork the conversation before an earlier user message. Palette-only: the
     /// transcript's message footer is the pointer path to the same picker.
     RewindConversation,
+    /// Move to another branch of the open session.
+    OpenSessionTree,
+    OpenParentSession,
+    /// A new task that pi records as continuing the open session.
+    NewLinkedTask,
+    ExportSessionHtml,
     ExportVisibleTranscript,
     ExportVisibleTranscriptPdf,
     ExportLastResponsePdf,
@@ -47,6 +53,8 @@ pub enum CommandId {
     FocusComposer,
     ChooseModel,
     ChooseThinking,
+    CycleModel,
+    CycleThinking,
     /// Palette-only: the composer chip is the pointer path to the guard policy,
     /// and this is the keyboard one. It deliberately has no chord — see
     /// [`action_binding`].
@@ -375,6 +383,34 @@ pub static COMMANDS: &[CommandSpec] = &[
         "rewind fork revert undo back earlier message prompt turn history",
     ),
     command(
+        CommandId::OpenSessionTree,
+        Session,
+        "icons/branch.svg",
+        "command_palette.session_tree",
+        "session tree branch branches switch go to message history navigate",
+    ),
+    command(
+        CommandId::OpenParentSession,
+        Session,
+        "icons/arrow-up.svg",
+        "command_palette.open_parent_session",
+        "open parent session source original forked cloned from",
+    ),
+    command(
+        CommandId::NewLinkedTask,
+        Session,
+        "icons/git-fork.svg",
+        "command_palette.new_linked_task",
+        "new linked task session continue parent child follow up",
+    ),
+    command(
+        CommandId::ExportSessionHtml,
+        Session,
+        "icons/file.svg",
+        "command_palette.export_session_html",
+        "export save share whole session html page web",
+    ),
+    command(
         CommandId::ExportVisibleTranscript,
         Session,
         "icons/file.svg",
@@ -436,6 +472,26 @@ pub static COMMANDS: &[CommandSpec] = &[
             "choose change select thinking level reasoning effort",
         ),
         shortcuts::CHOOSE_THINKING,
+    ),
+    with_chord(
+        command(
+            CommandId::CycleModel,
+            Agent,
+            "icons/spark.svg",
+            "command_palette.cycle_model",
+            "cycle next model switch",
+        ),
+        shortcuts::CYCLE_MODEL,
+    ),
+    with_chord(
+        command(
+            CommandId::CycleThinking,
+            Agent,
+            "icons/thinking-auto.svg",
+            "command_palette.cycle_thinking",
+            "cycle next thinking level reasoning effort",
+        ),
+        shortcuts::CYCLE_THINKING,
     ),
     // No chord, deliberately: the three agent-control chips spend the
     // available ones (⌘⇧M, ⌘⇧T), and a guard policy that decides whether the
@@ -1060,6 +1116,16 @@ pub static BINDINGS: &[Binding] = &[
         id: CommandId::ChooseThinking,
     },
     Binding {
+        chord: shortcuts::CYCLE_MODEL,
+        context: None,
+        id: CommandId::CycleModel,
+    },
+    Binding {
+        chord: shortcuts::CYCLE_THINKING,
+        context: None,
+        id: CommandId::CycleThinking,
+    },
+    Binding {
         chord: shortcuts::REVIEW_CHANGES,
         context: None,
         id: CommandId::ReviewChanges,
@@ -1287,7 +1353,8 @@ pub fn tooltip(id: CommandId, alternate: bool) -> String {
 fn action_binding(cx: &gpui::App, binding: &Binding) -> Option<KeyBinding> {
     use crate::key_binding;
     use crate::{
-        AbortRun, CheckForUpdates, CloseTerminalTab, CopyLastResponse, FocusSessionSearch,
+        AbortRun, CheckForUpdates, CloseTerminalTab, CopyLastResponse, CycleModel, CycleThinking,
+        FocusSessionSearch,
         OpenSelectionMenu,
         FocusSessions, GitTabChanges, GitTabGraph, GitTabHistory, GitTabIssues, GitTabPulls,
         GitTabStashes, NewSession, NewTerminalTab, NextSession, NextTerminalTab, NextTurn, OpenGit,
@@ -1321,6 +1388,8 @@ fn action_binding(cx: &gpui::App, binding: &Binding) -> Option<KeyBinding> {
         CommandId::ToggleUsage => key_binding(cx, chord, ToggleUsage, context),
         CommandId::ChooseModel => key_binding(cx, chord, ToggleModelMenu, context),
         CommandId::ChooseThinking => key_binding(cx, chord, ToggleThinkingMenu, context),
+        CommandId::CycleModel => key_binding(cx, chord, CycleModel, context),
+        CommandId::CycleThinking => key_binding(cx, chord, CycleThinking, context),
         CommandId::ReviewChanges => key_binding(cx, chord, ReviewChanges, context),
         CommandId::OpenGit => key_binding(cx, chord, OpenGit, context),
         CommandId::OpenShortcutHelp => key_binding(cx, chord, OpenShortcutHelp, context),
@@ -1363,6 +1432,10 @@ fn action_binding(cx: &gpui::App, binding: &Binding) -> Option<KeyBinding> {
         | CommandId::PinSession
         | CommandId::CloneSession
         | CommandId::RewindConversation
+        | CommandId::OpenSessionTree
+        | CommandId::OpenParentSession
+        | CommandId::NewLinkedTask
+        | CommandId::ExportSessionHtml
         | CommandId::ExportVisibleTranscript
         | CommandId::ExportVisibleTranscriptPdf
         | CommandId::ExportLastResponsePdf

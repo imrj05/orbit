@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use gpui::{
     div, img, AnyElement, FontWeight, Hsla, ImageSource, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, Styled, StyledImage,
+    ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage,
 };
 
 use crate::theme::{
@@ -481,7 +481,8 @@ pub(crate) fn list_row(
     theme: &Theme,
 ) -> AnyElement {
     crate::motion::hover(
-        row.cursor_pointer(),
+        row.cursor_pointer()
+            .aria_selected(state == RowState::Selected),
         name.into(),
         theme,
         crate::motion::Hover::over(state.rest_fill(theme), theme.hover_wash()),

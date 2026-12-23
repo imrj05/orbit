@@ -11,7 +11,7 @@
 
 use gpui::{
     div, px, AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Pixels, SharedString, Stateful, Styled,
+    Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
 };
 
 use crate::motion::Hover;
@@ -148,6 +148,10 @@ impl TreeRow {
 
         let mut row = div()
             .id(ElementId::Name(self.id.clone()))
+            .role(Role::TreeItem)
+            .aria_label(self.label.clone())
+            .aria_level(self.depth + 1)
+            .aria_selected(selected)
             .relative()
             .h(self.height)
             .pl(px(indent(self.depth, directory)))
@@ -156,6 +160,9 @@ impl TreeRow {
             .flex()
             .items_center()
             .gap(DynamicSpacing::Base06.px(theme));
+        if let TreeNode::Directory { expanded } = self.node {
+            row = row.aria_expanded(expanded);
+        }
         row = match self.state {
             TreeRowState::Editing => row.bg(theme.pressed_wash()),
             // The list rows' state fills, so a tree and a list agree.

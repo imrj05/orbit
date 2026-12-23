@@ -1,11 +1,12 @@
 //! Frame-time sampling for the render baseline — **debug builds only**.
 //!
-//! This is not a benchmark harness. gpui 0.2.2 has no `#[gpui::bench]`, and the
+//! This is not a benchmark harness. GPUI has no `#[gpui::bench]`, and the
 //! headless test window's `draw()` is a no-op, so the only honest place to
 //! measure frame cost is the real app on the real GPU. This module records the
 //! interval between frames the app actually produced while the user drives the
-//! interaction (a scroll, a panel drag, a palette typing burst), which is the
-//! number `docs/performance-baseline.md` is missing.
+//! interaction (a scroll, a panel drag, a palette typing burst).
+//! `app/perf_script.rs` drives those the same way every time, for
+//! `docs/performance-baseline.md`.
 //!
 //! **It samples, it does not force.** No `request_animation_frame` is issued, so
 //! a still window produces no frames and therefore no samples: the percentiles
@@ -420,6 +421,16 @@ pub fn finish() -> Option<Summary> {
     summary.inactive_frames = capture.inactive_frames;
     append(&summary);
     Some(summary)
+}
+
+/// Drop the running capture without filing it: it measured something other than
+/// what its label says.
+#[cfg(debug_assertions)]
+pub fn discard() {
+    CAPTURE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
 }
 
 /// Percentiles over the sampled intervals. `None` when there is nothing to

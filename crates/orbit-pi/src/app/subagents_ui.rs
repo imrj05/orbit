@@ -690,7 +690,7 @@ impl OrbitApp {
         }
 
         let switch_this = this.clone();
-        let enabled_switch = switch("subagent-enabled", enabled, &theme, move |_, cx| {
+        let enabled_switch = switch("subagent-enabled", tr!("subagents_ui.enabled"), enabled, &theme, move |_, cx| {
             switch_this.update(cx, |app, cx| {
                 app.apply_subagent_action(SubagentAction::ToggleEnabled, cx)
             });
@@ -1735,7 +1735,7 @@ impl OrbitApp {
                 theme,
                 tr!("subagents_ui.limit_enabled"),
                 Some(tr!("subagents_ui.limit_enabled_hint")),
-                switch("subagents-master-enabled", enabled, theme, move |_, cx| {
+                switch("subagents-master-enabled", tr!("subagents_ui.limit_enabled"), enabled, theme, move |_, cx| {
                     enabled_this.update(cx, |app, cx| {
                         app.apply_subagent_action(SubagentAction::SetSubagentsEnabled(!enabled), cx)
                     });
@@ -1973,6 +1973,11 @@ impl OrbitApp {
             .size(ButtonSize::Large)
             .ink(theme.text_secondary)
             .disabled(!enabled)
+            .tip(if plus {
+                tr!("common.increase")
+            } else {
+                tr!("common.decrease")
+            })
             .on_mouse_up(&theme, move |_, _, cx| {
                 let delta = if plus { 1 } else { -1 };
                 this.update(cx, |app, cx| {
@@ -2786,7 +2791,7 @@ pub(super) struct SubagentUndo {
 /// else a file declares is shown as-is and preserved.
 /// The widest the detail form grows. Past this, a label and its control sit
 /// too far apart to read as one row on a wide window.
-const DETAIL_MAX_W: f32 = 760.;
+const DETAIL_MAX_W: f32 = super::settings::SETTINGS_MAX_W;
 
 /// The detail pane's scrolling body. The scroll container needs a definite
 /// width (`w_full`): without it the `w_full` boards inside resolve against

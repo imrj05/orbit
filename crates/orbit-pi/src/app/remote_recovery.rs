@@ -361,8 +361,7 @@ impl OrbitApp {
         let (Some(run), Some(host)) = (&self.supervised_run, &self.remote) else {
             return false;
         };
-        !self.account_switching
-            && run.allowed(&self.remote_hosts)
+        run.allowed(&self.remote_hosts)
             && run.account == host.account_key()
             && run.workspace == Path::new(&host.dir)
             && run.trust == self.project_trust_for(&run.workspace).is_trusted()

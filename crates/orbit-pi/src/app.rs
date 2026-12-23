@@ -212,7 +212,6 @@ struct ParkedSession {
     /// The session's Computer dock state (steps, last action, auto-open).
     #[cfg(target_os = "macos")]
     computer_dock: crate::computer_dock::ComputerDock,
-    accounts: crate::provider_accounts::AccountSelection,
     transcript: Transcript,
     busy: bool,
     execution: SessionExecution,
@@ -236,6 +235,10 @@ struct ParkedSession {
     /// already delivered. Drain keeps it current while parked.
     queue: PendingQueue,
     queue_images: QueueImageGuard,
+    /// A command the user ran, still running or waiting for the settle.
+    shell: shell_run::ShellState,
+    /// See [`OrbitApp::tree_moves`]; the process is not asked again.
+    tree_moves: bool,
     /// When this session was last parked; drives idle TTL reaping.
     parked_at: Instant,
 }
@@ -603,6 +606,8 @@ pub struct OrbitApp {
     /// land while the window is frontmost. Rendered bottom-right over every
     /// surface (see [`toast_ui`]).
     toasts: toast::Toasts,
+    /// The open chat's status as last told to a screen reader.
+    status_voice: session_status::StatusVoice,
     /// Text of the last optimistic follow-up. Cleared once pi confirms it in
     /// `queue_update`; restored to the composer if the command fails.
     pending_follow_up: Option<String>,
@@ -668,6 +673,10 @@ pub struct OrbitApp {
     focus: FocusHandle,
     /// Catalog of models reported by `get_available_models`.
     available_models: Vec<ModelEntry>,
+    /// Known request-body caps from the same catalog, keyed provider → model.
+    request_caps: HashMap<(String, String), usize>,
+    /// The session already told that its images outgrow the provider's cap.
+    oversize_warned: Option<Option<PathBuf>>,
     /// Thinking levels reported by `get_available_thinking_levels`.
     available_thinking_levels: Vec<String>,
     /// The open picker popup (model or thinking dropdown), if any. The
@@ -1310,6 +1319,18 @@ pub struct OrbitApp {
     /// The command that brings back messages a session's branch left out,
     /// once sent to this process (see `recover_latest_branch`).
     branch_recovery: Option<String>,
+    /// The bundled extension can move this session between branches.
+    tree_moves: bool,
+    /// The `get_entries` request filling the open session tree.
+    tree_fetch_id: Option<String>,
+    /// The rows that tree shows.
+    tree_turns: Vec<crate::session_tree::TreeTurn>,
+    tree_move: Option<session_tree_ui::TreeMove>,
+    /// The session the next new task continues from.
+    new_task_parent: Option<PathBuf>,
+    /// The command the user typed with `!`, while pi runs it.
+    shell: shell_run::ShellState,
+    html_export: Option<html_export::HtmlExport>,
     /// The title command in flight, with the draft it may update.
     title_generation: Option<TitleGeneration>,
     /// When the last session rename committed, for the brief check beside the
@@ -1430,9 +1451,6 @@ pub struct OrbitApp {
     /// store is shown as unavailable, never as "no accounts".
     account_store_healthy: bool,
     account_clone_pending: bool,
-    /// A profile switch is waiting on the credential-routing gate. No command
-    /// may reach a process spawned for the previous selection meanwhile.
-    account_switching: bool,
     /// The active access mode. Persisted to `~/.orbit-pi/access.json`, which
     /// the guard extension reads fresh on every tool call.
     access_mode: AccessMode,
@@ -2937,6 +2955,7 @@ impl OrbitApp {
             abort_sent_at: None,
             prompt_in_flight: None,
             toasts: toast::Toasts::new(),
+            status_voice: Default::default(),
             pending_follow_up: None,
             pending_agent_error: None,
             session_name_input,
@@ -2969,6 +2988,8 @@ impl OrbitApp {
             removed: 0,
             focus: cx.focus_handle(),
             available_models: Vec::new(),
+            request_caps: HashMap::new(),
+            oversize_warned: None,
             available_thinking_levels: Vec::new(),
             model_selector: None,
             chip_top: Default::default(),
@@ -3233,6 +3254,13 @@ impl OrbitApp {
             pending_session_branch: None,
             session_branch_ready: false,
             branch_recovery: None,
+            tree_moves: false,
+            tree_fetch_id: None,
+            tree_turns: Vec::new(),
+            tree_move: None,
+            new_task_parent: None,
+            shell: Default::default(),
+            html_export: None,
             title_generation: None,
             rename_saved_at: None,
             quota_popup_open: false,
@@ -3286,7 +3314,6 @@ impl OrbitApp {
             account_profile_map: std::collections::BTreeMap::new(),
             account_store_healthy: true,
             account_clone_pending: false,
-            account_switching: false,
             access_mode,
             permission_rules: crate::permissions::Rules::load(),
             computer_permissions: None,
@@ -5359,6 +5386,9 @@ mod skills_ui;
 mod subagents_ui;
 mod toast_ui;
 mod transcript_export;
+mod html_export;
+mod session_tree_ui;
+mod shell_run;
 mod updater_ui;
 mod view;
 mod worktrees;
@@ -5415,6 +5445,8 @@ mod new_task_panels_tests;
 mod new_task_reconnect_tests;
 #[cfg(test)]
 mod perf_sampler_tests;
+#[cfg(debug_assertions)]
+pub(crate) mod perf_script;
 #[cfg(test)]
 mod permissions_ui_tests;
 #[cfg(test)]
@@ -5481,6 +5513,8 @@ mod stale_error_tests;
 mod steering_mode_tests;
 #[cfg(test)]
 mod stop_escalation_tests;
+#[cfg(test)]
+mod a11y_tests;
 #[cfg(test)]
 mod switch_tests;
 #[cfg(test)]

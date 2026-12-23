@@ -88,7 +88,7 @@ impl OrbitApp {
         }
         let current = trust_key(&self.workspace_dir(), self.remote.as_ref());
         if current == prompt.key {
-            if self.busy || self.is_compacting {
+            if self.has_live_work() || self.is_compacting {
                 self.project_trust_apply_pending = Some(prompt.key.clone());
                 self.toast_info(tr!("trust.deferred"));
             } else {
@@ -139,7 +139,7 @@ impl OrbitApp {
         let Some(key) = self.project_trust_apply_pending.clone() else {
             return;
         };
-        if self.busy || self.is_compacting {
+        if self.has_live_work() || self.is_compacting {
             return;
         }
         self.project_trust_apply_pending = None;
@@ -186,7 +186,7 @@ impl OrbitApp {
                     this.update(cx, |app, cx| app.confirm_project_trust(cx))
                 })
             });
-        let card = modal_card(&theme)
+        let card = modal_card(&theme, tr!("trust.title"))
             .debug_selector(|| "project-trust-dialog".to_string())
             .modal_width(px(500.))
             .child(modal_header(&theme, tr!("trust.title"), None))

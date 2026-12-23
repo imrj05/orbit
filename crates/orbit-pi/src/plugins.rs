@@ -616,7 +616,7 @@ fn is_git_revision(value: &str) -> bool {
 }
 
 fn probe_path() -> std::ffi::OsString {
-    let pi_bin = orbit_rpc::pi_binary();
+    let pi_bin = crate::platform::pi_binary();
     orbit_rpc::augmented_path(Path::new(&pi_bin).parent())
 }
 
@@ -911,7 +911,7 @@ fn read_version(install_path: &Path) -> Option<String> {
 /// Run `pi <args>` from `workspace`, returning stdout on success. Mirrors the
 /// commit-message runner: blocking, so call it on the background executor.
 fn run_pi(args: &[String], workspace: &Path) -> Result<String, String> {
-    let bin = orbit_rpc::pi_binary();
+    let bin = crate::platform::pi_binary();
     let mut command = Command::new(&bin);
     command
         .args(run_pi_args(args))

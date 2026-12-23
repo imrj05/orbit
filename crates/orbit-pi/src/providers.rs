@@ -439,7 +439,7 @@ pub(crate) fn builtin_catalog_counts() -> &'static HashMap<String, usize> {
 /// install tree of the resolved `pi` binary. Works for npm/yarn/pnpm layouts
 /// because the walk checks every ancestor's `node_modules`.
 fn pi_ai_data_dir() -> Option<PathBuf> {
-    let canonical = std::fs::canonicalize(orbit_rpc::pi_binary()).ok()?;
+    let canonical = std::fs::canonicalize(crate::platform::pi_binary()).ok()?;
     for ancestor in canonical.ancestors() {
         let candidate = ancestor
             .join("node_modules")

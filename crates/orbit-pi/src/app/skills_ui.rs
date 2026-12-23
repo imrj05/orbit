@@ -405,7 +405,7 @@ impl OrbitApp {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .child(div().w_full().max_w(px(760.)).child(
+                .child(div().w_full().max_w(px(super::settings::SETTINGS_MAX_W)).child(
                     crate::transcript_view::render_markdown_document(body, 0, 0, theme),
                 ))
                 .into_any_element(),
@@ -437,7 +437,7 @@ impl OrbitApp {
             .child(header)
             .child(
                 div()
-                    .max_w(px(760.))
+                    .max_w(px(super::settings::SETTINGS_MAX_W))
                     .text_size(TextSize::Small.px(&theme))
                     .text_color(description_color)
                     .child(description),
@@ -506,7 +506,7 @@ impl OrbitApp {
         // One switch per skill: the id keys the transition, so two rows sharing
         // one id would share a knob.
         let id = format!("skill-toggle-{}", skill.file.display());
-        switch(id, skill.enabled, &theme, move |_, cx| {
+        switch(id, skill.name.clone(), skill.enabled, &theme, move |_, cx| {
             this.update(cx, |app, cx| {
                 app.apply_skill_action(SkillAction::Toggle, cx)
             });

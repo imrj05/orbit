@@ -100,23 +100,6 @@ test("select remains automatic and secret prompts fail closed", async () => {
   assert.ok(!h.events.some((event) => event.type === "auth_login_prompt"));
 });
 
-test("selected empty profile status ignores ambient/stale state; committed logout sync errors are reconciled", async (t) => {
-  const previous = process.env.ORBIT_AUTH_PROFILE_ROUTES;
-  process.env.ORBIT_AUTH_PROFILE_ROUTES = '{"example":"/synthetic/auth.json"}';
-  t.after(() => {
-    if (previous === undefined) delete process.env.ORBIT_AUTH_PROFILE_ROUTES;
-    else process.env.ORBIT_AUTH_PROFILE_ROUTES = previous;
-  });
-  const h = harness(async () => {});
-  const status = await h.send("auth.status", { provider: "example" });
-  assert.equal(status.data.authenticated, false);
-  assert.equal(status.data.credential, "none");
-  h.runtime.logout = async () => { throw Object.assign(new Error("committed, sync failed"), { providerId: "example", operation: "logout" }); };
-  assert.equal((await h.send("auth.logout", { provider: "example" })).success, true);
-  h.runtime.listCredentials = async () => [{ providerId: "example", type: "oauth" }];
-  await assert.rejects(h.send("auth.logout", { provider: "example" }), /committed/);
-});
-
 test("API key writes use the locked runtime credential path and never echo keys or failures", async () => {
   const h = harness(async () => {});
   const calls = [];

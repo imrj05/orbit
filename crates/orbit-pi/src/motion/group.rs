@@ -190,6 +190,10 @@ impl<E: Element + Styled + InteractiveElement> Element for GroupFade<E> {
         self.element.a11y_role()
     }
 
+    fn a11y_role_is_implied(&self) -> bool {
+        self.element.a11y_role_is_implied()
+    }
+
     fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
         self.element.write_a11y_info(node);
     }

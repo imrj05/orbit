@@ -42,6 +42,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use crate::ui::a11y::announcer;
 use crate::motion::{Lift, LiftExt};
 use crate::ui::chip::{ChipButton, ChipStyle};
 use crate::app::ModelEntry;
@@ -62,7 +63,7 @@ use crate::ui::glyph::{icon_tile, TileLook};
 use crate::ui::popover::PopoverExt;
 use crate::ui::prelude::{
     button_frame, icon, icon_dyn, picker_entry, picker_surface, provider_mark_color, PressedRamp,
-    TipExt,
+    TextTipExt, TipExt,
 };
 
 /// Model popover width — room for the search field, mode tabs, a provider
@@ -1142,7 +1143,13 @@ impl Render for ModelSelector {
             self.trigger_top.get(),
             px(metrics.row_h * MIN_POPUP_ROWS),
         );
+        let highlight = match rows.get(self.highlighted) {
+            Some(Row::Level { level, .. }) => thinking_display(level),
+            Some(Row::Model { model_ix, .. }) => self.models[*model_ix].name.clone(),
+            Some(Row::Header { .. }) | None => String::new(),
+        };
         picker_surface(div(), &theme)
+            .child(announcer("picker-highlight", highlight))
             .debug_selector(|| "picker-surface".to_string())
             .w(px(width))
             .when_some(max_h, |surface, max_h| surface.max_h(max_h))
@@ -1762,7 +1769,7 @@ fn render_row(
                     TileLook::Raised,
                     &theme,
                 ))
-                .child(div().flex_1().min_w_0().tip(details).child(label_column(
+                .child(div().flex_1().min_w_0().text_tip(details).child(label_column(
                     name,
                     context,
                     selected,

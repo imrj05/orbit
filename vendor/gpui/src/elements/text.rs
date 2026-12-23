@@ -273,9 +273,10 @@ impl Element for &'static str {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         text_layout: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
+        window.report_text_to_a11y(self, bounds);
         text_layout.prepaint(bounds, self)
     }
 
@@ -339,9 +340,10 @@ impl Element for SharedString {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         text_layout: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
+        window.report_text_to_a11y(self.as_ref(), bounds);
         text_layout.prepaint(bounds, self.as_ref())
     }
 
@@ -565,9 +567,10 @@ impl Element for StyledText {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
+        window.report_text_to_a11y(&self.text, bounds);
         self.layout.prepaint(bounds, &self.text)
     }
 

@@ -39,6 +39,10 @@ export const BRANCH_ENTRY_TYPE = "orbit:branch";
 /** Offered only for a session with hidden messages; Orbit runs it on open. */
 export const SHOW_LATEST_COMMAND = "orbit-show-latest";
 
+/** Moves the open session to the entry given as its argument. pi's RPC has no
+ *  command for that, so Orbit's session tree sends this one. */
+export const GO_TO_COMMAND = "orbit-go-to";
+
 /** Idle refresh cadence. Quota windows move slowly; endpoints rate-limit. */
 const REFRESH_INTERVAL_MS = 5 * 60_000;
 
@@ -314,6 +318,18 @@ export default async function activate(pi) {
       },
     });
   }
+
+  pi.registerCommand(GO_TO_COMMAND, {
+    description: "Continue this session from another message",
+    handler: async (args, commandCtx) => {
+      const id = args.trim();
+      if (!id || !commandCtx.isIdle()) return;
+      // `session_tree` records the move, so the next open starts here too.
+      await commandCtx.navigateTree(id);
+      lastFingerprint = "";
+      inflight = snapshot();
+    },
+  });
 
   pi.on("session_start", async (event, eventCtx) => {
     ctx = eventCtx;

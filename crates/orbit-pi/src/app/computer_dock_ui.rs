@@ -946,7 +946,7 @@ impl OrbitApp {
                         .child(self.computer_view_detail()),
                 ),
         };
-        let card = crate::ui::dialog::modal_card(&theme)
+        let card = crate::ui::dialog::modal_card(&theme, tr!("computer_dock.title"))
             .debug_selector(|| "computer-enlarged".to_string())
             .size_full()
             .child(header)

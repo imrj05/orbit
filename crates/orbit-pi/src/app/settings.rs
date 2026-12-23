@@ -99,8 +99,9 @@ const PLUGIN_REFRESH_FEEDBACK: Duration = Duration::from_millis(650);
 /// plus `popover::MENU_OFFSET`, so the two must move together.
 const SELECT_CHIP_SIZE: ButtonSize = ButtonSize::Large;
 
-/// Widest a Settings page's column gets.
-const SETTINGS_MAX_W: f32 = 768.;
+/// Widest a Settings page's column gets, the Skills and Subagents detail panes
+/// included.
+pub(super) const SETTINGS_MAX_W: f32 = 1040.;
 /// The nav column's width.
 const SETTINGS_NAV_W: f32 = 248.;
 
@@ -879,7 +880,8 @@ impl OrbitApp {
                                     // "Remote ho:" beside one). The page
                                     // header carries Experimental and its note.
                                     let row = crate::ui::tab::NavigationItem::new(
-                                        row,
+                                        row.role(gpui::Role::Tab)
+                                            .aria_label(crate::i18n::translate(label_key)),
                                         name,
                                         theme,
                                         Hover::wash(&theme),
@@ -1305,13 +1307,7 @@ impl OrbitApp {
                     .text_size(TextSize::Default.px(&theme))
                     .text_color(theme.text_muted)
                     .line_clamp(1)
-                    .tooltip({
-                        let subtitle = subtitle.clone();
-                        move |_, cx| {
-                            cx.new(|_| crate::ui::tooltip::Tooltip::new(subtitle.clone()))
-                                .into()
-                        }
-                    })
+                    .tip(subtitle.clone())
                     .child(subtitle),
             )
             // What "Experimental" means here, said once on the page itself.
@@ -1969,6 +1965,7 @@ impl OrbitApp {
             let toggle_enabled = package.enabled;
             actions = actions.child(switch(
                 format!("plugin-toggle-{scope}-{source}"),
+                package.name.clone(),
                 package.enabled,
                 &theme,
                 move |_, cx| {
@@ -2485,7 +2482,10 @@ impl OrbitApp {
         // name, then the provider before its accounts.
         let base_name = |view: &ProviderView| -> String {
             match crate::provider_accounts::split_alias(&view.id) {
-                Some((base, _)) => providers::provider_display_name(base).to_lowercase(),
+                Some((base, _)) => self
+                    .custom_provider_name(base)
+                    .unwrap_or_else(|| providers::provider_display_name(base))
+                    .to_lowercase(),
                 None => view.name.to_lowercase(),
             }
         };
@@ -2748,8 +2748,8 @@ impl OrbitApp {
             .cloned();
         ProviderView {
             id: id.to_string(),
-            name: custom
-                .and_then(|provider| provider.name.clone())
+            name: self
+                .custom_provider_name(id)
                 .or(name)
                 .unwrap_or_else(|| providers::provider_display_name(id)),
             active: live_count > 0,
@@ -3476,21 +3476,24 @@ impl OrbitApp {
         if auth_section.is_none() {
             // Every provider keeps the way into its editor — a built-in with
             // no models.json entry included (#131). "Configure" promises an
-            // override; "Models" promises the ids/endpoint list.
-            bar.push(self.provider_button(
-                format!("provider-configure-{}", view.id),
-                &if view.custom {
-                    tr!("settings.configure")
-                } else {
-                    tr!("settings.models")
-                },
-                ButtonVariant::Secondary,
-                theme,
-                this.clone(),
-                ProviderAction::Configure {
-                    id: view.id.clone(),
-                },
-            ));
+            // override; "Models" promises the ids/endpoint list. An account
+            // has neither: it follows its provider's entry.
+            if crate::provider_accounts::split_alias(&view.id).is_none() {
+                bar.push(self.provider_button(
+                    format!("provider-configure-{}", view.id),
+                    &if view.custom {
+                        tr!("settings.configure")
+                    } else {
+                        tr!("settings.models")
+                    },
+                    ButtonVariant::Secondary,
+                    theme,
+                    this.clone(),
+                    ProviderAction::Configure {
+                        id: view.id.clone(),
+                    },
+                ));
+            }
             if has_usage {
                 bar.push(self.provider_button(
                     format!("provider-usage-{}", view.id),
@@ -3538,6 +3541,22 @@ impl OrbitApp {
                     },
                 ));
             }
+            // Accounts are removed from their provider's row. Once that
+            // provider is gone, this is the only place left to do it.
+            if let Some(profile) = self.orphaned_account(&view.id) {
+                bar.push(self.provider_button(
+                    format!("provider-account-remove-orphan-{}", profile.id),
+                    &tr!("settings.remove"),
+                    ButtonVariant::QuietDestructive,
+                    theme,
+                    this.clone(),
+                    ProviderAction::RemoveAccount {
+                        id: profile.id.clone(),
+                        label: profile.label.clone(),
+                        alias: profile.alias.clone(),
+                    },
+                ));
+            }
         }
 
         // ── head ──
@@ -3545,12 +3564,18 @@ impl OrbitApp {
         // (`view.active` only means pi serves models for it, which is true of
         // every provider with a list here), while a filter narrowed the list,
         // and while a sign-in runs.
-        let open = self
-            .provider_models_open
-            .get(&view.id)
-            .copied()
-            .unwrap_or(narrowed || view.id == self.model_provider)
-            || auth_section.is_some();
+        // An account that is not signed in has nothing to open yet.
+        let has_panel = !bar.is_empty()
+            || !models.is_empty()
+            || auth_section.is_some()
+            || crate::provider_accounts::split_alias(&view.id).is_none();
+        let open = has_panel
+            && (self
+                .provider_models_open
+                .get(&view.id)
+                .copied()
+                .unwrap_or(narrowed || view.id == self.model_provider)
+                || auth_section.is_some());
 
         let mut trailing = div()
             .flex_none()
@@ -3565,13 +3590,15 @@ impl OrbitApp {
                     .child(crate::ui::text::number(gpui::SharedString::from(format!("models-{}", view.id)), tr!("settings.n_models", count = models.len()))),
             );
         }
-        trailing = trailing.children(cta).child(disclosure_chevron(
-            format!("provider-row-chevron-{}", view.id),
-            open,
-            IconSize::Medium.px(&theme),
-            theme.text_muted,
-            &theme,
-        ));
+        trailing = trailing.children(cta).when(has_panel, |trailing| {
+            trailing.child(disclosure_chevron(
+                format!("provider-row-chevron-{}", view.id),
+                open,
+                IconSize::Medium.px(&theme),
+                theme.text_muted,
+                &theme,
+            ))
+        });
 
         let head_id = format!("provider-models-toggle-{}", view.id);
         let head = div()
@@ -3583,19 +3610,21 @@ impl OrbitApp {
             .flex()
             .items_center()
             .gap(DynamicSpacing::Base16.px(&theme))
-            .cursor_pointer()
-            .tip(if open {
-                tr!("settings.hide_provider_details")
-            } else {
-                tr!("settings.show_provider_details")
-            })
-            .on_mouse_up(MouseButton::Left, {
-                let this = this.clone();
-                let id = view.id.clone();
-                move |_, _, cx| {
-                    let id = id.clone();
-                    this.update(cx, |app, cx| app.toggle_provider_models(id, open, cx));
-                }
+            .when(has_panel, |head| {
+                head.cursor_pointer()
+                    .tip(if open {
+                        tr!("settings.hide_provider_details")
+                    } else {
+                        tr!("settings.show_provider_details")
+                    })
+                    .on_mouse_up(MouseButton::Left, {
+                        let this = this.clone();
+                        let id = view.id.clone();
+                        move |_, _, cx| {
+                            let id = id.clone();
+                            this.update(cx, |app, cx| app.toggle_provider_models(id, open, cx));
+                        }
+                    })
             })
             .child(identity)
             .child(trailing);
@@ -4068,7 +4097,7 @@ impl OrbitApp {
                     .child(tr!("settings.close")),
             );
 
-        let card = modal_card(&theme)
+        let card = modal_card(&theme, tr!("settings.usage_for", name = view.name))
             .modal_width(px(460.))
             .max_h(relative(1.))
             .on_action(cx.listener(Self::provider_editor_cancel))
@@ -4213,7 +4242,7 @@ impl OrbitApp {
             ProviderAction::SaveKey,
         );
 
-        let card = modal_card(&theme)
+        let card = modal_card(&theme, tr!("settings.api_key_for", name = editor.provider_name))
             .debug_selector(|| "provider-key-card".to_string())
             .modal_width(px(460.))
             .max_h(relative(1.))
@@ -4441,7 +4470,11 @@ impl OrbitApp {
                 |body| body.child(self.provider_fetch_button(editor.fetching, theme, this.clone())),
             );
 
-        let mut card = modal_card(&theme)
+        let mut card = modal_card(&theme, if editing {
+                    tr!("settings.configure_provider")
+                } else {
+                    tr!("settings.add_provider")
+                })
             .modal_width(px(520.))
             .max_h(relative(1.))
             .on_action(cx.listener(Self::provider_editor_cancel))
@@ -4799,6 +4832,7 @@ impl OrbitApp {
                 None,
                 Some(self.settings_toggle(
                     "notification-desktop-toggle",
+                    tr!("settings.desktop_notifications"),
                     self.notification_prefs.desktop,
                     theme,
                     this.clone(),
@@ -4814,6 +4848,7 @@ impl OrbitApp {
                 None,
                 Some(self.settings_toggle(
                     "notification-toasts-toggle",
+                    tr!("settings.in_app_toasts"),
                     self.notification_prefs.toasts,
                     theme,
                     this.clone(),
@@ -4829,6 +4864,7 @@ impl OrbitApp {
                 None,
                 Some(self.settings_toggle(
                     "notification-sound-toggle",
+                    tr!("settings.notification_sound"),
                     self.notification_prefs.sound,
                     theme,
                     this.clone(),
@@ -4895,6 +4931,7 @@ impl OrbitApp {
                 None,
                 Some(self.settings_toggle(
                     "menubar-title-toggle",
+                    tr!("settings.menu_bar_usage"),
                     prefs.show_title,
                     theme,
                     this.clone(),
@@ -4940,6 +4977,7 @@ impl OrbitApp {
             None,
             Some(self.settings_toggle(
                 "usage-alerts-toggle",
+                tr!("settings.usage_alerts"),
                 prefs.alerts,
                 theme,
                 this.clone(),
@@ -5091,6 +5129,7 @@ impl OrbitApp {
             None,
             Some(self.settings_toggle(
                 "export-work-toggle",
+                tr!("settings.include_reasoning_and_tools"),
                 self.export_prefs.include_thinking_and_tools,
                 theme,
                 this,
@@ -5260,7 +5299,7 @@ impl OrbitApp {
             &tr!("settings.binary"),
             None,
             None,
-            Some(runtime_path(theme, orbit_rpc::pi_binary())),
+            Some(runtime_path(theme, crate::platform::pi_binary())),
         ));
         process.push(self.setting_row(
             theme,
@@ -5293,6 +5332,7 @@ impl OrbitApp {
             package_root.as_deref(),
             Some(self.settings_toggle(
                 "rpc-patches-toggle",
+                "RPC patches",
                 self.rpc_patches.enabled,
                 theme,
                 this.clone(),
@@ -5453,6 +5493,7 @@ impl OrbitApp {
                 None,
                 Some(self.settings_toggle(
                     "spell-check-toggle",
+                    tr!("settings.check_spelling"),
                     theme.ui.spell_check,
                     theme,
                     this.clone(),
@@ -5496,6 +5537,7 @@ impl OrbitApp {
                 None,
                 Some(self.settings_toggle(
                     "auto-compaction-toggle",
+                    tr!("settings.auto_compaction"),
                     self.auto_compaction,
                     theme,
                     this.clone(),
@@ -5511,6 +5553,7 @@ impl OrbitApp {
                 None,
                 Some(self.settings_toggle(
                     "auto-retry-toggle",
+                    tr!("settings.auto_retry"),
                     self.auto_retry,
                     theme,
                     this.clone(),
@@ -5581,6 +5624,7 @@ impl OrbitApp {
                     None,
                     Some(self.settings_toggle(
                         "auto-title-toggle",
+                        tr!("settings.auto_session_titles"),
                         self.auto_title.enabled,
                         theme,
                         this.clone(),
@@ -5610,6 +5654,7 @@ impl OrbitApp {
                     None,
                     Some(self.settings_toggle(
                         "suggestions-toggle",
+                        tr!("settings.follow_up_suggestions"),
                         self.suggestions.enabled,
                         theme,
                         this.clone(),
@@ -6050,12 +6095,13 @@ impl OrbitApp {
     pub(super) fn settings_toggle(
         &self,
         id: &'static str,
+        name: impl Into<SharedString>,
         on: bool,
         theme: Theme,
         this: Entity<OrbitApp>,
         action: fn(&mut OrbitApp, &mut Context<OrbitApp>),
     ) -> AnyElement {
-        switch(id, on, &theme, move |_, cx| {
+        switch(id, name, on, &theme, move |_, cx| {
             this.update(cx, action);
         })
     }
@@ -6079,6 +6125,7 @@ impl OrbitApp {
                         None,
                         Some(self.settings_toggle(
                             "session-retention-toggle",
+                            tr!("settings.session_retention_enabled"),
                             self.retention.enabled,
                             theme,
                             this.clone(),
@@ -6120,6 +6167,7 @@ impl OrbitApp {
                     None,
                     Some(self.settings_toggle(
                         "github-checks-toggle",
+                        tr!("settings.github_checks"),
                         self.git_activity_store.github_checks,
                         theme,
                         this.clone(),
@@ -7147,6 +7195,7 @@ impl OrbitApp {
             None,
             Some(self.settings_toggle(
                 "wallpaper-bottom-fade",
+                tr!("wallpaper.bottom_fade"),
                 settings.bottom_fade,
                 theme,
                 this.clone(),
@@ -7165,6 +7214,7 @@ impl OrbitApp {
                 None,
                 Some(self.settings_toggle(
                     "wallpaper-glass",
+                    tr!("wallpaper.glass"),
                     settings.glass,
                     theme,
                     this.clone(),
@@ -7179,6 +7229,7 @@ impl OrbitApp {
             None,
             Some(self.settings_toggle(
                 "wallpaper-accent",
+                tr!("wallpaper.derive_accent"),
                 settings.derive_accent,
                 theme,
                 this,
@@ -7389,6 +7440,7 @@ impl OrbitApp {
                 None,
                 Some(self.settings_toggle(
                     "wallpaper-glass",
+                    tr!("wallpaper.glass"),
                     settings.glass,
                     theme,
                     this,
@@ -7965,6 +8017,7 @@ impl OrbitApp {
     pub(super) fn sidebar_toggle(&self, theme: Theme, this: Entity<OrbitApp>) -> AnyElement {
         switch(
             "settings-sidebar-toggle",
+            tr!("settings.show_sidebar"),
             self.sidebar_visible,
             &theme,
             move |window, cx| {
@@ -9412,11 +9465,7 @@ impl OrbitApp {
     /// credential load) where the result gates the next step.
     pub(super) fn reload_custom_providers(&mut self, cx: &mut Context<Self>) {
         let custom = providers::read_custom();
-        let auth = super::auth_prompt::overlay_account_auth(
-            providers::read_auth(),
-            self.selected_auth_paths(),
-        );
-        self.apply_provider_reads(custom, auth);
+        self.apply_provider_reads(custom, providers::read_auth());
         self.ensure_provider_metadata(cx);
         self.refresh_account_map();
         cx.notify();
@@ -9429,23 +9478,12 @@ impl OrbitApp {
         // Idempotent, already off-thread; kick it now so a first visit still
         // has metadata as soon as it arrives.
         self.ensure_provider_metadata(cx);
-        let selection = self.provider_accounts.selection();
-        let paths = self.selected_auth_paths();
         cx.spawn(async move |this, cx| {
             let (custom, auth) = cx
                 .background_executor()
-                .spawn(async move {
-                    (
-                        providers::read_custom(),
-                        super::auth_prompt::overlay_account_auth(providers::read_auth(), paths),
-                    )
-                })
+                .spawn(async { (providers::read_custom(), providers::read_auth()) })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                // A slow read from the previous account must never repaint the new one.
-                if app.provider_accounts.selection() != selection {
-                    return;
-                }
                 app.apply_provider_reads(custom, auth);
                 app.refresh_account_map();
                 cx.notify();
@@ -9506,11 +9544,6 @@ impl OrbitApp {
     /// `auth.json` only at startup, so this is the "use it" step. Resumes the
     /// active session on the fresh process when one exists.
     pub(super) fn provider_apply_credentials(&mut self, cx: &mut Context<Self>) {
-        if self.account_switching {
-            self.toast_warning(tr!("accounts.switch_in_progress"));
-            cx.notify();
-            return;
-        }
         // A fork owns the process until its reply lands; restarting now would
         // lose the branch and the answer that moves Orbit onto it.
         if self.rewind_transition_pending(cx) {
@@ -9595,29 +9628,11 @@ impl OrbitApp {
         let id = editor.provider_id.clone();
         let name = editor.provider_name.clone();
         let key = editor.key.read(cx).text();
-        if let Err(error) = self.account_auth_path(&id) {
+        if let Err(error) = self.require_local_accounts() {
             if let Some(editor) = self.provider_key_editor.as_mut() {
                 editor.error = Some(error.to_string());
             }
             cx.notify();
-            return;
-        }
-        if self.selected_account_id(&id).is_some() {
-            if self.auth.support() != AuthSupport::Supported || self.client.is_none() {
-                if let Some(editor) = self.provider_key_editor.as_mut() {
-                    editor.error = Some(tr!("accounts.rpc_required"));
-                }
-                cx.notify();
-                return;
-            }
-            if key.trim().is_empty() {
-                if let Some(editor) = self.provider_key_editor.as_mut() {
-                    editor.error = Some(tr!("providers.api_key_required"));
-                }
-                cx.notify();
-                return;
-            }
-            self.save_profile_api_key(id, name, key, cx);
             return;
         }
         let result = providers::write_api_key(&id, &key);
@@ -9645,12 +9660,6 @@ impl OrbitApp {
         name: String,
         cx: &mut Context<Self>,
     ) {
-        // A Terminal `pi /login` would write Default, not the selected profile.
-        if self.selected_account_id(&id).is_some() {
-            self.toast_warning(tr!("accounts.rpc_required"));
-            cx.notify();
-            return;
-        }
         // The id reaches a shell script; only builtin ids are ever passed, but
         // validate anyway so a hand-edited file can never inject a command.
         if !id
@@ -9685,21 +9694,9 @@ impl OrbitApp {
     /// removes it live; otherwise fall back to dropping the auth.json entry
     /// (env credentials are outside Orbit's reach and left alone).
     pub(super) fn provider_sign_out(&mut self, id: String, cx: &mut Context<Self>) {
-        if let Err(error) = self.account_auth_path(&id) {
+        if let Err(error) = self.require_local_accounts() {
             self.provider_auth_error = Some(error.to_string());
             cx.notify();
-            return;
-        }
-        if self.selected_account_id(&id).is_some()
-            && (self.auth.support() != AuthSupport::Supported || self.client.is_none())
-        {
-            // Never delete Default as a fallback for a selected profile.
-            self.provider_auth_error = Some(tr!("accounts.rpc_required"));
-            cx.notify();
-            return;
-        }
-        if self.selected_account_id(&id).is_some() {
-            self.sign_out_profile(id, cx);
             return;
         }
         if self.auth.support() == AuthSupport::Supported {
@@ -10025,6 +10022,7 @@ impl OrbitApp {
                 self.reload_custom_providers(cx);
                 self.refresh_catalogs();
                 self.toast_success(tr!("settings.provider_saved", id = id));
+                self.custom_accounts_reload(&id, cx);
             }
             Err(err) => {
                 if let Some(editor) = self.provider_editor.as_mut() {
@@ -10042,6 +10040,7 @@ impl OrbitApp {
                 self.reload_custom_providers(cx);
                 self.refresh_catalogs();
                 self.toast_info(tr!("settings.provider_removed", id = id));
+                self.custom_accounts_reload(&id, cx);
             }
             Err(err) => {
                 self.custom_providers_error = Some(err);

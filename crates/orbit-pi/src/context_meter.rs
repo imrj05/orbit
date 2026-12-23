@@ -746,6 +746,8 @@ pub fn context_control<V: 'static>(
     // ring box so it still opens above the meter, not the label.
     div()
         .id("context-meter")
+        .aria_label(tr!("context_meter.context_usage"))
+        .when_some(percent.clone(), |el, percent| el.aria_value(percent))
         .flex()
         .items_center()
         .gap(DynamicSpacing::Base06.px(&theme))

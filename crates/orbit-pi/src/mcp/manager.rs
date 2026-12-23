@@ -561,7 +561,7 @@ pub(crate) fn probe_with_agent_dir(
 /// own project-trust rule to `.pi/mcp.json`; Orbit's trust decision only picks
 /// which secrets the caller passes in `env`.
 fn pi_mcp_command(args: &[&str], workspace: &Path, env: &[(String, String)]) -> Command {
-    let bin = orbit_rpc::pi_binary();
+    let bin = crate::platform::pi_binary();
     let mut command = Command::new(&bin);
     command
         .args(args)

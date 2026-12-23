@@ -114,10 +114,10 @@ impl OrbitApp {
     /// sending the command into a stdin nobody reads (issue #30).
     pub(super) fn can_reuse_session(&self) -> bool {
         !self.is_running()
+            && !self.shell.is_running()
             && !self.account_clone_pending
             && self.runtime_is_live()
             && self.remote.is_none()
-            && self.provider_accounts.uses_defaults()
     }
 
     pub(super) fn submit(&mut self, text: String, cx: &mut Context<Self>) {
@@ -157,7 +157,7 @@ impl OrbitApp {
             return;
         }
         let text = self.input.read(cx).text();
-        self.submit_as(text, mode, cx);
+        self.submit_typed(text, mode, cx);
     }
 
     /// Fold collapsed pastes back into the prompt text. The typed text leads;
@@ -239,6 +239,36 @@ impl OrbitApp {
         }
     }
 
+    /// Say, before the send, that this session's images outgrow what the
+    /// provider accepts: pi can only report the rejection afterwards, and
+    /// retrying never fixes it. Once per session, until it fits again.
+    fn warn_oversized_request(&mut self, attachments: &[Attachment]) {
+        let key = (self.model_provider.clone(), self.model_id.clone());
+        let Some(&cap) = self.request_caps.get(&key) else {
+            return;
+        };
+        let queued: usize = attachments.iter().map(|image| image.data.len()).sum();
+        let bytes = queued + self.transcript.history_image_bytes();
+        if bytes <= cap {
+            self.oversize_warned = None;
+            return;
+        }
+        let session = Some(self.current_session_path.clone());
+        if self.oversize_warned == session {
+            return;
+        }
+        self.oversize_warned = session;
+        self.push_toast(
+            crate::toast::ToastKind::Warning,
+            tr!("composer.oversized_title"),
+            Some(tr!(
+                "composer.oversized_body",
+                size = crate::attachments::human_bytes(bytes),
+                cap = crate::attachments::human_bytes(cap)
+            )),
+        );
+    }
+
     pub(super) fn submit_as(&mut self, text: String, mode: SendMode, cx: &mut Context<Self>) {
         // Keep the entire draft intact until pi confirms the new session.
         if self.new_task_pending() {
@@ -297,6 +327,7 @@ impl OrbitApp {
         // transcript when it is actually delivered; until then the queue bar
         // above the composer mirrors it.
         let running = self.is_running();
+        self.warn_oversized_request(&attachments);
         let (body, label) = mode.command(running, text.clone(), Self::prompt_images(&attachments));
         let Some(id) = self.send_tracked(body, label) else {
             // Keep the prompt and attachments so nothing is lost.
@@ -566,6 +597,7 @@ impl OrbitApp {
         // Fork points belong to the previous session's entries, and a picker
         // left over it would fork whatever session replaced it.
         self.rewind_picker = None;
+        self.tree_fetch_id = None;
         self.rewind_fetching = false;
         self.rewind_fetch_id = None;
         self.rewind_preselect = None;
@@ -892,7 +924,6 @@ impl OrbitApp {
             computer_access,
             #[cfg(target_os = "macos")]
             computer_dock,
-            accounts: self.provider_accounts.selection(),
             transcript,
             busy,
             execution,
@@ -904,6 +935,8 @@ impl OrbitApp {
             widgets,
             queue: self.queue.clone(),
             queue_images: std::mem::take(&mut self.queue_images),
+            shell: std::mem::take(&mut self.shell),
+            tree_moves: self.tree_moves,
             parked_at: Instant::now(),
             turns: std::mem::take(&mut self.turns),
         };
@@ -1030,7 +1063,7 @@ impl OrbitApp {
         }
         let text = self.input.read(cx).text();
         let mode = theme::get(cx).ui.composer_send_mode.opposite();
-        self.submit_as(text, mode, cx);
+        self.submit_typed(text, mode, cx);
     }
 
     pub(super) fn on_send_click(
@@ -1046,7 +1079,7 @@ impl OrbitApp {
             return;
         }
         let text = self.input.read(cx).text();
-        self.submit(text, cx);
+        self.submit_typed(text, theme::get(cx).ui.composer_send_mode, cx);
     }
 
     pub(super) fn on_abort(
@@ -1205,6 +1238,10 @@ impl OrbitApp {
         if self.input.read(cx).focus_handle(cx).is_focused(window)
             && self.dismiss_follow_up_suggestion(cx)
         {
+            return;
+        }
+        // A command the user started is the newest thing running.
+        if self.stop_shell(cx) {
             return;
         }
         // Interactive Esc: drop the pending queue first so its text can be
@@ -1472,7 +1509,7 @@ impl OrbitApp {
         if self.rewind_transition_pending(cx) {
             return;
         }
-        if self.account_clone_pending || self.new_task_pending() {
+        if self.account_clone_pending || self.new_task_pending() || self.shell_blocks(cx) {
             return;
         }
         if self.send(CommandBody::CloneSession, "clone") {
@@ -1524,11 +1561,6 @@ impl OrbitApp {
         if self.rewind_transition_pending(cx) {
             return;
         }
-        if self.account_switching {
-            self.toast_warning(tr!("accounts.switch_in_progress"));
-            cx.notify();
-            return;
-        }
         // Custom terminal surfaces cannot run offscreen; native blocking
         // requests are parked with their session and restored on return.
         self.cancel_custom_surfaces(cx);
@@ -1564,6 +1596,7 @@ impl OrbitApp {
         self.prompt_for_unknown_trust(&cwd, decision);
         let approved = decision.is_trusted();
         let launch = self.prepare_local_pi(&cwd, true, approved);
+        let parent = self.new_task_parent.take();
         // Dropping the foreground task on navigation cancels adoption, even
         // when the next task starts in the very same directory.
         self.new_task_spawn = Some(cx.spawn(async move |this, cx| {
@@ -1576,7 +1609,6 @@ impl OrbitApp {
                 if app.current_workspace.as_ref() != Some(&cwd)
                     || app.remote.is_some()
                     || app.client.is_some()
-                    || app.account_switching
                     || app.project_trust_for(&cwd).is_trusted() != approved
                 {
                     cx.notify();
@@ -1587,7 +1619,7 @@ impl OrbitApp {
                         let client = local.install(app);
                         app.adopt_client(client);
                         app.mcp_stamp = app.mcp.fingerprint_for(Some(&cwd));
-                        app.request_new_task();
+                        app.request_new_task(parent);
                         if app.client.is_some() {
                             app.refresh_catalogs();
                             app.probe_auth();
@@ -1615,14 +1647,22 @@ impl OrbitApp {
             self.swap_to_new_task_draft(cx);
             self.reset_new_task(cx);
             self.sync_review_context(cx);
-            self.request_new_task();
+            let parent = self.new_task_parent.take();
+            self.request_new_task(parent);
         }
         window.focus(&self.input.read(cx).focus_handle(cx), cx);
         cx.notify();
     }
 
-    fn request_new_task(&mut self) {
-        self.new_task_request = self.send_tracked(CommandBody::NewSession, "new_session");
+    /// `parent` is the session the task continues from, when it was asked for.
+    fn request_new_task(&mut self, parent: Option<PathBuf>) {
+        let parent_session = parent.map(|path| path.to_string_lossy().into_owned());
+        let linked = parent_session.is_some();
+        self.new_task_request =
+            self.send_tracked(CommandBody::NewSession { parent_session }, "new_session");
+        if linked && self.new_task_request.is_some() {
+            self.toast_info(tr!("session_tree.linked"));
+        }
         if self.new_task_request.is_none() {
             // Never allow the blank composer to send into the previous chat.
             self.drop_client();
@@ -1776,11 +1816,6 @@ impl OrbitApp {
         if self.rewind_transition_pending(cx) {
             return;
         }
-        if self.account_switching {
-            self.toast_warning(tr!("accounts.switch_in_progress"));
-            cx.notify();
-            return;
-        }
         self.pending_session_rename = None;
         self.pending_session_branch = None;
         self.session_branch_ready = false;
@@ -1797,28 +1832,6 @@ impl OrbitApp {
         if self.current_session_path.as_ref() == Some(&session.path) {
             return;
         }
-        // Resolve and freeze the target binding before touching the outgoing
-        // process. A missing/corrupt account cannot silently open on Default.
-        let accounts = match self.provider_accounts.selection_for_session(&session.path) {
-            Ok(accounts) => accounts,
-            Err(error) => {
-                self.set_error_from("account_profiles", error.to_string());
-                cx.notify();
-                return;
-            }
-        };
-        if self
-            .lives
-            .get(&session.path)
-            .is_some_and(|parked| parked.accounts != accounts)
-        {
-            self.set_error_from(
-                "account_profiles",
-                "Session account selection disagrees with its parked process",
-            );
-            cx.notify();
-            return;
-        }
         self.cancel_new_task_settle();
         // Native dialogs and approvals stay pending with their own session.
         self.cancel_custom_surfaces(cx);
@@ -1826,11 +1839,6 @@ impl OrbitApp {
         // Its unsent composer text/attachments go with it, keyed to the file.
         self.save_composer_draft(cx);
         self.park_active_session();
-        if let Err(error) = self.provider_accounts.activate_session(&session.path) {
-            self.set_error_from("account_profiles", error.to_string());
-            cx.notify();
-            return;
-        }
         self.auth = AuthManager::new();
         self.quota = QuotaManager::new();
         self.provider_auth.clear();
@@ -1905,7 +1913,7 @@ impl OrbitApp {
         } else if let Some(parked) = self
             .lives
             .remove(&session.path)
-            .filter(|parked| parked.busy || parked.mcp_stamp == mcp_stamp)
+            .filter(|parked| parked.has_live_work() || parked.mcp_stamp == mcp_stamp)
         {
             // Resume a background run. The parked transcript is already up
             // to date (its events drain every tick); anything buffered in
@@ -1955,6 +1963,8 @@ impl OrbitApp {
             // restores the pending bar from the drained mirror instead.
             self.queue = parked.queue;
             self.queue_images = parked.queue_images;
+            self.shell = parked.shell;
+            self.tree_moves = parked.tree_moves;
             self.send(CommandBody::GetState, "get_state");
             self.refresh_context_stats();
             // A warm process already reported capabilities; a cheap refresh
@@ -2191,6 +2201,7 @@ impl OrbitApp {
         Some(if generating {
             // In flight: a held face behind the spinner, nothing to press.
             button
+                .tip(tr!("session.generate_title"))
                 .render(&theme)
                 .cursor_default()
                 .bg(theme.overlay)

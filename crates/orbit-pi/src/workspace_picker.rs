@@ -16,6 +16,7 @@ use gpui::{
     Subscription, Window,
 };
 
+use crate::ui::a11y::announcer;
 use crate::motion::{Lift, LiftExt};
 use crate::composer::ComposerInput;
 use crate::theme::tokens::{context_menu, picker};
@@ -505,6 +506,12 @@ impl Render for WorkspacePicker {
         let browse_highlighted = self.highlighted == rows.len();
 
         popover_picker(div(), &theme)
+            .child(announcer(
+                "workspace-highlight",
+                rows.get(self.highlighted)
+                    .map(|entry| entry.name.clone())
+                    .unwrap_or_else(|| tr!("workspace_picker.choose_folder")),
+            ))
             .debug_selector(|| "workspace-picker-popup".to_string())
             .w(px(self.width))
             .dismiss_on_outside(cx.listener(Self::on_outside_down))

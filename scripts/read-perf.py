@@ -14,7 +14,7 @@ Usage:
     python3 scripts/read-perf.py            # the default report
     python3 scripts/read-perf.py PATH       # another file
 
-The capture cannot be produced by a test: gpui 0.2.2 has no `#[gpui::bench]`, and
+The capture cannot be produced by a test: GPUI has no `#[gpui::bench]`, and
 the headless test window's `draw()` is a no-op, so frame cost only exists in the
 real app.
 """

@@ -184,7 +184,7 @@ impl OrbitApp {
         if let Some(at) = self.mcp_apply_at {
             if Instant::now() >= at {
                 self.mcp_apply_at = None;
-                if !self.busy && !self.is_compacting {
+                if !self.has_live_work() && !self.is_compacting {
                     self.mcp_apply_now(cx);
                 } else {
                     self.mcp_apply_pending = true;
@@ -302,7 +302,7 @@ impl OrbitApp {
             self.mcp_apply_at = Some(Instant::now() + MCP_APPLY_DEBOUNCE);
             return;
         }
-        if self.busy || self.is_compacting {
+        if self.has_live_work() || self.is_compacting {
             self.mcp_apply_pending = true;
             // The deferred apply must remember it was forced (sign-out).
             self.mcp_apply_forced = forced;
@@ -1487,7 +1487,7 @@ impl OrbitApp {
                     .text_size(TextSize::Small.px(&theme))
                     .text_color(theme.error)
                     .truncate()
-                    .tip(error.clone())
+                    .text_tip(error.clone())
                     .child(error.clone()),
             );
             if let Some(hint) = mcp_error_hint(error) {
@@ -1657,6 +1657,7 @@ impl OrbitApp {
                 ));
             right = right.child(actions).child(mcp_switch(
                 format!("mcp-enable-{name}"),
+                name.to_string(),
                 server.def.enabled,
                 theme,
                 this.clone(),
@@ -2478,7 +2479,7 @@ impl OrbitApp {
                     .whitespace_nowrap()
                     .text_size(TextSize::XSmall.px(&theme))
                     .text_color(theme.error)
-                    .tip(error.clone())
+                    .text_tip(error.clone())
                     .child(error.clone()),
             );
         }
@@ -2741,13 +2742,14 @@ fn mcp_chip(label: String, theme: Theme) -> AnyElement {
 /// action that can capture a server name.
 fn mcp_switch(
     id: String,
+    name: impl Into<SharedString>,
     on: bool,
     theme: Theme,
     this: Entity<OrbitApp>,
     action: impl Fn(&mut OrbitApp, &mut Context<OrbitApp>) + 'static,
 ) -> AnyElement {
     // The shared switch: focus ring, Space/Enter and the knob's motion.
-    crate::ui::switch::switch(id, on, &theme, move |_, cx| {
+    crate::ui::switch::switch(id, name, on, &theme, move |_, cx| {
         this.update(cx, |app, cx| action(app, cx));
     })
 }

@@ -75,6 +75,8 @@ use crate::theme::Tone;
 use crate::theme::{self, Theme};
 use crate::transcript_view::activity_icon;
 use crate::ui::glyph::{icon_tile, TileLook};
+use crate::ui::a11y::A11yExt;
+use crate::ui::style::control::TipExt;
 use crate::ui::prelude::{
     button_frame, context_menu_separator, empty_state_glyph, icon, icon_button_frame, icon_dyn,
     picker_entry, provider_mark_color,
@@ -83,7 +85,6 @@ use crate::ui::table::{
     cell_shell, data_table, empty_cell, status_badge, table_row, text_cell, two_line_cell, Column,
     SortState, TableHandlers, FILL_SLACK, HEADER_H, ROW_H,
 };
-use crate::ui::tooltip::Tooltip;
 
 /// Inner column width for a data surface (§58): wide enough for a full table,
 /// narrow enough that the eye does not have to travel a metre.
@@ -3342,7 +3343,7 @@ impl UsagePage {
                     theme,
                     reduced_motion,
                 )
-                .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tooltip.clone())).into())
+                .tip(tooltip)
                 .into_any_element()
             })
             .collect();
@@ -4744,8 +4745,16 @@ fn table_pager(
         let on_page = on_page.clone();
         // Bespoke: a pager step sharing the bordered square of the page
         // numbers beside it, not a toolbar icon button.
-        let frame = icon_button_frame(div(), &theme, ButtonSize::Medium)
-            .id(SharedString::from(format!("{id}-{key}")))
+        let frame = icon_button_frame(
+            div().id(SharedString::from(format!("{id}-{key}"))),
+            &theme,
+            ButtonSize::Medium,
+        )
+            .tip(if key == "prev" {
+                tr!("usage.previous")
+            } else {
+                tr!("usage.next")
+            })
             .border_1()
             .border_color(theme.hairline())
             .when(enabled, |button| {
@@ -4788,8 +4797,13 @@ fn table_pager(
                 .child("…")
                 .into_any_element(),
             // Bespoke: the current page — an inert marker in the pager (the other pages are buttons).
-            Some(page) if page == current => button_frame(div(), &theme, ButtonSize::Medium)
-                .id(SharedString::from(format!("{id}-page-{ix}")))
+            Some(page) if page == current => button_frame(
+                div().id(SharedString::from(format!("{id}-page-{ix}"))),
+                &theme,
+                ButtonSize::Medium,
+            )
+                .aria_selected(true)
+                .a11y_disabled(true)
                 .min_w(square)
                 .justify_center()
                 .border_1()

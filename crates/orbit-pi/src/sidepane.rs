@@ -2606,6 +2606,8 @@ impl SidePane {
                         .id(gpui::ElementId::Name(
                             format!("review-gap-{}-{index}-{button_index}", gap.id).into(),
                         ))
+                        .aria_label(tr!("sidepane.unmodified_lines", count = gap.count()))
+                        .aria_expanded(false)
                         .flex_1()
                         .h_full()
                         .flex()

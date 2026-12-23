@@ -301,6 +301,9 @@ impl BundledExtensions {
     /// `env` carries Orbit's MCP secret values, so Pi can expand the
     /// `${NAME}` references in `mcp.json` without the config ever holding a
     /// raw credential. It applies to this child only.
+    ///
+    /// `computer_socket` is the session's app-control relay socket
+    /// (`ComputerUseHost`); with `None` the extension registers no app tools.
     pub(crate) fn spawn(
         &self,
         workspace: &Path,
@@ -309,40 +312,17 @@ impl BundledExtensions {
         approve_project: bool,
         computer_socket: Option<&Path>,
     ) -> anyhow::Result<PiClient> {
-        let routes = crate::provider_accounts::ProviderAccounts::load().routes()?;
-        self.spawn_with_accounts(
-            workspace,
-            apply_default,
-            env,
-            &routes,
-            approve_project,
-            computer_socket,
-        )
-    }
-
-    /// Spawn using an explicit per-session credential route snapshot. An
-    /// empty object also overrides any routes inherited by the Orbit process.
-    ///
-    /// `computer_socket` is the session's app-control relay socket
-    /// (`ComputerUseHost`); with `None` the extension registers no app tools.
-    pub(crate) fn spawn_with_accounts(
-        &self,
-        workspace: &Path,
-        apply_default: bool,
-        env: &[(String, String)],
-        routes: &str,
-        approve_project: bool,
-        computer_socket: Option<&Path>,
-    ) -> anyhow::Result<PiClient> {
+        // A session switch or restart in a test must not start the developer's
+        // own pi, which would run with their real home and sign-ins. A test
+        // that needs an agent here names a scripted one in `PI_BIN`.
+        if cfg!(test) && std::env::var_os(orbit_rpc::PI_BIN_ENV).is_none() {
+            anyhow::bail!("tests do not start the installed pi");
+        }
         // A `pi update` can restore the pristine RPC bundle while Orbit is
         // running; re-check before every spawn so a session switch or Runtime
         // restart still gets custom UI, quota, and auth. The unchanged fast
         // path is a stat, so this costs nothing in the common case.
         crate::rpc_patches::apply_on_launch();
-        if routes != "{}" {
-            crate::rpc_patches::ensure_auth_profile_routing(routes, false)
-                .map_err(anyhow::Error::msg)?;
-        }
         let mut args = if apply_default {
             SessionDefault::load().cli_args()
         } else {
@@ -366,10 +346,8 @@ impl BundledExtensions {
             serde_json::to_string(&env.iter().map(|(name, _)| name).collect::<Vec<_>>())?;
         let mut env_refs: Vec<(&str, &str)> = env
             .iter()
-            .filter(|(key, _)| key != "ORBIT_AUTH_PROFILE_ROUTES")
             .map(|(key, value)| (key.as_str(), value.as_str()))
             .collect();
-        env_refs.push(("ORBIT_AUTH_PROFILE_ROUTES", routes));
         env_refs.push(("ORBIT_MCP_SECRET_NAMES", mcp_secret_names.as_str()));
         env_refs.push((
             "ORBIT_PROJECT_TRUST",
@@ -436,11 +414,8 @@ impl BundledExtensions {
             .as_deref()
             .zip(password)
             .map(|(askpass, secret)| orbit_rpc::remote::SshPassword { askpass, secret });
-        // Remote profiles are unsupported; never forward local auth paths,
-        // even when an ssh SendEnv rule would otherwise inherit them.
         // A resume carries no workflow mode: the session's own record decides.
         let mut env = vec![
-            ("ORBIT_AUTH_PROFILE_ROUTES", "{}"),
             ("ORBIT_MCP_SECRET_NAMES", "[]"),
             (
                 "ORBIT_PROJECT_TRUST",
@@ -494,7 +469,6 @@ impl BundledExtensions {
             .zip(password)
             .map(|(askpass, secret)| orbit_rpc::remote::SshPassword { askpass, secret });
         let mut env = vec![
-            ("ORBIT_AUTH_PROFILE_ROUTES", "{}"),
             ("ORBIT_MCP_SECRET_NAMES", "[]"),
             (
                 "ORBIT_PROJECT_TRUST",
@@ -1041,7 +1015,6 @@ export default function (pi) {
             extensions: &[REMOTE_EXTENSIONS[0], question],
             env: &[
                 ("ORBIT_PROJECT_TRUST", "0"),
-                ("ORBIT_AUTH_PROFILE_ROUTES", "{}"),
                 ("ORBIT_MCP_SECRET_NAMES", "[]"),
             ],
             approve_project: false,

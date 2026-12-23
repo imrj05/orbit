@@ -11,8 +11,11 @@
 use crate::motion::Lift;
 use crate::theme::tokens::InteractionState;
 use crate::theme::Theme;
+use crate::ui::a11y::split_chord;
 use crate::ui::tooltip::Tooltip;
-use gpui::{AppContext, Hsla, InteractiveElement, SharedString, Styled, px};
+use gpui::{
+    px, AppContext, Hsla, InteractiveElement, SharedString, StatefulInteractiveElement, Styled,
+};
 
 /// Opacity of an action button while the pointer is down.
 ///
@@ -31,16 +34,55 @@ pub(crate) const DISABLED_DIM: f32 = 0.64;
 /// keyboard shortcut appended (e.g. `Send (↵)`). This keeps every icon-only
 /// button's hover affordance one line at the call site instead of repeating the
 /// `Tooltip::new` closure.
-pub(crate) trait TipExt: InteractiveElement {
-    fn tip(mut self, label: impl Into<SharedString>) -> Self {
+///
+/// It is also the control's accessible name, with a trailing chord reported as
+/// its shortcut. A control that shows a label calls [`Self::labelled_tip`]
+/// instead, so a screen reader says the label first.
+pub(crate) trait TipExt: StatefulInteractiveElement + Sized {
+    fn tip(self, label: impl Into<SharedString>) -> Self {
         let label = label.into();
+        let (name, chord) = split_chord(&label);
+        let el = self.aria_label(name.to_string());
+        let el = match chord {
+            Some(chord) => el.aria_keyshortcuts(chord.to_string()),
+            None => el,
+        };
+        el.tooltip(move |_, cx| cx.new(|_| Tooltip::new(label.clone())).into())
+    }
+
+    /// A tooltip on a control named by its visible `label`: it is the
+    /// description, unless it only says the label again.
+    fn labelled_tip(self, label: impl Into<SharedString>, tip: impl Into<SharedString>) -> Self {
+        let (label, tip) = (label.into(), tip.into());
+        let (text, chord) = split_chord(&tip);
+        let el = if text.to_lowercase() == label.to_lowercase() {
+            self
+        } else {
+            self.aria_description(text.to_string())
+        };
+        let el = match chord {
+            Some(chord) => el.aria_keyshortcuts(chord.to_string()),
+            None => el,
+        };
+        el.aria_label(label)
+            .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tip.clone())).into())
+    }
+}
+
+impl<T: StatefulInteractiveElement> TipExt for T {}
+
+/// A tooltip on text that has no id, so no accessibility node of its own: the
+/// whole of a truncated value, which a screen reader already gets in full.
+pub(crate) trait TextTipExt: InteractiveElement {
+    fn text_tip(mut self, text: impl Into<SharedString>) -> Self {
+        let text = text.into();
         self.interactivity()
-            .tooltip(move |_, cx| cx.new(|_| Tooltip::new(label.clone())).into());
+            .tooltip(move |_, cx| cx.new(|_| Tooltip::new(text.clone())).into());
         self
     }
 }
 
-impl<T: InteractiveElement> TipExt for T {}
+impl<T: InteractiveElement> TextTipExt for T {}
 
 /// The interaction-state contract, applied to an element.
 ///

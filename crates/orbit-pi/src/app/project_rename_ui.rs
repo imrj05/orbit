@@ -298,7 +298,7 @@ impl OrbitApp {
         .size(ButtonSize::Large)
         .disabled(!form.save_enabled)
         .on_click(&theme, click(save));
-        let card = modal_card(&theme)
+        let card = modal_card(&theme, form.title.clone())
             .debug_selector(|| format!("{id}-card"))
             .modal_width(theme.rems(24.))
             .max_h(relative(1.))

@@ -36,6 +36,7 @@ use gpui::{
     Styled, Subscription, Window,
 };
 
+use crate::ui::a11y::announcer;
 use crate::motion::{Lift, LiftExt};
 use crate::app::SettingsSection;
 use crate::commands::{self, CommandId, CommandSpec};
@@ -174,6 +175,10 @@ pub struct PaletteSnapshot {
     pub project_panel_visible: bool,
     pub can_choose_model: bool,
     pub can_choose_thinking: bool,
+    /// The bundled extension can move between branches, and none is running.
+    pub can_open_tree: bool,
+    /// The open session is a file on this machine.
+    pub has_local_session: bool,
     /// Configured MCP servers, for the per-server rows.
     pub mcp_servers: Vec<PaletteMcpServer>,
 }
@@ -298,8 +303,12 @@ fn command_title(spec: &CommandSpec, snapshot: &PaletteSnapshot) -> String {
 /// Whether the snapshot gives a command enough state to be worth listing.
 fn command_enabled(id: CommandId, snapshot: &PaletteSnapshot) -> bool {
     match id {
-        CommandId::ChooseModel => snapshot.can_choose_model,
-        CommandId::ChooseThinking => snapshot.can_choose_thinking,
+        CommandId::ChooseModel | CommandId::CycleModel => snapshot.can_choose_model,
+        CommandId::ChooseThinking | CommandId::CycleThinking => snapshot.can_choose_thinking,
+        CommandId::OpenSessionTree => snapshot.can_open_tree,
+        CommandId::ExportSessionHtml
+        | CommandId::OpenParentSession
+        | CommandId::NewLinkedTask => snapshot.has_local_session,
         CommandId::AbortRun => snapshot.busy,
         CommandId::RenameSession
         | CommandId::PinSession
@@ -407,6 +416,12 @@ pub struct CommandPalette {
 }
 
 impl CommandPalette {
+    /// What is typed in the filter, for the scripted performance run.
+    #[cfg(debug_assertions)]
+    pub(crate) fn query(&self, cx: &gpui::App) -> String {
+        self.filter.read(cx).text()
+    }
+
     pub fn new(
         snapshot: PaletteSnapshot,
         on_open: OpenSession,
@@ -943,8 +958,14 @@ impl Render for CommandPalette {
             }
         }
 
+        let highlight = rows
+            .get(self.highlighted)
+            .map(|&row| self.items[row].label.clone())
+            .unwrap_or_else(|| tr!("command_palette.no_results"));
+
         // ── card ──
         let card = picker_surface(div(), &theme)
+            .child(announcer("palette-highlight", highlight))
             .w_full()
             .max_w(theme.ui_px(CARD_W))
             .flex_none()
@@ -1316,6 +1337,8 @@ mod tests {
             project_panel_visible: false,
             can_choose_model: false,
             can_choose_thinking: false,
+            can_open_tree: false,
+            has_local_session: false,
             mcp_servers,
         }
     }

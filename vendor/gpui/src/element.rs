@@ -115,6 +115,13 @@ pub trait Element: 'static + Sized {
         None
     }
 
+    /// Whether [`Element::a11y_role`] was inferred from a click listener rather
+    /// than set by the author. An inferred button that turns out to hold other
+    /// controls is reported as a group, so those controls stay reachable.
+    fn a11y_role_is_implied(&self) -> bool {
+        false
+    }
+
     /// Write accessibility properties to the given node.
     /// Called only when `a11y_role()` returns `Some`.
     ///
@@ -511,7 +518,7 @@ impl<E: Element> Drawable<E> {
                         self.element
                             .a11y_synthetic_children(&mut prepaint, &mut builder);
                     }
-                    window.a11y.nodes.pop();
+                    window.a11y.nodes.pop(self.element.a11y_role_is_implied());
                 }
 
                 if global_id.is_some() {

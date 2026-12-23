@@ -211,7 +211,7 @@ impl OrbitApp {
         // slot — not the session being left's. Parked before anything clears
         // `current_session_path`, so the draft keeps its own session's key.
         self.swap_to_new_task_draft(cx);
-        if self.is_running() {
+        if self.is_running() || self.shell.is_running() {
             // Blocking native requests stay pending with the parked session.
             self.cancel_custom_surfaces(cx);
             self.park_active_session();
@@ -498,7 +498,9 @@ impl OrbitApp {
                 .current_session_path
                 .as_ref()
                 .is_some_and(|path| crate::pins::contains(path)),
-            busy: running,
+            busy: running || self.shell.is_running(),
+            can_open_tree: self.can_open_tree() && !running,
+            has_local_session: self.has_local_session(),
             session_id: self.session_id.clone(),
             sidebar_visible: self.active_sidebar_visible(),
             side_panel_visible: self.sidepane.read(cx).is_open(),
@@ -638,6 +640,14 @@ impl OrbitApp {
             }
             CommandId::CloneSession => self.clone_session(cx),
             CommandId::RewindConversation => self.open_rewind_picker(window, cx),
+            CommandId::OpenSessionTree => self.open_session_tree(window, cx),
+            CommandId::OpenParentSession => self.open_parent_session(cx),
+            CommandId::NewLinkedTask => self.new_linked_task(window, cx),
+            CommandId::ExportSessionHtml => self.export_session_html(cx),
+            CommandId::CycleModel => self.on_cycle_model(&crate::CycleModel, window, cx),
+            CommandId::CycleThinking => {
+                self.on_cycle_thinking(&crate::CycleThinking, window, cx)
+            }
             CommandId::ExportVisibleTranscript => self.export_markdown(false, cx),
             CommandId::ExportVisibleTranscriptPdf => self.export_visible_pdf(cx),
             CommandId::ExportLastResponsePdf => self.export_last_response_pdf(cx),

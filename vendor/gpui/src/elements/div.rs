@@ -2012,9 +2012,27 @@ impl Element for Div {
     fn a11y_role(&self) -> Option<accesskit::Role> {
         // Nodes with `GenericContainer` should never be reported to accesskit.
         // Equivalent to an HTML div with no role.
+        //
+        // An element that listens for clicks is a control whether or not its
+        // author said so; without a node nothing could reach or press it.
         self.interactivity
             .override_role
             .filter(|role| *role != accesskit::Role::GenericContainer)
+            .or_else(|| {
+                self.a11y_role_is_implied()
+                    .then_some(accesskit::Role::Button)
+            })
+    }
+
+    fn a11y_role_is_implied(&self) -> bool {
+        // The pointing hand is how an element that acts on the press or the
+        // release says it is a control; a drag handle shows another cursor.
+        let interactivity = &self.interactivity;
+        interactivity.override_role.is_none()
+            && (!interactivity.click_listeners.is_empty()
+                || (interactivity.base_style.mouse_cursor == Some(crate::CursorStyle::PointingHand)
+                    && !(interactivity.mouse_down_listeners.is_empty()
+                        && interactivity.mouse_up_listeners.is_empty())))
     }
 
     fn write_a11y_info(&self, node: &mut accesskit::Node) {
@@ -3747,7 +3765,24 @@ impl Interactivity {
         if let Some(count) = self.aria.column_count {
             node.set_column_count(count);
         }
-        if !self.click_listeners.is_empty() {
+        // A press is simulated with mouse events, so a control that acts on the
+        // press or the release can be pressed just like one with a click
+        // listener. Only controls: a text field listens for the mouse too.
+        let presses = matches!(
+            node.role(),
+            accesskit::Role::Button
+                | accesskit::Role::CheckBox
+                | accesskit::Role::Link
+                | accesskit::Role::ListBoxOption
+                | accesskit::Role::ListItem
+                | accesskit::Role::MenuItem
+                | accesskit::Role::RadioButton
+                | accesskit::Role::Switch
+                | accesskit::Role::Tab
+                | accesskit::Role::TreeItem
+        ) && !(self.mouse_down_listeners.is_empty()
+            && self.mouse_up_listeners.is_empty());
+        if presses || !self.click_listeners.is_empty() {
             node.add_action(accesskit::Action::Click);
         }
         if self.tracked_focus_handle.is_some() || self.focusable {
@@ -4281,6 +4316,10 @@ where
 
     fn a11y_role(&self) -> Option<accesskit::Role> {
         self.element.a11y_role()
+    }
+
+    fn a11y_role_is_implied(&self) -> bool {
+        self.element.a11y_role_is_implied()
     }
 
     fn write_a11y_info(&self, node: &mut accesskit::Node) {

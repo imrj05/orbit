@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::a11y::announcer;
 use crate::ui::chip::FileChip;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::theme::tokens::{
@@ -30,6 +31,8 @@ pub(super) struct ComposerChrome {
     ready: bool,
     /// The draft holds characters, so the follow-up chips step aside.
     typed: bool,
+    /// The draft is a shell command, and whether the model would see it.
+    shell: Option<bool>,
     /// The slash/`@` menu, and what it was ranked for.
     menu_open: bool,
     menu_trigger: Option<(TriggerKind, String)>,
@@ -341,6 +344,7 @@ impl OrbitApp {
             ready: !draft.trim().is_empty() || slots > 0,
             // The follow-up chips step aside once the box holds any character.
             typed: !draft.is_empty(),
+            shell: super::shell_run::ShellCommand::parse(&draft).map(|shell| shell.excluded),
             menu_open: menu.open,
             menu_trigger: input.active_trigger().map(|t| (t.kind, t.query)),
             menu_count: menu.count,
@@ -498,8 +502,13 @@ impl OrbitApp {
         // Rows are one fixed height, so the list is exactly tall enough for
         // the `AUTOCOMPLETE_LIMIT` entries it ever shows.
         let row_h = picker::entry_height(&theme);
+        let highlight = match &entries[highlighted] {
+            AcEntry::Command { name, .. } => format!("/{name}"),
+            AcEntry::File { path } => path.clone(),
+        };
         let mut list = div()
             .id("ac-list")
+            .child(announcer("ac-highlight", highlight))
             .w_full()
             .max_h(row_h * AUTOCOMPLETE_LIMIT as f32)
             .overflow_y_scroll()
@@ -1236,6 +1245,42 @@ impl OrbitApp {
             },
             "set_model",
         );
+        cx.notify();
+    }
+
+    /// Step to pi's next model. Like the picker, only between turns.
+    pub(super) fn on_cycle_model(
+        &mut self,
+        _: &crate::CycleModel,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.available_models.is_empty()
+            || self.is_running()
+            || self.rewind_transition_pending(cx)
+        {
+            return;
+        }
+        self.default_model_armed = false;
+        self.send(CommandBody::CycleModel, "cycle_model");
+        cx.notify();
+    }
+
+    /// Step to the model's next thinking level.
+    pub(super) fn on_cycle_thinking(
+        &mut self,
+        _: &crate::CycleThinking,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_choose_thinking()
+            || self.is_running()
+            || self.rewind_transition_pending(cx)
+        {
+            return;
+        }
+        self.default_model_armed = false;
+        self.send(CommandBody::CycleThinkingLevel, "cycle_thinking_level");
         cx.notify();
     }
 

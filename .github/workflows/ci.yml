@@ -95,7 +95,7 @@ jobs:
           fi
           echo "No committed key material"
 
-  # Translation and locale-file checks, the UI layering and ownership guards,
+  # Translation and locale-file checks, the UI layering, ownership and naming guards,
   # and the extension test suites. The other design-system guards
   # (scripts/check_states.py, check_motion.py, check_hovers.py,
   # check_keyboard.py) are local tools only: the design changes often, so
@@ -114,6 +114,9 @@ jobs:
       - name: Translations cover every English key, and locale files match en.yml
         run: python3 scripts/check_i18n.py
 
+      - name: Every icon-only control has a name for screen readers
+        run: python3 scripts/check_a11y.py
+
       - name: The UI layer imports no surface
         run: python3 scripts/check_ui_layers.py
 
@@ -121,6 +124,9 @@ jobs:
         run: |
           python3 scripts/check_ui_owners.py --self-test
           python3 scripts/check_ui_owners.py
+
+      - name: Performance report arithmetic
+        run: python3 scripts/run-perf.py --self-test
 
       # The extensions are loaded with `--extension` by every Orbit session, and
       # the guard's access policy is a security boundary. Every `*.test.mjs` in

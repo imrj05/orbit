@@ -170,7 +170,7 @@ impl ConfirmPrompt {
             on_cancel,
         } = self;
 
-        let mut header = ModalHeader::new(title)
+        let mut header = ModalHeader::new(title.clone())
             .divider(false)
             .heading_selector(format!("{id}-heading"));
         if let Some(body) = body {
@@ -213,7 +213,7 @@ impl ConfirmPrompt {
                 .debug_selector(|| format!("{id}-confirm-button"))
         };
 
-        let card = modal_card(&theme)
+        let card = modal_card(&theme, title)
             .debug_selector({
                 let id = id.clone();
                 move || format!("{id}-card")

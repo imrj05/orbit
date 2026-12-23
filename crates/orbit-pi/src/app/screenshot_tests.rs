@@ -40,8 +40,8 @@ impl Render for Controls {
                     .render(theme)
                     .w(px(64.)),
             )
-            .child(switch("off", false, theme, |_, _| {}))
-            .child(switch("on", true, theme, |_, _| {}))
+            .child(switch("off", "Off", false, theme, |_, _| {}))
+            .child(switch("on", "On", true, theme, |_, _| {}))
     }
 }
 

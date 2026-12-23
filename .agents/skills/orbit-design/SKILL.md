@@ -195,11 +195,13 @@ fits. Keep text and icons legible against each actual state and palette.
 - Do not claim a control is accessible without testing the path.
 
 **Status:** the tokens and shared helpers exist. The shared switch is a tab
-stop and flips with Space or Enter (its track paints the focus ring), but it has no
-native accessible name. GPUI 0.2.2 has no
-ready-made native accessibility tree API; a platform bridge remains unverified.
-Treat screen-reader support and complete keyboard flows as requirements to
-implement and test, not as shipped features. In Explorer, an open file row uses
+stop and flips with Space or Enter (its track paints the focus ring). Shared
+components expose a role, name and state to screen readers: name an icon-only
+control with `.tip(…)`, pass a switch or dialog its name, and announce a change
+the reader cannot see with `ui::a11y::announcer`. Run
+`python3 scripts/check_a11y.py`, and check a new surface with
+`broken_controls()` in `app/a11y_tests.rs`. Treat complete keyboard flows as a
+requirement to implement and test, not as a shipped feature. In Explorer, an open file row uses
 `surface_selected`, an unselected keyboard-cursor row uses `overlay`, and a
 rename row uses `surface_active`. The tree's rows track focus without
   `focus_ring_reserved`; add it when the tree gains row-level keyboard focus.

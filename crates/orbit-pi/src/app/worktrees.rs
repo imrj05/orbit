@@ -1556,6 +1556,7 @@ impl OrbitApp {
                         None,
                         Some(self.settings_toggle(
                             "worktree-run-setup-auto",
+                            tr!("worktree.settings.run_setup_auto"),
                             self.worktree_config.run_setup_auto,
                             theme,
                             this.clone(),
@@ -1569,6 +1570,7 @@ impl OrbitApp {
                         None,
                         Some(self.settings_toggle(
                             "worktree-open-after-create",
+                            tr!("worktree.settings.open_after_create"),
                             self.worktree_config.open_after_create,
                             theme,
                             this.clone(),
@@ -2397,7 +2399,7 @@ impl OrbitApp {
     /// The shared dialog card frame.
     fn worktree_dialog_card(&self, title: String, theme: Theme, body: AnyElement) -> AnyElement {
         let theme = theme.for_floating();
-        modal_card(&theme)
+        modal_card(&theme, title.clone())
             .w(px(520.))
             .max_h(px(560.))
             .child(crate::ui::dialog::modal_header(&theme, title, None))
@@ -2763,6 +2765,7 @@ impl OrbitApp {
                 .gap(DynamicSpacing::Base08.px(&theme))
                 .child(self.settings_toggle(
                     "worktree-create-run-setup",
+                    tr!("worktree.settings.run_setup_auto"),
                     self.worktree_run_setup,
                     theme,
                     this.clone(),

@@ -559,7 +559,7 @@ itself. Every account is live in every session at once: their models sit side by
 side in the model picker, and nothing is selected per session.
 
 **Rationale:** the first version routed one account per provider per session
-through a pi patch (`contrib/pi-auth-profiles/`), so two accounts of one provider
+through a pi patch (since removed), so two accounts of one provider
 could never be used in the same session and switching restarted pi. A complete
 `Provider` registered by an extension carries the base provider's OAuth login,
 refresh and streaming unchanged (verified against pi 1.5.2: `auth.list` lists the
@@ -571,14 +571,15 @@ no restart on use.
 registers providers at startup) — at once when idle, otherwise through the
 "Restart pi" banner. Removing an account signs it out (its `auth.json` entry is
 deleted). The alias slug is fixed at creation; a rename changes only the name.
-Built-in providers only: a `models.json` custom provider can be duplicated by
-hand. Remote sessions use the host's own providers. Version-1 stores
+A `models.json` custom provider's account is registered from a copy of its
+entry without the `apiKey`: pi falls back to that key when a provider has no
+stored credential, which would run an account on the Default one's key. Remote sessions use the host's own providers. Version-1 stores
 (`provider-accounts.json` + per-profile `auth.json`) migrate on load: each
 credential is *moved* under its alias (never overwriting a live entry), the old
 folders are deleted, the per-session bindings are dropped, and the old file is
 left as an empty version-1 store so an older Orbit build still starts. The
-per-session routing plumbing remains in the spawn path but always carries an
-empty selection; removing it is a follow-up. Labels: an extra account reads
+per-session routing plumbing and its pi patch have been removed: no spawn path,
+parked session or sign-in branch knows about a selected account. Labels: an extra account reads
 `<Provider> · <name>`, and the provider's own credential reads
 `<Provider> · Default` once it has an extra account beside it (the bare id is
 pi's default credential for that provider, so it is one account among several,
@@ -1611,6 +1612,30 @@ releases its loading state, even when no title is produced.
 window to a new task (which parks it), then drops the parked process before
 removing the file. The session menu's **Branch from a message…** opens the
 rewind picker, switching to the session first and waiting for its `get_state`.
+**Session tree** (`session_tree.rs`, `app/session_tree_ui.rs`) lists every
+prompt of the open session, indented where it forks. It reads `get_entries`,
+not `get_tree`: pi nests each entry inside its parent, so an ordinary long
+conversation exceeds serde_json's 128-level limit. pi's RPC cannot move between
+branches, so the quota extension registers `/orbit-go-to` (hidden from the `/`
+menu) which calls `navigateTree`; without it the command is not offered. A
+prompt with no answer goes back to an empty composer, because pi steps to the
+message before it. **Open Parent Session** reads `parentSession` from the
+session header; **New Task Linked to This Session** passes it to `new_session`.
+**Shell commands** (`app/shell_run.rs`): `!command` sends pi's `bash`,
+`!!command` adds `excludeFromContext`. Only text typed in the composer can run;
+`submit_as` always sends a prompt, so a regenerated message starting with `!`
+cannot. One runs at a time per session. It counts as live work, so its process
+is not evicted, restarted, rewound or cloned under it, and it finishes in the
+background after a switch. pi sends no message event for the result, so the row
+is added from the response, or at `agent_settled` when a run is streaming,
+which is when pi stores it. Escape stops the command before the agent.
+**HTML export** (`app/html_export.rs`): pi would overwrite its target, so it
+writes to a private folder and Orbit copies with `create_new`. **Not offered:**
+`get_last_assistant_text`, because Copy Last Response already has the text.
+**Limits:** pi does not save a session holding only shell commands until the
+first answer; a reconnected remote session loses the live card, not the stored
+result; HTML export and the parent commands are for local sessions; an export
+still being written when you switch session is dropped.
 A launch with no remembered folder uses `first_launch_workspace`:
 the process cwd unless it is a filesystem root or inside the executable's
 directory, otherwise the home folder. The **Work in** picker groups its rows
@@ -1646,9 +1671,8 @@ account right after its provider, where that account signs in and manages its
 models. All accounts are live in every session at once and appear in the model
 picker as `<Provider> · <name>`. Covered by the account-store tests (aliases,
 migration, sign-out on remove), the rendered Providers-page test, the bundled
-extension tests and `contrib/orbit-accounts-extension` `node --test`. Not yet:
-a manual GUI pass on the panel, accounts of `models.json` custom providers, and
-removing the retired per-session routing plumbing.
+extension tests and `contrib/orbit-accounts-extension` `node --test`. Accounts of
+`models.json` custom providers work the same way and sign in with an API key.
 
 Subagents (D18) ship the delegation tool, agent discovery, the three run modes, the caps, the
 mode/ceiling pre-flight, child cost reporting and the delegation card (per-child rows with the
@@ -1948,7 +1972,7 @@ The optional Open shortcut is a quiet divided footer. Compact grouping and expli
 1.3 line height retain readability. Shared floating elevation, the 500 ms opening
 delay, cached data and keyboard preview path remain; a 200 ms leave grace permits
 pointer handoff into the card for scrolling, including a keyboard-opened preview.
-No I/O is added to rendering. Native screen-reader semantics, keyboard-only scrolling
+No I/O is added to rendering. Keyboard-only scrolling
 of preview contents and on-device visual verification remain unverified.
 
 Idle session rows use secondary ink for prompt previews and muted ink for age and location. Open rows lift metadata to secondary. Header panel toggles use muted ink when closed and primary when open. Over full-window wallpaper, neutral row text uses primary ink and closed toggles use secondary for contrast.
@@ -2270,6 +2294,38 @@ re-reads `get_messages` so the live chat adopts pi's compacted projection
 (summary + kept entries) instead of holding the pre-compaction history until
 the session is reopened.
 
+Screen readers (#151) — GPUI 0.3 publishes an AccessKit tree (NSAccessibility, UI
+Automation, AT-SPI) while assistive technology is connected, and builds nothing otherwise.
+The vendored GPUI adds painted text to it and treats anything clickable as a button
+(`vendor/gpui/README.orbit.md` › *Accessibility*); `ui/` components set role, name and
+state. `.tip(…)` is an icon-only control's name, so the tooltip and the spoken name cannot
+differ; `scripts/check_a11y.py` fails on one without, in CI. Transcript rows are articles
+named by author, with headings by level. Run status, toasts and the row the arrow keys are
+on in the palette and pickers are live regions (`ui::a11y::announcer`): focus stays in the
+search field there, so nothing else would be read. A masked field exposes only its mask.
+Text fields accept a value written by assistive technology as one undoable edit.
+`app/a11y_tests.rs` reads the real tree for every settings page, the sidebar, a chat and the
+palette, and fails on a control with no name or no press action. Known limits: a text field
+reports its whole value, not the caret, selection or lines, so character-by-character review
+and inserting at the caret through the accessibility API do not work; rows outside a
+virtualized list's viewport are absent until scrolled to; a streaming reply is announced
+when its state changes, not word by word. The macOS tree and button presses were checked in
+the running app; nobody has yet listened to it with VoiceOver, Narrator or Orca.
+
+List tool cards (#150) — `transcript_view/tool_lists.rs` draws `todo` / `todo_write` /
+`plan` / `update_plan` as a checklist and `grep` / `search` / `find` / `glob` results as
+rows grouped by file, in place of the Arguments and Output sections. A list's state comes
+from the result's `details` first, then its arguments. Parsing is all or nothing: a payload
+with any part it cannot read, and every failed call, keeps the generic card. Long lists fold
+through `render_folding_rows`, shared with the inline edit diff.
+
+Oversized-request warning (#146) — `request_budget.rs` adds up the base64 images in the
+history since the last compaction, plus the ones attached, and compares them with the
+model's request cap: `inputLimits.maxRequestBytes` from pi's catalog, else the measured
+value in `docs/provider-request-limits.md`. Past it, a toast appears before the send, once
+per session, and the send still goes out. Without a known cap there is no warning. Only
+images are counted, so a request just under the cap can still be refused.
+
 Agent call details — an activity group or a tool card the reader has not opened
 themselves — default to following the run: open while the turn streams, closed
 once it settles. Settings → Agent → Agent call details can pin them always
@@ -2441,16 +2497,15 @@ the product; the per-item detail lives in AGENTS.md.
 | P2 | Data layer: serde models, sessions/catalog/workbench clients | ✅ Shipped |
 | P3 | Core chat: transcript, streaming, markdown, composer, tools, diff | ✅ Shipped (stream veil + explicit ≤8.3 Hz pipeline open) |
 | P4 | Workbench pages + settings persistence | ✅ Shipped (plus Explorer/Files, terminal, Git/GitHub, localization, updater) |
-| P5 | Mermaid + a11y | ◐ Native flowchart rendering + code-block fallback for the rest + reduce-motion shipped; other diagram types and screen-reader labeling open; keyboard focus now paints a 2px `focus_ring` edge on buttons and switches (WCAG 2.4.11), tree rows still unpainted |
-| P6 | Tests, perf harness, packaging/notarization, CI | ◐ Unit/live tests, 10k perf test, signed `.app`/DMG, CI shipped; on-device scroll benchmark + streaming edge coverage open |
+| P5 | Mermaid + a11y | ◐ Native flowchart rendering + code-block fallback for the rest + reduce-motion shipped; other diagram types open; screen-reader names, roles and announcements shipped (#151), a listening pass open; keyboard focus now paints a 2px `focus_ring` edge on buttons and switches (WCAG 2.4.11), tree rows still unpainted |
+| P6 | Tests, perf harness, packaging/notarization, CI | ◐ Unit/live tests, 10k perf test, signed `.app`/DMG, CI shipped; repeatable on-device frame-time runs for streaming, scroll, palette and divider drag, with before/after comparison (`scripts/run-perf.py`, #149); streaming edge coverage open |
 
 Transcript Markdown export is available from each settled response's footer and,
 for the visible projection, from the command palette; it excludes thinking, tool
 output and image data and refuses to overwrite existing files. Manual GUI
 verification remains open (`docs/plans/transcript-actions.md`).
 
-Open backlog (detail in AGENTS.md): on-device scroll-perf measurement,
-stream veil, explicit streaming commit pipeline, screen-reader labeling, richer
+Open backlog (detail in AGENTS.md): stream veil, explicit streaming commit pipeline, a VoiceOver listening pass, richer
 per-tool renderers, Windows/Linux native polish.
 
 ## Top risks (with mitigations)

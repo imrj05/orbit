@@ -73,6 +73,7 @@ impl Element for ShimmerText {
         window: &mut Window,
         _cx: &mut App,
     ) -> Self::PrepaintState {
+        window.report_text_to_a11y(&self.text, bounds);
         let text_style = window.text_style();
         let font = text_style.font();
         let font_size = text_style.font_size.to_pixels(window.rem_size());

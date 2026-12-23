@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { HELPERS, patchText } from "./apply.mjs";
 import { pathToFileURL } from "node:url";
 
-const root = process.env.PI_AUTH_PROFILE_TEST_ROOT || path.join(os.homedir(), ".pi/agent/install/releases/1.5.2/node_modules/@earendil-works/pi-coding-agent");
+const root = process.env.PI_AUTH_RPC_TEST_ROOT || path.join(os.homedir(), ".pi/agent/install/releases/1.5.2/node_modules/@earendil-works/pi-coding-agent");
 
 test("API-key setter persists through real pi 1.5.2 ModelRuntime and refreshes live auth without returning credentials", { skip: !fs.existsSync(root) }, (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-auth-key-test-"));
@@ -35,7 +35,7 @@ test("API-key setter persists through real pi 1.5.2 ModelRuntime and refreshes l
     assert.ok(!JSON.stringify([response, events]).includes("synthetic-private-key"));
   `;
   execFileSync(process.execPath, ["--input-type=module", "-e", script], {
-    env: { PATH: process.env.PATH, HOME: dir, USERPROFILE: dir, PI_OFFLINE: "1", ORBIT_AUTH_PROFILE_ROUTES: "{}" }, stdio: "pipe", timeout: 15000,
+    env: { PATH: process.env.PATH, HOME: dir, USERPROFILE: dir, PI_OFFLINE: "1" }, stdio: "pipe", timeout: 15000,
   });
 });
 test("installed pi 1.5.2 RPC source and bundled anchors upgrade and parse without modifying the installation", { skip: !fs.existsSync(root) }, (t) => {

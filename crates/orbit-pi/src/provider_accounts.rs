@@ -13,8 +13,7 @@
 //! copied, so an OAuth refresh token stays single), and the per-session
 //! bindings are dropped. The old file is then rewritten as an empty version-1
 //! store, so an older Orbit build still starts (on Default accounts) instead
-//! of refusing to launch pi. The session plumbing still asks for a selection;
-//! it is always empty now, so no route is ever applied.
+//! of refusing to launch pi.
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, OpenOptions};
@@ -26,8 +25,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-/// Provider id → account id. Retained for the session plumbing; always empty.
-pub(crate) type AccountSelection = BTreeMap<String, String>;
+/// Provider id → account id, as a version-1 store recorded it.
+type AccountSelection = BTreeMap<String, String>;
 
 /// What an account holds in pi's `auth.json`: only the kind, never a secret.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -442,60 +441,6 @@ impl ProviderAccounts {
         Ok(profile.alias)
     }
 
-    // ── Session plumbing (one account per session was retired) ──
-    //
-    // Every account is live in every session, so a session never selects one.
-    // These keep the spawn and session-switch paths' contract: an empty
-    // selection, which routes nothing, and a failure only while the store
-    // itself is unreadable.
-
-    pub(crate) fn selected(&self, _provider: &str) -> Option<String> {
-        None
-    }
-
-    pub(crate) fn selection(&self) -> AccountSelection {
-        AccountSelection::new()
-    }
-
-    pub(crate) fn uses_defaults(&self) -> bool {
-        true
-    }
-
-    pub(crate) fn begin_session(&mut self) -> Result<()> {
-        Ok(())
-    }
-
-    pub(crate) fn activate_session(&mut self, _path: &Path) -> Result<()> {
-        Ok(())
-    }
-
-    pub(crate) fn selection_for_session(&self, _path: &Path) -> Result<AccountSelection> {
-        Ok(AccountSelection::new())
-    }
-
-    pub(crate) fn record_session(&self, _path: &Path, selection: &AccountSelection) -> Result<()> {
-        if !selection.is_empty() {
-            bail!("Per-session account selection is no longer supported");
-        }
-        Ok(())
-    }
-
-    /// pi's own credential file: every account (alias) is stored there.
-    pub(crate) fn auth_path(&self, _provider: &str) -> Result<PathBuf> {
-        Ok(self.pi_auth_path())
-    }
-
-    pub(crate) fn routes(&self) -> Result<String> {
-        self.routes_for(&AccountSelection::new())
-    }
-
-    pub(crate) fn routes_for(&self, selection: &AccountSelection) -> Result<String> {
-        if !selection.is_empty() {
-            bail!("Per-session account selection is no longer supported");
-        }
-        Ok("{}".into())
-    }
-
     fn persist(&self, data: &Metadata) -> Result<()> {
         let root = self.root();
         private_dir(&root)?;
@@ -679,9 +624,6 @@ mod tests {
         assert_eq!(personal, "openai-codex~personal-plan");
         assert_eq!(again, "openai-codex~work-2");
         assert!(accounts.add("a~b", "X").is_err());
-        // No selection and no route: every account is its own provider.
-        assert!(accounts.selection().is_empty());
-        assert_eq!(accounts.routes().unwrap(), "{}");
         assert_eq!(accounts.all_profiles()["openai-codex"].len(), 3);
     }
 
@@ -796,22 +738,5 @@ mod tests {
         assert!(!fixture.accounts().is_healthy());
         fs::remove_file(fixture.0.join(".orbit-pi/accounts.json")).unwrap();
         assert!(!accounts.is_healthy());
-    }
-
-    #[test]
-    fn session_plumbing_never_selects_or_routes() {
-        let fixture = Fixture::new();
-        let mut accounts = fixture.accounts();
-        accounts.add("p", "Work").unwrap();
-        let path = fixture.0.join("s.jsonl");
-        accounts.activate_session(&path).unwrap();
-        assert!(accounts.selected("p").is_none());
-        assert!(accounts.selection_for_session(&path).unwrap().is_empty());
-        assert!(accounts
-            .record_session(&path, &AccountSelection::new())
-            .is_ok());
-        let stale = AccountSelection::from([("p".into(), "account-x".into())]);
-        assert!(accounts.record_session(&path, &stale).is_err());
-        assert!(accounts.routes_for(&stale).is_err());
     }
 }

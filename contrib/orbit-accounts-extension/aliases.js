@@ -2,12 +2,13 @@
 // reads the account store and hands its text in, so this file is testable
 // offline with `node --test`.
 //
-// An account is an *alias provider*: a copy of a built-in provider under its
-// own id (`<provider>~<slug>`). pi keys credentials by provider id, so each
+// An account is an *alias provider*: a copy of a built-in or `models.json`
+// provider under its own id (`<provider>~<slug>`). pi keys credentials by provider id, so each
 // alias signs in, refreshes and stores its credential separately in pi's own
 // auth.json, while every account's models are live in the same process.
 
-const ALIAS = /^[a-z0-9][a-z0-9._-]*~[a-z0-9][a-z0-9-]{0,47}$/;
+// A `models.json` id may be any text, so only the slug has a fixed shape.
+const ALIAS = /^[^~]+~[a-z0-9][a-z0-9-]{0,47}$/;
 
 /// The accounts in `~/.orbit-pi/accounts.json`, as
 /// `{ provider, label, alias }`. Anything malformed is skipped, never guessed.
@@ -86,4 +87,54 @@ export function aliasProvider(base, account) {
       base.classify(toBase(model), context, options);
   }
   return provider;
+}
+
+/// The `providers` object of a `models.json`, read as leniently as pi reads it
+/// (`//` comments, trailing commas, a byte-order mark). Empty when unreadable.
+export function parseCustomProviders(text) {
+  try {
+    const json = text
+      .replace(/^\uFEFF/, "")
+      .replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*/g, (m) => (m[0] === '"' ? m : ""))
+      .replace(/"(?:\\.|[^"\\])*"|,(\s*[}\]])/g, (m, tail) => tail ?? (m[0] === '"' ? m : ""));
+    const providers = JSON.parse(json)?.providers;
+    if (!providers || typeof providers !== "object") return new Map();
+    return new Map(
+      Object.entries(providers).filter(([, config]) => config && typeof config === "object"),
+    );
+  } catch {
+    return new Map();
+  }
+}
+
+const OVERRIDES = {
+  chat: "modelOverrides",
+  image: "imageModelOverrides",
+  classifier: "classifierModelOverrides",
+};
+
+/// What to register for an account of the `models.json` provider `config`.
+/// `composed` is the provider pi builds from that entry: its models already
+/// carry pi's defaults and the user's overrides.
+///
+/// `apiKey` is left out on purpose. pi falls back to it when a provider has no
+/// stored credential, so an account that is not signed in would otherwise run
+/// on the Default account's key.
+export function customAccountConfig(config, composed, account) {
+  const models = (composed.getAllModels?.() ?? composed.getModels()).map((model) => {
+    const { provider: _, ...definition } = model;
+    const type = model.type ?? "chat";
+    // pi looks a model's headers up by provider id, which an alias is not in.
+    const entry = config.models?.findLast((m) => (m.type ?? "chat") === type && m.id === model.id);
+    const headers = { ...entry?.headers, ...config[OVERRIDES[type]]?.[model.id]?.headers };
+    return Object.keys(headers).length > 0 ? { ...definition, headers } : definition;
+  });
+  return {
+    name: `${composed.name} · ${account.label}`,
+    baseUrl: config.baseUrl,
+    api: config.api,
+    headers: config.headers,
+    authHeader: config.authHeader,
+    models,
+  };
 }

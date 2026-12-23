@@ -30,18 +30,13 @@ impl OrbitApp {
             .unwrap_or_default()
     }
 
-    /// Always `None`: a session no longer picks one account per provider.
-    /// Kept for the sign-in paths, which branch on it.
-    pub(super) fn selected_account_id(&self, provider: &str) -> Option<String> {
-        self.provider_accounts.selected(provider)
-    }
-
-    /// pi's own `auth.json`: the Default account and every alias live there.
-    pub(super) fn account_auth_path(&self, provider: &str) -> anyhow::Result<PathBuf> {
+    /// Credential edits write pi's `auth.json` on this machine, so they are
+    /// refused while the view shows a remote session.
+    pub(super) fn require_local_accounts(&self) -> anyhow::Result<()> {
         if self.remote.is_some() {
             anyhow::bail!("Local accounts are unavailable for remote sessions");
         }
-        self.provider_accounts.auth_path(provider)
+        Ok(())
     }
 
     pub(super) fn account_add(
@@ -114,12 +109,61 @@ impl OrbitApp {
     /// interrupts nothing; mid-turn, raise the "Restart pi" banner instead.
     fn account_reload(&mut self, cx: &mut Context<Self>) {
         self.reload_custom_providers_later(cx);
-        if self.busy || self.transcript.is_streaming() || self.auth.is_busy() {
+        if self.has_live_work() || self.transcript.is_streaming() || self.auth.is_busy() {
             self.provider_auth_dirty = true;
             cx.notify();
             return;
         }
         self.provider_apply_credentials(cx);
+    }
+
+    /// The accounts of a `models.json` provider copy its entry when pi starts,
+    /// so an edit to that entry reaches them through a restart. A built-in's
+    /// accounts do not read `models.json`.
+    pub(super) fn custom_accounts_reload(&mut self, provider: &str, cx: &mut Context<Self>) {
+        if self.remote.is_none()
+            && providers::builtin(provider).is_none()
+            && self.account_profile_map.contains_key(provider)
+        {
+            self.account_reload(cx);
+        }
+    }
+
+    /// The name `models.json` gives a provider, with the account's name when
+    /// `id` is one of its accounts.
+    pub(super) fn custom_provider_name(&self, id: &str) -> Option<String> {
+        let account = crate::provider_accounts::split_alias(id);
+        let base = account.map_or(id, |(base, _)| base);
+        let name = self
+            .custom_providers
+            .iter()
+            .find(|provider| provider.id == base)?
+            .name
+            .clone()?;
+        Some(match account {
+            Some((_, slug)) => {
+                let label = crate::provider_accounts::alias_label(id);
+                format!("{name} · {}", label.as_deref().unwrap_or(slug))
+            }
+            None => name,
+        })
+    }
+
+    /// The account behind `alias` when its provider no longer exists: a custom
+    /// provider removed from `models.json`. It has no other row to show on.
+    pub(super) fn orphaned_account(&self, alias: &str) -> Option<&AccountProfile> {
+        let (base, _) = crate::provider_accounts::split_alias(alias)?;
+        let known = providers::builtin(base).is_some()
+            || self.provider_metadata.iter().any(|p| p.id == base)
+            || self.custom_providers.iter().any(|p| p.id == base)
+            || self.available_models.iter().any(|m| m.provider == base);
+        if known || self.custom_providers_error.is_some() {
+            return None;
+        }
+        self.account_profile_map
+            .get(base)?
+            .iter()
+            .find(|profile| profile.alias == alias)
     }
 
     /// Views for accounts pi has not reported yet (no sign-in, or pi not yet
@@ -529,7 +573,11 @@ impl OrbitApp {
             }
         });
 
-        let card = modal_card(&theme)
+        let card = modal_card(&theme, if editor.rename.is_some() {
+                    tr!("accounts.rename_for", name = editor.provider_name)
+                } else {
+                    tr!("accounts.add_for", name = editor.provider_name)
+                })
             .debug_selector(|| "provider-account-card".to_string())
             .modal_width(px(460.))
             .max_h(relative(1.))

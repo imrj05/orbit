@@ -5061,8 +5061,15 @@ impl Window {
     pub fn transact<T, U>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, U>) -> Result<T, U> {
         self.invalidator.debug_assert_prepaint();
         let index = self.prepaint_index();
+        let a11y_checkpoint = self
+            .a11y
+            .is_active()
+            .then(|| self.a11y.nodes.checkpoint());
         let result = f(self);
         if result.is_err() {
+            if let Some(checkpoint) = a11y_checkpoint {
+                self.a11y.nodes.rewind(checkpoint);
+            }
             self.next_frame.hitboxes.truncate(index.hitboxes_index);
             self.next_frame
                 .tooltip_requests
@@ -8076,6 +8083,26 @@ impl Window {
     /// See the [accessibility guide](https://gpui.rs/docs/app/accessibility/) for an overview.
     pub fn is_a11y_active(&self) -> bool {
         self.a11y.is_active()
+    }
+
+    /// Expose text painted by an element with no id of its own. Without this,
+    /// only [`crate::Text`] elements given an id reach a screen reader. GPUI's
+    /// own text elements call this; so must an element that shapes and paints
+    /// its own lines, from `prepaint`.
+    pub fn report_text_to_a11y(&mut self, text: &str, bounds: Bounds<Pixels>) {
+        if !self.a11y.is_active() {
+            return;
+        }
+        let scale = self.scale_factor();
+        self.a11y.nodes.push_text(
+            text,
+            accesskit::Rect {
+                x0: (bounds.origin.x.0 * scale) as f64,
+                y0: (bounds.origin.y.0 * scale) as f64,
+                x1: ((bounds.origin.x.0 + bounds.size.width.0) * scale) as f64,
+                y1: ((bounds.origin.y.0 + bounds.size.height.0) * scale) as f64,
+            },
+        );
     }
 
     /// Debug representation of the last frame's accessibility information.

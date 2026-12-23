@@ -102,6 +102,7 @@ mod pi_install;
 mod pi_update;
 mod pins;
 mod platform;
+mod request_budget;
 mod session_order;
 // Frame-time sampling for the render baseline. Debug builds only: a release
 // binary must not carry a frame hook or a recorder.
@@ -128,6 +129,7 @@ mod review;
 mod review_image;
 mod rewind;
 mod rewind_picker;
+mod session_tree;
 mod right_dock;
 mod rpc_patches;
 mod run_activity;
@@ -219,6 +221,8 @@ actions!(
         ToggleCommandPalette,
         ToggleModelMenu,
         ToggleThinkingMenu,
+        CycleModel,
+        CycleThinking,
         CopyLastResponse,
         OpenSelectionMenu,
         PrevTurn,

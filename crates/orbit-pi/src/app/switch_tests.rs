@@ -24,6 +24,7 @@ impl Render for SwitchProbe {
             .on_action(|_: &crate::FocusNext, window, cx| window.focus_next(cx))
             .child(switch(
                 "probe-switch",
+                "Probe",
                 flips.get() % 2 == 1,
                 theme::get(cx),
                 move |_, _| flips.set(flips.get() + 1),
