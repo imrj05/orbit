@@ -1,0 +1,11 @@
+{
+  "name": "orbit-review-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Orbit's review comment tools: a pi extension loaded with --extension that lets the agent read and answer comment threads on lines of code.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test"
+  }
+}

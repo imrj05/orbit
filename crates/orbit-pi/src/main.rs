@@ -39,6 +39,7 @@ macro_rules! tr_cow {
 mod access;
 mod agent_call_display;
 mod annotation;
+mod review_comments;
 mod app;
 mod app_icon;
 mod archive;
