@@ -1,7 +1,7 @@
 //! Review comment threads on lines of code: types, limits and thread ids.
 
 // Wired up by the Review pane and composer.
-#![cfg_attr(not(test), allow(dead_code))]
+#![allow(dead_code)]
 
 pub(crate) mod format;
 
