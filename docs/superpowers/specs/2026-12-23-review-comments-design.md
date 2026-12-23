@@ -237,13 +237,16 @@ Where this differs from the text above, this is what was built.
   stored and compared cut to 2,000 characters.
 - **Collapsed context.** A thread in it shows under the "unchanged lines" row.
 - **Outdated needs proof.** A thread is Outdated only when the diff shows its
-  original lines and they differ. When the diff does not cover them (SSH diffs,
-  a very large or cut diff, recorded edits without line numbers) it is under
-  **Not in this view**, so some threads that are out of date read that way.
-- **Moved lines in part of a file.** When the diff does not hold the whole file,
-  nor the thread's original lines, a match elsewhere counts only if the quote has
-  at least 12 letters or digits and stands there exactly once. Short lines let go
-  of their thread sooner.
+  original lines and they differ, in every listed copy of a partly staged file.
+  When a copy does not cover them (SSH diffs, a very large or cut diff) it is
+  under **Not in this view**, so some threads that are out of date read that way.
+- **Recorded edits prove nothing.** All Changes, and Last Turn without a
+  checkpoint, show what the calls wrote, and a command can have changed the file
+  since. There a thread is placed or under **Not in this view**, never Outdated.
+- **Moved lines in part of a file.** When not every copy holds the whole file or
+  the thread's original lines, and none has them in place, a match elsewhere
+  counts only if the quote has at least 12 letters or digits and stands exactly
+  once over all copies. Short lines let go of their thread sooner.
 - **A listed file with no rows** (cut from a very large diff) sends its threads
   to **Not in this view**.
 - **The root is found without running git.** `review_comment` walks up to the

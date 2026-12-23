@@ -1143,7 +1143,7 @@ impl SidePane {
             review::MAX_RENDERED_DIFF_LINES,
         );
         let mut snapshot = review::parse_collected(self.source, &numstat, &patch, true);
-        snapshot.forget_old_files();
+        snapshot.mark_recorded();
         if clipped {
             snapshot.truncated = true;
         }
@@ -6929,6 +6929,8 @@ mod tests {
                 &["Old."],
             ),
             thread("r000004", at_path("src/new.rs", 2, &["two"]), &["Here."]),
+            // A command can have changed it after it was written.
+            thread("r000005", at_path("src/new.rs", 1, &["formatted"]), &["Since."]),
         ];
         give_threads(&pane, threads, cx);
         for source in [Source::AllChanges, Source::LastTurn { turn_count: 1 }] {
@@ -6939,7 +6941,7 @@ mod tests {
             });
             cx.run_until_parked();
             let said = spoken(cx);
-            assert!(said.contains("Not in this view (3)"), "{source:?}");
+            assert!(said.contains("Not in this view (4)"), "{source:?}");
             assert!(!said.contains("Outdated"), "{source:?}");
             assert!(drawn("review-thread-r000004", cx), "{source:?}");
         }

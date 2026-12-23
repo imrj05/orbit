@@ -153,6 +153,9 @@ pub struct Snapshot {
     pub additions: u64,
     pub deletions: u64,
     pub truncated: bool,
+    /// The rows are what a conversation's `edit` / `write` calls said. The files
+    /// can have held other text before, and commands can have changed them since.
+    pub recorded: bool,
     /// File-header rows in paint order, retained for constant-time-ish sticky
     /// header lookup while the virtualized list scrolls.
     file_header_lines: Vec<usize>,
@@ -220,11 +223,11 @@ impl Snapshot {
             .unwrap_or(0)
     }
 
-    /// These rows come from recorded calls, which do not say what a file held
-    /// before it was written.
-    pub fn forget_old_files(&mut self) {
+    /// These rows come from recorded calls, not from the files.
+    pub fn mark_recorded(&mut self) {
+        self.recorded = true;
         for file in &mut self.files {
-            file.whole[0] = false;
+            file.whole = [false; 2];
         }
     }
 
@@ -460,6 +463,7 @@ pub fn parse_sections(source: Source, sections: &[SectionInput<'_>]) -> Snapshot
         additions,
         deletions,
         truncated,
+        recorded: false,
         file_header_lines,
         section_header_lines,
     }
@@ -697,6 +701,7 @@ fn parse(source: Source, numstat: &str, patch: &str, complete_context: bool) -> 
         additions,
         deletions,
         truncated,
+        recorded: false,
         file_header_lines,
         section_header_lines,
     }

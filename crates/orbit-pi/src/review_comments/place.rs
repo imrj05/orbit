@@ -11,9 +11,9 @@ use crate::review::{self, LineKind};
 pub(crate) struct Placement {
     /// Snapshot line index to the anchors on that row.
     pub at: HashMap<usize, Vec<usize>>,
-    /// File index to the anchors whose lines it shows, with other text.
+    /// File index to the anchors whose lines are known to have changed.
     pub outdated: HashMap<usize, Vec<usize>>,
-    /// Anchors on files this view does not list, or on lines it does not show.
+    /// Anchors on files this view does not list, or on lines it cannot tell of.
     pub elsewhere: Vec<usize>,
 }
 
@@ -30,16 +30,13 @@ pub(crate) enum AnchorError {
 
 pub(crate) fn place(snapshot: &review::Snapshot, anchors: &[&Anchor]) -> Placement {
     // The copies of each anchored path, in listed order: a partly staged file
-    // has one per section. A file without rows has no header to sit under.
+    // has one per section. One without rows is listed but says nothing.
     let mut copies: HashMap<&str, Vec<usize>> = anchors
         .iter()
         .map(|anchor| (anchor.path.as_str(), Vec::new()))
         .collect();
     let mut sides: HashMap<usize, [SideRows; 2]> = HashMap::new();
     for (file_index, file) in snapshot.files.iter().enumerate() {
-        if file.diff_line.is_none() {
-            continue;
-        }
         if let Some(listed) = copies.get_mut(file.path.as_str()) {
             listed.push(file_index);
             let side = |whole| SideRows {
@@ -78,23 +75,45 @@ pub(crate) fn place(snapshot: &review::Snapshot, anchors: &[&Anchor]) -> Placeme
     let mut placement = Placement::default();
     for (index, anchor) in anchors.iter().enumerate() {
         let listed = &copies[anchor.path.as_str()];
-        // The lines where they were, in any copy, before lines that moved.
         let side = |file: &usize| &sides[file][anchor.side as usize];
-        let found = listed
-            .iter()
-            .find_map(|file| side(file).unmoved(anchor))
-            .or_else(|| listed.iter().find_map(|file| side(file).moved(anchor)));
-        // Only a copy that shows the lines can tell that they changed.
-        let judge = || listed.iter().find(|file| side(file).covers(anchor));
+        let mut rows = listed.iter().map(side);
+        // The lines where they were, in any copy, before lines that moved. A
+        // copy that does not show the lines may hold them as they were, so all
+        // copies must be known to say that they moved or changed.
+        let known = !snapshot.recorded && rows.clone().all(|rows| rows.covers(anchor));
+        let found = rows.clone().find_map(|rows| rows.unmoved(anchor));
+        let found = found.or_else(|| {
+            if known {
+                rows.find_map(|rows| rows.nearest(anchor))
+            } else {
+                only_match(rows, anchor)
+            }
+        });
         if let Some(at) = found {
             placement.at.entry(at).or_default().push(index);
-        } else if let Some(&file) = judge() {
+        } else if let Some(&file) = listed.first().filter(|_| known) {
             placement.outdated.entry(file).or_default().push(index);
         } else {
             placement.elsewhere.push(index);
         }
     }
     placement
+}
+
+/// The row of the anchor's last line, among lines that are not all known. The
+/// same text may be other code there: it counts only if it is distinctive and
+/// stands there once over all copies.
+fn only_match<'a>(
+    copies: impl Iterator<Item = &'a SideRows>,
+    anchor: &'a Anchor,
+) -> Option<usize> {
+    let letters = |line: &String| line.chars().filter(|c| c.is_alphanumeric()).count();
+    if anchor.quote.iter().map(letters).sum::<usize>() < DISTINCTIVE_CHARS {
+        return None;
+    }
+    let mut found = copies.flat_map(|rows| rows.ends(anchor).map(|end| rows.rows[end].1));
+    let at = found.next()?;
+    found.next().is_none().then_some(at)
 }
 
 /// The anchor for `side` of rows `from..=to`, or why there is none. The drag
@@ -213,22 +232,6 @@ impl SideRows {
         let last = first + anchor.end.saturating_sub(anchor.start) as usize;
         let number = |at: usize| self.rows.get(at).map(|row| row.0);
         !self.unnumbered && number(first) == Some(anchor.start) && number(last) == Some(anchor.end)
-    }
-
-    /// Where the anchor's lines went, when they are not at their numbers. Among
-    /// lines that are not all known, the same text may be other code: it counts
-    /// only if it is distinctive and stands there once.
-    fn moved(&self, anchor: &Anchor) -> Option<usize> {
-        if self.covers(anchor) {
-            return self.nearest(anchor);
-        }
-        let letters = |line: &String| line.chars().filter(|c| c.is_alphanumeric()).count();
-        if anchor.quote.iter().map(letters).sum::<usize>() < DISTINCTIVE_CHARS {
-            return None;
-        }
-        let mut ends = self.ends(anchor);
-        let end = ends.next()?;
-        ends.next().is_none().then(|| self.rows[end].1)
     }
 
     /// The row of the anchor's last line in the place nearest to its numbers
@@ -853,8 +856,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn only_a_copy_that_shows_the_lines_outdates_a_thread() {
+    /// A partly staged file over SSH: each copy has only its hunks.
+    fn compact_copies(staged: &str, changes: &str) -> Snapshot {
         let section = |label: &str, patch| SectionInput {
             label: label.into(),
             icon: None,
@@ -862,28 +865,114 @@ mod tests {
             patch,
             complete_context: false,
         };
-        let staged = patch("src/lib.rs", 10, 10, &["+staged", " }"]);
+        parse_sections(
+            Source::Uncommitted,
+            &[section("Staged", staged), section("Changes", changes)],
+        )
+    }
+
+    #[test]
+    fn a_copy_that_does_not_show_the_lines_keeps_a_thread_from_being_judged() {
+        let staged = patch("src/lib.rs", 118, 118, &[" a", "+b", " other", " }", " c"]);
         let changes = patch("src/lib.rs", 40, 40, &["+changed", " }"]);
-        let sections = [section("Staged", &staged), section("Changes", &changes)];
-        let diff = parse_sections(Source::Uncommitted, &sections);
-        assert_eq!(
-            went(&diff, &anchor(Side::New, 40, &["gone"])),
-            Went::Outdated(1)
-        );
-        assert_eq!(
-            went(&diff, &anchor(Side::New, 10, &["gone"])),
-            Went::Outdated(0)
-        );
-        assert_eq!(
-            went(&diff, &anchor(Side::New, 90, &["gone"])),
-            Went::Elsewhere
-        );
-        assert_eq!(went(&diff, &anchor(Side::New, 90, &["}"])), Went::Elsewhere);
+        let diff = compact_copies(&staged, &changes);
+        // Reproduced over SSH: this one went to line 121 of the staged copy.
+        assert_eq!(went(&diff, &anchor(Side::New, 120, &["}"])), Went::Elsewhere);
+        for line in [40, 90, 120] {
+            let gone = anchor(Side::New, line, &["gone"]);
+            assert_eq!(went(&diff, &gone), Went::Elsewhere, "{line}");
+        }
         // At its own line in the second copy, before a move in the first.
         let second = diff.lines.iter().position(|line| line.new_line == Some(41));
         assert_eq!(
             went(&diff, &anchor(Side::New, 41, &["}"])),
             Went::Row(second.unwrap())
+        );
+    }
+
+    #[test]
+    fn copies_that_all_show_the_lines_judge_a_thread() {
+        let staged = patch("src/lib.rs", 40, 40, &["+staged", " }", " end"]);
+        let changes = patch("src/lib.rs", 40, 40, &["+changed", " }", " end"]);
+        let diff = compact_copies(&staged, &changes);
+        assert_eq!(
+            went(&diff, &anchor(Side::New, 40, &["gone"])),
+            Went::Outdated(0)
+        );
+        assert_eq!(
+            went(&diff, &anchor(Side::New, 40, &["end"])),
+            Went::Row(row(&diff, "end"))
+        );
+    }
+
+    #[test]
+    fn a_distinctive_line_counts_once_over_all_copies() {
+        let line = " let width = room.width;";
+        let moved = anchor(Side::New, 40, &["let width = room.width;"]);
+        let with = patch("src/lib.rs", 340, 340, &["+new", line]);
+        let without = patch("src/lib.rs", 40, 40, &["+changed", " }"]);
+        for (staged, changes) in [(&with, &without), (&without, &with)] {
+            let diff = compact_copies(staged, changes);
+            assert_eq!(
+                went(&diff, &moved),
+                Went::Row(row(&diff, "let width = room.width;"))
+            );
+        }
+        let later = patch("src/lib.rs", 360, 360, &["+new", line]);
+        assert_eq!(
+            went(&compact_copies(&with, &later), &moved),
+            Went::Elsewhere
+        );
+    }
+
+    /// A copy cut from a very large diff is listed, but says nothing.
+    #[test]
+    fn a_copy_without_rows_is_not_known() {
+        let diff = partly_staged(&patch("src/lib.rs", 1, 1, &[" a", "+b", " }"]), "");
+        assert_eq!(diff.files.len(), 2);
+        for text in ["gone", "}"] {
+            assert_eq!(
+                went(&diff, &anchor(Side::New, 2, &[text])),
+                Went::Elsewhere,
+                "{text}"
+            );
+        }
+        assert_eq!(
+            went(&diff, &anchor(Side::New, 2, &["b"])),
+            Went::Row(row(&diff, "b"))
+        );
+    }
+
+    /// The text of a recorded write is not the file: a command can have changed
+    /// it since.
+    #[test]
+    fn a_recorded_write_only_places_threads() {
+        let patch = patch(
+            "src/lib.rs",
+            0,
+            1,
+            &["+one", "+}", "+let width = room.width;", "+two"],
+        );
+        let mut diff = snapshot(&patch);
+        assert_eq!(
+            went(&diff, &anchor(Side::New, 1, &["gone"])),
+            Went::Outdated(0)
+        );
+        diff.mark_recorded();
+        for (line, text) in [(1, "gone"), (9, "gone"), (1, "}")] {
+            assert_eq!(
+                went(&diff, &anchor(Side::New, line, &[text])),
+                Went::Elsewhere,
+                "{text} at {line}"
+            );
+        }
+        assert_eq!(
+            went(&diff, &anchor(Side::New, 2, &["}"])),
+            Went::Row(row(&diff, "}"))
+        );
+        assert_eq!(
+            went(&diff, &anchor(Side::New, 9, &["let width = room.width;"])),
+            Went::Row(row(&diff, "let width = room.width;"))
         );
     }
 

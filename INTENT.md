@@ -1035,9 +1035,10 @@ folds them to answer the agent; both run `fixtures/format.json` and `fixtures/fo
 - **No second store.** A thread follows rewind, fork and clone, survives restart, compaction
   and SSH reconnect, and a new session starts with none.
 - **A thread is shown only beside its own code.** The whole quote must match. It is Outdated only
-  when the diff shows its original lines and they differ; when the diff does not cover them, as
-  SSH diffs and recorded edits may not, it is listed as not in this view. There a moved quote
-  counts only if it is distinctive (12 letters or digits) and occurs once.
+  when every listed copy of the file shows its original lines and they differ; when one does not
+  cover them, as over SSH, it is listed as not in this view. Recorded edits never prove a change,
+  because a command can have changed the file since. Without that proof a moved quote counts only
+  if it is distinctive (12 letters or digits) and occurs once over all copies.
 - **The tools run unprompted**, in Plan and Ask too, only when pi reports Orbit's own entry
   point as their source (`ORBIT_REVIEW_EXTENSION`). Outside Full access, a user's Ask or Deny
   rule still wins, and `review_comment` also obeys the rules on reading its file. They change no
