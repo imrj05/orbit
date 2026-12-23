@@ -9,7 +9,7 @@ use super::*;
 use crate::app::review_comments_ui::lines_suffix;
 use crate::review_comments::Author;
 use crate::theme::Tone;
-use crate::transcript_view::{code_excerpt, render_review_comment};
+use crate::transcript_view::{code_excerpt, render_review_comment, CommentFolds};
 use crate::ui::chip::Badge;
 use crate::ui::list::RevealOnFocus;
 use crate::ui::prelude::disclosure_chevron;
@@ -35,6 +35,16 @@ fn author_name(author: Author) -> String {
         Author::Agent => tr!("sidepane.comment_by_agent"),
     }
 }
+
+/// The digits of a thread's id as a number, which tells its blocks from another
+/// thread's and stays when threads before it come and go.
+fn thread_number(id: &str) -> usize {
+    let digits = id.get(1..).unwrap_or_default();
+    usize::from_str_radix(digits, 36).unwrap_or_default()
+}
+
+/// Room for the blocks of one comment, so that no two comments share a number.
+const COMMENT_BLOCKS: u64 = 4096;
 
 /// The first line of a comment that says something.
 fn first_line(thread: &Thread) -> Option<(Author, String)> {
@@ -267,6 +277,21 @@ impl SidePane {
         }
     }
 
+    /// What is open in comment `at` of a thread.
+    fn comment_folds(&self, id: &str, at: usize, cx: &mut Context<Self>) -> CommentFolds {
+        let mut expanded = self.comments.expanded.borrow_mut();
+        let expanded = expanded.entry((id.to_string(), at)).or_default().clone();
+        let (pane, id) = (cx.entity().downgrade(), id.to_string());
+        let toggled = Rc::new(move |cx: &mut gpui::App| {
+            // A pane that is gone has no row to measure.
+            let _ = pane.update(cx, |this, cx| {
+                this.remeasure_thread(&id);
+                cx.notify();
+            });
+        });
+        CommentFolds { expanded, toggled }
+    }
+
     fn toggle_thread(&mut self, id: &str, cx: &mut Context<Self>) {
         let unfolded = &mut self.comments.unfolded;
         if !unfolded.remove(id) {
@@ -470,8 +495,9 @@ impl SidePane {
                         &comment.body,
                         typed,
                         covered(place),
-                        ix,
-                        at as u64,
+                        thread_number(id),
+                        at as u64 * COMMENT_BLOCKS,
+                        self.comment_folds(id, at, cx),
                         theme,
                     )),
             );

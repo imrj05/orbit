@@ -352,7 +352,7 @@ impl SectionHover {
 pub(crate) type HoveredSections = Rc<RefCell<HashMap<(usize, usize, u8), SectionHover>>>;
 /// Code blocks expanded past their collapsed preview, keyed
 /// `(message_ix, prose_namespace, block_ix)`.
-type ExpandedBlocks = Rc<RefCell<HashSet<(usize, u64, usize)>>>;
+pub(crate) type ExpandedBlocks = Rc<RefCell<HashSet<(usize, u64, usize)>>>;
 /// Persistent scroll handles for expandable "Thought" cards, keyed
 /// `(message_ix, step_ix)`. The handle lets the card read its own
 /// offset/limit so a wheel that no longer scrolls the card can be chained
@@ -11079,19 +11079,22 @@ pub(crate) fn render_markdown_document(
     id_namespace: u64,
     theme: Theme,
 ) -> impl IntoElement + use<> {
-    render_document(text, LineBreaks::Markdown, ix, id_namespace, theme)
+    // Nothing opened in it is remembered.
+    let expanded = ExpandedBlocks::default();
+    render_document(text, LineBreaks::Markdown, ix, id_namespace, expanded, theme)
 }
 
 /// [`render_markdown_document`] for a review comment. What a person `typed`
 /// keeps its line breaks, as their messages do in the transcript. The buttons
 /// in it scroll into view when the keyboard reaches them, `covered` below the
-/// top of their list.
+/// top of their list. `folds` is what the reader has opened in it.
 pub(crate) fn render_review_comment(
     text: &str,
     typed: bool,
     covered: Pixels,
     ix: usize,
     id_namespace: u64,
+    folds: CommentFolds,
     theme: Theme,
 ) -> impl IntoElement + use<> {
     let breaks = if typed {
@@ -11100,12 +11103,25 @@ pub(crate) fn render_review_comment(
         LineBreaks::Markdown
     };
     let before = REVEAL_COPY.replace(Some(covered));
-    let document = render_document(text, breaks, ix, id_namespace, theme);
+    let toggled = ON_TOGGLE.replace(Some(folds.toggled));
+    let document = render_document(text, breaks, ix, id_namespace, folds.expanded, theme);
     REVEAL_COPY.set(before);
+    ON_TOGGLE.set(toggled);
     document
 }
 
+/// What is open in a review comment. Its owner keeps `expanded` from one draw to
+/// the next, and measures the comment's row again when `toggled` is called.
+pub(crate) struct CommentFolds {
+    pub expanded: ExpandedBlocks,
+    pub toggled: OnToggle,
+}
+
+type OnToggle = Rc<dyn Fn(&mut gpui::App)>;
+
 thread_local! {
+    /// Set while a review comment is built: [`CommentFolds::toggled`].
+    static ON_TOGGLE: RefCell<Option<OnToggle>> = const { RefCell::new(None) };
     /// Set while a review comment is built: how much of the top of its list is
     /// covered. Its copy buttons then scroll into view for the keyboard.
     static REVEAL_COPY: Cell<Option<Pixels>> = const { Cell::new(None) };
@@ -11116,10 +11132,10 @@ fn render_document(
     breaks: LineBreaks,
     ix: usize,
     id_namespace: u64,
+    expanded: ExpandedBlocks,
     theme: Theme,
 ) -> impl IntoElement + use<> {
     let copied: CopiedSections = Rc::new(RefCell::new(HashMap::new()));
-    let expanded: ExpandedBlocks = Rc::new(RefCell::new(HashSet::new()));
     // Not collapsible: the page has no persistent fold state for a document
     // preview, and a fold control that could not remember its state would be
     // a broken affordance.
@@ -12135,6 +12151,7 @@ fn render_mermaid_block(
     } else {
         tr!("transcript_view.show_source")
     };
+    let toggled = ON_TOGGLE.with_borrow(Clone::clone);
     let toggle_body = div()
         .id(ElementId::NamedInteger(
             "diagram-source".into(),
@@ -12163,6 +12180,9 @@ fn render_mermaid_block(
             }
             drop(open);
             scroller.remeasure_toggle(ix);
+            if let Some(toggled) = &toggled {
+                toggled(cx);
+            }
             cx.refresh_windows();
         });
     let toggle = crate::motion::fade(

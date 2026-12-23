@@ -12,7 +12,7 @@ mod draw;
 mod threads;
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{Bounds, FocusHandle, Focusable, MouseButton, MouseMoveEvent, MouseUpEvent, Point};
@@ -22,6 +22,7 @@ use crate::app::review_comments_ui::{draft_refusal, DraftKind, ReviewDraft};
 use crate::diff_view::REVIEW_FILE_HEADER_HEIGHT;
 use crate::review_comments::place::{anchor_for, place, AnchorError};
 use crate::review_comments::{new_thread_id, Anchor, Side, Thread, MAX_DRAFTS, MAX_LINES};
+use crate::transcript_view::ExpandedBlocks;
 use crate::ui::a11y::announcer;
 
 /// Text rows the field grows to before it scrolls.
@@ -107,6 +108,9 @@ pub(super) struct Comments {
     unfolded: HashSet<String>,
     /// Threads whose original code is shown whole.
     whole_code: HashSet<String>,
+    /// What is open in each comment: a diagram's source. By thread and the
+    /// comment's place in it.
+    expanded: RefCell<HashMap<(String, usize), ExpandedBlocks>>,
     away: Away,
     /// How wide the diff is, as of the last draw.
     width: Cell<Pixels>,
@@ -422,6 +426,7 @@ impl Comments {
             open_threads: 0,
             unfolded: HashSet::new(),
             whole_code: HashSet::new(),
+            expanded: RefCell::default(),
             away: Away {
                 items: Vec::new(),
                 open: false,
@@ -548,6 +553,7 @@ impl SidePane {
             comments.spoken.clear();
             comments.unfolded.clear();
             comments.whole_code.clear();
+            comments.expanded.get_mut().clear();
             comments.away.open = false;
             comments.away.shown.clear();
         }

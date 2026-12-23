@@ -6665,6 +6665,135 @@ mod tests {
         assert!(asked.borrow().removed.is_empty());
     }
 
+    /// Press the source toggle of the diagram a comment ends with.
+    fn toggle_source(comment: &'static str, cx: &mut VisualTestContext) {
+        let bounds = cx.debug_bounds(comment).expect("the comment");
+        let toggle = point(bounds.center().x, bounds.bottom() - px(15.));
+        cx.simulate_click(toggle, Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    const DIAGRAM: &str = "```mermaid\ngraph LR\nA --> B\n```";
+
+    #[gpui::test]
+    fn a_diagram_in_a_thread_shows_its_source(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        let line = || anchor(Side::New, 6, &["changed();"]);
+        let drawing = |anchor| thread("r7k2mq4", anchor, &[DIAGRAM]);
+        let comment = "review-comment-r7k2mq4-0";
+        let height = |cx: &mut VisualTestContext| {
+            cx.debug_bounds(comment).expect("the comment").size.height
+        };
+        // In the diff, then under Not in this view.
+        for away in [false, true] {
+            let at = if away { at_path("a.rs", 1, &["x"]) } else { line() };
+            let view = ReviewThreads {
+                threads: vec![drawing(at.clone())],
+                session: u64::from(away),
+                ..Default::default()
+            };
+            give(&pane, view.clone(), cx);
+            if away {
+                click("review-away", cx);
+                click("review-away-r7k2mq4", cx);
+                let list = cx.debug_bounds("review-away-list").expect("the entries");
+                let shown = cx.debug_bounds(comment).expect("the comment");
+                assert!(shown.bottom() <= list.bottom(), "{shown:?} in {list:?}");
+            }
+            let below = |cx: &mut VisualTestContext| {
+                if away {
+                    return cx.debug_bounds("review-away-list").expect("the entries").bottom();
+                }
+                let below = line_of(&pane, "context line 6", cx);
+                on_row(&pane, below, 0., cx).y
+            };
+            let (closed, end) = (height(cx), below(cx));
+            assert!(spoken(cx).contains("Show source"), "away: {away}");
+            toggle_source(comment, cx);
+            assert!(spoken(cx).contains("Show less"), "away: {away}");
+            let open = height(cx);
+            assert_ne!(open, closed);
+            if !away {
+                assert_eq!(below(cx) - end, open - closed, "what is below moved along");
+            }
+
+            // It stays when the thread is answered and one goes in before it.
+            let mut answered = view.clone();
+            answered.threads[0].comments.push(Comment {
+                author: Author::You,
+                body: "Thanks.".into(),
+            });
+            answered.threads.insert(0, thread("r000001", line(), &["First."]));
+            give(&pane, answered, cx);
+            assert!(spoken(cx).contains("Show less"), "away: {away}");
+            give(&pane, view.clone(), cx);
+            toggle_source(comment, cx);
+            assert!(spoken(cx).contains("Show source"), "away: {away}");
+            assert_eq!((height(cx), below(cx)), (closed, end));
+
+            // It goes with the session.
+            toggle_source(comment, cx);
+            assert!(spoken(cx).contains("Show less"));
+            give(&pane, ReviewThreads { session: 9, ..view }, cx);
+            if away {
+                click("review-away", cx);
+                click("review-away-r7k2mq4", cx);
+            }
+            assert!(spoken(cx).contains("Show source"), "away: {away}");
+        }
+    }
+
+    /// The row is measured again when a diagram in it opens or closes, as for all
+    /// else the reader folds: partly hidden, it would show at a wrong place.
+    #[gpui::test]
+    fn a_toggled_diagram_measures_its_row_again(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        long_diff(&pane, cx);
+        let content = pane.read_with(cx, |pane, _| {
+            pane.review.as_ref().unwrap().lines[100].content.clone()
+        });
+        let line: u32 = content.trim_start_matches("row ").parse().unwrap();
+        let at = anchor(Side::New, line, &[&content]);
+        give_threads(&pane, vec![thread("r000001", at, &[DIAGRAM])], cx);
+        cut_top_row(&pane, px(10.), cx);
+        for _ in 0..2 {
+            pane.read_with(cx, |pane, _| pane.comments.measured.set(0));
+            toggle_source("review-comment-r000001-0", cx);
+            assert!(pane.read_with(cx, |pane, _| pane.comments.measured.get()) > 0);
+        }
+    }
+
+    /// An open diagram and a closed one, both the same number of blocks in, must
+    /// not pull at one clock: that would ask for frames for ever.
+    #[gpui::test]
+    fn diagrams_in_two_comments_open_apart(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        let line = anchor(Side::New, 6, &["changed();"]);
+        let first = format!("Draw it.\n\n{DIAGRAM}");
+        give_threads(&pane, vec![thread("r7k2mq4", line, &[&first, DIAGRAM])], cx);
+        cx.update(|_, cx| {
+            let mut theme = *theme::get(cx);
+            theme.ui.motion = theme::MotionPreference::Full;
+            cx.set_global(theme);
+        });
+        toggle_source("review-comment-r7k2mq4-1", cx);
+        let said = spoken(cx);
+        assert!(said.contains("Show less") && said.contains("Show source"));
+        let mut frames = 0;
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(400));
+            cx.executor().advance_clock(Duration::from_millis(400));
+            frames = cx.update(|window, cx| {
+                window.refresh();
+                window.simulate_next_frame(cx)
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(frames, 0, "settled diagrams ask for no frames");
+    }
+
     #[gpui::test]
     fn a_persons_line_breaks_stay(cx: &mut gpui::TestAppContext) {
         let (pane, _, cx) = docked(cx);
