@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening a file's diff in Review from the Git page lands on that file.
 - In a partly staged diff, collapsed lines you expand belong to the right file.
 - Diffs no longer drop a removed line that starts with `-- `, as SQL and Lua comments do, or an added one that starts with `++ `. The line numbers after it are right too.
+- On Windows, **Settings → Appearance → Time format → System** now follows your Windows time format. It always showed 24-hour times before.
 
 ## [0.2.32] - 2026-12-23
 
