@@ -206,14 +206,32 @@ function readAnchor(cwd, { path: asked, line: start, endLine: end = start }) {
 
 	const root = repositoryRoot(fs.realpathSync(cwd));
 	const relative = underRoot(root, cwd, asked);
-	const real = fs.realpathSync(path.join(root, relative));
+	const real = resolveLinks(path.join(root, relative), asked);
 	if (!isInside(root, real)) throw outside(asked);
+	// The rules on reading were asked about the path as written, so the file must
+	// be there and not behind a link. `realpathSync` keeps the case it is given.
+	const target = path.relative(root, real);
+	if (target !== relative) {
+		throw new Error(`${asked} goes through a link. Comment on ${withSlashes(target)} instead.`);
+	}
 
 	const lines = readCapped(real, asked).toString("utf8").split("\n");
 	if (lines.at(-1) === "") lines.pop();
 	if (end > lines.length) throw new Error(`${asked} has ${lines.length} lines.`);
-	const stored = relative.split(path.sep).join("/");
-	return { path: stored, side: "new", start, end, quote: lines.slice(start - 1, end).map(quoteLine) };
+	return { path: withSlashes(relative), side: "new", start, end, quote: lines.slice(start - 1, end).map(quoteLine) };
+}
+
+/** The path without links. Node's own error would tell where a link points. */
+function resolveLinks(file, asked) {
+	try {
+		return fs.realpathSync(file);
+	} catch (error) {
+		throw new Error(`${asked} cannot be read (${error.code}).`);
+	}
+}
+
+function withSlashes(relative) {
+	return relative.split(path.sep).join("/");
 }
 
 /**

@@ -179,11 +179,28 @@ test("without a repository the working folder is the root", async () => {
 	assert.deepEqual(made.details.quote, ["two"]);
 });
 
-test("a link inside the root keeps the path that was asked for", async () => {
-	const dir = folder({ "real/a.txt": "one\n" });
+test("a path through a link inside the root is refused, and names the real one", async () => {
+	const dir = repository({ ".env": "SECRET=1\n", "real/deep/a.txt": "one\n" });
+	fs.symlinkSync(".env", path.join(dir, "public.txt"));
 	fs.symlinkSync("real", path.join(dir, "alias"));
-	const made = await session(dir).call("review_comment", { path: "alias/a.txt", line: 1, body: "x" });
-	assert.equal(made.details.path, "alias/a.txt");
+	fs.symlinkSync("public.txt", path.join(dir, "twice.txt"));
+	const s = session(dir);
+	const cases = [
+		["public.txt", ".env"],
+		["twice.txt", ".env"],
+		[path.join(dir, "public.txt"), ".env"],
+		["alias/deep/a.txt", "real/deep/a.txt"],
+		["real/../alias/deep/a.txt", "real/deep/a.txt"],
+	];
+	for (const [asked, real] of cases) {
+		await assert.rejects(s.call("review_comment", { path: asked, line: 1, body: "x" }), (error) => {
+			assert.equal(error.message, `${asked} goes through a link. Comment on ${real} instead.`);
+			return true;
+		});
+	}
+	assert.equal(await list(s), "No open review comments.");
+	const made = await s.call("review_comment", { path: "real/deep/a.txt", line: 1, body: "x" });
+	assert.equal(made.details.path, "real/deep/a.txt");
 });
 
 test("an absolute path through a link to the root is inside it", async () => {
@@ -192,6 +209,24 @@ test("an absolute path through a link to the root is inside it", async () => {
 	fs.symlinkSync(root, link);
 	const made = await session(link).call("review_comment", { path: path.join(link, "a.txt"), line: 1, body: "x" });
 	assert.equal(made.details.path, "a.txt");
+	const relative = await session(link).call("review_comment", { path: "a.txt", line: 1, body: "x" });
+	assert.equal(relative.details.path, "a.txt");
+	// A link below the root is still one when the root is reached through another.
+	fs.symlinkSync("a.txt", path.join(root, "b.txt"));
+	const through = session(link).call("review_comment", { path: path.join(link, "b.txt"), line: 1, body: "x" });
+	await assert.rejects(through, /goes through a link\. Comment on a\.txt instead/);
+});
+
+test("another case is not a link, but a link to another case is", async (t) => {
+	const dir = folder({ "Src/A.txt": "one\n" });
+	const comment = (asked) => session(dir).call("review_comment", { path: asked, line: 1, body: "x" });
+	if (fs.existsSync(path.join(dir, "src/a.txt"))) {
+		assert.equal((await comment("src/a.txt")).details.path, "src/a.txt");
+		return;
+	}
+	t.diagnostic("this file system tells case apart");
+	fs.symlinkSync("Src", path.join(dir, "src"));
+	await assert.rejects(comment("src/A.txt"), /goes through a link\. Comment on Src\/A\.txt instead/);
 });
 
 test("a long quoted line is cut, the one exception", async () => {
@@ -253,6 +288,15 @@ test("a comment that cannot be stored is refused", async () => {
 			expected,
 			JSON.stringify(params).slice(0, 80),
 		);
+	}
+	// Where a link leads outside is not told.
+	fs.symlinkSync(path.join(outside, "gone.txt"), path.join(dir, "broken.txt"));
+	for (const asked of ["leak.txt", "leakdir/secret.txt", "leakdir/gone.txt", "broken.txt"]) {
+		await assert.rejects(s.call("review_comment", { path: asked, line: 1, body: "x" }), (error) => {
+			assert.ok(error.message.startsWith(asked), error.message);
+			assert.ok(!`${error.message}${error.path}${error.stack}`.includes(path.basename(outside)), error.message);
+			return true;
+		});
 	}
 	assert.equal(await list(s), "No open review comments.");
 	s.comment("r000001");

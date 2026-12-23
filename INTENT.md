@@ -1042,8 +1042,8 @@ folds them to answer the agent; both run `fixtures/format.json` and `fixtures/fo
 - **The tools run unprompted**, in Plan and Ask too, only when pi reports Orbit's own entry
   point as their source (`ORBIT_REVIEW_EXTENSION`). Outside Full access, a user's Ask or Deny
   rule still wins, and `review_comment` also obeys the rules on reading its file. They change no
-  code, and `review_comment` reads files only inside the repository root and runs no process to
-  find it. Subagents do not get the extension.
+  code, and `review_comment` reads files only inside the repository root, never through a link
+  below it, and runs no process to find it. Subagents do not get the extension.
 
 **Rationale:** pi's session is already the truth (hard rule 5), and quotes and the quota bridge
 work this way. A file per repository would let sessions share a review, but needs locking, a

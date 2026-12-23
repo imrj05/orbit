@@ -260,6 +260,10 @@ Where this differs from the text above, this is what was built.
 - **Rules on reading cover `review_comment`.** It quotes a file, so outside Full
   access the guard also holds its path against the rules for reads, and the
   stricter answer wins. With no matching read rule nothing changes.
+- **Links inside the root are refused.** The guard sees only the path as asked, so
+  `review_comment` takes none that goes through a link below the root. The error
+  names the real path, and the rules then judge that one. A link above the root
+  is fine, and one leading outside is only called outside.
 - **Resolve waits for the comment to be saved.** It is also disabled, with a
   reason, while a new thread's first comment is not yet in the session, so the
   state cannot land before the comment.
