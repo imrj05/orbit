@@ -12,10 +12,8 @@ pub(crate) struct Placement {
     /// Snapshot line index to the anchors on that row.
     pub at: HashMap<usize, Vec<usize>>,
     /// File index to the anchors whose lines are no longer there.
-    #[allow(dead_code)] // Read once the pane lists Outdated threads.
     pub outdated: HashMap<usize, Vec<usize>>,
     /// Anchors on files this view does not list.
-    #[allow(dead_code)] // Read once the pane lists threads that are not in view.
     pub elsewhere: Vec<usize>,
 }
 

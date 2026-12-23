@@ -12,7 +12,7 @@ use crate::review_comments::log::is_review_tool;
 use crate::review_comments::{
     format, new_thread_id, Anchor, Block, Side, MAX_BODY_CHARS, MAX_DRAFTS, MAX_LINES,
 };
-use crate::sidepane::{ReviewCommentEvent, ReviewThreads};
+use crate::sidepane::{ReviewCommentEvent, ReviewThreads, StateOff};
 use crate::theme::tokens::{ButtonSize, DynamicSpacing, IconSize, Radius, TextSize};
 use crate::ui::button::IconButton;
 use crate::ui::prelude::*;
@@ -52,7 +52,7 @@ impl From<Block> for ReviewDraft {
                 body,
             },
             Block::Reply { thread, body } => Self {
-                id: format!("reply-{thread}"),
+                id: Self::reply_id(&thread),
                 kind: DraftKind::Reply { thread },
                 body,
             },
@@ -61,6 +61,11 @@ impl From<Block> for ReviewDraft {
 }
 
 impl ReviewDraft {
+    /// The id of the one reply a thread can have waiting.
+    pub(crate) fn reply_id(thread: &str) -> String {
+        format!("reply-{thread}")
+    }
+
     fn block(&self) -> Block {
         let body = self.body.clone();
         match &self.kind {
@@ -362,9 +367,20 @@ impl OrbitApp {
         self.review_sync.state_command = self.slash_commands.len() != before;
     }
 
+    /// Why a person's Resolve and Reopen cannot reach pi, if they cannot.
+    pub(crate) fn review_state_off(&self) -> Option<StateOff> {
+        if !self.runtime_is_live() || self.remote_detached() {
+            Some(StateOff::NotRunning)
+        } else if !self.review_sync.state_command {
+            Some(StateOff::Unsupported)
+        } else {
+            None
+        }
+    }
+
     /// Whether a person's Resolve and Reopen can reach pi.
     pub(crate) fn can_set_review_state(&self) -> bool {
-        self.review_sync.state_command && self.runtime_is_live() && !self.remote_detached()
+        self.review_state_off().is_none()
     }
 
     /// Resolve or reopen a thread. It shows at once, and pi stores it without
@@ -501,28 +517,58 @@ impl OrbitApp {
     /// Hand the Review pane the threads and drafts if they changed. Runs after
     /// every change to the app, so it compares before it copies.
     pub(super) fn push_review_threads(&mut self, cx: &mut Context<Self>) {
-        let threads = self.review_log.threads();
-        let can_set_state = self.can_set_review_state();
+        let log = &self.review_log;
+        let state_off = self.review_state_off();
         let shown = self.sidepane.read(cx).review_threads();
-        if shown.can_set_state == can_set_state
-            && shown.drafts == self.review_drafts
-            && shown.threads == threads
-        {
+        let same_threads = self.review_shown == log.revision();
+        if same_threads && shown.state_off == state_off && shown.drafts == self.review_drafts {
             return;
         }
+        let threads = log.threads();
+        let unstored = threads.iter().filter(|thread| !log.is_stored(&thread.id));
         let view = Rc::new(ReviewThreads {
             threads: threads.to_vec(),
             drafts: self.review_drafts.clone(),
-            can_set_state,
+            state_off,
+            unstored: unstored.map(|thread| thread.id.clone()).collect(),
+            session: log.session(),
         });
+        if !same_threads {
+            let place = |thread: &crate::review_comments::Thread| Anchor {
+                path: thread.anchor.path.clone(),
+                quote: Vec::new(),
+                ..thread.anchor
+            };
+            let places = threads.iter().map(|open| (open.id.clone(), place(open)));
+            self.review_places = Rc::new(places.collect());
+            self.review_shown = log.revision();
+        }
         self.sidepane
             .update(cx, |pane, cx| pane.set_review_threads(view, cx));
+    }
+
+    /// Whether a send would carry comments, counting the one open in Review as
+    /// it is written there.
+    pub(super) fn has_review_drafts(&self, cx: &gpui::App) -> bool {
+        let pane = self.sidepane.read(cx);
+        let emptied = pane.emptied_draft(cx);
+        let mut held = self.review_drafts.iter();
+        pane.open_draft(cx).is_some() || held.any(|draft| Some(&*draft.id) != emptied)
+    }
+
+    /// Emptying a draft in Review removes it once the person moves on.
+    fn drop_emptied_comment(&mut self, cx: &mut Context<Self>) {
+        let emptied = self.sidepane.read(cx).emptied_draft(cx);
+        if let Some(id) = emptied.map(str::to_string) {
+            self.remove_review_draft(&id, cx);
+        }
     }
 
     /// Make a draft of a half-written comment in the Review pane, before
     /// something that would leave it behind. False when a limit refuses it: the
     /// field stays open with its text, and a toast says why.
     pub(super) fn keep_open_comment(&mut self, cx: &mut Context<Self>) -> bool {
+        self.drop_emptied_comment(cx);
         let pane = self.sidepane.clone();
         if let Some(draft) = pane.read(cx).open_draft(cx) {
             if !self.save_review_draft(draft, cx) {
@@ -536,6 +582,7 @@ impl OrbitApp {
     /// The same when the session itself is being left. No limit applies: the
     /// text must not be lost, nor stay open over another session.
     pub(super) fn hold_open_comment(&mut self, cx: &mut Context<Self>) {
+        self.drop_emptied_comment(cx);
         let pane = self.sidepane.clone();
         if let Some(draft) = pane.update(cx, |pane, cx| pane.take_open_draft(cx)) {
             self.put_review_draft(draft, cx);
@@ -548,6 +595,9 @@ impl OrbitApp {
     pub(super) fn refuse_over_limit(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         let (recalled, _) = format::split(text.trim());
         let mut drafts = merge(recalled, self.review_drafts.clone());
+        if let Some(emptied) = self.sidepane.read(cx).emptied_draft(cx) {
+            drafts.retain(|draft| draft.id != emptied);
+        }
         if let Some(open) = self.sidepane.read(cx).open_draft(cx) {
             match drafts.iter_mut().find(|held| held.id == open.id) {
                 Some(held) => *held = open,
@@ -583,7 +633,22 @@ impl OrbitApp {
             .update(cx, |pane, cx| pane.start_line_cursor(window, cx));
     }
 
-    /// Show a thread or a draft at its line in Review.
+    /// What the transcript links to threads with.
+    pub(super) fn review_thread_links(
+        &self,
+        cx: &Context<Self>,
+    ) -> crate::transcript_view::ReviewThreadLinks {
+        let app = cx.weak_entity();
+        crate::transcript_view::ReviewThreadLinks {
+            places: self.review_places.clone(),
+            open: Rc::new(move |thread, _, cx| {
+                app.update(cx, |app, cx| app.show_in_review(&thread, cx)).ok();
+            }),
+        }
+    }
+
+    /// Show a thread or a draft in Review: at its line, or under Not in this
+    /// view.
     fn show_in_review(&mut self, id: &str, cx: &mut Context<Self>) {
         self.open_review(cx);
         self.sidepane

@@ -1,6 +1,6 @@
 //! What commenting draws on the diff: marks and the + button over a line,
-//! draft cards and the open field under it, and the field above the diff when
-//! its lines are not in view.
+//! threads, draft cards and the open field under it, and the field above the
+//! diff when its lines are not in view.
 
 use gpui::Role;
 
@@ -16,6 +16,21 @@ use crate::ui::style::control::ControlExt;
 enum Mark {
     Picked,
     Cursor,
+}
+
+/// Where a card stands, which decides what it has to say about its lines.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Place {
+    /// Under its last line.
+    Line,
+    /// Under the row of unchanged lines that hides it.
+    Hidden,
+    /// Under its file's header: its lines are no longer there.
+    Outdated,
+    /// Under **Not in this view**.
+    Away,
+    /// In its thread's card.
+    Thread,
 }
 
 impl SidePane {
@@ -101,12 +116,21 @@ impl SidePane {
                 }
             }
         }
+        let place = match line.kind {
+            LineKind::FileHeader => Place::Outdated,
+            LineKind::Gap(_) => Place::Hidden,
+            _ => Place::Line,
+        };
+        let replying = self.comments.replying_to().is_some();
         let mut cards = Vec::new();
         for item in under.into_iter().flatten() {
             match item {
+                // A reply's field is in its thread's card.
+                Item::Field if replying && !folded => {}
                 // The field stays in sight when its file is folded.
                 Item::Field => cards.extend(self.field_card(theme, cx)),
-                Item::Draft(ix) if !folded => cards.push(self.draft_card(*ix, theme, cx)),
+                Item::Draft(ix) if !folded => cards.push(self.draft_card(*ix, place, theme, cx)),
+                Item::Thread(ix) if !folded => cards.push(self.thread_card(*ix, place, theme, cx)),
                 Item::Draft(_) | Item::Thread(_) => {}
             }
         }
@@ -212,8 +236,22 @@ impl SidePane {
             .into_any_element()
     }
 
+    /// Notes where a card is drawn while the diff is on its way to it.
+    pub(super) fn measured(&self, id: &str) -> Option<impl IntoElement> {
+        let follow = self.comments.follow.as_ref()?;
+        (follow.card.as_deref() == Some(id)).then(|| {
+            let bounds_of = self.comments.card_bounds.clone();
+            gpui::canvas(
+                move |bounds, _, _| bounds_of.set(Some(bounds)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+        })
+    }
+
     /// The face the field and the cards share.
-    fn card(id: impl Into<gpui::ElementId>, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    pub(super) fn card(id: impl Into<gpui::ElementId>, theme: &Theme) -> gpui::Stateful<gpui::Div> {
         div()
             .id(id)
             .w_full()
@@ -233,9 +271,21 @@ impl SidePane {
         }
     }
 
-    fn draft_card(&self, ix: usize, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn draft_card(
+        &self,
+        ix: usize,
+        at: Place,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let draft = &self.comments.view.drafts[ix];
         let place = Self::place_name(&draft.kind);
+        let anchor = match &draft.kind {
+            DraftKind::Comment(anchor) => Some(anchor),
+            DraftKind::Reply { .. } => None,
+        };
+        let code = anchor.filter(|_| at != Place::Line);
+        let code = code.map(|anchor| self.original_code(&draft.id, anchor, theme, cx));
         let (edit, remove) = (draft.id.clone(), draft.id.clone());
         let (open_id, remove_id) = (
             format!("review-draft-open-{}", draft.id),
@@ -277,6 +327,9 @@ impl SidePane {
                     .gap(DynamicSpacing::Base08.px(&theme))
                     .text_color(theme.text_muted)
                     .child(Badge::new(tr!("sidepane.comment_draft"), Tone::Neutral).render(&theme))
+                    .children((at == Place::Outdated).then(|| {
+                        Badge::new(tr!("sidepane.comment_outdated"), Tone::Warning).render(&theme)
+                    }))
                     .child(place),
             )
             .child(
@@ -286,12 +339,27 @@ impl SidePane {
                     .text_color(theme.text_primary)
                     .children(body),
             );
-        Self::card(
-            gpui::ElementId::Name(format!("review-draft-card-{}", draft.id).into()),
-            &theme,
-        )
-        .flex()
-        .items_start()
+        let id = gpui::ElementId::Name(format!("review-draft-card-{}", draft.id).into());
+        let card = if at == Place::Thread {
+            // Set off from the comments that were sent, without a card in a card.
+            div()
+                .id(id)
+                .w_full()
+                .min_w_0()
+                .rounded(Radius::Large.px(&theme))
+                .bg(theme.overlay)
+        } else {
+            let current = self.comments.current.as_ref() == Some(&draft.id);
+            Self::card(id, &theme)
+                .relative()
+                .when(current, |card| card.border_color(theme.accent))
+                .children(self.measured(&draft.id))
+        };
+        let row = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_start()
         .child(open)
         .child(
             div()
@@ -314,13 +382,28 @@ impl SidePane {
                     .tab_index(0)
                     .debug_selector(move || remove_id.clone()),
                 ),
-        )
-        .into_any_element()
+        );
+        card.child(row)
+            .children(code.map(|code| {
+                div()
+                    .px(DynamicSpacing::Base12.px(&theme))
+                    .pb(DynamicSpacing::Base08.px(&theme))
+                    .child(code)
+            }))
+            .into_any_element()
     }
 
-    fn field_card(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn field_card(&self, theme: Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let field = self.comments.field.as_ref()?;
-        let loose = field.spot.is_none();
+        // In its thread's card it needs no frame of its own.
+        let in_thread = match &field.kind {
+            DraftKind::Reply { .. } if self.comments.field_is_away() => true,
+            DraftKind::Reply { .. } => field
+                .spot
+                .is_some_and(|spot| !self.collapsed_files.contains(&spot.file)),
+            DraftKind::Comment(_) => false,
+        };
+        let loose = field.spot.is_none() && !in_thread;
         let place = match &field.kind {
             // Away from its line it names the file too.
             DraftKind::Comment(anchor) if loose => {
@@ -331,6 +414,7 @@ impl SidePane {
         let warned = field.warned == Some(field.input.read(cx).revision());
         // While a diff loads nobody knows yet whether the lines are gone.
         let outdated = loose
+            && matches!(field.kind, DraftKind::Comment(_))
             && self.review.is_some()
             && !self.review_loading
             && !matches!(self.comments.paths, Paths::Waiting(_));
@@ -347,11 +431,24 @@ impl SidePane {
         });
         let save = if field.saved.is_some() {
             tr!("common.save")
+        } else if matches!(field.kind, DraftKind::Reply { .. }) {
+            tr!("sidepane.comment_reply")
         } else {
             tr!("sidepane.comment_add")
         };
+        let frame = if in_thread {
+            div()
+                .id("review-comment-field")
+                .w_full()
+                .min_w_0()
+                .text_size(TextSize::Small.px(&theme))
+        } else {
+            Self::card("review-comment-field", &theme).p(DynamicSpacing::Base08.px(&theme))
+        };
         Some(
-            Self::card("review-comment-field", &theme)
+            frame
+                .relative()
+                .children(self.measured(&field.id))
                 .debug_selector(|| "review-comment-field".to_string())
                 .role(Role::Group)
                 .aria_label(place.clone())
@@ -365,7 +462,6 @@ impl SidePane {
                         this.cancel_field(window, cx)
                     }),
                 )
-                .p(DynamicSpacing::Base08.px(&theme))
                 .flex()
                 .flex_col()
                 .gap(DynamicSpacing::Base08.px(&theme))
@@ -428,13 +524,13 @@ impl SidePane {
     }
 
     /// The field above the diff, when its lines are not in it.
-    pub(in crate::sidepane) fn loose_field(
+    pub(super) fn loose_field(
         &self,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let field = self.comments.field.as_ref()?;
-        if self.embedded || field.spot.is_some() {
+        if field.spot.is_some() || self.comments.field_is_away() {
             return None;
         }
         let card = self.field_card(theme, cx)?;

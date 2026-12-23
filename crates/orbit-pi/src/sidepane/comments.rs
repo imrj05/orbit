@@ -1,5 +1,7 @@
 //! Commenting on the diff: the gutter's + button and its drag, the keyboard's
-//! line cursor, the comment field, and draft cards under their lines.
+//! line cursor, the comment field, and where threads and drafts stand: under
+//! their line, under their file's header once the line is gone, or above the
+//! diff when it does not show them.
 //!
 //! The app owns the threads and drafts. It hands them over as [`ReviewThreads`]
 //! and hears back through [`ReviewCommentEvent`]; the pane keeps only what is
@@ -7,11 +9,13 @@
 //! Git page's embedded pane has none of this.
 
 mod draw;
+mod threads;
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{FocusHandle, Focusable, MouseButton, MouseMoveEvent, MouseUpEvent, Point};
+use gpui::{Bounds, FocusHandle, Focusable, MouseButton, MouseMoveEvent, MouseUpEvent, Point};
 
 use super::*;
 use crate::app::review_comments_ui::{draft_refusal, DraftKind, ReviewDraft};
@@ -30,15 +34,27 @@ const ROWS_ABOVE: usize = 3;
 pub(crate) struct ReviewThreads {
     pub threads: Vec<Thread>,
     pub drafts: Vec<ReviewDraft>,
-    /// A person's Resolve and Reopen can reach pi.
-    pub can_set_state: bool,
+    /// Why a person's Resolve and Reopen cannot reach pi, if they cannot.
+    pub state_off: Option<StateOff>,
+    /// Threads pi has yet to store, whose state cannot be set until then.
+    pub unstored: HashSet<String>,
+    /// Another number is another session: what the reader opened is forgotten.
+    pub session: u64,
+}
+
+/// Why no thread can be resolved or reopened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StateOff {
+    /// pi is not running, or its host is out of reach.
+    NotRunning,
+    /// The review extension did not load.
+    Unsupported,
 }
 
 /// What the person asked for in the pane.
 pub(crate) enum ReviewCommentEvent {
     Save(ReviewDraft),
     Remove(String),
-    #[allow(dead_code)] // Sent once the pane draws threads.
     SetResolved {
         thread: String,
         resolved: bool,
@@ -67,19 +83,68 @@ pub(super) struct Comments {
     pub(super) focus: FocusHandle,
     /// A thread or draft to show once the diff under way has loaded.
     reveal: Option<String>,
-    /// A row to bring into view once it is measured, after the next draw, and
-    /// how often the diff has jumped towards it.
-    follow: Option<(usize, u8)>,
-    /// The open thread `t` went to last.
-    stepped: Option<String>,
+    /// What to bring into view after the next draw.
+    follow: Option<Follow>,
+    /// Where the card [`Follow`] names was drawn.
+    card_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The thread or draft the reader was brought to last, which is marked.
+    /// `t` goes on from it.
+    pub(super) current: Option<String>,
+    /// Said to screen readers when `current` changes.
+    spoken: String,
+    /// Open threads in the session.
+    pub(super) open_threads: usize,
+    /// Resolved threads shown in full.
+    unfolded: HashSet<String>,
+    /// Threads whose original code is shown whole.
+    whole_code: HashSet<String>,
+    away: Away,
+    /// The diff is narrow, as of the last draw.
+    narrow: Cell<bool>,
+    /// How tall what stands above the diff is, `None` for a new diff.
+    above: Rc<Cell<Option<Pixels>>>,
     paths: Paths,
     /// The workspace's folder below its repository root (`None` while it is
     /// being read), and the workspace it is for.
     pub(super) prefix: Option<(PathBuf, Option<String>)>,
 }
 
+/// The **Not in this view** section: what the diff has no place for.
+struct Away {
+    items: Vec<(Item, String)>,
+    open: bool,
+    /// The ids of the entries that are opened.
+    shown: HashSet<String>,
+    list: ListState,
+    /// The height of all entries together, once they were drawn.
+    height: Option<Pixels>,
+    /// The entry of the thread the open field answers in.
+    field_at: Option<usize>,
+    /// An entry whose end is to be brought into view.
+    follow: Option<usize>,
+}
+
+/// A list row to bring into view.
+struct Follow {
+    row: usize,
+    /// How often the diff has jumped towards it.
+    jumps: u8,
+    /// The card in it that matters, when the row is taller than the pane.
+    card: Option<String>,
+}
+
+impl Follow {
+    fn new(row: usize, card: Option<String>) -> Self {
+        Self {
+            row,
+            jumps: 0,
+            card,
+        }
+    }
+}
+
 /// Something shown under a line. The numbers index [`ReviewThreads`].
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Item {
     Thread(usize),
     Draft(usize),
@@ -119,6 +184,7 @@ pub(super) struct Field {
     return_focus: Option<FocusHandle>,
 }
 
+/// `start..=end` is empty for a reply under a file's header: its lines are gone.
 #[derive(Clone, Copy)]
 pub(super) struct FieldSpot {
     /// The list row that draws it.
@@ -228,6 +294,12 @@ fn lines_name(anchor: &Anchor) -> String {
     }
 }
 
+/// The thread a thread's or a draft's id is about. A comment's draft has the id
+/// its thread will have.
+fn thread_of(id: &str) -> &str {
+    id.strip_prefix("reply-").unwrap_or(id)
+}
+
 impl Comments {
     pub(super) fn new(cx: &mut Context<SidePane>) -> Self {
         Self {
@@ -242,7 +314,25 @@ impl Comments {
             focus: cx.focus_handle(),
             reveal: None,
             follow: None,
-            stepped: None,
+            card_bounds: Rc::default(),
+            current: None,
+            spoken: String::new(),
+            open_threads: 0,
+            unfolded: HashSet::new(),
+            whole_code: HashSet::new(),
+            away: Away {
+                items: Vec::new(),
+                open: false,
+                shown: HashSet::new(),
+                // More than the section is ever tall, so that short content is
+                // measured whole.
+                list: ListState::new(0, ListAlignment::Top, px(1_000.)),
+                height: None,
+                field_at: None,
+                follow: None,
+            },
+            narrow: Cell::new(false),
+            above: Rc::default(),
             paths: Paths::Listed,
             prefix: None,
         }
@@ -252,28 +342,55 @@ impl Comments {
     fn anchor_of<'a>(&'a self, kind: &'a DraftKind) -> Option<&'a Anchor> {
         match kind {
             DraftKind::Comment(anchor) => Some(anchor),
-            DraftKind::Reply { thread } => {
-                let mut threads = self.view.threads.iter();
-                threads.find(|open| open.id == *thread).map(|t| &t.anchor)
-            }
+            DraftKind::Reply { thread } => self.thread(thread).map(|thread| &thread.anchor),
         }
     }
 
-    /// Everything that belongs under a line. An open draft is its field.
-    fn anchored(&self) -> impl Iterator<Item = (Item, &Anchor)> {
+    fn thread(&self, id: &str) -> Option<&Thread> {
+        self.view.threads.iter().find(|thread| thread.id == id)
+    }
+
+    /// The thread the open field answers in.
+    fn replying_to(&self) -> Option<&str> {
+        match &self.field.as_ref()?.kind {
+            DraftKind::Reply { thread } => Some(thread),
+            DraftKind::Comment(_) => None,
+        }
+    }
+
+    /// The open field stands in its thread under **Not in this view**.
+    fn field_is_away(&self) -> bool {
+        let entry = self.away.field_at.and_then(|at| self.away.items.get(at));
+        entry.is_some_and(|(_, id)| self.away.open && self.away.shown.contains(id))
+    }
+
+    /// The entry of a thread or draft under **Not in this view**.
+    fn away_at(&self, id: &str) -> Option<usize> {
+        self.away.items.iter().position(|(_, held)| held == id)
+    }
+
+    /// Everything to place, with the lines it is about. An open draft is its
+    /// field, and a reply stands in its thread. One whose thread is gone (after
+    /// a rewind) has no lines.
+    fn anchored(&self) -> impl Iterator<Item = (Item, &str, Option<&Anchor>)> {
         let field = self.field.as_ref();
         let threads = self.view.threads.iter().enumerate();
         let drafts = self.view.drafts.iter().enumerate();
+        let ids: HashSet<&str> = threads.clone().map(|(_, thread)| &*thread.id).collect();
         threads
-            .map(|(ix, thread)| (Item::Thread(ix), &thread.anchor))
+            .map(|(ix, thread)| (Item::Thread(ix), &*thread.id, Some(&thread.anchor)))
             .chain(
                 drafts
                     .filter(move |(_, draft)| field.is_none_or(|field| field.id != draft.id))
-                    .filter_map(|(ix, draft)| {
-                        Some((Item::Draft(ix), self.anchor_of(&draft.kind)?))
+                    .filter_map(move |(ix, draft)| match &draft.kind {
+                        DraftKind::Comment(anchor) => {
+                            Some((Item::Draft(ix), &*draft.id, Some(anchor)))
+                        }
+                        DraftKind::Reply { thread } => (!ids.contains(&**thread))
+                            .then_some((Item::Draft(ix), &*draft.id, None)),
                     }),
             )
-            .chain(field.and_then(|field| Some((Item::Field, self.anchor_of(&field.kind)?))))
+            .chain(field.map(|field| (Item::Field, &*field.id, self.anchor_of(&field.kind))))
     }
 
     /// The diff is gone, and every line index with it.
@@ -283,7 +400,11 @@ impl Comments {
         self.drag = None;
         self.cursor = None;
         self.follow = None;
-        self.stepped = None;
+        self.current = None;
+        self.away.items.clear();
+        self.away.field_at = None;
+        self.away.list.reset(0);
+        self.above.set(None);
         if let Some(field) = &mut self.field {
             field.spot = None;
         }
@@ -308,7 +429,18 @@ impl SidePane {
         if self.embedded || self.comments.view == view {
             return;
         }
+        if self.comments.view.session != view.session {
+            let comments = &mut self.comments;
+            comments.current = None;
+            comments.spoken.clear();
+            comments.unfolded.clear();
+            comments.whole_code.clear();
+            comments.away.open = false;
+            comments.away.shown.clear();
+        }
         self.comments.view = view;
+        let open = |thread: &&Thread| !thread.resolved;
+        self.comments.open_threads = self.comments.view.threads.iter().filter(open).count();
         let drafts = &self.comments.view.drafts;
         let removed = |field: &Field| {
             field.saved.is_some() && !drafts.iter().any(|draft| draft.id == field.id)
@@ -339,6 +471,14 @@ impl SidePane {
         })
     }
 
+    /// The saved draft that is open and that the person has emptied. Unless they
+    /// press Escape, it counts as removed.
+    pub(crate) fn emptied_draft(&self, cx: &gpui::App) -> Option<&str> {
+        let field = self.comments.field.as_ref()?;
+        let empty = field.input.read(cx).text().trim().is_empty();
+        (field.saved.is_some() && empty).then_some(&*field.id)
+    }
+
     /// Close the field and hand over what it held, if that is worth keeping.
     pub(crate) fn take_open_draft(&mut self, cx: &mut Context<Self>) -> Option<ReviewDraft> {
         let draft = self.open_draft(cx);
@@ -347,26 +487,39 @@ impl SidePane {
     }
 
     /// Bring a thread or a draft into view, opening the pane if it is closed.
-    /// False when its line is not in the diff on show.
-    pub(crate) fn reveal_thread(&mut self, thread: &str, cx: &mut Context<Self>) -> bool {
+    /// What the diff does not show is opened under **Not in this view**. False
+    /// when it is in neither, or when that is not known yet.
+    pub(crate) fn reveal_thread(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         if !self.open {
             self.show_review(cx);
         }
-        // The diff under way replaces this one, and starts at its top. While
-        // paths are awaited, nothing in this one can be found yet.
-        let loading = self.review_loading
-            || self.review.is_none()
-            || matches!(self.comments.paths, Paths::Waiting(_));
-        self.comments.reveal = loading.then(|| thread.to_string());
-        let loose = |field: &Field| field.id == thread && field.spot.is_none();
-        if self.comments.field.as_ref().is_some_and(loose) {
+        // The diff under way replaces this one, and starts at its top.
+        let loading = self.review_loading || self.diff_is_awaited();
+        self.comments.reveal = loading.then(|| id.to_string());
+        let loose = |field: &Field| field.id == id && field.spot.is_none();
+        if self.comments.field.as_ref().is_some_and(loose) && !self.comments.field_is_away() {
             // It stands above the diff.
             return true;
         }
-        let Some(row) = self.row_of(thread) else {
+        let thread = thread_of(id);
+        let resolved = self.comments.thread(thread).is_some_and(|open| open.resolved);
+        if let Some(row) = self.row_of(id) {
+            if resolved && self.comments.unfolded.insert(thread.to_string()) {
+                self.remeasure_rows([row]);
+            }
+            self.show_row(row, Some(thread.to_string()));
+        } else if loading {
             return false;
-        };
-        self.show_row(row);
+        } else {
+            // A reply whose thread is gone is there itself.
+            let away = self.comments.away_at(thread);
+            let Some(at) = away.or_else(|| self.comments.away_at(id)) else {
+                return false;
+            };
+            self.show_away(at);
+        }
+        self.comments.current = Some(thread.to_string());
+        self.comments.spoken = self.comments.words_for(thread);
         cx.notify();
         true
     }
@@ -385,6 +538,14 @@ impl SidePane {
 // ── placing ────────────────────────────────────────────────────────────────
 
 impl SidePane {
+    /// No diff is on show because one is still to come, or its paths are not
+    /// known yet: what is not in it cannot be told.
+    fn diff_is_awaited(&self) -> bool {
+        matches!(self.comments.paths, Paths::Waiting(_))
+            || (self.review.is_none() && self.review_error.is_none())
+                && (self.review_loading || self.review_stale || self.checkpoint_awaited())
+    }
+
     /// Work out where every thread, draft and the open field stand. Reads the
     /// whole diff, so only after the diff, the layout or what is placed changed.
     pub(super) fn place_comments(&mut self) {
@@ -392,54 +553,87 @@ impl SidePane {
             return;
         }
         let mut rows: HashMap<usize, Vec<Item>> = HashMap::new();
+        let mut away = Vec::new();
         let mut spot = None;
-        if let Some(snapshot) = &self.review {
-            let mut items = Vec::new();
-            let mut anchors = Vec::new();
-            for (item, anchor) in self.comments.anchored() {
-                let Some(path) = self.comments.paths.listed(&anchor.path) else {
-                    continue;
-                };
-                items.push(item);
-                anchors.push(if path == anchor.path {
-                    Cow::Borrowed(anchor)
-                } else {
-                    Cow::Owned(Anchor {
-                        path,
-                        ..anchor.clone()
-                    })
-                });
+        let awaited = self.diff_is_awaited();
+        // An error is shown in the place of the diff.
+        let snapshot = self.review.as_ref().filter(|_| self.review_error.is_none());
+        let mut items = Vec::new();
+        let mut anchors = Vec::new();
+        for (item, id, anchor) in self.comments.anchored() {
+            let listed = anchor
+                .filter(|_| snapshot.is_some())
+                .and_then(|anchor| Some((anchor, self.comments.paths.listed(&anchor.path)?)));
+            let Some((anchor, path)) = listed else {
+                if item != Item::Field && !awaited {
+                    away.push((item, id.to_string()));
+                }
+                continue;
+            };
+            items.push((item, id));
+            anchors.push(if path == anchor.path {
+                Cow::Borrowed(anchor)
+            } else {
+                Cow::Owned(Anchor {
+                    path,
+                    ..anchor.clone()
+                })
+            });
+        }
+        if let Some(snapshot) = snapshot.filter(|_| !anchors.is_empty()) {
+            let refs: Vec<&Anchor> = anchors.iter().map(Cow::as_ref).collect();
+            let placed = place(snapshot, &refs);
+            let mut found: Vec<(usize, usize)> = Vec::new();
+            for (line, here) in placed.at {
+                found.extend(here.into_iter().map(|ix| (ix, line)));
             }
-            if !anchors.is_empty() {
-                let refs: Vec<&Anchor> = anchors.iter().map(Cow::as_ref).collect();
-                let mut found: Vec<(usize, usize)> = place(snapshot, &refs)
-                    .at
+            for (file, here) in placed.outdated {
+                let header = snapshot.files[file].diff_line;
+                let reply = self.comments.replying_to().is_some();
+                // A new comment that lost its lines stays above the diff.
+                let here = here
                     .into_iter()
-                    .flat_map(|(line, placed)| placed.into_iter().map(move |ix| (ix, line)))
-                    .collect();
-                // Threads oldest first, then drafts, then the field.
-                found.sort_unstable();
-                for (ix, line) in found {
-                    let row = self.drawn_at(line);
-                    rows.entry(row).or_default().push(items[ix]);
-                    if matches!(items[ix], Item::Field) {
-                        let anchor = refs[ix];
-                        let end = number(&snapshot.lines[line], anchor.side).unwrap_or(anchor.end);
-                        spot = Some(FieldSpot {
-                            row,
-                            file: snapshot.lines[line].file_index,
-                            side: anchor.side,
-                            start: (end + 1).saturating_sub(anchor.quote.len() as u32),
-                            end,
-                        });
-                    }
+                    .filter(|&ix| reply || items[ix].0 != Item::Field);
+                found.extend(here.filter_map(|ix| Some((ix, header?))));
+            }
+            // Threads oldest first, then drafts, then the field.
+            found.sort_unstable();
+            for (ix, line) in found {
+                let row = self.drawn_at(line);
+                let item = items[ix].0;
+                rows.entry(row).or_default().push(item);
+                if item == Item::Field {
+                    let anchor = refs[ix];
+                    let (start, end) = match number(&snapshot.lines[line], anchor.side) {
+                        Some(end) => ((end + 1).saturating_sub(anchor.quote.len() as u32), end),
+                        None if matches!(snapshot.lines[line].kind, LineKind::Gap(_)) => {
+                            (anchor.start, anchor.end)
+                        }
+                        None => (1, 0),
+                    };
+                    spot = Some(FieldSpot {
+                        row,
+                        file: snapshot.lines[line].file_index,
+                        side: anchor.side,
+                        start,
+                        end,
+                    });
                 }
             }
+            let elsewhere = placed.elsewhere.into_iter().map(|ix| items[ix]);
+            let elsewhere = elsewhere.filter(|(item, _)| *item != Item::Field);
+            away.extend(elsewhere.map(|(item, id)| (item, id.to_string())));
+            away.sort_by_key(|(item, _)| match item {
+                Item::Thread(ix) => (0, *ix),
+                Item::Draft(ix) => (1, *ix),
+                Item::Field => (2, 0),
+            });
         }
         let before = std::mem::replace(&mut self.comments.rows, rows);
         if let Some(field) = &mut self.comments.field {
             field.spot = spot;
         }
+        self.comments.set_away(away);
         let mut changed: Vec<usize> = before.into_keys().collect();
         changed.extend(self.comments.rows.keys());
         self.remeasure_rows(changed);
@@ -479,14 +673,17 @@ impl SidePane {
         }
     }
 
+    /// The row a thread, a draft or the field is drawn in; a reply is in its
+    /// thread.
     fn row_of(&self, id: &str) -> Option<usize> {
         let view = &self.comments.view;
+        let id = thread_of(id);
         let is_it = |item: &Item| match item {
             Item::Thread(ix) => view.threads.get(*ix).is_some_and(|open| open.id == id),
             Item::Draft(ix) => view.drafts.get(*ix).is_some_and(|draft| draft.id == id),
             Item::Field => {
                 let field = self.comments.field.as_ref();
-                field.is_some_and(|field| field.id == id)
+                field.is_some_and(|field| thread_of(&field.id) == id)
             }
         };
         let mut rows = self.comments.rows.iter();
@@ -567,9 +764,22 @@ impl SidePane {
         }
         let same = |(old, new): (&Arc<Snapshot>, &Arc<Snapshot>)| Arc::ptr_eq(old, new);
         if !before.as_ref().zip(self.review.as_ref()).is_some_and(same) {
+            if bookmark.top.is_none() {
+                self.comments.above.set(None);
+            }
             self.return_to(bookmark);
         }
         self.after_snapshot(cx);
+    }
+
+    /// Reading the diff failed: nothing can be shown in it.
+    pub(super) fn after_failed_load(&mut self, cx: &mut Context<Self>) {
+        let reveal = self.comments.reveal.take();
+        self.comments.stop_waiting();
+        self.place_comments();
+        if let Some(id) = reveal {
+            self.reveal_thread(&id, cx);
+        }
     }
 
     fn after_snapshot(&mut self, cx: &mut Context<Self>) {
@@ -591,10 +801,12 @@ impl SidePane {
         }
         let source = self.source;
         let worth_keeping = self.open_draft(cx).is_some();
+        // A reply can stand outside the diff with its thread.
+        let has_place = self.comments.field_is_away();
         let Some(field) = &mut self.comments.field else {
             return;
         };
-        if field.spot.is_some() {
+        if field.spot.is_some() || (has_place && field.source == source) {
             field.source = source;
         } else if field.source != source || !worth_keeping {
             // Refused, it stays here, and later reloads need not ask again.
@@ -716,14 +928,10 @@ impl SidePane {
             window.focus(&field.focus, cx);
             return;
         }
-        // The open field is about to be one more draft.
-        let unsaved = |field: &Field| field.saved.is_none() && self.open_draft(cx).is_some();
-        let kept = usize::from(self.comments.field.as_ref().is_some_and(unsaved));
-        let view = self.comments.view.clone();
-        if view.drafts.len() + kept >= MAX_DRAFTS {
-            self.notice(tr!("composer.review_draft_limit", count = MAX_DRAFTS), cx);
+        if !self.has_room_for_a_draft(cx) {
             return;
         }
+        let view = self.comments.view.clone();
         let open = self.comments.field.as_ref().map(|field| field.id.clone());
         let id = new_thread_id(|id| {
             view.threads.iter().any(|thread| thread.id == id)
@@ -731,6 +939,19 @@ impl SidePane {
                 || open.as_deref() == Some(id)
         });
         self.open_field(id, kind, None, window, cx);
+    }
+
+    /// Whether a message can carry one more draft; if not, the app says so. The
+    /// open field is about to be one, or to stop being one.
+    fn has_room_for_a_draft(&self, cx: &mut Context<Self>) -> bool {
+        let unsaved = |field: &Field| field.saved.is_none() && self.open_draft(cx).is_some();
+        let kept = usize::from(self.comments.field.as_ref().is_some_and(unsaved));
+        let gone = usize::from(self.emptied_draft(cx).is_some());
+        let room = self.comments.view.drafts.len() + kept < MAX_DRAFTS + gone;
+        if !room {
+            self.notice(tr!("composer.review_draft_limit", count = MAX_DRAFTS), cx);
+        }
+        room
     }
 
     /// Open a saved draft again, in place.
@@ -785,7 +1006,14 @@ impl SidePane {
         });
         self.place_comments();
         let field = self.comments.field.as_ref();
-        self.comments.follow = field.and_then(|field| field.spot).map(|spot| (spot.row, 0));
+        self.comments.follow = field.and_then(|field| {
+            let row = field.spot?.row;
+            Some(Follow::new(row, Some(field.id.clone())))
+        });
+        if let Some(at) = self.comments.away.field_at {
+            self.show_away(at);
+            self.comments.away.follow = Some(at);
+        }
         cx.notify();
     }
 
@@ -797,9 +1025,13 @@ impl SidePane {
         field.return_focus
     }
 
-    /// Close the field, keeping what it holds as a draft. False when a limit
-    /// refuses the draft: the field stays open, and the app says why.
+    /// Close the field, keeping what it holds as a draft; a draft the person
+    /// emptied is removed. False when a limit refuses the draft: the field stays
+    /// open, and the app says why.
     pub(super) fn stow_field(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(id) = self.emptied_draft(cx) {
+            cx.emit(ReviewCommentEvent::Remove(id.to_string()));
+        }
         if let Some(draft) = self.open_draft(cx) {
             // Never offered to the app: by the time the event arrives another
             // session may be open, which would take it.
@@ -824,9 +1056,6 @@ impl SidePane {
             return;
         }
         let before = field.return_focus.clone();
-        if field.saved.is_some() && field.input.read(cx).text().trim().is_empty() {
-            cx.emit(ReviewCommentEvent::Remove(field.id.clone()));
-        }
         if self.stow_field(cx) {
             if let Some(before) = before {
                 window.focus(&before, cx);
@@ -1059,7 +1288,7 @@ impl SidePane {
                 to: spot.line,
                 side: spot.side,
             });
-            self.show_row(self.drawn_at(spot.line));
+            self.show_row(self.drawn_at(spot.line), None);
         }
     }
 
@@ -1091,47 +1320,43 @@ impl SidePane {
         };
         if let Some(cursor) = moved {
             self.comments.cursor = Some(cursor);
-            self.bring_into_view(self.drawn_at(cursor.to), 0);
+            self.bring_into_view(Follow::new(self.drawn_at(cursor.to), None));
             cx.notify();
         }
     }
 
-    /// `t` / Shift+`t`: the next or previous open thread, around the ends.
-    fn move_thread(&mut self, direction: isize, cx: &mut Context<Self>) {
-        let view = self.comments.view.clone();
-        let mut open: Vec<(usize, usize)> = Vec::new();
-        for (row, items) in &self.comments.rows {
-            for item in items {
-                if let Item::Thread(ix) = item {
-                    if !view.threads[*ix].resolved {
-                        open.push((*row, *ix));
-                    }
-                }
-            }
+    /// `t` / Shift+`t` and the header's count: the next or previous open thread,
+    /// in the order of the diff, then those that are not in it, around the ends.
+    pub(super) fn move_thread(&mut self, direction: isize, cx: &mut Context<Self>) {
+        let comments = &self.comments;
+        let threads = &comments.view.threads;
+        let open = |item: &Item| match item {
+            Item::Thread(ix) if !threads[*ix].resolved => Some(*ix),
+            _ => None,
+        };
+        let mut placed: Vec<(usize, usize)> = Vec::new();
+        for (row, items) in &comments.rows {
+            placed.extend(items.iter().filter_map(open).map(|ix| (*row, ix)));
         }
-        if open.is_empty() {
+        placed.sort_unstable();
+        let top = self.diff_list.logical_scroll_top().item_ix;
+        let below = placed.partition_point(|(row, _)| *row < top);
+        let mut stops: Vec<usize> = placed.into_iter().map(|(_, ix)| ix).collect();
+        stops.extend(comments.away.items.iter().filter_map(|(item, _)| open(item)));
+        if stops.is_empty() {
             return;
         }
-        open.sort_unstable();
-        let last = self.comments.stepped.take();
-        let at = open
+        let at = stops
             .iter()
-            .position(|(_, ix)| Some(&view.threads[*ix].id) == last.as_ref());
+            .position(|&ix| Some(&threads[ix].id) == comments.current.as_ref());
+        let count = stops.len() as isize;
         let next = match at {
-            Some(at) => (at as isize + direction).rem_euclid(open.len() as isize) as usize,
-            None => {
-                let top = self.diff_list.logical_scroll_top().item_ix;
-                let below = open.partition_point(|(row, _)| *row < top);
-                if direction > 0 {
-                    below % open.len()
-                } else {
-                    (below + open.len() - 1) % open.len()
-                }
-            }
+            Some(at) => at as isize + direction,
+            None if direction > 0 => below as isize,
+            None => below as isize - 1,
         };
-        let id = view.threads[open[next].1].id.clone();
+        let id = threads[stops[next.rem_euclid(count) as usize]].id.clone();
         self.reveal_thread(&id, cx);
-        self.comments.stepped = Some(id);
     }
 
     /// Escape: leave the lines, then do what Escape does elsewhere in the pane.
@@ -1249,9 +1474,10 @@ impl SidePane {
                 .child(self.review_keys(keys, cx))
                 .child(announcer(
                     "review-line-status",
-                    cursor
-                        .map(|cursor| self.cursor_text(cursor))
-                        .unwrap_or_default(),
+                    match cursor {
+                        Some(cursor) => self.cursor_text(cursor),
+                        None => self.comments.spoken.clone(),
+                    },
                 ))
                 .into_any_element(),
         )
@@ -1292,7 +1518,7 @@ impl SidePane {
     }
 
     /// Jump to a row that is out of sight, opening its file if it is folded.
-    fn show_row(&mut self, row: usize) {
+    fn show_row(&mut self, row: usize, card: Option<String>) {
         let Some(line) = self
             .review
             .as_ref()
@@ -1305,13 +1531,13 @@ impl SidePane {
         if self.collapsed_files.remove(&file) {
             self.remeasure_diff_rows();
         }
-        self.comments.follow = Some((row, 0));
+        self.comments.follow = Some(Follow::new(row, card));
     }
 
     /// Drawn right after the diff while a row waits to be followed: only then
     /// is it known how tall the row is, and whether it is in view already.
     pub(super) fn follow_after_draw(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        self.comments.follow?;
+        self.comments.follow.as_ref()?;
         let pane = cx.weak_entity();
         Some(
             gpui::canvas(
@@ -1319,8 +1545,8 @@ impl SidePane {
                     // A notify is dropped while the window draws.
                     cx.defer(move |cx| {
                         let _ = pane.update(cx, |pane, cx| {
-                            if let Some((row, jumps)) = pane.comments.follow.take() {
-                                pane.bring_into_view(row, jumps);
+                            if let Some(follow) = pane.comments.follow.take() {
+                                pane.bring_into_view(follow);
                                 cx.notify();
                             }
                         });
@@ -1333,24 +1559,43 @@ impl SidePane {
         )
     }
 
-    /// Scroll by the least that shows a whole row, or a row taller than the
-    /// pane from its line on. One that is far off is jumped to, with a few rows
-    /// above it, and settled after the next draw. What is under those rows can
-    /// fill the pane; the second jump goes to the row itself.
-    fn bring_into_view(&mut self, row: usize, jumps: u8) {
+    /// Scroll by the least that shows a whole row, or, in a row taller than the
+    /// pane, the card in question, from its top on if that is too tall as well.
+    /// A row that is far off is jumped to, with a few rows above it, and settled
+    /// after the next draw. What is under those rows can fill the pane; the
+    /// second jump goes to the row itself.
+    fn bring_into_view(&mut self, follow: Follow) {
+        let Follow { row, jumps, card } = follow;
         let view = self.diff_list.viewport_bounds();
-        let top = view.top() + px(REVIEW_FILE_HEADER_HEIGHT);
+        let lines = self.review.as_ref().map(|review| &review.lines);
+        let line = lines.and_then(|lines| lines.get(row));
+        // A file's own header is what sticks to the top.
+        let pinned = match line.map(|line| &line.kind) {
+            Some(LineKind::FileHeader) => px(0.),
+            _ => px(REVIEW_FILE_HEADER_HEIGHT),
+        };
         // Rows are measured a little past the pane, and further on only where
-        // the reader has been: positions there are not to be trusted.
+        // the reader has been: positions there are not to be trusted. This has
+        // to stay under the list's overdraw.
+        let trusted = view.bottom() + (view.size.height * 0.25).min(px(DIFF_OVERDRAW) * 0.9);
         let bounds = self.diff_list.bounds_for_item(row);
-        match bounds.filter(|bounds| bounds.top() <= view.bottom() + view.size.height * 0.25) {
-            Some(bounds) if bounds.top() < top => {
-                self.diff_list.scroll_by(bounds.top() - top);
-            }
+        let drawn = self.comments.card_bounds.take();
+        match bounds.filter(|bounds| bounds.top() <= trusted) {
             Some(bounds) => {
+                let tall = bounds.size.height > view.size.height - pinned;
+                // Its border, and a little air.
+                let card = drawn.filter(|_| tall && card.is_some());
+                let card = card.map(|card| card.dilate(px(4.)));
+                let (bounds, top) = match card {
+                    Some(card) => (card, view.top() + px(REVIEW_FILE_HEADER_HEIGHT)),
+                    None => (bounds, view.top() + pinned),
+                };
                 let past = bounds.bottom() - view.bottom();
-                self.diff_list
-                    .scroll_by(past.min(bounds.top() - top).max(px(0.)));
+                self.diff_list.scroll_by(if bounds.top() < top {
+                    bounds.top() - top
+                } else {
+                    past.min(bounds.top() - top).max(px(0.))
+                });
             }
             None if jumps < 2 => {
                 let above = if jumps == 0 { ROWS_ABOVE } else { 0 };
@@ -1358,7 +1603,11 @@ impl SidePane {
                     item_ix: row.saturating_sub(above),
                     offset_in_item: px(0.),
                 });
-                self.comments.follow = Some((row, jumps + 1));
+                self.comments.follow = Some(Follow {
+                    row,
+                    jumps: jumps + 1,
+                    card,
+                });
             }
             None => {}
         }
@@ -1394,6 +1643,19 @@ impl SidePane {
             .input
             .clone()
             .update(cx, |input, cx| input.set_text(text, cx));
+    }
+
+    /// Open a draft and delete its text.
+    pub(crate) fn empty_test_draft(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_draft(id, window, cx);
+        let field = self.comments.field.as_ref().expect("the field opened");
+        let input = field.input.clone();
+        input.update(cx, |input, cx| input.set_text("", cx));
     }
 
     pub(crate) fn has_open_field(&self) -> bool {

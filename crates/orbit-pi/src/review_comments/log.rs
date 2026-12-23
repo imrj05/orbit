@@ -86,11 +86,29 @@ pub(crate) struct ReviewLog {
     threads: Vec<Thread>,
     /// The threads whose first comment is on the open branch, not only live.
     stored_threads: HashSet<String>,
+    /// Goes up when what [`Self::threads`] or [`Self::is_stored`] says changes.
+    revision: u64,
+    /// Goes up when the log is cleared for another session.
+    session: u64,
 }
 
 impl ReviewLog {
     pub fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            revision: self.revision + 1,
+            session: self.session + 1,
+            ..Self::default()
+        };
+    }
+
+    /// Whoever saw this number has seen the threads as they are.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Stays the same for as long as one session is open.
+    pub fn session(&self) -> u64 {
+        self.session
     }
 
     /// Forget the entries but not what waits for one: the session is read again
@@ -100,6 +118,8 @@ impl ReviewLog {
             live: std::mem::take(&mut self.live),
             threads: std::mem::take(&mut self.threads),
             stored_threads: std::mem::take(&mut self.stored_threads),
+            revision: self.revision,
+            session: self.session,
             ..Self::default()
         };
     }
@@ -282,6 +302,7 @@ impl ReviewLog {
         let changed = threads != self.threads || stored_threads != self.stored_threads;
         self.threads = threads;
         self.stored_threads = stored_threads;
+        self.revision += u64::from(changed);
         changed
     }
 }
@@ -780,6 +801,21 @@ mod tests {
         assert!(log.is_stored("r3f9aa1"));
         log.extend(&[], Some("u1"));
         assert!(!log.is_stored("r3f9aa1"), "not on this branch");
+    }
+
+    #[test]
+    fn the_revision_tells_when_something_changed() {
+        let mut log = opened();
+        let (seen, session) = (log.revision(), log.session());
+        log.extend(&[], Some("u1"));
+        log.restart();
+        assert_eq!(log.revision(), seen);
+        log.apply_prompt(&comment("r3f9aa1"));
+        assert!(log.revision() > seen);
+        let seen = log.revision();
+        assert_eq!(log.session(), session);
+        log.clear();
+        assert!(log.revision() > seen && log.session() > session);
     }
 
     #[test]

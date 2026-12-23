@@ -1660,6 +1660,7 @@ impl Render for OrbitApp {
                                 self.agent_calls,
                                 Some(self.review_opener(cx)),
                                 Some(self.image_opener(cx)),
+                                Some(self.review_thread_links(cx)),
                                 // A remote session has no right pane to open into.
                                 self.remote.is_none().then(|| self.dock_opener(cx)),
                                 Some(self.rewind_opener(cx)),
@@ -5133,14 +5134,13 @@ impl OrbitApp {
 
     /// Whether the composer holds anything a send would deliver: typed text,
     /// an image, a file, a collapsed paste, a quote, or a review draft, saved
-    /// or still open in the Review pane. The one rule the control's enabled state reads, so it can never disagree with
-    /// `submit_as`.
+    /// or still open in the Review pane. The one rule the control's enabled
+    /// state reads, so it can never disagree with `submit_as`.
     pub(super) fn send_has_payload(&self, cx: &Context<Self>) -> bool {
         !self.input.read(cx).text().trim().is_empty()
             || self.attachment_slots_used() > 0
             || !self.annotations.is_empty()
-            || !self.review_drafts.is_empty()
-            || self.sidepane.read(cx).open_draft(cx).is_some()
+            || self.has_review_drafts(cx)
     }
 
     /// How many messages are waiting behind the live turn — a quiet count of

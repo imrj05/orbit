@@ -36,6 +36,7 @@ use gpui::{
 use std::ops::Range;
 
 mod color_swatches;
+mod review_rows;
 mod shell_output;
 mod shell_purpose;
 mod tool_lists;
@@ -127,6 +128,20 @@ pub(crate) type ReviewOpener = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 /// Opens one attachment image in the app's full-window lightbox. Handed down
 /// from the app so an image tile can open a surface it doesn't own.
 pub(crate) type ImageOpener = Rc<dyn Fn(Arc<Image>, &mut Window, &mut App)>;
+
+/// Shows a review thread, by its id, in the Review pane.
+pub(crate) type ReviewThreadOpener = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+/// Where each review thread of the session is, by its id. The code is left out.
+pub(crate) type ReviewPlaces = Rc<HashMap<String, crate::review_comments::Anchor>>;
+
+/// What links a sent comment and a review tool's row to their thread. Handed
+/// down from the app like [`ImageOpener`]; `None` draws them plain.
+#[derive(Clone)]
+pub(crate) struct ReviewThreadLinks {
+    pub places: ReviewPlaces,
+    pub open: ReviewThreadOpener,
+}
 
 /// Opens a delegated child's log as a tab in the right pane. Handed down from
 /// the app like [`ImageOpener`]; `None` (tests, previews) hides the button.
@@ -487,6 +502,7 @@ pub(crate) struct TranscriptView {
     /// Opens an attachment image in the full-window lightbox; `None` leaves
     /// the tiles non-interactive.
     pub image_opener: Option<ImageOpener>,
+    pub review_threads: Option<ReviewThreadLinks>,
     /// Opens a delegated child in the right pane; `None` hides the button.
     pub dock_opener: Option<DockOpener>,
     /// Opens the rewind picker from a user message's footer. The app always
@@ -2183,6 +2199,7 @@ struct RowPaint {
     workspace: Option<Rc<Path>>,
     hovered_usage: Rc<Cell<Option<usize>>>,
     image_opener: Option<ImageOpener>,
+    review_threads: Option<ReviewThreadLinks>,
     dock_opener: Option<DockOpener>,
     /// The rewind action, present only on user rows.
     rewind: Option<RewindOpener>,
@@ -2256,6 +2273,7 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
     let summary_usage = view.summary_usage.clone();
     let review_changes = view.review_changes.clone();
     let image_opener = view.image_opener.clone();
+    let review_threads = view.review_threads.clone();
     let dock_opener = view.dock_opener.clone();
     let rewind = view.rewind.clone();
     let regenerate = view.regenerate.clone();
@@ -2524,6 +2542,7 @@ pub(crate) fn render_transcript(view: TranscriptView, cx: &gpui::App) -> impl In
                     workspace: workspace_rc.clone(),
                     hovered_usage: hovered_usage.clone(),
                     image_opener: image_opener.clone(),
+                    review_threads: review_threads.clone(),
                     dock_opener: dock_opener.clone(),
                     rewind: rewind.clone(),
                     regenerate: regenerate.clone(),
@@ -3183,6 +3202,7 @@ fn render_shell_row(row: &ShellRow, paint: &RowPaint) -> AnyElement {
         paint.scroller.clone(),
         None,
         None,
+        None,
         paint.workspace.as_deref(),
     );
     let mut note = vec![if row.excluded {
@@ -3252,7 +3272,9 @@ fn render_user_bubble(message: &ChatMessage, paint: &RowPaint, cx: &gpui::App) -
             reviews
                 .iter()
                 .enumerate()
-                .map(|(block_ix, block)| user_review_card(block, ix, block_ix, theme)),
+                .map(|(block_ix, block)| {
+                    user_review_card(block, ix, block_ix, theme, paint.review_threads.as_ref())
+                }),
         )
         // The passages this message quoted, oldest first, above what was typed.
         .children(
@@ -3366,6 +3388,7 @@ fn user_review_card(
     ix: usize,
     block_ix: usize,
     theme: Theme,
+    links: Option<&ReviewThreadLinks>,
 ) -> AnyElement {
     use crate::app::review_comments_ui::lines_suffix;
     use crate::review_comments::Block;
@@ -3373,16 +3396,25 @@ fn user_review_card(
     /// Lines of code on show.
     const CODE_LINES: usize = 4;
 
-    let (anchor, body) = match block {
-        Block::Comment { anchor, body, .. } => (Some(anchor), body),
-        Block::Reply { body, .. } => (None, body),
+    let (thread, anchor, body) = match block {
+        Block::Comment {
+            thread,
+            anchor,
+            body,
+        } => (thread, Some(anchor), body),
+        Block::Reply { thread, body } => (thread, None, body),
     };
     // The lines stay in view however long the path is.
     let (place, lines) = match anchor {
         Some(anchor) => (anchor.path.clone(), lines_suffix(anchor)),
         None => (tr!("transcript.review_reply"), String::new()),
     };
-    div()
+    let name = format!("{place}{lines} {body}");
+    let card = div()
+        .id(ElementId::NamedInteger(
+            "user-review".into(),
+            (ix as u64) << 20 | block_ix as u64,
+        ))
         .debug_selector(move || format!("user-review-{ix}-{block_ix}"))
         .max_w(px(USER_BUBBLE_MAX_WIDTH))
         .min_w_0()
@@ -3418,25 +3450,8 @@ fn user_review_card(
                 ),
         )
         .children(anchor.map(|anchor| {
-            // `line_clamp` counts wrapped rows only, each line on its own, so
-            // the lines are cut here and none of them wraps.
-            let more = anchor.quote.len() > CODE_LINES;
-            let shown = anchor.quote.iter().take(CODE_LINES).enumerate();
-            div()
+            code_excerpt(&anchor.quote, CODE_LINES, theme)
                 .debug_selector(move || format!("user-review-code-{ix}-{block_ix}"))
-                .min_w_0()
-                .border_l_2()
-                .border_color(theme.text_muted)
-                .pl(DynamicSpacing::Base12.px(&theme))
-                .font_family(theme::code_font_family())
-                .text_size(TextSize::Small.px(&theme))
-                .text_color(theme.text_secondary)
-                .children(shown.map(|(line_ix, line)| {
-                    let cut = more && line_ix + 1 == CODE_LINES;
-                    div()
-                        .truncate()
-                        .child(format!("{line}{}", if cut { "…" } else { "" }))
-                }))
         }))
         .child(
             div()
@@ -3445,8 +3460,39 @@ fn user_review_card(
                 .text_color(theme.text_primary)
                 .whitespace_normal()
                 .child(body.clone()),
-        )
-        .into_any_element()
+        );
+    // Without its thread, as after a rewind, there is nothing to open.
+    match links.filter(|links| links.places.contains_key(thread)) {
+        Some(links) => review_rows::opens(card, name, thread.clone(), links, &theme)
+            // The ring's room took the edge's color.
+            .border_color(theme.hairline())
+            .lift(&theme, Lift::edge(&theme))
+            .into_any_element(),
+        None => card.into_any_element(),
+    }
+}
+
+/// The first lines of a comment's code, none of them wrapped, and a mark where
+/// more follow. `line_clamp` counts wrapped rows only, each line on its own, so
+/// the lines are cut here.
+pub(crate) fn code_excerpt(quote: &[String], limit: usize, theme: Theme) -> gpui::Div {
+    let more = quote.len() > limit;
+    div()
+        .min_w_0()
+        .border_l_2()
+        .border_color(theme.text_muted)
+        .pl(DynamicSpacing::Base12.px(&theme))
+        .font_family(theme::code_font_family())
+        .text_size(TextSize::Small.px(&theme))
+        .text_color(theme.text_secondary)
+        .children(quote.iter().take(limit).enumerate().map(|(at, line)| {
+            // An empty line keeps its height.
+            let line = if line.is_empty() { " " } else { line };
+            let cut = more && at + 1 == limit;
+            div()
+                .truncate()
+                .child(format!("{line}{}", if cut { "…" } else { "" }))
+        }))
 }
 
 /// One quote a sent message carried: a small "Quoted" label, the passage in
@@ -3727,6 +3773,7 @@ fn render_assistant(message: &ChatMessage, paint: &RowPaint) -> impl IntoElement
                         paint.collapsed_thoughts.clone(),
                         paint.thinking_detached.clone(),
                         paint.image_opener.clone(),
+                        paint.review_threads.as_ref(),
                         paint.dock_opener.clone(),
                         paint.workspace.as_deref(),
                     )
@@ -3817,6 +3864,7 @@ fn render_assistant(message: &ChatMessage, paint: &RowPaint) -> impl IntoElement
                 paint.collapsed_thoughts.clone(),
                 paint.thinking_detached.clone(),
                 paint.image_opener.clone(),
+                paint.review_threads.as_ref(),
                 paint.dock_opener.clone(),
                 paint.workspace.as_deref(),
             ));
@@ -4078,6 +4126,7 @@ fn render_activity_group(
     collapsed_thoughts: CollapsedThoughts,
     thinking_detached: ThinkingDetached,
     image_opener: Option<ImageOpener>,
+    review_threads: Option<&ReviewThreadLinks>,
     dock_opener: Option<DockOpener>,
     workspace: Option<&Path>,
 ) -> gpui::Div {
@@ -4265,6 +4314,7 @@ fn render_activity_group(
                     expanded_sections.clone(),
                     scroller.clone(),
                     image_opener.clone(),
+                    review_threads,
                     dock_opener.clone(),
                     workspace,
                 );
@@ -6608,9 +6658,18 @@ fn render_activity_card(
     expanded_sections: ExpandedSections,
     scroller: MessageScrollerState,
     image_opener: Option<ImageOpener>,
+    review_threads: Option<&ReviewThreadLinks>,
     dock_opener: Option<DockOpener>,
     workspace: Option<&Path>,
 ) -> AnyElement {
+    // What the agent did in a review thread is said on one line, which leads to
+    // the thread. A failed call is a card like any other, with its error.
+    let review_failure = review_rows::failure(tool, review_threads);
+    if review_failure.is_none() {
+        if let Some(row) = review_rows::render(tool, pulse, theme, key, review_threads) {
+            return row;
+        }
+    }
     // A structured questionnaire gets its own card — the raw arguments JSON
     // and the generic "Command/Arguments" detail would bury the question.
     if crate::ask::is_ask_tool(&tool.name)
@@ -6658,6 +6717,7 @@ fn render_activity_card(
         // every row and pushed the file name into the ellipsis.
         None => workspace_relative_path(&activity_preview(tool), workspace),
     };
+    let (action, detail) = review_failure.unwrap_or((action, detail));
     let icon = activity_icon(&tool.name);
     // The glyph tone: state color while the call runs or once it failed;
     // settled work is monochrome ink. The glyph shape names the kind, so a
@@ -12768,6 +12828,7 @@ pub(crate) fn activity_icon(name: &str) -> &'static str {
         "todo" | "todo_write" | "plan" | "update_plan" => "icons/tools/todo.svg",
         "notebook" | "eval" | "execute_code" | "codemode" => "icons/tools/code.svg",
         "tool_search" => "icons/tools/search.svg",
+        name if review_rows::is_ours(name) => "icons/chat.svg",
         name if name.starts_with("mcp") || name.contains("mcp_resource") => "icons/tools/mcp.svg",
         _ => "icons/tools/tool.svg",
     }
@@ -15982,6 +16043,7 @@ mod tests {
             summary_usage: None,
             review_changes: None,
             image_opener: None,
+            review_threads: None,
             dock_opener: None,
             rewind: None,
             regenerate: None,
@@ -16035,6 +16097,7 @@ mod tests {
                 self.sections.clone(),
                 self.scroller.clone(),
                 self.image_opener.clone(),
+                None,
                 None,
                 None,
             )
@@ -17288,6 +17351,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
         }
     }
@@ -17430,6 +17494,7 @@ mod tests {
                     Rc::new(RefCell::new(HashMap::new())),
                     self.1.clone(),
                     MessageScrollerState::new(1),
+                    None,
                     None,
                     None,
                     None,
@@ -17650,6 +17715,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    None,
                 ))
             }
         }
@@ -17756,6 +17822,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    None,
                 )
             }
         }
@@ -17836,6 +17903,7 @@ mod tests {
                     Rc::new(RefCell::new(HashMap::new())),
                     Rc::new(RefCell::new(HashSet::new())),
                     MessageScrollerState::new(1),
+                    None,
                     None,
                     None,
                     None,
@@ -20287,14 +20355,16 @@ mod tests {
             messages: Rc<RefCell<Vec<ChatMessage>>>,
             state: TextSelectionState,
             scroller: MessageScrollerState,
+            opened: Rc<RefCell<Vec<String>>>,
         }
         impl gpui::Render for SentView {
             fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-                let view = test_view(
+                let mut view = test_view(
                     self.state.clone(),
                     self.messages.clone(),
                     self.scroller.clone(),
                 );
+                view.review_threads = Some(review_links(&self.opened));
                 render_transcript(view, cx)
             }
         }
@@ -20332,10 +20402,12 @@ mod tests {
             &serde_json::json!({"role": "user", "content": message}),
         )
         .expect("a user message")];
+        let opened = Rc::new(RefCell::new(Vec::new()));
         let (_, cx) = cx.add_window_view(|_, _| SentView {
             messages: Rc::new(RefCell::new(messages)),
             state: Rc::new(RefCell::new(TextSelection::new())),
             scroller: MessageScrollerState::new(1),
+            opened: opened.clone(),
         });
         cx.simulate_resize(gpui::size(px(900.), px(1200.)));
         cx.simulate_accessibility_activation();
@@ -20383,5 +20455,191 @@ mod tests {
         for marker in ["[review", "Review comments. Answer"] {
             assert!(!tree.contains(marker), "{marker:?} is not");
         }
+
+        // A card leads to its thread, if the session still has it.
+        for card in ["user-review-0-0", "user-review-0-1", "user-review-0-2"] {
+            let card = cx.debug_bounds(card).expect("card");
+            cx.simulate_click(card.center(), gpui::Modifiers::default());
+        }
+        assert_eq!(*opened.borrow(), ["r7k2mq4"]);
+    }
+
+    fn review_links(opened: &Rc<RefCell<Vec<String>>>) -> ReviewThreadLinks {
+        let anchor = crate::review_comments::Anchor {
+            path: "src/move.rs".into(),
+            side: crate::review_comments::Side::New,
+            start: 42,
+            end: 42,
+            quote: Vec::new(),
+        };
+        let opened = opened.clone();
+        ReviewThreadLinks {
+            places: Rc::new(HashMap::from([("r7k2mq4".to_string(), anchor)])),
+            open: Rc::new(move |thread, _, _| opened.borrow_mut().push(thread)),
+        }
+    }
+
+    /// Tool calls, each `(name, args, details, state)`, drawn one under another.
+    struct ReviewRowsView {
+        tools: Vec<ToolCall>,
+        links: Option<ReviewThreadLinks>,
+        open: ExpandedTools,
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum CallState {
+        Running,
+        Done,
+        Failed,
+    }
+
+    fn review_call(name: &str, args: Value, details: Value, state: CallState) -> ToolCall {
+        ToolCall {
+            name: name.into(),
+            summary: args.to_string(),
+            path: args["path"].as_str().map(str::to_string),
+            added: 0,
+            removed: 0,
+            id: None,
+            args: Some(args),
+            output: (state != CallState::Running)
+                .then(|| Value::String("No review thread \"r000000\".".into())),
+            failed: state == CallState::Failed,
+            facts: ToolFacts::default(),
+            details: Some(details).filter(|details| !details.is_null()),
+        }
+    }
+
+    impl gpui::Render for ReviewRowsView {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let last = self.tools.len() - 1;
+            let rows = self.tools.iter().enumerate().map(|(ix, tool)| {
+                render_activity_card(
+                    tool,
+                    ix == last,
+                    theme::Theme::for_id(theme::ThemeId::Orbit),
+                    None,
+                    (0, ix),
+                    self.open.borrow().contains(&(0, ix)),
+                    self.open.clone(),
+                    Rc::default(),
+                    Rc::default(),
+                    Rc::default(),
+                    Rc::default(),
+                    MessageScrollerState::new(1),
+                    None,
+                    self.links.as_ref(),
+                    None,
+                    None,
+                )
+            });
+            div().w(px(500.)).flex().flex_col().children(rows.collect::<Vec<_>>())
+        }
+    }
+
+    fn review_rows_window(
+        tools: Vec<ToolCall>,
+        links: Option<ReviewThreadLinks>,
+        cx: &mut gpui::TestAppContext,
+    ) -> (String, &mut gpui::VisualTestContext) {
+        cx.update(|cx| {
+            cx.set_global(theme::Theme::for_id(theme::ThemeId::Orbit));
+            crate::bind_keys(cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| ReviewRowsView {
+            tools,
+            links,
+            open: Rc::default(),
+        });
+        cx.simulate_resize(gpui::size(px(600.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+        (tree, cx)
+    }
+
+    #[gpui::test]
+    fn review_tool_calls_draw_one_short_row(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        use CallState::{Done, Running};
+        let known = || json!({"thread": "r7k2mq4", "body": "Fixed."});
+        let comment = json!({"path": "src/room.rs", "line": 10, "endLine": 14, "body": "Hm."});
+        let stored = json!({
+            "v": 1, "review": "comment", "thread": "r3f9aa1", "path": "src/room.rs",
+            "side": "new", "start": 10, "end": 14, "quote": ["x"], "body": "Hm."
+        });
+        let reopen = json!({"thread": "r7k2mq4", "resolved": false});
+        let cases = [
+            ("review_reply", known(), Value::Null, Done, "Replied on src/move.rs:42"),
+            ("review_reply", known(), Value::Null, Running, "Replying on src/move.rs:42"),
+            ("review_reply", json!({"thread": "r000000"}), Value::Null, Done, "Replied on r000000"),
+            ("review_reply", json!({}), Value::Null, Running, "Replying on …"),
+            ("review_comment", comment.clone(), stored, Done, "Commented on src/room.rs:10–14"),
+            ("review_comment", comment, Value::Null, Running, "Commenting on src/room.rs:10–14"),
+            ("review_resolve", known(), Value::Null, Done, "Resolved src/move.rs:42"),
+            ("review_resolve", reopen.clone(), Value::Null, Done, "Reopened src/move.rs:42"),
+            ("review_resolve", reopen, Value::Null, Running, "Reopening src/move.rs:42"),
+            ("review_comments", json!({}), json!({}), Done, "Read the review comments"),
+            ("review_comments", json!({}), Value::Null, Running, "Reading the review comments"),
+        ];
+        let links = review_links(&Rc::default());
+        let labels: Vec<String> = cases
+            .iter()
+            .map(|(name, args, details, state, _)| {
+                let tool = review_call(name, args.clone(), details.clone(), *state);
+                review_rows::spoken(&tool, Some(&links)).expect("a row")
+            })
+            .collect();
+        assert_eq!(labels, cases.clone().map(|case| case.4));
+
+        let tools = cases.map(|(name, args, details, state, _)| review_call(name, args, details, state));
+        let (tree, cx) = review_rows_window(tools.into(), Some(links), cx);
+        for text in ["src/room.rs", ":10–14", "Replied on "] {
+            assert!(tree.contains(text), "{text}");
+        }
+        assert!(!tree.contains("\\\"thread\\\""), "no arguments");
+        let first = cx.debug_bounds("review-row-0-0").expect("the row");
+        let last = cx.debug_bounds("review-row-0-10").expect("the last row");
+        assert_eq!(first.size.height, last.size.height);
+        assert!(first.size.height < px(40.));
+        assert!(cx.debug_bounds("tool-card-0-0").is_none());
+    }
+
+    #[gpui::test]
+    fn a_failed_review_call_shows_its_error(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        let args = json!({"path": "src/room.rs", "line": 900, "body": "Hm."});
+        let tools = vec![
+            review_call("review_reply", json!({"thread": "r000000"}), Value::Null, CallState::Failed),
+            review_call("review_comment", args, Value::Null, CallState::Failed),
+        ];
+        let (tree, cx) = review_rows_window(tools, None, cx);
+        for text in ["No review thread", "Couldn't reply", "Couldn't comment", "src/room.rs:900"] {
+            assert!(tree.contains(text), "{text}");
+        }
+        assert!(!tree.contains("Replied"));
+        assert!(cx.debug_bounds("review-row-0-0").is_none());
+    }
+
+    #[gpui::test]
+    fn clicking_a_row_opens_its_thread(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let tools = ["r7k2mq4", "r000000"]
+            .map(|id| review_call("review_reply", json!({"thread": id}), Value::Null, CallState::Done));
+        let (tree, cx) = review_rows_window(tools.into(), Some(review_links(&opened)), cx);
+        assert_eq!(tree.matches("Show in Review").count(), 1, "the other thread is gone");
+        for row in ["review-row-0-0", "review-row-0-1"] {
+            let row = cx.debug_bounds(row).expect("the row");
+            cx.simulate_click(row.center(), gpui::Modifiers::default());
+        }
+        assert_eq!(*opened.borrow(), ["r7k2mq4"]);
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert_eq!(opened.borrow().len(), 2, "the keyboard reaches it");
     }
 }

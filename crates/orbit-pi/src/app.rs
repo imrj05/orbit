@@ -1222,6 +1222,12 @@ pub struct OrbitApp {
     review_drafts_scroll: ScrollHandle,
     /// The open session's comment threads, read from its entries.
     review_log: crate::review_comments::log::ReviewLog,
+    /// The [`ReviewLog::revision`] the Review pane and the transcript have.
+    ///
+    /// [`ReviewLog::revision`]: crate::review_comments::log::ReviewLog::revision
+    review_shown: u64,
+    /// Where each thread is, for the transcript's links to it.
+    review_places: crate::transcript_view::ReviewPlaces,
     review_sync: review_comments_ui::ReviewSync,
     /// Unsent composer drafts, keyed by session file. Saved when a session is
     /// parked, restored when it is re-opened — switching sessions never
@@ -3259,6 +3265,8 @@ impl OrbitApp {
             review_drafts_scroll: ScrollHandle::new(),
             review_log: Default::default(),
             review_sync: Default::default(),
+            review_shown: 0,
+            review_places: Default::default(),
             drafts: HashMap::new(),
             new_task_draft: None,
             composer_is_new_task: true,

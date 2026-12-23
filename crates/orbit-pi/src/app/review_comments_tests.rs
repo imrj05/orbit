@@ -1826,3 +1826,59 @@ fn an_open_comment_alone_makes_send_live(cx: &mut gpui::TestAppContext) {
         });
     }
 }
+
+/// A draft emptied in Review is neither sent nor counted.
+#[gpui::test]
+fn an_emptied_draft_is_not_sent(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            write_comment(app, "Races.", window, cx);
+            assert!(app.keep_open_comment(cx));
+            let id = app.review_drafts[0].id.clone();
+            app.push_review_threads(cx);
+            app.sidepane.update(cx, |pane, cx| pane.empty_test_draft(&id, window, cx));
+            assert_eq!(app.review_drafts.len(), 1, "Escape would keep it");
+            assert!(!app.send_has_payload(cx));
+            app.submit_as(String::new(), SendMode::FollowUp, cx);
+            assert!(app.review_drafts.is_empty());
+            assert!(!app.sidepane.read(cx).has_open_field());
+        });
+    });
+}
+
+/// Why Resolve is off reaches the pane, and the transcript gets the places.
+#[cfg(unix)]
+#[gpui::test]
+fn the_pane_hears_why_resolve_is_off(cx: &mut gpui::TestAppContext) {
+    use crate::sidepane::StateOff;
+    let (app, cx) = window_app(cx);
+    let _pi = open_thread(&app, cx);
+    let shown = |app: &Entity<OrbitApp>, cx: &mut gpui::VisualTestContext| {
+        app.update(cx, |app, cx| {
+            app.push_review_threads(cx);
+            let view = app.sidepane.read(cx).review_threads();
+            (view.state_off, view.unstored.len(), view.threads.len())
+        })
+    };
+    assert_eq!(shown(&app, cx), (None, 0, 1));
+    app.update(cx, |app, cx| {
+        send_comment(app, "r3f9aa1", "New.", SendMode::FollowUp, cx);
+    });
+    assert_eq!(shown(&app, cx), (None, 1, 2), "the new one is being saved");
+    app.update(cx, |app, cx| {
+        let places = &app.review_thread_links(cx).places;
+        assert_eq!(places["r7k2mq4"].path, "src/move.rs");
+        assert!(places.contains_key("r3f9aa1"));
+        app.review_sync = Default::default();
+    });
+    assert_eq!(shown(&app, cx).0, Some(StateOff::Unsupported));
+    app.update(cx, |app, _| app.runtime.alive = false);
+    assert_eq!(shown(&app, cx).0, Some(StateOff::NotRunning));
+    app.update(cx, |app, cx| {
+        app.reset_review_log();
+        app.push_review_threads(cx);
+        assert!(app.review_thread_links(cx).places.is_empty());
+    });
+    assert_eq!(shown(&app, cx).2, 0);
+}
