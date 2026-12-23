@@ -269,7 +269,8 @@ Where this differs from the text above, this is what was built.
 - **A reply needs its thread.** After a move in the session tree, or with an old
   prompt recalled, a reply's thread may not be in this session. Nothing is sent
   then: the draft and the text stay, and a notice says to remove the reply. While
-  the session's entries are still unread, the reply is sent.
+  the session's entries are still unread, the reply is sent. A thread opened by a
+  comment in the same message counts, and that comment goes before the reply.
 - **Old-side lines are labelled "old version"**, not "removed", because an
   unchanged line can be commented on from its old side.
 - **Which drafts come back.** A message pi refuses, or one dropped from the

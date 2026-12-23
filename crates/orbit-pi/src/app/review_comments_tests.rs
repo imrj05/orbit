@@ -2110,3 +2110,102 @@ fn after_a_tree_move_the_log_is_unread_until_it_is_read(cx: &mut gpui::TestAppCo
         assert!(!app.is_running());
     });
 }
+
+/// A comment pi refused is a draft again and its thread is gone, but a reply
+/// begun in that thread goes out with it.
+#[cfg(unix)]
+#[gpui::test]
+fn a_reply_goes_with_the_comment_that_opens_its_thread(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    pi.write("refuse", "no");
+    app.update(cx, |app, cx| {
+        send_comment(app, "r000001", "Sent.", SendMode::FollowUp, cx);
+        assert!(app.save_review_draft(reply("r000001", "Also."), cx));
+        assert!(app.save_review_draft(comment("r000002", 3..=3, "Since."), cx));
+    });
+    pump(&app, cx, |app| app.error.is_some());
+    pi.remove("refuse");
+    app.update(cx, |app, cx| {
+        assert_eq!(review_threads(app).len(), 1, "the thread left the log");
+        assert_eq!(ids(app), ["r000001", "reply-r000001", "r000002"]);
+        // Whatever order they are held in, the comment has to come first.
+        app.review_drafts.rotate_left(1);
+        app.submit_as("typed".into(), SendMode::FollowUp, cx);
+        assert!(app.review_drafts.is_empty(), "all of it was sent");
+        let threads = review_threads(app);
+        assert_eq!(threads[1..], [
+            ("r000002", vec!["Since."], false),
+            ("r000001", vec!["Sent.", "Also."], false),
+        ]);
+    });
+    pump(&app, cx, |_| pi.received("prompt").len() == 2);
+    let prompt = pi.received("prompt").remove(1);
+    let (blocks, _) = read(prompt["message"].as_str().unwrap());
+    let bodies: Vec<_> = blocks.iter().map(|(_, body)| body.as_str()).collect();
+    assert_eq!(bodies, ["Since.", "Sent.", "Also."]);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_reply_without_the_comment_it_waited_for_is_refused(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let _pi = open_thread(&app, cx);
+    app.update(cx, |app, cx| {
+        assert!(app.save_review_draft(comment("r000001", 2..=2, "Sent."), cx));
+        assert!(app.save_review_draft(reply("r000001", "Also."), cx));
+        app.remove_review_draft("r000001", cx);
+        app.submit_as(String::new(), SendMode::FollowUp, cx);
+        assert!(!app.is_running());
+        assert_eq!(ids(app), ["reply-r000001"]);
+        let notice = tr!("composer.review_thread_missing").to_string();
+        assert!(format!("{:?}", app.toasts).contains(&notice));
+    });
+}
+
+/// A comment recalled from another session gets an id of its own, and the reply
+/// that was sent with it has no other thread to be in.
+#[cfg(unix)]
+#[gpui::test]
+fn a_reply_follows_a_recalled_comment_to_its_new_thread(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let _pi = open_thread(&app, cx);
+    app.update(cx, |app, cx| {
+        assert!(app.save_review_draft(reply("r000001", "Also."), cx));
+        app.submit_as(commented("r000001", "Old."), SendMode::FollowUp, cx);
+        let threads = review_threads(app);
+        assert_eq!(threads.len(), 2);
+        assert_ne!(threads[1].0, "r000001");
+        assert_eq!(threads[1].1, ["Old.", "Also."]);
+    });
+}
+
+/// A read sent before the move can be answered after it, from the old branch.
+#[cfg(unix)]
+#[gpui::test]
+fn a_read_from_before_a_branch_move_does_not_count(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    pi.write("hold", "");
+    let old = serde_json::json!({"entries": [], "leafId": "u1"});
+    let moved = serde_json::json!({"entries": [], "leafId": null});
+    for recovery in [false, true] {
+        app.update(cx, |app, cx| {
+            app.sync_review_log();
+            let before = app.review_read_id().expect("a read").to_string();
+            if recovery {
+                app.branch_recovery = Some("moved".into());
+            } else {
+                app.tree_move = Some(session_tree_ui::TreeMove::to("moved".into()));
+            }
+            app.on_response("prompt", true, None, None, "moved", &mut false, cx);
+            app.on_response("get_entries", true, Some(&old), None, &before, &mut false, cx);
+            let after = app.review_read_id().expect("one more").to_string();
+            assert_ne!(after, before);
+            assert!(!app.review_log_is_current(), "recovery: {recovery}");
+            app.on_response("get_entries", true, Some(&moved), None, &after, &mut false, cx);
+            assert!(app.review_log_is_current(), "recovery: {recovery}");
+            assert!(review_threads(app).is_empty());
+        });
+    }
+}

@@ -1270,7 +1270,7 @@ impl OrbitApp {
         let recovered =
             success && command == "prompt" && self.branch_recovery.as_deref() == Some(id);
         if recovered {
-            self.sync_review_log();
+            self.review_branch_moved();
         }
         if recovered && !self.is_running() {
             self.send(CommandBody::GetMessages, "get_messages");

@@ -66,6 +66,11 @@ impl ReviewDraft {
         format!("reply-{thread}")
     }
 
+    /// Whether this is the comment that opens `thread`.
+    fn opens(&self, thread: &str) -> bool {
+        matches!(self.kind, DraftKind::Comment(_)) && self.id == thread
+    }
+
     fn block(&self) -> Block {
         let body = self.body.clone();
         match &self.kind {
@@ -215,16 +220,23 @@ impl OrbitApp {
         self.review_log.is_read() && !self.review_sync.read_again
     }
 
-    /// Whether a reply would be in no thread. A comment that waits in the queue
-    /// will have opened its thread by the time the reply arrives.
-    fn has_no_thread(&self, draft: &ReviewDraft) -> bool {
+    /// Whether a reply would be in no thread. A comment in the same `send`, or
+    /// one that waits in the queue, will have opened its thread by the time the
+    /// reply arrives.
+    fn has_no_thread(&self, draft: &ReviewDraft, send: &[ReviewDraft]) -> bool {
         let DraftKind::Reply { thread } = &draft.kind else {
             return false;
         };
+        self.has_no_such_thread(thread) && !send.iter().any(|held| held.opens(thread))
+    }
+
+    /// Whether `thread` is known to be neither in this session nor opened by a
+    /// message in the queue.
+    fn has_no_such_thread(&self, thread: &str) -> bool {
         let mut threads = self.review_log.threads().iter();
         self.review_log_is_current()
-            && !threads.any(|open| open.id == *thread)
-            && !self.queued_comments().any(|id| id == *thread)
+            && !threads.any(|open| open.id == thread)
+            && !self.queued_comments().any(|id| id == thread)
     }
 
     /// The threads that comments waiting in the queue will open.
@@ -637,7 +649,7 @@ impl OrbitApp {
         }
         let refused = drafts.iter().enumerate().find_map(|(ix, draft)| {
             let lost = || {
-                self.has_no_thread(draft)
+                self.has_no_thread(draft, &drafts)
                     .then(|| tr!("composer.review_thread_missing"))
             };
             let why = draft_refusal(draft, &drafts[..ix]).or_else(lost)?;
@@ -726,7 +738,8 @@ impl OrbitApp {
     /// review drafts, in the shape `format::split` reads back. A comment that
     /// was sent before opens a thread of its own: a second one under the same
     /// id would be ignored. A recalled one always was, whatever the log, which
-    /// may not be read yet, says.
+    /// may not be read yet, says. A reply comes after the comment that opens its
+    /// thread, and goes along to the new one if this session lacks the old.
     pub(super) fn fold_review_drafts(&self, recalled: Vec<Block>, text: &str) -> String {
         let threads = self.review_log.threads().iter();
         let mut used: HashSet<String> = threads.map(|thread| thread.id.clone()).collect();
@@ -736,9 +749,17 @@ impl OrbitApp {
         for ix in 0..drafts.len() {
             if matches!(drafts[ix].kind, DraftKind::Comment(_)) && used.contains(&drafts[ix].id) {
                 let held = |id: &str| drafts.iter().any(|draft| draft.id == id);
-                drafts[ix].id = new_thread_id(|id| used.contains(id) || held(id));
+                let new = new_thread_id(|id| used.contains(id) || held(id));
+                let old = std::mem::replace(&mut drafts[ix].id, new.clone());
+                let reply = ReviewDraft::reply_id(&old);
+                let reply = drafts.iter_mut().find(|draft| draft.id == reply);
+                if let Some(reply) = reply.filter(|_| self.has_no_such_thread(&old)) {
+                    reply.id = ReviewDraft::reply_id(&new);
+                    reply.kind = DraftKind::Reply { thread: new };
+                }
             }
         }
+        comments_before_replies(&mut drafts);
         let blocks: Vec<Block> = drafts.iter().map(ReviewDraft::block).collect();
         format::fold(text, &blocks)
     }
@@ -925,6 +946,24 @@ impl OrbitApp {
                     .debug_selector(move || remove_id.clone()),
             )
             .into_any_element()
+    }
+}
+
+/// Move each reply that comes before the comment opening its thread to right
+/// after it: a reply to a thread that is not there yet would be in none.
+fn comments_before_replies(drafts: &mut [ReviewDraft]) {
+    let mut ix = 0;
+    while ix < drafts.len() {
+        let opener = match &drafts[ix].kind {
+            DraftKind::Reply { thread } => {
+                drafts[ix..].iter().position(|draft| draft.opens(thread))
+            }
+            DraftKind::Comment(_) => None,
+        };
+        match opener {
+            Some(after) => drafts[ix..=ix + after].rotate_left(1),
+            None => ix += 1,
+        }
     }
 }
 

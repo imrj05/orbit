@@ -82,6 +82,9 @@ pub(crate) struct ReviewLog {
     leaf: Option<String>,
     /// The open branch was read, so a thread that is not here is not on it.
     read: bool,
+    /// The branch moved and no read was sent since: one still under way may
+    /// tell of the branch before.
+    moved: bool,
     /// The tool calls whose results are stored.
     stored_calls: HashSet<String>,
     live: Vec<Live>,
@@ -140,6 +143,7 @@ impl ReviewLog {
     /// The session stands on another branch, which the next read tells.
     pub fn branch_moved(&mut self) {
         self.read = false;
+        self.moved = true;
     }
 
     /// Take the entries newer than [`Self::cursor`] and the leaf the session
@@ -173,7 +177,7 @@ impl ReviewLog {
             self.nodes.push(Node { parent, records });
         }
         self.leaf = leaf.map(str::to_string);
-        self.read = true;
+        self.read = !self.moved;
         self.live.retain(|live| live.wait != Wait::LastRead);
         self.refold()
     }
@@ -273,6 +277,7 @@ impl ReviewLog {
 
     /// The entries after [`Self::cursor`] are being asked for.
     pub fn read_started(&mut self) {
+        self.moved = false;
         for live in &mut self.live {
             if live.wait == Wait::Ended {
                 live.wait = Wait::LastRead;
