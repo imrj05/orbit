@@ -21,6 +21,9 @@ const CODE_LINES: usize = 4;
 const FIRST_LINE_CHARS: usize = 200;
 /// Below this width a resolved thread's line leaves out who wrote it.
 const NARROW_W: f32 = 340.;
+/// The same for one that is also outdated, which is one more word. It leaves out
+/// that it is resolved too: Reopen beside it says so.
+const NARROW_OUTDATED_W: f32 = 460.;
 /// The tallest the open **Not in this view** section gets, and the share of the
 /// window it leaves to the diff.
 const AWAY_MAX_H: f32 = 280.;
@@ -409,7 +412,7 @@ impl SidePane {
             .flex_col();
         card = self.thread_keys(card, at.map(|at| at as isize), cx);
         if folds {
-            card = card.child(self.resolved_line(thread, full, draft.is_some(), theme, cx));
+            card = card.child(self.resolved_line(thread, place, full, draft.is_some(), theme, cx));
         }
         if !full {
             return frame.child(card).into_any_element();
@@ -556,6 +559,7 @@ impl SidePane {
     fn resolved_line(
         &self,
         thread: &Thread,
+        place: Place,
         full: bool,
         has_draft: bool,
         theme: Theme,
@@ -563,14 +567,28 @@ impl SidePane {
     ) -> AnyElement {
         let id = thread.id.clone();
         let selector = format!("review-thread-toggle-{id}");
-        let badge = Badge::new(tr!("sidepane.comment_resolved"), Tone::Neutral).render(&theme);
+        let outdated = place == Place::Outdated;
         let (author, line) = match first_line(thread) {
             Some((author, line)) => (author_name(author), line),
             None => Default::default(),
         };
-        let name = format!("{} {author}: {line}", tr!("sidepane.comment_resolved"));
+        let mut states = vec![tr!("sidepane.comment_resolved")];
+        states.extend(outdated.then(|| tr!("sidepane.comment_outdated")));
+        let name = format!("{} {author}: {line}", states.join(" "));
+        // Open, the badge stands above the original code.
+        let outdated = outdated && !full;
         // In a narrow pane the room goes to what was said.
-        let narrow = self.comments.narrow.get();
+        let narrow_w = if outdated { NARROW_OUTDATED_W } else { NARROW_W };
+        let narrow = self.comments.width.get() < theme.ui_px(narrow_w);
+        let outdated_badge = outdated.then(|| {
+            let selector = format!("review-thread-outdated-{id}");
+            Badge::new(tr!("sidepane.comment_outdated"), Tone::Warning)
+                .element(&theme)
+                .debug_selector(move || selector.clone())
+        });
+        let resolved_badge = (!outdated || !narrow)
+            .then(|| Badge::new(tr!("sidepane.comment_resolved"), Tone::Neutral).render(&theme));
+        let line_selector = format!("review-thread-line-{id}");
         let toggle = div()
             .id(gpui::ElementId::Name(selector.clone().into()))
             .debug_selector(move || selector.clone())
@@ -610,6 +628,7 @@ impl SidePane {
                 }))
                 .child(
                     div()
+                        .debug_selector(move || line_selector.clone())
                         .flex_1()
                         .min_w_0()
                         .truncate()
@@ -620,7 +639,8 @@ impl SidePane {
             .children((has_draft && !full).then(|| {
                 Badge::new(tr!("sidepane.comment_draft"), Tone::Neutral).render(&theme)
             }))
-            .child(badge);
+            .children(outdated_badge)
+            .children(resolved_badge);
         div()
             .w_full()
             .min_w_0()
@@ -688,7 +708,7 @@ impl SidePane {
         }
         // Rows cannot ask: the list is borrowed while it draws them.
         let width = self.diff_list.viewport_bounds().size.width;
-        self.comments.narrow.set(width < theme.ui_px(NARROW_W));
+        self.comments.width.set(width);
         let (above, list) = (self.comments.above.clone(), self.diff_list.clone());
         // It is laid out before the diff, so this counts in the same frame.
         let measure = gpui::canvas(

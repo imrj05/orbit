@@ -108,8 +108,8 @@ pub(super) struct Comments {
     /// Threads whose original code is shown whole.
     whole_code: HashSet<String>,
     away: Away,
-    /// The diff is narrow, as of the last draw.
-    narrow: Cell<bool>,
+    /// How wide the diff is, as of the last draw.
+    width: Cell<Pixels>,
     /// The row at the top of the diff is about to change its height.
     regrow: Cell<Option<Regrow>>,
     /// Rows laid out to settle the top row.
@@ -435,7 +435,7 @@ impl Comments {
                 holder: cx.focus_handle(),
                 follow: None,
             },
-            narrow: Cell::new(false),
+            width: Cell::new(px(0.)),
             regrow: Cell::new(None),
             #[cfg(test)]
             measured: Cell::new(0),

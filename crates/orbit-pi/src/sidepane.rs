@@ -6153,6 +6153,35 @@ mod tests {
         assert!(drawn("review-thread-r7k2mq4", cx));
     }
 
+    /// Folded, a resolved thread still says that its code has changed.
+    #[gpui::test]
+    fn a_folded_outdated_thread_says_both(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        let gone = resolved(thread(
+            "r7k2mq4",
+            anchor(Side::New, 3, &["gone"]),
+            &["This races with the resize handler."],
+        ));
+        let here = resolved(thread("r000001", anchor(Side::New, 6, &["changed();"]), &["Here."]));
+        give_threads(&pane, vec![gone, here], cx);
+        for (width, readable) in [(px(640.), px(120.)), (px(PANE_MIN_W), px(60.))] {
+            pane.update(cx, |pane, cx| pane.set_width(width, cx));
+            cx.run_until_parked();
+            let said = spoken(cx);
+            assert!(said.contains("Resolved Outdated You: This races"), "{width:?}");
+            assert!(said.contains("Resolved You: Here."), "only the one: {width:?}");
+            assert!(!drawn("review-comment-r7k2mq4-0", cx), "folded");
+            assert!(!drawn("review-thread-outdated-r000001", cx));
+            let line = cx.debug_bounds("review-thread-toggle-r7k2mq4").expect("the line");
+            let badge = cx.debug_bounds("review-thread-outdated-r7k2mq4").expect("the badge");
+            let text = cx.debug_bounds("review-thread-line-r7k2mq4").expect("the text");
+            assert!(badge.right() <= line.right() && line.right() <= width, "{badge:?} in {line:?}");
+            assert!(text.right() <= badge.left());
+            assert!(text.size.width >= readable, "readable at {width:?}: {text:?}");
+        }
+    }
+
     #[gpui::test]
     fn an_outdated_draft_is_under_its_files_header(cx: &mut gpui::TestAppContext) {
         let (pane, _, cx) = docked(cx);
