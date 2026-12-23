@@ -353,6 +353,10 @@ impl OrbitApp {
             return;
         };
         self.review_drafts.clear();
+        self.track_review_message(&id, &text);
+        if !running {
+            self.review_log.apply_prompt(&text);
+        }
         // A sent task is now a session, even if pi has yet to report its file.
         self.composer_is_new_task = false;
         // Sent, so the prompt joins the ↑/↓ recall log.
@@ -711,22 +715,22 @@ impl OrbitApp {
         self.queue = queue.clone();
         self.queue_replaced = true;
         for message in queue.steering {
-            self.send(
-                CommandBody::Steer {
-                    message,
-                    images: None,
-                },
-                "steer",
-            );
+            let body = CommandBody::Steer {
+                message: message.clone(),
+                images: None,
+            };
+            if let Some(id) = self.send_tracked(body, "steer") {
+                self.track_review_message(&id, &message);
+            }
         }
         for message in queue.follow_up {
-            self.send(
-                CommandBody::FollowUp {
-                    message,
-                    images: None,
-                },
-                "follow_up",
-            );
+            let body = CommandBody::FollowUp {
+                message: message.clone(),
+                images: None,
+            };
+            if let Some(id) = self.send_tracked(body, "follow_up") {
+                self.track_review_message(&id, &message);
+            }
         }
     }
 
@@ -872,6 +876,7 @@ impl OrbitApp {
         self.new_task_spawn = None;
         self.new_task_request = None;
         self.account_clone_pending = false;
+        self.reset_review_log();
         // The remote supervisor, not the outgoing SSH bridge, owns this run.
         if self.supervised_run.is_some() {
             self.drop_client();
@@ -954,6 +959,7 @@ impl OrbitApp {
             queue_images: std::mem::take(&mut self.queue_images),
             shell: std::mem::take(&mut self.shell),
             tree_moves: self.tree_moves,
+            review_sync: std::mem::take(&mut self.review_sync),
             parked_at: Instant::now(),
             turns: std::mem::take(&mut self.turns),
         };
@@ -1705,6 +1711,7 @@ impl OrbitApp {
         self.extension_widgets.clear();
         self.reset_turns(cx);
         self.reset_queue();
+        self.reset_review_log();
         // A brand-new task starts unscoped (Build) and waits for its own id:
         // clearing the id keeps a mode chosen on the New Task page pending
         // instead of writing it to the session we just parked.
@@ -1987,6 +1994,8 @@ impl OrbitApp {
             self.queue_images = parked.queue_images;
             self.shell = parked.shell;
             self.tree_moves = parked.tree_moves;
+            // Its threads are read when `get_state` names the session.
+            self.review_sync = parked.review_sync;
             self.send(CommandBody::GetState, "get_state");
             self.refresh_context_stats();
             // A warm process already reported capabilities; a cheap refresh

@@ -22,6 +22,27 @@ pub(crate) enum LiveKey {
     Tool(String),
     /// The full prompt text.
     Prompt(String),
+    /// What the custom entry behind Resolve and Reopen says.
+    State { thread: String, resolved: bool },
+}
+
+/// How much longer a live record waits for its entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wait {
+    /// The entry can still be written.
+    Open,
+    /// It is written by now, or never will be: the next read tells.
+    Ended,
+    /// That read was asked for.
+    LastRead,
+}
+
+/// Records shown before the entry that holds them is read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Live {
+    key: LiveKey,
+    records: Vec<Record>,
+    wait: Wait,
 }
 
 /// One change to the threads.
@@ -61,13 +82,26 @@ pub(crate) struct ReviewLog {
     leaf: Option<String>,
     /// The tool calls whose results are stored.
     stored_calls: HashSet<String>,
-    live: Vec<(LiveKey, Vec<Record>)>,
+    live: Vec<Live>,
     threads: Vec<Thread>,
+    /// The threads whose first comment is on the open branch, not only live.
+    stored_threads: HashSet<String>,
 }
 
 impl ReviewLog {
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// Forget the entries but not what waits for one: the session is read again
+    /// from the start. The threads stay as they are until then.
+    pub fn restart(&mut self) {
+        *self = Self {
+            live: std::mem::take(&mut self.live),
+            threads: std::mem::take(&mut self.threads),
+            stored_threads: std::mem::take(&mut self.stored_threads),
+            ..Self::default()
+        };
     }
 
     /// The last entry id seen: what to read on from.
@@ -95,7 +129,7 @@ impl ReviewLog {
             if let Some(key) = key {
                 // One entry answers for one live record: the same words can
                 // be sent twice.
-                if let Some(at) = self.live.iter().position(|(live, _)| *live == key) {
+                if let Some(at) = self.live.iter().position(|live| live.key == key) {
                     self.live.remove(at);
                 }
                 if let LiveKey::Tool(call) = key {
@@ -106,6 +140,7 @@ impl ReviewLog {
             self.nodes.push(Node { parent, records });
         }
         self.leaf = leaf.map(str::to_string);
+        self.live.retain(|live| live.wait != Wait::LastRead);
         self.refold()
     }
 
@@ -118,11 +153,10 @@ impl ReviewLog {
             return false;
         };
         let key = LiveKey::Tool(tool_call_id.to_string());
-        if self.live.iter().any(|(live, _)| *live == key) {
+        if self.live.iter().any(|live| live.key == key) {
             return false;
         }
-        self.live.push((key, vec![record]));
-        self.refold()
+        self.show(key, vec![record])
     }
 
     /// Show the comments of a prompt that was just sent.
@@ -131,25 +165,96 @@ impl ReviewLog {
         if records.is_empty() {
             return false;
         }
-        let key = LiveKey::Prompt(message.to_string());
-        self.live.push((key, records));
+        self.show(LiveKey::Prompt(message.to_string()), records)
+    }
+
+    /// Show a person's Resolve or Reopen that was just asked for.
+    pub fn apply_state(&mut self, thread: &str, resolved: bool) -> bool {
+        let thread = thread.to_string();
+        let record = Record::State {
+            thread: thread.clone(),
+            resolved,
+        };
+        self.show(LiveKey::State { thread, resolved }, vec![record])
+    }
+
+    fn show(&mut self, key: LiveKey, records: Vec<Record>) -> bool {
+        self.live.push(Live {
+            key,
+            records,
+            wait: Wait::Open,
+        });
         self.refold()
     }
 
     /// Take back what [`Self::apply_prompt`] showed: pi refused the message.
     pub fn drop_prompt(&mut self, message: &str) -> bool {
-        let sent =
-            |(key, _): &(LiveKey, _)| matches!(key, LiveKey::Prompt(text) if text == message);
-        let Some(at) = self.live.iter().rposition(sent) else {
+        self.take_back(&LiveKey::Prompt(message.to_string()))
+    }
+
+    /// Take back what [`Self::apply_state`] showed: pi refused the command.
+    pub fn drop_state(&mut self, thread: &str, resolved: bool) -> bool {
+        self.take_back(&LiveKey::State {
+            thread: thread.to_string(),
+            resolved,
+        })
+    }
+
+    fn take_back(&mut self, key: &LiveKey) -> bool {
+        let Some(at) = self.live.iter().rposition(|live| live.key == *key) else {
             return false;
         };
         self.live.remove(at);
         self.refold()
     }
 
+    /// Take back everything that still waits for its entry: pi is gone.
+    pub fn drop_live(&mut self) -> bool {
+        self.live.clear();
+        self.refold()
+    }
+
+    /// The run is over. A prompt or tool result the next read does not bring
+    /// was never stored, as when the run was stopped first.
+    pub fn run_ended(&mut self) {
+        for live in &mut self.live {
+            if live.wait == Wait::Open && !matches!(live.key, LiveKey::State { .. }) {
+                live.wait = Wait::Ended;
+            }
+        }
+    }
+
+    /// pi ran the command [`Self::apply_state`] stands for, so its entry is
+    /// written, or the extension did not know the thread.
+    pub fn state_answered(&mut self, thread: &str, resolved: bool) {
+        let key = LiveKey::State {
+            thread: thread.to_string(),
+            resolved,
+        };
+        let waiting = |live: &&mut Live| live.wait == Wait::Open && live.key == key;
+        if let Some(live) = self.live.iter_mut().find(waiting) {
+            live.wait = Wait::Ended;
+        }
+    }
+
+    /// The entries after [`Self::cursor`] are being asked for.
+    pub fn read_started(&mut self) {
+        for live in &mut self.live {
+            if live.wait == Wait::Ended {
+                live.wait = Wait::LastRead;
+            }
+        }
+    }
+
     /// Oldest first.
     pub fn threads(&self) -> &[Thread] {
         &self.threads
+    }
+
+    /// Whether the thread's first comment is in the session's entries. Until it
+    /// is, the extension does not know the thread.
+    pub fn is_stored(&self, thread: &str) -> bool {
+        self.stored_threads.contains(thread)
     }
 
     /// Fold the leaf's branch, then the live records. True when that differs
@@ -165,10 +270,18 @@ impl ReviewLog {
             at = self.nodes[ix].parent;
         }
         let stored = branch.iter().rev().flat_map(|&ix| &self.nodes[ix].records);
-        let live = self.live.iter().flat_map(|(_, records)| records);
+        let stored_threads = stored
+            .clone()
+            .filter_map(|record| match record {
+                Record::Open { thread, .. } => Some(thread.clone()),
+                _ => None,
+            })
+            .collect();
+        let live = self.live.iter().flat_map(|live| &live.records);
         let threads = fold(stored.chain(live));
-        let changed = threads != self.threads;
+        let changed = threads != self.threads || stored_threads != self.stored_threads;
         self.threads = threads;
+        self.stored_threads = stored_threads;
         changed
     }
 }
@@ -227,7 +340,14 @@ fn read_entry(entry: &Value) -> (Option<LiveKey>, Vec<Record>) {
     if kind == Some("custom") {
         let ours = entry.get("customType").and_then(Value::as_str) == Some("orbit:review");
         let record = entry.get("data").filter(|_| ours).and_then(state_record);
-        return (None, record.into_iter().collect());
+        let key = match &record {
+            Some(Record::State { thread, resolved }) => Some(LiveKey::State {
+                thread: thread.clone(),
+                resolved: *resolved,
+            }),
+            _ => None,
+        };
+        return (key, record.into_iter().collect());
     }
     let Some(message) = entry.get("message").filter(|_| kind == Some("message")) else {
         return (None, Vec::new());
@@ -581,6 +701,90 @@ mod tests {
         });
         log.extend(&[entry], Some("c1"));
         assert!(log.threads()[0].resolved);
+    }
+
+    fn state(id: &str, parent: &str, thread: &str, resolved: bool) -> Value {
+        json!({
+            "type": "custom", "id": id, "parentId": parent, "customType": "orbit:review",
+            "data": {"v": 1, "thread": thread, "resolved": resolved}
+        })
+    }
+
+    #[test]
+    fn a_live_state_gives_way_to_its_entry() {
+        let mut log = opened();
+        assert!(log.apply_state("r7k2mq4", true));
+        assert!(log.apply_state("r7k2mq4", false));
+        // The first entry answers for the first press only.
+        assert!(!log.extend(&[state("c1", "u1", "r7k2mq4", true)], Some("c1")));
+        assert!(!log.threads()[0].resolved);
+        assert!(!log.extend(&[state("c2", "c1", "r7k2mq4", false)], Some("c2")));
+        assert!(!log.threads()[0].resolved);
+        assert!(log.extend(&[state("c3", "c2", "r7k2mq4", true)], Some("c3")));
+        assert!(log.threads()[0].resolved, "nothing live is left over it");
+    }
+
+    #[test]
+    fn a_refused_state_is_dropped() {
+        let mut log = opened();
+        log.apply_state("r7k2mq4", true);
+        assert!(!log.drop_state("r7k2mq4", false));
+        assert!(log.drop_state("r7k2mq4", true));
+        assert!(!log.threads()[0].resolved);
+    }
+
+    #[test]
+    fn a_live_record_goes_with_the_first_read_after_its_time() {
+        let mut log = opened();
+        log.apply_prompt(&reply("r7k2mq4", "never taken"));
+        // A read that was under way when the run ended does not count.
+        log.read_started();
+        log.run_ended();
+        log.extend(&[], Some("u1"));
+        assert_eq!(bodies(&log), ["why?", "never taken"]);
+        log.read_started();
+        log.apply_prompt(&reply("r7k2mq4", "the next one"));
+        assert!(log.extend(&[], Some("u1")));
+        assert_eq!(bodies(&log), ["why?", "the next one"]);
+
+        // The run's end says nothing about a state, only pi's answer does.
+        log.apply_state("r7k2mq4", true);
+        log.run_ended();
+        log.read_started();
+        log.extend(&[], Some("u1"));
+        assert!(log.threads()[0].resolved);
+        log.state_answered("r7k2mq4", true);
+        log.read_started();
+        assert!(log.extend(&[], Some("u1")));
+        assert!(!log.threads()[0].resolved);
+    }
+
+    #[test]
+    fn a_thread_is_stored_once_its_first_comment_is() {
+        let mut log = opened();
+        assert!(log.is_stored("r7k2mq4"));
+        let message = comment("r3f9aa1");
+        log.apply_prompt(&message);
+        assert_eq!(log.threads().len(), 2);
+        assert!(!log.is_stored("r3f9aa1"));
+        let changed = log.extend(&[user("u2", Some("u1"), &message)], Some("u2"));
+        assert!(changed, "its state can be set from here");
+        assert!(log.is_stored("r3f9aa1"));
+        log.extend(&[], Some("u1"));
+        assert!(!log.is_stored("r3f9aa1"), "not on this branch");
+    }
+
+    #[test]
+    fn a_restart_keeps_what_waits_for_its_entry() {
+        let mut log = opened();
+        log.apply_prompt(&reply("r7k2mq4", "waiting"));
+        log.restart();
+        assert_eq!(log.cursor(), None);
+        assert_eq!(bodies(&log), ["why?", "waiting"]);
+        assert!(!log.extend(&[user("u1", None, &comment("r7k2mq4"))], Some("u1")));
+        assert_eq!(bodies(&log), ["why?", "waiting"]);
+        assert!(log.drop_live());
+        assert_eq!(bodies(&log), ["why?"]);
     }
 
     #[test]

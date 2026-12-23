@@ -21,6 +21,16 @@ pub(super) struct TreeMove {
     prompt: Option<Value>,
 }
 
+#[cfg(test)]
+impl TreeMove {
+    pub(super) fn to(request_id: String) -> Self {
+        Self {
+            request_id,
+            prompt: None,
+        }
+    }
+}
+
 impl OrbitApp {
     /// Whether the tree can be opened: pi must be able to move in it.
     pub(super) fn can_open_tree(&self) -> bool {
@@ -119,6 +129,9 @@ impl OrbitApp {
         let Some(moved) = self.tree_move.take_if(|moved| moved.request_id == id) else {
             return;
         };
+        if success {
+            self.sync_review_log();
+        }
         if !success || self.is_running() {
             return;
         }

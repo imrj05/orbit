@@ -546,18 +546,31 @@ fn a_dropped_queue_gives_its_comments_back(cx: &mut gpui::TestAppContext) {
     });
 }
 
-/// A follow-up pi refuses gives its comments back even when something else has
-/// been typed since.
+/// A follow-up pi refuses gives its comments back once, even when something
+/// else has been typed and drafted since.
+#[cfg(unix)]
 #[gpui::test]
 fn a_refused_follow_up_gives_its_comments_back(cx: &mut gpui::TestAppContext) {
     let (app, cx) = window_app(cx);
+    let pi = ReviewPi::start();
+    pi.write("refuse", "no");
+    pi.open(&app, cx);
     app.update(cx, |app, cx| {
-        app.pending_follow_up = Some(sent("Fix these."));
+        app.busy = true;
+        app.execution.start();
+        app.submit_as(sent("Fix these."), SendMode::FollowUp, cx);
+        assert!(review_threads(app).is_empty(), "it shows in the queue");
+        assert_eq!(app.queue.follow_up.len(), 1);
         app.input
             .update(cx, |input, cx| input.set_text("typed since", cx));
-        app.on_command_failure("follow_up", Some("no"), cx);
+        assert!(app.save_review_draft(reply("r3f9aa1", "More."), cx));
+    });
+    pump(&app, cx, |app| app.error.is_some());
+    app.update(cx, |app, cx| {
         assert_eq!(ids(app), ["r7k2mq4", "reply-r3f9aa1"]);
+        assert_eq!(app.review_drafts[1].body, "Flickers.\n\nMore.");
         assert_eq!(app.input.read(cx).text(), "typed since");
+        assert!(app.queue.follow_up.is_empty());
     });
 }
 
@@ -644,4 +657,763 @@ fn a_row_on_removed_lines_says_so(cx: &mut gpui::TestAppContext) {
         anchor.side = Side::Old;
         assert_eq!(super::review_comments_ui::lines_suffix(&anchor), ":10–14 (removed)");
     });
+}
+
+/// A pi that answers from files beside it, in 1.11's shapes. `entries` is the
+/// whole session and `after-<id>` what follows an entry; any other cursor is a
+/// dead one. A `hold` file stops the reads, `refuse` makes it refuse messages
+/// with that error, and `events` is printed after a message is answered.
+#[cfg(unix)]
+struct ReviewPi {
+    dir: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl ReviewPi {
+    fn start() -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("fake-pi dir");
+        let script = r#"#!/bin/sh
+cd "$(dirname "$0")"
+ok() { printf '{"type":"response","id":"%s","command":"%s","success":true,"data":%s}\n' "$id" "$1" "$2"; }
+no() { printf '{"type":"response","id":"%s","command":"%s","success":false,"error":"%s"}\n' "$id" "$1" "$2"; }
+message() {
+  if [ -f refuse ]; then no "$1" "$(cat refuse)"; return; fi
+  ok "$1" "{\"disposition\":\"$2\"}"
+  if [ -f events ]; then cat events; fi
+}
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> log
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"get_state"'*) ok get_state "$(cat state)" ;;
+    *'"type":"get_entries"'*)
+      since=$(printf '%s' "$line" | sed -n 's/.*"since":"\([^"]*\)".*/\1/p')
+      if [ -f hold ]; then :
+      elif [ -z "$since" ]; then ok get_entries "$(cat entries)"
+      elif [ -f "after-$since" ]; then ok get_entries "$(cat "after-$since")"
+      else no get_entries "Entry not found: $since"; fi ;;
+    *'/orbit-review-state '*) message prompt handled ;;
+    *'"type":"prompt"'*) message prompt started ;;
+    *'"type":"steer"'*) message steer queued ;;
+    *'"type":"follow_up"'*) message follow_up queued ;;
+  esac
+done
+"#;
+        let bin = dir.path().join("fake-pi");
+        std::fs::write(&bin, script).expect("write fake pi");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let pi = Self { dir };
+        let id = pi.dir.path().file_name().unwrap().to_string_lossy();
+        pi.write("state", &serde_json::json!({ "sessionId": id }).to_string());
+        pi.store("entries", &[], None);
+        pi
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.dir.path().join(name), text).expect("write a reply");
+    }
+
+    fn remove(&self, name: &str) {
+        std::fs::remove_file(self.dir.path().join(name)).expect("remove a reply");
+    }
+
+    fn store(&self, name: &str, entries: &[Value], leaf: Option<&str>) {
+        let data = serde_json::json!({ "entries": entries, "leafId": leaf });
+        self.write(name, &data.to_string());
+    }
+
+    /// The commands of one type it has received.
+    fn received(&self, kind: &str) -> Vec<Value> {
+        std::fs::read_to_string(self.dir.path().join("log"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|command| command["type"] == kind)
+            .collect()
+    }
+
+    fn session(&self) -> PathBuf {
+        self.dir.path().join("session.jsonl")
+    }
+
+    /// Open its session, up to pi having named it and the first read.
+    fn open(&self, app: &Entity<OrbitApp>, cx: &mut gpui::VisualTestContext) {
+        self.adopt(app, cx);
+        pump(app, cx, |app| {
+            app.session_id.is_some() && app.review_sync_is_idle()
+        });
+    }
+
+    fn client(&self) -> PiClient {
+        let bin = self.dir.path().join("fake-pi");
+        for _ in 0..50 {
+            match PiClient::spawn_with_bin(bin.to_str().unwrap(), self.dir.path(), None) {
+                Ok(client) => return client,
+                // Another test's child, just forked, can still hold the script
+                // open for writing ("Text file busy").
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        panic!("the fake pi does not start");
+    }
+
+    fn adopt(&self, app: &Entity<OrbitApp>, cx: &mut gpui::VisualTestContext) {
+        app.update(cx, |app, cx| {
+            app.adopt_client(self.client());
+            app.quota_entries_next_poll = Instant::now() + Duration::from_secs(600);
+            app.session_id = None;
+            app.current_workspace = Some(self.dir.path().to_path_buf());
+            app.mcp_stamp = app.mcp.fingerprint_for(Some(self.dir.path()));
+            app.current_session_path = Some(self.session());
+            app.composer_is_new_task = false;
+            state_command(app, cx);
+            app.send(CommandBody::GetState, "get_state");
+        });
+    }
+}
+
+/// pi lists the extension's command.
+#[cfg(unix)]
+fn state_command(app: &mut OrbitApp, cx: &mut Context<OrbitApp>) {
+    let data = serde_json::json!({"commands": [
+        {"name": "orbit-review-state", "source": "extension"},
+        {"name": "generate-title", "source": "extension"},
+    ]});
+    app.on_response("get_commands", true, Some(&data), None, "c", &mut false, cx);
+}
+
+#[cfg(unix)]
+fn pump(
+    app: &Entity<OrbitApp>,
+    cx: &mut gpui::VisualTestContext,
+    mut done: impl FnMut(&OrbitApp) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app.update(cx, |app, cx| {
+        // Keep the quota poll out of the log these tests read.
+        app.quota_entries_next_poll = Instant::now() + Duration::from_secs(600);
+        app.tick(cx);
+        done(app)
+    }) {
+        assert!(Instant::now() < deadline, "the app never reached the state");
+        std::thread::sleep(Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+}
+
+fn user_entry(id: &str, parent: Option<&str>, text: &str) -> Value {
+    serde_json::json!({
+        "type": "message", "id": id, "parentId": parent,
+        "message": {"role": "user", "content": [{"type": "text", "text": text}]}
+    })
+}
+
+fn state_entry(id: &str, parent: &str, resolved: bool) -> Value {
+    serde_json::json!({
+        "type": "custom", "id": id, "parentId": parent, "customType": "orbit:review",
+        "data": {"v": 1, "thread": "r7k2mq4", "resolved": resolved}
+    })
+}
+
+/// A message with one comment, on thread `id`.
+fn commented(id: &str, body: &str) -> String {
+    let ReviewDraft { id, kind, body } = comment(id, 1..=1, body);
+    let DraftKind::Comment(anchor) = kind else {
+        unreachable!()
+    };
+    let thread = Block::Comment {
+        thread: id,
+        anchor,
+        body,
+    };
+    format::fold("", &[thread])
+}
+
+/// Every thread as its id, its comments and whether it is resolved.
+fn review_threads(app: &OrbitApp) -> Vec<(&str, Vec<&str>, bool)> {
+    let threads = app.review_log.threads().iter();
+    threads
+        .map(|thread| {
+            let bodies = thread.comments.iter().map(|c| c.body.as_str()).collect();
+            (thread.id.as_str(), bodies, thread.resolved)
+        })
+        .collect()
+}
+
+/// A session with one stored thread, opened in the app.
+#[cfg(unix)]
+fn open_thread(app: &Entity<OrbitApp>, cx: &mut gpui::VisualTestContext) -> ReviewPi {
+    let pi = ReviewPi::start();
+    let first = user_entry("u1", None, &commented("r7k2mq4", "Races."));
+    pi.store("entries", &[first], Some("u1"));
+    pi.store("after-u1", &[], Some("u1"));
+    pi.open(app, cx);
+    pi
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn opening_a_session_reads_its_threads(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    app.update(cx, |app, _| {
+        assert_eq!(review_threads(app), [("r7k2mq4", vec!["Races."], false)]);
+        assert_eq!(app.review_log.cursor(), Some("u1"));
+    });
+    // What the agent does next is read on from there.
+    let answer = serde_json::json!({
+        "type": "message", "id": "t1", "parentId": "u1", "message": {
+            "role": "toolResult", "toolCallId": "call-1", "toolName": "review_reply",
+            "isError": false, "content": [],
+            "details": {"v": 1, "review": "reply", "thread": "r7k2mq4", "body": "Fixed."}
+        }
+    });
+    pi.store("after-u1", std::slice::from_ref(&answer), Some("t1"));
+    app.update(cx, |app, _| app.on_review_message_end(&answer));
+    pump(&app, cx, |app| app.review_log.cursor() == Some("t1"));
+    app.update(cx, |app, _| {
+        assert_eq!(review_threads(app)[0].1, ["Races.", "Fixed."]);
+    });
+}
+
+/// Everything after which the session can hold new entries or stand on another
+/// branch is followed by a read.
+#[cfg(unix)]
+#[gpui::test]
+fn what_changes_the_entries_is_followed_by_a_read(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    let end = |message: Value| serde_json::json!({"type": "message_end", "message": message});
+    let tool = |name: &str| end(serde_json::json!({"role": "toolResult", "toolName": name}));
+    let events = [
+        (end(serde_json::json!({"role": "user", "content": "go"})), 1),
+        (tool("review_reply"), 1),
+        (tool("read"), 0),
+        (end(serde_json::json!({"role": "assistant", "content": []})), 0),
+        (serde_json::json!({"type": "compaction_end", "result": {}}), 1),
+        (serde_json::json!({"type": "agent_settled", "aborted": false}), 1),
+    ];
+    // The quota poll, which a settle asks for too, has no place yet.
+    let read = || {
+        let all = pi.received("get_entries");
+        all.iter().filter(|read| read["since"] == "u1").count()
+    };
+    for (event, reads) in events {
+        let before = read();
+        // The name after it says when the event itself was handled.
+        let done = serde_json::json!({"type": "session_info_changed", "name": event.to_string()});
+        pi.write("events", &format!("{event}\n{done}\n"));
+        app.update(cx, |app, cx| {
+            app.busy = false;
+            app.submit_as("go".into(), SendMode::FollowUp, cx);
+        });
+        let name = event.to_string();
+        pump(&app, cx, |app| {
+            app.session_name.as_ref() == Some(&name) && app.review_sync_is_idle()
+        });
+        assert_eq!(read() - before, reads, "{event}");
+    }
+
+    pi.remove("events");
+    app.update(cx, |app, cx| {
+        for recovery in [false, true] {
+            let id = "moved".to_string();
+            if recovery {
+                app.branch_recovery = Some(id);
+            } else {
+                app.tree_move = Some(session_tree_ui::TreeMove::to(id));
+            }
+            app.on_response("prompt", true, None, None, "moved", &mut false, cx);
+            assert!(app.review_read_id().is_some(), "recovery: {recovery}");
+            app.reset_review_log();
+        }
+    });
+}
+
+/// Asked for again while one runs, a read is followed by one more, not many.
+#[cfg(unix)]
+#[gpui::test]
+fn reads_asked_for_together_are_one_more_read(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    let before = pi.received("get_entries").len();
+    app.update(cx, |app, _| {
+        for _ in 0..5 {
+            app.sync_review_log();
+        }
+    });
+    pump(&app, cx, |app| app.review_sync_is_idle());
+    let reads = pi.received("get_entries");
+    assert_eq!(reads.len(), before + 2);
+    assert!(reads[before..].iter().all(|read| read["since"] == "u1"));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn switching_sessions_never_shows_the_other_ones_threads(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let first = open_thread(&app, cx);
+    // A read is under way when the session is left.
+    first.write("hold", "");
+    app.update(cx, |app, _| {
+        app.sync_review_log();
+        app.park_active_session();
+        assert!(review_threads(app).is_empty());
+        app.busy = false;
+    });
+
+    let second = ReviewPi::start();
+    let other = user_entry("x1", None, &commented("r3f9aa1", "Other."));
+    second.store("entries", &[other], Some("x1"));
+    second.open(&app, cx);
+    first.remove("hold");
+    app.update(cx, |app, cx| {
+        let other = [("r3f9aa1", vec!["Other."], false)];
+        assert_eq!(review_threads(app), other);
+        // The parked process answers and works on; none of it is this log's.
+        let parked = app.lives.get_mut(&first.session()).expect("parked");
+        let read = CommandBody::GetEntries { since: None };
+        parked.client.send(read).expect("write");
+        std::thread::sleep(Duration::from_millis(200));
+        app.tick(cx);
+        assert_eq!(review_threads(app), other);
+    });
+
+    // Reopened, the first reads its entries again.
+    app.update(cx, |app, cx| {
+        let session = SessionInfo {
+            path: first.session(),
+            id: "first".into(),
+            cwd: first.dir.path().to_path_buf(),
+            title: "First".into(),
+            first_message: String::new(),
+            modified: std::time::SystemTime::UNIX_EPOCH,
+        };
+        app.switch_to_session(session, true, cx);
+        assert!(review_threads(app).is_empty());
+        assert!(app.can_set_review_state(), "the process is not asked again");
+    });
+    pump(&app, cx, |app| !app.review_log.threads().is_empty());
+    app.update(cx, |app, _| {
+        assert_eq!(review_threads(app), [("r7k2mq4", vec!["Races."], false)]);
+    });
+}
+
+/// The same process on another session: a read from before is nobody's, not
+/// even the quota poll's.
+#[cfg(unix)]
+#[gpui::test]
+fn a_late_reply_from_the_last_session_is_ignored(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    pi.write("hold", "");
+    app.update(cx, |app, cx| {
+        app.sync_review_log();
+        let late = app.review_read_id().expect("a read").to_string();
+        let state = serde_json::json!({"sessionId": "another"});
+        app.on_response("get_state", true, Some(&state), None, "s", &mut false, cx);
+        assert!(review_threads(app).is_empty());
+        let old = [user_entry("u1", None, &commented("r7k2mq4", "Races."))];
+        let data = serde_json::json!({"entries": old, "leafId": "u1"});
+        app.on_response("get_entries", true, Some(&data), None, &late, &mut false, cx);
+        assert!(review_threads(app).is_empty());
+        assert_eq!(app.quota_entries_cursor, None);
+        assert!(app.review_read_id().is_some(), "the new session is being read");
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_dead_cursor_reads_from_the_start(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    pi.remove("after-u1");
+    let new = user_entry("n1", None, &commented("r3f9aa1", "New."));
+    pi.store("entries", &[new], Some("n1"));
+    app.update(cx, |app, _| app.sync_review_log());
+    pump(&app, cx, |app| app.review_log.cursor() == Some("n1"));
+    app.update(cx, |app, _| {
+        assert_eq!(review_threads(app), [("r3f9aa1", vec!["New."], false)]);
+        assert!(app.error.is_none(), "nothing for a person to act on");
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_tool_result_shows_before_its_entry(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    let end = |call: &str, tool: &str, failed: bool, body: &str| {
+        serde_json::json!({
+            "type": "tool_execution_end", "toolCallId": call, "toolName": tool,
+            "isError": failed, "result": {"content": [], "details": {
+                "v": 1, "review": "reply", "thread": "r7k2mq4", "body": body
+            }}
+        })
+    };
+    let events = [
+        end("call-1", "review_reply", false, "Fixed."),
+        end("call-2", "review_reply", true, "failed"),
+        end("call-3", "other_tool", false, "not ours"),
+    ];
+    let events: String = events.iter().map(|event| format!("{event}\n")).collect();
+    pi.write("events", &events);
+    app.update(cx, |app, cx| app.submit_as("go".into(), SendMode::FollowUp, cx));
+    pump(&app, cx, |app| review_threads(app)[0].1.len() > 1);
+    app.update(cx, |app, _| {
+        assert_eq!(review_threads(app)[0].1, ["Races.", "Fixed."]);
+        assert_eq!(app.review_log.cursor(), Some("u1"), "no entry was read");
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn resolve_sends_the_command_and_adds_no_message(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    pi.store("after-u1", &[state_entry("c1", "u1", true)], Some("c1"));
+    pi.store("after-c1", &[], Some("c1"));
+    app.update(cx, |app, cx| {
+        // A run goes on; the command must not touch it.
+        app.busy = true;
+        app.execution.start();
+        let messages = app.transcript.message_count();
+        app.set_review_resolved("r7k2mq4", true, cx);
+        assert!(review_threads(app)[0].2, "it shows at once");
+        assert_eq!(app.transcript.message_count(), messages);
+        app.set_review_resolved("r7k2mq4", true, cx);
+    });
+    pump(&app, cx, |app| app.review_log.cursor() == Some("c1"));
+    app.update(cx, |app, _| {
+        assert!(review_threads(app)[0].2);
+        assert!(app.is_running());
+    });
+    let prompts = pi.received("prompt");
+    assert_eq!(prompts.len(), 1, "a state it already has is not asked for");
+    let message = prompts[0]["message"].as_str().unwrap();
+    let state = message.strip_prefix("/orbit-review-state ").expect(message);
+    let state: Value = serde_json::from_str(state).unwrap();
+    assert_eq!(state, serde_json::json!({"thread": "r7k2mq4", "resolved": true}));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_refused_resolve_is_undone(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    pi.write("refuse", "no");
+    app.update(cx, |app, cx| {
+        app.busy = true;
+        app.execution.start();
+        app.set_review_resolved("r7k2mq4", true, cx);
+        assert!(review_threads(app)[0].2);
+    });
+    pump(&app, cx, |app| app.error.is_some());
+    app.update(cx, |app, _| {
+        assert!(!review_threads(app)[0].2);
+        assert!(app.is_running(), "the run it was sent during goes on");
+    });
+}
+
+/// The extension stores nothing for a thread it does not know.
+#[cfg(unix)]
+#[gpui::test]
+fn a_resolve_that_stored_nothing_is_undone(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let _pi = open_thread(&app, cx);
+    app.update(cx, |app, cx| {
+        app.set_review_resolved("r7k2mq4", true, cx);
+        assert!(review_threads(app)[0].2);
+    });
+    pump(&app, cx, |app| !review_threads(app)[0].2);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn resolve_is_off_without_the_command_or_without_pi(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    app.update(cx, |app, cx| {
+        assert!(app.can_set_review_state());
+        let none = serde_json::json!({"commands": []});
+        app.on_response("get_commands", true, Some(&none), None, "c", &mut false, cx);
+        assert!(!app.can_set_review_state());
+        app.set_review_resolved("r7k2mq4", true, cx);
+        assert!(!review_threads(app)[0].2);
+
+        state_command(app, cx);
+        assert!(app.can_set_review_state());
+        app.runtime.alive = false;
+        assert!(!app.can_set_review_state());
+        app.runtime.alive = true;
+        app.client = None;
+        assert!(!app.can_set_review_state());
+        app.set_review_resolved("r7k2mq4", true, cx);
+        assert!(!review_threads(app)[0].2);
+    });
+    assert!(pi.received("prompt").is_empty());
+}
+
+/// A thread pi has not stored cannot be resolved: the state would come first.
+#[cfg(unix)]
+#[gpui::test]
+fn resolve_waits_for_the_first_comment_to_be_stored(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    let message = commented("r3f9aa1", "New.");
+    app.update(cx, |app, cx| {
+        app.submit_as(message.clone(), SendMode::FollowUp, cx);
+        assert_eq!(review_threads(app).len(), 2, "it shows at the send");
+        let toasts = app.toasts.len();
+        app.set_review_resolved("r3f9aa1", true, cx);
+        app.set_review_resolved("r000000", true, cx);
+        assert!(!review_threads(app)[1].2);
+        assert_eq!(app.toasts.len(), toasts, "refused quietly");
+    });
+    let stored = user_entry("u2", Some("u1"), &message);
+    pi.store("after-u1", std::slice::from_ref(&stored), Some("u2"));
+    app.update(cx, |app, cx| {
+        app.on_review_message_end(&stored);
+        assert_eq!(review_threads(app).len(), 2);
+        cx.notify();
+    });
+    pump(&app, cx, |app| app.review_log.cursor() == Some("u2"));
+    app.update(cx, |app, cx| {
+        assert_eq!(review_threads(app).len(), 2, "once, not twice");
+        app.set_review_resolved("r3f9aa1", true, cx);
+        assert!(review_threads(app)[1].2);
+    });
+}
+
+#[gpui::test]
+fn the_command_is_not_in_the_slash_menu(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    app.update(cx, |app, cx| {
+        let data = serde_json::json!({"commands": [
+            {"name": "orbit-review-state", "source": "extension"},
+            {"name": "generate-title", "source": "extension"},
+        ]});
+        app.on_response("get_commands", true, Some(&data), None, "c", &mut false, cx);
+        let names: Vec<_> = app.slash_commands.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["generate-title"]);
+    });
+}
+
+/// The review log and the quota poll read the same entries, each from its own
+/// place.
+#[cfg(unix)]
+#[gpui::test]
+fn quota_polling_is_not_affected(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    pi.write("hold", "");
+    app.update(cx, |app, cx| {
+        assert_eq!(app.quota_entries_cursor, None);
+        app.sync_review_log();
+        let review = app.review_read_id().expect("a read").to_string();
+        app.quota_entries_inflight = true;
+
+        // The poll's reply comes first.
+        let data = serde_json::json!({"entries": [{"type": "custom", "id": "q9"}], "leafId": "q9"});
+        app.on_response("get_entries", true, Some(&data), None, "quota", &mut false, cx);
+        assert_eq!(app.quota_entries_cursor.as_deref(), Some("q9"));
+        assert!(!app.quota_entries_inflight);
+        assert_eq!(app.review_log.cursor(), Some("u1"));
+        assert_eq!(app.review_read_id(), Some(review.as_str()));
+
+        app.quota_entries_inflight = true;
+        let entries = [state_entry("c1", "u1", true)];
+        let data = serde_json::json!({"entries": entries, "leafId": "c1"});
+        app.on_response("get_entries", true, Some(&data), None, &review, &mut false, cx);
+        assert_eq!(app.review_log.cursor(), Some("c1"));
+        assert_eq!(app.quota_entries_cursor.as_deref(), Some("q9"));
+        assert!(app.quota_entries_inflight);
+
+        // A dead cursor of the poll's is its own too.
+        let error = Some("Entry not found: q9");
+        app.on_response("get_entries", false, None, error, "quota", &mut false, cx);
+        assert_eq!(app.quota_entries_cursor, None);
+        assert_eq!(app.review_log.cursor(), Some("c1"));
+    });
+}
+
+/// A prompt pi refuses leaves the threads, and its comments are drafts again
+/// beside what was written meanwhile.
+#[cfg(unix)]
+#[gpui::test]
+fn a_refused_prompt_gives_its_comments_back(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    pi.write("refuse", "no");
+    app.update(cx, |app, cx| {
+        assert!(app.save_review_draft(comment("r000001", 2..=2, "Sent."), cx));
+        assert!(app.save_review_draft(reply("r7k2mq4", "Still."), cx));
+        app.submit_as("typed".into(), SendMode::FollowUp, cx);
+        assert_eq!(review_threads(app).len(), 2);
+        assert!(app.review_drafts.is_empty());
+        assert!(app.save_review_draft(comment("r000002", 3..=3, "Since."), cx));
+    });
+    pump(&app, cx, |app| app.error.is_some());
+    app.update(cx, |app, _| {
+        assert_eq!(review_threads(app), [("r7k2mq4", vec!["Races."], false)]);
+        assert_eq!(ids(app), ["r000001", "reply-r7k2mq4", "r000002"]);
+        assert!(!app.is_running());
+    });
+}
+
+/// A refused steer leaves the queue as well, so a dropped queue does not bring
+/// its comments a second time. A follow-up that was accepted keeps its own.
+#[cfg(unix)]
+#[gpui::test]
+fn a_refused_steer_gives_only_its_own_comments_back(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let _pi = open_thread(&app, cx);
+    app.update(cx, |app, cx| {
+        app.busy = true;
+        app.execution.start();
+        app.submit_as(commented("r000001", "Waits."), SendMode::FollowUp, cx);
+        assert!(app.save_review_draft(reply("r7k2mq4", "Now."), cx));
+        app.submit_as(String::new(), SendMode::Steer, cx);
+        let steer = app.review_message_ids().pop().expect("the steer");
+        app.on_response("steer", false, None, Some("no"), &steer, &mut false, cx);
+        assert_eq!(ids(app), ["reply-r7k2mq4"]);
+        assert!(app.queue.steering.is_empty());
+        let queue = std::mem::take(&mut app.queue);
+        app.take_back_queue(&queue);
+        assert_eq!(app.review_drafts[0].body, "Now.");
+    });
+}
+
+/// Refused after its session was left: the comments wait in that session, with
+/// the draft it was parked with.
+#[cfg(unix)]
+#[gpui::test]
+fn comments_refused_in_a_parked_session_go_to_its_draft(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    for named in [true, false] {
+        let pi = open_thread(&app, cx);
+        pi.write("refuse", "no");
+        app.update(cx, |app, cx| {
+            if !named {
+                app.current_session_path = None;
+            }
+            app.new_task_draft = None;
+            app.submit_as(commented("r000001", "Sent."), SendMode::FollowUp, cx);
+            assert!(app.save_review_draft(comment("r000002", 3..=3, "Since."), cx));
+            app.input.update(cx, |input, cx| input.set_text("typed", cx));
+            app.save_composer_draft(cx);
+            app.park_active_session();
+            app.busy = false;
+            app.current_session_path = Some("/tmp/orbit-review-open.jsonl".into());
+            app.restore_composer_draft(Some(Path::new("/tmp/orbit-review-open.jsonl")), cx);
+        });
+        let slot = |app: &OrbitApp| -> Vec<String> {
+            let draft = match named {
+                true => app.drafts.get(&pi.session()),
+                false => app.new_task_draft.as_ref(),
+            };
+            let draft = draft.expect("the draft it was left with");
+            assert_eq!(draft.text, "typed");
+            draft.review_drafts.iter().map(|d| d.id.clone()).collect()
+        };
+        pump(&app, cx, |app| slot(app).len() > 1);
+        app.update(cx, |app, _| {
+            assert_eq!(slot(app), ["r000001", "r000002"], "named: {named}");
+            assert!(app.review_drafts.is_empty(), "the open session has none");
+            app.lives.clear();
+            app.pending_parks.clear();
+        });
+    }
+}
+
+/// A run that ends without storing the prompt takes its comments off the
+/// threads: stopped before pi took it.
+#[cfg(unix)]
+#[gpui::test]
+fn a_prompt_stopped_before_it_was_taken_leaves_the_threads(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    pi.write("events", "{\"type\":\"agent_settled\",\"aborted\":true}\n");
+    app.update(cx, |app, cx| {
+        app.submit_as(commented("r000001", "Never stored."), SendMode::FollowUp, cx);
+        assert_eq!(review_threads(app).len(), 2);
+    });
+    pump(&app, cx, |app| review_threads(app).len() == 1);
+}
+
+/// So does a pi that dies, and a prompt an extension kept for itself.
+#[cfg(unix)]
+#[gpui::test]
+fn a_prompt_that_cannot_arrive_leaves_the_threads(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    app.update(cx, |app, cx| {
+        app.submit_as(commented("r000001", "Kept."), SendMode::FollowUp, cx);
+        let id = app.review_message_ids().pop().expect("the prompt");
+        let handled = serde_json::json!({"disposition": "handled"});
+        app.on_response("prompt", true, Some(&handled), None, &id, &mut false, cx);
+        assert_eq!(review_threads(app).len(), 1);
+        assert!(app.review_drafts.is_empty(), "it was not refused");
+    });
+
+    // No answer, then an exit; the app would restart it, so stay down.
+    pi.write("hold", "");
+    app.update(cx, |app, cx| {
+        app.auto_restart_scheduled = true;
+        app.submit_as(commented("r000002", "Lost."), SendMode::FollowUp, cx);
+        assert_eq!(review_threads(app).len(), 2);
+        let pid = app.client.as_ref().expect("a client").child_pid();
+        let killed = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+        assert!(killed.expect("kill").success());
+    });
+    pump(&app, cx, |app| app.runtime.exited);
+    app.update(cx, |app, _| {
+        assert_eq!(review_threads(app), [("r7k2mq4", vec!["Races."], false)]);
+    });
+}
+
+/// A recalled prompt opens threads of its own: under the old ids its comments
+/// would be ignored. Replies stay in their thread.
+#[cfg(unix)]
+#[gpui::test]
+fn a_comment_sent_again_gets_a_thread_of_its_own(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let _pi = open_thread(&app, cx);
+    app.update(cx, |app, cx| {
+        assert!(app.save_review_draft(reply("r7k2mq4", "And this."), cx));
+        app.submit_as(commented("r7k2mq4", "Again."), SendMode::FollowUp, cx);
+        let threads = review_threads(app);
+        assert_eq!(threads[0], ("r7k2mq4", vec!["Races.", "And this."], false));
+        assert_eq!(threads[1].1, ["Again."]);
+
+        // One that waits in the queue has its id too.
+        let queued = commented("r000001", "Queued.");
+        app.submit_as(queued.clone(), SendMode::FollowUp, cx);
+        app.submit_as(queued, SendMode::FollowUp, cx);
+        let sent: HashSet<_> = app.queue.follow_up.iter().map(|m| read(m).0).collect();
+        assert_eq!(sent.len(), 2);
+    });
+}
+
+/// A rewind shows the new branch's threads only.
+#[cfg(unix)]
+#[gpui::test]
+fn a_fork_reads_the_new_branch(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    pi.store("entries", &[], None);
+    let before = pi.received("get_entries").len();
+    app.update(cx, |app, cx| {
+        app.review_log.apply_prompt(&commented("r000001", "Live."));
+        let data = serde_json::json!({"text": "old", "cancelled": false});
+        app.on_fork_response(Some(&data), &mut false, cx);
+        assert!(review_threads(app).is_empty());
+    });
+    pump(&app, cx, |app| app.session_id.is_some() && app.review_sync_is_idle());
+    let reads = pi.received("get_entries");
+    assert!(reads.len() > before);
+    assert!(reads[before].get("since").is_none(), "from the start");
 }

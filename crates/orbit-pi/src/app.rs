@@ -239,6 +239,8 @@ struct ParkedSession {
     shell: shell_run::ShellState,
     /// See [`OrbitApp::tree_moves`]; the process is not asked again.
     tree_moves: bool,
+    /// The messages and commands its process has yet to answer.
+    review_sync: review_comments_ui::ReviewSync,
     /// When this session was last parked; drives idle TTL reaping.
     parked_at: Instant,
 }
@@ -1218,6 +1220,9 @@ pub struct OrbitApp {
     /// the prompt, ahead of the quotes.
     review_drafts: Vec<review_comments_ui::ReviewDraft>,
     review_drafts_scroll: ScrollHandle,
+    /// The open session's comment threads, read from its entries.
+    review_log: crate::review_comments::log::ReviewLog,
+    review_sync: review_comments_ui::ReviewSync,
     /// Unsent composer drafts, keyed by session file. Saved when a session is
     /// parked, restored when it is re-opened — switching sessions never
     /// carries one task's half-written prompt into another.
@@ -3247,6 +3252,8 @@ impl OrbitApp {
             annotations: Vec::new(),
             review_drafts: Vec::new(),
             review_drafts_scroll: ScrollHandle::new(),
+            review_log: Default::default(),
+            review_sync: Default::default(),
             drafts: HashMap::new(),
             new_task_draft: None,
             composer_is_new_task: true,

@@ -88,7 +88,9 @@ impl OrbitApp {
                 if let Some(pos) = self.queue.follow_up.iter().position(|t| *t == text) {
                     self.queue.follow_up.remove(pos);
                 }
-                let text = self.take_back_prompts([text.as_str()]);
+                // Its review comments come back by request id, for whichever
+                // message was refused (`on_review_message_answer`).
+                let (_, text) = crate::review_comments::format::split(&text);
                 if self.input.read(cx).text().trim().is_empty() {
                     self.input.update(cx, |input, cx| input.set_text(text, cx));
                 }
@@ -203,6 +205,7 @@ impl OrbitApp {
         self.context_stats_in_flight = None;
         self.context_stats_pending = false;
         self.reset_quota_entries();
+        self.forget_review_process();
         // Nothing is in flight in a process that just started, so a stop left
         // pending on the previous one must not escalate against this one.
         self.abort_sent_at = None;
@@ -283,6 +286,7 @@ impl OrbitApp {
         // A `get_entries` still in flight dies with its process; without this the
         // poll would stay blocked forever on a response that can never arrive.
         self.quota_entries_inflight = false;
+        self.forget_review_process();
     }
 
     /// Forget the bridge cursor and schedule an immediate poll. Called when

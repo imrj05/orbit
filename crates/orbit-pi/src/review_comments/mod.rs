@@ -1,7 +1,6 @@
 //! Review comment threads on lines of code: types, limits and thread ids.
 
 pub(crate) mod format;
-#[allow(dead_code)] // Read once threads follow the open session.
 pub(crate) mod log;
 #[allow(dead_code)] // Read by the Review pane.
 pub(crate) mod place;
@@ -85,7 +84,6 @@ pub(crate) struct Thread {
     pub resolved: bool,
 }
 
-#[allow(dead_code)] // Called by the Review pane's comment field.
 /// A new thread id, `r` and six base-36 characters, that `taken` does not hold.
 pub(crate) fn new_thread_id(taken: impl Fn(&str) -> bool) -> String {
     const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";

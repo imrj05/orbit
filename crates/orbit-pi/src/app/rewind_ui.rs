@@ -495,6 +495,8 @@ impl OrbitApp {
         self.reset_queue();
         self.session_id = None;
         self.reset_quota_entries();
+        self.reset_review_log();
+        self.sync_review_log();
         // The fork inherits its model from the entries it branched from; it is
         // not a fresh session to put on the configured default.
         self.default_model_armed = false;

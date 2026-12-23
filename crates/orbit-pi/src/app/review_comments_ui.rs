@@ -2,10 +2,14 @@
 //! the controller that saves and removes them, the rows above the input, and
 //! the blocks a send folds into the prompt. The shape they travel in is
 //! `crate::review_comments::format`.
+//!
+//! Also what keeps the open session's threads (`crate::review_comments::log`)
+//! in step with pi: reading its new entries, following what was sent until pi
+//! answers, and Resolve and Reopen.
 
 use super::*;
 use crate::review_comments::{
-    format, Anchor, Block, Side, MAX_BODY_CHARS, MAX_DRAFTS, MAX_LINES,
+    format, new_thread_id, Anchor, Block, Side, MAX_BODY_CHARS, MAX_DRAFTS, MAX_LINES,
 };
 use crate::theme::tokens::{ButtonSize, DynamicSpacing, IconSize, Radius, TextSize};
 use crate::ui::button::IconButton;
@@ -71,7 +75,349 @@ impl ReviewDraft {
     }
 }
 
+/// Registered by the bundled review extension; never shown in the `/` menu.
+const STATE_COMMAND: &str = "orbit-review-state";
+/// What the error banner of a refused [`STATE_COMMAND`] is filed under.
+const STATE_SOURCE: &str = "review_state";
+
+/// What the open process has yet to answer about reviews, by request id. It
+/// moves with the process when its session is parked.
+#[derive(Default)]
+pub(super) struct ReviewSync {
+    /// The process can store a person's Resolve and Reopen.
+    state_command: bool,
+    /// The `get_entries` request under way for the log.
+    read: Option<String>,
+    /// Something happened since it was sent, so one more follows it.
+    read_again: bool,
+    /// Requests from before the log was cleared. Their replies are not for it,
+    /// nor for the quota poll.
+    old_reads: Vec<String>,
+    states: Vec<SentState>,
+    /// Messages that carry review blocks: request id and text.
+    messages: Vec<SentMessage>,
+}
+
+/// A Resolve or Reopen pi has not answered.
+struct SentState {
+    request_id: String,
+    thread: String,
+    resolved: bool,
+}
+
+/// A message with review blocks pi has not answered.
+struct SentMessage {
+    request_id: String,
+    text: String,
+    /// The session it was sent from, if pi had named it.
+    session: Option<PathBuf>,
+}
+
+impl ReviewSync {
+    fn forget_reads(&mut self) {
+        self.old_reads.extend(self.read.take());
+        self.read_again = false;
+    }
+
+    /// The text of the review message pi just answered.
+    pub(super) fn take_message(&mut self, request_id: &str) -> Option<String> {
+        self.take_sent(request_id).map(|sent| sent.text)
+    }
+
+    fn take_sent(&mut self, request_id: &str) -> Option<SentMessage> {
+        let answered = |sent: &SentMessage| sent.request_id == request_id;
+        let at = self.messages.iter().position(answered)?;
+        Some(self.messages.remove(at))
+    }
+}
+
+/// Take a message pi refused out of the queue's mirror; its comments are back
+/// in the composer, and a dropped queue would return them a second time.
+pub(super) fn drop_queued(queue: &mut PendingQueue, command: &str, message: &str) {
+    let lane = match command {
+        "steer" => &mut queue.steering,
+        "follow_up" => &mut queue.follow_up,
+        _ => return,
+    };
+    if let Some(at) = lane.iter().position(|text| text == message) {
+        lane.remove(at);
+    }
+}
+
+#[cfg(test)]
 impl OrbitApp {
+    pub(super) fn review_sync_is_idle(&self) -> bool {
+        self.review_sync.read.is_none()
+    }
+
+    pub(super) fn review_read_id(&self) -> Option<&str> {
+        self.review_sync.read.as_deref()
+    }
+
+    /// The request ids of the messages pi has not answered, oldest first.
+    pub(super) fn review_message_ids(&self) -> Vec<String> {
+        let messages = self.review_sync.messages.iter();
+        messages.map(|sent| sent.request_id.clone()).collect()
+    }
+}
+
+impl OrbitApp {
+    /// Read the entries pi stored since the last read into the review log. One
+    /// read runs at a time; asking meanwhile makes one more follow it.
+    pub(super) fn sync_review_log(&mut self) {
+        if self.review_sync.read.is_some() {
+            self.review_sync.read_again = true;
+            return;
+        }
+        if !self.client.as_mut().is_some_and(|client| client.is_alive()) {
+            return;
+        }
+        let since = self.review_log.cursor().map(str::to_string);
+        self.review_sync.read = self.send_tracked(CommandBody::GetEntries { since }, "get_entries");
+        if self.review_sync.read.is_some() {
+            self.review_log.read_started();
+        }
+    }
+
+    /// Read the threads of a session whose entries were not read yet.
+    pub(super) fn read_new_review_log(&mut self) {
+        if self.review_log.cursor().is_none() && self.review_sync.read.is_none() {
+            self.sync_review_log();
+        }
+    }
+
+    /// Another session is opening in this process, or none: entry ids mean
+    /// nothing across sessions, and a read under way is for the old one.
+    pub(super) fn reset_review_log(&mut self) {
+        self.review_log.clear();
+        self.review_sync.forget_reads();
+    }
+
+    /// The process is another one, which has nothing to answer yet.
+    pub(super) fn forget_review_process(&mut self) {
+        self.review_log.clear();
+        self.review_sync = ReviewSync::default();
+    }
+
+    /// Take a `get_entries` reply if the review log asked for it.
+    pub(super) fn on_review_entries(
+        &mut self,
+        id: &str,
+        success: bool,
+        data: Option<&Value>,
+        error: Option<&str>,
+    ) -> bool {
+        if let Some(at) = self.review_sync.old_reads.iter().position(|old| old == id) {
+            self.review_sync.old_reads.remove(at);
+            return true;
+        }
+        if self.review_sync.read.take_if(|read| read == id).is_none() {
+            return false;
+        }
+        let mut again = std::mem::take(&mut self.review_sync.read_again);
+        let entries = data
+            .and_then(|data| data.get("entries"))
+            .and_then(Value::as_array);
+        if let Some(entries) = entries.filter(|_| success) {
+            let leaf = data
+                .and_then(|data| data.get("leafId"))
+                .and_then(Value::as_str);
+            self.review_log.extend(entries, leaf);
+        } else if self.review_log.cursor().is_some()
+            && error.is_some_and(|error| error.contains("Entry not found"))
+        {
+            // The session file changed under the cursor.
+            self.review_log.restart();
+            again = true;
+        }
+        if again {
+            self.sync_review_log();
+        }
+        true
+    }
+
+    /// A stored message can hold comments: a person's, or a review tool's.
+    pub(super) fn on_review_message_end(&mut self, value: &Value) {
+        let message = value.get("message").unwrap_or(value);
+        let stored = match message.get("role").and_then(Value::as_str) {
+            Some("user") => true,
+            Some("toolResult") => is_review_tool(message),
+            _ => false,
+        };
+        if stored {
+            self.sync_review_log();
+        }
+    }
+
+    /// Show what a review tool did; its entry is stored a moment later.
+    pub(super) fn on_review_tool_end(&mut self, value: &Value) {
+        if !is_review_tool(value) || value.get("isError").and_then(Value::as_bool) == Some(true) {
+            return;
+        }
+        let call = value.get("toolCallId").and_then(Value::as_str);
+        let details = value.get("result").and_then(|result| result.get("details"));
+        if let (Some(call), Some(details)) = (call, details) {
+            self.review_log.apply_tool_result(call, details);
+        }
+    }
+
+    /// Follow a written message until pi answers it, if it carries comments.
+    pub(super) fn track_review_message(&mut self, request_id: &str, text: &str) {
+        if format::split(text).0.is_empty() {
+            return;
+        }
+        self.review_sync.messages.push(SentMessage {
+            request_id: request_id.to_string(),
+            text: text.to_string(),
+            session: self.current_session_path.clone(),
+        });
+    }
+
+    /// pi answered a message. One that will not reach the conversation leaves
+    /// the threads, and a refused one gives its comments back.
+    pub(super) fn on_review_message_answer(
+        &mut self,
+        command: &str,
+        id: &str,
+        success: bool,
+        data: Option<&Value>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(SentMessage { text, session, .. }) = self.review_sync.take_sent(id) else {
+            return;
+        };
+        let disposition = data
+            .and_then(|data| data.get("disposition"))
+            .and_then(Value::as_str);
+        if command == "prompt" && (!success || disposition == Some("handled")) {
+            self.review_log.drop_prompt(&text);
+        }
+        if success {
+            return;
+        }
+        // `on_command_failure` takes the follow-up it still follows itself.
+        if command != "follow_up" || self.pending_follow_up.as_ref() != Some(&text) {
+            drop_queued(&mut self.queue, command, &text);
+            self.reanchor_queue_edit(cx);
+        }
+        // A session that had no name when it sent this is the open one still.
+        let session = session.or_else(|| self.current_session_path.clone());
+        self.give_back_review_drafts(&text, session.as_deref());
+        cx.notify();
+    }
+
+    /// Hold the comments of a refused message as drafts again, in the session
+    /// it was sent from. What is there already stays. A session pi never named
+    /// shares the New Task page's draft, as in [`Self::save_composer_draft`].
+    pub(super) fn give_back_review_drafts(&mut self, message: &str, session: Option<&Path>) {
+        let (blocks, _) = format::split(message);
+        let open = match session {
+            Some(path) => self.current_session_path.as_deref() == Some(path),
+            None => self.composer_is_new_task || self.current_session_path.is_none(),
+        };
+        let held = match session {
+            _ if open => &mut self.review_drafts,
+            Some(path) => {
+                let draft = self.drafts.entry(path.to_path_buf()).or_default();
+                &mut draft.review_drafts
+            }
+            None => &mut self.new_task_draft.get_or_insert_default().review_drafts,
+        };
+        *held = merge(blocks, std::mem::take(held));
+    }
+
+    /// Note the state command and take it out of the `/` menu.
+    pub(super) fn claim_review_command(&mut self) {
+        let before = self.slash_commands.len();
+        self.slash_commands
+            .retain(|command| command.name != STATE_COMMAND);
+        self.review_sync.state_command = self.slash_commands.len() != before;
+    }
+
+    /// Whether a person's Resolve and Reopen can reach pi.
+    pub(crate) fn can_set_review_state(&self) -> bool {
+        self.review_sync.state_command && self.runtime_is_live() && !self.remote_detached()
+    }
+
+    /// Resolve or reopen a thread. It shows at once, and pi stores it without
+    /// starting a turn. Quietly refused while the thread's first comment is not
+    /// stored: the extension would not know the thread.
+    #[allow(dead_code)] // Called by the Review pane.
+    pub(crate) fn set_review_resolved(
+        &mut self,
+        thread: &str,
+        resolved: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let known = |open: &&crate::review_comments::Thread| open.id == thread;
+        let shown = self.review_log.threads().iter().find(known);
+        if shown.is_none_or(|open| open.resolved == resolved)
+            || !self.review_log.is_stored(thread)
+            || !self.can_set_review_state()
+        {
+            return;
+        }
+        // The command is a prompt: during a fork pi would run it on the new
+        // branch.
+        if self.rewind_transition_pending(cx) {
+            return;
+        }
+        let state = serde_json::json!({ "thread": thread, "resolved": resolved });
+        let sent = self.send_tracked(
+            CommandBody::Prompt {
+                message: format!("/{STATE_COMMAND} {state}"),
+                images: None,
+                streaming_behavior: None,
+            },
+            STATE_SOURCE,
+        );
+        if let Some(request_id) = sent {
+            self.review_log.apply_state(thread, resolved);
+            self.review_sync.states.push(SentState {
+                request_id,
+                thread: thread.to_string(),
+                resolved,
+            });
+        }
+        cx.notify();
+    }
+
+    /// Take the answer to a state command. It must not reach the handling of a
+    /// refused prompt, which ends the run on screen.
+    pub(super) fn on_review_state_answer(
+        &mut self,
+        id: &str,
+        success: bool,
+        error: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let states = &mut self.review_sync.states;
+        let Some(at) = states.iter().position(|sent| sent.request_id == id) else {
+            return false;
+        };
+        let SentState {
+            thread, resolved, ..
+        } = states.remove(at);
+        if success {
+            self.clear_error_from(STATE_SOURCE);
+            self.review_log.state_answered(&thread, resolved);
+            self.sync_review_log();
+        } else {
+            self.review_log.drop_state(&thread, resolved);
+            let fallback = tr!("runtime.unspecified_error");
+            self.set_error_from(
+                STATE_SOURCE,
+                tr!(
+                    "helpers.command_failed_detail",
+                    label = super::format::humanize_command(STATE_SOURCE),
+                    detail = error.unwrap_or(&fallback)
+                ),
+            );
+        }
+        cx.notify();
+        true
+    }
+
     /// Hold a comment or reply for the next message; one with the same id is
     /// replaced where it stands. Returns whether it was saved: past a limit it
     /// is refused with a toast, never cut, and an empty one is not a draft.
@@ -143,9 +489,26 @@ impl OrbitApp {
     }
 
     /// Lead `text` with the blocks it was recalled with and the composer's
-    /// review drafts, in the shape `format::split` reads back.
+    /// review drafts, in the shape `format::split` reads back. A comment that
+    /// was sent before, as in a recalled prompt, opens a thread of its own: a
+    /// second one under the same id would be ignored.
     pub(super) fn fold_review_drafts(&self, recalled: Vec<Block>, text: &str) -> String {
-        let drafts = merge(recalled, self.review_drafts.clone());
+        let mut drafts = merge(recalled, self.review_drafts.clone());
+        let threads = self.review_log.threads().iter();
+        let mut used: HashSet<String> = threads.map(|thread| thread.id.clone()).collect();
+        for message in self.queue.steering.iter().chain(&self.queue.follow_up) {
+            for block in format::split(message).0 {
+                if let Block::Comment { thread, .. } = block {
+                    used.insert(thread);
+                }
+            }
+        }
+        for ix in 0..drafts.len() {
+            if matches!(drafts[ix].kind, DraftKind::Comment(_)) && used.contains(&drafts[ix].id) {
+                let held = |id: &str| drafts.iter().any(|draft| draft.id == id);
+                drafts[ix].id = new_thread_id(|id| used.contains(id) || held(id));
+            }
+        }
         let blocks: Vec<Block> = drafts.iter().map(ReviewDraft::block).collect();
         format::fold(text, &blocks)
     }
@@ -309,6 +672,14 @@ impl OrbitApp {
             )
             .into_any_element()
     }
+}
+
+/// Whether a tool result, or the event that ends a call, is a review tool's.
+fn is_review_tool(value: &Value) -> bool {
+    value
+        .get("toolName")
+        .and_then(Value::as_str)
+        .is_some_and(|name| name.starts_with("review_"))
 }
 
 /// The lines of an anchor as they follow its path: `:10–14`, and a word when
