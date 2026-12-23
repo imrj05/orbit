@@ -247,7 +247,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         state, pause/Resume, Esc Esc, end reasons, the screen tools' routing
   src/app/computer_badge_ui.rs  the full-control badge: a non-activating, capture-excluded panel on every
                         Space with Stop / Resume, synced from the holder's state on the heartbeat
-  src/app/computer_pointer_ui.rs  the agent's pointer: `paint_agent_pointer` (also used over the live
+  src/app/computer_pointer_ui.rs  the agent's pointer: `paint_agent_pointer` and `paint_ring` (also used over the live
                         picture) and the click-through window over the real app, hidden while covered
   src/computer_dock.rs  the live computer-use view's per-session state (steps, activity, gliding pointer,
                         last action, fading ring)
@@ -259,6 +259,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         picture decoded off-thread, the top-bar chip and the heartbeat wiring
   src/layout.rs         persisted workbench layout: resizable panel sizes in `~/.orbit-pi/layout.json` (recorded on drag, flushed by the heartbeat once a drag settles)
   src/last_thinking.rs  the thinking level last used on each model, `~/.orbit-pi/last-thinking.json`, put back after a model switch
+  src/small_store.rs    small JSON files a press changes: one writer thread, and a lock on the file against other Orbit processes
   src/fast_mode.rs      OpenAI fast mode: the models with a fast rate (the extension's `models.json`) and the sessions that turned it on, `~/.orbit-pi/fast-mode.json`
   src/workflow.rs       workflow mode (Plan / Build / Ask): per-session persistence to `~/.orbit-pi/workflow.json`, which the workflow extension reads
   src/subagent_file.rs  the agent file format: a lenient reader for `~/.pi/agent/agents/*.md` and a surgical writer that changes only the five keys Orbit owns (name, description, model, thinking, tools), preserving comments, key order, foreign keys and the body

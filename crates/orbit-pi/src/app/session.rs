@@ -1725,11 +1725,7 @@ impl OrbitApp {
         // clearing the id keeps a mode chosen on the New Task page pending
         // instead of writing it to the session we just parked.
         self.session_id = None;
-        self.workflow_pending = None;
-        self.workflow_mode = WorkflowMode::default();
-        self.fast_pending = false;
-        self.fast_sync = None;
-        self.fast_mode = false;
+        self.forget_session_modes();
         self.remote = None;
         self.supervised_run = None;
     }
@@ -1896,6 +1892,7 @@ impl OrbitApp {
         // worktree read against that session's checkpoints, and the
         // changed-files card listed its files.
         self.session_id = None;
+        self.forget_session_modes();
         self.push_turn_records(cx);
         // The queue belongs to the session we just left; the target's state
         // re-establishes it from `get_state`/`queue_update`.

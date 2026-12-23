@@ -914,6 +914,8 @@ impl Shared {
             return;
         }
         st.relay = None;
+        // pi closes it when it moves to another chat, whose answer may differ.
+        st.app_control_declined = false;
         st.resolving.clear();
         st.batches.clear();
         for cancelled in st.requests.values_mut() {
@@ -1197,7 +1199,7 @@ impl ComputerUseHost {
     /// waiting for it reads the setting again and goes on, or says it is still
     /// off, and its card goes. Never blocks.
     pub(crate) fn app_control_changed(&self) {
-        {
+        let waiting: Vec<PendingAccess> = {
             let mut st = self.shared.lock();
             let waiting: Vec<String> = st
                 .access
@@ -1205,17 +1207,24 @@ impl ComputerUseHost {
                 .filter(|(_, pending)| pending.apps.is_empty())
                 .map(|(request, _)| request.clone())
                 .collect();
-            for request in waiting {
-                if let Some(pending) = st.access.remove(&request) {
-                    let _ = pending.answer.send(Answer::Granted {
-                        granted: Vec::new(),
-                        in_use: Vec::new(),
-                    });
+            waiting
+                .into_iter()
+                .filter_map(|request| {
+                    let pending = st.access.remove(&request)?;
                     st.outbox.push(HostEvent::AccessWithdrawn { request });
-                }
-            }
-        }
+                    Some(pending)
+                })
+                .collect()
+        };
+        // The card goes before its request goes on: the app's card has the same
+        // request id, and a withdrawal after it would take that one away.
         self.shared.settle();
+        for pending in waiting {
+            let _ = pending.answer.send(Answer::Granted {
+                granted: Vec::new(),
+                in_use: Vec::new(),
+            });
+        }
     }
 
     /// This chat's grants and whether a card is open, for Settings. One
@@ -2422,7 +2431,13 @@ done
             fx.host.set_capabilities(vec!["app"]);
             fx.host.set_computer_use_enabled(true);
             fx.host.app_control_changed();
-            wait_for(&fx.host, requested);
+            let seen = wait_for(&fx.host, requested);
+            // Both cards have the request's id: a withdrawal after the app's
+            // card would close that one.
+            let gone = |e: &HostEvent| matches!(e, HostEvent::AccessWithdrawn { .. });
+            let (closed, opened) = (seen.iter().position(gone), seen.iter().position(requested));
+            assert!(closed.is_some() && closed < opened, "{seen:?}");
+            assert!(!fx.host.drain().iter().any(gone));
             assert!(fx.host.granted().is_empty(), "turning it on grants no app");
             fx.host.answer_access(id, true);
             let reply = c.recv().expect("the reply");
@@ -2452,6 +2467,32 @@ done
         c.send(json!({"id": "d", "tool": "request_access", "params": {"apps": ["TextEdit"]}}));
         wait_for(&fx.host, requested);
         fx.host.answer_access("d", false);
+        assert!(c.recv().is_some());
+    }
+
+    #[test]
+    fn keeping_app_control_off_does_not_hold_for_the_next_chat() {
+        let fx = fixture();
+        fx.host.bind_peer(std::process::id());
+        let mut c = Client::connect(&fx.host);
+        fx.host.set_capabilities(vec![]);
+        let ask = json!({"id": "a", "tool": "request_access", "params": {"apps": ["TextEdit"]}});
+        c.send(ask.clone());
+        wait_for(&fx.host, enabling);
+        fx.host.decline_app_control("a");
+        assert!(c.recv().is_some());
+        // New Task in the same pi: its extension closes the connection with the
+        // old chat and opens one for the new chat.
+        drop(c);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while fx.host.shared.lock().relay.is_some() {
+            assert!(Instant::now() < deadline, "the old chat's connection never closed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut c = Client::connect(&fx.host);
+        c.send(ask);
+        wait_for(&fx.host, enabling);
+        fx.host.decline_app_control("a");
         assert!(c.recv().is_some());
     }
 

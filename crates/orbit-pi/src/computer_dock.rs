@@ -107,8 +107,8 @@ pub(crate) struct DesktopPointer {
     pub aim: Aim,
     /// The action under way, in words.
     pub label: Option<String>,
-    /// When the last pointed action landed.
-    pub ring: Option<Instant>,
+    /// When the last pointed action landed, and where in that window.
+    pub ring: Option<(Instant, [f32; 2])>,
     /// The session's last sign of work: the latest one owns the pointer.
     pub active_at: Instant,
 }
@@ -244,7 +244,7 @@ impl ComputerDock {
         Some(DesktopPointer {
             aim,
             label: self.activity(),
-            ring: self.ring_at(),
+            ring: self.ring_in(aim.window),
             active_at,
         })
     }
@@ -355,9 +355,11 @@ impl ComputerDock {
         self.steps
     }
 
-    /// When the ring starts: the last pointed action, once the pointer is there.
-    pub(crate) fn ring_at(&self) -> Option<Instant> {
-        self.ring.map(|(at, _)| at)
+    /// The last pointed action's ring, if it was in `window`: when it starts
+    /// (once the pointer is there) and where. It stays there when the pointer
+    /// sets off again.
+    pub(crate) fn ring_in(&self, window: u64) -> Option<(Instant, [f32; 2])> {
+        self.ring.filter(|_| self.last_window() == Some(window))
     }
 
     /// Where the last pointed action landed (fractions of the window).
@@ -625,6 +627,14 @@ mod tests {
         );
         assert_eq!(dock.pointer().unwrap().position(ms(3000)), [0.1, 0.9]);
         assert_eq!(dock.ring_alpha(ms(3000), true), Some(1.0));
+        // The next target: the ring fades where the click was.
+        dock.on_acting(
+            acting(4, ActedKind::Click, Some([0.9, 0.1])),
+            ms(3100),
+            GLIDE,
+        );
+        assert_eq!(dock.ring_in(7), Some((ms(3000), [0.1, 0.9])));
+        assert_eq!(dock.ring_in(8), None, "another window");
     }
 
     #[test]

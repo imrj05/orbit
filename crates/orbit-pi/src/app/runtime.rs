@@ -321,12 +321,13 @@ impl OrbitApp {
                 }
                 None => self.workflow_mode = crate::workflow::load_for(&id),
             }
-            self.fast_sync = None;
-            self.fast_mode = if std::mem::take(&mut self.fast_pending) {
-                self.save_fast_mode(&id, true)
+            self.fast_mode = std::mem::take(&mut self.fast_pending);
+            if self.fast_mode {
+                self.save_fast_mode(&id, true);
             } else {
-                crate::fast_mode::load_for(&id)
-            };
+                self.fast_known = false;
+                self.read_fast_mode();
+            }
             // A different session is a different pushed-default record.
             self.default_model_pushed = DefaultModelPushed::default();
         }

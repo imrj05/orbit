@@ -74,6 +74,8 @@ pub(crate) struct PendingComputerAccess {
     pub highlight: usize,
     /// When the card opened or last took focus; ⏎ waits [`CONFIRM_GUARD`].
     pub armed_at: Instant,
+    /// A click on Allow began on this very card.
+    pub pressed: bool,
 }
 
 impl PendingComputerAccess {
@@ -88,7 +90,22 @@ impl PendingComputerAccess {
             apps,
             highlight: DENY,
             armed_at: Instant::now(),
+            pressed: false,
         }
+    }
+
+    /// The mouse went down on Allow. One card can follow another in the same
+    /// place (turn App control on, then allow the app), so a click counts only
+    /// for the card it began on, and the second half of a double click, however
+    /// slow, for none.
+    fn press(&mut self, click_count: usize) {
+        self.pressed = click_count == 1;
+    }
+
+    /// Whether the mouse coming up on Allow at `now` answers yes.
+    fn takes_click(&mut self, now: Instant) -> bool {
+        std::mem::take(&mut self.pressed)
+            && now.saturating_duration_since(self.armed_at) >= CONFIRM_GUARD
     }
 
     /// What ⏎ at `now` answers: the highlighted choice, or nothing while
@@ -752,19 +769,25 @@ impl OrbitApp {
             .on_mouse_up(
                 &theme,
                 cx.listener(move |this, _, window, cx| {
-                    // One card can follow another in the same place (turn App
-                    // control on, then allow the app): a double click must
-                    // not answer both.
-                    let fresh = this
-                        .computer_access
-                        .as_ref()
-                        .is_some_and(|card| card.confirm_choice(Instant::now()).is_none());
-                    if ix == ALLOW && fresh {
-                        return;
+                    let taken = ix != ALLOW
+                        || this
+                            .computer_access
+                            .as_mut()
+                            .is_some_and(|card| card.takes_click(Instant::now()));
+                    if taken {
+                        this.computer_access_choose(ix, window, cx)
                     }
-                    this.computer_access_choose(ix, window, cx)
                 }),
-            );
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                    if let Some(card) = this.computer_access.as_mut().filter(|_| ix == ALLOW) {
+                        card.press(event.click_count);
+                    }
+                }),
+            )
+            .debug_selector(move || format!("computer-access-choice-{ix}"));
             // The keyboard cursor reads as a strong edge, as on the access bar.
             if card.highlight == ix {
                 button.border_color(theme.border_strong)
@@ -926,6 +949,60 @@ pub(crate) mod tests {
             json!({"version": 2, "enabled": true, "blocked": [], "autonomous": autonomous}),
         )
         .unwrap()
+    }
+
+    struct Card(Entity<OrbitApp>);
+    impl Render for Card {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let card = self.0.update(cx, |app, cx| app.computer_access_card(cx));
+            div().size_full().children(card)
+        }
+    }
+
+    /// Turning App control on is followed by the app's own card in the same
+    /// place, so no part of the click that answered the first may answer it.
+    #[gpui::test]
+    fn a_click_answers_only_the_card_it_began_on(cx: &mut gpui::TestAppContext) {
+        let app = new_app(cx);
+        let open = |cx: &mut gpui::VisualTestContext, request: &str| {
+            app.update(cx, |app, _| {
+                let mut card = PendingComputerAccess::new(request.into(), Vec::new());
+                card.armed_at = Instant::now().checked_sub(CONFIRM_GUARD * 2).unwrap();
+                app.computer_access = Some(card);
+            });
+        };
+        let (_, cx) = cx.add_window_view(|_, _| Card(app.clone()));
+        open(cx, "first");
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let allow = cx.debug_bounds("computer-access-choice-1").expect("Allow").center();
+        let none = gpui::Modifiers::none();
+        let answers = |cx: &mut gpui::VisualTestContext| {
+            app.update(cx, |app, _| std::mem::take(&mut app.computer_answers))
+        };
+
+        cx.simulate_mouse_down(allow, MouseButton::Left, none);
+        open(cx, "second");
+        cx.simulate_mouse_up(allow, MouseButton::Left, none);
+        assert_eq!(answers(cx), [], "it began on the first card");
+
+        cx.simulate_event(MouseDownEvent {
+            position: allow,
+            modifiers: none,
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            position: allow,
+            modifiers: none,
+            button: MouseButton::Left,
+            click_count: 2,
+        });
+        assert_eq!(answers(cx), [], "the second half of a slow double click");
+
+        cx.simulate_click(allow, none);
+        assert_eq!(answers(cx), [("second".to_string(), true)]);
     }
 
     #[gpui::test]

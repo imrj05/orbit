@@ -50,16 +50,15 @@ impl Recents {
     }
 
     fn persist(&self) {
-        let path = persist_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let models: Vec<Value> = self
             .entries
             .iter()
             .map(|(provider, id)| json!({ "provider": provider, "id": id }))
             .collect();
-        let _ = std::fs::write(path, json!({ "models": models }).to_string());
+        let body = json!({ "models": models }).to_string();
+        crate::small_store::run(move || {
+            let _ = crate::subagent_file::write_atomic(&persist_path(), body.as_bytes());
+        });
     }
 
     pub fn contains(&self, provider: &str, id: &str) -> bool {

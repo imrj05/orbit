@@ -240,6 +240,33 @@ fn runtime_continue_restores_an_unlisted_parked_run(cx: &mut gpui::TestAppContex
     });
 }
 
+/// A choice made on the New Task page waits for that task's id. Opening another
+/// session first must not hand it over: that one would be billed at the fast
+/// rate, or start in Plan, without anyone asking.
+#[gpui::test]
+fn a_waiting_choice_does_not_go_to_the_session_opened_next(cx: &mut gpui::TestAppContext) {
+    let app = test_app(cx);
+    let session = SessionInfo {
+        path: "/nowhere/session.jsonl".into(),
+        id: "opened-next".into(),
+        cwd: "/nowhere".into(),
+        title: "Opened next".into(),
+        first_message: String::new(),
+        modified: SystemTime::UNIX_EPOCH,
+    };
+    cx.update(|cx| app.update(cx, |app, cx| {
+        app.session_id = None;
+        app.current_session_path = None;
+        app.fast_pending = true;
+        app.fast_mode = true;
+        app.set_workflow_mode(WorkflowMode::Plan, cx);
+        assert_eq!(app.workflow_pending, Some(WorkflowMode::Plan));
+        app.switch_to_session(session, true, cx);
+        assert!(!app.fast_pending && !app.fast_mode);
+        assert_eq!((app.workflow_pending, app.workflow_mode), (None, WorkflowMode::default()));
+    }));
+}
+
 #[gpui::test]
 fn missing_parked_session_stays_parked_and_shows_unavailable(cx: &mut gpui::TestAppContext) {
     let app = test_app(cx);

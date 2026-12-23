@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use crate::ui::a11y::announcer;
 use crate::ui::chip::FileChip;
 use crate::ui::button::{Button, ButtonVariant};
@@ -10,6 +11,12 @@ use crate::ui::prelude::*;
 
 /// How often the Fast switch is checked against the file that sets it.
 pub(super) const FAST_MODE_SYNC: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A look at that file: when, and the answer until it is taken.
+pub(crate) struct FastRead {
+    pub(super) asked: Instant,
+    answer: Option<Receiver<bool>>,
+}
 
 /// Why the completion gate was invoked. The gate behaves the same either way
 /// for a completion that changes the text; they differ only when accepting
@@ -1279,6 +1286,7 @@ impl OrbitApp {
         // itself sends `SetModel` directly so it doesn't disarm itself.
         self.default_model_armed = false;
         let level = self.level_to_restore(&provider, &id);
+        let to = (provider.clone(), id.clone());
         let request = self.send_tracked(
             CommandBody::SetModel {
                 model_id: id,
@@ -1286,7 +1294,11 @@ impl OrbitApp {
             },
             "set_model",
         );
-        self.model_switch = request.map(|awaiting| ModelSwitch { awaiting, level });
+        self.model_switch = request.map(|awaiting| ModelSwitch {
+            awaiting,
+            to,
+            level,
+        });
         cx.notify();
     }
 
@@ -1372,21 +1384,35 @@ impl OrbitApp {
         {
             return;
         }
-        self.default_model_armed = false;
+        self.supersede_thinking_level();
         self.send(CommandBody::CycleThinkingLevel, "cycle_thinking_level");
         cx.notify();
+    }
+
+    /// The person is choosing a level: neither the session's default nor the
+    /// level a model switch would put back may come after it.
+    fn supersede_thinking_level(&mut self) {
+        self.default_model_armed = false;
+        if let Some(switch) = &mut self.model_switch {
+            switch.level = None;
+        }
+    }
+
+    /// Remember a level picked by hand, for the model it is on.
+    pub(super) fn note_thinking_picked(&self, level: &str) {
+        let (provider, id) = match &self.model_switch {
+            Some(ModelSwitch { to, .. }) => (&to.0, &to.1),
+            None => (&self.model_provider, &self.model_id),
+        };
+        crate::last_thinking::note(provider, id, level);
     }
 
     pub(super) fn set_thinking_level(&mut self, level: String, cx: &mut Context<Self>) {
         if self.rewind_transition_pending(cx) {
             return;
         }
-        // A manual level choice likewise supersedes the pending default.
-        self.default_model_armed = false;
-        if let Some(switch) = &mut self.model_switch {
-            switch.level = None;
-        }
-        crate::last_thinking::note(&self.model_provider, &self.model_id, &level);
+        self.supersede_thinking_level();
+        self.note_thinking_picked(&level);
         self.send(
             CommandBody::SetThinkingLevel { level },
             "set_thinking_level",
@@ -1664,16 +1690,9 @@ impl OrbitApp {
         if self.fast_rate().is_none() {
             return;
         }
-        // A read already under way would bring back the setting from before.
-        self.fast_sync = None;
         let on = !self.fast_mode;
         match self.session_id.clone() {
-            Some(id) => {
-                if !self.save_fast_mode(&id, on) {
-                    cx.notify();
-                    return;
-                }
-            }
+            Some(id) => self.save_fast_mode(&id, on),
             None => self.fast_pending = on,
         }
         self.fast_mode = on;
@@ -1681,33 +1700,59 @@ impl OrbitApp {
         cx.notify();
     }
 
-    /// Keep the switch on what is really being sent. The extension reads the
-    /// store on every request, and anything running as the user can write it
-    /// (another Orbit window, or the agent), so a setting read once could show
-    /// off while requests are billed at the fast rate.
+    /// Heartbeat: keep the switch on what is really being sent. The extension
+    /// reads the store on every request, and anything running as the user can
+    /// write it (another Orbit window, or the agent), so a setting read once
+    /// could show off while requests are billed at the fast rate. A save that
+    /// failed is reported here, and the read after it puts the switch back.
     pub(super) fn tick_fast_mode(&mut self, cx: &mut Context<Self>) {
-        if self.fast_sync.is_some() || self.fast_rate().is_none() {
-            return;
+        let mut failed = Vec::new();
+        self.fast_saves.retain(|save| match save.try_recv() {
+            Ok(saved) => {
+                failed.extend(saved.err());
+                false
+            }
+            Err(error) => error == TryRecvError::Empty,
+        });
+        for error in failed {
+            self.toast_error(error);
+            cx.notify();
         }
-        let Some(id) = self.session_id.clone() else {
-            return;
-        };
-        self.fast_sync = Some(cx.spawn(async move |this, cx| {
-            let session = id.clone();
-            let on = cx
-                .background_spawn(async move { crate::fast_mode::load_for(&session) })
-                .await;
-            this.update(cx, |app, cx| {
-                if app.session_id.as_ref() == Some(&id) && app.fast_mode != on {
-                    app.fast_mode = on;
-                    app.announce_fast_mode();
-                    cx.notify();
+        if let Some(read) = &mut self.fast_sync {
+            match read.answer.as_ref().map(Receiver::try_recv) {
+                Some(Err(TryRecvError::Empty)) => return,
+                Some(Ok(on)) => {
+                    read.answer = None;
+                    if self.fast_mode != on {
+                        self.fast_mode = on;
+                        if self.fast_known && self.fast_rate().is_some() {
+                            self.announce_fast_mode();
+                        }
+                        cx.notify();
+                    }
+                    self.fast_known = true;
                 }
-            })
-            .ok();
-            cx.background_executor().timer(FAST_MODE_SYNC).await;
-            this.update(cx, |app, _| app.fast_sync = None).ok();
-        }));
+                _ => {}
+            }
+            if self
+                .fast_sync
+                .as_ref()
+                .is_some_and(|read| read.asked.elapsed() < FAST_MODE_SYNC)
+            {
+                return;
+            }
+        }
+        self.fast_sync = None;
+        if self.fast_rate().is_some() {
+            self.read_fast_mode();
+        }
+    }
+
+    pub(super) fn read_fast_mode(&mut self) {
+        self.fast_sync = self.session_id.as_deref().map(|id| FastRead {
+            asked: Instant::now(),
+            answer: Some(crate::fast_mode::load(id)),
+        });
     }
 
     fn announce_fast_mode(&mut self) {
@@ -1718,11 +1763,22 @@ impl OrbitApp {
         });
     }
 
-    /// Whether the store took the change; a failure is shown.
-    pub(super) fn save_fast_mode(&mut self, session_id: &str, on: bool) -> bool {
-        crate::fast_mode::persist_for(session_id, on)
-            .map_err(|error| self.toast_error(error))
-            .is_ok()
+    pub(super) fn save_fast_mode(&mut self, session_id: &str, on: bool) {
+        // An answer still on its way is from before this.
+        self.fast_sync = None;
+        self.fast_known = true;
+        self.fast_saves.push(crate::fast_mode::save(session_id, on));
+    }
+
+    /// The session on screen is another one, whose id pi has yet to give. What
+    /// was chosen for the one before, and not saved, does not carry over.
+    pub(super) fn forget_session_modes(&mut self) {
+        self.workflow_pending = None;
+        self.workflow_mode = WorkflowMode::default();
+        self.fast_pending = false;
+        self.fast_mode = false;
+        self.fast_known = false;
+        self.fast_sync = None;
     }
 
     /// Drop workflow-store entries for sessions that no longer exist, keeping

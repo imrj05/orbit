@@ -259,6 +259,8 @@ impl OrbitApp {
             self.swap_to_session_draft(run.path.as_deref(), cx);
             self.current_session_path = run.path.clone();
             self.session_id = None;
+            // This run has modes of its own already.
+            self.forget_session_modes();
             self.supervised_run = Some(run);
             self.composer_focus_pending = true;
             self.reconnect_remote(cx);
@@ -327,6 +329,7 @@ impl OrbitApp {
             return;
         }
         self.refresh_catalogs();
+        crate::last_thinking::refresh();
         self.send(CommandBody::GetState, "get_state");
         // Mutually exclusive with the composer's add menu and the new-task
         // page's workspace picker.

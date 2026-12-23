@@ -1566,9 +1566,14 @@ pub struct OrbitApp {
     fast_mode: bool,
     /// Turned on on the New Task page, before a session id exists to key it to.
     fast_pending: bool,
-    /// The next look at that file, or the wait after the last one. Dropping it
-    /// calls off a read that a press or another session has overtaken.
-    fast_sync: Option<gpui::Task<()>>,
+    /// Whether the file has been read for the session: the first answer is where
+    /// it stands, a later one a change to report.
+    fast_known: bool,
+    /// The last look at that file. Dropping it calls off an answer that a press
+    /// or another session has overtaken.
+    fast_sync: Option<composer_ops::FastRead>,
+    /// Changes to that file still being written.
+    fast_saves: Vec<std::sync::mpsc::Receiver<Result<(), String>>>,
     /// The model switch in flight. Until it settles, the level on screen is the
     /// previous model's.
     model_switch: Option<ModelSwitch>,
@@ -2230,6 +2235,9 @@ pub(crate) const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium"
 struct ModelSwitch {
     /// pi's id for the request whose answer comes next.
     awaiting: String,
+    /// The provider and id of the model it is to. The app's own still name the
+    /// one it is leaving.
+    to: (String, String),
     /// The level to put back once pi has made the switch (see
     /// [`crate::last_thinking`]).
     level: Option<String>,
@@ -2264,6 +2272,8 @@ pub(crate) fn catalog_thinking_levels(model: &Value) -> Vec<String> {
 
 impl OrbitApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        // A shortcut can switch models before a picker has read the levels.
+        crate::last_thinking::refresh();
         let autocomplete: SharedAutocomplete = Rc::new(std::cell::RefCell::new(
             mentions::AutocompleteState::default(),
         ));
@@ -3445,7 +3455,9 @@ impl OrbitApp {
             workflow_pending: None,
             fast_mode: false,
             fast_pending: false,
+            fast_known: false,
             fast_sync: None,
+            fast_saves: Vec::new(),
             model_switch: None,
             session_default: crate::session_defaults::SessionDefault::load(),
             default_model_armed: false,
@@ -3854,6 +3866,7 @@ impl OrbitApp {
         });
         let quit = cx.on_app_quit(|app, _| {
             app.flush_window_state();
+            crate::small_store::flush();
             async {}
         });
         self._window_state_watchers = vec![bounds, closed, quit];

@@ -18,9 +18,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
 use std::sync::LazyLock;
 
 use crate::provider_accounts::split_alias;
+use crate::small_store;
 
 pub(crate) const MODELS_JSON: &str =
     include_str!("../../../contrib/orbit-fast-mode-extension/models.json");
@@ -76,47 +78,40 @@ fn store_path() -> PathBuf {
         .join("fast-mode.json")
 }
 
-fn read(path: &Path) -> Sessions {
-    std::fs::read(path)
-        .ok()
-        .and_then(|raw| serde_json::from_slice(&raw).ok())
-        .unwrap_or_default()
+/// What the store says for a session, once every save asked for before this has
+/// been made.
+pub(crate) fn load(session_id: &str) -> Receiver<bool> {
+    let session_id = session_id.to_string();
+    small_store::ask(move || is_on(&store_path(), &session_id))
 }
 
-fn write(path: &Path, sessions: &Sessions) -> Result<(), String> {
-    serde_json::to_vec(sessions)
-        .map_err(|error| error.to_string())
-        .and_then(|body| crate::subagent_file::write_atomic(path, &body))
-        .map_err(|error| {
-            tr!(
-                "errors.could_not_write",
-                path = path.display().to_string(),
-                error = error
-            )
-        })
-}
-
-pub(crate) fn load_for(session_id: &str) -> bool {
-    read(&store_path()).get(session_id) == Some(&true)
+fn is_on(path: &Path, session_id: &str) -> bool {
+    small_store::read::<Sessions>(path).get(session_id) == Some(&true)
 }
 
 /// Turn it on or off for a session. The error is the caller's to show: a write
 /// that failed leaves the session at the speed it had.
-pub(crate) fn persist_for(session_id: &str, on: bool) -> Result<(), String> {
-    persist_at(&store_path(), session_id, on)
+pub(crate) fn save(session_id: &str, on: bool) -> Receiver<Result<(), String>> {
+    let session_id = session_id.to_string();
+    small_store::ask(move || save_at(&store_path(), &session_id, on))
 }
 
-fn persist_at(path: &Path, session_id: &str, on: bool) -> Result<(), String> {
-    let mut sessions = read(path);
-    let changed = if on {
-        sessions.insert(session_id.to_string(), true) != Some(true)
-    } else {
-        sessions.remove(session_id).is_some()
-    };
-    if changed {
-        write(path, &sessions)?;
-    }
-    Ok(())
+fn save_at(path: &Path, session_id: &str, on: bool) -> Result<(), String> {
+    small_store::update::<Sessions>(path, |sessions| {
+        if on {
+            sessions.insert(session_id.to_string(), true) != Some(true)
+        } else {
+            sessions.remove(session_id).is_some()
+        }
+    })
+    .map(|_| ())
+    .map_err(|error| {
+        tr!(
+            "errors.could_not_write",
+            path = path.display().to_string(),
+            error = error
+        )
+    })
 }
 
 #[cfg(test)]
@@ -162,25 +157,25 @@ mod tests {
     fn the_store_lists_only_the_sessions_that_turned_it_on() {
         let dir = std::env::temp_dir().join(format!("orbit-fast-mode-{}", std::process::id()));
         let path = dir.join("fast-mode.json");
-        assert_eq!(persist_at(&path, "one", false), Ok(()));
+        assert_eq!(save_at(&path, "one", false), Ok(()));
         assert!(!path.exists(), "off is the default, so nothing is written");
 
-        persist_at(&path, "one", true).expect("writes");
-        persist_at(&path, "two", true).expect("writes");
+        save_at(&path, "one", true).expect("writes");
+        save_at(&path, "two", true).expect("writes");
         assert_eq!(
             std::fs::read_to_string(&path).expect("store"),
             r#"{"one":true,"two":true}"#
         );
-        persist_at(&path, "one", false).expect("writes");
-        assert_eq!(read(&path).into_keys().collect::<Vec<_>>(), ["two"]);
+        save_at(&path, "one", false).expect("writes");
+        assert_eq!(small_store::read::<Sessions>(&path).into_keys().collect::<Vec<_>>(), ["two"]);
 
         std::fs::write(&path, "{").expect("damages the store");
-        assert!(read(&path).is_empty());
+        assert!(!is_on(&path, "two"));
         std::fs::remove_dir_all(&dir).expect("cleans up");
 
         // A folder where the file should be: the failure is reported.
         std::fs::create_dir_all(&path).expect("blocks the store");
-        assert!(persist_at(&path, "one", true).is_err());
+        assert!(save_at(&path, "one", true).is_err());
         std::fs::remove_dir_all(&dir).expect("cleans up");
     }
 }

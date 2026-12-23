@@ -493,6 +493,21 @@ fn a_model_comes_back_at_the_level_last_used_on_it(cx: &mut gpui::TestAppContext
     });
     assert_eq!(crate::last_thinking::last(PROVIDER, "b"), None);
 
+    // A level chosen while a switch is under way is for the new model, and what
+    // was last used on it no longer comes back on top.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.set_model("a".into(), PROVIDER.into(), cx);
+            assert_eq!(app.model_switch.as_ref().unwrap().level.as_deref(), Some("low"));
+            app.on_cycle_thinking(&crate::CycleThinking, window, cx);
+            assert_eq!(app.model_switch.as_ref().unwrap().level, None);
+            app.note_thinking_picked("medium");
+        })
+    });
+    pump_until(&app, cx, |app| app.model_switch.is_none());
+    assert_eq!(crate::last_thinking::last(PROVIDER, "a").as_deref(), Some("medium"));
+    assert_eq!(crate::last_thinking::last(PROVIDER, "b"), None);
+
     // A level the model no longer has is left to pi.
     cx.update(|_, cx| {
         app.update(cx, |app, _| app.available_models[0].thinking_levels = vec!["high".into()]);

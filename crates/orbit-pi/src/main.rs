@@ -89,6 +89,7 @@ mod i18n;
 mod issue_message;
 mod layout;
 mod last_thinking;
+mod small_store;
 mod main_window;
 mod menubar;
 mod mcp;

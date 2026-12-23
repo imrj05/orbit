@@ -11,8 +11,9 @@
 //! **It only shows, and it must never be in the way.** The window ignores the
 //! mouse (every click goes to what is under it), never takes focus, and is
 //! left out of captures, so the agent does not see its own pointer. It is
-//! drawn only while the target window is the topmost one at that point: a
-//! window that covers it, is minimized, or sits on another Space shows none.
+//! drawn only where the target window is the topmost one, also on its way from
+//! one target to the next: a window that is covered there, minimized, or on
+//! another Space shows none.
 //!
 //! **Never during full-screen control.** There the real pointer moves, and the
 //! helper refuses a click where the topmost window is Orbit's: an overlay
@@ -45,45 +46,47 @@ const ARROW: [[f32; 2]; 4] = [[0., 0.], [0.3, 1.], [0.5, 0.56], [0.93, 0.38]];
 /// 8 is `NSModalPanelWindowLevel`.
 const COVERING_LEVELS: std::ops::RangeInclusive<i64> = 0..=8;
 
-/// Draws the agent's pointer with its tip at `tip`: a soft disc under it while
-/// the agent works (`busy`), the ring of an action that just landed (its
-/// opacity), and the arrow, edged so it reads over any picture.
-pub(super) fn paint_agent_pointer(
-    tip: Point<Pixels>,
+/// A round mark at `at`, sized from an arrow `height` tall.
+/// Bespoke: drawn on another app's picture; no token names one.
+fn disc(at: Point<Pixels>, height: Pixels, fill: Hsla, edge: Hsla) -> gpui::PaintQuad {
+    let diameter = height * 1.6;
+    let half = diameter / 2.;
+    gpui::quad(
+        Bounds::new(point(at.x - half, at.y - half), size(diameter, diameter)),
+        Corners::all(half),
+        fill,
+        BORDER_WIDTH * 2.,
+        edge,
+        gpui::BorderStyle::Solid,
+    )
+}
+
+/// Draws the ring of an action that just landed at `at`, for a pointer `height`
+/// tall. It is drawn first, so the pointer is over it.
+pub(super) fn paint_ring(
+    at: Point<Pixels>,
     height: Pixels,
-    busy: bool,
-    ring: Option<f32>,
     alpha: f32,
     theme: &Theme,
     window: &mut Window,
 ) {
-    // Bespoke: marks drawn on another app's picture, sized from the arrow;
-    // no token names one.
-    let disc = |diameter: Pixels, fill: Hsla, edge: Hsla| {
-        let half = diameter / 2.;
-        gpui::quad(
-            Bounds::new(point(tip.x - half, tip.y - half), size(diameter, diameter)),
-            Corners::all(half),
-            fill,
-            BORDER_WIDTH * 2.,
-            edge,
-            gpui::BorderStyle::Solid,
-        )
-    };
-    let clear = gpui::transparent_black();
+    let edge = theme.accent.opacity(alpha);
+    window.paint_quad(disc(at, height, gpui::transparent_black(), edge));
+}
+
+/// Draws the agent's pointer with its tip at `tip`: a soft disc under it while
+/// the agent works (`busy`), and the arrow, edged so it reads over any picture.
+pub(super) fn paint_agent_pointer(
+    tip: Point<Pixels>,
+    height: Pixels,
+    busy: bool,
+    alpha: f32,
+    theme: &Theme,
+    window: &mut Window,
+) {
     if busy {
-        window.paint_quad(disc(
-            height * 1.6,
-            theme.accent.opacity(0.22 * alpha),
-            clear,
-        ));
-    }
-    if let Some(ring) = ring {
-        window.paint_quad(disc(
-            height * 1.6,
-            clear,
-            theme.accent.opacity(ring * alpha),
-        ));
+        let fill = theme.accent.opacity(0.22 * alpha);
+        window.paint_quad(disc(tip, height, fill, gpui::transparent_black()));
     }
     let outline = |mut path: PathBuilder| {
         for (ix, [x, y]) in ARROW.into_iter().enumerate() {
@@ -121,23 +124,56 @@ struct Listed {
     frame: [f64; 4],
 }
 
-/// The frame of the window `aim` is in, while that window is the topmost one
-/// at the aimed point.
-fn uncovered(windows: &[Listed], aim: Aim) -> Option<[f64; 4]> {
-    let target = windows
-        .iter()
-        .find(|w| w.window == aim.window && w.pid == aim.pid)?;
-    let [left, top, width, height] = target.frame;
-    let x = left + width * f64::from(aim.at[0]);
-    let y = top + height * f64::from(aim.at[1]);
-    let front = windows.iter().find(|w| {
+/// The window the agent works in, as it is on the desktop.
+#[derive(Debug, Clone, PartialEq)]
+struct Target {
+    frame: [f64; 4],
+    /// The windows in front of it, as fractions of it (left, top, right,
+    /// bottom): the pointer moves between two looks at the desktop, so each
+    /// frame checks where it is by then.
+    covers: Vec<[f32; 4]>,
+}
+
+/// Whether one of `covers` is over `at`.
+fn covered(covers: &[[f32; 4]], [x, y]: [f32; 2]) -> bool {
+    covers.iter().any(|[left, top, right, bottom]| {
+        (*left..*right).contains(&x) && (*top..*bottom).contains(&y)
+    })
+}
+
+/// The window `aim` is in, while nothing covers the aimed point.
+fn uncovered(windows: &[Listed], aim: Aim) -> Option<Target> {
+    let mut front: Vec<[f64; 4]> = Vec::new();
+    for w in windows {
+        if w.alpha <= 0. || !COVERING_LEVELS.contains(&w.level) {
+            continue;
+        }
+        if w.window != aim.window {
+            front.push(w.frame);
+            continue;
+        }
         let [left, top, width, height] = w.frame;
-        w.alpha > 0.
-            && COVERING_LEVELS.contains(&w.level)
-            && (left..left + width).contains(&x)
-            && (top..top + height).contains(&y)
-    })?;
-    (front.window == aim.window).then_some(target.frame)
+        if w.pid != aim.pid || width <= 0. || height <= 0. {
+            return None;
+        }
+        let covers: Vec<[f32; 4]> = front
+            .into_iter()
+            .map(|[x, y, wide, tall]| {
+                [
+                    (x - left) / width,
+                    (y - top) / height,
+                    (x + wide - left) / width,
+                    (y + tall - top) / height,
+                ]
+                .map(|edge| edge as f32)
+            })
+            .collect();
+        return (!covered(&covers, aim.at)).then_some(Target {
+            frame: w.frame,
+            covers,
+        });
+    }
+    None
 }
 
 /// Every window on screen but `own`, front to back. Reads no titles, so it
@@ -271,9 +307,9 @@ impl OrbitApp {
         slot.looking = true;
         let own = own_window(handle, cx);
         let aim = shown.aim;
-        let frame = cx.background_spawn(async move { uncovered(&desktop_windows(own), aim) });
+        let target = cx.background_spawn(async move { uncovered(&desktop_windows(own), aim) });
         cx.spawn(async move |shell, cx| {
-            let frame = frame.await;
+            let target = target.await;
             shell
                 .update(cx, |app, cx| {
                     app.computer_pointer.looking = false;
@@ -281,7 +317,7 @@ impl OrbitApp {
                     let current = app.desktop_pointer(Instant::now());
                     let live = current.is_some_and(|now| now.aim == aim);
                     if app.computer_pointer.window == Some(handle) {
-                        show_pointer(handle, frame.filter(|_| live).map(|f| (f, shown)), cx);
+                        show_pointer(handle, target.filter(|_| live).map(|t| (t, shown)), cx);
                     }
                 })
                 .ok();
@@ -342,11 +378,11 @@ impl OrbitApp {
 /// drawn for the window's old size.
 fn show_pointer(
     handle: WindowHandle<DesktopPointerView>,
-    shown: Option<([f64; 4], DesktopPointer)>,
+    shown: Option<(Target, DesktopPointer)>,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
-        if let Some((frame, _)) = &shown {
+        if let Some((Target { frame, .. }, _)) = &shown {
             let native = handle.update(cx, |view, window, _| {
                 (view.frame != Some(*frame)).then(|| {
                     view.frame = Some(*frame);
@@ -359,7 +395,8 @@ fn show_pointer(
         }
         handle
             .update(cx, |view, _, cx| {
-                if view.show(shown.map(|(_, pointer)| pointer), theme::get(cx)) {
+                let shown = shown.map(|(target, pointer)| (target.covers, pointer));
+                if view.show(shown, theme::get(cx)) {
                     cx.notify();
                 }
             })
@@ -453,7 +490,9 @@ pub(crate) struct DesktopPointerView {
     frame: Option<[f64; 4]>,
     pointer: Option<AgentPointer>,
     label: Option<String>,
-    ring: Option<Instant>,
+    ring: Option<(Instant, [f32; 2])>,
+    /// What is over the window, as last seen ([`Target::covers`]).
+    covers: Vec<[f32; 4]>,
     /// 0 hidden, 1 shown.
     alpha: Option<Transition>,
 }
@@ -461,7 +500,7 @@ pub(crate) struct DesktopPointerView {
 impl DesktopPointerView {
     /// Take the pointer to show (`None` fades it out where it is). True when
     /// something changed.
-    fn show(&mut self, shown: Option<DesktopPointer>, theme: &Theme) -> bool {
+    fn show(&mut self, shown: Option<(Vec<[f32; 4]>, DesktopPointer)>, theme: &Theme) -> bool {
         let now = Instant::now();
         let alpha = self.alpha.get_or_insert_with(|| {
             Transition::settled(0., now).easing(Motion::Interaction.easing())
@@ -473,20 +512,25 @@ impl DesktopPointerView {
         } else if hidden {
             return false;
         }
-        let Some(DesktopPointer {
-            aim, label, ring, ..
-        }) = shown
+        let Some((
+            covers,
+            DesktopPointer {
+                aim, label, ring, ..
+            },
+        )) = shown
         else {
             return true;
         };
         let same = !hidden
             && self.label == label
             && self.ring == ring
+            && self.covers == covers
             && self
                 .pointer
                 .is_some_and(|p| p.window() == aim.window && p.target() == aim.at);
         self.label = label;
         self.ring = ring;
+        self.covers = covers;
         match &mut self.pointer {
             Some(pointer) => {
                 pointer.go(aim.window, aim.at, now, Motion::Travel.duration(theme));
@@ -509,7 +553,7 @@ impl Render for DesktopPointerView {
         // A ring that has not started yet is one the pointer is on its way to.
         let ring = self
             .ring
-            .and_then(|at| ring_alpha(at, now, theme.reduce_motion()));
+            .and_then(|(at, spot)| Some((spot, ring_alpha(at, now, theme.reduce_motion())?)));
         if !alpha.is_done(now) || pointer.moving(now) || ring.is_some() {
             window.request_animation_frame();
         }
@@ -517,21 +561,31 @@ impl Render for DesktopPointerView {
             return root;
         }
         let bounds = window.viewport_size();
-        let [x, y] = pointer.position(now);
-        let tip = point(bounds.width * x, bounds.height * y);
+        let over_window = |[x, y]: [f32; 2]| point(bounds.width * x, bounds.height * y);
+        // Both stay off a window that is in front, wherever the glide leads.
+        let ring = ring.filter(|(spot, _)| !covered(&self.covers, *spot));
+        let at = pointer.position(now);
+        let hidden = covered(&self.covers, at);
+        let tip = over_window(at);
+        let ring = ring.map(|(spot, alpha)| (over_window(spot), alpha * opacity));
         // Bespoke: a little over the system arrow's height, to be told from it.
         let height = IconSize::Medium.px(&theme) * 1.25;
         let busy = self.label.is_some();
         let arrow = canvas(
             |_, _, _| {},
             move |area, _, window, _| {
-                let tip = area.origin + tip;
-                paint_agent_pointer(tip, height, busy, ring, opacity, &theme, window);
+                if let Some((spot, alpha)) = ring {
+                    paint_ring(area.origin + spot, height, alpha, &theme, window);
+                }
+                if !hidden {
+                    let tip = area.origin + tip;
+                    paint_agent_pointer(tip, height, busy, opacity, &theme, window);
+                }
             },
         )
         .absolute()
         .size_full();
-        let label = self.label.clone().map(|label| {
+        let label = self.label.clone().filter(|_| !hidden).map(|label| {
             // Beside the arrow, on the side with room for it.
             // Bespoke: about the longest label's width, only to pick a side.
             let room = px(140.);
@@ -597,6 +651,7 @@ mod tests {
     fn a_covered_or_missing_window_shows_no_pointer() {
         let target = listed(7, [100., 100., 400., 300.]);
         let over = |frame| listed(8, frame);
+        let uncovered = |windows: &[Listed], aim| uncovered(windows, aim).map(|t| t.frame);
         assert_eq!(uncovered(&[target], AIM), Some(target.frame));
         assert_eq!(uncovered(&[], AIM), None, "minimized or on another Space");
         // The aim is at 300, 250.
@@ -622,6 +677,28 @@ mod tests {
         // Another process now has that window number.
         let reused = Listed { pid: 1, ..target };
         assert_eq!(uncovered(&[reused], AIM), None);
+    }
+
+    #[test]
+    fn a_window_in_front_hides_what_passes_under_it() {
+        let target = listed(7, [100., 100., 400., 300.]);
+        // Over the left half; the aim is right of it.
+        let beside = listed(8, [0., 0., 290., 900.]);
+        let seen = uncovered(&[beside, target], AIM).expect("the aim is clear");
+        assert_eq!(seen.frame, target.frame);
+        let start = Instant::now();
+        let glide = Duration::from_millis(200);
+        let mut pointer = AgentPointer::at(7, [0.1, 0.5], start);
+        pointer.go(7, AIM.at, start, glide);
+        assert!(
+            covered(&seen.covers, pointer.position(start)),
+            "still under it"
+        );
+        assert!(
+            !covered(&seen.covers, pointer.position(start + glide)),
+            "out"
+        );
+        assert!(uncovered(&[target, beside], AIM).unwrap().covers.is_empty());
     }
 
     fn view(app: &OrbitApp, cx: &App) -> Option<(bool, Option<String>)> {

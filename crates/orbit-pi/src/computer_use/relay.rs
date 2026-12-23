@@ -250,7 +250,9 @@ fn ask_for_app_control(
         // The setting was written, or could not be: read what it is now.
         Some(Answer::Granted { .. }) => app_control_on(shared),
         Some(Answer::Denied) => {
-            shared.lock().app_control_declined = true;
+            let mut st = shared.lock();
+            // Not for a chat that has since taken this one's place.
+            st.app_control_declined |= st.relay_is(conn);
             Err(declined())
         }
         Some(Answer::Cancelled) => Err(ErrorCode::Cancelled.into()),

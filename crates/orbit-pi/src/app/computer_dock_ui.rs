@@ -25,7 +25,7 @@
 //! reader can look at it themselves; it is not an agent action and takes no
 //! grant.
 
-use super::computer_pointer_ui::paint_agent_pointer;
+use super::computer_pointer_ui::{paint_agent_pointer, paint_ring};
 use super::computer_use_ui::granted_names;
 use super::*;
 use crate::computer_dock::ComputerDock;
@@ -640,7 +640,7 @@ impl OrbitApp {
         let window_id = view.shown.as_ref().map(|shown| shown.window);
         let dock = &self.computer_dock;
         let agent = dock.pointer().filter(|p| Some(p.window()) == window_id);
-        let ring = dock.ring_at().filter(|_| dock.last_window() == window_id);
+        let ring = window_id.and_then(|window| dock.ring_in(window));
         let busy = dock.activity().is_some();
         let pointer = pointer.px(&theme);
         Some(
@@ -653,19 +653,26 @@ impl OrbitApp {
                         return;
                     };
                     let now = Instant::now();
-                    let ring = ring.and_then(|at| {
-                        crate::computer_dock::ring_alpha(at, now, theme.reduce_motion())
+                    let ring = ring.and_then(|(at, spot)| {
+                        let alpha =
+                            crate::computer_dock::ring_alpha(at, now, theme.reduce_motion())?;
+                        Some((spot, alpha))
                     });
                     // Repaint until it has arrived and its ring is gone.
                     if agent.moving(now) || ring.is_some() {
                         window.request_animation_frame();
                     }
-                    let [x, y] = agent.position(now);
-                    let tip = point(
-                        rect.origin.x + rect.size.width * x,
-                        rect.origin.y + rect.size.height * y,
-                    );
-                    paint_agent_pointer(tip, pointer, busy, ring, 1., &theme, window);
+                    let on_picture = |[x, y]: [f32; 2]| {
+                        point(
+                            rect.origin.x + rect.size.width * x,
+                            rect.origin.y + rect.size.height * y,
+                        )
+                    };
+                    if let Some((spot, alpha)) = ring {
+                        paint_ring(on_picture(spot), pointer, alpha, &theme, window);
+                    }
+                    let tip = on_picture(agent.position(now));
+                    paint_agent_pointer(tip, pointer, busy, 1., &theme, window);
                 },
             )
             .size_full()
@@ -1393,6 +1400,7 @@ mod tests {
                         apps: Vec::new(),
                         highlight: 0,
                         armed_at: Instant::now(),
+                        pressed: false,
                     });
                 assert_eq!(
                     app.sidebar_computer_marks()

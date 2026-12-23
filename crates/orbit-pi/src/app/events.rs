@@ -1318,8 +1318,13 @@ impl OrbitApp {
                     self.default_model_armed = false;
                     let state = self.send_tracked(CommandBody::GetState, "get_state");
                     if switch.is_some() {
-                        self.model_switch =
-                            state.map(|awaiting| ModelSwitch { awaiting, level: None });
+                        // It stays on the model it was on.
+                        let to = (self.model_provider.clone(), self.model_id.clone());
+                        self.model_switch = state.map(|awaiting| ModelSwitch {
+                            awaiting,
+                            to,
+                            level: None,
+                        });
                     }
                 }
                 // These changed local UI optimistically; re-read pi's state.
@@ -1340,17 +1345,20 @@ impl OrbitApp {
         // data-required branch below.
         match command {
             "set_model" => {
-                let latest = switch.is_some();
-                if let Some(level) = switch.and_then(|switch| switch.level) {
+                let (to, level) = switch.map(|switch| (switch.to, switch.level)).unzip();
+                if let Some(level) = level.flatten() {
                     self.send(
                         CommandBody::SetThinkingLevel { level },
                         "set_thinking_level",
                     );
                 }
                 let state = self.send_tracked(CommandBody::GetState, "get_state");
-                if latest {
-                    self.model_switch =
-                        state.map(|awaiting| ModelSwitch { awaiting, level: None });
+                if let Some(to) = to {
+                    self.model_switch = state.map(|awaiting| ModelSwitch {
+                        awaiting,
+                        to,
+                        level: None,
+                    });
                 }
                 self.send(
                     CommandBody::GetAvailableThinkingLevels,
@@ -1371,7 +1379,7 @@ impl OrbitApp {
                     .and_then(|data| data.get("level"))
                     .and_then(Value::as_str)
                 {
-                    crate::last_thinking::note(&self.model_provider, &self.model_id, level);
+                    self.note_thinking_picked(level);
                 }
                 self.send(CommandBody::GetState, "get_state");
                 return;

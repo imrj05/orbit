@@ -510,8 +510,14 @@ impl Render for AgentPointers {
                 |_, _, _| {},
                 move |_, _, window, _| {
                     for (x, busy, ring) in [(20., false, None), (70., true, None), (120., true, Some(1.))] {
+                        let tip = gpui::point(px(x), px(20.));
+                        if let Some(alpha) = ring {
+                            super::computer_pointer_ui::paint_ring(
+                                tip, px(20.), alpha, &theme, window,
+                            );
+                        }
                         super::computer_pointer_ui::paint_agent_pointer(
-                            gpui::point(px(x), px(20.)), px(20.), busy, ring, 1., &theme, window,
+                            tip, px(20.), busy, 1., &theme, window,
                         );
                     }
                 },
