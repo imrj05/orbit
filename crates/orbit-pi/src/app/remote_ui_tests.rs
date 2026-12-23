@@ -935,13 +935,13 @@ fn the_machine_menu_hangs_under_its_button_which_toggles_it(cx: &mut gpui::TestA
         let shown = cx.debug_bounds(menu).expect("the first click opens it");
         let gap = shown.top() - trigger.bottom();
         let wanted = crate::theme::tokens::popover::MENU_OFFSET;
-        assert!((gap - wanted).abs() < px(1.), "{button}: {gap}");
+        assert!((gap - wanted).abs() < px(1.), "{button}: the menu is not just under it");
         let off = if at_end {
             shown.right() - trigger.right()
         } else {
             shown.left() - trigger.left()
         };
-        assert!(off.abs() < px(1.), "{button} is off by {off}");
+        assert!(off.abs() < px(1.), "{button}: the menu is not on its side");
 
         cx.simulate_click(trigger.center(), gpui::Modifiers::none());
         cx.run_until_parked();
