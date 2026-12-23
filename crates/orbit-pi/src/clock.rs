@@ -92,7 +92,7 @@ fn hour_in(at: &DateTime<Local>, hour24: bool) -> String {
 
 /// Whether a POSIX locale (`en_US.UTF-8`) names a region that reads a 12-hour
 /// clock. A locale without a region says nothing, so it answers 24-hour.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, not(any(target_os = "macos", windows))))]
 pub(crate) fn locale_uses_12h(locale: &str) -> bool {
     const REGIONS: [&str; 14] = [
         "US", "CA", "AU", "NZ", "IN", "PK", "BD", "PH", "MY", "KR", "EG", "SA", "AE", "CO",
@@ -104,6 +104,22 @@ pub(crate) fn locale_uses_12h(locale: &str) -> bool {
             .split(['_', '-'])
             .skip(1)
             .any(|part| REGIONS.contains(&part.to_ascii_uppercase().as_str()))
+}
+
+/// Whether a Windows time format picture (`h:mm tt`, `HH:mm`) reads on the
+/// 24-hour clock: `H` is the 24-hour hour and `h` the 12-hour one. Text in
+/// single quotes is literal (`HH 'h' mm`), so its letters don't count. A
+/// picture without an hour says nothing, so it answers 24-hour.
+#[cfg(any(test, windows))]
+pub(crate) fn windows_format_uses_24h(format: &str) -> bool {
+    // A doubled quote stands for one: it closes and reopens the literal, so
+    // the split leaves an empty piece and the parity still holds.
+    format
+        .split('\'')
+        .step_by(2)
+        .flat_map(str::chars)
+        .find(|letter| matches!(letter, 'h' | 'H'))
+        != Some('h')
 }
 
 #[cfg(test)]
@@ -160,6 +176,34 @@ mod tests {
         }
         for locale in ["en_GB.UTF-8", "de_DE", "fr_CA.UTF-8", "C", "en", ""] {
             assert!(!locale_uses_12h(locale), "{locale}");
+        }
+    }
+
+    #[test]
+    fn a_windows_format_names_its_clock_by_the_hour_letter() {
+        for format in ["h:mm tt", "hh:mm tt", "tt h:mm", "h:mm:ss tt", "h.mm"] {
+            assert!(!windows_format_uses_24h(format), "{format}");
+        }
+        for format in ["HH:mm", "H:mm", "H.mm", "HH:mm:ss", "tt H:mm"] {
+            assert!(windows_format_uses_24h(format), "{format}");
+        }
+    }
+
+    #[test]
+    fn quoted_text_in_a_windows_format_is_not_an_hour() {
+        // French Canada, Bulgarian, and a doubled quote standing for one.
+        for format in ["HH 'h' mm", "'h' HH:mm", "H:mm 'ч.'", "'o''h' H:mm"] {
+            assert!(windows_format_uses_24h(format), "{format}");
+        }
+        for format in ["'H' h:mm tt", "h 'H' mm tt", "'O''H' h:mm"] {
+            assert!(!windows_format_uses_24h(format), "{format}");
+        }
+    }
+
+    #[test]
+    fn a_windows_format_without_an_hour_reads_24h() {
+        for format in ["", "mm:ss", "'h'", "'h:mm"] {
+            assert!(windows_format_uses_24h(format), "{format}");
         }
     }
 }

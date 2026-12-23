@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, **Settings → Appearance → Time format → System** now follows your Windows time format. It always showed 24-hour times before.
+
 ## [0.2.32] - 2026-12-23
 
 ### Added
