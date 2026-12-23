@@ -768,6 +768,40 @@ mod tests {
         snapshot_from_calls(Source::LastTurn { turn_count: 1 }, calls, None)
     }
 
+    /// Recorded edits have hunks without numbers. Their lines are kept too when
+    /// they look like a file's header lines.
+    #[test]
+    fn recorded_lines_that_look_like_headers_are_kept() {
+        let edit = RecordedCall {
+            path: "a.sql".to_string(),
+            call: FileCall::Edits(vec![TextEdit {
+                old: "-- old\nkeep\n".to_string(),
+                new: "++ new\nkeep\n".to_string(),
+            }]),
+        };
+        let written = write_call("b.sql", "++ one\n-- two\n");
+        let snapshot = snapshot(&[edit, written]);
+        let code = snapshot.lines.iter().filter(|line| {
+            matches!(
+                line.kind,
+                LineKind::Context | LineKind::Addition | LineKind::Deletion
+            )
+        });
+        let rows: Vec<_> = code
+            .map(|line| (line.file_index, line.new_line, line.content.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (0, None, "-- old"),
+                (0, None, "++ new"),
+                (0, None, "keep"),
+                (1, Some(1), "++ one"),
+                (1, Some(2), "-- two"),
+            ]
+        );
+    }
+
     #[test]
     fn a_clipped_write_is_not_the_whole_file() {
         let calls = [write_call("a.txt", "1\n2\n3\n4\n5\n")];

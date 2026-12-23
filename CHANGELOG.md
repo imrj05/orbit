@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Resuming an SSH session from New Task no longer mixes the two places' unsent text, quotes and attachments, and leaving a chat that pi has not named yet with an empty message box no longer clears the New Task draft.
 - Opening a file's diff in Review from the Git page lands on that file.
 - In a partly staged diff, collapsed lines you expand belong to the right file.
+- Diffs no longer drop a removed line that starts with `-- `, as SQL and Lua comments do, or an added one that starts with `++ `. The line numbers after it are right too.
 
 ## [0.2.32] - 2026-12-23
 

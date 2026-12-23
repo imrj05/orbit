@@ -487,6 +487,9 @@ fn parse(source: Source, numstat: &str, patch: &str, complete_context: bool) -> 
     let mut next_gap_id = 0u64;
     // Whether the current hunk told us where in the file it sits.
     let mut positioned = true;
+    // Whether the current file's first hunk has begun. Only the lines before it
+    // are its header; after that `--- x` is the removed line `-- x`.
+    let mut in_hunks = false;
     let mut hunks: HashMap<usize, HunkTally> = HashMap::new();
 
     for raw in patch.lines() {
@@ -513,6 +516,7 @@ fn parse(source: Source, numstat: &str, patch: &str, complete_context: bool) -> 
             old_carry = Carry::None;
             new_carry = Carry::None;
             positioned = true;
+            in_hunks = false;
             lines.push(Line {
                 file_index,
                 old_line: None,
@@ -548,14 +552,14 @@ fn parse(source: Source, numstat: &str, patch: &str, complete_context: bool) -> 
             continue;
         }
         if raw.starts_with("index ")
-            || raw.starts_with("--- ")
-            || raw.starts_with("+++ ")
+            || (!in_hunks && (raw.starts_with("--- ") || raw.starts_with("+++ ")))
             || raw.starts_with("old mode ")
             || raw.starts_with("new mode ")
         {
             continue;
         }
 
+        in_hunks |= raw.starts_with("@@");
         // A hunk header with no ranges. Git never writes one, but a diff
         // synthesized from a provider's before/after text has no position to
         // report, so its rows are numbered `None` rather than from 1.
@@ -1205,6 +1209,45 @@ index 3333333..4444444 100644
             }
         }
         patch
+    }
+
+    /// The code rows of file `index`: old number, new number, text.
+    fn code_rows(snapshot: &Snapshot, index: usize) -> Vec<(Option<u32>, Option<u32>, &str)> {
+        let code = |line: &&Line| line.kind == LineKind::Context || is_change_line(line);
+        let rows = snapshot.lines.iter().filter(|line| line.file_index == index);
+        rows.filter(code)
+            .map(|line| (line.old_line, line.new_line, line.content.as_str()))
+            .collect()
+    }
+
+    /// With their marker, `-- x` and `++ x` look like a file's header lines.
+    #[test]
+    fn changed_lines_that_look_like_headers_are_kept() {
+        let patch = "diff --git a/a.sql b/a.sql\nindex 1..2 100644\n--- a/a.sql\n+++ b/a.sql\n\
+                     @@ -1,3 +1,3 @@\n--- old comment\n+++ counter\n keep\n-gone\n+came\n\
+                     @@ -9,2 +9,2 @@\n--- again\n+++ again\n end\n\
+                     diff --git a/b.sql b/b.sql\n--- a/b.sql\n+++ b/b.sql\n\
+                     @@ -1 +1 @@\n-x\n+y\n";
+        for complete in [true, false] {
+            let snapshot = parse(Source::Uncommitted, "", patch, complete);
+            assert_eq!(
+                code_rows(&snapshot, 0),
+                [
+                    (Some(1), None, "-- old comment"),
+                    (None, Some(1), "++ counter"),
+                    (Some(2), Some(2), "keep"),
+                    (Some(3), None, "gone"),
+                    (None, Some(3), "came"),
+                    (Some(9), None, "-- again"),
+                    (None, Some(9), "++ again"),
+                    (Some(10), Some(10), "end"),
+                ]
+            );
+            let second = [(Some(1), None, "x"), (None, Some(1), "y")];
+            assert_eq!(code_rows(&snapshot, 1), second, "its header is no change");
+        }
+        let snapshot = parse(Source::Uncommitted, "", patch, true);
+        assert_eq!(snapshot.files[0].whole, [true; 2], "no line is missing");
     }
 
     #[test]

@@ -1856,7 +1856,8 @@ pub fn parse_pr_diff(raw: &str) -> Vec<PrDiffFile> {
             continue;
         }
         let Some(file) = files.last_mut() else { continue };
-        if let Some(side) = line.strip_prefix("+++ ") {
+        // Inside a hunk this is the added line `++ x`.
+        if let Some(side) = line.strip_prefix("+++ ").filter(|_| !in_hunk) {
             let side = if side.starts_with('"') {
                 unquote_git_path(side)
             } else {
@@ -2667,6 +2668,29 @@ mod tests {
         assert_eq!(super::comment_anchor(added), Some((2, "RIGHT")));
         assert_eq!(super::comment_anchor(&files[0].lines[0]), None);
         assert!(files[1].lines.is_empty(), "a binary file has no text lines");
+    }
+
+    /// With their marker, `-- x` and `++ x` look like a file's header lines.
+    #[test]
+    fn pr_diff_keeps_changed_lines_that_look_like_headers() {
+        let raw = "diff --git a/a.sql b/a.sql\n--- a/a.sql\n+++ b/a.sql\n@@ -1,2 +1,3 @@\n--- old\n+++ b/new\n+next\n keep\ndiff --git a/b.sql b/b.sql\n--- a/b.sql\n+++ b/b.sql\n@@ -1 +1 @@\n-x\n+y\n";
+        let files = super::parse_pr_diff(raw);
+        let paths: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["a.sql", "b.sql"]);
+        let rows: Vec<_> = files[0].lines[1..]
+            .iter()
+            .map(|line| (line.old_line, line.new_line, line.text.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (Some(1), None, "-- old"),
+                (None, Some(1), "++ b/new"),
+                (None, Some(2), "next"),
+                (Some(2), Some(3), "keep"),
+            ]
+        );
+        assert_eq!(files[1].lines.len(), 3, "its header is no change");
     }
 
     #[test]
