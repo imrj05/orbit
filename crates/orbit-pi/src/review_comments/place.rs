@@ -68,9 +68,12 @@ pub(crate) fn place(snapshot: &review::Snapshot, anchors: &[&Anchor]) -> Placeme
             placement.elsewhere.push(index);
             continue;
         };
+        // The lines where they were, in any copy, before lines that moved.
+        let side = |file: &usize| &sides[file][anchor.side as usize];
         let found = listed
             .iter()
-            .find_map(|file| sides[file][anchor.side as usize].find(anchor));
+            .find_map(|file| side(file).unmoved(anchor))
+            .or_else(|| listed.iter().find_map(|file| side(file).nearest(anchor)));
         match found {
             Some(at) => placement.at.entry(at).or_default().push(index),
             None => placement.outdated.entry(first).or_default().push(index),
@@ -170,21 +173,31 @@ impl SideRows {
         self.rows.push((number, at, text));
     }
 
-    /// The row of the anchor's last line: the line with its number if that
-    /// still reads the same, else the nearest place where the whole quote
-    /// stands together.
-    fn find(&self, anchor: &Anchor) -> Option<usize> {
-        let ends = self.by_text.get(anchor.quote.last()?)?;
-        let number = |&end: &usize| self.rows[end].0;
-        let found = ends
-            .iter()
-            .find(|&end| number(end) == anchor.end)
-            .or_else(|| {
-                ends.iter()
-                    .filter(|&&end| self.stands_together(end, &anchor.quote))
-                    .min_by_key(|&end| (number(end).abs_diff(anchor.end), number(end)))
-            })?;
-        Some(self.rows[*found].1)
+    /// The row of the anchor's last line, if the whole quote still stands at
+    /// its numbers.
+    fn unmoved(&self, anchor: &Anchor) -> Option<usize> {
+        self.ends(anchor)
+            .find(|&end| self.rows[end].0 == anchor.end)
+            .map(|end| self.rows[end].1)
+    }
+
+    /// The same for the place nearest to them where the whole quote stands.
+    fn nearest(&self, anchor: &Anchor) -> Option<usize> {
+        self.ends(anchor)
+            .min_by_key(|&end| {
+                let number = self.rows[end].0;
+                (number.abs_diff(anchor.end), number)
+            })
+            .map(|end| self.rows[end].1)
+    }
+
+    /// The positions in `rows` where the whole quote ends.
+    fn ends<'a>(&'a self, anchor: &'a Anchor) -> impl Iterator<Item = usize> + 'a {
+        let last = anchor.quote.last().and_then(|line| self.by_text.get(line));
+        last.into_iter()
+            .flatten()
+            .copied()
+            .filter(|&end| self.stands_together(end, &anchor.quote))
     }
 
     /// Whether the lines up to `end` are `quote`, with consecutive numbers.
@@ -368,6 +381,49 @@ mod tests {
         let placed = place(&snapshot, &[&five]);
         assert_eq!(placed.at[&revealed], [0]);
         assert_eq!(anchor_for(&snapshot, revealed, revealed), Ok(five));
+    }
+
+    #[test]
+    fn a_rewritten_range_with_the_same_last_line_is_outdated() {
+        let snapshot = snapshot(&patch("src/lib.rs", 10, 10, &["+new", "+other", " }"]));
+        let rewritten = anchor(Side::New, 10, &["old", "body", "}"]);
+        let placed = place(&snapshot, &[&rewritten]);
+        assert!(placed.at.is_empty());
+        assert_eq!(placed.outdated[&0], [0]);
+    }
+
+    #[test]
+    fn a_moved_range_is_not_held_back_by_its_last_line() {
+        let mut rows = vec![" x"; 13];
+        rows[2] = " }"; // line 12, where the block used to end
+        rows[10] = " fn f() {";
+        rows[11] = " body";
+        rows[12] = " }"; // line 22
+        let snapshot = snapshot(&patch("src/lib.rs", 10, 10, &rows));
+        let block = anchor(Side::New, 10, &["fn f() {", "body", "}"]);
+        let end = snapshot
+            .lines
+            .iter()
+            .position(|line| line.new_line == Some(22))
+            .unwrap();
+        assert_eq!(place(&snapshot, &[&block]).at[&end], [0]);
+    }
+
+    #[test]
+    fn an_exact_line_in_a_later_copy_beats_a_moved_one_in_an_earlier_copy() {
+        let snapshot = partly_staged(
+            &patch("src/lib.rs", 10, 10, &["+}"]),
+            &patch("src/lib.rs", 40, 40, &["+}"]),
+        );
+        let at_forty = anchor(Side::New, 40, &["}"]);
+        let second = snapshot
+            .lines
+            .iter()
+            .position(|line| line.new_line == Some(40))
+            .unwrap();
+        let placed = place(&snapshot, &[&at_forty]);
+        assert_eq!(placed.at.len(), 1);
+        assert_eq!(placed.at[&second], [0]);
     }
 
     #[test]
