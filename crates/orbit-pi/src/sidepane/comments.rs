@@ -279,6 +279,8 @@ pub(super) struct Field {
     source: Source,
     /// Where it stands now, `None` when its lines are not in view.
     pub(super) spot: Option<FieldSpot>,
+    /// Its lines are known to have changed.
+    outdated: bool,
     return_focus: Option<FocusHandle>,
 }
 
@@ -704,6 +706,7 @@ impl SidePane {
         let mut rows: HashMap<usize, Vec<Item>> = HashMap::new();
         let mut away = Vec::new();
         let mut spot = None;
+        let mut field_outdated = false;
         let awaited = self.diff_is_awaited();
         // An error is shown in the place of the diff.
         let snapshot = self.review.as_ref().filter(|_| self.review_error.is_none());
@@ -738,6 +741,7 @@ impl SidePane {
             }
             for (file, here) in placed.outdated {
                 let header = snapshot.files[file].diff_line;
+                field_outdated |= here.iter().any(|&ix| items[ix].0 == Item::Field);
                 let reply = self.comments.replying_to().is_some();
                 // A new comment that lost its lines stays above the diff.
                 let here = here
@@ -781,6 +785,7 @@ impl SidePane {
         let before = std::mem::replace(&mut self.comments.rows, rows);
         if let Some(field) = &mut self.comments.field {
             field.spot = spot;
+            field.outdated = field_outdated;
         }
         self.comments.set_away(away);
         let mut changed: Vec<usize> = before.into_keys().collect();
@@ -1235,6 +1240,7 @@ impl SidePane {
             warned: None,
             source: self.source,
             spot: None,
+            outdated: false,
             return_focus: before,
         });
         self.place_comments_after(Change::Field);

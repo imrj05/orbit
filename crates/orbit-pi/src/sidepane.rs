@@ -6197,6 +6197,49 @@ mod tests {
         assert!(field.bottom() < header.top());
     }
 
+    /// The field of a draft without its line says what its card said: Outdated
+    /// only when the lines are known to have changed.
+    #[gpui::test]
+    fn a_field_without_its_line_is_not_always_outdated(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        let gone = anchor(Side::New, 3, &["gone"]);
+        let unlisted = at_path("src/other.rs", 3, &["gone"]);
+        let cases = [
+            ("a whole file", gone.clone(), true, false, true),
+            ("another file", unlisted, true, false, false),
+            ("only its hunks", gone.clone(), false, false, false),
+            ("recorded calls", gone, true, true, false),
+        ];
+        for (name, at, complete, recorded, outdated) in cases {
+            hold(&pane, Vec::new(), cx);
+            pane.update(cx, |pane, cx| {
+                let patch = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n\
+                             @@ -40,1 +40,2 @@\n one\n+two\n";
+                let numstat = "1\t0\tsrc/lib.rs\n";
+                let mut snapshot = review::parse_collected(pane.source, numstat, patch, complete);
+                if recorded {
+                    snapshot.mark_recorded();
+                }
+                pane.use_listed_paths();
+                pane.show_snapshot(snapshot, cx);
+            });
+            hold(&pane, vec![draft("r7k2mq4", at, "Races.")], cx);
+            let said = spoken(cx);
+            assert_eq!(said.contains("Outdated"), outdated, "the card: {name}");
+            cx.update(|window, cx| {
+                pane.update(cx, |pane, cx| pane.edit_test_draft("r7k2mq4", "Races.", window, cx));
+            });
+            cx.run_until_parked();
+            assert!(drawn("review-comment-field", cx), "{name}");
+            let said = spoken(cx);
+            assert_eq!(said.contains("Outdated"), outdated, "the field: {name}");
+            assert_eq!(said.contains("Not in this view"), !outdated, "the field: {name}");
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert_eq!(field_text(&pane, cx), None, "{name}");
+        }
+    }
+
     /// Under the row of unchanged lines that hides it, a thread brings its code.
     #[gpui::test]
     fn a_thread_on_hidden_lines_shows_its_code(cx: &mut gpui::TestAppContext) {

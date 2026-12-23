@@ -243,6 +243,9 @@ Where this differs from the text above, this is what was built.
 - **Recorded edits prove nothing.** All Changes, and Last Turn without a
   checkpoint, show what the calls wrote, and a command can have changed the file
   since. There a thread is placed or under **Not in this view**, never Outdated.
+- **An open field follows the same rule.** Without its line it stands above the
+  diff and says **Outdated** only when the lines are known to have changed, else
+  **Not in this view**.
 - **Moved lines in part of a file.** When not every copy holds the whole file or
   the thread's original lines, and none has them in place, a match elsewhere
   counts only if the quote has at least 12 letters or digits and stands exactly

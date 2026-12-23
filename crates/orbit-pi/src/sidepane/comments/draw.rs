@@ -417,11 +417,18 @@ impl SidePane {
         };
         let warned = field.warned == Some(field.input.read(cx).revision());
         // While a diff loads nobody knows yet whether the lines are gone.
-        let outdated = loose
+        let lost = loose
             && matches!(field.kind, DraftKind::Comment(_))
             && self.review.is_some()
             && !self.review_loading
             && !matches!(self.comments.paths, Paths::Waiting(_));
+        let lost = lost.then(|| {
+            if field.outdated {
+                Badge::new(tr!("sidepane.comment_outdated"), Tone::Warning)
+            } else {
+                Badge::new(tr!("sidepane.comment_elsewhere"), Tone::Neutral)
+            }
+        });
         let warning = warned.then(|| {
             let text = tr!("sidepane.comment_discard_warning");
             div()
@@ -476,10 +483,7 @@ impl SidePane {
                         .items_center()
                         .gap(DynamicSpacing::Base08.px(&theme))
                         .text_color(theme.text_muted)
-                        .children(outdated.then(|| {
-                            Badge::new(tr!("sidepane.comment_outdated"), Tone::Warning)
-                                .render(&theme)
-                        }))
+                        .children(lost.map(|badge| badge.render(&theme)))
                         .child(div().min_w_0().truncate().child(place)),
                 )
                 .child(
