@@ -8,6 +8,7 @@
 //! answers, and Resolve and Reopen.
 
 use super::*;
+use crate::review_comments::log::is_review_tool;
 use crate::review_comments::{
     format, new_thread_id, Anchor, Block, Side, MAX_BODY_CHARS, MAX_DRAFTS, MAX_LINES,
 };
@@ -119,8 +120,11 @@ impl ReviewSync {
         self.read_again = false;
     }
 
-    /// The text of the review message pi just answered.
-    pub(super) fn take_message(&mut self, request_id: &str) -> Option<String> {
+    /// Settle a request answered while its session is parked: there is no log
+    /// to update. Returns the text if it was a review message.
+    pub(super) fn settle_parked(&mut self, request_id: &str) -> Option<String> {
+        self.old_reads.retain(|id| id != request_id);
+        self.states.retain(|sent| sent.request_id != request_id);
         self.take_sent(request_id).map(|sent| sent.text)
     }
 
@@ -145,6 +149,14 @@ pub(super) fn drop_queued(queue: &mut PendingQueue, command: &str, message: &str
 }
 
 #[cfg(test)]
+impl ReviewSync {
+    /// Requests it still expects an answer to.
+    pub(super) fn unanswered(&self) -> usize {
+        self.old_reads.len() + self.states.len() + self.messages.len()
+    }
+}
+
+#[cfg(test)]
 impl OrbitApp {
     pub(super) fn review_sync_is_idle(&self) -> bool {
         self.review_sync.read.is_none()
@@ -152,6 +164,12 @@ impl OrbitApp {
 
     pub(super) fn review_read_id(&self) -> Option<&str> {
         self.review_sync.read.as_deref()
+    }
+
+    /// The request id of the Resolve or Reopen sent last.
+    pub(super) fn review_state_id(&self) -> Option<String> {
+        let sent = self.review_sync.states.last();
+        sent.map(|sent| sent.request_id.clone())
     }
 
     /// The request ids of the messages pi has not answered, oldest first.
@@ -301,29 +319,38 @@ impl OrbitApp {
             self.reanchor_queue_edit(cx);
         }
         // A session that had no name when it sent this is the open one still.
-        let session = session.or_else(|| self.current_session_path.clone());
-        self.give_back_review_drafts(&text, session.as_deref());
+        if session.is_none() || session == self.current_session_path {
+            let (blocks, _) = format::split(&text);
+            self.review_drafts = merge(blocks, std::mem::take(&mut self.review_drafts));
+        } else {
+            self.give_back_review_drafts(&text, session.as_deref());
+        }
         cx.notify();
     }
 
-    /// Hold the comments of a refused message as drafts again, in the session
-    /// it was sent from. What is there already stays. A session pi never named
-    /// shares the New Task page's draft, as in [`Self::save_composer_draft`].
+    /// Hold the comments of a message refused in a session that is not open as
+    /// drafts there again. What is there already stays. A session pi never
+    /// named shares the New Task page's draft, as in
+    /// [`Self::save_composer_draft`]; the composer has it while that page shows.
     pub(super) fn give_back_review_drafts(&mut self, message: &str, session: Option<&Path>) {
         let (blocks, _) = format::split(message);
-        let open = match session {
-            Some(path) => self.current_session_path.as_deref() == Some(path),
-            None => self.composer_is_new_task || self.current_session_path.is_none(),
-        };
         let held = match session {
-            _ if open => &mut self.review_drafts,
             Some(path) => {
                 let draft = self.drafts.entry(path.to_path_buf()).or_default();
                 &mut draft.review_drafts
             }
+            None if self.composer_is_new_task => &mut self.review_drafts,
             None => &mut self.new_task_draft.get_or_insert_default().review_drafts,
         };
         *held = merge(blocks, std::mem::take(held));
+    }
+
+    /// Ask a resumed process for its commands if it was parked before anyone
+    /// noted that it has the state command.
+    pub(super) fn ask_for_review_command(&mut self) {
+        if !self.review_sync.state_command {
+            self.send(CommandBody::GetCommands, "get_commands");
+        }
     }
 
     /// Note the state command and take it out of the `/` menu.
@@ -490,19 +517,19 @@ impl OrbitApp {
 
     /// Lead `text` with the blocks it was recalled with and the composer's
     /// review drafts, in the shape `format::split` reads back. A comment that
-    /// was sent before, as in a recalled prompt, opens a thread of its own: a
-    /// second one under the same id would be ignored.
+    /// was sent before opens a thread of its own: a second one under the same
+    /// id would be ignored. A recalled one always was, whatever the log, which
+    /// may not be read yet, says.
     pub(super) fn fold_review_drafts(&self, recalled: Vec<Block>, text: &str) -> String {
-        let mut drafts = merge(recalled, self.review_drafts.clone());
+        let queued = self.queue.steering.iter().chain(&self.queue.follow_up);
+        let sent = queued.flat_map(|message| format::split(message).0);
         let threads = self.review_log.threads().iter();
         let mut used: HashSet<String> = threads.map(|thread| thread.id.clone()).collect();
-        for message in self.queue.steering.iter().chain(&self.queue.follow_up) {
-            for block in format::split(message).0 {
-                if let Block::Comment { thread, .. } = block {
-                    used.insert(thread);
-                }
-            }
-        }
+        used.extend(sent.chain(recalled.clone()).filter_map(|block| match block {
+            Block::Comment { thread, .. } => Some(thread),
+            Block::Reply { .. } => None,
+        }));
+        let mut drafts = merge(recalled, self.review_drafts.clone());
         for ix in 0..drafts.len() {
             if matches!(drafts[ix].kind, DraftKind::Comment(_)) && used.contains(&drafts[ix].id) {
                 let held = |id: &str| drafts.iter().any(|draft| draft.id == id);
@@ -672,14 +699,6 @@ impl OrbitApp {
             )
             .into_any_element()
     }
-}
-
-/// Whether a tool result, or the event that ends a call, is a review tool's.
-fn is_review_tool(value: &Value) -> bool {
-    value
-        .get("toolName")
-        .and_then(Value::as_str)
-        .is_some_and(|name| name.starts_with("review_"))
 }
 
 /// The lines of an anchor as they follow its path: `:10–14`, and a word when

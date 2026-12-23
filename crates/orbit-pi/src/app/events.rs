@@ -871,7 +871,7 @@ impl OrbitApp {
                 ..
             } = &event
             {
-                if let Some(message) = parked.review_sync.take_message(id).filter(|_| !success) {
+                if let Some(message) = parked.review_sync.settle_parked(id).filter(|_| !success) {
                     review_comments_ui::drop_queued(&mut parked.queue, command, &message);
                     refused_reviews.push(message);
                 }
@@ -1168,6 +1168,9 @@ impl OrbitApp {
             self.clear_error_from(command);
             *refresh_sessions = true;
             self.default_model_armed = true;
+            // Until now pi answered for the session it was leaving, and a
+            // command sent there may have asked for its entries again.
+            self.reset_review_log();
             if let Some(file) = data
                 .and_then(|d| d.get("sessionFile"))
                 .and_then(Value::as_str)

@@ -359,7 +359,7 @@ fn read_entry(entry: &Value) -> (Option<LiveKey>, Vec<Record>) {
             (Some(LiveKey::Prompt(prompt)), records)
         }
         Some("toolResult") => {
-            let ours = text(message, "toolName").is_some_and(|name| name.starts_with("review_"));
+            let ours = is_review_tool(message);
             let failed = message.get("isError").and_then(Value::as_bool) == Some(true);
             let record = message
                 .get("details")
@@ -372,6 +372,14 @@ fn read_entry(entry: &Value) -> (Option<LiveKey>, Vec<Record>) {
         }
         _ => (None, Vec::new()),
     }
+}
+
+/// Whether a tool result, or the event that ends a call, is a review tool's.
+pub(crate) fn is_review_tool(value: &Value) -> bool {
+    value
+        .get("toolName")
+        .and_then(Value::as_str)
+        .is_some_and(|name| name.starts_with("review_"))
 }
 
 /// A user message's text: `content` itself, or its text blocks.

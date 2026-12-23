@@ -512,8 +512,11 @@ fn a_recalled_review_joins_the_drafts_when_it_is_sent(cx: &mut gpui::TestAppCont
     });
     let message = fake.prompt_message();
     let (blocks, rest) = read(&message);
-    let threads: Vec<_> = blocks.iter().map(|(thread, _)| thread.as_str()).collect();
-    assert_eq!(threads, ["r7k2mq4", "r3f9aa1", "r000001"]);
+    let bodies: Vec<_> = blocks.iter().map(|(_, body)| body.as_str()).collect();
+    assert_eq!(bodies, ["Races.", "Flickers.", "New."]);
+    assert_ne!(blocks[0].0, "r7k2mq4", "a comment sent again is a new thread");
+    assert_eq!(blocks[1].0, "r3f9aa1", "a reply stays in its thread");
+    assert_eq!(blocks[2].0, "r000001");
     assert_eq!(rest, "Fix these.");
 }
 
@@ -558,7 +561,9 @@ fn a_refused_follow_up_gives_its_comments_back(cx: &mut gpui::TestAppContext) {
     app.update(cx, |app, cx| {
         app.busy = true;
         app.execution.start();
-        app.submit_as(sent("Fix these."), SendMode::FollowUp, cx);
+        assert!(app.save_review_draft(comment("r7k2mq4", 1..=2, "Races."), cx));
+        assert!(app.save_review_draft(reply("r3f9aa1", "Flickers."), cx));
+        app.submit_as("Fix these.".into(), SendMode::FollowUp, cx);
         assert!(review_threads(app).is_empty(), "it shows in the queue");
         assert_eq!(app.queue.follow_up.len(), 1);
         app.input
@@ -600,7 +605,11 @@ fn a_regenerate_sends_only_its_own_text(cx: &mut gpui::TestAppContext) {
         assert_eq!(ids(app), ["r000000"]);
         assert_eq!(app.input.read(cx).text(), "next message");
     });
-    assert_eq!(fake.prompt_message(), prompt);
+    let message = fake.prompt_message();
+    let (blocks, rest) = read(&message);
+    let bodies: Vec<_> = blocks.iter().map(|(_, body)| body.as_str()).collect();
+    assert_eq!(bodies, ["Races.", "Flickers."]);
+    assert_eq!(rest, "Fix these.");
 }
 
 /// A new draft, and a row whose button takes the keyboard, scroll into view.
@@ -687,6 +696,7 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
   case "$line" in
     *'"type":"get_state"'*) ok get_state "$(cat state)" ;;
+    *'"type":"get_commands"'*) ok get_commands '{"commands":[{"name":"orbit-review-state"}]}' ;;
     *'"type":"get_entries"'*)
       since=$(printf '%s' "$line" | sed -n 's/.*"since":"\([^"]*\)".*/\1/p')
       if [ -f hold ]; then :
@@ -735,6 +745,18 @@ done
 
     fn session(&self) -> PathBuf {
         self.dir.path().join("session.jsonl")
+    }
+
+    /// Its session as the sidebar lists it.
+    fn listed(&self) -> SessionInfo {
+        SessionInfo {
+            path: self.session(),
+            id: "listed".into(),
+            cwd: self.dir.path().to_path_buf(),
+            title: "Listed".into(),
+            first_message: String::new(),
+            modified: std::time::SystemTime::UNIX_EPOCH,
+        }
     }
 
     /// Open its session, up to pi having named it and the first read.
@@ -839,6 +861,19 @@ fn review_threads(app: &OrbitApp) -> Vec<(&str, Vec<&str>, bool)> {
             (thread.id.as_str(), bodies, thread.resolved)
         })
         .collect()
+}
+
+/// Send one comment, on thread `id`, as the composer does.
+#[cfg(unix)]
+fn send_comment(
+    app: &mut OrbitApp,
+    id: &str,
+    body: &str,
+    mode: SendMode,
+    cx: &mut Context<OrbitApp>,
+) {
+    assert!(app.save_review_draft(comment(id, 1..=1, body), cx));
+    app.submit_as(String::new(), mode, cx);
 }
 
 /// A session with one stored thread, opened in the app.
@@ -982,15 +1017,7 @@ fn switching_sessions_never_shows_the_other_ones_threads(cx: &mut gpui::TestAppC
 
     // Reopened, the first reads its entries again.
     app.update(cx, |app, cx| {
-        let session = SessionInfo {
-            path: first.session(),
-            id: "first".into(),
-            cwd: first.dir.path().to_path_buf(),
-            title: "First".into(),
-            first_message: String::new(),
-            modified: std::time::SystemTime::UNIX_EPOCH,
-        };
-        app.switch_to_session(session, true, cx);
+        app.switch_to_session(first.listed(), true, cx);
         assert!(review_threads(app).is_empty());
         assert!(app.can_set_review_state(), "the process is not asked again");
     });
@@ -1163,7 +1190,7 @@ fn resolve_waits_for_the_first_comment_to_be_stored(cx: &mut gpui::TestAppContex
     let pi = open_thread(&app, cx);
     let message = commented("r3f9aa1", "New.");
     app.update(cx, |app, cx| {
-        app.submit_as(message.clone(), SendMode::FollowUp, cx);
+        send_comment(app, "r3f9aa1", "New.", SendMode::FollowUp, cx);
         assert_eq!(review_threads(app).len(), 2, "it shows at the send");
         let toasts = app.toasts.len();
         app.set_review_resolved("r3f9aa1", true, cx);
@@ -1299,7 +1326,7 @@ fn comments_refused_in_a_parked_session_go_to_its_draft(cx: &mut gpui::TestAppCo
                 app.current_session_path = None;
             }
             app.new_task_draft = None;
-            app.submit_as(commented("r000001", "Sent."), SendMode::FollowUp, cx);
+            send_comment(app, "r000001", "Sent.", SendMode::FollowUp, cx);
             assert!(app.save_review_draft(comment("r000002", 3..=3, "Since."), cx));
             app.input.update(cx, |input, cx| input.set_text("typed", cx));
             app.save_composer_draft(cx);
@@ -1416,4 +1443,134 @@ fn a_fork_reads_the_new_branch(cx: &mut gpui::TestAppContext) {
     let reads = pi.received("get_entries");
     assert!(reads.len() > before);
     assert!(reads[before].get("since").is_none(), "from the start");
+}
+
+/// Recalled right after a cold open, before any entry was read: the log cannot
+/// tell that the comment's id is taken.
+#[cfg(unix)]
+#[gpui::test]
+fn a_recalled_comment_gets_a_new_id_before_the_log_is_read(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = ReviewPi::start();
+    pi.write("hold", "");
+    pi.adopt(&app, cx);
+    app.update(cx, |app, cx| {
+        assert_eq!(app.review_log.cursor(), None);
+        // The same comment is held as a draft too: it goes once.
+        assert!(app.save_review_draft(comment("r7k2mq4", 1..=2, "Races."), cx));
+        app.submit_as(sent("Fix these."), SendMode::FollowUp, cx);
+    });
+    pump(&app, cx, |_| !pi.received("prompt").is_empty());
+    let prompt = pi.received("prompt").remove(0);
+    let (blocks, _) = read(prompt["message"].as_str().unwrap());
+    assert_eq!(blocks.len(), 2);
+    assert_ne!(blocks[0].0, "r7k2mq4");
+    assert_eq!(blocks[1].0, "r3f9aa1");
+}
+
+/// While pi replaces the session, it still answers a read from the old one.
+#[cfg(unix)]
+#[gpui::test]
+fn a_new_task_never_shows_the_last_sessions_threads(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    pi.write("hold", "");
+    let old = user_entry("u1", None, &commented("r7k2mq4", "Races."));
+    let old = serde_json::json!({"entries": [old], "leafId": "u1"});
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.set_review_resolved("r7k2mq4", true, cx);
+            let state = app.review_state_id().expect("the command");
+            app.on_new_session(&crate::NewSession, window, cx);
+            let request = app.new_task_request.clone().expect("reused in place");
+            assert!(review_threads(app).is_empty());
+
+            let done = serde_json::json!({"disposition": "handled"});
+            app.on_response("prompt", true, Some(&done), None, &state, &mut false, cx);
+            let late = app.review_read_id().expect("a read").to_string();
+            let new = serde_json::json!({"cancelled": false});
+            app.on_response("new_session", true, Some(&new), None, &request, &mut false, cx);
+            app.on_response("get_entries", true, Some(&old), None, &late, &mut false, cx);
+            let state = serde_json::json!({"sessionId": "brand-new"});
+            app.on_response("get_state", true, Some(&state), None, "s", &mut false, cx);
+            assert!(review_threads(app).is_empty());
+            assert_eq!(app.review_log.cursor(), None);
+            assert!(app.review_read_id().is_some(), "the new session is being read");
+        });
+    });
+}
+
+/// Parked before pi listed its commands, a session asks again when it is back.
+#[cfg(unix)]
+#[gpui::test]
+fn a_quick_switch_away_and_back_keeps_resolve(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = ReviewPi::start();
+    app.update(cx, |app, _| {
+        app.adopt_client(pi.client());
+        app.mcp_stamp = app.mcp.fingerprint_for(Some(pi.dir.path()));
+        app.current_session_path = Some(pi.session());
+        app.send(CommandBody::GetCommands, "get_commands");
+        app.park_active_session();
+        app.busy = false;
+    });
+    // The parked process answers, with nobody there to note it.
+    pump(&app, cx, |_| !pi.received("get_commands").is_empty());
+    std::thread::sleep(Duration::from_millis(100));
+    app.update(cx, |app, cx| {
+        app.tick(cx);
+        app.switch_to_session(pi.listed(), true, cx);
+        assert!(!app.can_set_review_state());
+    });
+    pump(&app, cx, |app| app.can_set_review_state());
+}
+
+/// Refused in a parked session pi never named: the New Task page's draft has
+/// it, never another unnamed session's composer.
+#[cfg(unix)]
+#[gpui::test]
+fn comments_refused_in_an_unnamed_session_stay_out_of_another(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    for new_task_page in [false, true] {
+        let pi = open_thread(&app, cx);
+        pi.write("refuse", "no");
+        app.update(cx, |app, cx| {
+            app.current_session_path = None;
+            app.new_task_draft = None;
+            send_comment(app, "r000001", "Sent.", SendMode::FollowUp, cx);
+            app.park_active_session();
+            app.busy = false;
+            app.composer_is_new_task = new_task_page;
+        });
+        let stored = |app: &OrbitApp| match &app.new_task_draft {
+            Some(draft) => draft.review_drafts.len(),
+            None => 0,
+        };
+        pump(&app, cx, |app| stored(app) + app.review_drafts.len() > 0);
+        app.update(cx, |app, _| {
+            let shown = if new_task_page { 1 } else { 0 };
+            assert_eq!(app.review_drafts.len(), shown, "page: {new_task_page}");
+            assert_eq!(stored(app), 1 - shown);
+            app.review_drafts.clear();
+            app.pending_parks.clear();
+        });
+    }
+}
+
+/// What was asked before a session was parked is settled while it is parked.
+#[cfg(unix)]
+#[gpui::test]
+fn a_parked_session_keeps_no_answered_requests(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    app.update(cx, |app, cx| {
+        app.sync_review_log();
+        app.set_review_resolved("r7k2mq4", true, cx);
+        app.park_active_session();
+        app.busy = false;
+        assert_eq!(app.lives[&pi.session()].review_sync.unanswered(), 2);
+    });
+    pump(&app, cx, |app| {
+        app.lives[&pi.session()].review_sync.unanswered() == 0
+    });
 }

@@ -1997,6 +1997,7 @@ impl OrbitApp {
             // Its threads are read when `get_state` names the session.
             self.review_sync = parked.review_sync;
             self.send(CommandBody::GetState, "get_state");
+            self.ask_for_review_command();
             self.refresh_context_stats();
             // A warm process already reported capabilities; a cheap refresh
             // keeps a long-parked session's auth/quota current.
