@@ -14,6 +14,7 @@ import {
   SCREEN_ACT_TOOLS,
   SCREEN_OBSERVE_TOOLS,
   DEFAULT_MODE,
+  REVIEW_TOOLS,
   provenAppTools,
   provenReviewTools,
   allowedTools,
@@ -364,7 +365,12 @@ test("case variants of proven app tools are ordinary unknown tools in Plan/Ask",
   }
 });
 
-const REVIEW_TOOLS = ["review_comments", "review_comment", "review_reply", "review_resolve"];
+test("the review list is exactly what the review extension registers", async () => {
+  const { default: activate } = await import("../orbit-review-extension/index.js");
+  const names = [];
+  activate({ on() {}, registerCommand() {}, registerTool: (tool) => names.push(tool.name) });
+  assert.deepEqual([...REVIEW_TOOLS].sort(), names.sort());
+});
 
 test("plan and ask keep the proven review tools and nothing that only looks like them", () => {
   const entry = "/home/u/.orbit-pi/review-extension/index.js";

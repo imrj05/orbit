@@ -1034,12 +1034,15 @@ folds them to answer the agent; both run `fixtures/format.json` and `fixtures/fo
 
 - **No second store.** A thread follows rewind, fork and clone, survives restart, compaction
   and SSH reconnect, and a new session starts with none.
-- **A thread is shown only beside its own code.** The whole quote must match; otherwise it is
-  Outdated, or listed as not in this view.
+- **A thread is shown only beside its own code.** The whole quote must match. It is Outdated only
+  when the diff shows its original lines and they differ; when the diff does not cover them, as
+  SSH diffs and recorded edits may not, it is listed as not in this view. There a moved quote
+  counts only if it is distinctive (12 letters or digits) and occurs once.
 - **The tools run unprompted**, in Plan and Ask too, only when pi reports Orbit's own entry
   point as their source (`ORBIT_REVIEW_EXTENSION`). Outside Full access, a user's Ask or Deny
-  rule still wins. They change no code, and `review_comment` reads files only inside the
-  repository root and runs no process to find it. Subagents do not get the extension.
+  rule still wins, and `review_comment` also obeys the rules on reading its file. They change no
+  code, and `review_comment` reads files only inside the repository root and runs no process to
+  find it. Subagents do not get the extension.
 
 **Rationale:** pi's session is already the truth (hard rule 5), and quotes and the quota bridge
 work this way. A file per repository would let sessions share a review, but needs locking, a
@@ -1049,6 +1052,7 @@ host-side copy for SSH and cleanup, and disagrees with a rewound session.
 - The prompt format is a stored format. Markers are never translated, and a change must still
   read what older sessions hold.
 - A typed message that opens with the exact block shape reads back as comments.
+- A reply whose thread is not in the open session is kept as a draft with a notice, not sent.
 - Sent comments cannot be edited or deleted, only resolved. Threads are not shared between
   sessions, and plain `pi` shows the comments as text with no review tools.
 
@@ -1087,8 +1091,9 @@ Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
   Limits: 20 drafts a message, 50 lines and 4,000 characters a comment. Covered by
   `review_comments::` tests, `app/review_comments_tests.rs` (a scripted pi, up to a full round
   trip and reload), pane tests in `sidepane.rs`, `a11y_tests` and the extension's `node --test`
-  sets, whose fixtures Rust runs too. Not checked: a real pi session with a real model in the
-  app, a real SSH host, Windows, or a real screen reader.
+  sets, whose fixtures Rust runs too. Checked by hand in the app on Linux: real pi 1.11 with a
+  scripted model, and a real SSH host (a local sshd). Not checked: a real model, macOS, Windows,
+  or a real screen reader.
 
 - **New design, phase 1 (D33).** Neutral Orbit and Orbit Light palettes as the default, translucent states and borders in that pair, the new corner, type and shadow scales in every palette, and Inter as the default face. Component and screen work follows in `docs/plans/new-design.md`.
 

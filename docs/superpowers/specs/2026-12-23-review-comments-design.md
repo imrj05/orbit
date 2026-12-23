@@ -231,27 +231,42 @@ components, names and roles for screen readers, focus rings, Reduce Motion.
 Where this differs from the text above, this is what was built.
 
 - **Matching takes the whole quote.** A thread sits on lines only if every
-  quoted line still matches, at its old position as well as anywhere else. A
-  range with one edited line is Outdated. The unmoved position in any copy of a
+  quoted line still matches, even at its original line numbers. A range with one
+  edited line is Outdated. The unmoved position in any copy of a
   file wins over a moved one. A trailing `\r` is ignored, and a quoted line is
   stored and compared cut to 2,000 characters.
 - **Collapsed context.** A thread in it shows under the "unchanged lines" row.
-  Compact diffs, such as some SSH ones, do not keep those lines, so a thread on
-  them can read as Outdated.
+- **Outdated needs proof.** A thread is Outdated only when the diff shows its
+  original lines and they differ. When the diff does not cover them (SSH diffs,
+  a very large or cut diff, recorded edits without line numbers) it is under
+  **Not in this view**, so some threads that are out of date read that way.
+- **Moved lines in part of a file.** When the diff does not hold the whole file,
+  nor the thread's original lines, a match elsewhere counts only if the quote has
+  at least 12 letters or digits and stands there exactly once. Short lines let go
+  of their thread sooner.
 - **A listed file with no rows** (cut from a very large diff) sends its threads
   to **Not in this view**.
 - **The root is found without running git.** `review_comment` walks up to the
-  nearest `.git` and starts no process, and an absolute path outside the root is
-  refused before the disk is touched. With `GIT_DIR` or `core.worktree` setups
-  the root is the folder that holds `.git`.
+  nearest `.git` and starts no process. A path outside the root is refused, and
+  the refused path itself is never touched. With `GIT_DIR` or `core.worktree`
+  setups the root is the folder that holds `.git`; without a `.git` entry it is
+  the working folder.
+- **Rules on reading cover `review_comment`.** It quotes a file, so outside Full
+  access the guard also holds its path against the rules for reads, and the
+  stricter answer wins. With no matching read rule nothing changes.
 - **Resolve waits for the comment to be saved.** It is also disabled, with a
   reason, while a new thread's first comment is not yet in the session, so the
   state cannot land before the comment.
 - **A person's reply reopens a resolved thread.** An agent's reply does not.
 - **Half-written comments are kept.** A field with text becomes a draft when the
   person sends, opens another field, closes the pane or switches session.
-- **An emptied draft counts as removed** on send, close or source change.
-  Escape still restores its text.
+- **An emptied draft counts as removed** whenever the field is left empty: send,
+  another field, close, session switch, or a source without its line. Escape
+  still restores its text.
+- **A reply needs its thread.** After a move in the session tree, or with an old
+  prompt recalled, a reply's thread may not be in this session. Nothing is sent
+  then: the draft and the text stay, and a notice says to remove the reply. While
+  the session's entries are still unread, the reply is sent.
 - **Old-side lines are labelled "old version"**, not "removed", because an
   unchanged line can be commented on from its old side.
 - **Which drafts come back.** A message pi refuses, or one dropped from the
