@@ -1820,6 +1820,7 @@ impl Render for OrbitApp {
                                                                 // Room for two lines before the box grows,
                                                                 // so a short prompt does not resize it.
                                                                 .min_h(theme.ui_px(COMPOSER_INPUT_MIN_H))
+                                                                .children(self.review_drafts_row(composer_theme.for_floating(), cx))
                                                                 .children(self.annotations_row(composer_theme.for_floating(), cx))
                                                                 .children(self.attachments_row(composer_theme.for_floating(), cx))
                                                                 .child(self.composer_field(composer_theme.for_floating(), cx)),
@@ -2507,6 +2508,7 @@ impl OrbitApp {
             || self.is_running()
             || self.attachment_slots_used() > 0
             || !self.annotations.is_empty()
+            || !self.review_drafts.is_empty()
         {
             return None;
         }
@@ -5130,12 +5132,14 @@ impl OrbitApp {
     }
 
     /// Whether the composer holds anything a send would deliver: typed text,
-    /// an image, a file, a collapsed paste, or a quote. The one rule the
-    /// control's enabled state reads, so it can never disagree with `submit_as`.
+    /// an image, a file, a collapsed paste, a quote, or a review draft. The one
+    /// rule the control's enabled state reads, so it can never disagree with
+    /// `submit_as`.
     pub(super) fn send_has_payload(&self, cx: &Context<Self>) -> bool {
         !self.input.read(cx).text().trim().is_empty()
             || self.attachment_slots_used() > 0
             || !self.annotations.is_empty()
+            || !self.review_drafts.is_empty()
     }
 
     /// How many messages are waiting behind the live turn — a quiet count of

@@ -158,6 +158,46 @@ fn a_chat_reads_as_messages_with_headings_and_named_controls(cx: &mut gpui::Test
     assert!(broken.is_empty(), "{broken:#?}");
 }
 
+#[gpui::test]
+fn review_drafts_are_named_rows_with_a_button_that_can_be_pressed(cx: &mut gpui::TestAppContext) {
+    use super::review_comments_ui::{DraftKind, ReviewDraft};
+    use crate::review_comments::{Anchor, Side};
+
+    let (app, cx) = app(cx);
+    app.update(cx, |app, cx| {
+        for dependency in &mut app.deps {
+            dependency.installed = true;
+        }
+        let comment = ReviewDraft {
+            id: "r7k2mq4".into(),
+            kind: DraftKind::Comment(Anchor {
+                path: "src/move.rs".into(),
+                side: Side::New,
+                start: 10,
+                end: 11,
+                quote: vec!["a".into(), "b".into()],
+            }),
+            body: "This races.\nLock it.".into(),
+        };
+        let reply = ReviewDraft {
+            id: "reply-r3f9aa1".into(),
+            kind: DraftKind::Reply {
+                thread: "r3f9aa1".into(),
+            },
+            body: "Still flickers.".into(),
+        };
+        assert!(app.save_review_draft(comment, cx));
+        assert!(app.save_review_draft(reply, cx));
+    });
+    let tree = Tree::of(cx);
+    tree.find("Group", "Review comments to send: 2");
+    tree.find("Group", "src/move.rs:10–11 This races. Lock it.");
+    tree.find("Group", "Reply: Still flickers.");
+    tree.find("Button", "Remove comment");
+    let broken = tree.broken_controls();
+    assert!(broken.is_empty(), "{broken:#?}");
+}
+
 /// The row and the card inside it are two elements; a press lands on the card.
 #[gpui::test]
 fn a_screen_reader_opens_a_chat_from_the_sidebar(cx: &mut gpui::TestAppContext) {

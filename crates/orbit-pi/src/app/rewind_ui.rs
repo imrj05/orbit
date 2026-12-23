@@ -477,6 +477,7 @@ impl OrbitApp {
                 && self.files.is_empty()
                 && self.pasted_texts.is_empty()
                 && self.annotations.is_empty()
+                && self.review_drafts.is_empty()
         };
 
         self.execution = SessionExecution::default();

@@ -264,6 +264,7 @@ impl OrbitApp {
             files: std::mem::take(&mut self.files),
             pasted_texts: std::mem::take(&mut self.pasted_texts),
             annotations: std::mem::take(&mut self.annotations),
+            review_drafts: std::mem::take(&mut self.review_drafts),
         };
         let draft = (!draft.is_empty()).then_some(draft);
         match self
@@ -298,6 +299,7 @@ impl OrbitApp {
                 self.files = draft.files;
                 self.pasted_texts = draft.pasted_texts;
                 self.annotations = draft.annotations;
+                self.review_drafts = draft.review_drafts;
                 self.input
                     .update(cx, |input, cx| input.set_text(draft.text, cx));
             }
@@ -306,6 +308,7 @@ impl OrbitApp {
                 self.files.clear();
                 self.pasted_texts.clear();
                 self.annotations.clear();
+                self.review_drafts.clear();
                 self.input.update(cx, |input, cx| input.clear(cx));
             }
         }

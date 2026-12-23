@@ -71,6 +71,7 @@ use crate::ui::prelude::{
     anchored_popover_at, disclosure_chevron, file_badge, file_glyph, file_icon_tile,
     icon_button_frame, nerd_font_family, picker_entry, TipExt, BUTTON_GROUP,
 };
+use crate::ui::style::control::TextTipExt;
 use crate::ui::style::surface::{inspector_inner_radius, SurfaceExt};
 use crate::ui::banner::{Banner, BannerTone};
 
@@ -3231,9 +3232,10 @@ fn render_user_bubble(message: &ChatMessage, paint: &RowPaint, cx: &gpui::App) -
     // tray uses — while the typed prose stays prose. The split is read back
     // from the text itself, so a session reloaded from pi shows exactly what
     // the live send showed.
-    // Quotes lead the prompt (issue #187); read them off first, so the file
-    // block is still the tail of what remains.
-    let (quotes, after_quotes) = crate::annotation::split(&text);
+    // Review comments lead the prompt, then quotes (issue #187); read them off
+    // first, so the file block is still the tail of what remains.
+    let (reviews, after_reviews) = crate::review_comments::format::split(&text);
+    let (quotes, after_quotes) = crate::annotation::split(after_reviews);
     let (body, attached) = match OrbitApp::split_attached_files(after_quotes) {
         Some((body, paths)) => (body, paths),
         None => (after_quotes, Vec::new()),
@@ -3245,6 +3247,12 @@ fn render_user_bubble(message: &ChatMessage, paint: &RowPaint, cx: &gpui::App) -
         .flex_col()
         .items_end()
         .gap(DynamicSpacing::Base04.px(&theme))
+        .children(
+            reviews
+                .iter()
+                .enumerate()
+                .map(|(block_ix, block)| user_review_card(block, ix, block_ix, theme)),
+        )
         // The passages this message quoted, oldest first, above what was typed.
         .children(
             quotes
@@ -3294,8 +3302,9 @@ fn render_user_bubble(message: &ChatMessage, paint: &RowPaint, cx: &gpui::App) -
         })
         .when(!body.trim().is_empty(), |column| {
             column.child(
-                user_message_bubble(body, theme, Some(paint.table_breakout.column_width)).child(
-                    render_prose(
+                user_message_bubble(body, theme, Some(paint.table_breakout.column_width))
+                    .debug_selector(move || format!("user-bubble-{ix}"))
+                    .child(render_prose(
                         body,
                         LineBreaks::Typed,
                         ix,
@@ -3307,8 +3316,7 @@ fn render_user_bubble(message: &ChatMessage, paint: &RowPaint, cx: &gpui::App) -
                         true,
                         paint.scroller.clone(),
                         None,
-                    ),
-                ),
+                    )),
             )
         })
         // The files the prompt referenced, in the order they were folded.
@@ -3347,6 +3355,96 @@ fn render_user_bubble(message: &ChatMessage, paint: &RowPaint, cx: &gpui::App) -
             None,
             None,
         ))
+}
+
+/// One review comment or reply a sent message carried: where it is, the code it
+/// is about (clamped), and what the person wrote. A filled card without a blur
+/// of its own: one message can carry twenty.
+fn user_review_card(
+    block: &crate::review_comments::Block,
+    ix: usize,
+    block_ix: usize,
+    theme: Theme,
+) -> AnyElement {
+    use crate::review_comments::Block;
+
+    /// Lines of code on show.
+    const CODE_LINES: usize = 4;
+
+    let (anchor, body) = match block {
+        Block::Comment { anchor, body, .. } => (Some(anchor), body),
+        Block::Reply { body, .. } => (None, body),
+    };
+    // The lines stay in view however long the path is.
+    let (place, lines) = match anchor {
+        Some(anchor) => (anchor.path.clone(), format!(":{}", anchor.lines_label())),
+        None => (tr!("transcript.review_reply"), String::new()),
+    };
+    div()
+        .debug_selector(move || format!("user-review-{ix}-{block_ix}"))
+        .max_w(px(USER_BUBBLE_MAX_WIDTH))
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(DynamicSpacing::Base06.px(&theme))
+        .px(DynamicSpacing::Base12.px(&theme))
+        .py(DynamicSpacing::Base08.px(&theme))
+        .rounded(panel::RADIUS.px(&theme))
+        .border_1()
+        .border_color(theme.hairline())
+        .bg(theme.card_fill(theme.surface_elevated))
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base04.px(&theme))
+                .text_size(TextSize::Small.px(&theme))
+                .text_color(theme.text_muted)
+                .child(crate::ui::prelude::icon(
+                    "icons/chat.svg",
+                    IconSize::XSmall.px(&theme),
+                    theme.text_muted,
+                ))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .text_tip(format!("{place}{lines}"))
+                        .child(div().min_w_0().truncate().child(place))
+                        .child(div().flex_none().child(lines)),
+                ),
+        )
+        .children(anchor.map(|anchor| {
+            // `line_clamp` counts wrapped rows only, each line on its own, so
+            // the lines are cut here and none of them wraps.
+            let more = anchor.quote.len() > CODE_LINES;
+            let shown = anchor.quote.iter().take(CODE_LINES).enumerate();
+            div()
+                .debug_selector(move || format!("user-review-code-{ix}-{block_ix}"))
+                .min_w_0()
+                .border_l_2()
+                .border_color(theme.text_muted)
+                .pl(DynamicSpacing::Base12.px(&theme))
+                .font_family(theme::code_font_family())
+                .text_size(TextSize::Small.px(&theme))
+                .text_color(theme.text_secondary)
+                .children(shown.map(|(line_ix, line)| {
+                    let cut = more && line_ix + 1 == CODE_LINES;
+                    div()
+                        .truncate()
+                        .child(format!("{line}{}", if cut { "…" } else { "" }))
+                }))
+        }))
+        .child(
+            div()
+                .min_w_0()
+                .text_size(TextSize::Reading.px(&theme))
+                .text_color(theme.text_primary)
+                .whitespace_normal()
+                .child(body.clone()),
+        )
+        .into_any_element()
 }
 
 /// One quote a sent message carried: a small "Quoted" label, the passage in
@@ -20175,5 +20273,113 @@ mod tests {
             group_open(cx, AgentCallDisplay::Collapsed, false, true, true),
             "an explicitly opened group stays open under always collapsed"
         );
+    }
+
+    /// A sent review reads back from the prompt text alone: a card per comment
+    /// and reply, and only the typed words in the bubble.
+    #[gpui::test]
+    fn a_sent_review_message_draws_comment_cards_and_the_typed_text(cx: &mut gpui::TestAppContext) {
+        use crate::review_comments::{format, Anchor, Block as Review, Side};
+
+        struct SentView {
+            messages: Rc<RefCell<Vec<ChatMessage>>>,
+            state: TextSelectionState,
+            scroller: MessageScrollerState,
+        }
+        impl gpui::Render for SentView {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let view = test_view(
+                    self.state.clone(),
+                    self.messages.clone(),
+                    self.scroller.clone(),
+                );
+                render_transcript(view, cx)
+            }
+        }
+
+        let comment = |thread: &str, start: u32, end: u32, body: &str| Review::Comment {
+            thread: thread.to_string(),
+            anchor: Anchor {
+                path: "src/move.rs".to_string(),
+                side: Side::New,
+                start,
+                end,
+                // An empty line still takes its row.
+                quote: (start..=end)
+                    .map(|line| match line % 10 {
+                        2 => String::new(),
+                        _ => format!("{line} {}", "a long line ".repeat(40)),
+                    })
+                    .collect(),
+            },
+            body: body.to_string(),
+        };
+        let message = format::fold(
+            "> a passage\n\nFix these.",
+            &[
+                comment("r7k2mq4", 1, 4, "This races.\n\nIt needs the lock."),
+                comment("r7k2mq5", 10, 59, "All of this."),
+                Review::Reply {
+                    thread: "r3f9aa1".to_string(),
+                    body: "Still flickers.".to_string(),
+                },
+            ],
+        );
+        cx.update(|cx| cx.set_global(theme::Theme::for_id(theme::ThemeId::Orbit)));
+        let messages = vec![ChatMessage::from_value(
+            &serde_json::json!({"role": "user", "content": message}),
+        )
+        .expect("a user message")];
+        let (_, cx) = cx.add_window_view(|_, _| SentView {
+            messages: Rc::new(RefCell::new(messages)),
+            state: Rc::new(RefCell::new(TextSelection::new())),
+            scroller: MessageScrollerState::new(1),
+        });
+        cx.simulate_resize(gpui::size(px(900.), px(1200.)));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let top = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is drawn"))
+                .origin
+                .y
+        };
+        let order = [
+            "user-review-0-0",
+            "user-review-0-1",
+            "user-review-0-2",
+            "user-quote-0-0",
+            "user-bubble-0",
+        ]
+        .map(|selector| top(selector, cx));
+        assert!(order.is_sorted(), "comments, quote, typed text: {order:?}");
+        assert!(cx.debug_bounds("user-review-0-3").is_none());
+
+        // Fifty lines of code take the room of four; a reply has none.
+        let four = cx.debug_bounds("user-review-code-0-0").expect("code");
+        let fifty = cx.debug_bounds("user-review-code-0-1").expect("code");
+        assert_eq!(four.size.height, fifty.size.height);
+        let row = four.size.height / 4.;
+        assert!(row > px(10.) && row < px(30.), "no line wraps: {four:?}");
+        let card = cx.debug_bounds("user-review-0-0").expect("card");
+        assert!(four.right() <= card.right(), "{four:?} stays inside {card:?}");
+        assert!(cx.debug_bounds("user-review-code-0-2").is_none());
+
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+        for text in [
+            "src/move.rs",
+            ":1–4",
+            ":10–59",
+            "It needs the lock.",
+            "Still flickers.",
+            "Fix these.",
+        ] {
+            assert!(tree.contains(text), "{text:?} is on screen");
+        }
+        for marker in ["[review", "Review comments. Answer"] {
+            assert!(!tree.contains(marker), "{marker:?} is not");
+        }
     }
 }

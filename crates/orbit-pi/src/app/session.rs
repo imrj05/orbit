@@ -318,6 +318,9 @@ impl OrbitApp {
             self.current_workspace.as_deref()
         };
         let text = Self::fold_attached_files(&text, &files, fold_cwd);
+        // Review comments lead everything else. They are only read here and
+        // cleared once the message is written, so no refusal can lose them.
+        let text = self.fold_review_drafts(&text);
         if text.trim().is_empty() {
             // Nothing to send. A file on its own would have folded into its
             // mention above, so the tray was empty too — put it back anyway,
@@ -346,6 +349,7 @@ impl OrbitApp {
             cx.notify();
             return;
         };
+        self.review_drafts.clear();
         // A sent task is now a session, even if pi has yet to report its file.
         self.composer_is_new_task = false;
         // Sent, so the prompt joins the ↑/↓ recall log.
@@ -1485,6 +1489,7 @@ impl OrbitApp {
                 || !self.files.is_empty()
                 || !self.pasted_texts.is_empty()
                 || !self.annotations.is_empty()
+                || !self.review_drafts.is_empty()
                 || !input.pasted_files.is_empty()
                 || input.has_pasted_images()
                 || input.has_pasted_texts()

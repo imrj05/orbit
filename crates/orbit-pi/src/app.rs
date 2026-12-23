@@ -1214,6 +1214,9 @@ pub struct OrbitApp {
     /// Transcript passages quoted into the composer, oldest first; each leads
     /// the prompt as a `>` block with its optional comment (issue #187).
     annotations: Vec<annotations::Annotation>,
+    /// Review comments and replies waiting to go out, oldest first; they lead
+    /// the prompt, ahead of the quotes.
+    review_drafts: Vec<review_comments_ui::ReviewDraft>,
     /// Unsent composer drafts, keyed by session file. Saved when a session is
     /// parked, restored when it is re-opened — switching sessions never
     /// carries one task's half-written prompt into another.
@@ -1974,6 +1977,7 @@ struct ComposerDraft {
     files: Vec<AttachedFile>,
     pasted_texts: Vec<PastedText>,
     annotations: Vec<annotations::Annotation>,
+    review_drafts: Vec<review_comments_ui::ReviewDraft>,
 }
 
 impl ComposerDraft {
@@ -1983,6 +1987,7 @@ impl ComposerDraft {
             && self.files.is_empty()
             && self.pasted_texts.is_empty()
             && self.annotations.is_empty()
+            && self.review_drafts.is_empty()
     }
 }
 
@@ -3239,6 +3244,7 @@ impl OrbitApp {
             files: Vec::new(),
             pasted_texts: Vec::new(),
             annotations: Vec::new(),
+            review_drafts: Vec::new(),
             drafts: HashMap::new(),
             new_task_draft: None,
             composer_is_new_task: true,
@@ -5417,6 +5423,7 @@ mod server_clone_ui;
 mod ssh_auth_ui;
 use remote_ui::{remote_unavailable, TaskPlace};
 mod retention_ui;
+pub(crate) mod review_comments_ui;
 mod rewind_ui;
 mod runtime;
 mod search;
@@ -5507,6 +5514,8 @@ mod remote_branch_chip_tests;
 mod remote_sessions_ui_tests;
 #[cfg(test)]
 mod remote_ui_tests;
+#[cfg(test)]
+mod review_comments_tests;
 #[cfg(test)]
 mod rewind_tests;
 #[cfg(all(test, target_os = "macos"))]
