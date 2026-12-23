@@ -627,13 +627,14 @@ fn the_row_in_use_scrolls_into_view(cx: &mut gpui::TestAppContext) {
     assert!(shows("review-draft-r000007", cx), "the newest is in view");
     assert!(!shows("review-draft-r000000", cx));
 
-    // From the message box, Shift+Tab walks back up through the buttons.
+    // From the message box, Shift+Tab walks back up through both controls of
+    // each row, to the first row's button.
     cx.update(|window, cx| {
         window.activate_window();
         app.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
     });
     cx.run_until_parked();
-    for _ in 0..8 {
+    for _ in 0..15 {
         cx.update(|window, cx| window.focus_prev(cx));
         cx.run_until_parked();
     }
@@ -1573,4 +1574,175 @@ fn a_parked_session_keeps_no_answered_requests(cx: &mut gpui::TestAppContext) {
     pump(&app, cx, |app| {
         app.lives[&pi.session()].review_sync.unanswered() == 0
     });
+}
+
+// ── a comment still open in the Review pane ────────────────────────────────
+
+fn write_comment(app: &mut OrbitApp, text: &str, window: &mut Window, cx: &mut Context<OrbitApp>) {
+    app.sidepane
+        .update(cx, |pane, cx| pane.write_test_comment(text, window, cx));
+}
+
+fn bodies(drafts: &[ReviewDraft]) -> Vec<&str> {
+    drafts.iter().map(|draft| draft.body.as_str()).collect()
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn an_open_field_is_saved_as_a_draft_on_send(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let fake = super::annotation_tests::RecordingPi::start();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.adopt_client(fake.client());
+            app.current_workspace = Some(fake.dir.path().to_path_buf());
+            write_comment(app, "half-written", window, cx);
+            app.submit_as("Fix it.".into(), SendMode::FollowUp, cx);
+            assert!(!app.sidepane.read(cx).has_open_field());
+            assert!(app.review_drafts.is_empty(), "sent");
+        });
+    });
+    let message = fake.prompt_message();
+    let (comments, text) = read(&message);
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].1, "half-written");
+    assert_eq!(text, "Fix it.");
+}
+
+/// Nothing goes out without the comment the person can still see open.
+#[cfg(unix)]
+#[gpui::test]
+fn an_open_field_over_a_limit_holds_the_send(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let fake = super::annotation_tests::RecordingPi::start();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.adopt_client(fake.client());
+            write_comment(app, &"x".repeat(MAX_BODY_CHARS + 1), window, cx);
+            let toasts = app.toasts.len();
+            app.submit_as("Fix it.".into(), SendMode::FollowUp, cx);
+            assert!(!app.is_running());
+            assert!(app.sidepane.read(cx).has_open_field());
+            assert_eq!(app.toasts.len(), toasts + 1);
+            assert!(app.sidepane.read(cx).is_open(), "in sight");
+            // Closing Review does not lose it, and a later page does not ask.
+            app.close_review(cx);
+            assert!(app.sidepane.read(cx).has_open_field());
+        });
+    });
+    app.update(cx, |app, cx| {
+        let toasts = app.toasts.len();
+        app.open_session_details(cx);
+        assert_eq!(app.toasts.len(), toasts);
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn an_open_field_is_saved_as_a_draft_on_session_switch(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let first = open_thread(&app, cx);
+    let second = ReviewPi::start();
+    // Past the limits too: there is nowhere else to keep it.
+    for text in ["half-written".to_string(), "x".repeat(MAX_BODY_CHARS + 1)] {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                write_comment(app, &text, window, cx);
+                app.on_open_session(second.listed(), cx);
+            });
+        });
+        app.update(cx, |app, cx| {
+            assert!(!app.sidepane.read(cx).has_open_field());
+            assert!(app.review_drafts.is_empty(), "the new session has none of it");
+            let left = &app.drafts[&first.session()].review_drafts;
+            assert_eq!(bodies(left), [&text]);
+            app.drafts.clear();
+            app.current_session_path = Some(first.session());
+        });
+    }
+}
+
+/// New Task closes the pane before it swaps the composer's drafts.
+#[cfg(unix)]
+#[gpui::test]
+fn an_open_field_stays_with_the_session_a_new_task_leaves(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    let pi = open_thread(&app, cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            write_comment(app, "half-written", window, cx);
+            app.on_new_session_in_workspace(pi.dir.path().to_path_buf(), window, cx);
+        });
+    });
+    app.update(cx, |app, _| {
+        assert!(app.review_drafts.is_empty());
+        let left = &app.drafts[&pi.session()].review_drafts;
+        assert_eq!(bodies(left), ["half-written"]);
+    });
+}
+
+#[gpui::test]
+fn an_open_field_is_saved_as_a_draft_when_the_pane_closes(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    type Close = fn(&mut OrbitApp, &mut Context<OrbitApp>);
+    let ways: [(&str, Close); 3] = [
+        ("its own button", |app, cx| {
+            app.sidepane.update(cx, |pane, cx| pane.close(cx))
+        }),
+        ("the top bar", |app, cx| app.toggle_side_pane(cx)),
+        ("another dock", |app, cx| app.open_session_details(cx)),
+    ];
+    for (way, close) in ways {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                write_comment(app, way, window, cx);
+                close(app, cx);
+            });
+        });
+        app.update(cx, |app, cx| {
+            assert!(!app.sidepane.read(cx).is_open(), "{way}");
+            assert!(!app.sidepane.read(cx).has_open_field(), "{way}");
+            assert_eq!(bodies(&app.review_drafts), [way]);
+            app.review_drafts.clear();
+            // An empty field leaves nothing.
+        });
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                write_comment(app, " ", window, cx);
+                close(app, cx);
+            });
+        });
+        app.update(cx, |app, _| assert!(app.review_drafts.is_empty(), "{way}"));
+    }
+}
+
+#[gpui::test]
+fn the_pane_follows_the_drafts_and_its_requests_reach_them(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    app.update(cx, |app, cx| save_comments(app, 2, cx));
+    let shown = |app: &OrbitApp, cx: &App| app.sidepane.read(cx).review_threads().drafts.len();
+    app.update(cx, |app, cx| {
+        assert_eq!(shown(app, cx), 2);
+        app.sidepane.update(cx, |_, cx| {
+            cx.emit(crate::sidepane::ReviewCommentEvent::Remove("r000000".into()));
+        });
+    });
+    app.update(cx, |app, cx| {
+        assert_eq!(ids(app), ["r000001"]);
+        assert_eq!(shown(app, cx), 1);
+        // A session of its own has its own drafts.
+        app.restore_composer_draft(Some(Path::new("/tmp/orbit-review-d.jsonl")), cx);
+    });
+    app.update(cx, |app, cx| assert_eq!(shown(app, cx), 0));
+}
+
+#[gpui::test]
+fn a_draft_row_opens_review(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = window_app(cx);
+    show_composer(&app, cx);
+    app.update(cx, |app, cx| save_comments(app, 1, cx));
+    cx.run_until_parked();
+    let row = cx.debug_bounds("review-draft-show-r000000").expect("the row");
+    cx.simulate_click(row.center(), gpui::Modifiers::default());
+    app.update(cx, |app, cx| assert!(app.sidepane.read(cx).is_open()));
 }

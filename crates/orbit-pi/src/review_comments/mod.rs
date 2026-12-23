@@ -2,7 +2,6 @@
 
 pub(crate) mod format;
 pub(crate) mod log;
-#[allow(dead_code)] // Read by the Review pane.
 pub(crate) mod place;
 
 use std::hash::{BuildHasher, RandomState};

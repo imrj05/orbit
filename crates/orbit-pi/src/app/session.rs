@@ -289,6 +289,12 @@ impl OrbitApp {
         if self.rewind_transition_pending(cx) {
             return;
         }
+        // A comment still open in Review goes along. One over a limit does not,
+        // so nothing is sent without it, and it is brought back in sight.
+        if !self.keep_open_comment(cx) {
+            self.open_review(cx);
+            return;
+        }
         // A manual send supersedes a regenerate still waiting for its branch
         // reload; otherwise the queued prompt would follow this one.
         self.pending_regenerate = None;
@@ -1441,7 +1447,7 @@ impl OrbitApp {
         if self.active_viewer().read(cx).is_open() {
             self.close_files(cx);
         }
-        self.sidepane.update(cx, |pane, cx| pane.close(cx));
+        self.close_review(cx);
         self.project_panel.update(cx, |panel, cx| panel.close(cx));
         self.terminal_panel.update(cx, |panel, cx| panel.close(cx));
         self.sync_terminal_active(cx);
@@ -1503,6 +1509,7 @@ impl OrbitApp {
                 || !self.pasted_texts.is_empty()
                 || !self.annotations.is_empty()
                 || !self.review_drafts.is_empty()
+                || self.sidepane.read(cx).open_draft(cx).is_some()
                 || !input.pasted_files.is_empty()
                 || input.has_pasted_images()
                 || input.has_pasted_texts()
@@ -2152,7 +2159,7 @@ impl OrbitApp {
         // The quota popover floats over the dock; do not leave it hanging.
         self.quota_popup_open = false;
         // One right dock at a time.
-        self.sidepane.update(cx, |pane, cx| pane.close(cx));
+        self.close_review(cx);
         if self.project_panel.read(cx).is_open() {
             self.project_panel.update(cx, |panel, cx| panel.close(cx));
         }
@@ -2373,7 +2380,7 @@ impl OrbitApp {
         // Review owns the right dock and would otherwise show beside the Git
         // page; opening Git replaces it. Opening Review closes Git in turn
         // (see `close_git_for_review`).
-        self.sidepane.update(cx, |pane, cx| pane.close(cx));
+        self.close_review(cx);
         self.git_panel.update(cx, |panel, cx| panel.show(cx));
         if self.remote.is_some() {
             self.refresh_remote_git(cx);
@@ -4020,7 +4027,7 @@ impl OrbitApp {
 
     /// Close whichever right dock is open.
     pub(super) fn close_right_dock(&mut self, cx: &mut Context<Self>) {
-        self.sidepane.update(cx, |pane, cx| pane.close(cx));
+        self.close_review(cx);
         self.project_panel.update(cx, |panel, cx| panel.close(cx));
         self.session_details_open = false;
         self.subagent_dock_open = false;
@@ -4076,7 +4083,9 @@ impl OrbitApp {
     pub(super) fn toggle_side_pane(&mut self, cx: &mut Context<Self>) {
         self.sync_review_target(cx);
         let pane_open = self.sidepane.read(cx).is_open();
-        if !pane_open {
+        if pane_open {
+            self.keep_open_comment(cx);
+        } else {
             // Opening Review replaces the Git page, which shares the window.
             self.close_git_for_review(cx);
             // One right dock at a time.
@@ -4203,7 +4212,7 @@ impl OrbitApp {
         if opening {
             // The Explorer and the Review pane are mutually exclusive right
             // docks: opening the tree closes Review — and the session details.
-            self.sidepane.update(cx, |pane, cx| pane.close(cx));
+            self.close_review(cx);
             self.session_details_open = false;
             self.subagent_dock_open = false;
             self.computer_enlarged = false;

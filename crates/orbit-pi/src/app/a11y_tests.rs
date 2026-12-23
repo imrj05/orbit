@@ -207,6 +207,48 @@ fn review_drafts_are_named_rows_with_a_button_that_can_be_pressed(cx: &mut gpui:
     assert!(broken.is_empty(), "{broken:#?}");
 }
 
+#[gpui::test]
+fn commenting_in_review_is_named(cx: &mut gpui::TestAppContext) {
+    use super::review_comments_ui::{DraftKind, ReviewDraft};
+    use crate::review_comments::{Anchor, Side};
+
+    let (app, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            for dependency in &mut app.deps {
+                dependency.installed = true;
+            }
+            let comment = ReviewDraft {
+                id: "r7k2mq4".into(),
+                kind: DraftKind::Comment(Anchor {
+                    path: "src/lib.rs".into(),
+                    side: Side::New,
+                    start: 1,
+                    end: 1,
+                    quote: vec!["one".into()],
+                }),
+                body: "This races.".into(),
+            };
+            assert!(app.save_review_draft(comment, cx));
+            app.sidepane
+                .update(cx, |pane, cx| pane.write_test_comment("half", window, cx));
+        });
+    });
+    cx.run_until_parked();
+    let card = cx.debug_bounds("review-draft-open-r7k2mq4").expect("the card");
+    let line = gpui::point(card.center().x, card.top() - px(20.));
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_move(line, None, gpui::Modifiers::default());
+    let tree = Tree::of(cx);
+    tree.find("Button", "Comment on line 1");
+    tree.find("Button", "Edit comment: Line 1");
+    tree.find("Group", "Line 2");
+    tree.find("Alert", "Not saved. Cancel again to discard this comment.");
+    let broken = tree.broken_controls();
+    assert!(broken.is_empty(), "{broken:#?}");
+}
+
 /// The row and the card inside it are two elements; a press lands on the card.
 #[gpui::test]
 fn a_screen_reader_opens_a_chat_from_the_sidebar(cx: &mut gpui::TestAppContext) {

@@ -680,6 +680,41 @@ pub(crate) fn normalize_review_path(path: &str, workspace: Option<&Path>) -> Opt
     Some(path)
 }
 
+/// A recorded call's path as Git names it, below the repository root. `prefix`
+/// is the workspace's folder below that root (`git::repo_prefix`). A file
+/// outside the repository keeps its full path.
+pub(crate) fn repository_path(path: &str, workspace: &Path, prefix: &str) -> String {
+    let path = path.replace('\\', "/");
+    let workspace = workspace.to_string_lossy().replace('\\', "/");
+    let workspace = workspace.trim_end_matches('/');
+    let absolute = path.starts_with(['/', '~']) || path.as_bytes().get(1) == Some(&b':');
+    let full = if absolute {
+        path
+    } else {
+        format!("{workspace}/{path}")
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in full.split('/') {
+        match part {
+            "." => {}
+            ".." if parts.len() > 1 => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    let full = parts.join("/");
+    if let Some(rest) = strip_workspace_prefix(&full, &format!("{workspace}/")) {
+        return format!("{prefix}{rest}");
+    }
+    let root = workspace.strip_suffix(prefix.trim_end_matches('/'));
+    root.and_then(|root| {
+        let root = format!("{}/", root.trim_end_matches('/'));
+        strip_workspace_prefix(&full, &root)
+    })
+    .unwrap_or(full)
+}
+
 /// `prefix` includes the trailing slash. Windows drive letters compare
 /// case-insensitively; other platforms keep a byte prefix.
 fn strip_workspace_prefix(path: &str, prefix: &str) -> Option<String> {
@@ -1024,6 +1059,21 @@ mod tests {
         assert!(normalize_review_path("a\"b.rs", None).is_none());
         assert!(normalize_review_path("a\nb.rs", None).is_none());
         assert!(normalize_review_path("dir b/file.rs", None).is_none());
+    }
+
+    #[test]
+    fn a_recorded_path_reads_from_the_repository_root() {
+        let path = |raw, prefix| repository_path(raw, Path::new("/repo/apps/web"), prefix);
+        assert_eq!(path("src/a.rs", "apps/web/"), "apps/web/src/a.rs");
+        assert_eq!(path("./src/a.rs", "apps/web/"), "apps/web/src/a.rs");
+        assert_eq!(path("/repo/apps/web/a.rs", "apps/web/"), "apps/web/a.rs");
+        assert_eq!(path("../lib/b.rs", "apps/web/"), "apps/lib/b.rs");
+        assert_eq!(path("/repo/lib/b.rs", "apps/web/"), "lib/b.rs");
+        // The workspace is the root, or there is no repository.
+        assert_eq!(path("src/a.rs", ""), "src/a.rs");
+        // Outside the repository there is no shorter name.
+        assert_eq!(path("/etc/hosts", "apps/web/"), "/etc/hosts");
+        assert_eq!(path("../../../x.rs", "apps/web/"), "/x.rs");
     }
 
     #[cfg(windows)]

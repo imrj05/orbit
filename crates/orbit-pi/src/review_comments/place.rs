@@ -12,8 +12,10 @@ pub(crate) struct Placement {
     /// Snapshot line index to the anchors on that row.
     pub at: HashMap<usize, Vec<usize>>,
     /// File index to the anchors whose lines are no longer there.
+    #[allow(dead_code)] // Read once the pane lists Outdated threads.
     pub outdated: HashMap<usize, Vec<usize>>,
     /// Anchors on files this view does not list.
+    #[allow(dead_code)] // Read once the pane lists threads that are not in view.
     pub elsewhere: Vec<usize>,
 }
 
@@ -82,18 +84,15 @@ pub(crate) fn place(snapshot: &review::Snapshot, anchors: &[&Anchor]) -> Placeme
     placement
 }
 
-/// The anchor for rows `from..=to`, or why there is none. The side is that of
-/// row `from`, where the drag began; `to` may be above it.
+/// The anchor for `side` of rows `from..=to`, or why there is none. The drag
+/// began on `from`; `to` may be above it.
 pub(crate) fn anchor_for(
     snapshot: &review::Snapshot,
     from: usize,
     to: usize,
+    side: Side,
 ) -> Result<Anchor, AnchorError> {
     let first = snapshot.lines.get(from).ok_or(AnchorError::NoLine)?;
-    let side = match first.kind {
-        LineKind::Deletion => Side::Old,
-        _ => Side::New,
-    };
     let number_of = |line: &review::Line| match side {
         Side::Old => line.old_line,
         Side::New => line.new_line,
@@ -217,6 +216,16 @@ mod tests {
     use crate::review::{
         parse_collected, parse_sections, ExpansionDirection, SectionInput, Snapshot, Source,
     };
+
+    /// The anchor on the side row `from` is on in the unified diff.
+    fn anchor_for(snapshot: &Snapshot, from: usize, to: usize) -> Result<Anchor, AnchorError> {
+        let removed = matches!(
+            snapshot.lines.get(from),
+            Some(line) if matches!(line.kind, LineKind::Deletion)
+        );
+        let side = if removed { Side::Old } else { Side::New };
+        super::anchor_for(snapshot, from, to, side)
+    }
 
     /// A patch of one hunk in `path`; each row starts with its diff marker.
     fn patch(path: &str, old_start: u32, new_start: u32, rows: &[&str]) -> String {
@@ -564,6 +573,21 @@ mod tests {
         let up = anchor_for(&snapshot, c, b).unwrap();
         assert_eq!(up.path, "src/other.rs");
         assert_eq!(up.quote, ["c"]);
+    }
+
+    #[test]
+    fn an_unchanged_line_can_be_anchored_on_its_old_side() {
+        let snapshot = snapshot(&patch("src/lib.rs", 4, 9, &[" a", "+new", " b"]));
+        let (a, b) = (row(&snapshot, "a"), row(&snapshot, "b"));
+        assert_eq!(
+            super::anchor_for(&snapshot, a, b, Side::Old),
+            Ok(anchor(Side::Old, 4, &["a", "b"]))
+        );
+        let added = row(&snapshot, "new");
+        assert_eq!(
+            super::anchor_for(&snapshot, added, added, Side::Old),
+            Err(AnchorError::NoLine)
+        );
     }
 
     #[test]

@@ -466,7 +466,9 @@ actions!(
 // Review-pane tree navigation (bound to the `ReviewDiffTree` context on the
 // pane's tree column). Rows move with the arrows; `n`/`p` jump files, `]`/`[`
 // jump hunks in the diff, `e`/`c` expand or collapse every file, and Escape
-// hands focus back to the composer.
+// hands focus back to the composer. `m` puts a cursor on the diff's lines: the
+// arrows then move it (with Shift, extend it), Enter comments, Escape leaves it.
+// `t` steps through the open comment threads.
 actions!(
     review_keys,
     [
@@ -479,8 +481,22 @@ actions!(
         ReviewHunkPrev,
         ReviewExpandAll,
         ReviewCollapseAll,
+        ReviewComment,
+        ReviewExtendNext,
+        ReviewExtendPrev,
+        ReviewThreadNext,
+        ReviewThreadPrev,
         ReviewClose
     ]
+);
+
+// A review comment's text field in the diff (bound to the `ReviewCommentField`
+// context on the field, which also carries `Composer`). It takes several lines:
+// Enter breaks the line, the primary modifier + Enter saves, Escape closes the
+// field, warning first when that would lose text.
+actions!(
+    review_comment_keys,
+    [ReviewCommentSave, ReviewCommentCancel]
 );
 
 // Focus traversal: Tab / Shift-Tab walk the focusable surfaces. Contexts
@@ -755,6 +771,10 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", AnnotationCommentConfirm, Some("AnnotationComment")),
         KeyBinding::new("escape", AnnotationCommentCancel, Some("AnnotationComment")),
         KeyBinding::new("backspace", AnnotationCommentBackspace, Some("AnnotationComment")),
+        // A review comment's field: several lines, like the commit message.
+        KeyBinding::new("enter", Newline, Some("ReviewCommentField")),
+        key_binding(cx, "secondary-enter", ReviewCommentSave, Some("ReviewCommentField")),
+        KeyBinding::new("escape", ReviewCommentCancel, Some("ReviewCommentField")),
         // Git commit message. The field carries `Composer GitCommitMessage`,
         // so caret/clipboard keys stay live; Enter inserts a newline (a commit
         // message is edited, not sent) and the primary modifier + Enter

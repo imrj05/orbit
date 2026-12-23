@@ -686,6 +686,7 @@ impl OrbitApp {
             CommandId::ReviewChanges => {
                 self.open_review(cx);
             }
+            CommandId::ReviewComment => self.comment_on_changes(window, cx),
             CommandId::OpenGit => {
                 self.command_palette = None;
                 self.open_git(cx);
@@ -784,6 +785,10 @@ impl OrbitApp {
             | CommandId::ReviewHunkPrev
             | CommandId::ReviewExpandAll
             | CommandId::ReviewCollapseAll
+            | CommandId::ReviewExtendNext
+            | CommandId::ReviewExtendPrev
+            | CommandId::ReviewThreadNext
+            | CommandId::ReviewThreadPrev
             | CommandId::ReviewClose => {}
         }
     }

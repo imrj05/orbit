@@ -461,6 +461,7 @@ impl OrbitApp {
         self.drain_pasted_files(cx);
         self.drain_pasted_images(cx);
         self.drain_pasted_texts(cx);
+        self.hold_open_comment(cx);
         let can_prefill = if self.current_session_path.is_some() {
             // Drafts belong to the source session, not the new branch. Keep
             // all attachment types with it, then start the fork's composer

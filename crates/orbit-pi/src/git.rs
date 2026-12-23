@@ -58,6 +58,13 @@ pub fn is_repo(cwd: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// The folder `cwd` is below its repository's root, as Git writes it in a
+/// path: `apps/web/`. Empty at the root and outside a repository.
+pub fn repo_prefix(cwd: &Path) -> String {
+    let prefix = run_git_ok(cwd, ["rev-parse", "--show-prefix"]).unwrap_or_default();
+    prefix.trim_end_matches(['\r', '\n']).to_string()
+}
+
 /// Make `cwd` a Git repository (`git init`). The initial branch name is the
 /// user's own `init.defaultBranch`, so Orbit never picks one for them. An
 /// existing repository is left as it is (`git init` there only reinitializes,
@@ -1604,6 +1611,20 @@ mod tests {
         git_ok(&root, &["config", "user.email", "t@example.com"]);
         git_ok(&root, &["config", "user.name", "T"]);
         root
+    }
+
+    #[test]
+    fn repo_prefix_is_the_folder_below_the_root() {
+        let root = scratch_repo("prefix");
+        let folder = root.join("apps/my web");
+        fs::create_dir_all(&folder).unwrap();
+        assert_eq!(repo_prefix(&root), "");
+        assert_eq!(repo_prefix(&folder), "apps/my web/");
+        fs::remove_dir_all(&root).unwrap();
+
+        let outside = tempfile::tempdir().unwrap();
+        assert_eq!(repo_prefix(outside.path()), "");
+        assert_eq!(repo_prefix(&outside.path().join("missing")), "");
     }
 
     /// Issue #231: Sync names each step, and never waits for Git's own

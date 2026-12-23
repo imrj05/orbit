@@ -481,6 +481,18 @@ impl SplitPairing {
         }
         Self { partner, secondary }
     }
+
+    /// The row that draws line `index` side by side: its own, or that of the
+    /// deletion it is paired with.
+    pub fn drawn_at(&self, index: usize) -> usize {
+        if !self.secondary.get(index).copied().unwrap_or(false) {
+            return index;
+        }
+        (0..index)
+            .rev()
+            .find(|&row| self.partner[row] == Some(index))
+            .unwrap_or(index)
+    }
 }
 
 /// One side-by-side row: the old side's line in the left half, the new
@@ -627,6 +639,8 @@ mod tests {
             pairing.secondary,
             vec![false, false, false, true, true, false, false]
         );
+        let drawn: Vec<usize> = (0..lines.len()).map(|ix| pairing.drawn_at(ix)).collect();
+        assert_eq!(drawn, [0, 1, 2, 1, 2, 5, 6]);
     }
 
     /// An uneven block leaves the extra deletions unpaired — they render on

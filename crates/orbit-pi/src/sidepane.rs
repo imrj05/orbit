@@ -14,6 +14,10 @@
 //! The pane is a GPUI [`Entity`] owned by [`crate::app::OrbitApp`], so it can
 //! hold its own list state and background-job state.
 
+mod comments;
+
+pub(crate) use comments::{ReviewCommentEvent, ReviewThreads};
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -235,6 +239,9 @@ pub struct SidePane {
     /// Cached filter text + dirty flag so the tree rebuilds only on change.
     last_tree_filter: String,
     tree_dirty: bool,
+
+    /// Commenting on lines; unused while embedded.
+    comments: comments::Comments,
 }
 
 pub(crate) struct RemoteReviewRequest {
@@ -317,6 +324,7 @@ impl SidePane {
             tree_focus: cx.focus_handle().tab_stop(true),
             last_tree_filter: String::new(),
             tree_dirty: true,
+            comments: comments::Comments::new(cx),
         }
     }
 
@@ -326,6 +334,7 @@ impl SidePane {
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
         self.open = !self.open;
         if !self.open {
+            self.stow_field(cx);
             self.source_menu_open = false;
             // No filesystem watcher runs on the host.
             self.review_stale |= self.remote.is_some();
@@ -525,6 +534,8 @@ impl SidePane {
     fn toggle_split(&mut self, cx: &mut Context<Self>) {
         self.split = !self.split;
         self.remeasure_diff_rows();
+        // Paired lines share a row side by side.
+        self.place_comments();
         cx.notify();
     }
 
@@ -560,6 +571,7 @@ impl SidePane {
         let top = self.diff_list.logical_scroll_top();
         self.diff_list.reset(self.diff_list.item_count());
         self.diff_list.scroll_to(top);
+        self.restore_field_row();
     }
 
     /// Keep the selected file's header in view across a line-count change.
@@ -608,6 +620,8 @@ impl SidePane {
         cx: &mut Context<Self>,
     ) {
         if workspace != self.workspace || remote != self.remote {
+            // The field's lines are in the folder being left.
+            self.stow_field(cx);
             if remote != self.remote {
                 self.source = Source::Uncommitted;
                 self.source_menu_open = false;
@@ -719,6 +733,7 @@ impl SidePane {
             return;
         }
         self.open = false;
+        self.stow_field(cx);
         self.source_menu_open = false;
         self.review_stale |= self.remote.is_some();
         // A pane that comes back later must not come back as a full-width
@@ -1099,7 +1114,8 @@ impl SidePane {
                     );
                     let range = diff.range.clone();
                     let jobs = crate::review_image::jobs(&snapshot, |_| range.clone());
-                    self.apply_snapshot(snapshot);
+                    self.use_listed_paths();
+                    self.show_snapshot(snapshot, cx);
                     self.load_image_previews(jobs, cx);
                     cx.notify();
                     return;
@@ -1120,7 +1136,8 @@ impl SidePane {
         if clipped {
             snapshot.truncated = true;
         }
-        self.apply_snapshot(snapshot);
+        self.use_recorded_paths(calls.into_iter().map(|call| call.path).collect(), cx);
+        self.show_snapshot(snapshot, cx);
         // The conversation's own changes carry no revisions to read from.
         self.load_image_previews(Vec::new(), cx);
         cx.notify();
@@ -1212,11 +1229,15 @@ impl SidePane {
         self.review_loading = false;
         match parsed {
             Ok((snapshot, jobs)) => {
-                self.apply_snapshot(snapshot);
+                self.use_listed_paths();
+                self.show_snapshot(snapshot, cx);
                 self.load_image_previews(jobs, cx);
                 self.review_error = None;
             }
-            Err(error) => self.review_error = Some(error),
+            Err(error) => {
+                self.review_error = Some(error);
+                self.comments.stop_waiting();
+            }
         }
         // A file event or manual refresh that arrived during the read must
         // trigger another read, rather than leaving this older snapshot visible.
@@ -1382,6 +1403,7 @@ impl SidePane {
     fn clear_diff(&mut self) {
         self.selected_file = None;
         self.tree_cursor = None;
+        self.comments.forget_lines();
         self.review = None;
         self.review_error = None;
         self.expanded_paths.clear();
@@ -1645,8 +1667,7 @@ impl SidePane {
             files > 0 && !compact && self.pane_width() >= px(FILE_COUNT_MIN_PANE_W);
         let nav_min_w = FILE_NAV_MIN_PANE_W + if truncated { FILE_WARNING_W } else { 0. };
         let show_file_nav = !self.embedded && files > 1 && self.pane_width() >= px(nav_min_w);
-        let tree_available = !self.embedded && self.pane_width() >= px(TREE_MIN_PANE_W);
-        let tree_visible = tree_available && self.tree_open;
+        let tree_available = self.tree_available();
 
         // The header names the source on screen and, while a run is open,
         // that Last Turn is behind it rather than current.
@@ -1854,7 +1875,7 @@ impl SidePane {
                 );
         }
 
-        let content = self.render_content(window, theme, tree_visible, cx);
+        let content = self.render_content(window, theme, cx);
 
         // The embedded browser puts its controls on the grouped section
         // strips; only a truncation warning needs a separate row.
@@ -1875,7 +1896,10 @@ impl SidePane {
                 );
             }
         } else {
-            column = column.child(head).children(toolbar);
+            column = column
+                .child(head)
+                .children(toolbar)
+                .children(self.loose_field(theme, cx));
         }
         column.child(content).into_any_element()
     }
@@ -2090,7 +2114,6 @@ impl SidePane {
         &mut self,
         window: &Window,
         theme: Theme,
-        tree_visible: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let checkpoint_loading = matches!(self.source, Source::LastTurn { turn_count }
@@ -2166,11 +2189,24 @@ impl SidePane {
             .min_w_0()
             .flex()
             .flex_row()
+            .children(self.line_keys(window, cx))
             .child(diff);
-        if tree_visible && self.review.is_some() && self.review_error.is_none() {
+        if self.tree_shown() {
             content = content.child(self.render_tree(theme, cx));
         }
         content.into_any_element()
+    }
+
+    /// The pane is wide enough for the changed-files tree.
+    fn tree_available(&self) -> bool {
+        !self.embedded && self.pane_width() >= px(TREE_MIN_PANE_W)
+    }
+
+    fn tree_shown(&self) -> bool {
+        self.tree_available()
+            && self.tree_open
+            && self.review.is_some()
+            && self.review_error.is_none()
     }
 
     fn render_diff(
@@ -2194,12 +2230,13 @@ impl SidePane {
         // List row renderers run while the list state is borrowed. Capture the
         // visible file before layout so their navigation controls never borrow it again.
         let current_file = self.current_file(&snapshot);
-        let list_el = virtual_list(self.diff_list.clone(), move |index, _window, cx| {
+        let list_el = virtual_list(self.diff_list.clone(), move |index, window, cx| {
             entity
                 .upgrade()
                 .map(|entity| {
                     entity.update(cx, |this, cx| {
-                        this.render_diff_line(index, current_file, cx)
+                        let row = this.render_diff_line(index, current_file, cx);
+                        this.with_comments(index, row, window, cx)
                     })
                 })
                 .unwrap_or_else(|| div().into_any_element())
@@ -2223,12 +2260,14 @@ impl SidePane {
         } else {
             self.render_sticky_header(&snapshot, theme, cx)
         };
-        div()
+        let diff = div()
+            .id("review-diff")
             .flex_1()
             .min_h_0()
             .min_w_0()
             .relative()
-            .overflow_hidden()
+            .overflow_hidden();
+        self.watch_pointer(diff, cx)
             .child(rows)
             .children(sticky)
             .into_any_element()
@@ -2685,6 +2724,7 @@ impl SidePane {
         direction: ExpansionDirection,
         cx: &mut Context<Self>,
     ) {
+        let bookmark = self.bookmark();
         let expansion = self
             .review
             .as_mut()
@@ -2695,6 +2735,8 @@ impl SidePane {
             // The line stream shifted under the pairing, and a cap-limited
             // reveal can leave another gap behind.
             self.rebuild_view_metrics();
+            self.return_to(bookmark);
+            self.place_comments();
             cx.notify();
         }
     }
@@ -2724,8 +2766,7 @@ impl SidePane {
             .flex_col()
             .child(filter_row)
             .child(
-                div()
-                    .id("review-tree")
+                self.review_keys(div().id("review-tree"), cx)
                     .track_focus(&self.tree_focus)
                     .key_context("ReviewDiffTree")
                     .flex_1()
@@ -2739,24 +2780,6 @@ impl SidePane {
                     }))
                     .on_action(cx.listener(|this, _: &crate::ReviewTreeToggle, _, cx| {
                         this.review_tree_toggle(cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &crate::ReviewFileNext, _, cx| {
-                        this.review_move_file(1, cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &crate::ReviewFilePrev, _, cx| {
-                        this.review_move_file(-1, cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &crate::ReviewHunkNext, _, cx| {
-                        this.review_move_hunk(1, cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &crate::ReviewHunkPrev, _, cx| {
-                        this.review_move_hunk(-1, cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &crate::ReviewExpandAll, _, cx| {
-                        this.review_expand_all(cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &crate::ReviewCollapseAll, _, cx| {
-                        this.review_collapse_all(cx)
                     }))
                     .child(tree_el),
             )
@@ -4890,5 +4913,786 @@ mod tests {
                 assert_eq!(pane.header_title(), tr!("sidepane.uncommitted").to_string());
             });
         });
+    }
+
+    // ── commenting ─────────────────────────────────────────────────────
+
+    use crate::app::review_comments_ui::{DraftKind, ReviewDraft};
+    use crate::review_comments::{Anchor, Side, MAX_BODY_CHARS, MAX_DRAFTS, MAX_LINES};
+    use gpui::{Focusable as _, Modifiers, MouseButton, VisualTestContext};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// What the pane asked the app for.
+    #[derive(Default)]
+    struct Asked {
+        saved: Vec<ReviewDraft>,
+        removed: Vec<String>,
+        notices: Vec<String>,
+    }
+
+    /// A docked pane in a window, and what it asks for. Nothing answers it.
+    fn docked(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<SidePane>, Rc<RefCell<Asked>>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::for_id(ThemeId::Orbit));
+            crate::bind_keys(cx);
+        });
+        let (pane, cx) = cx.add_window_view(|_, cx| SidePane::new(cx));
+        cx.simulate_resize(gpui::size(px(900.), px(1600.)));
+        let asked = Rc::new(RefCell::new(Asked::default()));
+        let log = asked.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&pane, move |_, event: &ReviewCommentEvent, _| {
+                let mut log = log.borrow_mut();
+                match event {
+                    ReviewCommentEvent::Save(draft) => log.saved.push(draft.clone()),
+                    ReviewCommentEvent::Remove(id) => log.removed.push(id.clone()),
+                    ReviewCommentEvent::Notice(text) => log.notices.push(text.clone()),
+                    ReviewCommentEvent::SetResolved { .. } => {}
+                }
+            })
+            .detach();
+        });
+        pane.update(cx, |pane, cx| {
+            pane.open = true;
+            pane.review_stale = false;
+            pane.set_available_width(px(900.), cx);
+            pane.set_width(px(900.), cx);
+        });
+        (pane, asked, cx)
+    }
+
+    /// Show `patch` the way a finished Git read does.
+    fn show(pane: &Entity<SidePane>, patch: &str, cx: &mut VisualTestContext) {
+        pane.update(cx, |pane, cx| {
+            let snapshot =
+                review::parse_collected(pane.source, "1\t1\tsrc/lib.rs\n", patch, true);
+            pane.use_listed_paths();
+            pane.show_snapshot(snapshot, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    /// `src/lib.rs` with these rows, each starting with its diff marker.
+    fn hunk(rows: &[String]) -> String {
+        let mut patch = String::from(
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n",
+        );
+        for row in rows {
+            patch.push_str(row);
+            patch.push('\n');
+        }
+        patch
+    }
+
+    fn line_of(pane: &Entity<SidePane>, content: &str, cx: &mut VisualTestContext) -> usize {
+        pane.read_with(cx, |pane, _| {
+            let lines = &pane.review.as_ref().unwrap().lines;
+            lines
+                .iter()
+                .position(|line| line.content == content)
+                .unwrap_or_else(|| panic!("no line {content:?}"))
+        })
+    }
+
+    /// A point on a list row: `across` 0 is its left edge, 1 its right.
+    fn on_row(
+        pane: &Entity<SidePane>,
+        row: usize,
+        across: f32,
+        cx: &mut VisualTestContext,
+    ) -> gpui::Point<Pixels> {
+        let bounds = pane
+            .read_with(cx, |pane, _| pane.diff_list.bounds_for_item(row))
+            .expect("the row is on screen");
+        point(
+            bounds.left() + bounds.size.width * across,
+            bounds.top() + px(6.),
+        )
+    }
+
+    /// Point at a row and take the + button's place, if it shows one.
+    fn plus_at(at: gpui::Point<Pixels>, cx: &mut VisualTestContext) -> Option<gpui::Bounds<Pixels>> {
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.run_until_parked();
+        cx.debug_bounds("review-comment-add")
+    }
+
+    /// Open a comment on the line that reads `content`.
+    fn comment_at(pane: &Entity<SidePane>, content: &str, cx: &mut VisualTestContext) {
+        let row = line_of(pane, content, cx);
+        let at = on_row(pane, row, 0.7, cx);
+        let plus = plus_at(at, cx).expect("the + button");
+        cx.simulate_click(plus.center(), Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn field_text(pane: &Entity<SidePane>, cx: &mut VisualTestContext) -> Option<String> {
+        pane.read_with(cx, |pane, cx| {
+            let field = pane.comments.field.as_ref()?;
+            Some(field.input.read(cx).text())
+        })
+    }
+
+    fn anchor(side: Side, start: u32, quote: &[&str]) -> Anchor {
+        Anchor {
+            path: "src/lib.rs".into(),
+            side,
+            start,
+            end: start + quote.len() as u32 - 1,
+            quote: quote.iter().map(|line| line.to_string()).collect(),
+        }
+    }
+
+    fn draft(id: &str, anchor: Anchor, body: &str) -> ReviewDraft {
+        ReviewDraft {
+            id: id.into(),
+            kind: DraftKind::Comment(anchor),
+            body: body.into(),
+        }
+    }
+
+    fn hold(pane: &Entity<SidePane>, drafts: Vec<ReviewDraft>, cx: &mut VisualTestContext) {
+        pane.update(cx, |pane, cx| {
+            let view = ReviewThreads {
+                drafts,
+                ..Default::default()
+            };
+            pane.set_review_threads(Rc::new(view), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn saved_anchors(asked: &Rc<RefCell<Asked>>) -> Vec<Anchor> {
+        let asked = asked.borrow();
+        let kinds = asked.saved.iter().map(|draft| draft.kind.clone());
+        kinds
+            .map(|kind| match kind {
+                DraftKind::Comment(anchor) => anchor,
+                DraftKind::Reply { .. } => panic!("a reply"),
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn the_plus_button_opens_a_field_under_its_line(cx: &mut gpui::TestAppContext) {
+        let (pane, asked, cx) = docked(cx);
+        // Where to point, and the line the comment is then on.
+        let cases = [
+            (false, "changed();", 0.7, anchor(Side::New, 6, &["changed();"])),
+            (false, "change();", 0.7, anchor(Side::Old, 6, &["change();"])),
+            // Side by side the pair shares the removed line's row, and an
+            // unchanged line has two halves.
+            (true, "change();", 0.7, anchor(Side::New, 6, &["changed();"])),
+            (true, "change();", 0.2, anchor(Side::Old, 6, &["change();"])),
+            (true, "context line 5", 0.2, anchor(Side::Old, 5, &["context line 5"])),
+        ];
+        for (ix, (split, content, across, expected)) in cases.into_iter().enumerate() {
+            show(&pane, &gap_patch(), cx);
+            pane.update(cx, |pane, cx| pane.set_split(split, cx));
+            cx.run_until_parked();
+            let row = line_of(&pane, content, cx);
+            let below = line_of(&pane, "context line 6", cx);
+            let before = on_row(&pane, below, 0., cx);
+
+            let at = on_row(&pane, row, across, cx);
+            let plus = plus_at(at, cx).expect("the + button");
+            assert_eq!(on_row(&pane, below, 0., cx), before, "nothing moves");
+            assert!(plus.top() < at.y && at.y < plus.bottom(), "on its line");
+            cx.simulate_click(plus.center(), Modifiers::default());
+            cx.run_until_parked();
+
+            let field = cx.debug_bounds("review-comment-field").expect("the field");
+            assert!(field.top() > at.y, "under the line");
+            assert!(on_row(&pane, below, 0., cx).y > field.bottom(), "above the next");
+            // The field has the keyboard, and the pane's shortcuts do not.
+            let selected = pane.read_with(cx, |pane, _| pane.selected_file);
+            cx.simulate_input("n m c e t");
+            assert_eq!(field_text(&pane, cx).as_deref(), Some("n m c e t"));
+            pane.read_with(cx, |pane, _| {
+                assert_eq!(pane.selected_file, selected);
+                assert!(pane.collapsed_files.is_empty());
+                assert!(pane.comments.cursor.is_none());
+            });
+            cx.simulate_keystrokes("enter o k secondary-enter");
+            assert_eq!(field_text(&pane, cx), None, "saving closes the field");
+            assert_eq!(asked.borrow().saved.len(), ix + 1);
+            assert_eq!(asked.borrow().saved[ix].body, "n m c e t\nok");
+            assert_eq!(saved_anchors(&asked)[ix], expected);
+        }
+    }
+
+    #[gpui::test]
+    fn dragging_picks_a_range_on_one_side(cx: &mut gpui::TestAppContext) {
+        let (pane, asked, cx) = docked(cx);
+        for split in [false, true] {
+            show(&pane, &gap_patch(), cx);
+            pane.update(cx, |pane, cx| pane.set_split(split, cx));
+            cx.run_until_parked();
+            let first = line_of(&pane, "context line 4", cx);
+            // Side by side the added line is in the removed line's row.
+            let last = line_of(&pane, if split { "change();" } else { "changed();" }, cx);
+            let from = on_row(&pane, first, 0.7, cx);
+            let plus = plus_at(from, cx).unwrap().center();
+            let to = on_row(&pane, last, 0.7, cx);
+            cx.simulate_mouse_down(plus, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            pane.read_with(cx, |pane, _| {
+                let added = pane.comments.drag.expect("a drag").to;
+                assert_eq!(pane.review.as_ref().unwrap().lines[added].content, "changed();");
+                assert!(pane.comments.field.is_none(), "not before the release");
+            });
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            cx.simulate_input("x");
+            cx.simulate_keystrokes("secondary-enter");
+        }
+        let quote = ["context line 4", "context line 5", "changed();"];
+        let expected = anchor(Side::New, 4, &quote);
+        assert_eq!(saved_anchors(&asked), [expected.clone(), expected]);
+
+        // A press anywhere else on a line starts nothing.
+        show(&pane, &gap_patch(), cx);
+        let row = line_of(&pane, "context line 4", cx);
+        let at = on_row(&pane, row, 0.7, cx);
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(field_text(&pane, cx), None);
+    }
+
+    #[gpui::test]
+    fn a_drag_over_too_many_lines_says_so_and_opens_nothing(cx: &mut gpui::TestAppContext) {
+        let (pane, asked, cx) = docked(cx);
+        let rows: Vec<String> = (1..=60).map(|n| format!("+row {n}")).collect();
+        show(&pane, &hunk(&rows), cx);
+        for (last, opens) in [(MAX_LINES, true), (MAX_LINES + 1, false)] {
+            let first = line_of(&pane, "row 1", cx);
+            let last = line_of(&pane, &format!("row {last}"), cx);
+            let from = on_row(&pane, first, 0.7, cx);
+            let plus = plus_at(from, cx).unwrap().center();
+            let to = on_row(&pane, last, 0.7, cx);
+            cx.simulate_mouse_down(plus, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(field_text(&pane, cx).is_some(), opens);
+            assert_eq!(asked.borrow().notices.is_empty(), opens);
+            cx.simulate_keystrokes("escape");
+        }
+    }
+
+    #[gpui::test]
+    fn a_line_without_a_number_has_no_button(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        let gap = pane.read_with(cx, |pane, _| {
+            let lines = &pane.review.as_ref().unwrap().lines;
+            let gap = |line: &review::Line| matches!(line.kind, LineKind::Gap(_));
+            lines.iter().position(gap).unwrap()
+        });
+        let numbered = line_of(&pane, "context line 3", cx);
+        for (row, shows) in [(0, false), (gap, false), (numbered, true)] {
+            let at = on_row(&pane, row, 0.7, cx);
+            assert_eq!(plus_at(at, cx).is_some(), shows, "row {row}");
+        }
+        // The blank half beside a line that was only added.
+        show(&pane, &hunk(&[" a".into(), "+b".into()]), cx);
+        pane.update(cx, |pane, cx| pane.set_split(true, cx));
+        cx.run_until_parked();
+        let row = line_of(&pane, "b", cx);
+        for (across, shows) in [(0.2, false), (0.7, true)] {
+            let at = on_row(&pane, row, across, cx);
+            assert_eq!(plus_at(at, cx).is_some(), shows, "at {across}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_git_page_pane_has_no_comment_controls(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        pane.update(cx, |pane, cx| {
+            pane.set_embedded(true, cx);
+            pane.review_stale = false;
+        });
+        show(&pane, &gap_patch(), cx);
+        pane.update(cx, |pane, cx| pane.review_expand_all(cx));
+        cx.run_until_parked();
+        let held = draft("r7k2mq4", anchor(Side::New, 6, &["changed();"]), "Races.");
+        hold(&pane, vec![held], cx);
+        let row = line_of(&pane, "changed();", cx);
+        let at = on_row(&pane, row, 0.7, cx);
+        assert!(plus_at(at, cx).is_none());
+        cx.update(|window, cx| {
+            pane.update(cx, |pane, cx| pane.start_line_cursor(window, cx));
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("review-line-cursor").is_none());
+        assert!(cx.debug_bounds("review-draft-open-r7k2mq4").is_none());
+        pane.read_with(cx, |pane, _| assert!(pane.review_threads().drafts.is_empty()));
+    }
+
+    #[gpui::test]
+    fn m_then_arrows_then_enter_comments_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+        let (pane, asked, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        let tree = pane.read_with(cx, |pane, _| pane.tree_focus.clone());
+        cx.update(|window, cx| window.focus(&tree, cx));
+        cx.simulate_keystrokes("m");
+        assert!(cx.debug_bounds("review-line-cursor").is_some());
+        let at = |cx: &mut VisualTestContext| {
+            pane.read_with(cx, |pane, _| {
+                let cursor = pane.comments.cursor?;
+                let lines = &pane.review.as_ref().unwrap().lines;
+                Some((lines[cursor.from].content.clone(), lines[cursor.to].content.clone()))
+            })
+        };
+        let both = |from: &str, to: &str| Some((from.to_string(), to.to_string()));
+        assert_eq!(at(cx), both("change();", "change();"), "the current hunk");
+        cx.simulate_keystrokes("down");
+        assert_eq!(at(cx), both("changed();", "changed();"));
+        // Extending skips the removed line: it is on the other side.
+        cx.simulate_keystrokes("shift-up shift-up");
+        assert_eq!(at(cx), both("changed();", "context line 4"));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.simulate_input("mind the gap");
+        cx.simulate_keystrokes("secondary-enter");
+        let quote = ["context line 4", "context line 5", "changed();"];
+        assert_eq!(saved_anchors(&asked), [anchor(Side::New, 4, &quote)]);
+
+        // The keyboard is back on the lines. Escape leaves them, then the pane.
+        cx.simulate_keystrokes("down");
+        assert_eq!(at(cx), both("context line 5", "context line 5"));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(at(cx), None);
+        assert!(cx.update(|window, _| tree.is_focused(window)));
+        // The arrows are the tree's again.
+        cx.simulate_keystrokes("down");
+        pane.read_with(cx, |pane, _| assert!(pane.tree_cursor.is_some()));
+    }
+
+    /// Comment on Changes can run before there is a diff.
+    #[gpui::test]
+    fn a_cursor_asked_for_early_waits_for_the_diff(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        cx.update(|window, cx| {
+            pane.update(cx, |pane, cx| pane.start_line_cursor(window, cx));
+        });
+        cx.run_until_parked();
+        show(&pane, &gap_patch(), cx);
+        assert!(cx.debug_bounds("review-line-cursor").is_some());
+    }
+
+    #[gpui::test]
+    fn escape_warns_once_when_there_is_text_and_then_discards(cx: &mut gpui::TestAppContext) {
+        let (pane, asked, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        comment_at(&pane, "changed();", cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(field_text(&pane, cx), None, "an empty field closes at once");
+
+        comment_at(&pane, "changed();", cx);
+        cx.simulate_input("half");
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("review-comment-warning").is_some());
+        // Typing takes the warning away, so the next Escape warns again.
+        cx.simulate_input("s");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("review-comment-warning").is_none());
+        cx.simulate_keystrokes("escape");
+        assert_eq!(field_text(&pane, cx).as_deref(), Some("halfs"));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(field_text(&pane, cx), None);
+        assert!(asked.borrow().saved.is_empty());
+    }
+
+    #[gpui::test]
+    fn enter_confirming_an_ime_candidate_does_not_save(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (pane, asked, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        comment_at(&pane, "changed();", cx);
+        let input = pane.read_with(cx, |pane, _| {
+            pane.comments.field.as_ref().unwrap().input.clone()
+        });
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+            });
+        });
+        cx.simulate_keystrokes("secondary-enter escape escape");
+        assert_eq!(field_text(&pane, cx).as_deref(), Some("nihao"));
+        assert!(asked.borrow().saved.is_empty());
+    }
+
+    #[gpui::test]
+    fn the_field_follows_its_line_through_a_reload(cx: &mut gpui::TestAppContext) {
+        let (pane, asked, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        comment_at(&pane, "changed();", cx);
+        cx.simulate_input("keep me");
+        let input = pane.read_with(cx, |pane, _| {
+            pane.comments.field.as_ref().unwrap().input.clone()
+        });
+
+        let moved = [" a", " b", "+new", "+changed();", " c"].map(String::from);
+        show(&pane, &hunk(&moved), cx);
+        let row = line_of(&pane, "changed();", cx);
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.comments.field.as_ref().unwrap().spot.unwrap().row, row);
+        });
+
+        // Its line is gone: the field stays, above the diff, with its text.
+        show(&pane, &hunk(&[" a".into(), "+other".into()]), cx);
+        pane.read_with(cx, |pane, _| {
+            assert!(pane.comments.field.as_ref().unwrap().spot.is_none());
+        });
+        let field = cx.debug_bounds("review-comment-field").expect("still open");
+        let list = pane.read_with(cx, |pane, _| pane.diff_list.viewport_bounds());
+        assert!(field.bottom() <= list.top());
+        assert_eq!(field_text(&pane, cx).as_deref(), Some("keep me"));
+        assert!(cx.update(|window, cx| input.read(cx).focus_handle(cx).is_focused(window)));
+
+        // And back when the line is.
+        show(&pane, &gap_patch(), cx);
+        pane.read_with(cx, |pane, _| {
+            assert!(pane.comments.field.as_ref().unwrap().spot.is_some());
+        });
+        assert!(asked.borrow().saved.is_empty(), "a reload saves nothing");
+    }
+
+    #[gpui::test]
+    fn another_source_without_the_line_makes_the_field_a_draft(cx: &mut gpui::TestAppContext) {
+        let (pane, asked, cx) = docked(cx);
+        for (text, saves) in [("", 0), ("keep me", 1)] {
+            pane.update(cx, |pane, _| pane.source = Source::Uncommitted);
+            show(&pane, &gap_patch(), cx);
+            comment_at(&pane, "changed();", cx);
+            cx.simulate_input(text);
+            pane.update(cx, |pane, _| {
+                pane.source = Source::Staged;
+                pane.clear_diff();
+            });
+            show(&pane, &gap_patch(), cx);
+            assert_eq!(field_text(&pane, cx).as_deref(), Some(text), "it has the line");
+            pane.update(cx, |pane, _| {
+                pane.source = Source::Committed;
+                pane.clear_diff();
+            });
+            show(&pane, &hunk(&["+other".into()]), cx);
+            assert_eq!(field_text(&pane, cx), None);
+            assert_eq!(asked.borrow().saved.len(), saves);
+        }
+    }
+
+    #[gpui::test]
+    fn opening_another_field_keeps_the_first_as_a_draft(cx: &mut gpui::TestAppContext) {
+        let (pane, asked, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        comment_at(&pane, "changed();", cx);
+        cx.simulate_input("first");
+        comment_at(&pane, "context line 4", cx);
+        assert_eq!(asked.borrow().saved[0].body, "first");
+        assert_eq!(field_text(&pane, cx).as_deref(), Some(""));
+
+        // Over the limit it cannot be a draft, so it stays.
+        let long = "x".repeat(MAX_BODY_CHARS + 1);
+        pane.update(cx, |pane, cx| {
+            let input = pane.comments.field.as_ref().unwrap().input.clone();
+            input.update(cx, |input, cx| input.set_text(long.clone(), cx));
+        });
+        cx.run_until_parked();
+        comment_at(&pane, "changed();", cx);
+        assert_eq!(field_text(&pane, cx), Some(long.clone()));
+        pane.update(cx, |pane, cx| pane.close(cx));
+        assert_eq!(field_text(&pane, cx), Some(long), "nor does closing lose it");
+    }
+
+    #[gpui::test]
+    fn at_the_draft_limit_no_field_opens(cx: &mut gpui::TestAppContext) {
+        let (pane, asked, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        let elsewhere = |ix: usize| {
+            let mut anchor = anchor(Side::New, 1, &["x"]);
+            anchor.path = "other.rs".into();
+            draft(&format!("r{ix:06}"), anchor, "note")
+        };
+        hold(&pane, (0..MAX_DRAFTS - 1).map(elsewhere).collect(), cx);
+        comment_at(&pane, "changed();", cx);
+        cx.simulate_input("the twentieth");
+        // The open field takes the last place.
+        comment_at(&pane, "context line 4", cx);
+        assert_eq!(field_text(&pane, cx).as_deref(), Some("the twentieth"));
+        assert_eq!(asked.borrow().notices.len(), 1);
+
+        pane.update(cx, |pane, cx| pane.take_open_draft(cx));
+        hold(&pane, (0..MAX_DRAFTS).map(elsewhere).collect(), cx);
+        comment_at(&pane, "changed();", cx);
+        assert_eq!(field_text(&pane, cx), None);
+        assert_eq!(asked.borrow().notices.len(), 2);
+    }
+
+    #[gpui::test]
+    fn a_draft_card_opens_for_editing_and_can_be_removed(cx: &mut gpui::TestAppContext) {
+        let (pane, asked, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        let held = draft("r7k2mq4", anchor(Side::New, 6, &["changed();"]), "Races.\n\nLock it.");
+        hold(&pane, vec![held.clone()], cx);
+        for split in [false, true] {
+            pane.update(cx, |pane, cx| pane.set_split(split, cx));
+            cx.run_until_parked();
+            let card = cx.debug_bounds("review-draft-open-r7k2mq4").expect("the card");
+            let row = line_of(&pane, if split { "change();" } else { "changed();" }, cx);
+            assert!(card.top() > on_row(&pane, row, 0., cx).y, "under its line");
+        }
+        let card = cx.debug_bounds("review-draft-open-r7k2mq4").unwrap();
+        cx.simulate_click(card.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(field_text(&pane, cx), Some(held.body.clone()));
+        assert!(cx.debug_bounds("review-draft-open-r7k2mq4").is_none(), "edited in place");
+        // Unchanged, there is nothing to save or to warn about.
+        cx.simulate_keystrokes("escape");
+        assert_eq!(field_text(&pane, cx), None);
+        assert!(asked.borrow().saved.is_empty());
+
+        let card = cx.debug_bounds("review-draft-open-r7k2mq4").expect("back again");
+        cx.simulate_click(card.center(), Modifiers::default());
+        cx.simulate_input(" Now.");
+        cx.simulate_keystrokes("secondary-enter");
+        let edited = ReviewDraft {
+            body: format!("{} Now.", held.body),
+            ..held
+        };
+        assert_eq!(asked.borrow().saved, [edited]);
+
+        let remove = cx.debug_bounds("review-draft-drop-r7k2mq4").expect("the button");
+        cx.simulate_click(remove.center(), Modifiers::default());
+        assert_eq!(asked.borrow().removed, ["r7k2mq4"]);
+        assert_eq!(field_text(&pane, cx), None);
+    }
+
+    #[gpui::test]
+    fn a_draft_is_revealed_where_it_stands(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        let rows: Vec<String> = (1..=400).map(|n| format!("+row {n}")).collect();
+        show(&pane, &hunk(&rows), cx);
+        let mut elsewhere = anchor(Side::New, 1, &["row 1"]);
+        elsewhere.path = "other.rs".into();
+        let far = draft("r7k2mq4", anchor(Side::New, 300, &["row 300"]), "Here.");
+        hold(&pane, vec![far, draft("r3f9aa1", elsewhere, "Not here.")], cx);
+        assert!(cx.debug_bounds("review-draft-open-r7k2mq4").is_none());
+        pane.update(cx, |pane, cx| {
+            pane.collapsed_files.insert(0);
+            pane.remeasure_diff_rows();
+            pane.close(cx);
+            assert!(!pane.reveal_thread("r3f9aa1", cx));
+            assert!(pane.is_open(), "it opens the pane either way");
+            assert!(pane.reveal_thread("r7k2mq4", cx));
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("review-draft-open-r7k2mq4").is_some());
+    }
+
+    /// The field keeps the keyboard while its row is out of sight.
+    #[gpui::test]
+    fn typing_goes_on_after_scrolling_away(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        let rows: Vec<String> = (1..=400).map(|n| format!("+row {n}")).collect();
+        show(&pane, &hunk(&rows), cx);
+        comment_at(&pane, "row 3", cx);
+        cx.simulate_input("a");
+        pane.update(cx, |pane, cx| {
+            pane.diff_list.scroll_to(ListOffset {
+                item_ix: 300,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_input("b");
+        assert_eq!(field_text(&pane, cx).as_deref(), Some("ab"));
+    }
+
+    /// Recorded calls name files below the workspace; a comment names them from
+    /// the repository root, as Git does.
+    #[gpui::test]
+    fn a_recorded_diff_in_a_subfolder_comments_with_root_paths(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let (pane, asked, cx) = docked(cx);
+        let root = tempfile::tempdir().unwrap();
+        git::init_repository(root.path()).unwrap();
+        let web = root.path().join("apps/web");
+        std::fs::create_dir_all(&web).unwrap();
+        let mut at_root = anchor(Side::New, 1, &["content"]);
+        at_root.path = "call.txt".into();
+        hold(&pane, vec![draft("r3f9aa1", at_root.clone(), "Another file.")], cx);
+        pane.update(cx, |pane, cx| {
+            pane.source = Source::AllChanges;
+            pane.set_workspace(Some(web), cx);
+            pane.set_turn_records(
+                crate::turn_review::TurnRecords {
+                    turns: vec![(
+                        1,
+                        vec![crate::turn_review::RecordedCall {
+                            path: "call.txt".into(),
+                            call: crate::turn_review::FileCall::Write("content\n".into()),
+                        }],
+                    )],
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("review-draft-open-r3f9aa1").is_none(),
+            "the same name at the root is another file"
+        );
+        comment_at(&pane, "content", cx);
+        cx.simulate_input("x");
+        cx.simulate_keystrokes("secondary-enter");
+        let expected = Anchor {
+            path: "apps/web/call.txt".into(),
+            ..at_root
+        };
+        assert_eq!(saved_anchors(&asked), [expected]);
+        let held = asked.borrow().saved.clone();
+        hold(&pane, held.clone(), cx);
+        pane.read_with(cx, |pane, _| assert_eq!(pane.comments.rows.len(), 1));
+    }
+
+    #[gpui::test]
+    fn a_hosts_paths_are_never_looked_up_here(cx: &mut gpui::TestAppContext) {
+        let (pane, asked, cx) = docked(cx);
+        pane.update(cx, |pane, cx| {
+            let host = crate::remote_hosts::RemoteHost {
+                name: "dev".into(),
+                ssh: "host".into(),
+                user: None,
+                port: None,
+                dir: "/one".into(),
+                enabled: true,
+                local_dir: None,
+            };
+            pane.set_review_target(None, Some(host), cx);
+            pane.source = Source::AllChanges;
+            pane.load_conversation_review(cx);
+            assert!(pane.comments.prefix.is_none(), "no local Git for a host");
+            pane.source = Source::Uncommitted;
+        });
+        show(&pane, &gap_patch(), cx);
+        comment_at(&pane, "changed();", cx);
+        cx.simulate_input("x");
+        cx.simulate_keystrokes("secondary-enter");
+        assert_eq!(
+            saved_anchors(&asked),
+            [anchor(Side::New, 6, &["changed();"])]
+        );
+    }
+
+    /// Unwrapped code pans under a field that stays at the pane's edges.
+    #[gpui::test]
+    fn the_field_does_not_pan_with_unwrapped_code(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        pane.update(cx, |pane, cx| pane.toggle_wrap(cx));
+        show(&pane, &hunk(&[" a".into(), format!("+{}", "x".repeat(400))]), cx);
+        // The row is far wider than the pane.
+        let row = line_of(&pane, "a", cx);
+        let at = on_row(&pane, row, 0.05, cx);
+        let plus = plus_at(at, cx).expect("the + button");
+        cx.simulate_click(plus.center(), Modifiers::default());
+        cx.run_until_parked();
+        let before = cx.debug_bounds("review-comment-field").expect("the field");
+        let view = pane.read_with(cx, |pane, _| pane.h_scroll.bounds());
+        assert!(before.right() <= view.right());
+        cx.simulate_event(gpui::ScrollEvent {
+            position: view.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(-240.), px(0.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert!(pane.read_with(cx, |pane, _| pane.h_scroll.offset().x < px(0.)));
+        let after = cx.debug_bounds("review-comment-field").unwrap();
+        assert!((after.left() - before.left()).abs() < px(1.));
+    }
+
+    /// Someone in the middle of a diff stays there when it is read again.
+    #[gpui::test]
+    fn a_reload_keeps_the_writers_place(cx: &mut gpui::TestAppContext) {
+        let (pane, _, cx) = docked(cx);
+        let rows: Vec<String> = (1..=400).map(|n| format!("+row {n}")).collect();
+        show(&pane, &hunk(&rows), cx);
+        pane.update(cx, |pane, cx| {
+            pane.diff_list.scroll_to(ListOffset {
+                item_ix: 200,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        comment_at(&pane, "row 210", cx);
+        cx.simulate_input("x");
+        let before = cx.debug_bounds("review-comment-field").unwrap();
+        let mut rows = rows;
+        rows.insert(300, "+later".into());
+        show(&pane, &hunk(&rows), cx);
+        let after = cx.debug_bounds("review-comment-field").expect("in sight");
+        assert_eq!(after.top(), before.top());
+    }
+
+    #[gpui::test]
+    fn t_goes_to_the_next_open_thread(cx: &mut gpui::TestAppContext) {
+        use crate::review_comments::Thread;
+        let (pane, _, cx) = docked(cx);
+        let rows: Vec<String> = (1..=400).map(|n| format!("+row {n}")).collect();
+        show(&pane, &hunk(&rows), cx);
+        let thread = |id: &str, line: u32, resolved| Thread {
+            id: id.into(),
+            anchor: anchor(Side::New, line, &[&format!("row {line}")]),
+            comments: Vec::new(),
+            resolved,
+        };
+        let threads = vec![
+            thread("r000003", 390, false),
+            thread("r000002", 300, true),
+            thread("r000001", 200, false),
+        ];
+        pane.update(cx, |pane, cx| {
+            let view = ReviewThreads {
+                threads,
+                ..Default::default()
+            };
+            pane.set_review_threads(Rc::new(view), cx);
+        });
+        let tree = pane.read_with(cx, |pane, _| pane.tree_focus.clone());
+        cx.update(|window, cx| window.focus(&tree, cx));
+        for (key, line) in [("t", 200), ("t", 390), ("t", 200), ("shift-t", 390)] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            let row = line_of(&pane, &format!("row {line}"), cx);
+            pane.read_with(cx, |pane, _| {
+                let view = pane.diff_list.viewport_bounds();
+                let bounds = pane.diff_list.bounds_for_item(row).expect("measured");
+                assert!(bounds.bottom() <= view.bottom(), "{key} to {line}");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn removing_a_draft_elsewhere_closes_its_untouched_field(cx: &mut gpui::TestAppContext) {
+        let (pane, asked, cx) = docked(cx);
+        show(&pane, &gap_patch(), cx);
+        let held = draft("r7k2mq4", anchor(Side::New, 6, &["changed();"]), "Races.");
+        for (typed, left) in [("", None), ("!", Some("Races.!"))] {
+            hold(&pane, vec![held.clone()], cx);
+            let card = cx.debug_bounds("review-draft-open-r7k2mq4").expect("the card");
+            cx.simulate_click(card.center(), Modifiers::default());
+            cx.simulate_input(typed);
+            hold(&pane, Vec::new(), cx);
+            assert_eq!(field_text(&pane, cx).as_deref(), left);
+        }
+        assert!(asked.borrow().saved.is_empty());
     }
 }

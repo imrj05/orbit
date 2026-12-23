@@ -12,6 +12,7 @@ use crate::review_comments::log::is_review_tool;
 use crate::review_comments::{
     format, new_thread_id, Anchor, Block, Side, MAX_BODY_CHARS, MAX_DRAFTS, MAX_LINES,
 };
+use crate::sidepane::{ReviewCommentEvent, ReviewThreads};
 use crate::theme::tokens::{ButtonSize, DynamicSpacing, IconSize, Radius, TextSize};
 use crate::ui::button::IconButton;
 use crate::ui::prelude::*;
@@ -369,7 +370,6 @@ impl OrbitApp {
     /// Resolve or reopen a thread. It shows at once, and pi stores it without
     /// starting a turn. Quietly refused while the thread's first comment is not
     /// stored: the extension would not know the thread.
-    #[allow(dead_code)] // Called by the Review pane.
     pub(crate) fn set_review_resolved(
         &mut self,
         thread: &str,
@@ -448,7 +448,6 @@ impl OrbitApp {
     /// Hold a comment or reply for the next message; one with the same id is
     /// replaced where it stands. Returns whether it was saved: past a limit it
     /// is refused with a toast, never cut, and an empty one is not a draft.
-    #[allow(dead_code)] // Called by the Review pane's comment field.
     pub(crate) fn save_review_draft(
         &mut self,
         mut draft: ReviewDraft,
@@ -458,30 +457,112 @@ impl OrbitApp {
         if draft.body.is_empty() {
             return false;
         }
-        let held = self.review_drafts.iter().position(|d| d.id == draft.id);
-        let too_long = matches!(&draft.kind, DraftKind::Comment(a) if a.quote.len() > MAX_LINES);
-        let refusal = if draft.body.chars().count() > MAX_BODY_CHARS {
-            Some(tr!("composer.review_body_limit", count = MAX_BODY_CHARS))
-        } else if too_long {
-            Some(tr!("composer.review_lines_limit", count = MAX_LINES))
-        } else if held.is_none() && self.review_drafts.len() >= MAX_DRAFTS {
-            Some(tr!("composer.review_draft_limit", count = MAX_DRAFTS))
-        } else {
-            None
-        };
-        if let Some(message) = refusal {
+        if let Some(message) = draft_refusal(&draft, &self.review_drafts) {
             self.toast_warning(message);
             cx.notify();
             return false;
         }
+        self.put_review_draft(draft, cx);
+        true
+    }
+
+    fn put_review_draft(&mut self, draft: ReviewDraft, cx: &mut Context<Self>) {
         let id = draft.id.clone();
-        match held {
-            Some(ix) => self.review_drafts[ix] = draft,
+        match self.review_drafts.iter_mut().find(|held| held.id == id) {
+            Some(held) => *held = draft,
             None => self.review_drafts.push(draft),
         }
         self.reveal_review_draft_row(&id);
         cx.notify();
+    }
+
+    /// What the Review pane asked for.
+    pub(super) fn on_review_comment(
+        &mut self,
+        _: Entity<SidePane>,
+        event: &ReviewCommentEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ReviewCommentEvent::Save(draft) => {
+                self.save_review_draft(draft.clone(), cx);
+            }
+            ReviewCommentEvent::Remove(id) => self.remove_review_draft(id, cx),
+            ReviewCommentEvent::SetResolved { thread, resolved } => {
+                self.set_review_resolved(thread, *resolved, cx)
+            }
+            ReviewCommentEvent::Notice(message) => {
+                self.toast_warning(message.clone());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Hand the Review pane the threads and drafts if they changed. Runs after
+    /// every change to the app, so it compares before it copies.
+    pub(super) fn push_review_threads(&mut self, cx: &mut Context<Self>) {
+        let threads = self.review_log.threads();
+        let can_set_state = self.can_set_review_state();
+        let shown = self.sidepane.read(cx).review_threads();
+        if shown.can_set_state == can_set_state
+            && shown.drafts == self.review_drafts
+            && shown.threads == threads
+        {
+            return;
+        }
+        let view = Rc::new(ReviewThreads {
+            threads: threads.to_vec(),
+            drafts: self.review_drafts.clone(),
+            can_set_state,
+        });
+        self.sidepane
+            .update(cx, |pane, cx| pane.set_review_threads(view, cx));
+    }
+
+    /// Make a draft of a half-written comment in the Review pane, before
+    /// something that would leave it behind. False when a limit refuses it: the
+    /// field stays open with its text, and a toast says why.
+    pub(super) fn keep_open_comment(&mut self, cx: &mut Context<Self>) -> bool {
+        let pane = self.sidepane.clone();
+        if let Some(draft) = pane.read(cx).open_draft(cx) {
+            if !self.save_review_draft(draft, cx) {
+                return false;
+            }
+        }
+        pane.update(cx, |pane, cx| pane.take_open_draft(cx));
         true
+    }
+
+    /// The same when the session itself is being left. No limit applies: the
+    /// text must not be lost, nor stay open over another session.
+    pub(super) fn hold_open_comment(&mut self, cx: &mut Context<Self>) {
+        let pane = self.sidepane.clone();
+        if let Some(draft) = pane.update(cx, |pane, cx| pane.take_open_draft(cx)) {
+            self.put_review_draft(draft, cx);
+        }
+    }
+
+    /// Close the Review pane. Its open comment is taken first: as an event it
+    /// would arrive after the caller moved on, perhaps to another session.
+    pub(super) fn close_review(&mut self, cx: &mut Context<Self>) {
+        if self.sidepane.read(cx).is_open() {
+            self.keep_open_comment(cx);
+            self.sidepane.update(cx, |pane, cx| pane.close(cx));
+        }
+    }
+
+    /// Comment on Changes: open Review with the keyboard on its lines.
+    pub(super) fn comment_on_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_review(cx);
+        self.sidepane
+            .update(cx, |pane, cx| pane.start_line_cursor(window, cx));
+    }
+
+    /// Show a thread or a draft at its line in Review.
+    fn show_in_review(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.open_review(cx);
+        self.sidepane
+            .update(cx, |pane, cx| pane.reveal_thread(id, cx));
     }
 
     pub(crate) fn remove_review_draft(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -583,8 +664,40 @@ impl OrbitApp {
         }
     }
 
-    /// One draft on one line: where it is, what it says (more of it on hover),
-    /// and a remove control.
+    /// The keyboard focus of a control in a draft's row. Tab reaches rows that
+    /// are scrolled out of sight; they come into view then.
+    fn review_row_focus(
+        control: &str,
+        draft: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> FocusHandle {
+        let app = cx.weak_entity();
+        let id = draft.to_string();
+        window
+            .use_keyed_state(format!("{control}-focus"), cx, |window, cx| {
+                let handle = cx.focus_handle().tab_stop(true);
+                let shown = cx.on_focus(&handle, window, move |_, _, cx| {
+                    let (app, id) = (app.clone(), id.clone());
+                    // Focus is reported while the window draws, when a notify
+                    // is dropped.
+                    cx.defer(move |cx| {
+                        app.update(cx, |app, cx| {
+                            app.reveal_review_draft_row(&id);
+                            cx.notify();
+                        })
+                        .ok();
+                    });
+                });
+                (handle, shown)
+            })
+            .read(cx)
+            .0
+            .clone()
+    }
+
+    /// One draft on one line: where it is and what it says (more of it on
+    /// hover), which leads to its line in Review, and a remove control.
     fn review_draft_row(
         &self,
         draft: &ReviewDraft,
@@ -609,29 +722,10 @@ impl OrbitApp {
         let row_id = format!("review-draft-{}", draft.id);
         let remove_id = format!("review-draft-remove-{}", draft.id);
         let id = draft.id.clone();
-        // Tab reaches the button of a row that is scrolled out of sight.
-        let app = cx.weak_entity();
-        let focus = window
-            .use_keyed_state(format!("{remove_id}-focus"), cx, |window, cx| {
-                let handle = cx.focus_handle().tab_stop(true);
-                let id = id.clone();
-                let shown = cx.on_focus(&handle, window, move |_, _, cx| {
-                    let (app, id) = (app.clone(), id.clone());
-                    // Focus is reported while the window draws, when a notify
-                    // is dropped.
-                    cx.defer(move |cx| {
-                        app.update(cx, |app, cx| {
-                            app.reveal_review_draft_row(&id);
-                            cx.notify();
-                        })
-                        .ok();
-                    });
-                });
-                (handle, shown)
-            })
-            .read(cx)
-            .0
-            .clone();
+        let show_id = format!("review-draft-show-{}", draft.id);
+        let show_focus = Self::review_row_focus(&show_id, &draft.id, window, cx);
+        let focus = Self::review_row_focus(&remove_id, &draft.id, window, cx);
+        let shown = draft.id.clone();
         div()
             .id(SharedString::from(row_id.clone()))
             .debug_selector(move || row_id.clone())
@@ -657,6 +751,17 @@ impl OrbitApp {
             ))
             .child(
                 div()
+                    .id(SharedString::from(show_id.clone()))
+                    .debug_selector(move || show_id.clone())
+                    .role(gpui::Role::Button)
+                    .aria_label(tr!("composer.review_draft_show"))
+                    .track_focus(&show_focus)
+                    .focus_ring_reserved(&theme)
+                    .rounded(Radius::Compact.px(&theme))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.show_in_review(&shown, cx);
+                    }))
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -698,6 +803,21 @@ impl OrbitApp {
                     .debug_selector(move || remove_id.clone()),
             )
             .into_any_element()
+    }
+}
+
+/// Why `draft` cannot join the `held` ones, for the person to read. Its body is
+/// trimmed already.
+pub(crate) fn draft_refusal(draft: &ReviewDraft, held: &[ReviewDraft]) -> Option<String> {
+    let too_long = matches!(&draft.kind, DraftKind::Comment(a) if a.quote.len() > MAX_LINES);
+    if draft.body.chars().count() > MAX_BODY_CHARS {
+        Some(tr!("composer.review_body_limit", count = MAX_BODY_CHARS))
+    } else if too_long {
+        Some(tr!("composer.review_lines_limit", count = MAX_LINES))
+    } else if held.len() >= MAX_DRAFTS && !held.iter().any(|d| d.id == draft.id) {
+        Some(tr!("composer.review_draft_limit", count = MAX_DRAFTS))
+    } else {
+        None
     }
 }
 

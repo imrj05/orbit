@@ -1421,6 +1421,9 @@ pub struct OrbitApp {
     /// layout (sidebar, main column, terminal) must follow immediately.
     _sidepane_sub: Subscription,
     _remote_review_sub: Subscription,
+    /// What the Review pane asks for on its comments, and the push that keeps
+    /// its threads and drafts current.
+    _review_comment_subs: [Subscription; 2],
     /// Keeps the terminal shell's layout observer alive: the panel can leave the
     /// chat column from its own header chip, and the *app* is what mounts it
     /// outside the column, so that change has to repaint the shell.
@@ -2671,6 +2674,8 @@ impl OrbitApp {
         // Right side pane: Review (git diff).
         let sidepane = cx.new(SidePane::new);
         let remote_review_sub = cx.subscribe(&sidepane, Self::load_remote_review);
+        let review_comment_sub = cx.subscribe(&sidepane, Self::on_review_comment);
+        let review_threads_sub = cx.observe_self(Self::push_review_threads);
         let sidepane_sub = cx.observe(&sidepane, |this, pane, cx| {
             // Review, the Explorer and the Subagents dock are mutually
             // exclusive right docks. Catch every path that opens Review, not
@@ -3332,6 +3337,7 @@ impl OrbitApp {
             turns: crate::turn_review::TurnClock::default(),
             sidepane,
             _sidepane_sub: sidepane_sub,
+            _review_comment_subs: [review_comment_sub, review_threads_sub],
             _remote_review_sub: remote_review_sub,
             _terminal_width_sub: terminal_width_sub,
             project_panel,

@@ -283,6 +283,7 @@ impl OrbitApp {
         self.drain_pasted_files(cx);
         self.drain_pasted_images(cx);
         self.drain_pasted_texts(cx);
+        self.hold_open_comment(cx);
         ComposerDraft {
             text: self.input.read(cx).text(),
             attachments: std::mem::take(&mut self.attachments),

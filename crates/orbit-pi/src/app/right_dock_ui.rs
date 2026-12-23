@@ -51,7 +51,7 @@ impl OrbitApp {
     /// Show the Subagents dock in the right-dock slot (one dock at a time).
     fn show_subagent_dock(&mut self, cx: &mut Context<Self>) {
         if self.sidepane.read(cx).is_open() {
-            self.sidepane.update(cx, |pane, cx| pane.close(cx));
+            self.close_review(cx);
         }
         if self.project_panel.read(cx).is_open() {
             self.project_panel.update(cx, |panel, cx| panel.close(cx));
