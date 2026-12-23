@@ -17,7 +17,13 @@ starts and, for each account, registers a copy of the built-in provider
 | Default | `openai-codex` | ChatGPT (Codex) |
 | Work | `openai-codex~work` | ChatGPT (Codex) · Work |
 
-The copy keeps the provider's models, OAuth login and refresh, and request
+A custom provider from pi's `models.json` works the same way: the account is
+registered from a copy of its entry (endpoint, API, headers, models and
+overrides, as pi itself composes them). The entry's `apiKey` is **not** copied.
+pi uses that key for any provider without a stored credential, so copying it
+would let an account that is not signed in run on the Default account's key.
+
+A built-in provider's copy keeps the provider's models, OAuth login and refresh, and request
 handling. pi keys credentials by provider id, so each account signs in,
 refreshes and is stored separately — all in pi's own `~/.pi/agent/auth.json`.
 Models are reported under the alias (so pi uses that account's credential) and
@@ -58,7 +64,7 @@ changes; renaming changes only the display name, so the sign-in stays.
 ## Migration from the per-session design
 
 The first version kept one account per provider per session, routed through a
-pi patch (`contrib/pi-auth-profiles/`) with a credential file per profile. On
+pi patch (since removed) with a credential file per profile. On
 load, Orbit migrates that store (`provider-accounts.json`, version 1):
 
 1. each profile gets an alias;
@@ -71,10 +77,17 @@ load, Orbit migrates that store (`provider-accounts.json`, version 1):
 
 ## Limits
 
-- Built-in providers only. A `models.json` custom provider can be duplicated by
-  hand under another id.
+- Built-in and `models.json` providers only, not ones another pi extension
+  registers. A `models.json` entry with `"oauth": "radius"` is left out: its
+  models and sign-in come from the gateway.
+- Accounts of a custom provider sign in with an API key, the only method
+  `models.json` offers. Request headers are shared, so a key written into
+  `headers` instead of `apiKey` is the same for every account.
+- An account of a built-in provider uses the provider's own endpoint, even when
+  `models.json` overrides it for the Default account.
+- Removing a custom provider keeps its accounts and their keys, so adding it
+  back restores them. Until then each account's row offers **Remove**.
 - Local sessions only; a remote host uses its own pi providers.
 - Adding, renaming or removing an account restarts pi, because providers are
-  registered at startup.
-- The retired per-session routing still exists in the spawn path but always
-  carries an empty selection, so the routing patch is never applied.
+  registered at startup. So does editing or removing a custom provider that has
+  accounts.

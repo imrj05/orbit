@@ -368,7 +368,7 @@ impl Render for Dialog {
         let theme = theme::get(cx).for_floating();
         let this = cx.entity();
 
-        let mut card = modal_card(&theme)
+        let mut card = modal_card(&theme, self.request.title.clone())
             .id("dialog-card")
             .debug_selector(|| "dialog-card".to_string())
             .modal_width(px(CARD_W))

@@ -1254,7 +1254,10 @@ fn session_status_lane(
             )
         });
     match status_lane_tip(lane, status) {
-        Some(tip) => lane_el.tip(tip).into_any_element(),
+        Some(tip) => lane_el
+            .id("session-status")
+            .role(gpui::Role::Image)
+            .tip(tip).into_any_element(),
         None => lane_el.into_any_element(),
     }
 }
@@ -2197,8 +2200,6 @@ pub(crate) fn render_side_row(
                 _ => unreachable!(),
             };
             let local = remote.is_none();
-            let session_for_click = session.clone();
-            let remote_for_click = remote.map(|row| (row.host.clone(), row.session.clone()));
             let active = remote.map_or_else(
                 || active_path == Some(session.path.as_path()),
                 |row| row.active,
@@ -2240,7 +2241,26 @@ pub(crate) fn render_side_row(
                 archived_paths.contains(&session.path)
             };
             let this = this.clone();
-            let this_for_row = this.clone();
+            let open = Rc::new({
+                let this = this.clone();
+                let session = session.clone();
+                let remote = remote.map(|row| (row.host.clone(), row.session.clone()));
+                move |window: &mut Window, cx: &mut App| {
+                    let session = session.clone();
+                    this.update(cx, |app, cx| {
+                        // A click is a mouse hand-off: leave keyboard nav and
+                        // hand focus back to the composer so typing resumes.
+                        app.clear_session_card(cx);
+                        app.sidebar_cursor = None;
+                        if let Some((host, session)) = remote.clone() {
+                            app.open_remote_session(host, session, cx);
+                        } else {
+                            app.on_open_session(session, cx);
+                        }
+                        window.focus(&app.input.read(cx).focus_handle(cx), cx);
+                    });
+                }
+            });
             let this_for_menu = this.clone();
             let menu = match remote {
                 Some(row) => session_menu.filter(|m| {
@@ -2417,20 +2437,9 @@ pub(crate) fn render_side_row(
                         }
                     })
                 })
-                .on_mouse_up(MouseButton::Left, move |_, window, cx| {
-                    let session = session_for_click.clone();
-                    this_for_row.update(cx, |app, cx| {
-                        // A click is a mouse hand-off: leave keyboard nav and
-                        // hand focus back to the composer so typing resumes.
-                        app.clear_session_card(cx);
-                        app.sidebar_cursor = None;
-                        if let Some((host, session)) = remote_for_click.clone() {
-                            app.open_remote_session(host, session, cx);
-                        } else {
-                            app.on_open_session(session, cx);
-                        }
-                        window.focus(&app.input.read(cx).focus_handle(cx), cx);
-                    });
+                .on_mouse_up(MouseButton::Left, {
+                    let open = open.clone();
+                    move |_, window, cx| open(window, cx)
                 });
             // Status sits beside the task. A one-line row is 28px tall, the
             // sidebar row height every other navigation row uses.
@@ -2444,6 +2453,16 @@ pub(crate) fn render_side_row(
             let mut card = nav_row(
                 div()
                     .id(ElementId::Name(row_name.clone().into()))
+                    // A list item is only a group on macOS: nothing would say
+                    // the row can be pressed, or which one is open.
+                    .role(gpui::Role::Tab)
+                    .aria_label(session.title.clone())
+                    .aria_selected(active)
+                    // The row around this card takes the mouse; a screen reader
+                    // presses the card.
+                    .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
+                        open(window, cx)
+                    })
                     .debug_selector(move || {
                         remote_selector
                             .clone()
@@ -2650,7 +2669,7 @@ pub(crate) fn render_side_row(
                                         .text_size(TextSize::XSmall.px(&theme))
                                         .line_height(BufferLineHeight::Standard.relative())
                                         .text_color(meta_ink)
-                                        .tip(text.clone())
+                                        .text_tip(text.clone())
                                         .child(EllipsizedLine::new(text)),
                                 ),
                         )
@@ -2671,7 +2690,7 @@ pub(crate) fn render_side_row(
                                     .text_size(TextSize::Small.px(&theme))
                                     .line_height(BufferLineHeight::Standard.relative())
                                     .text_color(preview_ink)
-                                    .tip(message.clone())
+                                    .text_tip(message.clone())
                                     .child(EllipsizedLine::new(message)),
                             ),
                         )
@@ -2700,7 +2719,7 @@ pub(crate) fn render_side_row(
                                             .overflow_hidden()
                                             .text_size(TextSize::XSmall.px(&theme))
                                             .text_color(meta_ink)
-                                            .tip(location)
+                                            .text_tip(location)
                                             .child(EllipsizedLine::new(host)),
                                     )
                                 })
@@ -2730,7 +2749,7 @@ pub(crate) fn render_side_row(
                                                         &theme,
                                                         mark.tint.as_deref(),
                                                     ))
-                                                    .tip(workspace_label.clone())
+                                                    .text_tip(workspace_label.clone())
                                                     .child(EllipsizedLine::new(
                                                         workspace_label.clone(),
                                                     )),
@@ -2753,7 +2772,7 @@ pub(crate) fn render_side_row(
                                             .overflow_hidden()
                                             .text_size(TextSize::XSmall.px(&theme))
                                             .text_color(meta_ink)
-                                            .tip(branch.name.clone())
+                                            .text_tip(branch.name.clone())
                                             .child(EllipsizedLine::new(branch.name.clone())),
                                     )
                                     // Divergence is read on the open session's row;
@@ -4345,6 +4364,7 @@ fn save_layout_row(
         .child(
             IconButton::new("layout-name-cancel", "icons/x.svg")
                 .size(ButtonSize::Compact)
+                .tip(tr!("sidebar.cancel"))
                 .faded(theme, |el| {
                     el.on_mouse_up(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
@@ -4356,6 +4376,7 @@ fn save_layout_row(
             IconButton::new("layout-name-save", "icons/check.svg")
                 .size(ButtonSize::Compact)
                 .ink(save_theme.accent_text)
+                .tip(tr!("common.save"))
                 .faded(theme, |el| {
                     el.on_mouse_up(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();

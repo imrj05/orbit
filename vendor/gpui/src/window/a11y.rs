@@ -376,6 +376,9 @@ pub(crate) struct A11yNodeBuilder {
     /// This is the exact type required by accesskit, so we can't just make it a
     /// `FxHashMap<NodeId, Node>` to remove the need for `seen_ids`
     all_nodes: Vec<(NodeId, accesskit::Node)>,
+    /// For each node on the stack, whether a child other than text or an image
+    /// has been added to it.
+    holds_controls: SmallVec<[bool; 16]>,
     seen_ids: FxHashSet<NodeId>,
     /// The node that GPUI considers focused. Note that this may be different to
     /// what is reported to accesskit - see [`Self::active_descendant`]
@@ -395,6 +398,7 @@ impl A11yNodeBuilder {
             ids_stack: SmallVec::new(),
             nodes_stack: SmallVec::new(),
             all_nodes: Vec::new(),
+            holds_controls: SmallVec::new(),
             seen_ids: FxHashSet::default(),
             focus: None,
             active_descendant: None,
@@ -433,11 +437,10 @@ impl A11yNodeBuilder {
             return false;
         }
 
-        if let Some(parent) = self.nodes_stack.last_mut() {
-            parent.push_child(id);
-        }
+        self.add_to_parent(id, node.role());
         self.ids_stack.push(id);
         self.nodes_stack.push(node);
+        self.holds_controls.push(false);
         true
     }
 
@@ -451,11 +454,84 @@ impl A11yNodeBuilder {
             return false;
         }
 
+        self.add_to_parent(id, node.role());
+        self.all_nodes.push((id, node));
+        true
+    }
+
+    fn add_to_parent(&mut self, id: NodeId, role: accesskit::Role) {
         if let Some(parent) = self.nodes_stack.last_mut() {
             parent.push_child(id);
         }
-        self.all_nodes.push((id, node));
-        true
+        if !matches!(role, accesskit::Role::Label | accesskit::Role::Image)
+            && let Some(holds_controls) = self.holds_controls.last_mut()
+        {
+            *holds_controls = true;
+        }
+    }
+
+    /// Report a run of painted text that has no element id of its own. Its id
+    /// comes from the enclosing node and its place among that node's children,
+    /// so it is stable while the node's contents are.
+    ///
+    /// Skipped inside a label, which speaks for its text. Inside a heading it is
+    /// the heading's name, unless that has one.
+    pub(crate) fn push_text(&mut self, text: &str, bounds: accesskit::Rect) {
+        if text.trim().is_empty() {
+            return;
+        }
+        let (Some(parent_id), Some(parent)) = (self.ids_stack.last(), self.nodes_stack.last_mut())
+        else {
+            return;
+        };
+        match parent.role() {
+            accesskit::Role::Label => return,
+            accesskit::Role::Heading => {
+                if parent.label().is_none() {
+                    parent.set_label(text);
+                }
+                return;
+            }
+            _ => {}
+        }
+        let mut hasher = std::hash::DefaultHasher::default();
+        parent_id.0.hash(&mut hasher);
+        "text".hash(&mut hasher);
+        parent.children().len().hash(&mut hasher);
+        let mut node = accesskit::Node::new(accesskit::Role::Label);
+        node.set_value(text);
+        node.set_bounds(bounds);
+        self.push_leaf(NodeId(hasher.finish()), node);
+    }
+
+    /// Where the tree stands, for [`Self::rewind`].
+    pub(crate) fn checkpoint(&self) -> (usize, usize) {
+        (
+            self.all_nodes.len(),
+            self.nodes_stack
+                .last()
+                .map_or(0, |node| node.children().len()),
+        )
+    }
+
+    /// Discard the nodes added since `checkpoint`, for a prepaint that is about
+    /// to run again. The stack must be as deep as it was then.
+    pub(crate) fn rewind(&mut self, (nodes, children): (usize, usize)) {
+        for (id, _) in self.all_nodes.drain(nodes..) {
+            self.seen_ids.remove(&id);
+            #[cfg(debug_assertions)]
+            self.node_info.remove(&id);
+            if self.focus == Some(id) {
+                self.focus = None;
+            }
+            if self.active_descendant == Some(id) {
+                self.active_descendant = None;
+            }
+        }
+        if let Some(parent) = self.nodes_stack.last_mut() {
+            let kept = parent.children()[..children].to_vec();
+            parent.set_children(kept);
+        }
     }
 
     pub(crate) fn current_node_mut(&mut self) -> Option<&mut accesskit::Node> {
@@ -463,11 +539,17 @@ impl A11yNodeBuilder {
     }
 
     /// Pop the current node off the stack and finalize it into the all_nodes
-    /// list.
-    pub(crate) fn pop(&mut self) {
+    /// list. `implied` marks a button role inferred from a click listener: a
+    /// screen reader treats a button as one stop, so if the node holds other
+    /// controls it becomes a group that can still be pressed.
+    pub(crate) fn pop(&mut self, implied: bool) {
         debug_assert!(self.ids_stack.len() > 1, "pop would remove the root node");
 
-        if let (Some(id), Some(node)) = (self.ids_stack.pop(), self.nodes_stack.pop()) {
+        let holds_controls = self.holds_controls.pop().unwrap_or_default();
+        if let (Some(id), Some(mut node)) = (self.ids_stack.pop(), self.nodes_stack.pop()) {
+            if implied && holds_controls {
+                node.set_role(accesskit::Role::Group);
+            }
             self.all_nodes.push((id, node));
         }
     }
@@ -477,6 +559,7 @@ impl A11yNodeBuilder {
         self.all_nodes.clear();
         self.ids_stack.clear();
         self.nodes_stack.clear();
+        self.holds_controls.clear();
         self.seen_ids.clear();
         #[cfg(debug_assertions)]
         self.node_info.clear();
@@ -487,6 +570,7 @@ impl A11yNodeBuilder {
 
         self.ids_stack.push(ROOT_NODE_ID);
         self.nodes_stack.push(root_node);
+        self.holds_controls.push(false);
         self.focus = None;
         self.active_descendant = None;
     }
@@ -674,6 +758,53 @@ mod tests {
     }
 
     #[test]
+    fn text_names_a_heading_and_is_skipped_in_a_label() {
+        let mut builder = new_builder();
+        for (id, role) in [(1, Role::Heading), (2, Role::Label), (3, Role::Group)] {
+            builder.push(NodeId(id), accesskit::Node::new(role));
+            builder.push_text("words", accesskit::Rect::default());
+            builder.pop(false);
+        }
+        let update = builder.finalize();
+        let node = |id| &update.nodes.iter().find(|(node, _)| *node == NodeId(id)).unwrap().1;
+        assert_eq!(node(1).label(), Some("words"));
+        assert!(node(1).children().is_empty());
+        assert!(node(2).children().is_empty());
+        assert_eq!(node(3).children().len(), 1);
+    }
+
+    #[test]
+    fn an_implied_button_that_holds_a_control_is_a_group() {
+        for (implied, child, expected) in [
+            (true, Role::Button, Role::Group),
+            (true, Role::Label, Role::Button),
+            (false, Role::Button, Role::Button),
+        ] {
+            let mut builder = new_builder();
+            builder.push(NodeId(1), accesskit::Node::new(Role::Button));
+            builder.push(NodeId(2), accesskit::Node::new(child));
+            builder.pop(false);
+            builder.pop(implied);
+            let update = builder.finalize();
+            let (_, node) = update.nodes.iter().find(|(id, _)| *id == NodeId(1)).unwrap();
+            assert_eq!(node.role(), expected);
+        }
+    }
+
+    #[test]
+    fn a_retried_prepaint_leaves_no_nodes_behind() {
+        let mut builder = new_builder();
+        let checkpoint = builder.checkpoint();
+        for _ in 0..2 {
+            builder.rewind(checkpoint);
+            assert!(builder.push(NodeId(1), test_node()));
+            builder.pop(false);
+        }
+        let update = builder.finalize();
+        assert_eq!(update.nodes.len(), 2, "the root and one node");
+    }
+
+    #[test]
     fn active_descendant_honored_when_container_focused() {
         let mut builder = new_builder();
         let container = NodeId(1);
@@ -688,8 +819,8 @@ mod tests {
         assert!(builder.focus_is_ancestor_of_current());
         builder.set_active_descendant(item);
 
-        builder.pop(); // item
-        builder.pop(); // container
+        builder.pop(false); // item
+        builder.pop(false); // container
         let update = builder.finalize();
         assert_eq!(update.focus, item);
     }
@@ -711,9 +842,9 @@ mod tests {
         assert!(builder.focus_is_ancestor_of_current());
         builder.set_active_descendant(item);
 
-        builder.pop(); // item
-        builder.pop(); // group
-        builder.pop(); // container
+        builder.pop(false); // item
+        builder.pop(false); // group
+        builder.pop(false); // container
         let update = builder.finalize();
         assert_eq!(update.focus, item);
     }
@@ -730,16 +861,16 @@ mod tests {
         assert!(builder.push(focused_container, test_node()));
         assert!(builder.push(focused_leaf, test_node()));
         builder.set_focus(focused_leaf);
-        builder.pop(); // focused_leaf
-        builder.pop(); // focused_container
+        builder.pop(false); // focused_leaf
+        builder.pop(false); // focused_container
 
         // Second subtree: its item would claim the active descendant, but the
         // focus is not on any of its ancestors, so the gate rejects it.
         assert!(builder.push(other_container, test_node()));
         assert!(builder.push(other_item, test_node()));
         assert!(!builder.focus_is_ancestor_of_current());
-        builder.pop(); // other_item
-        builder.pop(); // other_container
+        builder.pop(false); // other_item
+        builder.pop(false); // other_container
 
         let update = builder.finalize();
         assert_eq!(update.focus, focused_leaf);
@@ -757,8 +888,8 @@ mod tests {
         // Nothing is focused (focus defaults to the root window node), so the
         // gate rejects the claim.
         assert!(!builder.focus_is_ancestor_of_current());
-        builder.pop();
-        builder.pop();
+        builder.pop(false);
+        builder.pop(false);
 
         let update = builder.finalize();
         assert_eq!(update.focus, ROOT_NODE_ID);
@@ -771,7 +902,7 @@ mod tests {
 
         assert!(builder.push(focused, test_node()));
         builder.set_focus(focused);
-        builder.pop();
+        builder.pop(false);
 
         let update = builder.finalize();
         assert_eq!(update.focus, focused);
@@ -794,8 +925,8 @@ mod tests {
         // Now the focused container is a strict ancestor of the item on top.
         assert!(builder.focus_is_ancestor_of_current());
 
-        builder.pop();
-        builder.pop();
+        builder.pop(false);
+        builder.pop(false);
     }
 
     // The double-claim guard panics only in debug builds; in release it falls
@@ -872,13 +1003,13 @@ mod tests {
 
         assert!(a11y.nodes.push(first, test_node()));
         a11y.set_active_descendant(first);
-        a11y.nodes.pop(); // first
+        a11y.nodes.pop(false); // first
 
         assert!(a11y.nodes.push(second, test_node()));
         a11y.set_active_descendant(second);
-        a11y.nodes.pop(); // second
+        a11y.nodes.pop(false); // second
 
-        a11y.nodes.pop(); // container
+        a11y.nodes.pop(false); // container
     }
 
     // Node A is focused; node C (a child of the unfocused node B) claims the
@@ -893,13 +1024,13 @@ mod tests {
         assert!(a11y.nodes.push(a, test_node()));
         a11y.set_focusable(a, FocusId::default());
         a11y.set_focus(a);
-        a11y.nodes.pop(); // a
+        a11y.nodes.pop(false); // a
 
         assert!(a11y.nodes.push(b, test_node()));
         assert!(a11y.nodes.push(c, test_node()));
         a11y.set_active_descendant(c);
-        a11y.nodes.pop(); // c
-        a11y.nodes.pop(); // b
+        a11y.nodes.pop(false); // c
+        a11y.nodes.pop(false); // b
 
         let update = a11y.end_frame(Default::default());
         assert_eq!(update.focus, a);

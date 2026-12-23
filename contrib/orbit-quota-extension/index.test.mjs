@@ -15,7 +15,7 @@ import path from "node:path";
 import test, { beforeEach } from "node:test";
 
 import { resetQuotaRuntime } from "./adapters.js";
-import activate, { BRANCH_ENTRY_TYPE, ENTRY_TYPE, SHOW_LATEST_COMMAND, pendingSnapshot } from "./index.js";
+import activate, { BRANCH_ENTRY_TYPE, ENTRY_TYPE, GO_TO_COMMAND, SHOW_LATEST_COMMAND, pendingSnapshot } from "./index.js";
 
 beforeEach(() => resetQuotaRuntime());
 
@@ -588,5 +588,30 @@ test("recovery runs once and never during a run", async () => {
     assert.equal(moves.length, 1);
     await pendingSnapshot();
     await pi.fire("session_shutdown");
+  });
+});
+
+test("the go-to command moves an idle session and nothing else", async () => {
+  await withHome({}, async () => {
+    const pi = fakePi();
+    activate(pi);
+    const command = pi.commands.get(GO_TO_COMMAND);
+    assert.ok(command, "available before the session starts");
+    const moves = [];
+    let idle = true;
+    const ctx = {
+      ...fakeCtx([]),
+      isIdle: () => idle,
+      navigateTree: async (id) => {
+        moves.push(id);
+        return { cancelled: false };
+      },
+    };
+    await command.handler(" entry-1 ", ctx);
+    await command.handler("", ctx);
+    idle = false;
+    await command.handler("entry-2", ctx);
+    await pendingSnapshot();
+    assert.deepEqual(moves, ["entry-1"]);
   });
 });

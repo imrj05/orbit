@@ -15,9 +15,11 @@ use gpui::{
     ScrollHandle, SharedString, Styled, Subscription, Window,
 };
 
+use crate::ui::a11y::announcer;
 use crate::motion::{Lift, LiftExt};
 use crate::composer::ComposerInput;
 use crate::rewind::{self, ForkPoint};
+use crate::session_tree::TreeTurn;
 use crate::theme::tokens::{list, picker, DynamicSpacing, TextSize};
 use crate::theme::{self, Theme};
 use crate::ui::field::search_field;
@@ -47,22 +49,54 @@ fn list_max_h(theme: &Theme) -> f32 {
 }
 
 /// The chosen entry id plus the ambient window.
-type RewindAction = Box<dyn Fn(String, &mut Window, &mut App)>;
+pub type RewindAction = Box<dyn Fn(String, &mut Window, &mut App)>;
 /// Dismiss callback; `bool` is true when an outside mouse-down closed it.
-type RewindDismiss = Box<dyn Fn(bool, &mut Window, &mut App)>;
+pub type RewindDismiss = Box<dyn Fn(bool, &mut Window, &mut App)>;
 
 /// One drawn row: the preview line and the ordinal pi's list implies.
 struct Row {
     entry_id: String,
     preview: SharedString,
+    /// `#3` in the rewind list; empty in the tree.
     ordinal: SharedString,
+    /// Forks above the row, drawn as indentation.
+    depth: usize,
+    /// Off the open branch: drawn quieter.
+    aside: bool,
+    current: bool,
 }
+
+/// Which list this is. Both choose one message of the open conversation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListKind {
+    Rewind,
+    Tree,
+}
+
+/// Indentation stops here, so a much-forked session keeps room for its text.
+const MAX_INDENT: usize = 8;
 
 impl Row {
     fn new(ix: usize, point: &ForkPoint) -> Self {
-        let preview = rewind::preview(&point.text);
         Self {
-            entry_id: point.entry_id.clone(),
+            ordinal: format!("#{}", ix + 1).into(),
+            ..Self::message(point.entry_id.clone(), &point.text)
+        }
+    }
+
+    fn turn(turn: &TreeTurn) -> Self {
+        Self {
+            depth: turn.depth.min(MAX_INDENT),
+            aside: !turn.on_branch,
+            current: turn.current,
+            ..Self::message(turn.target.clone(), &turn.text)
+        }
+    }
+
+    fn message(entry_id: String, text: &str) -> Self {
+        let preview = rewind::preview(text);
+        Self {
+            entry_id,
             // An all-whitespace prompt has no preview line; say what it is
             // rather than drawing an empty row a click could still pick.
             preview: if preview.is_empty() {
@@ -70,12 +104,16 @@ impl Row {
             } else {
                 preview.into()
             },
-            ordinal: format!("#{}", ix + 1).into(),
+            ordinal: SharedString::default(),
+            depth: 0,
+            aside: false,
+            current: false,
         }
     }
 }
 
 pub struct RewindPicker {
+    kind: ListKind,
     rows: Vec<Row>,
     loading: bool,
     filter: Entity<ComposerInput>,
@@ -108,6 +146,7 @@ impl RewindPicker {
             }
         });
         Self {
+            kind: ListKind::Rewind,
             rows: Vec::new(),
             loading: true,
             filter,
@@ -118,6 +157,24 @@ impl RewindPicker {
             on_pick,
             on_dismiss,
         }
+    }
+
+    /// The same list for the session tree; [`Self::set_turns`] fills it.
+    pub fn tree(on_pick: RewindAction, on_dismiss: RewindDismiss, cx: &mut Context<Self>) -> Self {
+        Self {
+            kind: ListKind::Tree,
+            ..Self::new(on_pick, on_dismiss, cx)
+        }
+    }
+
+    /// Fill the tree, starting on the turn the session stands at.
+    pub fn set_turns(&mut self, turns: &[TreeTurn], cx: &mut Context<Self>) {
+        let rows = turns.iter().map(Row::turn).collect();
+        let current = turns
+            .iter()
+            .find(|turn| turn.current)
+            .map(|turn| turn.target.clone());
+        self.set_rows(rows, current, cx);
     }
 
     fn rows(points: &[ForkPoint]) -> Vec<Row> {
@@ -140,13 +197,17 @@ impl RewindPicker {
         preselect: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.set_rows(Self::rows(&points), preselect, cx);
+    }
+
+    fn set_rows(&mut self, rows: Vec<Row>, preselect: Option<String>, cx: &mut Context<Self>) {
         self.loading = false;
         let anchor = preselect.or_else(|| {
             self.filtered(&self.last_filter)
                 .get(self.highlighted)
                 .map(|row| row.entry_id.clone())
         });
-        self.rows = Self::rows(&points);
+        self.rows = rows;
         let filtered = self.filtered(&self.last_filter);
         let count = filtered.len();
         self.highlighted = match anchor {
@@ -292,17 +353,26 @@ impl RewindPicker {
                 (picker.on_pick)(entry.clone(), window, cx);
             });
         })
-        .child(
-            div()
-                .flex_none()
-                .text_size(picker::SECONDARY_TEXT.px(&theme))
-                .text_color(if highlighted {
-                    theme.text_secondary
-                } else {
-                    theme.text_muted
-                })
-                .child(row.ordinal.clone()),
-        )
+        .when(!row.ordinal.is_empty(), |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .text_size(picker::SECONDARY_TEXT.px(&theme))
+                    .text_color(if highlighted {
+                        theme.text_secondary
+                    } else {
+                        theme.text_muted
+                    })
+                    .child(row.ordinal.clone()),
+            )
+        })
+        .when(row.depth > 0, |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .w(DynamicSpacing::Base12.px(&theme) * row.depth as f32),
+            )
+        })
         .child(
             div()
                 .flex_1()
@@ -315,11 +385,22 @@ impl RewindPicker {
                 })
                 .text_color(if highlighted {
                     theme.text_primary
+                } else if row.aside {
+                    theme.text_muted
                 } else {
                     theme.text_secondary
                 })
                 .child(row.preview.clone()),
         )
+        .when(row.current, |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .text_size(picker::SECONDARY_TEXT.px(&theme))
+                    .text_color(theme.text_secondary)
+                    .child(tr!("session_tree.current")),
+            )
+        })
         .into_any_element()
     }
 }
@@ -335,6 +416,14 @@ impl Render for RewindPicker {
         let theme = theme::get(cx).for_floating();
         let this = cx.entity();
         let rows = self.filtered(&self.last_filter);
+        let (title, empty, note) = match self.kind {
+            ListKind::Rewind => (tr!("rewind.title"), tr!("rewind.empty"), tr!("rewind.note")),
+            ListKind::Tree => (
+                tr!("session_tree.title"),
+                tr!("session_tree.empty"),
+                tr!("session_tree.note"),
+            ),
+        };
 
         let mut list = div()
             .id("rewind-list")
@@ -353,8 +442,13 @@ impl Render for RewindPicker {
 
         // The picker family's own surface, not the heavier modal card an
         // extension dialog wears: this is a list, beside the command palette.
+        let highlight = rows
+            .get(self.highlighted)
+            .map(|row| row.preview.clone())
+            .unwrap_or_default();
         let card = picker_surface(div(), &theme)
             .id("rewind-card")
+            .child(announcer("rewind-highlight", highlight))
             .debug_selector(|| "rewind-card".to_string())
             .w(px(CARD_W))
             .max_w_full()
@@ -369,7 +463,7 @@ impl Render for RewindPicker {
             .on_action(cx.listener(Self::on_prev))
             .child(search_field(self.filter.clone(), &theme))
             .child(
-                picker_header(tr!("rewind.title"), &theme).when(!rows.is_empty(), |header| {
+                picker_header(title, &theme).when(!rows.is_empty(), |header| {
                     header.child(
                         div()
                             .flex_none()
@@ -414,7 +508,7 @@ impl Render for RewindPicker {
                     .child(
                         picker_entry(div().id("rewind-empty"), &theme)
                             .text_color(theme.text_muted)
-                            .child(tr!("rewind.empty")),
+                            .child(empty),
                     )
                     .into_any_element()
             } else {
@@ -423,7 +517,7 @@ impl Render for RewindPicker {
             // What a rewind does, stated once where the choice is made: a new
             // session is branched off, and this one is not thrown away. One
             // footer zone with the key legend, under a single rule.
-            .child(working_folder_footer(Some(tr!("rewind.note").into()), &theme));
+            .child(working_folder_footer(Some(note.into()), &theme));
 
         div()
             .id("rewind-layer")

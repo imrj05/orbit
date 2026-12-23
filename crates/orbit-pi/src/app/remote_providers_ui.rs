@@ -884,7 +884,10 @@ impl OrbitApp {
                 })
             });
 
-        let card = modal_card(&theme)
+        let card = modal_card(&theme, tr!(
+                    "providers_remote.key_title",
+                    host = editor.host.name.clone()
+                ))
             .debug_selector(|| "remote-key-dialog".to_string())
             .modal_width(px(480.))
             .max_h(relative(1.))

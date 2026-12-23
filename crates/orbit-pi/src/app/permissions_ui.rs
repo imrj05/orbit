@@ -605,6 +605,7 @@ impl OrbitApp {
                     let view = this.clone();
                     let control = crate::ui::switch::switch(
                         "computer-use-master",
+                        tr!("permissions.computer_enable"),
                         enabled,
                         &theme,
                         move |_, cx| {
@@ -705,6 +706,7 @@ impl OrbitApp {
         };
         let switch = crate::ui::switch::switch(
             format!("computer-permission-{op}"),
+            op,
             !blocked,
             &theme,
             move |_, cx| {
@@ -738,7 +740,7 @@ impl OrbitApp {
         this: Entity<OrbitApp>,
         on: bool,
     ) -> AnyElement {
-        let control = crate::ui::switch::switch("computer-use-app-control", on, &theme, move |_, cx| {
+        let control = crate::ui::switch::switch("computer-use-app-control", tr!("permissions.computer_app_control"), on, &theme, move |_, cx| {
             this.update(cx, |app, cx| {
                 app.update_computer_permissions(ComputerChange::Autonomous("app", !on), cx);
             });
@@ -763,7 +765,7 @@ impl OrbitApp {
         description: &str,
         on: bool,
     ) -> AnyElement {
-        let control = crate::ui::switch::switch(id, on, &theme, move |_, cx| {
+        let control = crate::ui::switch::switch(id, title.to_string(), on, &theme, move |_, cx| {
             this.update(cx, |app, cx| {
                 app.update_computer_permissions(ComputerChange::Autonomous(cap, !on), cx);
             });

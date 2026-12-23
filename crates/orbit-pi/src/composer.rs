@@ -17,7 +17,7 @@ use gpui::{
     ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Image, InspectorElementId,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels,
-    ScrollEvent, SharedString, Style, Task, TextAlign, TextRun, UTF16Selection,
+    Role, ScrollEvent, SharedString, Style, Task, TextAlign, TextRun, UTF16Selection,
     UnderlineStyle, Window, WrappedLine,
 };
 
@@ -571,6 +571,38 @@ impl ComposerInput {
 
     pub fn text(&self) -> String {
         self.content.clone()
+    }
+
+    fn a11y_role(&self) -> Role {
+        if self.masked {
+            Role::PasswordInput
+        } else if self.max_lines == 1 {
+            Role::TextInput
+        } else {
+            Role::MultilineTextInput
+        }
+    }
+
+    /// What a screen reader may read back: the text, or for a secret only the
+    /// marks the field paints in its place.
+    fn a11y_value(&self) -> String {
+        if self.masked {
+            MASK_GLYPH.repeat(self.content.len())
+        } else {
+            self.content.clone()
+        }
+    }
+
+    /// Assistive technology wrote the whole field (voice control, dictation).
+    /// It is an edit like typing: undo brings the old text back.
+    fn a11y_set_value(&mut self, text: &str, cx: &mut Context<Self>) {
+        let text = if self.max_lines == 1 {
+            text.replace(['\r', '\n'], " ")
+        } else {
+            text.to_owned()
+        };
+        self.last_edit = None;
+        self.replace_range(0..self.content.len(), &text, cx);
     }
 
     /// Whether an IME composition session is open. Submit-like handlers must
@@ -2968,8 +3000,24 @@ impl Render for ComposerInput {
         // Transparent: the floating composer box in app.rs provides the
         // background/border; this is just the editable (auto-growing) area.
         let debug_selector = self.element_id.to_string();
+        let name = self.resolved_placeholder();
+        // Copied only while a screen reader is connected: this may be a file.
+        let value = window.is_a11y_active().then(|| self.a11y_value());
         div()
             .id(self.element_id.clone())
+            .role(self.a11y_role())
+            .when(!name.is_empty(), |el| {
+                el.aria_label(name.clone()).aria_placeholder(name)
+            })
+            .when_some(value, |el, value| el.aria_value(value))
+            .on_a11y_action(gpui::accesskit::Action::SetValue, {
+                let input = cx.weak_entity();
+                move |data, _, cx| {
+                    if let Some(gpui::accesskit::ActionData::Value(text)) = data {
+                        let _ = input.update(cx, |this, cx| this.a11y_set_value(text, cx));
+                    }
+                }
+            })
             .debug_selector(move || debug_selector)
             .flex_1()
             .min_w_0()
@@ -4601,6 +4649,25 @@ mod geometry_tests {
                 !super::any_composing(cx, &[&title, &body]),
                 "the commit releases the form"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn assistive_technology_replaces_the_text_and_undo_restores_it(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let input = cx.new(|cx| ComposerInput::new(cx).with_text("a draft"));
+        let line = cx.new(|cx| ComposerInput::new(cx).with_max_lines(1));
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                input.a11y_set_value("one\ntwo", cx);
+                assert_eq!(input.text(), "one\ntwo");
+                input.undo(&Undo, window, cx);
+                assert_eq!(input.text(), "a draft");
+            });
+            line.update(cx, |line, cx| {
+                line.a11y_set_value("one\ntwo", cx);
+                assert_eq!(line.text(), "one two", "a one-line field stays one line");
+            });
         });
     }
 }

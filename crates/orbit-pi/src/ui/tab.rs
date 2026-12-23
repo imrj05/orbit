@@ -11,7 +11,7 @@
 
 use gpui::{
     div, px, AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, ScrollHandle,
+    ParentElement, Pixels, Role, ScrollHandle,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
 };
 
@@ -61,7 +61,7 @@ impl NavigationItem {
         wash: gpui::Hsla,
     ) -> Self {
         Self {
-            row,
+            row: row.aria_selected(selected),
             name: name.into(),
             theme,
             hover,
@@ -221,6 +221,8 @@ impl Tab {
         };
         let el = div()
             .id(self.id)
+            .role(Role::Tab)
+            .aria_label(self.label.clone())
             .h(self.size.height(theme))
             .max_w(self.max_w)
             // Never shrink below a readable width: past the strip's edge the

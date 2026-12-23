@@ -13,7 +13,7 @@
 
 use gpui::{
     div, relative, AnyElement, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, SharedString, Stateful,
+    IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window,
 };
 
@@ -24,6 +24,7 @@ use crate::theme::{
     tokens::{button, ButtonSize, FrameExt, TextSize},
     Theme, Tone,
 };
+use crate::ui::a11y::{toggled, A11yExt};
 use crate::ui::feedback::{refresh_glyph, spinner, REFRESH_ICON};
 use crate::ui::icon::{icon, BUTTON_GROUP};
 use crate::ui::style::control::{
@@ -283,10 +284,12 @@ impl Button {
             self.icon
                 .map(|path| icon(path, icon_px, ink).into_any_element())
         };
-        let el = match self.tip {
-            Some(tip) => el.tip(tip),
-            None => el,
-        };
+        let el = match (self.tip, &self.label) {
+            (Some(tip), Some(label)) => el.labelled_tip(label.clone(), tip),
+            (Some(tip), None) => el.tip(tip),
+            (None, _) => el,
+        }
+        .a11y_disabled(!can_act);
         // The label gives way before the frame does: in a button squeezed by
         // its row (a half-width sidebar action, a long translation) it ends
         // in an ellipsis instead of spilling past the edge; the icon stays.
@@ -377,13 +380,14 @@ impl Button {
 /// and an icon inside it takes [`ButtonSize::icon_size`], so every button's
 /// glyph matches its frame. Callers keep colors, border, hover, press, and
 /// click handling.
-pub(crate) fn button_frame<E: Styled + InteractiveElement>(
+pub(crate) fn button_frame<E: Styled + StatefulInteractiveElement>(
     el: E,
     theme: &Theme,
     size: ButtonSize,
 ) -> E {
     let el = aim_target(el, theme, size);
     let el = el
+        .role(Role::Button)
         .flex_none()
         .px(size.padding_x(theme))
         .flex()
@@ -417,14 +421,16 @@ fn focus_ring<E: Styled + InteractiveElement>(el: E, theme: &Theme, size: Button
     }
 }
 
-/// Geometry and focus treatment for an icon-only button; callers own its content and actions.
-pub(crate) fn icon_button_frame<E: Styled + InteractiveElement>(
+/// Geometry and focus treatment for an icon-only button; callers own its content and actions,
+/// and name it with `.tip(…)`.
+pub(crate) fn icon_button_frame<E: Styled + StatefulInteractiveElement>(
     el: E,
     theme: &Theme,
     size: ButtonSize,
 ) -> E {
     let spill = size.target_spill(theme);
     let el = aim_target(el, theme, size)
+        .role(Role::Button)
         .flex_none()
         .w(size.height(theme) + spill * 2.);
     let el = if spill > gpui::px(0.) { el.mx(-spill) } else { el };
@@ -587,6 +593,12 @@ impl IconButton {
         let el = match self.tip {
             Some(tip) => el.tip(tip),
             None => el,
+        }
+        .a11y_disabled(self.disabled);
+        let el = if self.open {
+            el.aria_expanded(true)
+        } else {
+            el
         };
         let el = match self.glyph {
             Some(glyph) => el.child(glyph),
@@ -769,7 +781,8 @@ impl ButtonGroup {
             .p(inset)
             .rounded(button::RADIUS.px(&theme))
             .bg(theme.hover_wash());
-        for segment in self.segments {
+        let count = self.segments.len();
+        for (index, segment) in self.segments.into_iter().enumerate() {
             let name = match &segment.id {
                 ElementId::Name(name) => name.clone(),
                 other => SharedString::from(format!("{other}")),
@@ -779,6 +792,11 @@ impl ButtonGroup {
                 .rounded(button::icon_radius(ButtonSize::Default).px(&theme))
                 .text_size(TextSize::Small.px(&theme))
                 .font_weight(FontWeight::MEDIUM)
+                .role(Role::RadioButton)
+                .aria_toggled(toggled(segment.selected))
+                .aria_position_in_set(index + 1)
+                .aria_size_of_set(count)
+                .a11y_disabled(!segment.enabled)
                 .child(segment.label);
             if let Some(selector) = segment.selector {
                 el = el.debug_selector(move || selector.to_string());
@@ -879,6 +897,7 @@ impl LinkButton {
     fn frame(&self, theme: &Theme) -> Stateful<Div> {
         let mut el = div()
             .id(self.id.clone())
+            .role(Role::Link)
             .flex()
             .items_center()
             .gap(crate::theme::tokens::DynamicSpacing::Base04.px(theme))
@@ -1030,7 +1049,7 @@ mod tests {
             _ => gpui::px(0.),
         };
         for size in [ButtonSize::None, ButtonSize::Compact, ButtonSize::Default, ButtonSize::Medium] {
-            let mut el = icon_button_frame(div(), &theme, size);
+            let mut el = icon_button_frame(div().id("probe"), &theme, size);
             let style = el.style();
             let (h, w) = (px_of(style.size.height), px_of(style.size.width));
             assert!(h >= gpui::px(24.) && w >= gpui::px(24.), "{size:?}: {w:?}x{h:?}");

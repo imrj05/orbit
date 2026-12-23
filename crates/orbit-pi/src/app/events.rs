@@ -595,6 +595,7 @@ impl OrbitApp {
             if self.transcript.apply_event(event) {
                 cx.notify();
             }
+            self.on_shell_event(event, cx);
         }
         self.show_recovered_request(cx);
         self.busy = self.execution.status().is_in_progress();
@@ -677,7 +678,10 @@ impl OrbitApp {
     /// idle ~90 ms cadence) when this holds, so streamed tokens land smoothly
     /// rather than in visible batches, and drops back the moment it settles.
     fn is_active(&self) -> bool {
-        self.busy || self.transcript.is_streaming() || self.retrying || self.is_compacting
+        self.has_live_work()
+            || self.transcript.is_streaming()
+            || self.retrying
+            || self.is_compacting
     }
 
     /// Debug-build-only, local per-turn diagnostic (not telemetry: it never
@@ -995,11 +999,15 @@ impl OrbitApp {
             if matches!(event, Event::AgentSettled { .. }) {
                 parked.transcript.set_review_turn_open(parked.turns.open);
             }
+            let agent_running = parked.execution.status().is_in_progress();
+            parked
+                .shell
+                .apply(&event, agent_running, &mut parked.transcript);
         }
         parked.busy = parked.execution.status().is_in_progress();
         ParkedDrain {
             changed,
-            busy: parked.busy,
+            busy: parked.has_live_work(),
             rekey,
         }
     }
@@ -1158,6 +1166,10 @@ impl OrbitApp {
         // The bundled bridge appends quota snapshots as session entries; poll
         // responses merge them and must not surface a stale-cursor error as a
         // user-facing banner.
+        if command == "get_entries" && self.tree_fetch_id.as_deref() == Some(id) {
+            self.on_tree_response(success, data, error, cx);
+            return;
+        }
         if command == "get_entries" {
             self.on_entries_response(success, data, error, cx);
             return;
@@ -1196,6 +1208,16 @@ impl OrbitApp {
         {
             self.title_generation = None;
             cx.notify();
+        }
+        if command == "prompt" {
+            self.on_tree_move_response(id, success, cx);
+        }
+        if command == "get_messages" {
+            self.on_tree_history(id);
+        }
+        if command == "export_html" {
+            self.on_html_export_response(id, success, error, cx);
+            return;
         }
         // pi now stands on the branch with the newest messages; read them. A
         // run that started meanwhile keeps its live transcript.
@@ -1242,8 +1264,7 @@ impl OrbitApp {
                     self.send(CommandBody::GetState, "get_state");
                 }
                 // These changed local UI optimistically; re-read pi's state.
-                "cycle_model"
-                | "set_thinking_level"
+                "set_thinking_level"
                 | "cycle_thinking_level"
                 | "set_session_name" => {
                     self.send(CommandBody::GetState, "get_state");
@@ -1267,7 +1288,13 @@ impl OrbitApp {
                 );
                 return;
             }
-            "cycle_model" | "set_thinking_level" | "cycle_thinking_level" => {
+            // `null` says there was nothing to move to.
+            "cycle_thinking_level" if data.is_none_or(Value::is_null) => {
+                self.toast_info(tr!("pickers.no_thinking_levels"));
+                cx.notify();
+                return;
+            }
+            "set_thinking_level" | "cycle_thinking_level" => {
                 self.send(CommandBody::GetState, "get_state");
                 return;
             }
@@ -1500,6 +1527,17 @@ impl OrbitApp {
                 self.refresh_context_stats();
             }
             "get_available_models" => {
+                self.request_caps = data
+                    .get("models")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| {
+                        let cap = crate::request_budget::request_cap(m)?;
+                        let field = |key| Some(m.get(key)?.as_str()?.to_string());
+                        Some(((field("provider")?, field("id")?), cap))
+                    })
+                    .collect();
                 self.available_models = data
                     .get("models")
                     .and_then(serde_json::Value::as_array)
@@ -1580,6 +1618,7 @@ impl OrbitApp {
                             .collect()
                     })
                     .unwrap_or_default();
+                self.claim_tree_command();
                 self.recover_latest_branch();
                 // A `/` menu already open picks up the fresh command list.
                 self.sync_autocomplete(cx);

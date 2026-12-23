@@ -90,6 +90,10 @@ slots; catalog additions/removals can reassign them):
 - **Usage in the menu bar (macOS)** — the menu-bar icon shows the headline quota (`62%`); click it for a two-tab panel — an Overview of spend, a seven-day chart, every provider's tightest limit and spend by provider, and a Providers tab where each provider's session limit sits on an animated dial and its weekly/monthly limits on segmented bars marked with today's norm, reset countdowns and balances, today's and this week's spend with a seven-day bar strip, and a pace line where the provider states the window's length ("Runs out in 1h 40m at this pace") — over any app and with the main window closed. Right-click keeps Show Orbit / New task / Quit. **Usage alerts** notify you when a limit passes your threshold (75–95 %) and when it runs out, once per limit per reset (Settings → General → Usage)
 - The session title bar shows the local project logo beside the folder name, trimming transparent padding when available.
 - **Session details side panel** — the top bar's `ⓘ` chip opens an inspector in the right dock — rename (or generate a title), the machine, folder and branch, model and thinking level, context usage, activity (prompts sent, replies received, tool calls and failures), session token and cost totals, working-tree changes with Review / Commit, and the copyable session id and file shown in full — beside the chat, sharing it with Review and the Explorer
+- **Shell commands** — type `!command` to run it in the session's folder; output streams above the message box and joins the conversation. `!!command` keeps it from the model. Escape or Stop ends it
+- **Session tree** — the command palette shows every branch of a session and continues from the message you pick. It also opens the parent session and starts a new task linked to this one
+- **Next model / next thinking level** — ⌘⇧I and ⌘⇧L (Ctrl on Windows and Linux)
+- **Whole session as HTML** — exports every branch with thinking, tool output, images and the system prompt, after a notice listing what the page contains. For local sessions only
 - Save any settled response as Markdown from its footer, or export the **visible transcript** from the command palette. Both use a native save dialog and refuse to overwrite files. Exports omit thinking, tool output, and image data; the visible transcript may omit earlier history after compaction
 - **Compressed image attachments** — images you attach or paste are downscaled and re-encoded at ingest (1400 px longest edge, 512 KiB base64, JPEG; transparency keeps lossless WebP), so a large screenshot no longer bloats the prompt or the session history; the status line reports the before/after size
 - **An attachment tray for images, files, and long pastes** — every queued item is one chip above the input showing what it is (image thumbnail or file-type badge), its name, its size or line count, and its own remove button; two or more chips add a count header with **Clear**. Dropping or picking a non-image file, or pasting one copied in macOS Finder or Windows Explorer, queues it as a file chip instead of splicing a path into the sentence, and on send it folds into the prompt as an `@path` mention the agent opens with its tools. The sent message shows those files as the same chips under the bubble (the path stays selectable), so a reloaded session looks like the live send. Pasting an image file copied in Finder or Windows Explorer attaches its contents rather than its file icon. On Linux, file URI lists exposed as clipboard text are supported; file-only clipboard offers are not yet supported. The **+** menu picks several images or files at once. All three kinds share one eight-item budget
@@ -191,7 +195,7 @@ Settings → **Git Accounts** inspects local Git author settings, generic and ho
 
 - Usage, skills, plugins, models, providers, MCP, appearance, and agent/runtime settings, backed by pi's on-disk data; Settings uses the shared UI type and control scale and keeps navigation scrollable in short windows. Tab reaches the section list; arrow keys move focus and Enter opens a section.
 - **MCP** — manage pi's MCP servers (global and per project) in Settings → MCP: add / edit / validate, a `${NAME}` secret store, live status and tool lists from `pi mcp list --json`, and applying changes by respawning pi with the session preserved
-- Providers — pi's live catalog plus custom endpoints (`models.json`), with API-key or OAuth sign-in and usage meters; connected and unconnected providers are rows on two grouped boards, and clicking a row opens its actions and its models as click-to-select chips (selected = offered by the composer's picker, context window where pi reports one, Hide all / Show all beside the count, and a per-provider **Search models…** field for model ids and names); the row's **Models**/**Configure** dialog edits the ids, endpoint and key without repeating the list. **Accounts** keeps more than one login per provider: each extra account is its own provider row (`ChatGPT (Codex) · Work`) with its own sign-in, and every account is usable in every session at once from the model picker
+- Providers — pi's live catalog plus custom endpoints (`models.json`), with API-key or OAuth sign-in and usage meters; connected and unconnected providers are rows on two grouped boards, and clicking a row opens its actions and its models as click-to-select chips (selected = offered by the composer's picker, context window where pi reports one, Hide all / Show all beside the count, and a per-provider **Search models…** field for model ids and names); the row's **Models**/**Configure** dialog edits the ids, endpoint and key without repeating the list. **Accounts** keeps more than one login per provider, custom ones included: each extra account is its own provider row (`ChatGPT (Codex) · Work`) with its own sign-in, and every account is usable in every session at once from the model picker
 - Plugins — install pi packages from npm, git, or a local path, global or per project; update, remove, reinstall, or toggle packages (including standalone local extension files), then use Restart pi to apply the change
 - Models — read from pi's own runtime, with a **default session model** and thinking level (Settings → Agent) applied to every new session; the choice lives in Orbit's own store and leaves pi's global settings alone
 - **Auto session titles** — a bundled pi extension names any session that has no title yet from its first exchange, with a model picker and an on/off toggle in Settings → Agent
@@ -202,6 +206,7 @@ Settings → **Git Accounts** inspects local Git author settings, generic and ho
 - **Star from About** — with the GitHub CLI signed in, Settings → About stars Orbit's repository in one click. A filled star means Starred, and removing it requires confirmation. Without a signed-in GitHub CLI, the Star button opens the repository in the browser
 - Appearance — **Light / Dark / System** as a segmented control, one design system whose fourteen palettes (the Orbit family including the neutral **Orbit Carbon**, Flexoki, Onyx and the near-black, lime-accented **Operational** pair) are picked from compact **Dark theme** and **Light theme** dropdowns (each option previewed by a small swatch in your accent) with one remembered choice each, an **Accent color** dropdown with colour dots, **built-in backgrounds** (gradients, a nature photo, anime-style illustrations and Hokusai / Hiroshige woodblock prints, one click each), **your backgrounds** (the pictures in your own `~/.orbit-pi/wallpapers/library/` folder, listed beside them and never bundled or uploaded), a customizable background (hero or full-window, with artwork effects, effect-intensity and pixel-size controls, and translucent surfaces), bundled interface fonts (including Onest), code fonts, sizes, spacing density, and **interface language** (English, 简体中文, 日本語, 한국어, Español, Français, Deutsch, Português do Brasil, Русский, Italiano, or the system language)
 - The workbench uses softly rounded shared controls and cards, with frosted floating surfaces where supported and opaque fallbacks for accessibility and platform preferences.
+- **Screen readers** — controls, dialogs and messages carry names, roles and states, and run status and notifications are announced.
 - **Desktop background** — a frosted-glass window: the system blurs your desktop behind Orbit (macOS vibrancy, Windows Acrylic) with contrast-floored translucent panes on top; dark palettes only
 - **Time format** in Settings → Appearance puts every time in Orbit on a 12-hour or 24-hour clock, or follows your computer.
 - **Dithered Hero** in Settings → Appearance → Background applies a fine dither and a bottom fade to your chosen image on the new-task screen. **Bottom fade** also works with Full window wallpapers.
@@ -296,10 +301,7 @@ for shipped work.
 | Issue | Area | Planned work |
 | --- | --- | --- |
 | [#145](https://github.com/imrj05/orbit/issues/145) | Transcript | Show queued follow-ups inline until pi takes them (pending review). |
-| [#146](https://github.com/imrj05/orbit/issues/146) | Composer | Show context usage and warn before sending oversized requests. |
 | [#148](https://github.com/imrj05/orbit/issues/148) | Explorer | Find files by fuzzy path, expand folders to a chosen depth and keep the parent path visible while scrolling. |
-| [#149](https://github.com/imrj05/orbit/issues/149) | Performance | Measure and publish a baseline for transcript scrolling performance. |
-| [#150](https://github.com/imrj05/orbit/issues/150) | Transcript | Give edit, todo, plan, search and MCP tool calls dedicated transcript views. |
 
 ### In review
 
@@ -307,6 +309,9 @@ These features are implemented and awaiting manual verification.
 
 | Issue | Area | What to verify |
 | --- | --- | --- |
+| [#146](https://github.com/imrj05/orbit/issues/146) | Composer | Check the warning shown before sending a chat whose images exceed the provider's limit. |
+| [#150](https://github.com/imrj05/orbit/issues/150) | Transcript | Check todo, plan and search cards in a live session. |
+| [#151](https://github.com/imrj05/orbit/issues/151) | Accessibility | Listen through the main screens with VoiceOver, Narrator and Orca. |
 | [#236](https://github.com/imrj05/orbit/issues/236) | Sessions | Verify conversation rewind and fork, Markdown export and SSH sessions on a real VPS. |
 | [#237](https://github.com/imrj05/orbit/issues/237) | Design system | Check shared UI components across every color palette. |
 | [#238](https://github.com/imrj05/orbit/issues/238) | Platform | Test worktree clone cancellation and the installer on Windows. |
@@ -317,14 +322,10 @@ These features are implemented and awaiting manual verification.
 | --- | --- | --- |
 | [#7](https://github.com/imrj05/orbit/issues/7) | Settings | Add a dedicated view for configuring and debugging pi extensions. |
 | [#147](https://github.com/imrj05/orbit/issues/147) | Sessions | Run two sessions side by side. |
-| [#151](https://github.com/imrj05/orbit/issues/151) | Accessibility | Improve keyboard focus indicators, accessible labels and screen-reader support. |
 | [#152](https://github.com/imrj05/orbit/issues/152) | Platform | Add notification banners and alert sounds on Windows and Linux. |
 | [#153](https://github.com/imrj05/orbit/issues/153) | Transcript | Render Mermaid sequence, state, class and entity-relationship diagrams natively. |
 | [#239](https://github.com/imrj05/orbit/issues/239) | Transcript | Add a streaming text veil and limit display updates during streaming to 8.3 Hz. |
-| [#240](https://github.com/imrj05/orbit/issues/240) | Sessions | Connect remaining pi RPC actions for sessions, shell commands, exports and model controls. |
 | [#241](https://github.com/imrj05/orbit/issues/241) | Settings | Let users inspect individual subagent runs and their transcripts. |
-| [#242](https://github.com/imrj05/orbit/issues/242) | Settings | Remove obsolete per-session authentication routing. |
-| [#243](https://github.com/imrj05/orbit/issues/243) | Settings | Support multiple accounts for custom providers defined in `models.json`. |
 | [#244](https://github.com/imrj05/orbit/issues/244) | Review & Git | Browse remote GitHub commits and their graph. |
 | [#245](https://github.com/imrj05/orbit/issues/245) | Composer | Dictate prompts into the composer. |
 | [#246](https://github.com/imrj05/orbit/issues/246) | Remote | Send [turn notifications](docs/plans/remote-turn-notifications.md) to paired devices. |

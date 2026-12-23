@@ -424,7 +424,7 @@ impl Render for CustomUi {
                 "Keyboard input is sent to the extension",
             ));
 
-        let card = modal_card(&theme)
+        let card = modal_card(&theme, title.to_string())
             .id("custom-ui-card")
             .debug_selector(|| "custom-ui-card".to_string())
             .w(card_w)

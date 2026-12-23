@@ -180,6 +180,7 @@ pub fn calendar(
     let strip = month_strip(&month_labels, &geometry, theme);
     let grid = week_grid(
         calendar,
+        metric,
         &levels,
         &geometry,
         hover,
@@ -256,6 +257,7 @@ fn month_strip(labels: &[Option<String>], geometry: &Geometry, theme: Theme) -> 
 #[allow(clippy::too_many_arguments)]
 fn week_grid(
     calendar: &DailyCalendar,
+    metric: ChartMetric,
     levels: &[u8],
     geometry: &Geometry,
     hover: Option<usize>,
@@ -301,6 +303,7 @@ fn week_grid(
             let ix = week * 7 + row;
             column = column.child(day_cell(
                 calendar,
+                metric,
                 levels,
                 geometry,
                 ix,
@@ -322,11 +325,22 @@ fn week_grid(
         .into_any_element()
 }
 
+/// A day's figure for the charted metric, in that metric's unit.
+fn metric_value(metric: ChartMetric, totals: &super::aggregate::Totals) -> String {
+    let value = metric.value(totals);
+    match metric {
+        ChartMetric::Cost => format::cost(value),
+        ChartMetric::Latency => format::duration_ms(value),
+        _ => format::compact(value.max(0.0) as u64),
+    }
+}
+
 /// One day. Days outside the filter keep their slot but paint nothing; an
 /// in-range day carries its shade, a hover/selection ring, and the handlers.
 #[allow(clippy::too_many_arguments)]
 fn day_cell(
     calendar: &DailyCalendar,
+    metric: ChartMetric,
     levels: &[u8],
     geometry: &Geometry,
     ix: usize,
@@ -371,6 +385,14 @@ fn day_cell(
             SharedString::new_static("usage-heatmap-cell"),
             ix as u64,
         ))
+        // The shade is the only thing drawn, so the day says its figure.
+        .aria_label(format!(
+            "{}: {} {}",
+            stamp_label(day.start_ms, Granularity::Day),
+            metric_value(metric, &day.totals),
+            metric.label(),
+        ))
+        .aria_selected(is_selected)
         .w(w)
         .h(h)
         .flex_none()
@@ -461,13 +483,7 @@ fn day_readout(
     let week = ix / 7;
     let row = ix % 7;
     let totals = &day.totals;
-    let value = metric.value(totals);
-    let primary = match metric {
-        ChartMetric::Cost => format::cost(value),
-        ChartMetric::Latency => format::duration_ms(value),
-        _ => format::compact(value.max(0.0) as u64),
-    };
-    let mut rows: Vec<(String, String)> = vec![(metric.label(), primary)];
+    let mut rows: Vec<(String, String)> = vec![(metric.label(), metric_value(metric, totals))];
     // The metric's own value is already the first row; the supporting rows
     // below must not repeat its label.
     if metric != ChartMetric::Requests {

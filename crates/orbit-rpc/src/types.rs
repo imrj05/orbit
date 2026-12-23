@@ -82,7 +82,12 @@ pub enum CommandBody {
         name: String,
     },
     /// Create a fresh session (new session id/file returned in the response).
-    NewSession,
+    /// `parent_session` is the file of the session it continues from; pi
+    /// records it in the new session's header.
+    NewSession {
+        #[serde(rename = "parentSession", skip_serializing_if = "Option::is_none")]
+        parent_session: Option<String>,
+    },
     /// Load a different session file.
     SwitchSession {
         #[serde(rename = "sessionPath")]
@@ -113,6 +118,23 @@ pub enum CommandBody {
     GetEntries {
         #[serde(skip_serializing_if = "Option::is_none")]
         since: Option<String>,
+    },
+    /// Run a shell command the user typed. Output streams as
+    /// `bash_execution_update` events carrying this command's id, and the
+    /// response holds the final result. pi stores it in the session; with
+    /// `exclude_from_context` the model never sees it.
+    Bash {
+        command: String,
+        #[serde(rename = "excludeFromContext", skip_serializing_if = "std::ops::Not::not")]
+        exclude_from_context: bool,
+    },
+    /// Stop every running [`Self::Bash`] command; each still answers, with
+    /// `cancelled: true`.
+    AbortBash,
+    /// Write the whole session as one HTML file on the machine pi runs on.
+    ExportHtml {
+        #[serde(rename = "outputPath", skip_serializing_if = "Option::is_none")]
+        output_path: Option<String>,
     },
     /// Rewind the session to just before `entry_id` (drops later turns).
     Fork {
@@ -1567,6 +1589,39 @@ fn trim(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_shell_and_export_commands_match_pi() {
+        let wire = |body| -> Value {
+            serde_json::from_str(&Command::new("1", body).to_wire().unwrap()).unwrap()
+        };
+        assert_eq!(
+            wire(CommandBody::NewSession { parent_session: None }),
+            serde_json::json!({"id": "1", "type": "new_session"})
+        );
+        assert_eq!(
+            wire(CommandBody::NewSession { parent_session: Some("/s/a.jsonl".into()) }),
+            serde_json::json!({"id": "1", "type": "new_session", "parentSession": "/s/a.jsonl"})
+        );
+        assert_eq!(
+            wire(CommandBody::Bash { command: "ls".into(), exclude_from_context: false }),
+            serde_json::json!({"id": "1", "type": "bash", "command": "ls"})
+        );
+        assert_eq!(
+            wire(CommandBody::Bash { command: "ls".into(), exclude_from_context: true }),
+            serde_json::json!({
+                "id": "1", "type": "bash", "command": "ls", "excludeFromContext": true
+            })
+        );
+        assert_eq!(
+            wire(CommandBody::AbortBash),
+            serde_json::json!({"id": "1", "type": "abort_bash"})
+        );
+        assert_eq!(
+            wire(CommandBody::ExportHtml { output_path: Some("/t/a.html".into()) }),
+            serde_json::json!({"id": "1", "type": "export_html", "outputPath": "/t/a.html"})
+        );
+    }
 
     #[test]
     fn parses_real_get_state_response() {

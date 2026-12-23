@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Todo and plan tool calls open as a checklist that marks each item done, in progress, pending or cancelled. Search and find results open as a list grouped by file, with match counts. Long lists fold ([#150](https://github.com/imrj05/orbit/issues/150)).
+- Orbit warns before a send when the images in a chat exceed what the provider accepts in one request, and says how to fix it. It warns only when the limit is known ([#146](https://github.com/imrj05/orbit/issues/146)).
+- Custom providers from `models.json` can have more than one account, each with its own API key. Add one under Settings → Providers & models → the provider → **Accounts** ([#243](https://github.com/imrj05/orbit/issues/243)).
+- Type `!command` in the message box to run a shell command in the session's folder. The output streams above the box and joins the conversation; `!!command` keeps it from the model. Escape or **Stop** ends it ([#240](https://github.com/imrj05/orbit/issues/240)).
+- **Session Tree…** in the command palette shows every branch of a session and continues from the message you choose. **Open Parent Session** opens the session this one came from, and **New Task Linked to This Session** starts one that records it ([#240](https://github.com/imrj05/orbit/issues/240)).
+- **Export Whole Session as HTML…** saves everything in a session as one page, after saying what it contains ([#240](https://github.com/imrj05/orbit/issues/240)).
+- **Next Model** (⌘⇧I) and **Next Thinking Level** (⌘⇧L) switch without opening a menu. On Windows and Linux use Ctrl ([#240](https://github.com/imrj05/orbit/issues/240)).
+
+- Orbit now describes itself to screen readers. Buttons, switches, dialogs and settings have names and states; chats read as messages with headings; and run status, notifications and the highlighted row in the command palette and pickers are announced ([#151](https://github.com/imrj05/orbit/issues/151)).
+
+### Changed
+
+- Settings pages use more of the window: their content can now be up to 1040px wide, up from 768px.
+- Search and find rows in the transcript show what was searched for, then the folder.
+- Orbit no longer applies its unused account-routing patch to pi. Your accounts work as before ([#242](https://github.com/imrj05/orbit/issues/242)).
+
 ## [0.2.31] - 2026-12-22
 
 ### Changed

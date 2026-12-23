@@ -34,7 +34,7 @@ pub(crate) use crate::ui::popover::{
 };
 pub(crate) use crate::ui::row::{picker_entry, picker_row_height, EntryMarkLike, PickerRow};
 pub(crate) use crate::ui::style::control::{
-    ControlExt, PressedRamp, TipExt,
+    ControlExt, PressedRamp, TextTipExt, TipExt,
 };
 pub(crate) use crate::ui::style::text::text_width;
 pub(crate) use crate::ui::switch::switch;

@@ -354,7 +354,7 @@ impl OrbitApp {
                     this.update(cx, |app, cx| app.save_remote_forward_editor(cx))
                 })
             });
-        let card = crate::ui::dialog::modal_card(&theme)
+        let card = crate::ui::dialog::modal_card(&theme, tr!("remote_ports.add_title", host = editor.host.name.clone()))
             .debug_selector(|| "remote-forward-dialog".to_string())
             .modal_width(px(460.))
             .max_h(relative(1.))

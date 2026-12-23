@@ -55,7 +55,7 @@ use crate::ui::feedback::{empty_state_with_action, refresh_glyph, EmptyFill};
 use crate::ui::field::TextField;
 use crate::ui::popover::{dropdown_below, DropdownAlign};
 use crate::ui::popover::{popover_list, popover_picker, PopoverExt};
-use crate::ui::prelude::TipExt;
+use crate::ui::prelude::{TextTipExt, TipExt};
 use crate::ui::prelude::{
     button_frame, context_menu_separator, icon, icon_button_frame, icon_dyn, menu_header,
     menu_section_header, nerd_font_family, picker_entry, picker_header, picker_surface,
@@ -66,7 +66,6 @@ use crate::ui::row::{list_row, RowState};
 use crate::ui::style::control::ControlExt;
 use crate::ui::style::surface::SurfaceExt;
 use crate::ui::tab::Tab;
-use crate::ui::tooltip::Tooltip;
 
 mod failure;
 pub(crate) mod widgets;
@@ -7270,7 +7269,7 @@ impl GitPanel {
                             .bg(theme.overlay)
                             .text_size(TextSize::Small.px(&theme))
                             .text_color(theme.text_secondary)
-                            .tip(tr!("remote_git.title", host = host.name.clone()))
+                            .text_tip(tr!("remote_git.title", host = host.name.clone()))
                             .child(host.name.clone())
                     })),
             )
@@ -7598,7 +7597,7 @@ impl GitPanel {
                                 .child(avatar_image(user.avatar_url.clone(), &user.login, "", theme)),
                         )
                         .child(div().min_w_0().truncate().child(login.clone()))
-                        .tooltip(move |_, cx| cx.new(|_| Tooltip::new(login.clone())).into())
+                        .tip(login)
                 }))
                 .children(repo)
                 .children(pull)
@@ -7639,7 +7638,7 @@ impl GitPanel {
                             theme.text_muted,
                         ))
                         .child(div().min_w_0().truncate().child(repo.name_with_owner.clone()))
-                        .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tip.clone())).into())
+                        .tip(tip)
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(&url)))
                         .map(|row| crate::motion::hover(row, "git-repo-chip", &theme, Hover::row(&theme))),
                 )
@@ -7687,7 +7686,7 @@ impl GitPanel {
                 row.child(icon(state_glyph, glyph, state_color))
                     .child(format!("#{number}"))
                     .children(checks.map(|(_, color, path)| icon(path, glyph, color)))
-                    .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tip.clone())).into())
+                    .tip(tip)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.branch_more_open = false;
                         this.open_branch_pull(number, cx)
@@ -7720,7 +7719,7 @@ impl GitPanel {
                 .raised(theme.control_face(theme.surface_elevated), &theme)
                 .border_1()
                 .border_color(theme.hairline())
-                .tooltip(move |_, cx| cx.new(|_| Tooltip::new(login.clone())).into())
+                .tip(login)
                 .child(avatar_image(
                     user.avatar_url.clone(),
                     &user.login,
@@ -9202,6 +9201,7 @@ impl GitPanel {
                 .gap(DynamicSpacing::Base08.px(&theme))
                 .child(crate::ui::switch::switch(
                     "git-stash-untracked",
+                    tr!("git_panel.include_untracked_files"),
                     self.stash_include_untracked,
                     &theme,
                     {
@@ -13057,9 +13057,7 @@ impl GitPanel {
                         let tip = status.clone();
                         row = row
                             .cursor_pointer()
-                            .tooltip(move |_, cx| {
-                                cx.new(|_| Tooltip::new(tip.clone())).into()
-                            })
+                            .tip(tip)
                             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                                 cx.open_url(&link)
                             }));
@@ -15822,7 +15820,7 @@ fn github_create_button(
     }
     button
         .pressed_state(&theme, PressedRamp::Action)
-        .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tooltip.clone())).into())
+        .tip(tooltip)
         .on_click(listener)
         .into_any_element()
 }

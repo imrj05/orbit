@@ -257,7 +257,7 @@ impl PdfDialogs for NativePdfDialogs {
 }
 
 #[cfg(unix)]
-fn private_tempdir() -> std::io::Result<tempfile::TempDir> {
+pub(super) fn private_tempdir() -> std::io::Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt as _;
     tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
@@ -265,7 +265,7 @@ fn private_tempdir() -> std::io::Result<tempfile::TempDir> {
 }
 
 #[cfg(not(unix))]
-fn private_tempdir() -> std::io::Result<tempfile::TempDir> {
+pub(super) fn private_tempdir() -> std::io::Result<tempfile::TempDir> {
     tempfile::tempdir()
 }
 

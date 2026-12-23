@@ -1020,8 +1020,44 @@ pub fn home_dir() -> PathBuf {
     home_dir_opt().unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Tests get a scratch home: building an `OrbitApp` installs extensions and
+/// writes settings, which must never land in the developer's own `~/.orbit-pi`
+/// or `~/.pi`, and a test must not depend on what is saved there.
+#[cfg(test)]
+pub fn home_dir_opt() -> Option<PathBuf> {
+    // One home per process, not per thread: background threads read it too.
+    static HOME: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
+        const PREFIX: &str = "orbit-test-home-";
+        let temp = std::env::temp_dir();
+        // Nothing runs when the test process exits, so sweep earlier homes.
+        for entry in std::fs::read_dir(&temp).into_iter().flatten().flatten() {
+            let old = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age > std::time::Duration::from_secs(3600));
+            let name = entry.file_name();
+            let owner = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(PREFIX)?.parse().ok());
+            // A test run may take longer than that, so its owner must be gone.
+            // Windows cannot tell and keeps them.
+            if old && owner.is_some_and(|pid| !crate::updater::process_may_be_alive(pid)) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+        let home = temp.join(format!("{PREFIX}{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("create the test home");
+        home
+    });
+    Some(HOME.clone())
+}
+
 /// [`home_dir`] when the platform gives one. `None` keeps a caller that would
 /// *write* there from writing to a relative path instead.
+#[cfg(not(test))]
 pub fn home_dir_opt() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(home));
@@ -1037,6 +1073,16 @@ pub fn home_dir_opt() -> Option<PathBuf> {
         }
         _ => None,
     }
+}
+
+/// The `pi` executable to run. Tests get a path that does not exist, unless
+/// they name a scripted one in `PI_BIN`: the installed pi would run with the
+/// developer's real home, sign-ins and MCP servers.
+pub fn pi_binary() -> String {
+    if cfg!(test) && std::env::var_os(orbit_rpc::PI_BIN_ENV).is_none() {
+        return "/nonexistent/orbit-test-pi".into();
+    }
+    orbit_rpc::pi_binary()
 }
 
 /// Platform-correct labels for the primary shortcut modifier.
@@ -1100,6 +1146,8 @@ pub mod shortcuts {
     pub const QUIT: &str = "secondary-q";
     pub const CHOOSE_MODEL: &str = "secondary-shift-m";
     pub const CHOOSE_THINKING: &str = "secondary-shift-t";
+    pub const CYCLE_MODEL: &str = "secondary-shift-i";
+    pub const CYCLE_THINKING: &str = "secondary-shift-l";
     pub const REVIEW_CHANGES: &str = "secondary-shift-r";
     pub const OPEN_GIT: &str = "secondary-shift-g";
     pub const SHORTCUT_HELP: &str = "secondary-/";
@@ -2381,6 +2429,24 @@ fn macos_clipboard_png() -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tests_never_resolve_the_real_home() {
+        let home = home_dir();
+        assert!(home.starts_with(std::env::temp_dir()), "{home:?}");
+        assert!(crate::pi_install::agent_dir().starts_with(&home));
+        assert!(crate::sessions::sessions_dir().starts_with(&home));
+        let elsewhere = std::thread::spawn(home_dir).join().unwrap();
+        assert_eq!(elsewhere, home, "background threads share it");
+    }
+
+    #[test]
+    fn tests_never_run_the_installed_pi() {
+        // The rewind tests rerun themselves with a scripted `PI_BIN`.
+        if std::env::var_os(orbit_rpc::PI_BIN_ENV).is_none() {
+            assert!(!Path::new(&pi_binary()).exists());
+        }
+    }
 
     #[cfg(unix)]
     #[test]

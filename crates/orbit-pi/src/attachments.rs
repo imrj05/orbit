@@ -154,7 +154,7 @@ fn encode_webp(image: &DynamicImage) -> Option<Vec<u8>> {
 }
 
 /// The base64 length of `raw_len` raw bytes (no `data:` prefix).
-fn base64_len(raw_len: usize) -> usize {
+pub(crate) fn base64_len(raw_len: usize) -> usize {
     raw_len.div_ceil(3) * 4
 }
 

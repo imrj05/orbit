@@ -695,7 +695,7 @@ impl OrbitApp {
                 }),
             )
         };
-        let card = crate::ui::dialog::modal_card(theme)
+        let card = crate::ui::dialog::modal_card(theme, tr!("transfer.title", host = dialog.host.name.clone()))
             .debug_selector(|| "server-transfer-dialog".to_string())
             .modal_width(px(600.))
             .max_h(relative(0.86))

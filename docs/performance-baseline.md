@@ -1,6 +1,70 @@
 # Orbit performance baseline
 
-## Desktop interactions · 2026-12-20
+## Current baseline · 2026-12-23
+
+[Issue #149](https://github.com/imrj05/orbit/issues/149) · Apple M4, 16 GiB,
+macOS 27.3, 1280 × 800 point window, 60 Hz. GPUI 0.3.0, Rust 1.100.1, Cargo dev
+profile (app opt-level 0, dependencies 1). Three runs on `cf7503f0` plus the
+uncommitted work of `fix/issues-242-150-146`. A release build is faster; these
+numbers are for comparing one debug build with another.
+
+| Interaction | p50 ms | p95 ms (range) | Worst ms | Missed / frames | Key to frame p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stream a reply | 16.67 | 16.72 (16.72–16.72) | 21.4 | 0 / 1035 | — |
+| **Scroll 10,000 messages** | 16.66 | **22.30** (22.11–22.31) | 24.6 | 0 / 898 | — |
+| Type in the palette | 16.67 | 16.74 (16.73–16.77) | 33.3 | 2 / 808 | 16.6 |
+| Drag the sidebar divider | 16.67 | 16.68 (16.68–16.68) | 16.7 | 0 / 717 | — |
+
+**The slowest path is scrolling a long chat.** It is the only interaction whose
+p95 is over one 16.7 ms refresh. It missed no frame here. The two missed frames
+in the palette came from six openings per run, over three runs.
+
+### Measure it again
+
+```sh
+cargo build -p orbit-pi
+python3 scripts/run-perf.py --save before.json
+# make the change, build again
+python3 scripts/run-perf.py --compare before.json
+```
+
+One run takes about 27 seconds and the default is three. Leave Orbit's window in
+front and the pointer outside it. The runner refuses a run in which the window
+was not active, because GPUI slows those down. It needs macOS or Linux; only
+macOS has been tried.
+
+Each run starts the debug build in a throwaway home folder with
+`scripts/perf_fixture.py` in place of `pi`. No account, model or network request
+is involved. `crates/orbit-pi/src/app/perf_script.rs` then drives:
+
+| Interaction | Input |
+| --- | --- |
+| Stream a reply | 100 pieces, 50 ms apart, at the end of the 10,000-message chat |
+| Scroll 10,000 messages | 5 seconds upward from the end at 4,000 points per second; it covers part of the chat |
+| Type in the palette | ⌘P, `file` as four keys 120 ms apart, Escape; six times |
+| Drag the sidebar divider | 100 points out and back, twice, in 4 seconds |
+
+The input goes through GPUI's own event dispatch, so hit testing, handlers,
+layout and drawing are real. The time macOS takes to deliver an event is not
+included. A step that had no effect fails the run: the list must have scrolled,
+the palette must hold the typed text and the divider must have moved.
+
+### Read and compare the numbers
+
+- **Frames** are the ones Orbit drew. A gap over 100 ms is waiting, not a frame;
+  the runner prints the longest one as *Longest pause*. This baseline had none.
+- **Missed** counts frames that took over 25 ms, so at least one 60 Hz refresh
+  passed without a new frame. It does not count the display's own drops.
+- **Before and after**: report the change in p95 in ms and the missed share of
+  each build, which `--compare` prints. It says *slower* or *faster* only when
+  the runs of the two builds do not overlap and p95 moved by at least 1 ms.
+  Comparing one build with itself moved p95 by at most 0.3 ms.
+- **A small slowdown can hide.** Orbit waits for the display, so work that still
+  fits in 16.7 ms does not show. A 12 ms delay added to every frame, as a test,
+  raised p95 by 4 to 9 ms and was reported as *slower* in all four.
+- Compare results only from the same machine, window size and display.
+
+## Desktop interactions by hand · 2026-12-20
 
 [Issue #149](https://github.com/imrj05/orbit/issues/149) · Apple M4, 16 GiB,
 macOS 27.3 (26C62), Retina 2×, 961 × 641 point window, approximately 60 Hz
@@ -16,7 +80,6 @@ These are single runs on that working tree.
 | Stream 200 local RPC deltas | 10.826 | 648 | 16.67 | 16.72 | 17.38 | 0 |
 | Type `file` in the palette | 0.567 | 35 | 16.67 | 17.34 | 17.53 | 0 |
 | Close and reopen Explorer | 1.002 | 59 | 16.67 | 17.06 | 17.23 | 0 |
-| Drag a panel divider | — | — | — | — | — | — |
 
 **Original scroll capture (focus unknown).** 206 of 279 intervals (74%) exceeded the
 sampler's 25 ms threshold. The median was near 30 Hz. The window was raised
@@ -57,10 +120,9 @@ keep the full scroll extent. The 820-point window needs at most 58 ticks.
 | 960 × 640, six gestures | Before | 5.85 | 16.67 | 16.74 | 17.04 | 21.53 | 0 / 351 |
 | 960 × 640, six gestures | After | 5.78 | 16.67 | 16.75 | 16.96 | 19.05 | 0 / 346 |
 
-Use the fixture below with the sidebar visible and Explorer closed. Start
-at the settled tail. Run step 3 with six upward gestures in two groups of
-three, adjusting the pause to match each layout's duration. In the wide
-window follow with a separate capture of three more gestures without a pause.
+The runs used an earlier copy of `scripts/perf_fixture.py` with the sidebar visible and Explorer closed. Each
+started at the settled tail, with six upward gestures in two groups of three.
+The wide window had a separate capture of three more gestures without a pause.
 The narrow window hides the rail. Both builds included the activity counter.
 All six captures had zero inactive intervals and no gaps over 100 ms.
 
@@ -68,89 +130,6 @@ Wide-window p95 fell by 2.99 ms and the slow share fell by 4.51 percentage
 points over six gestures. The shorter burst reduces the influence of the
 pause. These are single paired debug runs. Use the same machine and compare
 repeated runs before setting a regression threshold.
-
-### Repeat the desktop run
-
-Use the same window size, default sidebar, and Orbit checkout. Stop competing
-builds. Run the following in a disposable shell from the repo root. The local
-RPC fixture supplies only synthetic text and timing. Orbit still handles RPC,
-Markdown, layout and drawing in the native window. No model credentials or
-network requests to a provider are needed. The original macOS run wrapped the
-debug binary in an ad hoc signed app for desktop automation.
-
-```sh
-export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
-export HOME="$(mktemp -d)"
-export PI_BIN="$HOME/pi" PI_CODING_AGENT_DIR="$HOME/.pi/agent"
-mkdir -p "$PI_CODING_AGENT_DIR"
-cat > "$PI_BIN" <<'PY'
-#!/usr/bin/env python3
-import json, sys, time
-
-if '--version' in sys.argv:
-    print('1.5.2')
-    sys.exit()
-if 'rpc' not in sys.argv:
-    sys.exit()
-
-def emit(**event):
-    print(json.dumps(event), flush=True)
-
-def snapshot():
-    return {'messages': [
-        dict(role='user' if i % 2 else 'assistant', content=[
-            dict(type='text', text=f'Message {i} — Review the **transcript** and verify `scroll_offset` for this row.')
-        ]) for i in range(1, 10001)
-    ]}
-
-started = False
-for line in sys.stdin:
-    request = json.loads(line)
-    cmd = request['type']
-    emit(type='response', id=request.get('id'), success=True, command=cmd,
-         data=snapshot() if cmd == 'get_messages' else {})
-    if cmd == 'get_state' and not started:
-        started = True
-        time.sleep(2)
-        emit(type='response', id='fixture', success=True,
-             command='get_messages', data=snapshot())
-        time.sleep(6)
-        emit(type='agent_start')
-        for i in range(200):
-            emit(type='message_update', assistantMessageEvent={
-                'type': 'text_delta', 'delta': f'Row **{i}**. '})
-            time.sleep(0.05)
-        emit(type='agent_end', willRetry=False)
-        emit(type='agent_settled')
-PY
-chmod +x "$PI_BIN"
-bacon run
-```
-
-1. Use one launch to size the window and verify the final message reaches
-   **Row 199**. Restart with the same environment. Let the automatic `stream`
-   capture finish without input. This measures a growing assistant message.
-   Provider latency and tool execution are outside the workload.
-2. Use **⌘⌥P** immediately before and after each remaining interaction. Wait
-   for the previous capture to finish first. Open the palette with **⌘P**,
-   type `file` as four separate keys about 120 ms apart, stop, then press Escape.
-   Verify Quick Open File is the first match before dismissing.
-3. Starting at the tail, scroll up in two groups of three large wheel gestures
-   (desktop automation requested ten pages each). Allow about half a second
-   per gesture and a pause between groups for eight seconds total. Verify the
-   visible message numbers decrease. The transcript contains 10,000 messages,
-   and the run traverses only a portion of them.
-4. Open Explorer, let indexing settle, then record closing and reopening it
-   with the folder button over one second. For a **separate drag capture**,
-   drag the left sidebar divider right by 100 points and back over two seconds
-   twice. Check that the text wraps as the width changes. Automated drags did
-   not move the divider here, so those samples were discarded.
-5. Stop bacon and run `python3 scripts/read-perf.py` in this shell. Manual
-   rows are all labelled `capture`, in order. Check `~/.orbit-pi/perf.jsonl`
-   for exact counts and gaps. Repeat on both revisions with identical inputs
-   and focus. Report candidate minus base p95 in ms and the change in
-   `slow_frames / frames` in percentage points, with sample counts. Keep
-   the worst gap visible. Exit the disposable shell to restore your environment.
 
 ## Historical measurements
 
@@ -545,9 +524,9 @@ These run in CI, over every shipped palette:
 
 ## Known gaps and follow-ups
 
-1. **Panel drag remains open.** Verify divider movement during capture and
-   record the result separately from opening and closing Explorer.
-2. ~~OS Reduce Motion is not read.~~ **Closed.** GPUI has no accessibility API, so
+1. ~~Panel drag remains open.~~ **Closed.** `scripts/run-perf.py` drags the
+   sidebar divider and fails if it does not move.
+2. ~~OS Reduce Motion is not read.~~ **Closed.** GPUI does not report this setting, so
    the read goes through the platform layer: `platform::os_reduce_motion()` calls
    `NSWorkspace.accessibilityDisplayShouldReduceMotion`, cached in `theme` and
    refreshed at launch and on window activation. Surfaces read

@@ -875,7 +875,7 @@ impl OrbitApp {
                 })
             });
 
-        let card = modal_card(&theme)
+        let card = modal_card(&theme, tr!("remote_hosts.password_title"))
             .debug_selector(|| "remote-password-dialog".to_string())
             .modal_width(px(440.))
             .key_context("Picker")

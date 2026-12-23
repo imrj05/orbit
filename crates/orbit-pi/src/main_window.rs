@@ -162,6 +162,7 @@ pub fn open(cx: &mut App) {
                 eprintln!("perf: frame sampler ready — \u{2318}\u{2325}P starts a capture");
                 crate::perf::note_launch();
                 crate::perf::start_from_env(window);
+                crate::app::perf_script::start_from_env(&app, window, cx);
             }
 
             app

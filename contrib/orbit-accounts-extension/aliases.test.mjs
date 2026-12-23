@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { aliasProvider, parseAccounts } from "./aliases.js";
+import {
+  aliasProvider,
+  customAccountConfig,
+  parseAccounts,
+  parseCustomProviders,
+} from "./aliases.js";
 
 test("parseAccounts keeps well-formed aliases only", () => {
   const text = JSON.stringify({
@@ -44,4 +49,50 @@ test("aliasProvider renames models and streams them as the base", () => {
   assert.deepEqual(seen, [["stream", "p"], ["simple", "p"]]);
   assert.equal(alias.refreshModels, undefined);
   assert.equal(alias.getAllModels, undefined);
+});
+
+test("parseAccounts accepts the ids models.json allows", () => {
+  const text = JSON.stringify({
+    profiles: { a: { provider: "My/LLM.v2", label: "Work", alias: "My/LLM.v2~work" } },
+  });
+  assert.equal(parseAccounts(text)[0].alias, "My/LLM.v2~work");
+});
+
+test("parseCustomProviders reads what pi reads", () => {
+  const text = `\uFEFF{
+    // my gateway
+    "providers": { "gw": { "baseUrl": "https://x.example/v1", }, "bad": 1, },
+  }`;
+  assert.deepEqual([...parseCustomProviders(text)], [["gw", { baseUrl: "https://x.example/v1" }]]);
+  assert.equal(parseCustomProviders("nope").size, 0);
+  assert.equal(parseCustomProviders("{}").size, 0);
+});
+
+test("customAccountConfig copies the provider but never its key", () => {
+  const config = {
+    baseUrl: "https://x.example/v1",
+    api: "openai-completions",
+    apiKey: "default-secret",
+    authHeader: true,
+    headers: { "x-team": "a" },
+    models: [{ id: "m", headers: { "x-model": "1", "x-both": "entry" } }, { id: "n" }],
+    modelOverrides: { m: { headers: { "x-both": "override" } } },
+  };
+  const composed = {
+    name: "Gateway",
+    getModels: () => [
+      { id: "m", provider: "gw", contextWindow: 128000 },
+      { id: "n", provider: "gw", contextWindow: 9 },
+    ],
+  };
+  const result = customAccountConfig(config, composed, { label: "Work", alias: "gw~work" });
+  assert.equal(result.name, "Gateway · Work");
+  assert.equal(result.authHeader, true);
+  assert.deepEqual(result.headers, { "x-team": "a" });
+  assert.deepEqual(result.models, [
+    { id: "m", contextWindow: 128000, headers: { "x-model": "1", "x-both": "override" } },
+    { id: "n", contextWindow: 9 },
+  ]);
+  assert.equal("apiKey" in result, false);
+  assert.equal(JSON.stringify(result).includes("default-secret"), false);
 });

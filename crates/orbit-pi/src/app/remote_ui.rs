@@ -70,9 +70,6 @@ impl OrbitApp {
         workspace: &Path,
         apply_default: bool,
     ) -> anyhow::Result<orbit_rpc::PiClient> {
-        if self.account_switching {
-            anyhow::bail!("Wait for the account switch to finish");
-        }
         let decision = self.project_trust_for(workspace);
         self.prompt_for_unknown_trust(workspace, decision);
         let approve_project = decision.is_trusted();
@@ -137,7 +134,7 @@ impl OrbitApp {
         }
     }
 
-    /// Snapshot account and trust settings on the UI thread. The launch itself
+    /// Snapshot MCP secrets and trust settings on the UI thread. The launch itself
     /// owns its inputs so New Session can run it on the background executor.
     pub(super) fn prepare_local_pi(
         &mut self,
@@ -145,10 +142,6 @@ impl OrbitApp {
         apply_default: bool,
         approve_project: bool,
     ) -> anyhow::Result<impl FnOnce() -> anyhow::Result<LocalPi> + Send + 'static> {
-        if apply_default && self.current_session_path.is_none() {
-            self.provider_accounts.begin_session()?;
-        }
-        let routes = self.provider_accounts.routes()?;
         let mcp_env = if approve_project {
             self.mcp.secret_env()
         } else {
@@ -163,11 +156,10 @@ impl OrbitApp {
             let computer_socket = computer.as_ref().map(|host| host.socket_path());
             #[cfg(not(target_os = "macos"))]
             let computer_socket: Option<&Path> = None;
-            let client = extensions.spawn_with_accounts(
+            let client = extensions.spawn(
                 &workspace,
                 apply_default,
                 &mcp_env,
-                &routes,
                 approve_project,
                 computer_socket,
             )?;
@@ -189,6 +181,9 @@ impl OrbitApp {
     }
 
     pub(super) fn on_supervisor_disconnected(&mut self, cx: &mut Context<Self>) {
+        // A command's answer is lost with the bridge; its stored result comes
+        // back with the conversation.
+        self.shell = Default::default();
         let Some(host) = &self.remote else {
             return;
         };

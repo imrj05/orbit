@@ -532,7 +532,7 @@ fn run_pi(
     system: &str,
     prompt: &str,
 ) -> Result<String, String> {
-    let bin = orbit_rpc::pi_binary();
+    let bin = crate::platform::pi_binary();
     let mut command = Command::new(&bin);
     command
         .arg("-p")

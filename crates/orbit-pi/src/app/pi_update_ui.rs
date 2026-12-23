@@ -163,11 +163,11 @@ impl OrbitApp {
     /// claiming its file) is running, streaming, or compacting — i.e. when
     /// pi's files must not be replaced.
     fn pi_busy(&self) -> bool {
-        self.busy
+        self.has_live_work()
             || self.transcript.is_streaming()
             || self.is_compacting
-            || self.lives.values().any(|parked| parked.busy)
-            || self.pending_parks.iter().any(|parked| parked.busy)
+            || self.lives.values().any(|parked| parked.has_live_work())
+            || self.pending_parks.iter().any(|parked| parked.has_live_work())
     }
 
     /// Apply the result of an official-installer update. Live pi processes

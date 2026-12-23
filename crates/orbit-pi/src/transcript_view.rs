@@ -38,6 +38,7 @@ use std::ops::Range;
 mod color_swatches;
 mod shell_output;
 mod shell_purpose;
+mod tool_lists;
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -60,7 +61,7 @@ use crate::theme::tokens::{
 };
 use crate::theme::Tone;
 use crate::theme::{self, Theme, ThemeMode};
-use crate::transcript::{ChatMessage, HistoryCard, Step, SummaryRow, ToolCall, ToolFacts};
+use crate::transcript::{ChatMessage, HistoryCard, ShellRow, Step, SummaryRow, ToolCall, ToolFacts};
 use crate::turn_review::{ChangedFile, TurnFiles};
 use crate::ui::button::{IconButton};
 use crate::ui::chip::{Badge, ChipButton, ChipStyle, FileChip};
@@ -2963,7 +2964,7 @@ fn render_row(paint: RowPaint, cx: &gpui::App) -> AnyElement {
     let _scope = TextScopeGuard::enter(TextScope {
         state: paint.text_selection.clone(),
         message_ix: paint.ix,
-        color_swatches: !message.user && message.summary.is_none(),
+        color_swatches: message.is_assistant(),
     });
     let followup = starts_followup_turn(&messages, paint.ix);
     let first = paint.ix == 0;
@@ -2971,6 +2972,8 @@ fn render_row(paint: RowPaint, cx: &gpui::App) -> AnyElement {
 
     let inner = if let Some(summary) = message.summary.as_ref() {
         render_summary_card(summary, &paint)
+    } else if let Some(shell) = message.shell.as_ref() {
+        render_shell_row(shell, &paint)
     } else if message.user {
         render_user_bubble(message, &paint, cx).into_any_element()
     } else {
@@ -2982,6 +2985,16 @@ fn render_row(paint: RowPaint, cx: &gpui::App) -> AnyElement {
             "transcript-row".into(),
             paint.ix as u64,
         ))
+        .role(gpui::Role::Article)
+        .aria_label(if message.user {
+            tr!("transcript.from_you")
+        } else if message.is_assistant() {
+            "pi".to_string()
+        } else {
+            tr!("transcript.from_session")
+        })
+        .aria_position_in_set(paint.ix + 1)
+        .aria_size_of_set(paint.row_count)
         .group(TURN_GROUP)
         .w_full()
         .flex()
@@ -3048,6 +3061,7 @@ fn render_summary_card(row: &SummaryRow, paint: &RowPaint) -> AnyElement {
 
     let header = div()
         .id(ElementId::NamedInteger("summary-head".into(), ix as u64))
+        .aria_expanded(expanded)
         .h(DynamicSpacing::Base32.px(&theme))
         .px(DynamicSpacing::Base08.px(&theme))
         .flex()
@@ -3142,6 +3156,69 @@ fn render_summary_card(row: &SummaryRow, paint: &RowPaint) -> AnyElement {
     card.into_any_element()
 }
 
+/// A command the user ran from the composer: the agent's own shell card, with
+/// a line under it saying whose command it was and who can see the result.
+/// Open until closed, because its output is what the user asked for.
+fn render_shell_row(row: &ShellRow, paint: &RowPaint) -> AnyElement {
+    let theme = paint.theme;
+    let key = (paint.ix, 0);
+    let closed = paint
+        .expanded_sections
+        .borrow()
+        .contains(&(key.0, key.1, shell_output::CLOSED));
+    let card = render_activity_card(
+        &row.call,
+        false,
+        theme,
+        paint.nerd.as_ref(),
+        key,
+        !closed,
+        paint.expanded_tools.clone(),
+        paint.open_child_logs.clone(),
+        paint.copied_sections.clone(),
+        paint.hovered_sections.clone(),
+        paint.expanded_sections.clone(),
+        paint.scroller.clone(),
+        None,
+        None,
+        paint.workspace.as_deref(),
+    );
+    let mut note = vec![if row.excluded {
+        tr!("transcript.shell_by_you_private")
+    } else {
+        tr!("transcript.shell_by_you")
+    }];
+    if row.cancelled {
+        note.push(tr!("transcript.shell_stopped"));
+    }
+    if let Some(path) = &row.full_output_path {
+        note.push(tr!("transcript.shell_full_output", path = path));
+    }
+    let ix = paint.ix;
+    div()
+        .debug_selector(move || format!("shell-row-{ix}"))
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(DynamicSpacing::Base04.px(&theme))
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .inspector_card(&theme, frosted_transcript_fill(theme))
+                .child(card),
+        )
+        .child(
+            div()
+                .px(DynamicSpacing::Base12.px(&theme))
+                .text_size(TextSize::Small.px(&theme))
+                .text_color(theme.text_muted)
+                .child(note.join(" · ")),
+        )
+        .into_any_element()
+}
+
 /// End-aligned user row: neutral raised bubble, persistent quiet
 /// footer below. Attached images render as a tile grid above the text
 /// bubble.
@@ -3193,6 +3270,7 @@ fn render_user_bubble(message: &ChatMessage, paint: &RowPaint, cx: &gpui::App) -
                                 "user-image".into(),
                                 (ix as u64) << 20 | image_ix as u64,
                             ))
+                            .aria_label(tr!("wallpaper.image"))
                             .size(px(112.))
                             .rounded(panel::RADIUS.px(&theme))
                             .border_1()
@@ -6456,6 +6534,8 @@ fn render_activity_card(
             dock_opener,
         );
     }
+    let list = tool_lists::parse(tool);
+    let list_headline = list.as_ref().and_then(tool_lists::ToolList::headline);
     let mcp = mcp_tool_parts(&tool.name);
     let action = match mcp {
         Some((server, _)) => tr!("mcp.card_action", server = server),
@@ -6472,6 +6552,7 @@ fn render_activity_card(
         None if tool_command(tool).is_some() => {
             command_preview(&activity_preview(tool), workspace)
         }
+        None if list_headline.is_some() => list_headline.unwrap_or_default(),
         // A path inside the workspace reads from its root, as a command's
         // `cd <workspace>` prelude is dropped: the home prefix is the same on
         // every row and pushed the file name into the ellipsis.
@@ -6499,7 +6580,23 @@ fn render_activity_card(
         tool.args.as_ref().is_some_and(|args| !args.is_null()) || tool.output.is_some();
     // An edit/write tool carries its own change; the header copy button and
     // the expanded body both read from it.
-    let diff = edit_diff(tool);
+    let header_copy = edit_diff(tool)
+        .map(|rows| {
+            (
+                EDIT_DIFF_COPY_SECTION,
+                edit_patch_text(&rows),
+                tr!("transcript.copy_diff"),
+            )
+        })
+        .or_else(|| {
+            list.as_ref().map(|list| {
+                (
+                    tool_lists::SECTION,
+                    list.copy_text(),
+                    tr!("transcript.copy_section"),
+                )
+            })
+        });
     // File-content tools get their file's devicon in the header; the
     // devicons palette follows the theme.
     let file_path = file_preview_path(tool);
@@ -6509,7 +6606,8 @@ fn render_activity_card(
     // the code alone.
     let read_range = read_listing(tool)
         .filter(|listing| listing.is_partial())
-        .map(|listing| read_range_label(&listing));
+        .map(|listing| read_range_label(&listing))
+        .or_else(|| list.as_ref().map(tool_lists::ToolList::summary));
 
     // gpui 0.2.2's `overflow_hidden` clips a rectangle, not the border radius
     // (`Style::overflow_mask` builds the `ContentMask` from `bounds` alone), so
@@ -6728,12 +6826,11 @@ fn render_activity_card(
                 })
                 // Optional controls sit left of the status mark and the
                 // caret, so ✓ and › hold one column down the whole turn.
-                .when_some(diff.clone(), |row, rows| {
+                .when_some(header_copy, |row, (section, text, tip)| {
                     let copied = copied_sections
                         .borrow()
-                        .get(&(key.0, key.1, EDIT_DIFF_COPY_SECTION))
+                        .get(&(key.0, key.1, section))
                         .is_some_and(|at| at.elapsed() < COPY_FEEDBACK);
-                    let patch = edit_patch_text(&rows);
                     let copied_sections = copied_sections.clone();
                     row.child(
                         IconButton::glyph(
@@ -6756,12 +6853,12 @@ fn render_activity_card(
                             ),
                         )
                         .size(ButtonSize::Compact)
-                        .tip(tr!("transcript.copy_diff"))
+                        .tip(tip)
                         .on_click(&theme, move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(patch.clone()));
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                             copied_sections
                                 .borrow_mut()
-                                .insert((key.0, key.1, EDIT_DIFF_COPY_SECTION), Instant::now());
+                                .insert((key.0, key.1, section), Instant::now());
                             cx.stop_propagation();
                             cx.refresh_windows();
                         }),
@@ -6957,6 +7054,8 @@ fn render_tool_detail(
     // A text read is its file's lines: the path and range already sit in the
     // header, so the arguments JSON would only repeat them.
     let listing = read_listing(tool);
+    // A todo, plan or search is a list: it says all its JSON and text would.
+    let list = tool_lists::parse(tool);
     // A shell command's output is terminal text: one row per line, scrolled
     // sideways rather than wrapped, with grep-style locations dimmed.
     let command = tool_command(tool);
@@ -6967,7 +7066,7 @@ fn render_tool_detail(
             Some(highlight::Lang::Shell),
             true,
         )),
-        None if diff.is_some() || listing.is_some() => None,
+        None if diff.is_some() || listing.is_some() || list.is_some() => None,
         None => tool.args.as_ref().map(|args| {
             (
                 tr!("transcript.arguments"),
@@ -6996,6 +7095,7 @@ fn render_tool_detail(
             tool.path.as_deref().and_then(path_lang),
             false,
         )),
+        None if list.is_some() => None,
         None => output.as_ref().map(|output| {
             (
                 tr!("transcript.output"),
@@ -7033,6 +7133,24 @@ fn render_tool_detail(
                 })
                 .child(render_edit_diff(
                     rows,
+                    key,
+                    expanded_sections.clone(),
+                    scroller.clone(),
+                    theme,
+                )),
+        );
+    }
+    if let Some(list) = list.as_ref() {
+        container = container.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .border_t_1()
+                .border_color(theme.hairline())
+                .when(images.is_empty(), |d| {
+                    d.rounded_b(inspector_inner_radius(&theme))
+                })
+                .child(list.render(
                     key,
                     expanded_sections.clone(),
                     scroller.clone(),
@@ -7105,6 +7223,7 @@ fn render_tool_detail(
                             "tool-image".into(),
                             (key.0 as u64) << 32 | (key.1 as u64) << 16 | image_ix as u64,
                         ))
+                        .aria_label(tr!("wallpaper.image"))
                         .debug_selector(move || {
                             format!("tool-image-{}-{}-{image_ix}", key.0, key.1)
                         })
@@ -8000,12 +8119,47 @@ fn render_edit_diff(
     scroller: MessageScrollerState,
     theme: Theme,
 ) -> AnyElement {
-    let total = rows.len();
+    render_folding_rows(
+        rows.len(),
+        FoldingRows {
+            name: "edit-diff",
+            section: EDIT_DIFF_COPY_SECTION,
+            show_all: "transcript.show_all_lines",
+            clipped: "transcript.showing_first_diff",
+        },
+        key,
+        expanded_sections,
+        scroller,
+        theme,
+        |ix| render_edit_diff_row(&rows[ix], ix, key, theme),
+    )
+}
+
+/// What one kind of folding body calls itself: its element ids, its fold slot
+/// and the locale keys of its toggle.
+struct FoldingRows {
+    name: &'static str,
+    section: u8,
+    show_all: &'static str,
+    clipped: &'static str,
+}
+
+/// Rows that fold to a preview when there are many, so one virtualized
+/// transcript row stays bounded however long the tool's result is.
+fn render_folding_rows(
+    total: usize,
+    fold: FoldingRows,
+    key: (usize, usize),
+    expanded_sections: ExpandedSections,
+    scroller: MessageScrollerState,
+    theme: Theme,
+    row: impl Fn(usize) -> AnyElement,
+) -> AnyElement {
     let foldable = total > EDIT_DIFF_COLLAPSE_LINES;
     let expanded = foldable
         && expanded_sections
             .borrow()
-            .contains(&(key.0, key.1, EDIT_DIFF_COPY_SECTION));
+            .contains(&(key.0, key.1, fold.section));
     let visible = if foldable && !expanded {
         EDIT_DIFF_PREVIEW_LINES.min(total)
     } else {
@@ -8013,17 +8167,13 @@ fn render_edit_diff(
     };
     let clipped = expanded && total > EDIT_DIFF_PAINT_LINES;
     let arrival = fold_arrival(
-        format!("edit-diff-caret-{}-{}", key.0, key.1),
+        format!("{}-caret-{}-{}", fold.name, key.0, key.1),
         expanded,
         key.0,
         &scroller,
         &theme,
     );
-    let mut painted = rows
-        .iter()
-        .take(visible)
-        .enumerate()
-        .map(|(line_ix, row)| render_edit_diff_row(row, line_ix, key, theme));
+    let mut painted = (0..visible).map(row);
     let mut body = div()
         .w_full()
         .min_w_0()
@@ -8047,19 +8197,19 @@ fn render_edit_diff(
         let label = if expanded {
             tr!("transcript.show_less")
         } else {
-            tr!("transcript.show_all_lines", count = total)
+            tr!(fold.show_all, count = total)
         };
         body = body.child(
             disclosure_toggle(ElementId::NamedInteger(
-                    "edit-diff-fold".into(),
-                    ((key.0 as u64) << 16 | key.1 as u64) << 8 | EDIT_DIFF_COPY_SECTION as u64,
+                    format!("{}-fold", fold.name).into(),
+                    ((key.0 as u64) << 16 | key.1 as u64) << 8 | fold.section as u64,
                 ), &theme, ButtonSize::Default)
             // Full width with its label at the start, so the paint-cap note
             // can fill the rest of the row.
             .w_full()
             .justify_start()
             .child(disclosure_chevron(
-                format!("edit-diff-caret-{}-{}", key.0, key.1),
+                format!("{}-caret-{}-{}", fold.name, key.0, key.1),
                 expanded,
                 IconSize::XSmall.px(&theme),
                 theme.text_muted,
@@ -8075,13 +8225,13 @@ fn render_edit_diff(
                         .font_weight(FontWeight::NORMAL)
                         .text_color(theme.text_muted)
                         .child(tr!(
-                            "transcript.showing_first_diff",
+                            fold.clipped,
                             count = EDIT_DIFF_PAINT_LINES
                         )),
                 )
             })
             .on_click(move |_, _, cx| {
-                let fold_key = (key.0, key.1, EDIT_DIFF_COPY_SECTION);
+                let fold_key = (key.0, key.1, fold.section);
                 let mut open = expanded_sections.borrow_mut();
                 if !open.remove(&fold_key) {
                     open.insert(fold_key);
@@ -9142,6 +9292,10 @@ fn file_preview_path(tool: &ToolCall) -> Option<&str> {
 }
 
 fn activity_preview(tool: &ToolCall) -> String {
+    // A search's `path` is only its scope; what it looked for comes first.
+    if let Some(search) = tool_lists::search_preview(tool) {
+        return search;
+    }
     if let Some(path) = &tool.path {
         return path.clone();
     }
@@ -10840,16 +10994,22 @@ fn render_block(
                 4 => (15., 24., theme.text_primary),
                 _ => (14., 24., theme.text_secondary),
             };
-            paragraph_text(
-                text,
-                size,
-                line_height,
-                FontWeight::SEMIBOLD,
-                color,
-                md_id(ix, id_namespace, block_ix, 0),
-                theme,
-            )
-            .into_any_element()
+            div()
+                .id(ElementId::Name(
+                    format!("heading-{}", md_id(ix, id_namespace, block_ix, 0)).into(),
+                ))
+                .role(gpui::Role::Heading)
+                .aria_level(usize::from(*level))
+                .child(paragraph_text(
+                    text,
+                    size,
+                    line_height,
+                    FontWeight::SEMIBOLD,
+                    color,
+                    md_id(ix, id_namespace, block_ix, 0),
+                    theme,
+                ))
+                .into_any_element()
         }
         Block::Code(language, lines) => render_code_block(
             language.as_deref(),
@@ -13359,6 +13519,7 @@ mod tests {
         let message = |output: u64, text: &str| ChatMessage {
             user: false,
             summary: None,
+            shell: None,
             steps: vec![Step {
                 text: text.into(),
                 usage: (output > 0).then_some(MessageUsage {
@@ -13419,6 +13580,7 @@ mod tests {
         let message = |steps: Vec<Step>| ChatMessage {
             user: false,
             summary: None,
+            shell: None,
             steps,
             images: Vec::new(),
             elapsed: None,
@@ -14217,6 +14379,7 @@ mod tests {
             ChatMessage {
                 user: true,
                 summary: None,
+                shell: None,
                 steps: vec![Step {
                     text: "a".into(),
                     ..Step::default()
@@ -14230,6 +14393,7 @@ mod tests {
             ChatMessage {
                 user: false,
                 summary: None,
+                shell: None,
                 steps: vec![Step {
                     text: "b".into(),
                     ..Step::default()
@@ -14243,6 +14407,7 @@ mod tests {
             ChatMessage {
                 user: true,
                 summary: None,
+                shell: None,
                 steps: vec![Step {
                     text: "c".into(),
                     ..Step::default()
@@ -14256,6 +14421,7 @@ mod tests {
             ChatMessage {
                 user: false,
                 summary: None,
+                shell: None,
                 steps: vec![Step {
                     text: "d".into(),
                     ..Step::default()
@@ -14278,6 +14444,7 @@ mod tests {
             ChatMessage {
                 user: true,
                 summary: None,
+                shell: None,
                 steps: vec![Step {
                     text: "a".into(),
                     ..Step::default()
@@ -14291,6 +14458,7 @@ mod tests {
             ChatMessage {
                 user: false,
                 summary: None,
+                shell: None,
                 steps: vec![Step {
                     text: "b".into(),
                     ..Step::default()
@@ -14304,6 +14472,7 @@ mod tests {
             ChatMessage {
                 user: true,
                 summary: None,
+                shell: None,
                 steps: vec![Step {
                     text: "c".into(),
                     ..Step::default()
@@ -14317,6 +14486,7 @@ mod tests {
             ChatMessage {
                 user: false,
                 summary: None,
+                shell: None,
                 steps: vec![Step {
                     text: "d".into(),
                     ..Step::default()
@@ -15325,6 +15495,7 @@ mod tests {
             ChatMessage {
                 user: true,
                 summary: None,
+                shell: None,
                 steps: vec![Step {
                     text: "a".into(),
                     ..Step::default()
@@ -15338,6 +15509,7 @@ mod tests {
             ChatMessage {
                 user: false,
                 summary: None,
+                shell: None,
                 steps: vec![Step {
                     text: "b".into(),
                     ..Step::default()
@@ -15351,6 +15523,7 @@ mod tests {
             ChatMessage {
                 user: true,
                 summary: None,
+                shell: None,
                 steps: vec![Step {
                     text: "c".into(),
                     ..Step::default()
@@ -15624,6 +15797,7 @@ mod tests {
             ChatMessage {
                 user: false,
                 summary: None,
+                shell: None,
                 steps: vec![Step {
                     text: "Alpha bravo charlie delta echo foxtrot golf hotel india juliet \
                            kilo lima mike november oscar papa quebec romeo sierra tango \
@@ -15640,6 +15814,7 @@ mod tests {
             ChatMessage {
                 user: true,
                 summary: None,
+                shell: None,
                 steps: vec![Step {
                     text: "Second paragraph in a follow-up turn.".into(),
                     ..Step::default()
@@ -16724,6 +16899,7 @@ mod tests {
         let message = |user: bool, text: &str| ChatMessage {
             user,
             summary: None,
+            shell: None,
             steps: vec![Step {
                 text: text.into(),
                 ..Step::default()
@@ -16845,6 +17021,7 @@ mod tests {
             ChatMessage {
                 user: true,
                 summary: None,
+                shell: None,
                 steps: vec![Step {
                     text: "first prompt".into(),
                     ..Step::default()
@@ -16858,6 +17035,7 @@ mod tests {
             ChatMessage {
                 user: false,
                 summary: None,
+                shell: None,
                 steps: Vec::new(),
                 images: Vec::new(),
                 elapsed: None,
@@ -16901,6 +17079,7 @@ mod tests {
             ChatMessage {
                 user: true,
                 summary: None,
+                shell: None,
                 steps: vec![Step {
                     text: "first prompt".into(),
                     ..Step::default()
@@ -16914,6 +17093,7 @@ mod tests {
             ChatMessage {
                 user: false,
                 summary: None,
+                shell: None,
                 steps: vec![Step {
                     text: "partial answer".into(),
                     ..Step::default()
@@ -17010,6 +17190,68 @@ mod tests {
                 None,
             )
         }
+    }
+
+    /// A list tool's open card is the list alone, and a long one folds, so one
+    /// huge search cannot stretch its virtualized row.
+    #[gpui::test]
+    fn an_open_list_tool_is_a_bounded_list(cx: &mut gpui::TestAppContext) {
+        let mut tool = read_tool(serde_json::json!({ "pattern": "foo" }), "");
+        tool.name = "grep".into();
+        tool.path = None;
+        tool.id = None;
+        let mut height = |lines: usize| {
+            let mut tool = tool.clone();
+            let text = (1..=lines)
+                .map(|n| format!("src/a.rs:{n}: foo"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            tool.output = Some(serde_json::json!({ "content": [{ "type": "text", "text": text }] }));
+            let (view, cx) = cx.add_window_view(|_, _| ReadCardTestView { tool });
+            cx.draw(
+                point(px(0.), px(0.)),
+                gpui::size(px(600.), px(20000.)),
+                |_, _| view.clone().into_element(),
+            );
+            assert!(cx.debug_bounds("tool-section-label-0-0-0").is_none(), "no Arguments");
+            assert!(cx.debug_bounds("tool-section-label-0-0-1").is_none(), "no Output");
+            cx.debug_bounds("tool-list-0-0").expect("the list").size.height
+        };
+        let (few, many) = (height(3), height(5000));
+        assert!(few < px(150.), "{few:?}");
+        assert!(many > few && many < px(700.), "{many:?}");
+    }
+
+    /// The marks are drawn, so each state also has a name for a screen reader.
+    #[gpui::test]
+    fn a_checklist_says_each_items_state(cx: &mut gpui::TestAppContext) {
+        let mut tool = read_tool(
+            serde_json::json!({ "todos": [
+                { "content": "Look", "status": "completed" },
+                { "content": "Fix", "status": "in_progress" },
+                { "content": "Test", "status": "pending" },
+                { "content": "Ship", "status": "cancelled" },
+            ]}),
+            "",
+        );
+        tool.name = "todo_write".into();
+        tool.path = None;
+        tool.output = None;
+        let (_, cx) = cx.add_window_view(|_, _| ReadCardTestView { tool });
+        cx.simulate_accessibility_activation();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+        let tree: Value = serde_json::from_str(&tree).unwrap();
+        let mut spoken: Vec<_> = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|node| node["aria"]["role"] == "Image")
+            .filter_map(|node| node["aria"]["label"].as_str())
+            .collect();
+        spoken.sort_unstable();
+        assert_eq!(spoken, ["Cancelled", "Done", "In progress", "Not started"]);
     }
 
     /// An open text read is bare code: no Arguments or Output label row, and
@@ -17971,6 +18213,7 @@ mod tests {
         let messages: Rc<RefCell<Vec<ChatMessage>>> = Rc::new(RefCell::new(vec![ChatMessage {
             user: true,
             summary: None,
+            shell: None,
             steps: vec![Step {
                 text: "check the install process\n\n@/Users/someone/Downloads/APP-Install.md"
                     .into(),
@@ -18235,6 +18478,7 @@ mod tests {
         let messages: Rc<RefCell<Vec<ChatMessage>>> = Rc::new(RefCell::new(vec![ChatMessage {
             user: true,
             summary: None,
+            shell: None,
             steps: vec![Step {
                 text: "run the tests".into(),
                 ..Step::default()
@@ -18280,6 +18524,7 @@ mod tests {
                 summary: summary.to_string(),
                 tokens_before: tokens,
             }),
+            shell: None,
             steps: vec![Step::default()],
             images: Vec::new(),
             elapsed: None,
@@ -19849,6 +20094,7 @@ mod tests {
                 Rc::new(RefCell::new(vec![ChatMessage {
                     user: false,
                     summary: None,
+                    shell: None,
                     steps: vec![Step {
                         text: String::new(),
                         tools: vec![ToolCall {

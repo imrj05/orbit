@@ -162,7 +162,9 @@ impl Verification {
 /// never touched by Orbit. Only the official installer's `install/` subtree is
 /// install state.
 pub fn agent_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("PI_CODING_AGENT_DIR").filter(|v| !v.is_empty()) {
+    // Tests stay in their scratch home whatever the developer's shell sets.
+    let dir = std::env::var_os("PI_CODING_AGENT_DIR").filter(|v| !v.is_empty() && !cfg!(test));
+    if let Some(dir) = dir {
         return expand_tilde(PathBuf::from(dir));
     }
     crate::platform::home_dir().join(".pi").join("agent")
@@ -473,7 +475,7 @@ pub fn run_official_installer() -> io::Result<Output> {
 
 /// Update an existing managed install through pi's own updater.
 pub fn run_pi_update() -> io::Result<Output> {
-    let bin = orbit_rpc::pi_binary();
+    let bin = crate::platform::pi_binary();
     let mut command = Command::new(&bin);
     command
         .env("PATH", orbit_rpc::augmented_path(Path::new(&bin).parent()))
@@ -487,7 +489,7 @@ pub fn run_pi_update() -> io::Result<Output> {
 /// (`pi update --models`). A running pi process keeps the catalog it loaded at
 /// startup, so the caller reloads it by restarting the agent afterwards.
 pub fn run_model_catalog_refresh() -> io::Result<Output> {
-    let bin = orbit_rpc::pi_binary();
+    let bin = crate::platform::pi_binary();
     let mut command = Command::new(&bin);
     command
         .env("PATH", orbit_rpc::augmented_path(Path::new(&bin).parent()))

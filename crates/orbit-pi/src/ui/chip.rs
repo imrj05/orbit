@@ -8,10 +8,12 @@
 
 use gpui::{
     div, AnyElement, App, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseUpEvent, ParentElement, Pixels, SharedString, Styled, Window,
+    MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Role, SharedString,
+    StatefulInteractiveElement, Styled, Window,
 };
 
 use crate::motion::{Hover, Lift, LiftExt};
+use crate::ui::a11y::{toggled, A11yExt};
 use crate::theme::{
     tokens::{button, ButtonSize, DynamicSpacing, IconSize, Radius, RaisedExt, TextSize, LABEL_LINE_HEIGHT},
     Theme, Tone,
@@ -419,10 +421,18 @@ impl ChipButton {
         if let Some(selector) = self.selector.clone() {
             el = el.debug_selector(move || selector.to_string());
         }
-        if let Some(tip) = self.tip.clone() {
-            el = el.tip(tip);
-        }
-        el
+        el = match (self.tip.clone(), self.label.clone()) {
+            (Some(tip), Some(label)) => el.labelled_tip(label, tip),
+            (Some(tip), None) => el.tip(tip),
+            (None, _) => el,
+        };
+        el = match self.mark {
+            Some(ChipMark::Choice(on)) => el.role(Role::RadioButton).aria_toggled(toggled(on)),
+            Some(ChipMark::Toggle(on)) => el.role(Role::CheckBox).aria_toggled(toggled(on)),
+            // A trigger says whether its menu is open.
+            None => el.aria_expanded(self.open),
+        };
+        el.a11y_disabled(self.disabled)
     }
 
     fn content(self, el: gpui::Stateful<gpui::Div>, theme: &Theme) -> gpui::Stateful<gpui::Div> {

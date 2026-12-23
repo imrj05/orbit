@@ -63,9 +63,6 @@ remain rejected — Orbit edits keys through its own provider editor. Failure
 messages are deliberately generic so provider errors cannot reflect a pasted
 code. Client event handling/UI must be wired separately before this is usable.
 
-With the [auth-profile patch](../pi-auth-profiles/README.md), login/logout use
-the selected provider's real writable credential store automatically.
-
 ## Tests
 
 ```sh

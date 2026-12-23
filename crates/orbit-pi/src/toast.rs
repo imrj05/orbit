@@ -283,6 +283,19 @@ impl Toasts {
         }
     }
 
+    /// The newest card as one line, for a screen reader; empty with none up.
+    pub fn spoken(&self) -> String {
+        let newest = self
+            .items
+            .iter()
+            .filter(|toast| toast.leaving.is_none())
+            .max_by_key(|toast| toast.shown);
+        newest.map_or_else(String::new, |toast| match &toast.body {
+            Some(body) => format!("{}. {body}", toast.title),
+            None => toast.title.clone(),
+        })
+    }
+
     pub fn items(&self) -> &[Toast] {
         &self.items
     }

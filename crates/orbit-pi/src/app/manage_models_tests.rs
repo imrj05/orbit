@@ -469,6 +469,83 @@ fn extra_accounts_are_their_own_rows_beside_their_provider(cx: &mut gpui::TestAp
     );
 }
 
+/// A `models.json` provider's account carries the provider's own name, sits
+/// beside it, and can still be removed once the provider itself is gone.
+#[gpui::test]
+fn a_custom_providers_account_follows_it_and_outlives_it(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    let window = cx.add_empty_window();
+    let app = window.update(|_, cx| {
+        let app = test_app_in(cx);
+        app.update(cx, |app, _| {
+            app.custom_providers = vec![crate::providers::CustomProvider {
+                id: "zz-gw".into(),
+                name: Some("Acme Gateway".into()),
+                base_url: "https://gateway.example/v1".into(),
+                api: "openai-completions".into(),
+                has_api_key: true,
+                model_ids: vec!["m1".into()],
+            }];
+            app.account_profile_map.insert(
+                "zz-gw".into(),
+                vec![crate::provider_accounts::AccountProfile {
+                    id: "account-gw".into(),
+                    label: "Work".into(),
+                    alias: "zz-gw~work".into(),
+                    credential: None,
+                }],
+            );
+            app.settings_open = true;
+            app.settings_section = SettingsSection::Providers;
+            app.provider_models_open.insert("zz-gw".into(), true);
+            app.provider_models_open.insert("zz-gw~work".into(), true);
+        });
+        app
+    });
+    let draw = |window: &mut gpui::VisualTestContext| {
+        let _ = window.draw(
+            gpui::point(gpui::px(0.), gpui::px(0.)),
+            gpui::size(gpui::px(1200.), gpui::px(4000.)),
+            |_, _| app.clone().into_element(),
+        );
+    };
+    draw(window);
+    app.read_with(window, |app, _| {
+        let views = app.provider_views();
+        let name = |id: &str| views.iter().find(|v| v.id == id).unwrap().name.clone();
+        assert_eq!(name("zz-gw"), "Acme Gateway");
+        assert!(name("zz-gw~work").starts_with("Acme Gateway · "));
+        assert!(app.orphaned_account("zz-gw~work").is_none());
+    });
+    assert!(window.debug_bounds("provider-accounts-zz-gw").is_some());
+    assert!(window.debug_bounds("provider-action-provider-configure-zz-gw").is_some());
+    assert!(
+        window.debug_bounds("provider-action-provider-configure-zz-gw~work").is_none(),
+        "an account has no models.json entry to configure"
+    );
+    // Signed out, it has nothing to open: its row is only the head.
+    assert_eq!(
+        window.debug_bounds("provider-row-zz-gw~work").unwrap().size,
+        window
+            .debug_bounds("provider-models-toggle-zz-gw~work")
+            .unwrap()
+            .size
+    );
+    let orphan_button = "provider-action-provider-account-remove-orphan-account-gw";
+    assert!(window.debug_bounds(orphan_button).is_none());
+
+    app.update(window, |app, _| app.custom_providers.clear());
+    draw(window);
+    assert!(window.debug_bounds("provider-row-zz-gw").is_none());
+    assert!(window.debug_bounds(orphan_button).is_some());
+
+    // An unreadable models.json says nothing about which providers exist.
+    app.update(window, |app, _| {
+        app.custom_providers_error = Some("bad json".into());
+        assert!(app.orphaned_account("zz-gw~work").is_none());
+    });
+}
+
 /// Providers & models edits the same new-session default as Settings → Agent:
 /// the default card carries the thinking level beside the model. With no
 /// default model it is the disabled `pi default` chip; with one, it offers

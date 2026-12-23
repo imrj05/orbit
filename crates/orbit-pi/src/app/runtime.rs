@@ -132,23 +132,6 @@ impl OrbitApp {
     /// that must recognise that command's own reply (a `prompt` and its
     /// `disposition`) keeps the id; everyone else drops it.
     pub(super) fn send_tracked(&mut self, body: CommandBody, label: &str) -> Option<String> {
-        if self.account_switching {
-            self.toast_warning(tr!("accounts.switch_in_progress"));
-            return None;
-        }
-        if self.remote.is_none()
-            && matches!(
-                &body,
-                CommandBody::Prompt { .. }
-                    | CommandBody::FollowUp { .. }
-                    | CommandBody::Steer { .. }
-            )
-        {
-            if let Err(error) = self.provider_accounts.routes() {
-                self.set_error_from("account_profiles", error.to_string());
-                return None;
-            }
-        }
         let Some(client) = self.client.as_ref() else {
             self.toast_warning(tr!("runtime.pi_not_running"));
             return None;
@@ -200,6 +183,11 @@ impl OrbitApp {
         self.new_task_request = None;
         self.clear_error_from("account_profiles");
         self.branch_recovery = None;
+        // Request ids start over with each process.
+        self.tree_moves = false;
+        self.tree_fetch_id = None;
+        self.tree_move = None;
+        self.html_exports.clear();
         self.runtime = RuntimeStatus {
             started_at: Some(Instant::now()),
             alive: true,
@@ -257,6 +245,8 @@ impl OrbitApp {
         self.abort_requested = false;
         // The stop this clock belonged to has no process left to answer it.
         self.abort_sent_at = None;
+        // The user's command was this process's child.
+        self.shell = Default::default();
         // A prompt the departing process never answered cannot be recognised
         // later, and the next process starts its own id sequence.
         self.prompt_in_flight = None;
@@ -572,16 +562,8 @@ impl OrbitApp {
         method: String,
         cx: &mut Context<Self>,
     ) {
-        if let Err(error) = self.account_auth_path(&provider) {
+        if let Err(error) = self.require_local_accounts() {
             self.set_error_from("account_profiles", error.to_string());
-            cx.notify();
-            return;
-        }
-        if self.selected_account_id(&provider).is_some()
-            && (self.auth.support() != AuthSupport::Supported || self.client.is_none())
-        {
-            // A Terminal login would silently modify Default, not this profile.
-            self.toast_warning(tr!("accounts.rpc_required"));
             cx.notify();
             return;
         }
@@ -907,13 +889,6 @@ impl OrbitApp {
     /// An explicit switch never re-keys — its path is already claimed.
     pub(super) fn adopt_session_file(&mut self, file: PathBuf) {
         if self.current_session_path.is_none() {
-            if self.remote.is_none() {
-                let selection = self.provider_accounts.selection();
-                if let Err(error) = self.provider_accounts.record_session(&file, &selection) {
-                    self.drop_client();
-                    self.set_error_from("account_profiles", error.to_string());
-                }
-            }
             self.current_session_path = Some(file);
         }
     }
@@ -921,19 +896,12 @@ impl OrbitApp {
     /// Park a background session, evicting the least-recently parked idle one
     /// if over the cap. Running sessions are never evicted.
     pub(super) fn park(&mut self, path: PathBuf, mut parked: ParkedSession) {
-        if let Err(error) = self
-            .provider_accounts
-            .record_session(&path, &parked.accounts)
-        {
-            self.set_error_from("account_profiles", error.to_string());
-            return;
-        }
         parked.parked_at = Instant::now();
         if self.lives.len() >= MAX_LIVE_SESSIONS {
             let victim = self
                 .lives
                 .iter()
-                .filter(|(_, p)| !p.busy)
+                .filter(|(_, p)| !p.has_live_work())
                 .min_by_key(|(_, p)| p.parked_at)
                 .map(|(k, _)| k.clone());
             if let Some(victim) = victim {
@@ -952,7 +920,7 @@ impl OrbitApp {
         }
         let now = Instant::now();
         let alive = |parked: &ParkedSession| {
-            parked.busy || now.duration_since(parked.parked_at) < PARKED_IDLE_TTL
+            parked.has_live_work() || now.duration_since(parked.parked_at) < PARKED_IDLE_TTL
         };
         self.lives.retain(|_, parked| alive(parked));
         self.pending_parks.retain(alive);

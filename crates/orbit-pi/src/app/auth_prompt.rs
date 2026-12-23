@@ -3,15 +3,13 @@
 //! The single-window shell owns this transient UI state as an app global; the
 //! auth reducer remains display-only and independent of GPUI.
 use super::*;
-use crate::theme::tokens::{ButtonSize, DynamicSpacing, TextSize};
-use crate::ui::prelude::*;
-use crate::ui::prelude::{button_frame, PressedRamp};
+use crate::theme::tokens::{ButtonSize, DynamicSpacing};
+use crate::ui::button::{Button, ButtonVariant};
 use gpui::{Global, RenderOnce};
 
 #[derive(Default)]
 struct AuthPromptUi {
     prompt: Option<PromptInput>,
-    key_pending: Option<String>,
 }
 impl Global for AuthPromptUi {}
 
@@ -129,259 +127,6 @@ impl OrbitApp {
         self.sync_auth_prompt(cx);
         cx.notify();
     }
-
-    /// No selected-profile writer ever opens auth.json in Rust: pi owns its
-    /// cross-process lock and synchronizes the live runtime before acknowledging.
-    pub(super) fn save_profile_api_key(
-        &mut self,
-        provider: String,
-        name: String,
-        key: String,
-        cx: &mut Context<Self>,
-    ) {
-        cx.default_global::<AuthPromptUi>();
-        if cx.global::<AuthPromptUi>().key_pending.is_some() {
-            return;
-        }
-        let selected = self.selected_account_id(&provider);
-        let editor_input = self
-            .provider_key_editor
-            .as_ref()
-            .map(|editor| editor.key.clone());
-        let result = self.client.as_ref().map(|client| {
-            client.send(CommandBody::AuthSetApiKey {
-                provider: provider.clone(),
-                key,
-            })
-        });
-        let Some(Ok((id, rx))) = result else {
-            if let Some(editor) = &mut self.provider_key_editor {
-                editor.error = Some(tr!("auth.sign_in_incomplete"));
-            }
-            cx.notify();
-            return;
-        };
-        // Erase the UI copy immediately; never include the answer in a toast,
-        // status, diagnostic, reducer, or persisted Orbit state.
-        if let Some(editor) = &self.provider_key_editor {
-            editor.key.update(cx, |input, cx| input.clear(cx));
-        }
-        cx.global_mut::<AuthPromptUi>().key_pending = Some(id.clone());
-        cx.spawn(async move |this, cx| {
-            let response = cx
-                .background_executor()
-                .spawn(async move { rx.recv_timeout(Duration::from_secs(30)).ok() })
-                .await;
-            let _ = this.update(cx, |app, cx| {
-                if cx.global::<AuthPromptUi>().key_pending.as_deref() != Some(id.as_str()) {
-                    return;
-                }
-                cx.global_mut::<AuthPromptUi>().key_pending = None;
-                if app.selected_account_id(&provider) != selected {
-                    return;
-                }
-                let success = matches!(response, Some(Event::Response { success: true, .. }));
-                let same_editor = app.provider_key_editor.as_ref().is_some_and(|editor| {
-                    editor.provider_id == provider
-                        && editor_input
-                            .as_ref()
-                            .is_some_and(|input| input == &editor.key)
-                });
-                if success {
-                    if same_editor {
-                        app.provider_key_editor = None;
-                    }
-                    app.handle_auth_effects(vec![AuthEffect::RefreshProviders], cx);
-                    app.toast_success(tr!(
-                        "settings.key_saved_for",
-                        what = tr!("settings.api_key"),
-                        name = name
-                    ));
-                } else if same_editor {
-                    if let Some(editor) = &mut app.provider_key_editor {
-                        // Fixed copy: an old/over-sharing server must not echo a key.
-                        editor.error = Some(tr!("auth.sign_in_incomplete"));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    pub(super) fn sign_out_profile(&mut self, provider: String, cx: &mut Context<Self>) {
-        let selected = self.selected_account_id(&provider);
-        let result = self.client.as_ref().map(|client| {
-            client.send(CommandBody::AuthLogout {
-                provider: provider.clone(),
-            })
-        });
-        let Some(Ok((_, rx))) = result else {
-            self.provider_auth_error = Some(tr!("auth.sign_in_incomplete"));
-            cx.notify();
-            return;
-        };
-        cx.spawn(async move |this, cx| {
-            let response = cx
-                .background_executor()
-                .spawn(async move { rx.recv_timeout(Duration::from_secs(30)).ok() })
-                .await;
-            let _ = this.update(cx, |app, cx| {
-                if app.selected_account_id(&provider) != selected {
-                    return;
-                }
-                if matches!(response, Some(Event::Response { success: true, .. })) {
-                    app.auth.on_logout_response(true, &provider);
-                    app.handle_auth_effects(vec![AuthEffect::RefreshProviders], cx);
-                    app.toast_success(tr!("settings.signed_out", id = provider));
-                } else {
-                    app.provider_auth_error = Some(tr!("auth.sign_in_incomplete"));
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn selected_auth_paths(&self) -> Vec<(String, Result<PathBuf, String>)> {
-        self.provider_accounts
-            .selection()
-            .into_keys()
-            .map(|provider| {
-                let path = self
-                    .account_auth_path(&provider)
-                    .map_err(|_| tr!("settings.auth_json_read_error"));
-                (provider, path)
-            })
-            .collect()
-    }
-}
-
-/// Overlay *only* selected providers with metadata from their canonical files.
-/// Never merge another provider/credential from a profile into the Default map.
-pub(super) fn overlay_account_auth(
-    auth: Result<HashMap<String, providers::ProviderAuth>, String>,
-    paths: Vec<(String, Result<PathBuf, String>)>,
-) -> Result<HashMap<String, providers::ProviderAuth>, String> {
-    let mut auth = auth?;
-    for (provider, path) in paths {
-        auth.remove(&provider);
-        let path = path?;
-        let bytes = std::fs::read(path).map_err(|_| tr!("settings.auth_json_read_error"))?;
-        let value: Value =
-            serde_json::from_slice(&bytes).map_err(|_| tr!("settings.auth_json_read_error"))?;
-        let kind = match value
-            .get(&provider)
-            .and_then(|entry| entry.get("type"))
-            .and_then(Value::as_str)
-        {
-            Some("oauth") => Some(providers::AuthKind::OAuth),
-            Some("api_key") => Some(providers::AuthKind::ApiKey),
-            _ => None,
-        };
-        if let Some(kind) = kind {
-            auth.insert(provider, providers::ProviderAuth { kind });
-        }
-    }
-    Ok(auth)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct ProfileFile(PathBuf);
-    impl ProfileFile {
-        fn new(contents: &str) -> Self {
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            // Tests run in parallel: the counter keeps two fixtures created in
-            // the same nanosecond from sharing (and deleting) one file.
-            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "orbit-profile-auth-{}-{unique}-{n}.json",
-                std::process::id()
-            ));
-            std::fs::write(&path, contents).unwrap();
-            Self(path)
-        }
-    }
-    impl Drop for ProfileFile {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-
-    fn default_auth() -> Result<HashMap<String, providers::ProviderAuth>, String> {
-        Ok(HashMap::from([
-            (
-                "example".into(),
-                providers::ProviderAuth {
-                    kind: providers::AuthKind::OAuth,
-                },
-            ),
-            (
-                "other".into(),
-                providers::ProviderAuth {
-                    kind: providers::AuthKind::ApiKey,
-                },
-            ),
-        ]))
-    }
-
-    #[test]
-    fn empty_selected_profile_does_not_show_defaults_credential() {
-        let profile = ProfileFile::new("{}");
-        let auth = overlay_account_auth(
-            default_auth(),
-            vec![("example".into(), Ok(profile.0.clone()))],
-        )
-        .unwrap();
-        assert!(!auth.contains_key("example"));
-        assert_eq!(auth["other"].kind, providers::AuthKind::ApiKey);
-    }
-
-    #[test]
-    fn selected_metadata_is_provider_scoped_and_contains_no_key() {
-        let profile = ProfileFile::new(
-            r#"{"example":{"type":"api_key","key":"synthetic-private-key"},"other":{"type":"oauth","refresh":"synthetic-refresh"}}"#,
-        );
-        let auth = overlay_account_auth(
-            default_auth(),
-            vec![("example".into(), Ok(profile.0.clone()))],
-        )
-        .unwrap();
-        assert_eq!(auth["example"].kind, providers::AuthKind::ApiKey);
-        assert_eq!(auth["other"].kind, providers::AuthKind::ApiKey);
-        let rendered = format!("{auth:?}");
-        assert!(!rendered.contains("synthetic"));
-    }
-
-    #[test]
-    fn invalid_selected_metadata_fails_closed_without_echoing_contents() {
-        let profile = ProfileFile::new("not json synthetic-private-key");
-        let error = overlay_account_auth(
-            default_auth(),
-            vec![("example".into(), Ok(profile.0.clone()))],
-        )
-        .unwrap_err();
-        assert!(!error.contains("synthetic-private-key"));
-        assert!(overlay_account_auth(
-            default_auth(),
-            vec![("example".into(), Err("unavailable".into()))]
-        )
-        .is_err());
-        std::fs::remove_file(&profile.0).unwrap();
-        assert!(overlay_account_auth(
-            default_auth(),
-            vec![("example".into(), Ok(profile.0.clone()))]
-        )
-        .is_err());
-    }
 }
 
 #[derive(IntoElement)]
@@ -427,15 +172,10 @@ impl RenderOnce for AuthPromptView {
             })
             .child(input)
             .child(
-                button_frame(div().id("oauth-prompt-submit"), &theme, ButtonSize::Medium)
-                    .cursor_pointer()
-                    .raised(theme.action, &theme)
-                    .text_color(theme.action_fg)
-                    .lift(&theme, Lift::action(&theme))
-                    .pressed_state(&theme, PressedRamp::Action)
-                    .text_size(TextSize::Small.px(&theme))
-                    .child(tr!("ask.submit"))
-                    .on_click(move |_, _, cx| {
+                Button::new("oauth-prompt-submit", ButtonVariant::Primary)
+                    .size(ButtonSize::Medium)
+                    .label(tr!("ask.submit"))
+                    .on_click(&theme, move |_, _, cx| {
                         click.update(cx, |app, cx| app.auth_submit_prompt(&click_request, cx));
                     }),
             )

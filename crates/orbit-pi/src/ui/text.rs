@@ -114,6 +114,8 @@ impl Element for EllipsizedLine {
         window: &mut Window,
         _: &mut App,
     ) -> Self::PrepaintState {
+        // The whole line, however little of it fits.
+        window.report_text_to_a11y(&self.text, bounds);
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
         let runs = [style.to_run(self.text.len())];

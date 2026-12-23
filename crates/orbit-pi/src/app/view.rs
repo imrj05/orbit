@@ -2,6 +2,7 @@ use super::format::*;
 use super::session::SESSION_DETAILS_W;
 use super::sidebar::*;
 use super::*;
+use crate::ui::a11y::{announcer, A11yExt};
 use crate::motion::Lifted;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::prelude::*;
@@ -26,7 +27,6 @@ use crate::theme::tokens::{
 use crate::theme::Tone;
 use crate::ui::button::navigation_icon_button;
 use crate::ui::style::surface::SurfaceExt;
-use crate::ui::tooltip::Tooltip;
 use crate::widgets as ext_widgets;
 use crate::workspace_mark::{self, WorkspaceMark};
 
@@ -304,6 +304,10 @@ impl Render for OrbitApp {
             self.close_model_selector(window, cx);
         }
         let theme = *theme::get(cx);
+        let chat_status = self
+            .status_voice
+            .update(self.current_session_path.as_deref(), self.execution.status());
+        let toast_status = self.toasts.spoken();
         // Warm or refresh the wallpaper cache before the tree is built. The
         // call is a no-op while a load is in flight and when the cache key is
         // current; image work itself runs on the background executor.
@@ -2224,6 +2228,10 @@ impl Render for OrbitApp {
             // ── toasts — the in-app stack, topmost so a notification is
             // never buried by whatever surface happens to be open.
             .children(self.toast_layer(cx))
+            // What a screen reader hears without moving to it: the open chat
+            // starting, waiting or finishing, and each toast.
+            .child(announcer("chat-status", chat_status))
+            .child(announcer("toast-status", toast_status))
             .track_focus(&self.focus_handle(cx))
             .on_modifiers_changed(
                 cx.listener(|app, event: &gpui::ModifiersChangedEvent, _, cx| {
@@ -2376,6 +2384,8 @@ impl Render for OrbitApp {
             .on_action(cx.listener(Self::on_toggle_search))
             .on_action(cx.listener(Self::on_toggle_model_menu))
             .on_action(cx.listener(Self::on_toggle_thinking_menu))
+            .on_action(cx.listener(Self::on_cycle_model))
+            .on_action(cx.listener(Self::on_cycle_thinking))
             .on_action(cx.listener(Self::on_review_changes))
             .on_action(cx.listener(Self::on_open_git))
             .on_action(cx.listener(Self::on_open_shortcut_help))
@@ -2951,10 +2961,12 @@ impl OrbitApp {
             .children(
                 composer_send::shortcut_hints(theme.ui.composer_send_mode, self.is_running())
                     .into_iter()
-                    .map(|(keys, action)| {
+                    .enumerate()
+                    .map(|(ix, (keys, action))| {
                         // Match the adjacent footer controls without adding click behavior.
                         // Bespoke: inert — the send hints borrow a button frame only to align with the footer controls; nothing here is pressable.
-                        button_frame(div(), &theme, ButtonSize::Default)
+                        button_frame(div().id(("composer-hint", ix)), &theme, ButtonSize::Default)
+                            .role(gpui::Role::Group)
                             .flex_shrink_1()
                             .min_w_0()
                             .child(
@@ -4292,7 +4304,7 @@ impl OrbitApp {
                     .min_w_0()
                     .max_w(px(220.))
                     .truncate()
-                    .tip(name.clone())
+                    .text_tip(name.clone())
                     .child(name),
             )
             .children(
@@ -4408,11 +4420,7 @@ impl OrbitApp {
                     ),
                 )
                 .block_mouse_except_scroll()
-                .tooltip({
-                    let label =
-                        commands::tooltip(CommandId::ToggleSidebar, self.active_sidebar_visible());
-                    move |_, cx| cx.new(|_| Tooltip::new(label.clone())).into()
-                })
+                .tip(commands::tooltip(CommandId::ToggleSidebar, self.active_sidebar_visible()))
                 .on_mouse_up(MouseButton::Left, cx.listener(Self::on_toggle_sidebar)),
             )
             .child({
@@ -4428,10 +4436,9 @@ impl OrbitApp {
                         b.cursor_pointer()
                             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_history_back))
                     })
-                    .tooltip({
-                        let label = tr!("view.back");
-                        move |_, cx| cx.new(|_| Tooltip::new(label.clone())).into()
-                    })
+                    .role(gpui::Role::Button)
+                    .a11y_disabled(!back_enabled)
+                    .tip(tr!("view.back"))
                     .child(icon(
                         "icons/arrow-left.svg",
                         ButtonSize::Medium.icon_size().px(&theme),
@@ -4460,10 +4467,9 @@ impl OrbitApp {
                         b.cursor_pointer()
                             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_history_forward))
                     })
-                    .tooltip({
-                        let label = tr!("view.forward");
-                        move |_, cx| cx.new(|_| Tooltip::new(label.clone())).into()
-                    })
+                    .role(gpui::Role::Button)
+                    .a11y_disabled(!forward_enabled)
+                    .tip(tr!("view.forward"))
                     .child(icon(
                         "icons/arrow-right.svg",
                         ButtonSize::Medium.icon_size().px(&theme),
@@ -5112,7 +5118,10 @@ impl OrbitApp {
         // typed, both lanes are on screen (#131): the quiet alternate first,
         // then the default lane in the primary seat, so a one-off steer (or a
         // one-off queue) never needs the Enter preference flipped.
-        if has_payload {
+        if self.typed_shell(cx).is_some() {
+            // A command neither queues nor steers: one button, one meaning.
+            row = row.child(self.send_button(has_payload, true, theme, window, cx));
+        } else if has_payload {
             row = row
                 .child(self.alternate_send_button(theme, cx))
                 .child(self.send_button(true, true, theme, window, cx));
@@ -5166,7 +5175,13 @@ impl OrbitApp {
         cx: &Context<Self>,
     ) -> AnyElement {
         let mode = theme.ui.composer_send_mode;
+        let shell = self.typed_shell(cx).is_some();
         let (icon_path, action, label) = match (running, mode) {
+            _ if shell => (
+                Some("icons/terminal.svg"),
+                tr!("shell.run_command"),
+                tr!("shell.run"),
+            ),
             (true, SendMode::FollowUp) => (
                 Some("icons/arrow-up.svg"),
                 tr!("composer.queue_follow_up"),
@@ -5179,7 +5194,7 @@ impl OrbitApp {
             ),
             (false, _) => (None, tr!("composer.send"), tr!("composer.send")),
         };
-        let shortcut = if running {
+        let shortcut = if running && !shell {
             mode.shortcut_label(mode)
         } else {
             platform::shortcuts::label(platform::shortcuts::SEND)
@@ -5228,7 +5243,8 @@ impl OrbitApp {
                 .on_mouse_up(MouseButton::Left, cx.listener(Self::on_send_click))
         })
         .overflow_hidden()
-        .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tooltip.clone())).into());
+        .a11y_disabled(!has_payload)
+        .tip(tooltip);
         // One wrapper owns both values: the hover fades `action` into
         // `action_hover`, and the state morphs the square into a labelled
         // button on the longer Travel role. Width and label ride the same
@@ -5320,7 +5336,7 @@ impl OrbitApp {
             MouseButton::Left,
             cx.listener(Self::on_send_alternate_click),
         )
-        .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tooltip.clone())).into())
+        .tip(tooltip)
         .text_size(button::label_size(ButtonSize::Medium).px(&theme))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.text_secondary)
@@ -5376,7 +5392,7 @@ impl OrbitApp {
             .pressed_state(&theme, PressedRamp::Danger)
             .cursor_pointer()
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_abort_mouse))
-            .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tooltip.clone())).into())
+            .tip(tooltip)
             .child(crate::ui::icon::send_stop_icon(
                 true,
                 ButtonSize::Medium.icon_size().px(&theme),
@@ -5931,6 +5947,7 @@ impl OrbitApp {
             #[cfg(target_os = "macos")]
             self.computer_live_band(cx),
             self.run_status_strip(cx),
+            self.shell_strip(cx),
             self.queue_bar(cx),
             self.ask_panel(cx),
             self.inline_dialog(cx),

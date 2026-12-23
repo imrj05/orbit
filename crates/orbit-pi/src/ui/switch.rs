@@ -6,14 +6,16 @@
 //! Its geometry and colours have since been replaced by Orbit's own.
 
 use gpui::{
-    div, px, AnyElement, App, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
+    div, px, AccessibleAction, AnyElement, App, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
+    Window,
 };
 
 use crate::theme::{
     tokens::{ButtonSize, Motion},
     Theme,
 };
+use crate::ui::a11y::toggled;
 use crate::ui::style::control::ControlExt;
 
 /// The app's one switch: a 30 × 18 pill and a round knob that slides on
@@ -28,16 +30,18 @@ use crate::ui::style::control::ControlExt;
 ///
 /// It is a keyboard control as well: Tab reaches it, it draws the focus ring
 /// while focused, and Space or Enter flips it (`SwitchToggle` in the `Switch`
-/// context) through the same `on_toggle` a click runs. A native accessible
-/// name is still a GPUI gap.
+/// context) through the same `on_toggle` a click runs. `name` is what a screen
+/// reader calls it: the title of the row it sits in.
 pub(crate) fn switch(
     id: impl Into<SharedString>,
+    name: impl Into<SharedString>,
     on: bool,
     theme: &Theme,
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     Switch {
         id: id.into(),
+        name: name.into(),
         on,
         theme: *theme,
         on_toggle: std::rc::Rc::new(on_toggle),
@@ -51,6 +55,7 @@ type SwitchToggleFn = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
 #[derive(IntoElement)]
 struct Switch {
     id: SharedString,
+    name: SharedString,
     on: bool,
     theme: Theme,
     on_toggle: SwitchToggleFn,
@@ -60,6 +65,7 @@ impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Switch {
             id,
+            name,
             on,
             theme,
             on_toggle,
@@ -95,6 +101,13 @@ impl RenderOnce for Switch {
             .debug_selector(move || selector.to_string())
             .track_focus(&focus)
             .key_context("Switch")
+            .role(Role::Switch)
+            .aria_label(name)
+            .aria_toggled(toggled(on))
+            .on_a11y_action(AccessibleAction::Click, {
+                let on_toggle = on_toggle.clone();
+                move |_, window, cx| on_toggle(window, cx)
+            })
             .relative()
             .flex_none()
             .w(geometry.width)

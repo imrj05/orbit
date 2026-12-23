@@ -10,7 +10,7 @@
 
 use gpui::{
     div, prelude::FluentBuilder, px, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled,
+    Role, SharedString, StatefulInteractiveElement, Styled,
 };
 
 use crate::motion::{Lift, LiftExt, Lifted};
@@ -19,6 +19,7 @@ use crate::theme::{
     Theme,
 };
 use crate::theme::Tone;
+use crate::ui::a11y::toggled;
 use crate::ui::chip::Badge;
 use crate::ui::icon::icon;
 
@@ -171,8 +172,14 @@ impl ChoiceRow {
             );
         }
 
+        let role = match self.mark {
+            ChoiceMark::Radio(_) => Role::RadioButton,
+            ChoiceMark::Check(_) => Role::CheckBox,
+        };
         div()
             .id(self.id)
+            .role(role)
+            .aria_toggled(toggled(chosen))
             .w_full()
             .min_w_0()
             .px(px(10.))

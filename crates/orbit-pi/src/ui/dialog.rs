@@ -5,7 +5,7 @@
 
 use gpui::{
     div, App, FocusHandle, FontWeight, InteractiveElement, MouseButton, ParentElement, Pixels,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    Role, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
 use crate::theme::{
@@ -18,11 +18,18 @@ use crate::theme::{
 /// modal corner, a clipped column, and a hitbox that stops a click on the card
 /// from reaching the scrim beneath it.
 ///
-/// Callers add the layer id, the width and height bounds, the key context, and
-/// the children. Nothing about a dialog's size belongs here — only what every
+/// `title` is what a screen reader calls it. Callers add the width and height
+/// bounds, the key context, and the children. Nothing about a dialog's size belongs here — only what every
 /// dialog must be.
-pub(crate) fn modal_card(theme: &Theme) -> gpui::Div {
+pub(crate) fn modal_card(
+    theme: &Theme,
+    title: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
     div()
+        .id("modal-card")
+        .role(Role::Dialog)
+        .aria_label(title)
+        .a11y_synthetic_children(|builder| builder.parent_node().set_modal())
         .elevation_3(theme)
         .flex()
         .flex_col()
@@ -193,6 +200,9 @@ impl ModalHeader {
             }))
             .child(
                 div()
+                    .id("modal-title")
+                    .role(Role::Heading)
+                    .aria_level(1)
                     .whitespace_normal()
                     .text_size(modal::HEADLINE.px(theme))
                     .line_height(modal::HEADLINE.line_height(theme))

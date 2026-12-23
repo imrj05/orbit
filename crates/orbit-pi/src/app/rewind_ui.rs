@@ -16,7 +16,7 @@
 
 use super::*;
 use crate::rewind::{self, ForkIntent, ForkPoint};
-use crate::rewind_picker::RewindPicker;
+use crate::rewind_picker::{RewindAction, RewindDismiss, RewindPicker};
 
 impl OrbitApp {
     /// Forget a fork whose reply can never be applied, and say whether one
@@ -36,19 +36,25 @@ impl OrbitApp {
         self.rewind_intent = ForkIntent::Edit;
         self.pending_regenerate = None;
         self.rewind_prompt_images.clear();
+        self.tree_fetch_id = None;
+        self.tree_move = None;
         interrupted
     }
 
-    /// Do not replace the process or submit into it while pi is forking.
-    /// The fork reply determines which session owns the process.
+    /// Do not replace the process or submit into it while pi is forking or
+    /// moving to another branch. The fork reply determines which session owns
+    /// the process, and a move decides which branch a prompt joins.
     pub(super) fn rewind_transition_pending(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.rewind_fork_id.is_some() {
-            self.toast_warning(tr!("rewind.in_progress"));
-            cx.notify();
-            true
+        let reason = if self.rewind_fork_id.is_some() {
+            tr!("rewind.in_progress")
+        } else if self.tree_move.is_some() {
+            tr!("session_tree.in_progress")
         } else {
-            false
-        }
+            return false;
+        };
+        self.toast_warning(reason);
+        cx.notify();
+        true
     }
 
     /// Quit now, or — while pi is forking — once that fork has settled.
@@ -174,20 +180,15 @@ impl OrbitApp {
             cx.notify();
             return;
         }
+        if self.shell_blocks(cx) {
+            return;
+        }
         if self.transcript.user_turn_texts().is_empty() {
             self.toast_info(tr!("rewind.nothing_to_rewind"));
             cx.notify();
             return;
         }
-        // Every other floating surface yields to the picker, so two lists can
-        // never take the same arrow keys.
-        self.command_palette = None;
-        self.model_selector = None;
-        self.branch_picker = None;
-        self.workspace_picker = None;
-        self.session_menu = None;
-        self.workspace_menu = None;
-        self.dismiss_work_in_menu();
+        self.yield_to_rewind_picker();
 
         // Always ask pi for the list: it is one cheap command, and a cached
         // copy would be wrong the moment a prompt is sent or a run compacts.
@@ -227,10 +228,39 @@ impl OrbitApp {
             return;
         }
 
+        self.show_rewind_picker(
+            RewindPicker::new,
+            |app, entry, cx| app.request_rewind(entry, cx),
+            window,
+            cx,
+        );
+    }
+
+    /// Every other floating surface yields to the picker, so two lists can
+    /// never take the same arrow keys.
+    fn yield_to_rewind_picker(&mut self) {
+        self.command_palette = None;
+        self.model_selector = None;
+        self.branch_picker = None;
+        self.workspace_picker = None;
+        self.session_menu = None;
+        self.workspace_menu = None;
+        self.dismiss_work_in_menu();
+    }
+
+    /// Put up a list of this conversation's messages: the rewind list, or the
+    /// session tree.
+    pub(super) fn show_rewind_picker(
+        &mut self,
+        build: fn(RewindAction, RewindDismiss, &mut Context<RewindPicker>) -> RewindPicker,
+        pick: fn(&mut Self, String, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.yield_to_rewind_picker();
         let this = cx.weak_entity();
         let on_pick = Box::new(move |entry: String, _window: &mut Window, cx: &mut App| {
-            this.update(cx, |app, cx| app.request_rewind(entry, cx))
-                .ok();
+            this.update(cx, |app, cx| pick(app, entry, cx)).ok();
         }) as Box<dyn Fn(String, &mut Window, &mut App)>;
         let this = cx.weak_entity();
         let on_dismiss = Box::new(move |by_mouse: bool, window: &mut Window, cx: &mut App| {
@@ -240,7 +270,7 @@ impl OrbitApp {
             .ok();
         }) as Box<dyn Fn(bool, &mut Window, &mut App)>;
 
-        let picker = cx.new(|cx| RewindPicker::new(on_pick, on_dismiss, cx));
+        let picker = cx.new(|cx| build(on_pick, on_dismiss, cx));
         let picker_focus = picker.read(cx).focus_handle(cx);
         self.rewind_return_focus.capture(&picker_focus, window, cx);
         window.focus(&picker_focus, cx);
@@ -270,6 +300,7 @@ impl OrbitApp {
             }
             self.rewind_preselect = None;
             self.rewind_fetch_id = None;
+            self.tree_fetch_id = None;
             self.rewind_fetching = false;
             self.rewind_intent = ForkIntent::Edit;
             self.rewind_prompt_images.clear();
@@ -380,6 +411,9 @@ impl OrbitApp {
             self.rewind_prompt_images.clear();
             self.toast_warning(tr!("rewind.stop_first"));
             cx.notify();
+            return;
+        }
+        if self.shell_blocks(cx) {
             return;
         }
         self.rewind_picker = None;
