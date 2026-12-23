@@ -29,6 +29,11 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/app/annotations.rs transcript quotes in the composer (#187): the text menu's
                         Quote in Composer opener, the quote cards and their comment fields
   src/annotation.rs     the prompt shape a quote travels in: normalize, `fold`, `split`
+  src/app/review_comments_ui.rs  review comments (D34): drafts and their composer rows, reading
+                        threads from pi, Resolve / Reopen, give-back of refused sends
+                        (tests in review_comments_tests.rs)
+  src/review_comments/  no GPUI: mod.rs (types, limits, thread ids), format.rs (the prompt
+                        blocks), log.rs (session entries → threads), place.rs (thread → diff row)
   src/app/sidebar.rs    sidebar rows + session/workspace row menus; project-list prefs
                         and reordering (header and session-row drag, menu Move
                         up/down, ⌥↑/⌥↓)
@@ -165,6 +170,9 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/checkpoint.rs     per-turn git snapshot refs (refs/orbit/…) backing Review's Last Turn
   src/highlight.rs      paint-only syntax lexer for diff lines (Waku port, 16 languages)
   src/sidepane.rs       Review pane: virtualized diff, sticky file headers, tree, source menu
+  src/sidepane/comments.rs  its comment controls: gutter +, line cursor, the field, scrolling;
+                        comments/draw.rs draws drafts and the field, comments/threads.rs
+                        threads, the open count and Not in this view
   src/git.rs            git plumbing: branch discovery, review diffs, status/staging/history/graph
   src/git_panel.rs      full-page Git surface: Changes / History / Graph + commit bar
   src/terminal.rs       bottom terminal panel (⌘J): tabbed shells (one PTY per tab, background tabs keep
@@ -203,6 +211,8 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   docs/provider-accounts.md  accounts as alias providers: storage, extension, migration, limits
   src/request_budget.rs image bytes in the history vs the model's request-body cap (no UI, no I/O)
   src/transcript_view/tool_lists.rs  todo/plan checklists and search results as list cards
+  src/transcript_view/review_rows.rs  sent review comments as cards and the review tools' rows;
+                        both open their thread
   src/quota.rs          account quota/balance/spend reducer over the `quota.*` RPC and the bridge's session entries (no secrets, no I/O)
   src/access.rs         access mode (Supervised / Auto-accept edits / Full access): persistence to `~/.orbit-pi/access.json`, which the guard extension reads
   src/permissions.rs    per-command / per-agent permission rules: tool families, scope, glob matching,
@@ -310,6 +320,16 @@ contrib/orbit-workflow-extension/  Orbit's bundled pi extension (loaded with
                         Reads the per-session mode from `~/.orbit-pi/workflow.json`
                         fresh on every hook; policy.js is the pure decision
                         table and both files are `node --test` covered
+contrib/orbit-review-extension/  Orbit's bundled pi extension (loaded with
+                        `pi --extension`, locally and in the SSH bundle, never in a
+                        subagent): the `review_comments`, `review_reply`, `review_resolve`
+                        and `review_comment` tools (tools.js) and `/orbit-review-state`,
+                        which stores Resolve / Reopen without starting a turn (index.js).
+                        threads.js reads the same prompt blocks and folds the same entries
+                        as `src/review_comments/`; both run `fixtures/{format,fold}.json`.
+                        The guard and workflow extensions let these tools run unprompted
+                        only when pi reports the `ORBIT_REVIEW_EXTENSION` path as their
+                        source. All `node --test` covered
 contrib/orbit-accounts-extension/  Orbit's bundled pi extension (loaded with
                         `pi --extension`): registers every extra account in
                         `~/.orbit-pi/accounts.json` as a copy of its built-in
@@ -553,7 +573,7 @@ stack is gone; do not resurrect it.
 | Transcript | `transcript.rs`, `transcript_view.rs`, `message_scroller.rs` | Virtualized streaming transcript with tail-following, jump-to-latest, tool activity, markdown/code rendering, find, and error states. |
 | Composer | `composer.rs`, `app/composer_ops.rs` | Multiline input, commands, file mentions, image attachments, queued follow-ups, steer, abort, and access/workflow controls. |
 | Explorer / Files | `src/explorer/` | Gitignore-aware workspace tree, keyboard navigation, file editor, Markdown/image views, autosave, file operations, and honest binary/oversized/non-UTF-8 states. |
-| Review / Git | `review.rs`, `sidepane.rs`, `git.rs`, `git_panel.rs`, `worktree.rs`, `worktree_setup.rs`, `app/worktrees.rs` | Diff review, changed-file navigation, Git status/history/graph, staging, commit, branch operations, GitHub issue/PR workflows where `gh` is available, and Git worktrees as first-class workspaces (optional setup script, sessions rooted in the worktree). |
+| Review / Git | `review.rs`, `sidepane.rs`, `review_comments/`, `git.rs`, `git_panel.rs`, `worktree.rs`, `worktree_setup.rs`, `app/worktrees.rs` | Diff review, changed-file navigation, Git status/history/graph, staging, commit, branch operations, comment threads on lines (D34), GitHub issue/PR workflows where `gh` is available, and Git worktrees as first-class workspaces (optional setup script, sessions rooted in the worktree). |
 | Agent controls | `access.rs`, `workflow.rs` | Supervised/Auto-accept edits/Full access and Plan/Build/Ask workflow modes. These are extension-backed controls, not a sandbox. |
 | Settings | `app/settings.rs`, `providers.rs`, `auth.rs`, `quota.rs`, `skills_ui.rs` | General/runtime/agent/worktrees/skills/plugins/models/appearance/providers/about/shortcuts plus provider auth, model catalog, quota, skills and plugin management. |
 | Native infrastructure | `notifications.rs`, `pi_update.rs`, `app/open_in.rs` | Desktop notifications, pi self-update, open-in-editor/terminal integration, and native menus. |
@@ -702,6 +722,10 @@ on both crates.
 | `enter` / `escape` / `backspace` | Keep the comment / undo the edit / remove the quote when the comment is empty | `AnnotationComment` (a quote's comment field above the composer) |
 | `shift-f10` | Open the transcript selection's menu at the selection (Quote in Composer, copy) | global (registry; the `Sidebar` row menu wins inside the sidebar) |
 | `enter` / `space` | Fold / unfold the focused transcript activity summary, tool row or thought row | `ActivityToggle` |
+| `m` | Comment on Changes: a line cursor on the current hunk (also in the palette) | `ReviewDiffTree` |
+| `up` / `down`, `shift-up` / `shift-down`, `enter`, `escape` | With the line cursor: move, extend, open the comment field, leave | `ReviewDiffTree` |
+| `t` / `shift-t` | Next / previous open comment thread | `ReviewDiffTree`, `ReviewThread` |
+| `cmd-enter` / `ctrl-enter`, `escape` | Save the comment / cancel (with text, the first `escape` only warns) | `ReviewCommentField` |
 | `alt-up` / `alt-down` | Move the row under the cursor in the sidebar — a project group, or a session inside its project (the pointer twin is dragging a header or a session row) | `Sidebar` |
 | `pageup` / `pagedown` | Scroll the session preview while it is showing — the pointer's, or the one the cursor paints — because the arrows are already moving the row cursor. A no-op with no preview on screen | `Sidebar` |
 
@@ -711,7 +735,8 @@ on both crates.
 - **Framing is strict JSONL, LF only.** Split on `\n`; strip a trailing `\r`; never use a reader that splits on `U+2028/U+2029`. `PiClient` uses `read_until(b'\n')`.
 - **Typed in `CommandBody` today:** `prompt` (with `images` + `streamingBehavior`), `abort`, `clear_queue`, `steer`/`follow_up` (with `images`), `set_steering_mode`/`set_follow_up_mode`, `compact`, `set_auto_compaction`/`set_auto_retry`/`abort_retry`, `set_session_name`, `new_session` (with `parentSession`), `bash`, `abort_bash`, `export_html`, `switch_session`, `get_state`, `get_messages`, `get_entries`, `get_available_models`, `set_model`, `cycle_model`, `get_available_thinking_levels`, `set_thinking_level`, `cycle_thinking_level`, `get_commands`, `get_session_stats`, `get_fork_messages`, `fork`, `clone`, `auth.list`, `auth.status`, `auth.login`, `auth.logout`, `auth.cancel`, `auth.respond`, `auth.set_api_key`, plus `Raw(Value)` for anything else.
 D
-- **Used by the UI today:** `prompt`/`follow_up` (text + images), `abort`, `clear_queue`, `set_follow_up_mode`, `compact`, `set_auto_compaction`/`set_auto_retry`/`abort_retry`, `set_session_name`, `new_session`, `switch_session`, `get_state`, `get_messages`, `get_entries` (bridge quota snapshots, incremental `since` cursor), `get_available_models`, `set_model`, `get_available_thinking_levels`, `set_thinking_level`, `get_session_stats`, and the `auth.*` family when the running pi advertises it (falls back to file/Terminal login otherwise; a selected account profile never uses that fallback because Terminal login writes Default). `SessionState` reads `steeringMode`/`followUpMode`/`autoCompactionEnabled`/`sessionName`/`isCompacting`/`pendingMessageCount` from `get_state`; `PendingQueue` mirrors `queue_update`. `steer` is sent by the composer's steer controls; `clone` by ⌘P, and `get_fork_messages` + `fork` by the rewind picker (`rewind.rs` pairs pi's entry ids with transcript rows). `bash`/`abort_bash` run composer text starting with `!` (`app/shell_run.rs`), `export_html` the whole-session export (`app/html_export.rs`), `cycle_thinking_level` the Next Thinking Level command (`data: null` means nothing to switch to; Next Model uses `set_model`, so hidden models are skipped), and `new_session.parentSession` a linked task. The session tree reads a full `get_entries` and moves with the quota extension's `/orbit-go-to` (`app/session_tree_ui.rs`).
+- **Used by the UI today:** `prompt`/`follow_up` (text + images), `abort`, `clear_queue`, `set_follow_up_mode`, `compact`, `set_auto_compaction`/`set_auto_retry`/`abort_retry`, `set_session_name`, `new_session`, `switch_session`, `get_state`, `get_messages`, `get_entries` (bridge quota snapshots, review threads and the session tree; see *`get_entries` readers* below), `get_available_models`, `set_model`, `get_available_thinking_levels`, `set_thinking_level`, `get_session_stats`, and the `auth.*` family when the running pi advertises it (falls back to file/Terminal login otherwise; a selected account profile never uses that fallback because Terminal login writes Default). `SessionState` reads `steeringMode`/`followUpMode`/`autoCompactionEnabled`/`sessionName`/`isCompacting`/`pendingMessageCount` from `get_state`; `PendingQueue` mirrors `queue_update`. `steer` is sent by the composer's steer controls; `clone` by ⌘P, and `get_fork_messages` + `fork` by the rewind picker (`rewind.rs` pairs pi's entry ids with transcript rows). `bash`/`abort_bash` run composer text starting with `!` (`app/shell_run.rs`), `export_html` the whole-session export (`app/html_export.rs`), `cycle_thinking_level` the Next Thinking Level command (`data: null` means nothing to switch to; Next Model uses `set_model`, so hidden models are skipped), and `new_session.parentSession` a linked task. The session tree reads a full `get_entries` and moves with the quota extension's `/orbit-go-to` (`app/session_tree_ui.rs`).
+- **`get_entries` readers:** three share the command, and `events.rs` routes each reply by request id. The review log (D34, `app/review_comments_ui.rs`) claims its own first, then the session tree (`tree_fetch_id`); the rest is the quota poll. The review log and the quota poll keep separate `since` cursors, and a dead cursor makes each read again from the start. While neither has a cursor they share one full read (`ReviewSync::shared`): the review log sends it, its reply sets both cursors, and a failed one is made again by the next poll. The poll waits for it at most `QUOTA_ENTRY_POLL_INTERVAL`, then reads alone. After a process starts, the first poll waits up to `QUOTA_ENTRY_NAME_WAIT` for `get_state` to name the session, so that it can share. The review log runs one read at a time and asks once more if wanted meanwhile; any read unanswered for `QUOTA_ENTRY_POLL_INTERVAL` is given up at the next sync or poll reply, and its late reply ignored; after a branch move only a read sent since counts as having read the branch. It reads when `get_state` names a session with no cursor, on `agent_settled`, `compaction_end`, a finished user message or review tool result, after a rewind or fork, after a tree move or branch recovery, and after its own state command.
 - **Deliberately unused:** `get_tree` (its nesting exceeds serde_json's 128-level limit on long conversations; use `get_entries`) and `get_last_assistant_text` (the transcript already has it).
 - **Error handling:** a `response` with `success: false` carries an `error` string. The app never swallows it: `on_command_failure` surfaces it in a dismissible error banner (chat and settings) and re-reads `get_state` to reconcile optimistic UI after `set_model`/thinking/rename failures. A `parse` command, `extension_error` events, failed compaction (`compaction_end.errorMessage`), exhausted `auto_retry_end`, and `send` write failures all route to the same banner. A successful retry of the same command clears its banner (`clear_error_from`): the banner records the source that raised it — the wire command, `parse`, or `agent_error` for a failed assistant message — and a success retires it by comparing that source, never the banner's translated text, so the clear survives a language change and works for send failures whose text carries no command label. A `prompt` is not always a turn: when pi hands it to an extension command it answers `disposition: "handled"` and starts no run, so the composer unwinds the optimistic live row on that answer alone (`started`/`queued` keep it). A *cancel* is never routed to the banner: `request_abort` (Esc) records `abort_requested`, so the `auto_retry_end { success: false, finalError: "Retry cancelled" }` pi answers a stopped retry with is read as the user's own choice, not as a failed retry. **Provider/LLM failures are not responses at all**: pi sets `stopReason: "error"` + `errorMessage` on the final assistant message and emits it via `message_start`/`message_end` (see pi-agent-core `agent-loop.js`). `transcript::message_error` extracts it; the app raises `Agent error: …` and `transcript_view` renders the same text as a red card inline, so a failed turn is never an empty row.
 - Events → stdout JSON lines: `agent_start/end/settled`, `turn_start/end`, `message_start/update/end` (`assistantMessageEvent`: `text_delta`, `thinking_delta`, `toolcall_start/delta/end`), `tool_execution_*`, `bash_execution_update`, `queue_update`, `compaction_*`, `auto_retry_*`, `extension_ui_request`, `extension_error`, typed `auth.*` (`Event::Auth`), plus `Unknown` for forward-compat.

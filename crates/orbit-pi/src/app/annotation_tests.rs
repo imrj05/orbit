@@ -7,11 +7,13 @@ use crate::annotation::{normalize_quote, QuoteSource, MAX_ANNOTATIONS};
 use crate::composer_send::SendMode;
 use crate::theme::{Theme, ThemeId};
 
-fn quote(text: &str) -> crate::annotation::Quote {
+pub(super) fn quote(text: &str) -> crate::annotation::Quote {
     normalize_quote(text).expect("a quote")
 }
 
-fn window_app(cx: &mut gpui::TestAppContext) -> (Entity<OrbitApp>, &mut gpui::VisualTestContext) {
+pub(super) fn window_app(
+    cx: &mut gpui::TestAppContext,
+) -> (Entity<OrbitApp>, &mut gpui::VisualTestContext) {
     cx.update(|cx| {
         cx.set_global(Theme::for_id(ThemeId::Orbit));
         crate::bind_keys(cx);
@@ -211,14 +213,14 @@ fn a_failed_send_keeps_the_quotes(cx: &mut gpui::TestAppContext) {
 
 /// A pi stand-in that records what Orbit writes to it.
 #[cfg(unix)]
-struct RecordingPi {
-    dir: tempfile::TempDir,
+pub(super) struct RecordingPi {
+    pub(super) dir: tempfile::TempDir,
     bin: PathBuf,
 }
 
 #[cfg(unix)]
 impl RecordingPi {
-    fn start() -> Self {
+    pub(super) fn start() -> Self {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().expect("create fake-pi dir");
         let bin = dir.path().join("fake-pi");
@@ -233,9 +235,14 @@ impl RecordingPi {
         Self { dir, bin }
     }
 
+    pub(super) fn client(&self) -> PiClient {
+        PiClient::spawn_with_bin(self.bin.to_str().expect("utf-8 path"), self.dir.path(), None)
+            .expect("spawn fake pi")
+    }
+
     /// The `message` of the first `prompt` command written, once the writer
     /// thread has flushed it.
-    fn prompt_message(&self) -> String {
+    pub(super) fn prompt_message(&self) -> String {
         let log = self.dir.path().join("stdin.jsonl");
         for _ in 0..200 {
             let lines = std::fs::read_to_string(&log).unwrap_or_default();
@@ -263,13 +270,7 @@ fn sending_leads_the_prompt_with_quotes_in_order(cx: &mut gpui::TestAppContext) 
     let fake = RecordingPi::start();
     cx.update(|_, cx| {
         app.update(cx, |app, cx| {
-            let client = PiClient::spawn_with_bin(
-                fake.bin.to_str().expect("utf-8 path"),
-                fake.dir.path(),
-                None,
-            )
-            .expect("spawn fake pi");
-            app.adopt_client(client);
+            app.adopt_client(fake.client());
             app.current_workspace = Some(fake.dir.path().to_path_buf());
             app.add_annotation(quote("first **passage**"), QuoteSource::Assistant, None, cx);
             app.add_annotation(quote("second\npassage"), QuoteSource::User, None, cx);

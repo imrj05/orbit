@@ -1021,6 +1021,44 @@ step from.
   `surface_elevated` and `error`, light `text_muted` and `success`.
 - Component work (six button styles, nothing clickable under 24px) is phase 2.
 
+### D34 — Review threads live in the pi session
+
+**Choice:** comments on lines in Review, and the agent's answers, are stored only in the session
+file (2026-12-23). A person's comments and replies are blocks in the prompt text
+(`review_comments/format.rs`). The agent's actions are the tool results of four tools
+(`review_comments`, `review_reply`, `review_resolve`, `review_comment`) from the bundled
+`contrib/orbit-review-extension/`. A person's Resolve and Reopen are `orbit:review` custom
+entries, written by the extension's `/orbit-review-state` command without starting a turn.
+Threads are a fold over the current branch's entries. Rust folds them to draw and JavaScript
+folds them to answer the agent; both run `fixtures/format.json` and `fixtures/fold.json`.
+
+- **No second store.** A thread follows rewind, fork and clone, survives restart, compaction
+  and SSH reconnect, and a new session starts with none.
+- **A thread is shown only beside its own code.** The whole quote must match. It is Outdated only
+  when every listed copy of the file shows its original lines and they differ; when one does not
+  cover them, as over SSH, it is listed as not in this view. Recorded edits never prove a change,
+  because a command can have changed the file since. Without that proof a moved quote counts only
+  if it is distinctive (12 letters or digits) and occurs once over all copies.
+- **The tools run unprompted**, in Plan and Ask too, only when pi reports Orbit's own entry
+  point as their source (`ORBIT_REVIEW_EXTENSION`). Outside Full access, a user's Ask or Deny
+  rule still wins, and `review_comment` also obeys the rules on reading its file. They change no
+  code, and `review_comment` reads files only inside the repository root, never through a link
+  below it, and runs no process to find it. Subagents do not get the extension.
+
+**Rationale:** pi's session is already the truth (hard rule 5), and quotes and the quota bridge
+work this way. A file per repository would let sessions share a review, but needs locking, a
+host-side copy for SSH and cleanup, and disagrees with a rewound session.
+
+**Consequences:**
+- Threads and the bridge's quota snapshots come from the same entries, so opening a session reads
+  them in full once for both. Later reads are separate, and neither waits for a lost one.
+- The prompt format is a stored format. Markers are never translated, and a change must still
+  read what older sessions hold.
+- A typed message that opens with the exact block shape reads back as comments.
+- A reply whose thread is not in the open session is kept as a draft with a notice, not sent.
+- Sent comments cannot be edited or deleted, only resolved. Threads are not shared between
+  sessions, and plain `pi` shows the comments as text with no review tools.
+
 ## The feature parity contract
 
 Everything below must behave identically in the GPUI app (against the pi CLI) as it does in the
@@ -1047,6 +1085,18 @@ legacy app today:
 
 Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
 (1.5px). New Session, the Send/Stop morph and provider marks keep their own artwork.
+
+- **Review comments (D34).** Comment on a line or a range in the Review pane, unified or split,
+  with the gutter **+** or from the keyboard (`m`; `t` / `Shift+t` for open threads). Drafts sit
+  above the composer and go out in one message with the typed text. The agent lists, replies to,
+  resolves and adds comments, and its answers show beside the code, with Resolve and Reopen,
+  **Outdated** and **Not in this view**. The Git page's embedded pane has no comment controls.
+  Limits: 20 drafts a message, 50 lines and 4,000 characters a comment. Covered by
+  `review_comments::` tests, `app/review_comments_tests.rs` (a scripted pi, up to a full round
+  trip and reload), pane tests in `sidepane.rs`, `a11y_tests` and the extension's `node --test`
+  sets, whose fixtures Rust runs too. Checked by hand in the app on Linux: real pi 1.11 with a
+  scripted model, and a real SSH host (a local sshd). Not checked: a real model, macOS, Windows,
+  or a real screen reader.
 
 - **New design, phase 1 (D33).** Neutral Orbit and Orbit Light palettes as the default, translucent states and borders in that pair, the new corner, type and shadow scales in every palette, and Inter as the default face. Component and screen work follows in `docs/plans/new-design.md`.
 

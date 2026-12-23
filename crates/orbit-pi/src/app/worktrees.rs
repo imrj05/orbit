@@ -67,7 +67,7 @@ impl OrbitApp {
         self.computer_enlarged = false;
         self.settings_open = false;
         self.close_files(cx);
-        self.sidepane.update(cx, |pane, cx| pane.close(cx));
+        self.close_review(cx);
         self.refresh_worktrees(cx);
         self.sync_terminal_active(cx);
         cx.notify();

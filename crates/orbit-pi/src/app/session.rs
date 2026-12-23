@@ -289,6 +289,14 @@ impl OrbitApp {
         if self.rewind_transition_pending(cx) {
             return;
         }
+        // Leaving a session, a dropped queue and a recalled prompt can all hold
+        // comments past a limit, or replies to threads that are not here. Nothing
+        // is sent without them.
+        if self.refuse_comments(&text, cx) {
+            return;
+        }
+        // A comment still open in Review goes along.
+        self.keep_open_comment(cx);
         // A manual send supersedes a regenerate still waiting for its branch
         // reload; otherwise the queued prompt would follow this one.
         self.pending_regenerate = None;
@@ -297,7 +305,10 @@ impl OrbitApp {
         self.drain_pasted_files(cx);
         self.drain_pasted_images(cx);
         self.drain_pasted_texts(cx);
-        let text = Self::fold_pasted_texts(text.trim(), &self.pasted_texts);
+        // A prompt recalled with ↑ brings its review blocks as text; they join
+        // the drafts at the front, or a quote would end up ahead of them.
+        let (recalled, text) = crate::review_comments::format::split(text.trim());
+        let text = Self::fold_pasted_texts(text, &self.pasted_texts);
         // Quotes lead the prompt, ahead of everything typed (issue #187).
         let annotations = std::mem::take(&mut self.annotations);
         let text = Self::fold_annotations(&text, &annotations, cx);
@@ -318,6 +329,9 @@ impl OrbitApp {
             self.current_workspace.as_deref()
         };
         let text = Self::fold_attached_files(&text, &files, fold_cwd);
+        // Review comments lead everything else. They are only read here and
+        // cleared once the message is written, so no refusal can lose them.
+        let text = self.fold_review_drafts(recalled, &text);
         if text.trim().is_empty() {
             // Nothing to send. A file on its own would have folded into its
             // mention above, so the tray was empty too — put it back anyway,
@@ -346,6 +360,11 @@ impl OrbitApp {
             cx.notify();
             return;
         };
+        self.review_drafts.clear();
+        self.track_review_message(&id, &text);
+        if !running {
+            self.review_log.apply_prompt(&text);
+        }
         // A sent task is now a session, even if pi has yet to report its file.
         self.composer_is_new_task = false;
         // Sent, so the prompt joins the ↑/↓ recall log.
@@ -704,22 +723,22 @@ impl OrbitApp {
         self.queue = queue.clone();
         self.queue_replaced = true;
         for message in queue.steering {
-            self.send(
-                CommandBody::Steer {
-                    message,
-                    images: None,
-                },
-                "steer",
-            );
+            let body = CommandBody::Steer {
+                message: message.clone(),
+                images: None,
+            };
+            if let Some(id) = self.send_tracked(body, "steer") {
+                self.track_review_message(&id, &message);
+            }
         }
         for message in queue.follow_up {
-            self.send(
-                CommandBody::FollowUp {
-                    message,
-                    images: None,
-                },
-                "follow_up",
-            );
+            let body = CommandBody::FollowUp {
+                message: message.clone(),
+                images: None,
+            };
+            if let Some(id) = self.send_tracked(body, "follow_up") {
+                self.track_review_message(&id, &message);
+            }
         }
     }
 
@@ -865,6 +884,7 @@ impl OrbitApp {
         self.new_task_spawn = None;
         self.new_task_request = None;
         self.account_clone_pending = false;
+        self.reset_review_log();
         // The remote supervisor, not the outgoing SSH bridge, owns this run.
         if self.supervised_run.is_some() {
             self.drop_client();
@@ -947,6 +967,7 @@ impl OrbitApp {
             queue_images: std::mem::take(&mut self.queue_images),
             shell: std::mem::take(&mut self.shell),
             tree_moves: self.tree_moves,
+            review_sync: std::mem::take(&mut self.review_sync),
             parked_at: Instant::now(),
             turns: std::mem::take(&mut self.turns),
         };
@@ -1350,10 +1371,14 @@ impl OrbitApp {
         // Nothing pi never acknowledged can still be delivered, so hand the
         // queued text back before the drop resets the queue: a stop must not eat
         // what the user typed while they waited.
-        if let Some(queued) = self.queue.restore_text() {
+        if !self.queue.is_empty() {
+            let queue = std::mem::take(&mut self.queue);
+            let queued = self.take_back_queue(&queue);
             let typed = self.input.read(cx).text();
             let restored = if typed.trim().is_empty() {
                 queued
+            } else if queued.is_empty() {
+                typed
             } else {
                 // Something was typed while the stop was waiting: keep both,
                 // the queued text first, because it was written first.
@@ -1424,7 +1449,7 @@ impl OrbitApp {
         if self.active_viewer().read(cx).is_open() {
             self.close_files(cx);
         }
-        self.sidepane.update(cx, |pane, cx| pane.close(cx));
+        self.close_review(cx);
         self.project_panel.update(cx, |panel, cx| panel.close(cx));
         self.terminal_panel.update(cx, |panel, cx| panel.close(cx));
         self.sync_terminal_active(cx);
@@ -1485,6 +1510,7 @@ impl OrbitApp {
                 || !self.files.is_empty()
                 || !self.pasted_texts.is_empty()
                 || !self.annotations.is_empty()
+                || self.has_review_drafts(cx)
                 || !input.pasted_files.is_empty()
                 || input.has_pasted_images()
                 || input.has_pasted_texts()
@@ -1693,6 +1719,7 @@ impl OrbitApp {
         self.extension_widgets.clear();
         self.reset_turns(cx);
         self.reset_queue();
+        self.reset_review_log();
         // A brand-new task starts unscoped (Build) and waits for its own id:
         // clearing the id keeps a mode chosen on the New Task page pending
         // instead of writing it to the session we just parked.
@@ -1975,7 +2002,10 @@ impl OrbitApp {
             self.queue_images = parked.queue_images;
             self.shell = parked.shell;
             self.tree_moves = parked.tree_moves;
+            // Its threads are read when `get_state` names the session.
+            self.review_sync = parked.review_sync;
             self.send(CommandBody::GetState, "get_state");
+            self.ask_for_review_command();
             self.refresh_context_stats();
             // A warm process already reported capabilities; a cheap refresh
             // keeps a long-parked session's auth/quota current.
@@ -2130,7 +2160,7 @@ impl OrbitApp {
         // The quota popover floats over the dock; do not leave it hanging.
         self.quota_popup_open = false;
         // One right dock at a time.
-        self.sidepane.update(cx, |pane, cx| pane.close(cx));
+        self.close_review(cx);
         if self.project_panel.read(cx).is_open() {
             self.project_panel.update(cx, |panel, cx| panel.close(cx));
         }
@@ -2351,7 +2381,7 @@ impl OrbitApp {
         // Review owns the right dock and would otherwise show beside the Git
         // page; opening Git replaces it. Opening Review closes Git in turn
         // (see `close_git_for_review`).
-        self.sidepane.update(cx, |pane, cx| pane.close(cx));
+        self.close_review(cx);
         self.git_panel.update(cx, |panel, cx| panel.show(cx));
         if self.remote.is_some() {
             self.refresh_remote_git(cx);
@@ -3998,7 +4028,7 @@ impl OrbitApp {
 
     /// Close whichever right dock is open.
     pub(super) fn close_right_dock(&mut self, cx: &mut Context<Self>) {
-        self.sidepane.update(cx, |pane, cx| pane.close(cx));
+        self.close_review(cx);
         self.project_panel.update(cx, |panel, cx| panel.close(cx));
         self.session_details_open = false;
         self.subagent_dock_open = false;
@@ -4054,7 +4084,13 @@ impl OrbitApp {
     pub(super) fn toggle_side_pane(&mut self, cx: &mut Context<Self>) {
         self.sync_review_target(cx);
         let pane_open = self.sidepane.read(cx).is_open();
-        if !pane_open {
+        if pane_open {
+            if !self.keep_open_comment(cx) {
+                self.sidepane.update(cx, |pane, cx| pane.hide(cx));
+                cx.notify();
+                return;
+            }
+        } else {
             // Opening Review replaces the Git page, which shares the window.
             self.close_git_for_review(cx);
             // One right dock at a time.
@@ -4181,7 +4217,7 @@ impl OrbitApp {
         if opening {
             // The Explorer and the Review pane are mutually exclusive right
             // docks: opening the tree closes Review — and the session details.
-            self.sidepane.update(cx, |pane, cx| pane.close(cx));
+            self.close_review(cx);
             self.session_details_open = false;
             self.subagent_dock_open = false;
             self.computer_enlarged = false;

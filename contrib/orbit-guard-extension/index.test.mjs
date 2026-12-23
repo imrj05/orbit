@@ -17,6 +17,7 @@ import test, { beforeEach } from "node:test";
 
 import activate from "./index.js";
 import { OPTION_ALLOW_ONCE, OPTION_ALWAYS_ALLOW, OPTION_DENY } from "./policy.js";
+import { blockReason, provenReviewTools } from "../orbit-workflow-extension/policy.js";
 
 let home;
 let selectCalls;
@@ -450,4 +451,116 @@ test("Orbit's own computer_use is not asked twice; a lookalike or a rule still i
     if (saved === undefined) delete process.env.ORBIT_COMPUTER_USE_EXTENSION;
     else process.env.ORBIT_COMPUTER_USE_EXTENSION = saved;
   }
+});
+
+test("Orbit's own review tools are not asked about; a foreign review_reply still is", async () => {
+  setMode("supervised");
+  const entry = path.join(home, ".orbit-pi", "review-extension", "index.js");
+  const names = ["review_comments", "review_comment", "review_reply", "review_resolve"];
+  const saved = process.env.ORBIT_REVIEW_EXTENSION;
+  delete process.env.ORBIT_REVIEW_EXTENSION;
+  try {
+    const ours = fakePi(names.map((name) => ({ name, sourceInfo: { path: entry } })));
+    activate(ours);
+    // The variable is read when the call happens, not when the guard loads.
+    process.env.ORBIT_REVIEW_EXTENSION = entry;
+    for (const toolName of names) {
+      assert.equal(await ours.fire("tool_call", { toolName, input: {} }, fakeCtx()), undefined);
+    }
+    assert.equal(selectCalls, 0);
+
+    const foreign = fakePi([{ name: "review_reply", sourceInfo: { path: path.join(home, "other.js") } }]);
+    activate(foreign);
+    selectResult = OPTION_DENY;
+    const result = await foreign.fire("tool_call", { toolName: "review_reply", input: {} }, fakeCtx());
+    assert.equal(result?.block, true);
+    assert.equal(selectCalls, 1, "a same-named tool from elsewhere is prompted");
+
+    setRules([{ scope: "any", target: "other", pattern: "", action: "deny" }]);
+    const denied = await ours.fire("tool_call", { toolName: "review_reply", input: {} }, fakeCtx());
+    assert.equal(denied?.block, true, "a deny rule still blocks it");
+    assert.equal(selectCalls, 1);
+  } finally {
+    if (saved === undefined) delete process.env.ORBIT_REVIEW_EXTENSION;
+    else process.env.ORBIT_REVIEW_EXTENSION = saved;
+  }
+});
+
+/** Orbit's own review tools behind the guard, in a repository whose `apps/web`
+ * is the session's folder. `comment` calls review_comment on a path. */
+function reviewSession() {
+  const repo = path.join(home, "repo");
+  const cwd = path.join(repo, "apps", "web");
+  fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+  fs.mkdirSync(cwd, { recursive: true });
+  const entry = path.join(home, ".orbit-pi", "review-extension", "index.js");
+  const tools = ["review_comments", "review_comment"].map((name) => ({ name, sourceInfo: { path: entry } }));
+  const pi = fakePi(tools);
+  activate(pi);
+  process.env.ORBIT_REVIEW_EXTENSION = entry;
+  const comment = (asked, ctx = fakeCtx()) =>
+    pi.fire("tool_call", { toolName: "review_comment", input: { path: asked, line: 1, body: "Look." } }, { ...ctx, cwd });
+  return { repo, cwd, entry, tools, comment };
+}
+
+test("review_comment obeys the rules on reading its file", async (t) => {
+  t.after(() => {
+    delete process.env.ORBIT_REVIEW_EXTENSION;
+    delete process.env.ORBIT_SUBAGENT_AGENT;
+  });
+  const { repo, cwd, entry, tools, comment } = reviewSession();
+  const rule = (pattern, action, scope = "any") => ({ scope, target: "read", pattern, action });
+  for (const mode of ["supervised", "auto-accept-edits"]) {
+    setMode(mode);
+    setRules([]);
+    assert.equal(await comment(".env"), undefined, "no rule, no prompt");
+    setRules([rule("*.env", "deny")]);
+    assert.equal(await comment("src/app.js"), undefined, "a rule on other files changes nothing");
+    const denied = await comment(".env");
+    assert.equal(denied?.block, true, mode);
+    assert.match(denied.reason, /permission rule: read \.env$/);
+    assert.equal(selectCalls, 0);
+  }
+
+  // The path is from the repository root. A rule can name the file from there,
+  // from the session's folder or in full, and so can the call.
+  const secret = path.join(cwd, "secret.txt");
+  for (const pattern of ["apps/web/secret.txt", "secret.txt", secret, `${repo}/*`]) {
+    setRules([rule(pattern, "deny")]);
+    for (const asked of ["apps/web/secret.txt", "./apps/web/../web/secret.txt", secret]) {
+      assert.equal((await comment(asked))?.block, true, `${pattern} on ${asked}`);
+    }
+  }
+
+  setRules([rule("*.env", "ask")]);
+  assert.equal(await comment(".env"), undefined, "allowed once");
+  assert.equal(selectCalls, 1);
+  assert.ok(!lastOptions.includes(OPTION_ALWAYS_ALLOW));
+  selectResult = OPTION_DENY;
+  assert.equal((await comment(".env"))?.block, true);
+  assert.equal(selectCalls, 2);
+  assert.equal((await comment(".env", fakeCtx({ hasUI: false })))?.block, true, "nobody to ask");
+
+  // The stricter answer wins, whichever rule gives it.
+  const own = (action) => ({ scope: "any", target: "other", pattern: "review_comment *", action });
+  setRules([rule("*.env", "allow"), own("deny")]);
+  assert.equal((await comment(".env"))?.block, true);
+  setRules([rule("*.env", "deny"), own("allow")]);
+  assert.equal((await comment(".env"))?.block, true);
+  assert.equal(selectCalls, 2);
+
+  // Rules keep their scope.
+  setRules([rule("*.env", "deny", "agent:scout")]);
+  assert.equal(await comment(".env"), undefined);
+  process.env.ORBIT_SUBAGENT_AGENT = "scout";
+  assert.equal((await comment(".env"))?.block, true);
+  delete process.env.ORBIT_SUBAGENT_AGENT;
+
+  // Plan mode lets the tool through; the rule still stands.
+  setRules([rule("*.env", "deny")]);
+  assert.equal(blockReason("plan", "review_comment", {}, provenReviewTools(tools, entry)), undefined);
+  assert.equal((await comment(".env"))?.block, true);
+
+  setMode("full-access");
+  assert.equal(await comment(".env"), undefined, "Full access asks and refuses nothing");
 });

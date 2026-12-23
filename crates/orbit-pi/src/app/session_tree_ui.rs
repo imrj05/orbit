@@ -21,6 +21,16 @@ pub(super) struct TreeMove {
     prompt: Option<Value>,
 }
 
+#[cfg(test)]
+impl TreeMove {
+    pub(super) fn to(request_id: String) -> Self {
+        Self {
+            request_id,
+            prompt: None,
+        }
+    }
+}
+
 impl OrbitApp {
     /// Whether the tree can be opened: pi must be able to move in it.
     pub(super) fn can_open_tree(&self) -> bool {
@@ -119,6 +129,9 @@ impl OrbitApp {
         let Some(moved) = self.tree_move.take_if(|moved| moved.request_id == id) else {
             return;
         };
+        if success {
+            self.review_branch_moved();
+        }
         if !success || self.is_running() {
             return;
         }
@@ -149,7 +162,7 @@ impl OrbitApp {
         let Some(message) = transcript::ChatMessage::from_value(message) else {
             return;
         };
-        let text = message.text();
+        let text = self.take_back_prompts([message.text().as_str()]);
         self.input.update(cx, |input, cx| input.set_text(text, cx));
         for (index, image) in message.images.iter().enumerate() {
             self.push_attachment(Attachment::from_image(image, index), cx);

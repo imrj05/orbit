@@ -1,0 +1,225 @@
+{
+  "cases": [
+    {
+      "name": "one comment with text",
+      "text": "Fix these, then run the tests.",
+      "blocks": [
+        {
+          "kind": "comment",
+          "thread": "r7k2mq4",
+          "path": "src/move.rs",
+          "side": "new",
+          "start": 42,
+          "end": 42,
+          "quote": [
+            "move_piece(&mut room, width);"
+          ],
+          "body": "This races with the resize handler.\nIt needs the lock."
+        }
+      ],
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 42-42] src/move.rs\n> move_piece(&mut room, width);\n  This races with the resize handler.\n  It needs the lock.\n\nFix these, then run the tests."
+    },
+    {
+      "name": "a comment and a reply with no text",
+      "text": "",
+      "blocks": [
+        {
+          "kind": "comment",
+          "thread": "r7k2mq4",
+          "path": "src/move.rs",
+          "side": "new",
+          "start": 42,
+          "end": 42,
+          "quote": [
+            "move_piece(&mut room, width);"
+          ],
+          "body": "This races with the resize handler.\nIt needs the lock."
+        },
+        {
+          "kind": "reply",
+          "thread": "r3f9aa1",
+          "body": "Still flickers on a slow resize."
+        }
+      ],
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 42-42] src/move.rs\n> move_piece(&mut room, width);\n  This races with the resize handler.\n  It needs the lock.\n\n[review-reply r3f9aa1]\n  Still flickers on a slow resize."
+    },
+    {
+      "name": "a range with a blank quoted line on the old side",
+      "text": "",
+      "blocks": [
+        {
+          "kind": "comment",
+          "thread": "r000001",
+          "path": "src/room.rs",
+          "side": "old",
+          "start": 10,
+          "end": 12,
+          "quote": [
+            "fn draw() {",
+            "",
+            "    paint();"
+          ],
+          "body": "Why was this removed?"
+        }
+      ],
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r000001 old 10-12] src/room.rs\n> fn draw() {\n>\n>     paint();\n  Why was this removed?"
+    },
+    {
+      "name": "a path with spaces and brackets",
+      "text": "go",
+      "blocks": [
+        {
+          "kind": "comment",
+          "thread": "r000002",
+          "path": "src/my [old] file] 2.rs",
+          "side": "new",
+          "start": 1,
+          "end": 1,
+          "quote": [
+            "x"
+          ],
+          "body": "y"
+        }
+      ],
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r000002 new 1-1] src/my [old] file] 2.rs\n> x\n  y\n\ngo"
+    },
+    {
+      "name": "a body with a blank line and its own indent",
+      "text": "go",
+      "blocks": [
+        {
+          "kind": "comment",
+          "thread": "r000003",
+          "path": "a.rs",
+          "side": "new",
+          "start": 2,
+          "end": 2,
+          "quote": [
+            "a"
+          ],
+          "body": "one\n\n  two\n"
+        }
+      ],
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r000003 new 2-2] a.rs\n> a\n  one\n  \n    two\n  \n\ngo"
+    },
+    {
+      "name": "a body that looks like markers",
+      "text": "go",
+      "blocks": [
+        {
+          "kind": "comment",
+          "thread": "r000004",
+          "path": "a.rs",
+          "side": "new",
+          "start": 3,
+          "end": 3,
+          "quote": [
+            "> quoted code"
+          ],
+          "body": "[review raaaaaa new 1-1] x\n> quoted\nReview comments. Answer each in its thread with review_reply; call review_resolve when it is done."
+        }
+      ],
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r000004 new 3-3] a.rs\n> > quoted code\n  [review raaaaaa new 1-1] x\n  > quoted\n  Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\ngo"
+    },
+    {
+      "name": "text that starts with a quote",
+      "text": "> a quote\n\nand a question",
+      "blocks": [
+        {
+          "kind": "reply",
+          "thread": "r3f9aa1",
+          "body": "ok"
+        }
+      ],
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review-reply r3f9aa1]\n  ok\n\n> a quote\n\nand a question"
+    },
+    {
+      "name": "text that ends with a file line",
+      "text": "look\n\n@src/main.rs",
+      "blocks": [
+        {
+          "kind": "reply",
+          "thread": "r3f9aa1",
+          "body": "ok"
+        }
+      ],
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review-reply r3f9aa1]\n  ok\n\nlook\n\n@src/main.rs"
+    },
+    {
+      "name": "text that starts like a header but is not one",
+      "text": "[review this please] thanks",
+      "blocks": [
+        {
+          "kind": "reply",
+          "thread": "r3f9aa1",
+          "body": "ok"
+        }
+      ],
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review-reply r3f9aa1]\n  ok\n\n[review this please] thanks"
+    },
+    {
+      "name": "text that starts with a blank line",
+      "text": "\nindented start",
+      "blocks": [
+        {
+          "kind": "reply",
+          "thread": "r3f9aa1",
+          "body": "ok"
+        }
+      ],
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review-reply r3f9aa1]\n  ok\n\n\nindented start"
+    }
+  ],
+  "plain": [
+    {
+      "name": "ordinary prose",
+      "message": "please look at src/main.rs\n\n[review r7k2mq4 new 1-1] a.rs\n> x\n  y",
+      "rest": "please look at src/main.rs\n\n[review r7k2mq4 new 1-1] a.rs\n> x\n  y"
+    },
+    {
+      "name": "the intro alone",
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.",
+      "rest": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done."
+    },
+    {
+      "name": "blocks without the intro",
+      "message": "[review-reply r3f9aa1]\n  ok",
+      "rest": "[review-reply r3f9aa1]\n  ok"
+    },
+    {
+      "name": "a header with a bad side",
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 both 1-1] a.rs\n> x\n  y",
+      "rest": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 both 1-1] a.rs\n> x\n  y"
+    },
+    {
+      "name": "a header with a short id",
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq new 1-1] a.rs\n> x\n  y",
+      "rest": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq new 1-1] a.rs\n> x\n  y"
+    },
+    {
+      "name": "a range that ends before it starts",
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 3-2] a.rs\n> x\n  y",
+      "rest": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 3-2] a.rs\n> x\n  y"
+    },
+    {
+      "name": "a line zero",
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 0-1] a.rs\n> x\n  y",
+      "rest": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 0-1] a.rs\n> x\n  y"
+    },
+    {
+      "name": "a comment with no quoted line",
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 1-1] a.rs\n  y",
+      "rest": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 1-1] a.rs\n  y"
+    },
+    {
+      "name": "a comment with no body",
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 1-1] a.rs\n> x",
+      "rest": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review r7k2mq4 new 1-1] a.rs\n> x"
+    },
+    {
+      "name": "a reply with an unindented line",
+      "message": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review-reply r3f9aa1]\n  ok\nnot indented",
+      "rest": "Review comments. Answer each in its thread with review_reply; call review_resolve when it is done.\n\n[review-reply r3f9aa1]\n  ok\nnot indented"
+    }
+  ]
+}

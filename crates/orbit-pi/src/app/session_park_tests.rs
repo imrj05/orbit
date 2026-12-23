@@ -261,6 +261,7 @@ fn missing_parked_session_stays_parked_and_shows_unavailable(cx: &mut gpui::Test
             queue_images: Default::default(),
             shell: Default::default(),
             tree_moves: false,
+            review_sync: Default::default(),
             client,
             #[cfg(target_os = "macos")]
             computer: None,
@@ -332,6 +333,7 @@ fn shortcut_switch_to_a_warm_session_keeps_the_running_process(cx: &mut gpui::Te
                     queue_images: Default::default(),
                     shell: Default::default(),
                     tree_moves: false,
+                    review_sync: Default::default(),
                     client: parked_target,
                     #[cfg(target_os = "macos")]
                     computer: None,
@@ -428,6 +430,7 @@ exec cat >/dev/null
                     queue_images: Default::default(),
                     shell: Default::default(),
                     tree_moves: false,
+                    review_sync: Default::default(),
                     client: parked_target,
                     #[cfg(target_os = "macos")]
                     computer: None,
@@ -593,6 +596,7 @@ fn cross_workspace_switch_back_resumes_the_running_session(cx: &mut gpui::TestAp
                     queue_images: Default::default(),
                     shell: Default::default(),
                     tree_moves: false,
+                    review_sync: Default::default(),
                     client: parked_target,
                     #[cfg(target_os = "macos")]
                     computer: None,
@@ -684,6 +688,7 @@ fn queued_messages_survive_a_switch_away_and_back(cx: &mut gpui::TestAppContext)
                     queue_images: Default::default(),
                     shell: Default::default(),
                     tree_moves: false,
+                    review_sync: Default::default(),
                     client: parked_target,
                     #[cfg(target_os = "macos")]
                     computer: None,
@@ -781,6 +786,7 @@ exec cat >/dev/null
                     queue_images: Default::default(),
                     shell: Default::default(),
                     tree_moves: false,
+                    review_sync: Default::default(),
                     client: parked_target,
                     #[cfg(target_os = "macos")]
                     computer: None,

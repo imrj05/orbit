@@ -12,7 +12,12 @@
 //! The state (`ListState`: count, alignment, overdraw, scroll handler) and the
 //! row renderer stay with the surface; this owns only the element's layout.
 
-use gpui::{list, AnyElement, App, List, ListState, Styled, Window};
+use gpui::{
+    canvas, div, list, px, AnyElement, App, Edges, ElementId, FocusHandle, InteractiveElement,
+    IntoElement, List, ListState, ParentElement, Pixels, RenderOnce, Styled, Window,
+};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// A virtualized list over `state` that fills its parent's height. Chain
 /// `.w_full()` (or `.size_full()`) where the parent does not stretch it.
@@ -21,6 +26,98 @@ pub(crate) fn virtual_list(
     render_item: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> List {
     list(state, render_item).h_full()
+}
+
+/// A control in a list row that can be taller than the list: when the keyboard
+/// reaches the control, the list scrolls it into view. Only then, so that the
+/// wheel can leave it again.
+#[derive(IntoElement)]
+pub(crate) struct RevealOnFocus {
+    id: ElementId,
+    /// Covered at the top of the list, by a sticky header.
+    covered: Pixels,
+    /// Room for a ring that is drawn around the control.
+    ring: Pixels,
+    grow: bool,
+    focus: Option<FocusHandle>,
+    child: AnyElement,
+}
+
+impl RevealOnFocus {
+    pub(crate) fn new(id: impl Into<ElementId>, child: impl IntoElement) -> Self {
+        Self {
+            id: id.into(),
+            covered: px(0.),
+            ring: px(0.),
+            grow: false,
+            focus: None,
+            child: child.into_any_element(),
+        }
+    }
+
+    pub(crate) fn below(mut self, covered: Pixels) -> Self {
+        self.covered = covered;
+        self
+    }
+
+    pub(crate) fn ringed(mut self) -> Self {
+        self.ring = px(4.);
+        self
+    }
+
+    /// The control's own focus, needed when it goes from one row to another.
+    /// Whether the keyboard is *inside* something is known from the last frame,
+    /// when it was in the other row: the list would jump one frame late, over
+    /// what the reader did since.
+    pub(crate) fn focused_by(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+
+    /// Take the room left in a row, for a control that does.
+    pub(crate) fn grow(mut self) -> Self {
+        self.grow = true;
+        self
+    }
+}
+
+impl RenderOnce for RevealOnFocus {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.id, cx, |_, cx| {
+            // It only tells whether the keyboard is on the control inside.
+            let handle: FocusHandle = cx.focus_handle().tab_stop(false);
+            (handle, Rc::new(Cell::new(false)))
+        });
+        let (handle, had_focus) = state.read(cx).clone();
+        let (covered, ring, focus) = (self.covered, self.ring, self.focus);
+        let frame = div().track_focus(&handle.clone()).relative().min_w_0();
+        let frame = if self.grow { frame.flex_1() } else { frame };
+        frame
+            .child(self.child)
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        let focused = match &focus {
+                            Some(focus) => focus.is_focused(window),
+                            None => handle.contains_focused(window, cx),
+                        };
+                        if focused && !had_focus.replace(focused) {
+                            window.request_autoscroll(bounds.extend(Edges {
+                                top: covered,
+                                bottom: ring,
+                                ..Edges::default()
+                            }));
+                        }
+                        had_focus.set(focused);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+    }
 }
 
 /// How far a sticky row `next_index` pushes the current one up as it

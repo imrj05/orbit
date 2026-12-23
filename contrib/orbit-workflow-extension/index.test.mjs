@@ -421,6 +421,47 @@ test("a foreign App_Screenshot beside Orbit's app_screenshot is blocked in Plan"
   }
 });
 
+test("a resumed Plan session keeps Orbit's review tools through mode changes", async () => {
+  const entry = path.join(home, ".orbit-pi", "review-extension", "index.js");
+  const names = ["review_comments", "review_comment", "review_reply", "review_resolve"];
+  const saved = process.env.ORBIT_REVIEW_EXTENSION;
+  delete process.env.ORBIT_REVIEW_EXTENSION;
+  try {
+    for (const [source, mode] of [[entry, "plan"], [entry, "ask"], ["/tmp/elsewhere/index.js", "plan"]]) {
+      const pi = fakePi();
+      const base = pi.getAllTools();
+      pi.getAllTools = () => [...base, ...names.map((name) => ({ name, sourceInfo: { path: source } }))];
+      // What the last process left active: already scoped read-only.
+      pi.state.tools = ["read", "bash", "grep", ...names];
+      activate(pi);
+      // The variable is read when a hook runs, not when the extension loads.
+      process.env.ORBIT_REVIEW_EXTENSION = entry;
+      const branch = [{ type: "custom", customType: "orbit:workflow", data: { mode } }];
+      writeStore({ s1: mode });
+      await pi.fire("session_start", {}, fakeCtx("s1", branch));
+      const count = (name) => pi.state.tools.filter((tool) => tool === name).length;
+      if (source !== entry) {
+        for (const name of names) {
+          assert.equal(count(name), 0, name);
+          assert.equal((await pi.fire("tool_call", { toolName: name, input: {} }, fakeCtx())).block, true);
+        }
+        continue;
+      }
+      for (const next of [mode, "build", mode, "build"]) {
+        writeStore({ s1: next });
+        await pi.fire("before_agent_start", {}, fakeCtx("s1", branch));
+        for (const name of names) {
+          assert.equal(count(name), 1, `${mode} -> ${next}: ${name}`);
+          assert.equal(await pi.fire("tool_call", { toolName: name, input: {} }, fakeCtx()), undefined);
+        }
+      }
+    }
+  } finally {
+    if (saved === undefined) delete process.env.ORBIT_REVIEW_EXTENSION;
+    else process.env.ORBIT_REVIEW_EXTENSION = saved;
+  }
+});
+
 /** pi's session manager as far as the tree goes: an in-memory leaf over an
  *  append-only file whose last line becomes the leaf when it is opened. */
 function openSession(file) {

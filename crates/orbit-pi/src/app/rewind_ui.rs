@@ -461,6 +461,7 @@ impl OrbitApp {
         self.drain_pasted_files(cx);
         self.drain_pasted_images(cx);
         self.drain_pasted_texts(cx);
+        self.hold_open_comment(cx);
         let can_prefill = if self.current_session_path.is_some() {
             // Drafts belong to the source session, not the new branch. Keep
             // all attachment types with it, then start the fork's composer
@@ -477,6 +478,7 @@ impl OrbitApp {
                 && self.files.is_empty()
                 && self.pasted_texts.is_empty()
                 && self.annotations.is_empty()
+                && self.review_drafts.is_empty()
         };
 
         self.execution = SessionExecution::default();
@@ -494,6 +496,8 @@ impl OrbitApp {
         self.reset_queue();
         self.session_id = None;
         self.reset_quota_entries();
+        self.reset_review_log();
+        self.sync_review_log();
         // The fork inherits its model from the entries it branched from; it is
         // not a fresh session to put on the configured default.
         self.default_model_armed = false;
@@ -508,6 +512,7 @@ impl OrbitApp {
         let can_resend = can_prefill && !text.trim().is_empty();
         if intent == ForkIntent::Edit {
             if can_resend {
+                let text = self.take_back_prompts([text.as_str()]);
                 self.input.update(cx, |input, cx| input.set_text(text, cx));
             }
             self.toast_success(tr!("rewind.done"));

@@ -7,7 +7,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 const install = fs.readFileSync(new URL('./install.cjs', import.meta.url), 'utf8');
-const files = ['title', 'quota', 'subagents'].map(extension => {
+const files = ['title', 'quota', 'subagents', 'review'].map(extension => {
   const dir = new URL(`../orbit-${extension}-extension/`, import.meta.url);
   return [extension, fs.readdirSync(dir).filter(name => name.endsWith('.js') || name === 'builtins.json')
     .map(name => [name, fs.readFileSync(new URL(name, dir), 'utf8')])];
@@ -47,7 +47,7 @@ test('the installed entry registers all bridges and discovers only host agents a
   fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}');
   const home = path.dirname(path.dirname(dir));
   const agentDir = path.join(home, 'custom pi');
-  for (const [key, value] of Object.entries({ HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agentDir })) {
+  for (const [key, value] of Object.entries({ HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agentDir, ORBIT_REVIEW_EXTENSION: '/inherited/review/index.js' })) {
     const previous = process.env[key];
     t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
     process.env[key] = value;
@@ -59,6 +59,12 @@ test('the installed entry registers all bridges and discovers only host agents a
   const hooks = new Map();
   const tools = [];
   const commands = [];
+  // Record the options the entry hands to subagents; a child gets exactly `env`.
+  const bridge = path.join(dir, 'assets/subagents/index.js');
+  fs.renameSync(bridge, path.join(dir, 'assets/subagents/real.js'));
+  fs.writeFileSync(bridge, `import real from './real.js';
+export default (pi, options) => { globalThis.orbitSubagentOptions = options; return real(pi, options); };`);
+  t.after(() => { delete globalThis.orbitSubagentOptions; });
   const { default: activate } = await import(pathToFileURL(entry));
   await activate({
     on(name, handler) { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(handler); },
@@ -66,12 +72,18 @@ test('the installed entry registers all bridges and discovers only host agents a
     getAllTools: () => tools,
     registerCommand(name) { commands.push(name); },
   });
+  assert.equal(process.env.ORBIT_REVIEW_EXTENSION, entry);
+  assert.equal(globalThis.orbitSubagentOptions.env.ORBIT_REVIEW_EXTENSION, '');
   assert.ok(commands.includes('generate-title'));
+  assert.ok(commands.includes('orbit-review-state'));
+  const review = ['review_comments', 'review_comment', 'review_reply', 'review_resolve'];
+  assert.deepEqual(tools.map(tool => tool.name).filter(name => name.startsWith('review_')), review);
   assert.ok(hooks.has('turn_end'));
   // Run the subagent listener only; quota must not make live network calls.
   const ctx = { ui: { notify: message => assert.fail(message) } };
   for (let i = 0; i < 2; i++) hooks.get('session_start')[0]({}, ctx);
-  assert.equal(tools.length, 1);
-  assert.match(tools[0].description, /host-only/);
-  assert.doesNotMatch(tools[0].description, /wrong-home/);
+  assert.deepEqual(tools.map(tool => tool.name).sort(), [...review, 'subagent'].sort());
+  const subagent = tools.find(tool => tool.name === 'subagent');
+  assert.match(subagent.description, /host-only/);
+  assert.doesNotMatch(subagent.description, /wrong-home/);
 });

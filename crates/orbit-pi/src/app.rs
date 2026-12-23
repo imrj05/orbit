@@ -170,6 +170,9 @@ const ABORT_RETRY_GRACE: Duration = Duration::from_millis(1500);
 /// — or the bootstrap budget runs out for an account with no providers.
 const QUOTA_ENTRY_BOOTSTRAP_INTERVAL: Duration = Duration::from_secs(3);
 const QUOTA_ENTRY_BOOTSTRAP_POLLS: u8 = 10;
+/// How long the first poll waits for pi to name the session it stands on. The
+/// review log reads all entries then, and that read serves the poll as well.
+const QUOTA_ENTRY_NAME_WAIT: Duration = Duration::from_secs(15);
 
 /// Rows in the composer's "+" add menu (icon, label key, trailing hint).
 const ADD_MENU_ITEMS: [(&str, &str, &str); 5] = [
@@ -239,6 +242,8 @@ struct ParkedSession {
     shell: shell_run::ShellState,
     /// See [`OrbitApp::tree_moves`]; the process is not asked again.
     tree_moves: bool,
+    /// The messages and commands its process has yet to answer.
+    review_sync: review_comments_ui::ReviewSync,
     /// When this session was last parked; drives idle TTL reaping.
     parked_at: Instant,
 }
@@ -1214,6 +1219,19 @@ pub struct OrbitApp {
     /// Transcript passages quoted into the composer, oldest first; each leads
     /// the prompt as a `>` block with its optional comment (issue #187).
     annotations: Vec<annotations::Annotation>,
+    /// Review comments and replies waiting to go out, oldest first; they lead
+    /// the prompt, ahead of the quotes.
+    review_drafts: Vec<review_comments_ui::ReviewDraft>,
+    review_drafts_scroll: ScrollHandle,
+    /// The open session's comment threads, read from its entries.
+    review_log: crate::review_comments::log::ReviewLog,
+    /// The [`ReviewLog::revision`] the Review pane and the transcript have.
+    ///
+    /// [`ReviewLog::revision`]: crate::review_comments::log::ReviewLog::revision
+    review_shown: u64,
+    /// Where each thread is, for the transcript's links to it.
+    review_places: crate::transcript_view::ReviewPlaces,
+    review_sync: review_comments_ui::ReviewSync,
     /// Unsent composer drafts, keyed by session file. Saved when a session is
     /// parked, restored when it is re-opened — switching sessions never
     /// carries one task's half-written prompt into another.
@@ -1412,6 +1430,9 @@ pub struct OrbitApp {
     /// layout (sidebar, main column, terminal) must follow immediately.
     _sidepane_sub: Subscription,
     _remote_review_sub: Subscription,
+    /// What the Review pane asks for on its comments, and the push that keeps
+    /// its threads and drafts current.
+    _review_comment_subs: [Subscription; 2],
     /// Keeps the terminal shell's layout observer alive: the panel can leave the
     /// chat column from its own header chip, and the *app* is what mounts it
     /// outside the column, so that change has to repaint the shell.
@@ -1556,6 +1577,9 @@ pub struct OrbitApp {
     quota_entries_cursor: Option<String>,
     /// One bridge poll in flight at a time.
     quota_entries_inflight: bool,
+    /// The review log (`ReviewLog::session`) this poll last shared a read with.
+    /// While it is the open one, the cursor is of the open session.
+    quota_entries_log: Option<u64>,
     /// Remaining fast (bootstrap) polls for a fresh session; 0 = steady state.
     quota_entries_bootstrap: u8,
     /// When the next bridge poll is due; throttles the 90 ms heartbeat.
@@ -1974,6 +1998,7 @@ struct ComposerDraft {
     files: Vec<AttachedFile>,
     pasted_texts: Vec<PastedText>,
     annotations: Vec<annotations::Annotation>,
+    review_drafts: Vec<review_comments_ui::ReviewDraft>,
 }
 
 impl ComposerDraft {
@@ -1983,6 +2008,7 @@ impl ComposerDraft {
             && self.files.is_empty()
             && self.pasted_texts.is_empty()
             && self.annotations.is_empty()
+            && self.review_drafts.is_empty()
     }
 }
 
@@ -2660,6 +2686,8 @@ impl OrbitApp {
         // Right side pane: Review (git diff).
         let sidepane = cx.new(SidePane::new);
         let remote_review_sub = cx.subscribe(&sidepane, Self::load_remote_review);
+        let review_comment_sub = cx.subscribe(&sidepane, Self::on_review_comment);
+        let review_threads_sub = cx.observe_self(Self::push_review_threads);
         let sidepane_sub = cx.observe(&sidepane, |this, pane, cx| {
             // Review, the Explorer and the Subagents dock are mutually
             // exclusive right docks. Catch every path that opens Review, not
@@ -3239,6 +3267,12 @@ impl OrbitApp {
             files: Vec::new(),
             pasted_texts: Vec::new(),
             annotations: Vec::new(),
+            review_drafts: Vec::new(),
+            review_drafts_scroll: ScrollHandle::new(),
+            review_log: Default::default(),
+            review_sync: Default::default(),
+            review_shown: 0,
+            review_places: Default::default(),
             drafts: HashMap::new(),
             new_task_draft: None,
             composer_is_new_task: true,
@@ -3317,6 +3351,7 @@ impl OrbitApp {
             turns: crate::turn_review::TurnClock::default(),
             sidepane,
             _sidepane_sub: sidepane_sub,
+            _review_comment_subs: [review_comment_sub, review_threads_sub],
             _remote_review_sub: remote_review_sub,
             _terminal_width_sub: terminal_width_sub,
             project_panel,
@@ -3383,6 +3418,7 @@ impl OrbitApp {
             workflow_menu_focus: cx.focus_handle(),
             quota_entries_cursor: None,
             quota_entries_inflight: false,
+            quota_entries_log: None,
             quota_entries_bootstrap: QUOTA_ENTRY_BOOTSTRAP_POLLS,
             quota_entries_next_poll: Instant::now(),
             provider_auth_dirty: false,
@@ -5417,6 +5453,7 @@ mod server_clone_ui;
 mod ssh_auth_ui;
 use remote_ui::{remote_unavailable, TaskPlace};
 mod retention_ui;
+pub(crate) mod review_comments_ui;
 mod rewind_ui;
 mod runtime;
 mod search;
@@ -5507,6 +5544,8 @@ mod remote_branch_chip_tests;
 mod remote_sessions_ui_tests;
 #[cfg(test)]
 mod remote_ui_tests;
+#[cfg(test)]
+mod review_comments_tests;
 #[cfg(test)]
 mod rewind_tests;
 #[cfg(all(test, target_os = "macos"))]

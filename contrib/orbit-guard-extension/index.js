@@ -29,6 +29,10 @@
  * from the entry point Orbit names in `ORBIT_COMPUTER_USE_EXTENSION` counts
  * (see `isSelfGated`); a rule can still ask or deny it.
  *
+ * Orbit's review comment tools are not asked about either, on the same terms:
+ * only the registration from `ORBIT_REVIEW_EXTENSION` (see `isReviewTool`).
+ * `review_comment` quotes a file, so a rule on reading that file covers it too.
+ *
  * Fail-safe: if no UI is available to confirm (print/json mode) or the prompt
  * throws/returns nothing, the call is blocked rather than allowed.
  */
@@ -38,15 +42,18 @@ import {
   addToAllowlist,
   ceilingAllows,
   ceilingBlockReason,
+  commentedPaths,
   confirmOptions,
   decide,
   formatTitle,
   grantable,
+  isReviewTool,
   isSelfGated,
   matchText,
   readAllowlist,
   readMode,
   readRules,
+  ruleDecision,
   summarize,
 } from "./policy.js";
 
@@ -96,21 +103,26 @@ export default function activate(pi) {
     if (rules === null) {
       return { block: true, reason: "Blocked: Orbit permission rules are unreadable or invalid. Repair access-rules.json before running tools." };
     }
+    const tools = registeredTools(pi);
+    const agent = process.env.ORBIT_SUBAGENT_AGENT ?? null;
+    const readPaths = commentedPaths(tool, event.input, ctx?.cwd);
     const decision = decide(mode, tool, readAllowlist(mode), {
       rules,
-      agent: process.env.ORBIT_SUBAGENT_AGENT ?? null,
+      agent,
+      readPaths,
       input: event.input,
-      selfGated: isSelfGated(tool, registeredTools(pi), process.env.ORBIT_COMPUTER_USE_EXTENSION),
+      selfGated: isSelfGated(tool, tools, process.env.ORBIT_COMPUTER_USE_EXTENSION)
+        || isReviewTool(tool, tools, process.env.ORBIT_REVIEW_EXTENSION),
     });
     if (decision === "allow") return;
 
     // A rule that denies is not a prompt: it is the user's answer already
     // given, so it blocks with the reason the model can act on.
     if (decision === "deny") {
-      return {
-        block: true,
-        reason: `Blocked by an Orbit permission rule: ${tool} ${matchText(tool, event.input)}`,
-      };
+      const unread = readPaths.length > 0
+        && ruleDecision(rules, agent, "read", "read", null, readPaths) === "deny";
+      const call = unread ? `read ${readPaths[0]}` : `${tool} ${matchText(tool, event.input)}`;
+      return { block: true, reason: `Blocked by an Orbit permission rule: ${call}` };
     }
 
     // No UI (print / json mode): there is no way to ask, so deny rather than

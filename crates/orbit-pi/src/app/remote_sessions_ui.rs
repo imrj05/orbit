@@ -647,14 +647,24 @@ impl OrbitApp {
             // The spawn failed; its banner says why.
             return;
         }
+        self.switch_to_remote_session(name, path, cx);
+    }
+
+    /// A fresh pi is up on the host: point it at the session's file there.
+    pub(super) fn switch_to_remote_session(
+        &mut self,
+        host: String,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
         self.default_model_armed = false;
-        self.composer_is_new_task = false;
+        self.swap_to_session_draft(Some(Path::new(&path)), cx);
         self.current_session_path = Some(PathBuf::from(&path));
         self.send(
             CommandBody::SwitchSession { session_path: path },
             "switch_session",
         );
-        self.set_status(tr!("remote_sessions.resumed", host = name));
+        self.set_status(tr!("remote_sessions.resumed", host = host));
         self.composer_focus_pending = true;
         cx.notify();
     }

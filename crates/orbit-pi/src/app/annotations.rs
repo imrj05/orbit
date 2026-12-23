@@ -309,7 +309,7 @@ impl OrbitApp {
 /// composer's frost shows through it; where nothing frosts it is the opaque
 /// `surface_elevated` step it always was. It never asks for a blur of its own:
 /// glass is not stacked on glass.
-fn quote_card_face(theme: Theme) -> Hsla {
+pub(super) fn quote_card_face(theme: Theme) -> Hsla {
     theme.control_face(theme.surface_elevated)
 }
 

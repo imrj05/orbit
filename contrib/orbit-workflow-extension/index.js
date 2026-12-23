@@ -17,6 +17,9 @@
  * into the session as an `orbit:workflow` entry so it survives resume even if
  * the store is lost; the pure pieces live in `policy.js`.
  *
+ * Orbit's review comment tools stay available in Plan/Ask when registered from
+ * `ORBIT_REVIEW_EXTENSION` (see `provenReviewTools`).
+ *
  * A restricted tool set outlives the process that applied it: pi starts a
  * resumed session with the tools the last one left active. That entry is also
  * how Build knows the write tools missing from a resumed session were this
@@ -39,6 +42,7 @@ import {
   guidance,
   policyTools,
   provenAppTools,
+  provenReviewTools,
   wasScopedReadOnly,
 } from "./policy.js";
 
@@ -163,15 +167,18 @@ function registeredPolicyTools(pi) {
   return names.filter((name) => owned.has(name));
 }
 
-/** The app tool names proven to be Orbit's own (`provenAppTools`). */
-function appTools(pi) {
+/** The app and review tool names proven to be Orbit's own. */
+function provenOrbitTools(pi) {
   let tools = [];
   try {
     tools = typeof pi.getAllTools === "function" ? pi.getAllTools() : [];
   } catch {
     tools = [];
   }
-  return provenAppTools(tools, process.env.ORBIT_COMPUTER_USE_EXTENSION);
+  return new Set([
+    ...provenAppTools(tools, process.env.ORBIT_COMPUTER_USE_EXTENSION),
+    ...provenReviewTools(tools, process.env.ORBIT_REVIEW_EXTENSION),
+  ]);
 }
 
 // Pi 1.10 sends system.toolsAdded to providers and records the model's raw
@@ -247,7 +254,7 @@ export default function activate(pi) {
       current,
       removedByUs,
       wasScopedReadOnly(entries) ? registeredPolicyTools(pi) : [],
-      appTools(pi),
+      provenOrbitTools(pi),
     );
     removedByUs = next.removed;
     try {
@@ -286,7 +293,7 @@ export default function activate(pi) {
   // the tool set still lists them.
   pi.on("tool_call", (event, ctx) => {
     const mode = resolveMode(ctx, branchEntries(ctx));
-    const reason = blockReason(mode, event?.toolName, event?.input, appTools(pi));
+    const reason = blockReason(mode, event?.toolName, event?.input, provenOrbitTools(pi));
     if (reason) return { block: true, reason };
     return undefined;
   });

@@ -3223,15 +3223,16 @@ impl Transcript {
         self.messages.borrow().is_empty()
     }
 
-    /// Text of the first real user prompt, if any. The sidebar uses it as the
-    /// placeholder row's preview while the session file is not yet on disk
-    /// (pi flushes lazily), so the open session never reads as title-only.
+    /// The first real user prompt as a preview shows it, if any. The sidebar
+    /// uses it as the placeholder row's preview while the session file is not
+    /// yet on disk (pi flushes lazily), so the open session never reads as
+    /// title-only.
     pub fn first_user_message(&self) -> Option<String> {
         self.messages
             .borrow()
             .iter()
             .find(|message| message.user && !message.text().trim().is_empty())
-            .map(|message| message.text())
+            .map(|message| crate::review_comments::format::preview(&message.text()).into_owned())
     }
 
     /// Timestamp of the last stamped user prompt. Assistant and tool output
@@ -3565,6 +3566,7 @@ impl Transcript {
         agent_calls: crate::agent_call_display::AgentCallDisplay,
         review_changes: Option<crate::transcript_view::ReviewOpener>,
         image_opener: Option<crate::transcript_view::ImageOpener>,
+        review_threads: Option<crate::transcript_view::ReviewThreadLinks>,
         dock_opener: Option<crate::transcript_view::DockOpener>,
         rewind: Option<crate::transcript_view::RewindOpener>,
         regenerate: Option<crate::transcript_view::RegenerateOpener>,
@@ -3642,6 +3644,7 @@ impl Transcript {
                 summary_usage,
                 review_changes,
                 image_opener,
+                review_threads,
                 dock_opener,
                 rewind,
                 regenerate,
@@ -7000,5 +7003,20 @@ mod debug_tests {
             second.as_secs_f64() * 1000.,
         );
         assert_eq!(t.messages.borrow().len(), rows);
+    }
+
+    /// The sidebar's stand-in title is what the person wrote, not the line
+    /// that tells the model how to answer a review.
+    #[test]
+    fn the_first_prompt_of_a_review_previews_its_typed_text() {
+        let reply = crate::review_comments::Block::Reply {
+            thread: "r3f9aa1".into(),
+            body: "Still flickers.".into(),
+        };
+        let sent = crate::review_comments::format::fold("Fix these.", &[reply]);
+        let mut t = Transcript::new();
+        t.load_from(&serde_json::json!({"messages": [{"role": "user", "content": sent}]}));
+        assert_eq!(t.first_user_message().as_deref(), Some("Fix these."));
+        assert_eq!(t.user_turn_texts(), [sent], "the full text stays");
     }
 }

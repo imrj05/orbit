@@ -1,6 +1,6 @@
 //! Orbit's bundled pi extensions.
 //!
-//! Orbit ships six small pi extensions under `contrib/` and loads them with
+//! Orbit ships seven small pi extensions under `contrib/` and loads them with
 //! `pi --extension <path>` on every session process it spawns:
 //!
 //! - **quota bridge** (`contrib/orbit-quota-extension/`) — fetches each
@@ -25,6 +25,10 @@
 //!   accounts are signed in separately and live in one session at once (see
 //!   [`crate::provider_accounts`]). Forwarded to subagents with the
 //!   guardrails, so a child can run an account's model too.
+//! - **review** (`contrib/orbit-review-extension/`) — the tools the agent reads
+//!   and answers review comment threads with. Its entry point is exported as
+//!   `ORBIT_REVIEW_EXTENSION`, which the guard and workflow extensions trust
+//!   those tools by. Never forwarded to subagents.
 //!
 //! Nothing is installed and no settings file is touched: each extension is
 //! materialized under `~/.orbit-pi/` and rewritten only when its contents
@@ -131,6 +135,21 @@ const QUOTA_FILES: &[(&str, &str)] = &[
     ("adapters.js", QUOTA_ADAPTERS_JS),
 ];
 
+const REVIEW_FILES: &[(&str, &str)] = &[
+    (
+        "index.js",
+        include_str!("../../../contrib/orbit-review-extension/index.js"),
+    ),
+    (
+        "tools.js",
+        include_str!("../../../contrib/orbit-review-extension/tools.js"),
+    ),
+    (
+        "threads.js",
+        include_str!("../../../contrib/orbit-review-extension/threads.js"),
+    ),
+];
+
 const REMOTE_ENTRY: &[RemoteFile<'static>] = &[
     RemoteFile {
         name: "index.js",
@@ -143,7 +162,7 @@ const REMOTE_ENTRY: &[RemoteFile<'static>] = &[
 ];
 
 /// Only embedded sources cross SSH. The loader supplies ESM scope for all
-/// three subdirectories; agent definitions and settings come from the host.
+/// subdirectories; agent definitions and settings come from the host.
 fn remote_assets() -> anyhow::Result<(String, Vec<u8>)> {
     use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -151,6 +170,7 @@ fn remote_assets() -> anyhow::Result<(String, Vec<u8>)> {
         ("title", TITLE_FILES),
         ("quota", QUOTA_FILES),
         ("subagents", SUBAGENTS_FILES),
+        ("review", REVIEW_FILES),
     ];
     let bytes = serde_json::to_vec(files)?;
     // A cache namespace, not a security check: the installer also compares
@@ -207,6 +227,9 @@ pub(crate) struct BundledExtensions {
     /// The accounts extension's `index.js`; `None` when it could not be
     /// written (only the Default account of each provider is then available).
     accounts: Option<PathBuf>,
+    /// The review extension's `index.js`; `None` when it could not be written
+    /// (the agent then has no review tools).
+    review: Option<PathBuf>,
 }
 
 impl BundledExtensions {
@@ -232,6 +255,7 @@ impl BundledExtensions {
             workflow: install_workflow_extension(),
             subagents: install_subagents_extension(),
             accounts: install_accounts_extension(),
+            review: install_review_extension(),
         }
     }
 
@@ -248,6 +272,16 @@ impl BundledExtensions {
             .is_absolute()
             .then(|| entry.to_str().map(str::to_owned))
             .flatten()
+    }
+
+    /// The value of `ORBIT_REVIEW_EXTENSION`: the installed entry point, or
+    /// `""`, which proves no tool.
+    fn review_extension_env(&self) -> &str {
+        self.review
+            .as_deref()
+            .filter(|entry| entry.is_absolute())
+            .and_then(Path::to_str)
+            .unwrap_or("")
     }
 
     pub(crate) fn computer_use_helper(&self) -> Option<&Path> {
@@ -364,6 +398,11 @@ impl BundledExtensions {
         if let Some(entry) = computer_use_entry.as_deref() {
             env_refs.push(("ORBIT_COMPUTER_USE_EXTENSION", entry));
         }
+        // The guard and the workflow extension trust the review tools only
+        // when registered from exactly this entry point.
+        // Always set, so a value inherited from Orbit's own environment
+        // never reaches pi.
+        env_refs.push(("ORBIT_REVIEW_EXTENSION", self.review_extension_env()));
         // The relay socket only means something beside the extension that
         // reads it, and only as an absolute, UTF-8 path.
         let computer_socket = computer_socket
@@ -558,6 +597,7 @@ impl BundledExtensions {
             &self.workflow,
             &self.subagents,
             &self.accounts,
+            &self.review,
         ]
         .into_iter()
         .flatten()
@@ -647,6 +687,10 @@ fn install_suggestions_extension() -> Option<PathBuf> {
 
 fn install_subagents_extension() -> Option<PathBuf> {
     install_extension(&home_dir()?, "subagents-extension", SUBAGENTS_FILES)
+}
+
+fn install_review_extension() -> Option<PathBuf> {
+    install_extension(&home_dir()?, "review-extension", REVIEW_FILES)
 }
 
 fn install_workflow_extension() -> Option<PathBuf> {
@@ -772,6 +816,43 @@ mod tests {
     }
 
     #[test]
+    fn the_review_extension_ships_every_file_it_imports() {
+        // Follow the relative imports from the entry through the shipped set.
+        for (file, contents) in REVIEW_FILES {
+            for import in contents.split("from \"./").skip(1) {
+                let name = import.split('"').next().unwrap();
+                assert!(
+                    REVIEW_FILES.iter().any(|(shipped, _)| *shipped == name),
+                    "{file} imports {name}, which is not shipped"
+                );
+            }
+        }
+        let dir = scratch_dir();
+        let entry = install_extension(&dir, "review-extension", REVIEW_FILES)
+            .expect("review extension installs");
+        assert!(entry.ends_with("review-extension/index.js"));
+        for name in ["tools.js", "threads.js"] {
+            assert!(entry.with_file_name(name).exists(), "{name} is installed");
+        }
+        fs::remove_dir_all(&dir).ok();
+
+        // Loaded locally and shipped to SSH hosts, never forwarded to a child.
+        let extensions = BundledExtensions {
+            review: Some(entry.clone()),
+            ..Default::default()
+        };
+        assert_eq!(extensions.extension_paths(), vec![entry]);
+        assert!(extensions.guardrails_json().is_none());
+        let (_, assets) = remote_assets().unwrap();
+        let assets: serde_json::Value = serde_json::from_slice(&assets).unwrap();
+        assert!(assets
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|extension| extension[0] == "review"));
+    }
+
+    #[test]
     fn accounts_extension_ships_its_entry_and_helpers() {
         assert!(ACCOUNTS_INDEX_JS.contains("./aliases.js"));
         assert!(ACCOUNTS_INDEX_JS.contains("builtinProviders"));
@@ -874,12 +955,31 @@ mod tests {
     }
 
     #[test]
+    fn the_review_extension_variable_never_keeps_an_inherited_value() {
+        let entry = std::env::temp_dir().join("review-extension/index.js");
+        let extensions = BundledExtensions {
+            review: Some(entry.clone()),
+            ..Default::default()
+        };
+        assert_eq!(Some(extensions.review_extension_env()), entry.to_str());
+        assert_eq!(BundledExtensions::default().review_extension_env(), "");
+        // A relative entry can't be matched against pi's provenance.
+        let extensions = BundledExtensions {
+            review: Some("review-extension/index.js".into()),
+            ..Default::default()
+        };
+        assert_eq!(extensions.review_extension_env(), "");
+    }
+
+    #[test]
     fn the_spawn_env_lists_only_the_guardrail_extensions() {
-        let paths = vec![
-            PathBuf::from("/home/u/.orbit-pi/guard-extension/index.js"),
-            PathBuf::from("/home/u/.orbit-pi/workflow-extension/index.js"),
-        ];
-        let json = bundled_extensions_env(&paths).expect("non-empty list");
+        let extensions = BundledExtensions {
+            guard: Some("/home/u/.orbit-pi/guard-extension/index.js".into()),
+            workflow: Some("/home/u/.orbit-pi/workflow-extension/index.js".into()),
+            review: Some("/home/u/.orbit-pi/review-extension/index.js".into()),
+            ..Default::default()
+        };
+        let json = extensions.guardrails_json().expect("non-empty list");
         let parsed: Vec<String> = serde_json::from_str(&json).expect("json array");
         assert_eq!(parsed.len(), 2);
         assert!(parsed[0].ends_with("guard-extension/index.js"));

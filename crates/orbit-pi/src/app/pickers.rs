@@ -256,10 +256,10 @@ impl OrbitApp {
         self.reset_queue();
         if let Some(run) = reattach {
             self.default_model_armed = false;
+            self.swap_to_session_draft(run.path.as_deref(), cx);
             self.current_session_path = run.path.clone();
             self.session_id = None;
             self.supervised_run = Some(run);
-            self.composer_is_new_task = false;
             self.composer_focus_pending = true;
             self.reconnect_remote(cx);
             return;
@@ -686,6 +686,7 @@ impl OrbitApp {
             CommandId::ReviewChanges => {
                 self.open_review(cx);
             }
+            CommandId::ReviewComment => self.comment_on_changes(window, cx),
             CommandId::OpenGit => {
                 self.command_palette = None;
                 self.open_git(cx);
@@ -784,6 +785,10 @@ impl OrbitApp {
             | CommandId::ReviewHunkPrev
             | CommandId::ReviewExpandAll
             | CommandId::ReviewCollapseAll
+            | CommandId::ReviewExtendNext
+            | CommandId::ReviewExtendPrev
+            | CommandId::ReviewThreadNext
+            | CommandId::ReviewThreadPrev
             | CommandId::ReviewClose => {}
         }
     }

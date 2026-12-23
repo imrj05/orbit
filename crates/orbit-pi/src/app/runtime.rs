@@ -88,6 +88,9 @@ impl OrbitApp {
                 if let Some(pos) = self.queue.follow_up.iter().position(|t| *t == text) {
                     self.queue.follow_up.remove(pos);
                 }
+                // Its review comments come back by request id, for whichever
+                // message was refused (`on_review_message_answer`).
+                let (_, text) = crate::review_comments::format::split(&text);
                 if self.input.read(cx).text().trim().is_empty() {
                     self.input.update(cx, |input, cx| input.set_text(text, cx));
                 }
@@ -202,6 +205,8 @@ impl OrbitApp {
         self.context_stats_in_flight = None;
         self.context_stats_pending = false;
         self.reset_quota_entries();
+        self.hold_quota_entries();
+        self.forget_review_process();
         // Nothing is in flight in a process that just started, so a stop left
         // pending on the previous one must not escalate against this one.
         self.abort_sent_at = None;
@@ -282,6 +287,7 @@ impl OrbitApp {
         // A `get_entries` still in flight dies with its process; without this the
         // poll would stay blocked forever on a response that can never arrive.
         self.quota_entries_inflight = false;
+        self.forget_review_process();
     }
 
     /// Forget the bridge cursor and schedule an immediate poll. Called when
@@ -292,8 +298,20 @@ impl OrbitApp {
     pub(super) fn reset_quota_entries(&mut self) {
         self.quota_entries_cursor = None;
         self.quota_entries_inflight = false;
+        self.quota_entries_log = None;
         self.quota_entries_bootstrap = QUOTA_ENTRY_BOOTSTRAP_POLLS;
         self.quota_entries_next_poll = Instant::now();
+        self.enter_session_modes();
+    }
+
+    /// Give `get_state` time to name the session before the first poll: the read
+    /// that follows it serves the poll as well.
+    pub(super) fn hold_quota_entries(&mut self) {
+        self.quota_entries_next_poll = Instant::now() + QUOTA_ENTRY_NAME_WAIT;
+    }
+
+    /// Load what Orbit keeps per session for the one that is open now.
+    fn enter_session_modes(&mut self) {
         if let Some(id) = self.session_id.clone() {
             match self.workflow_pending.take() {
                 Some(mode) => {
@@ -304,6 +322,17 @@ impl OrbitApp {
             }
             // A different session is a different pushed-default record.
             self.default_model_pushed = DefaultModelPushed::default();
+        }
+    }
+
+    /// pi named a session that had no id yet. A first read sent before that, as
+    /// after a rewind, is of this session, so the poll keeps what it gave.
+    pub(super) fn name_quota_entries(&mut self) {
+        let shared = self.quota_entries_log == Some(self.review_log.session());
+        if shared && (self.quota_entries_cursor.is_some() || self.first_read_is_shared()) {
+            self.enter_session_modes();
+        } else {
+            self.reset_quota_entries();
         }
     }
 
@@ -440,20 +469,22 @@ impl OrbitApp {
         if self.extensions.quota().is_none() && self.extensions.workflow().is_none() {
             return;
         }
-        if self.quota_entries_inflight || self.quota_entries_next_poll > Instant::now() {
+        if self.quota_entries_inflight
+            || self.first_read_is_shared()
+            || self.quota_entries_next_poll > Instant::now()
+        {
             return;
         }
         if !self.client.as_mut().is_some_and(|client| client.is_alive()) {
             return;
         }
+        // A first read both still need, as after one that failed.
+        if self.quota_entries_cursor.is_none() && self.review_log_wants_first_read() {
+            self.sync_review_log();
+            return;
+        }
         self.quota_entries_inflight = true;
-        let interval = if self.quota_entries_bootstrap > 0 {
-            self.quota_entries_bootstrap -= 1;
-            QUOTA_ENTRY_BOOTSTRAP_INTERVAL
-        } else {
-            QUOTA_ENTRY_POLL_INTERVAL
-        };
-        self.quota_entries_next_poll = Instant::now() + interval;
+        self.schedule_quota_entries();
         let sent = self.send(
             CommandBody::GetEntries {
                 since: self.quota_entries_cursor.clone(),
@@ -464,6 +495,29 @@ impl OrbitApp {
             // No response is coming; unblock the next attempt.
             self.quota_entries_inflight = false;
         }
+    }
+
+    /// Whether a full read of the entries would serve the poll as well. It then
+    /// counts as this poll, whether or not one was due.
+    pub(super) fn join_first_read(&mut self) -> bool {
+        let wanted = self.extensions.quota().is_some() || self.extensions.workflow().is_some();
+        if !wanted || self.quota_entries_inflight || self.quota_entries_cursor.is_some() {
+            return false;
+        }
+        self.quota_entries_log = Some(self.review_log.session());
+        self.schedule_quota_entries();
+        true
+    }
+
+    /// Set when the poll after the one being sent is due.
+    fn schedule_quota_entries(&mut self) {
+        let interval = if self.quota_entries_bootstrap > 0 {
+            self.quota_entries_bootstrap -= 1;
+            QUOTA_ENTRY_BOOTSTRAP_INTERVAL
+        } else {
+            QUOTA_ENTRY_POLL_INTERVAL
+        };
+        self.quota_entries_next_poll = Instant::now() + interval;
     }
 
     /// Ask pi for provider auth capabilities. Harmless on a pi that doesn't

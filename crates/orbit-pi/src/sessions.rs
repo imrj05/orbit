@@ -788,10 +788,12 @@ pub(crate) fn first_user_text(message: &Value) -> String {
 /// pi expands a `/skill:name` invocation into the whole skill file wrapped in
 /// `<skill name="…" location="…">…</skill>`, followed by what the user typed.
 /// A 110-character preview of that is only the opening tag and a path, so it
-/// is reduced to the same `/skill:name …` form the transcript shows. Any other
+/// is reduced to the same `/skill:name …` form the transcript shows. A prompt
+/// that carries review comments is reduced to what the person wrote. Any other
 /// text is returned unchanged.
 pub(crate) fn readable_prompt(text: &str) -> String {
-    crate::transcript::readable_skill_prompt(text).unwrap_or_else(|| text.to_string())
+    crate::transcript::readable_skill_prompt(text)
+        .unwrap_or_else(|| crate::review_comments::format::preview(text).into_owned())
 }
 
 /// Basename of a workspace path, used as a group label in the sidebar.
@@ -996,6 +998,31 @@ mod tests {
             readable_prompt("<div>markup</div> fix"),
             "<div>markup</div> fix"
         );
+    }
+
+    #[test]
+    fn read_session_previews_what_the_person_wrote_in_a_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let header = serde_json::json!({"type": "session", "id": "s1", "cwd": "/tmp"});
+        let reply = [crate::review_comments::Block::Reply {
+            thread: "r3f9aa1".into(),
+            body: "Still flickers.\nOn a slow resize.".into(),
+        }];
+        for (typed, shown) in [
+            ("Fix these.", "Fix these."),
+            ("", "Still flickers. On a slow resize."),
+        ] {
+            let text = crate::review_comments::format::fold(typed, &reply);
+            let message = serde_json::json!({
+                "type": "message",
+                "message": {"role": "user", "content": text}
+            });
+            let path = dir.path().join(format!("{}.jsonl", typed.len()));
+            fs::write(&path, format!("{header}\n{message}\n")).unwrap();
+            let info = read_session(&path).unwrap();
+            assert_eq!(info.title, shown);
+            assert_eq!(info.first_message, shown);
+        }
     }
 
     #[test]

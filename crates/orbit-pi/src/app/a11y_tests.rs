@@ -158,6 +158,149 @@ fn a_chat_reads_as_messages_with_headings_and_named_controls(cx: &mut gpui::Test
     assert!(broken.is_empty(), "{broken:#?}");
 }
 
+#[gpui::test]
+fn review_drafts_are_named_rows_with_a_button_that_can_be_pressed(cx: &mut gpui::TestAppContext) {
+    use super::review_comments_ui::{DraftKind, ReviewDraft};
+    use crate::review_comments::{Anchor, Side};
+
+    let (app, cx) = app(cx);
+    app.update(cx, |app, cx| {
+        for dependency in &mut app.deps {
+            dependency.installed = true;
+        }
+        let comment = ReviewDraft {
+            id: "r7k2mq4".into(),
+            kind: DraftKind::Comment(Anchor {
+                path: "src/move.rs".into(),
+                side: Side::New,
+                start: 10,
+                end: 11,
+                quote: vec!["a".into(), "b".into()],
+            }),
+            body: "This races.\nLock it.".into(),
+        };
+        let reply = ReviewDraft {
+            id: "reply-r3f9aa1".into(),
+            kind: DraftKind::Reply {
+                thread: "r3f9aa1".into(),
+            },
+            body: "Still flickers.".into(),
+        };
+        assert!(app.save_review_draft(comment, cx));
+        assert!(app.save_review_draft(reply, cx));
+        let long = ReviewDraft {
+            id: "reply-r0000l0".into(),
+            kind: DraftKind::Reply {
+                thread: "r0000l0".into(),
+            },
+            body: "x".repeat(4_000),
+        };
+        assert!(app.save_review_draft(long, cx));
+    });
+    let tree = Tree::of(cx);
+    tree.find("Group", "Review comments to send: 3");
+    tree.find("Group", "src/move.rs:10–11 This races. Lock it.");
+    tree.find("Group", "Reply: Still flickers.");
+    tree.find("Group", &format!("Reply: {}…", "x".repeat(200)));
+    tree.find("Button", "Remove comment");
+    let broken = tree.broken_controls();
+    assert!(broken.is_empty(), "{broken:#?}");
+}
+
+#[gpui::test]
+fn commenting_in_review_is_named(cx: &mut gpui::TestAppContext) {
+    use super::review_comments_ui::{DraftKind, ReviewDraft};
+    use crate::review_comments::{Anchor, Side};
+
+    let (app, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            for dependency in &mut app.deps {
+                dependency.installed = true;
+            }
+            let comment = ReviewDraft {
+                id: "r7k2mq4".into(),
+                kind: DraftKind::Comment(Anchor {
+                    path: "src/lib.rs".into(),
+                    side: Side::New,
+                    start: 1,
+                    end: 1,
+                    quote: vec!["one".into()],
+                }),
+                body: "This races.".into(),
+            };
+            assert!(app.save_review_draft(comment, cx));
+            app.sidepane
+                .update(cx, |pane, cx| pane.write_test_comment("half", window, cx));
+        });
+    });
+    cx.run_until_parked();
+    let card = cx.debug_bounds("review-draft-open-r7k2mq4").expect("the card");
+    let line = gpui::point(card.center().x, card.top() - px(20.));
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_move(line, None, gpui::Modifiers::default());
+    let tree = Tree::of(cx);
+    tree.find("Button", "Comment on line 1");
+    tree.find("Button", "Edit comment: Line 1");
+    tree.find("Group", "Line 2");
+    tree.find("Alert", "Not saved. Cancel again to discard this comment.");
+    let broken = tree.broken_controls();
+    assert!(broken.is_empty(), "{broken:#?}");
+}
+
+#[gpui::test]
+fn review_threads_are_named_open_and_resolved(cx: &mut gpui::TestAppContext) {
+    use crate::review_comments::{format, Anchor, Block, Side};
+
+    let (app, cx) = app(cx);
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    let block = |thread: &str, line: u32, text: &str| Block::Comment {
+        thread: thread.into(),
+        anchor: Anchor {
+            path: "src/lib.rs".into(),
+            side: Side::New,
+            start: line,
+            end: line,
+            quote: vec![text.into()],
+        },
+        body: format!("About {text}."),
+    };
+    let sent = format::fold("", &[block("r7k2mq4", 2, "two"), block("r3f9aa1", 1, "one")]);
+    let entries = [
+        serde_json::json!({
+            "type": "message", "id": "u1", "parentId": null,
+            "message": {"role": "user", "content": sent}
+        }),
+        serde_json::json!({
+            "type": "custom", "id": "c1", "parentId": "u1", "customType": "orbit:review",
+            "data": {"v": 1, "thread": "r3f9aa1", "resolved": true}
+        }),
+    ];
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            for dependency in &mut app.deps {
+                dependency.installed = true;
+            }
+            app.review_log.extend(&entries, Some("c1"));
+            app.sidepane
+                .update(cx, |pane, cx| pane.write_test_comment("half", window, cx));
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let tree = Tree::of(cx);
+    // The field, the open thread on its line and the folded one above it.
+    tree.find("Button", "Add comment");
+    tree.find("Button", "Reply");
+    tree.find("Button", "Resolve");
+    tree.find("Button", "Reopen");
+    tree.find("Group", "Comments on: Line 2");
+    tree.find("Group", "Comments on: Line 1");
+    let broken = tree.broken_controls();
+    assert!(broken.is_empty(), "{broken:#?}");
+}
+
 /// The row and the card inside it are two elements; a press lands on the card.
 #[gpui::test]
 fn a_screen_reader_opens_a_chat_from_the_sidebar(cx: &mut gpui::TestAppContext) {

@@ -104,6 +104,13 @@ pub enum CommandId {
     ReviewHunkPrev,
     ReviewExpandAll,
     ReviewCollapseAll,
+    /// Put the line cursor on the diff to comment from the keyboard. Also in
+    /// the palette, where it opens Review first.
+    ReviewComment,
+    ReviewExtendNext,
+    ReviewExtendPrev,
+    ReviewThreadNext,
+    ReviewThreadPrev,
     ReviewClose,
     // Git page tabs
     GitTabChanges,
@@ -846,6 +853,56 @@ pub static COMMANDS: &[CommandSpec] = &[
         "c",
     ),
     with_chord(
+        command(
+            CommandId::ReviewComment,
+            Review,
+            "icons/chat.svg",
+            "sidepane.comment_on_changes",
+            "review comment on changes lines diff feedback agent",
+        ),
+        "m",
+    ),
+    with_chord(
+        help_only(command(
+            CommandId::ReviewExtendNext,
+            Review,
+            "icons/arrow-down.svg",
+            "sidepane.extend_down",
+            "review comment extend selection lines down",
+        )),
+        "shift-down",
+    ),
+    with_chord(
+        help_only(command(
+            CommandId::ReviewExtendPrev,
+            Review,
+            "icons/arrow-up.svg",
+            "sidepane.extend_up",
+            "review comment extend selection lines up",
+        )),
+        "shift-up",
+    ),
+    with_chord(
+        help_only(command(
+            CommandId::ReviewThreadNext,
+            Review,
+            "icons/arrow-down.svg",
+            "sidepane.next_thread",
+            "review next open comment thread",
+        )),
+        "t",
+    ),
+    with_chord(
+        help_only(command(
+            CommandId::ReviewThreadPrev,
+            Review,
+            "icons/arrow-up.svg",
+            "sidepane.previous_thread",
+            "review previous open comment thread",
+        )),
+        "shift-t",
+    ),
+    with_chord(
         help_only(command(
             CommandId::ReviewClose,
             Review,
@@ -1313,6 +1370,58 @@ pub static BINDINGS: &[Binding] = &[
         id: CommandId::ReviewCollapseAll,
     },
     Binding {
+        chord: "m",
+        context: Some("ReviewDiffTree"),
+        id: CommandId::ReviewComment,
+    },
+    Binding {
+        chord: "shift-down",
+        context: Some("ReviewDiffTree"),
+        id: CommandId::ReviewExtendNext,
+    },
+    Binding {
+        chord: "shift-up",
+        context: Some("ReviewDiffTree"),
+        id: CommandId::ReviewExtendPrev,
+    },
+    Binding {
+        chord: "t",
+        context: Some("ReviewDiffTree"),
+        id: CommandId::ReviewThreadNext,
+    },
+    Binding {
+        chord: "shift-t",
+        context: Some("ReviewDiffTree"),
+        id: CommandId::ReviewThreadPrev,
+    },
+    // On a thread's own controls, never around its text field: Enter and Space
+    // press what has the keyboard.
+    Binding {
+        chord: "down",
+        context: Some("ReviewThread"),
+        id: CommandId::ReviewTreeNext,
+    },
+    Binding {
+        chord: "up",
+        context: Some("ReviewThread"),
+        id: CommandId::ReviewTreePrev,
+    },
+    Binding {
+        chord: "t",
+        context: Some("ReviewThread"),
+        id: CommandId::ReviewThreadNext,
+    },
+    Binding {
+        chord: "shift-t",
+        context: Some("ReviewThread"),
+        id: CommandId::ReviewThreadPrev,
+    },
+    Binding {
+        chord: "escape",
+        context: Some("ReviewThread"),
+        id: CommandId::ReviewClose,
+    },
+    Binding {
         chord: "escape",
         context: Some("ReviewDiffTree"),
         id: CommandId::ReviewClose,
@@ -1359,8 +1468,9 @@ fn action_binding(cx: &gpui::App, binding: &Binding) -> Option<KeyBinding> {
         FocusSessions, GitTabChanges, GitTabGraph, GitTabHistory, GitTabIssues, GitTabPulls,
         GitTabStashes, NewSession, NewTerminalTab, NextSession, NextTerminalTab, NextTurn, OpenGit,
         OpenSessionSlot, OpenSettings, OpenShortcutHelp, PrevSession, PrevTerminalTab, PrevTurn,
-        Quit, RefreshSessions, ReviewChanges, ReviewClose, ReviewCollapseAll, ReviewExpandAll,
-        ReviewFileNext, ReviewFilePrev, ReviewHunkNext, ReviewHunkPrev, ReviewTreeNext,
+        Quit, RefreshSessions, ReviewChanges, ReviewClose, ReviewCollapseAll, ReviewComment, ReviewExpandAll,
+        ReviewExtendNext, ReviewExtendPrev, ReviewFileNext, ReviewFilePrev, ReviewHunkNext,
+        ReviewHunkPrev, ReviewThreadNext, ReviewThreadPrev, ReviewTreeNext,
         ReviewTreePrev, ReviewTreeToggle, ToggleCommandPalette, ToggleModelMenu,
         ToggleProjectPanel, ToggleSearch, ToggleSidebar, ToggleTerminal, ToggleThinkingMenu,
         ToggleUsage,
@@ -1424,6 +1534,11 @@ fn action_binding(cx: &gpui::App, binding: &Binding) -> Option<KeyBinding> {
         CommandId::ReviewHunkPrev => key_binding(cx, chord, ReviewHunkPrev, context),
         CommandId::ReviewExpandAll => key_binding(cx, chord, ReviewExpandAll, context),
         CommandId::ReviewCollapseAll => key_binding(cx, chord, ReviewCollapseAll, context),
+        CommandId::ReviewComment => key_binding(cx, chord, ReviewComment, context),
+        CommandId::ReviewExtendNext => key_binding(cx, chord, ReviewExtendNext, context),
+        CommandId::ReviewExtendPrev => key_binding(cx, chord, ReviewExtendPrev, context),
+        CommandId::ReviewThreadNext => key_binding(cx, chord, ReviewThreadNext, context),
+        CommandId::ReviewThreadPrev => key_binding(cx, chord, ReviewThreadPrev, context),
         CommandId::ReviewClose => key_binding(cx, chord, ReviewClose, context),
         // Palette-only commands have no keymap row.
         CommandId::OpenRemoteTerminal

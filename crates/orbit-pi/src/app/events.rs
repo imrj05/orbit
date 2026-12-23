@@ -25,6 +25,8 @@ struct ParkedDrain {
     /// The process named its session file; move it from the pending pool into
     /// `lives` under this path.
     rekey: Option<PathBuf>,
+    /// Messages with review comments that pi refused.
+    refused_reviews: Vec<String>,
 }
 
 impl OrbitApp {
@@ -417,6 +419,8 @@ impl OrbitApp {
                     }
                     refresh_sessions = true;
                     self.refresh_context_stats();
+                    self.review_log.run_ended();
+                    self.sync_review_log();
                     #[cfg(debug_assertions)]
                     self.log_turn_diagnostics();
                     // The bridge appends its post-turn snapshot at settle;
@@ -465,6 +469,7 @@ impl OrbitApp {
                         // transcript (and pre-compaction rows drop).
                         self.send(CommandBody::GetMessages, "get_messages");
                     }
+                    self.sync_review_log();
                     // Post-compaction usage is unknown until the next turn;
                     // refresh so the meter can show an empty/unknown state.
                     self.refresh_context_stats();
@@ -518,6 +523,9 @@ impl OrbitApp {
                     self.abort_requested = false;
                     self.abort_sent_at = None;
                     self.auth.on_disconnect();
+                    // Nothing it had yet to store or answer will come.
+                    self.review_log.drop_live();
+                    self.review_sync = Default::default();
                     self.remote_session_disconnected();
                     let supervised = self.supervised_run.is_some();
                     self.forget_exited_run(cx);
@@ -552,6 +560,7 @@ impl OrbitApp {
                             self.clear_error_from(AGENT_ERROR_SOURCE);
                         }
                     }
+                    self.on_review_message_end(value);
                     // Real edit stats from finalized tool calls.
                     let (a, r) = transcript::diff_from_message(value);
                     self.added += a;
@@ -586,6 +595,7 @@ impl OrbitApp {
                 }
                 Event::ToolExecutionEnd { value } => {
                     self.on_ask_tool_end(value, cx);
+                    self.on_review_tool_end(value);
                     if self.remote.is_some() {
                         self.observe_remote_tool_end(value, cx);
                     }
@@ -730,11 +740,15 @@ impl OrbitApp {
         // are no longer held.
         let mut finished: Vec<(PathBuf, Option<String>, Option<transcript::TurnSummary>)> =
             Vec::new();
+        // The same for refused review comments, with the session they are from.
+        let mut refused: Vec<(Option<PathBuf>, String)> = Vec::new();
         for (path, parked) in self.lives.iter_mut() {
             let drained =
                 Self::drain_parked_session(parked, Some(path), &self.sessions, &mut finished);
             changed |= drained.changed;
             any_busy |= drained.busy;
+            let reviews = drained.refused_reviews.into_iter();
+            refused.extend(reviews.map(|message| (Some(path.clone()), message)));
             let status = parked.execution.status();
             // Record the outcome, but only when it moved: this runs per parked
             // session on every heartbeat, and re-inserting the same value would
@@ -767,6 +781,8 @@ impl OrbitApp {
             );
             changed |= drained.changed;
             any_busy |= drained.busy;
+            let reviews = drained.refused_reviews.into_iter();
+            refused.extend(reviews.map(|message| (drained.rekey.clone(), message)));
             if !self.pending_parks[ix].client.is_alive() {
                 self.pending_parks.remove(ix);
                 changed = true;
@@ -780,6 +796,9 @@ impl OrbitApp {
         }
         for (path, parked) in rekeyed {
             self.park(path, parked);
+        }
+        for (path, message) in refused {
+            self.give_back_review_drafts(&message, path.as_deref());
         }
         // A parked run that settled while the user was elsewhere still wants
         // saying. The settle also flips the sidebar's running loader, so the
@@ -833,6 +852,7 @@ impl OrbitApp {
     ) -> ParkedDrain {
         let mut changed = false;
         let mut rekey = None;
+        let mut refused_reviews = Vec::new();
         for event in transcript::coalesce_tool_updates(parked.client.drain_events()) {
             let own_prompt = matches!(&event, Event::Response { id, command, .. }
                 if command == "prompt" && parked.execution.prompt_id.as_deref() == Some(id));
@@ -844,6 +864,18 @@ impl OrbitApp {
                 parked.transcript.set_review_turn_open(false);
             }
             changed = true;
+            if let Event::Response {
+                id,
+                command,
+                success,
+                ..
+            } = &event
+            {
+                if let Some(message) = parked.review_sync.settle_parked(id).filter(|_| !success) {
+                    review_comments_ui::drop_queued(&mut parked.queue, command, &message);
+                    refused_reviews.push(message);
+                }
+            }
             match &event {
                 Event::AgentStart => parked.busy = true,
                 // `agent_settled` is the real settle (queued steering /
@@ -1009,6 +1041,7 @@ impl OrbitApp {
             changed,
             busy: parked.has_live_work(),
             rekey,
+            refused_reviews,
         }
     }
 
@@ -1135,6 +1168,9 @@ impl OrbitApp {
             self.clear_error_from(command);
             *refresh_sessions = true;
             self.default_model_armed = true;
+            // Until now pi answered for the session it was leaving, and a
+            // command sent there may have asked for its entries again.
+            self.reset_review_log();
             if let Some(file) = data
                 .and_then(|d| d.get("sessionFile"))
                 .and_then(Value::as_str)
@@ -1166,13 +1202,26 @@ impl OrbitApp {
         // The bundled bridge appends quota snapshots as session entries; poll
         // responses merge them and must not surface a stale-cursor error as a
         // user-facing banner.
+        if command == "get_entries" && self.on_review_entries(id, success, data, error, cx) {
+            cx.notify();
+            return;
+        }
         if command == "get_entries" && self.tree_fetch_id.as_deref() == Some(id) {
             self.on_tree_response(success, data, error, cx);
             return;
         }
         if command == "get_entries" {
             self.on_entries_response(success, data, error, cx);
+            if success {
+                self.replace_lost_read();
+            }
             return;
+        }
+        if command == "prompt" && self.on_review_state_answer(id, success, error, cx) {
+            return;
+        }
+        if matches!(command, "prompt" | "steer" | "follow_up") {
+            self.on_review_message_answer(command, id, success, data, cx);
         }
         // Dismissed or superseded picker requests cannot update a newer
         // picker or show a stale error after a session change.
@@ -1221,11 +1270,12 @@ impl OrbitApp {
         }
         // pi now stands on the branch with the newest messages; read them. A
         // run that started meanwhile keeps its live transcript.
-        if success
-            && command == "prompt"
-            && self.branch_recovery.as_deref() == Some(id)
-            && !self.is_running()
-        {
+        let recovered =
+            success && command == "prompt" && self.branch_recovery.as_deref() == Some(id);
+        if recovered {
+            self.review_branch_moved();
+        }
+        if recovered && !self.is_running() {
             self.send(CommandBody::GetMessages, "get_messages");
             self.send(CommandBody::GetState, "get_state");
         }
@@ -1379,6 +1429,7 @@ impl OrbitApp {
                 self.reset_turns(cx);
                 self.reset_queue();
                 self.session_id = None;
+                self.reset_review_log();
                 // A clone mirrors its source session; it is not put on the
                 // default model.
                 self.default_model_armed = false;
@@ -1389,6 +1440,7 @@ impl OrbitApp {
                     if let Some(id) = data.get("sessionId").and_then(Value::as_str) {
                         self.session_id = Some(id.to_string());
                         self.reset_quota_entries();
+                        self.hold_quota_entries();
                     }
                 }
                 self.sync_review_context(cx);
@@ -1433,14 +1485,22 @@ impl OrbitApp {
                 }
                 if let Some(id) = data.get("sessionId").and_then(Value::as_str) {
                     if self.session_id.as_deref() != Some(id) {
-                        self.session_id = Some(id.to_string());
+                        // A session that had no id yet cleared the log when it
+                        // opened, and may have sent comments since.
+                        let renamed = self.session_id.replace(id.to_string()).is_some();
                         // Entry ids are per-session; a different session means
                         // the bridge cursor must start over.
-                        self.reset_quota_entries();
+                        if renamed {
+                            self.reset_review_log();
+                            self.reset_quota_entries();
+                        } else {
+                            self.name_quota_entries();
+                        }
                         self.recover_latest_turn(cx);
                         self.sync_review_context(cx);
                         self.push_turn_records(cx);
                     }
+                    self.read_new_review_log();
                 }
                 // Agent control surface: streaming/compaction state, queue
                 // modes, auto-compaction, and the session display name.
@@ -1515,10 +1575,15 @@ impl OrbitApp {
                     .is_some_and(|pending| pending.state_id == id)
                 {
                     if let Some(pending) = self.pending_regenerate.take() {
+                        // Whatever was written meanwhile is another message.
+                        let held = self.take_composer_draft(cx);
                         // The prompt's own images ride the resend, so the
                         // model sees the prompt it answered the first time.
                         self.attachments = pending.images;
                         self.submit(pending.text, cx);
+                        if !held.is_empty() {
+                            self.load_composer_draft(Some(held), cx);
+                        }
                     }
                 }
             }
@@ -1619,6 +1684,7 @@ impl OrbitApp {
                     })
                     .unwrap_or_default();
                 self.claim_tree_command();
+                self.claim_review_command();
                 self.recover_latest_branch();
                 // A `/` menu already open picks up the fresh command list.
                 self.sync_autocomplete(cx);
@@ -1666,8 +1732,11 @@ impl OrbitApp {
                 let queue = PendingQueue::from_value(data);
                 if self.restore_queue_on_clear {
                     self.restore_queue_on_clear = false;
-                    if let Some(text) = queue.restore_text() {
-                        self.input.update(cx, |input, cx| input.set_text(text, cx));
+                    if !queue.is_empty() {
+                        let text = self.take_back_queue(&queue);
+                        if !text.is_empty() {
+                            self.input.update(cx, |input, cx| input.set_text(text, cx));
+                        }
                     }
                 }
                 // `queue_update` mirrors the same fact; this keeps the row

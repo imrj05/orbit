@@ -1660,6 +1660,7 @@ impl Render for OrbitApp {
                                 self.agent_calls,
                                 Some(self.review_opener(cx)),
                                 Some(self.image_opener(cx)),
+                                Some(self.review_thread_links(cx)),
                                 // A remote session has no right pane to open into.
                                 self.remote.is_none().then(|| self.dock_opener(cx)),
                                 Some(self.rewind_opener(cx)),
@@ -1820,6 +1821,7 @@ impl Render for OrbitApp {
                                                                 // Room for two lines before the box grows,
                                                                 // so a short prompt does not resize it.
                                                                 .min_h(theme.ui_px(COMPOSER_INPUT_MIN_H))
+                                                                .children(self.review_drafts_row(composer_theme.for_floating(), window, cx))
                                                                 .children(self.annotations_row(composer_theme.for_floating(), cx))
                                                                 .children(self.attachments_row(composer_theme.for_floating(), cx))
                                                                 .child(self.composer_field(composer_theme.for_floating(), cx)),
@@ -2507,6 +2509,7 @@ impl OrbitApp {
             || self.is_running()
             || self.attachment_slots_used() > 0
             || !self.annotations.is_empty()
+            || !self.review_drafts.is_empty()
         {
             return None;
         }
@@ -5130,12 +5133,14 @@ impl OrbitApp {
     }
 
     /// Whether the composer holds anything a send would deliver: typed text,
-    /// an image, a file, a collapsed paste, or a quote. The one rule the
-    /// control's enabled state reads, so it can never disagree with `submit_as`.
+    /// an image, a file, a collapsed paste, a quote, or a review draft, saved
+    /// or still open in the Review pane. The one rule the control's enabled
+    /// state reads, so it can never disagree with `submit_as`.
     pub(super) fn send_has_payload(&self, cx: &Context<Self>) -> bool {
         !self.input.read(cx).text().trim().is_empty()
             || self.attachment_slots_used() > 0
             || !self.annotations.is_empty()
+            || self.has_review_drafts(cx)
     }
 
     /// How many messages are waiting behind the live turn — a quiet count of
@@ -6178,7 +6183,7 @@ impl OrbitApp {
                         .text_size(TextSize::Default.px(&theme))
                         .line_height(theme.ui_px(18.))
                         .text_color(theme.text_primary)
-                        .child(queue_preview(text)),
+                        .child(queue_preview(&crate::review_comments::format::preview(text))),
                 )
                 .when(!actions_inert, |row| {
                     row.child(
@@ -6449,6 +6454,7 @@ impl OrbitApp {
                 .iter()
                 .map(|text| {
                     // Bound work per frame even for a pasted file.
+                    let text = crate::review_comments::format::preview(text);
                     let prefix: String = text.chars().take(512).collect();
                     queue_preview(&prefix)
                 })

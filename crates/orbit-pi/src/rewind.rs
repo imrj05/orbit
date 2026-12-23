@@ -101,6 +101,7 @@ pub fn point_for_turn<'a>(
 /// collapsed. Clipping is the row's job, so a long prompt keeps its own words
 /// instead of a truncated copy made here.
 pub fn preview(text: &str) -> String {
+    let text = crate::review_comments::format::preview(text);
     let first = text
         .lines()
         .map(str::trim)
@@ -113,6 +114,17 @@ pub fn preview(text: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_review_previews_as_what_the_person_wrote() {
+        let reply = [crate::review_comments::Block::Reply {
+            thread: "r3f9aa1".into(),
+            body: "Still flickers.".into(),
+        }];
+        let sent = |typed| crate::review_comments::format::fold(typed, &reply);
+        assert_eq!(preview(&sent("Fix these.")), "Fix these.");
+        assert_eq!(preview(&sent("")), "Still flickers.");
+    }
 
     fn point(entry_id: &str, text: &str) -> ForkPoint {
         ForkPoint {
