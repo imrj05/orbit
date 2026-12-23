@@ -218,6 +218,8 @@ raw-window-handle = "0.6"
 # messaging) the icon extraction needs.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    # `GetLocaleInfoEx`: the reader's time format (`os_uses_24h_clock`).
+    "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_System_DataExchange",

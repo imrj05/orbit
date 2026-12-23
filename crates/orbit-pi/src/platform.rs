@@ -202,9 +202,33 @@ pub fn os_uses_24h_clock() -> bool {
     .is_some_and(|format| !format.to_string().contains('a'))
 }
 
-/// Elsewhere the time locale's region decides; without one (Windows sets no
-/// such variable) times read on the 24-hour clock until the reader picks.
-#[cfg(not(target_os = "macos"))]
+/// Windows writes the reader's short time format as a picture (`h:mm tt`),
+/// including their own change to it in Settings or Control Panel. If it can't
+/// be read, times read on the 24-hour clock until the reader picks.
+#[cfg(windows)]
+pub fn os_uses_24h_clock() -> bool {
+    use windows_sys::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SSHORTTIME};
+
+    // The longest time format Windows stores, with its terminating NUL.
+    let mut buffer = [0u16; 80];
+    // SAFETY: a null name asks for the current user's locale, and the call
+    // writes at most the length passed, which is the buffer's own.
+    let written = unsafe {
+        GetLocaleInfoEx(
+            std::ptr::null(),
+            LOCALE_SSHORTTIME,
+            buffer.as_mut_ptr(),
+            buffer.len() as i32,
+        )
+    };
+    // The count includes the NUL; zero means the call failed.
+    let len = usize::try_from(written).unwrap_or(0).saturating_sub(1);
+    crate::clock::windows_format_uses_24h(&String::from_utf16_lossy(&buffer[..len]))
+}
+
+/// Elsewhere the time locale's region decides; without one times read on the
+/// 24-hour clock until the reader picks.
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn os_uses_24h_clock() -> bool {
     let locale = ["LC_ALL", "LC_TIME", "LANG"]
         .into_iter()
