@@ -183,15 +183,32 @@ export function defaultAction(mode, kind) {
  * offers the button. Narrow, per-command grants are what `rules` are for.
  */
 export function decide(mode, toolName, allowlist = [], options = {}) {
-  const name = String(toolName ?? "");
-  const kind = classify(name);
   // Full access is answered before any rule. Its whole meaning is "allow
   // everything, ask nothing": an Ask rule must not turn it back into a prompt,
   // and a Deny rule must not block a mode the user chose to trust. Rules are
   // consulted only where the mode leaves room for them — see `decide`'s doc.
   if (normalizeMode(mode) === "full-access") return "allow";
-  // Otherwise a rule decides before anything else, including the delegation
-  // allowance: a user who denies `subagent` for one agent means it.
+  const decision = decideCall(mode, String(toolName ?? ""), allowlist, options);
+  // A tool that shows a file's text also answers to the rules on reading it.
+  return stricter(decision, readDecision(options));
+}
+
+/** What the rules say about reading `options.readPaths`, or `null`: with no
+ * matching rule the call is not a read, so no mode default applies. */
+function readDecision({ rules, agent, readPaths = [] }) {
+  if (readPaths.length === 0) return null;
+  return ruleDecision(rules ?? [], agent ?? null, "read", "read", null, readPaths);
+}
+
+function stricter(...decisions) {
+  return ["deny", "ask", "allow"].find((action) => decisions.includes(action));
+}
+
+/** The decision for a call by its own tool, outside Full access. */
+function decideCall(mode, name, allowlist, options) {
+  const kind = classify(name);
+  // A rule decides before anything else, including the delegation allowance:
+  // a user who denies `subagent` for one agent means it.
   const ruled = ruleDecision(
     options.rules ?? [],
     options.agent ?? null,
@@ -325,11 +342,12 @@ export function scopesFor(agent) {
  * The action a rule set decides for one call, or `null` when no rule matches.
  * The most specific scope with a matching rule wins; inside it, deny beats ask
  * beats allow, so a broad `allow` can never override a narrower `deny` written
- * in the same scope.
+ * in the same scope. `texts` replaces what the patterns are tested against, for
+ * a call that can be written in more than one way; one match is enough.
  */
-export function ruleDecision(rules, agent, toolName, kind, input) {
+export function ruleDecision(rules, agent, toolName, kind, input, texts = [matchText(toolName, input)]) {
   if (!Array.isArray(rules) || rules.length === 0) return null;
-  const text = matchText(toolName, input);
+  const text = texts[0];
   const command = kind === "exec" ? text : null;
   const segments = command === null ? [] : commandSegments(command);
   for (const scope of scopesFor(agent)) {
@@ -342,7 +360,7 @@ export function ruleDecision(rules, agent, toolName, kind, input) {
       if (target !== "any" && target !== kind) continue;
       if (normalizeScope(rule?.scope) !== scope) continue;
       const pattern = rule?.pattern ?? "";
-      const hit = patternMatches(pattern, text) || segments.some((segment) => patternMatches(pattern, segment));
+      const hit = [...texts, ...segments].some((candidate) => patternMatches(pattern, candidate));
       if (!hit) continue;
       // An `allow` rule is a statement about one command line; never let it
       // cover a chain whose later commands the pattern did not describe.
@@ -548,6 +566,44 @@ export const COMPUTER_USE_RELAY_TOOLS = [
  * is materialized separately and cannot import another.
  */
 export const REVIEW_TOOLS = ["review_comments", "review_comment", "review_reply", "review_resolve"];
+
+/**
+ * The file `review_comment` is about to quote, in every way a rule on reads may
+ * name it: as the call has it, in full, and from the repository root and the
+ * session's folder. Empty for any other call. The tool takes `path` from the
+ * root, which it finds the same way (`readAnchor` in
+ * contrib/orbit-review-extension/tools.js).
+ */
+export function commentedPaths(toolName, input, cwd) {
+  const asked = input?.path;
+  if (toolName !== "review_comment" || typeof asked !== "string" || asked === "") return [];
+  const paths = new Set([asked]);
+  if (typeof cwd !== "string" || !path.isAbsolute(cwd)) return [...paths];
+  let real = cwd;
+  try {
+    real = fs.realpathSync(cwd);
+  } catch {
+    // The folder is gone; the tool will fail on it.
+  }
+  // A rule may spell the folder with its links or without.
+  for (const folder of new Set([cwd, real])) {
+    const root = repositoryRoot(folder);
+    const absolute = path.resolve(root, asked);
+    paths.add(absolute);
+    for (const base of [root, folder]) {
+      paths.add(path.relative(base, absolute).split(path.sep).join("/"));
+    }
+  }
+  return [...paths];
+}
+
+/** The nearest folder from `cwd` up that holds `.git`, or `cwd` itself. */
+function repositoryRoot(cwd) {
+  for (let dir = cwd; ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, ".git"))) return dir;
+    if (dir === path.dirname(dir)) return cwd;
+  }
+}
 
 /**
  * Provenance, never the name: pi lets any extension register a tool under any
