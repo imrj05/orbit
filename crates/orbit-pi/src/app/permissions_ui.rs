@@ -289,6 +289,7 @@ impl OrbitApp {
             ComputerChange::Enabled(true) | ComputerChange::AppControlOn
         );
         if turns_on && helper.is_none() {
+            #[cfg(target_os = "macos")]
             if change == ComputerChange::AppControlOn {
                 self.app_control_changed();
             }
@@ -371,6 +372,7 @@ impl OrbitApp {
         if change == ComputerChange::AppControlOn && !app_control {
             self.toast_error(tr!("computer_use.app_control_failed"));
         }
+        #[cfg(target_os = "macos")]
         if app_control || change == ComputerChange::AppControlOn {
             self.app_control_changed();
         }
