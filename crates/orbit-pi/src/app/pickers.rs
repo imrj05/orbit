@@ -248,8 +248,6 @@ impl OrbitApp {
             }
         };
         self.current_session_path = None;
-        self.added = 0;
-        self.removed = 0;
         self.context = None;
         self.session_usage = None;
         self.reset_turns(cx);

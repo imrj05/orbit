@@ -266,45 +266,57 @@ fn a_closing_dock_keeps_painting_its_own_card(cx: &mut gpui::TestAppContext) {
     );
 }
 
-/// The Changes section reports the working tree as it is: Review is always
-/// one click away, and Commit appears only once there is something to commit.
+/// The Changes section offers only what is left to do: Review and Commit for
+/// uncommitted edits, Push for unpushed commits, and nothing once the pull
+/// request has it all.
 #[gpui::test]
-fn the_changes_section_offers_commit_only_when_dirty(cx: &mut gpui::TestAppContext) {
+fn the_changes_section_offers_only_what_is_left_to_do(cx: &mut gpui::TestAppContext) {
     let (app, cx) = new_app(cx);
     let viewport = cx.update(|window, _| window.viewport_size());
-
-    cx.update(|_, cx| {
-        app.update(cx, |app, cx| {
-            for dependency in &mut app.deps {
-                dependency.installed = true;
-            }
-            app.added = 0;
-            app.removed = 0;
-            app.open_session_details(cx);
-        });
+    let pull: crate::gh::GhPull = serde_json::from_value(serde_json::json!({
+        "number": 7, "title": "Fix login", "state": "OPEN", "author": {"login": "octo"},
+    }))
+    .unwrap();
+    app.update(cx, |app, cx| {
+        for dependency in &mut app.deps {
+            dependency.installed = true;
+        }
+        app.open_session_details(cx);
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
-    assert!(
-        cx.debug_bounds("sess-review").is_some(),
-        "Review is always offered"
-    );
-    assert!(
-        cx.debug_bounds("sess-commit").is_none(),
-        "a clean tree has nothing to commit"
-    );
-
-    cx.update(|_, cx| {
+    // (changed files, ahead/behind, pull request) → the buttons on show.
+    let both: &[&str] = &["sess-review", "sess-commit"];
+    let push: &[&str] = &["sess-push"];
+    let none: &[&str] = &[];
+    let cases = [
+        (0, Some((0, 0)), true, none),
+        (0, Some((0, 0)), false, none),
+        (0, Some((2, 0)), true, push),
+        (0, None, false, push),
+        (0, None, true, none),
+        (3, Some((0, 0)), true, both),
+        (3, Some((2, 0)), false, both),
+    ];
+    for (changes, ahead_behind, found, shown) in cases {
         app.update(cx, |app, cx| {
-            app.added = 12;
-            app.removed = 3;
+            app.git_activity.changes = changes;
+            app.branch = Some(BranchStatus {
+                name: "feature".into(),
+                ahead_behind,
+            });
+            let pull = found.then(|| pull.clone());
+            app.git_panel
+                .update(cx, |panel, cx| panel.show_branch_pull_for_test("feature", pull, cx));
             cx.notify();
         });
-    });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
-    assert!(
-        cx.debug_bounds("sess-commit").is_some(),
-        "a dirty tree offers Commit"
-    );
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
+        for id in ["sess-review", "sess-commit", "sess-push"] {
+            assert_eq!(
+                cx.debug_bounds(id).is_some(),
+                shown.contains(&id),
+                "{id}: {changes} changed, {ahead_behind:?}, pull request {found}"
+            );
+        }
+    }
 }
 
 /// Opening the rename dialog doesn't replace the details row or lose the
@@ -771,6 +783,7 @@ fn the_pull_request_and_access_are_shown(cx: &mut gpui::TestAppContext) {
                 name: "feature".into(),
                 ahead_behind: Some((0, 0)),
             });
+            app.git_activity.changes = 1;
             app.open_session_details(cx);
         });
     });

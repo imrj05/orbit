@@ -1221,32 +1221,6 @@ fn count_lines(value: Option<&Value>) -> u64 {
         .unwrap_or(0)
 }
 
-/// Count added/removed lines from the `edit` / `write` tool calls inside a
-/// message value. Counts are honest — they only reflect what the agent did.
-pub(crate) fn diff_from_message(value: &Value) -> (u64, u64) {
-    let mut added = 0u64;
-    let mut removed = 0u64;
-    let Some(Value::Array(blocks)) = value
-        .get("message")
-        .and_then(|m| m.get("content"))
-        .or_else(|| value.get("content"))
-    else {
-        return (0, 0);
-    };
-    for block in blocks {
-        let kind = block.get("type").and_then(Value::as_str).unwrap_or("");
-        if kind != "toolCall" && kind != "tool_call" {
-            continue;
-        }
-        let name = block.get("name").and_then(Value::as_str).unwrap_or("");
-        let args = block.get("arguments").unwrap_or(&Value::Null);
-        let (a, r) = tool_line_stats(name, args);
-        added += a;
-        removed += r;
-    }
-    (added, removed)
-}
-
 type ExpandedActivities = Rc<RefCell<HashMap<(usize, usize), bool>>>;
 type ExpandedTools = Rc<RefCell<HashSet<(usize, usize)>>>;
 /// Which child's log is open on a delegation card, keyed `(message_ix, tool_ix)`.
@@ -5550,48 +5524,6 @@ mod tests {
             .expect("message")
             .usage()
             .is_none());
-    }
-
-    #[test]
-    fn diff_from_message_sums_edit_and_write() {
-        let message = json!({
-            "role": "assistant",
-            "content": [
-                {
-                    "type": "toolCall",
-                    "name": "edit",
-                    "arguments": {
-                        "path": "a.rs",
-                        "edits": [{"oldText": "old", "newText": "new\nline"}]
-                    }
-                },
-                {
-                    "type": "toolCall",
-                    "name": "write",
-                    "arguments": { "path": "b.rs", "content": "a\nb" }
-                },
-                {
-                    "type": "toolCall",
-                    "name": "read",
-                    "arguments": { "path": "c.rs" }
-                }
-            ]
-        });
-        assert_eq!(diff_from_message(&message), (4, 1));
-    }
-
-    #[test]
-    fn diff_from_message_unwraps_nested_message() {
-        let value = json!({
-            "message": {
-                "content": [{
-                    "type": "tool_call",
-                    "name": "write",
-                    "arguments": { "content": "hi" }
-                }]
-            }
-        });
-        assert_eq!(diff_from_message(&value), (1, 0));
     }
 
     /// The card used to count a turn's `edit` / `write` calls, so a turn that

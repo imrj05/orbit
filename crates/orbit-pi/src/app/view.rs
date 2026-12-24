@@ -4561,7 +4561,7 @@ impl OrbitApp {
             })
     }
 
-    /// The working tree's `+N −N`, while it is dirty: opens the Git page's
+    /// The working tree's `+N −N` as git counts it, while it is dirty: opens the Git page's
     /// **Changes** tab, the diff it names. It steps out while that diff is
     /// already on screen, in Git or in the open Review pane.
     pub(super) fn render_changes_control(
@@ -4570,8 +4570,9 @@ impl OrbitApp {
         pane_visible: bool,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
+        let tree = self.git_activity;
         let dirty = self.remote.is_none()
-            && (self.added > 0 || self.removed > 0)
+            && tree.changes > 0
             && !pane_visible
             && !self.git_open;
         dirty.then(|| {
@@ -4596,8 +4597,8 @@ impl OrbitApp {
                 &theme,
             )
             .pressed()
-            .child(count(theme.success, "additions", format!("+{}", self.added)))
-            .child(count(theme.error, "deletions", format!("-{}", self.removed)))
+            .child(count(theme.success, "additions", format!("+{}", tree.additions)))
+            .child(count(theme.error, "deletions", format!("-{}", tree.deletions)))
             .tip(commands::tooltip(CommandId::OpenGit, false))
             .on_mouse_up(
                 MouseButton::Left,

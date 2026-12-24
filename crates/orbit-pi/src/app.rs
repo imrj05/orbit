@@ -223,8 +223,6 @@ struct ParkedSession {
     execution: SessionExecution,
     interaction: ParkedInteraction,
     retry_detail: Option<RetryDetail>,
-    added: u64,
-    removed: u64,
     /// MCP config fingerprint this parked process was spawned with. A stale
     /// process is dropped when the session is next opened, so it reloads the
     /// current servers instead of running the old ones.
@@ -719,9 +717,6 @@ pub struct OrbitApp {
     sidebar_branches_for: Vec<PathBuf>,
     /// Generation of the newest sidebar branch scan; a late result is dropped.
     sidebar_branches_fetch: u64,
-    /// Real line counts from edit/write tool calls this session.
-    added: u64,
-    removed: u64,
     focus: FocusHandle,
     /// Catalog of models reported by `get_available_models`.
     available_models: Vec<ModelEntry>,
@@ -3119,8 +3114,6 @@ impl OrbitApp {
             sidebar_logos: HashMap::new(),
             sidebar_branches_for: Vec::new(),
             sidebar_branches_fetch: 0,
-            added: 0,
-            removed: 0,
             focus: cx.focus_handle(),
             available_models: Vec::new(),
             request_caps: HashMap::new(),
@@ -4185,7 +4178,7 @@ impl OrbitApp {
         };
         let row_cwd = cwd.clone();
         cx.spawn(async move |this, cx| {
-            let (branch, changes) = cx
+            let (branch, (changes, (additions, deletions))) = cx
                 .background_executor()
                 .spawn(async move {
                     let branch = crate::git::current_branch(&cwd).map(|name| BranchStatus {
@@ -4195,8 +4188,14 @@ impl OrbitApp {
                     // One porcelain line per changed path, staged or not: the
                     // Git button's local-changes count. Not a repository (or
                     // no git) reads as nothing changed.
-                    let changes = crate::git::status_rows(&cwd).map_or(0, |rows| rows.len());
-                    (branch, changes)
+                    let rows = crate::git::status_rows(&cwd).unwrap_or_default();
+                    let lines = rows.iter().fold((0, 0), |(added, removed), row| {
+                        (
+                            added + row.staged_additions + row.unstaged_additions,
+                            removed + row.staged_deletions + row.unstaged_deletions,
+                        )
+                    });
+                    (branch, (rows.len(), lines))
                 })
                 .await;
             let line = branch.as_ref().map(|branch| BranchLine {
@@ -4224,8 +4223,14 @@ impl OrbitApp {
                     app.branch = branch;
                     cx.notify();
                 }
-                if app.git_activity.changes != changes {
-                    app.git_activity.changes = changes;
+                let activity = crate::git_activity::Activity {
+                    changes,
+                    additions,
+                    deletions,
+                    ..app.git_activity
+                };
+                if app.git_activity != activity {
+                    app.git_activity = activity;
                     cx.notify();
                 }
                 app.refresh_details_pull(false, cx);

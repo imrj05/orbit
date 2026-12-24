@@ -89,15 +89,34 @@ impl OrbitApp {
         .tip(tip)
     }
 
+    fn details_pull<'a>(&self, cx: &'a Context<Self>) -> BranchPullView<'a> {
+        if self.remote.is_some() {
+            return BranchPullView::Hidden;
+        }
+        let branch = self.branch.as_ref().map(|branch| branch.name.as_str());
+        self.git_panel.read(cx).branch_pull_view(branch)
+    }
+
+    /// Whether Changes has a pull request to show.
+    pub(super) fn details_pull_found(&self, cx: &Context<Self>) -> bool {
+        matches!(self.details_pull(cx), BranchPullView::Found(_))
+    }
+
+    /// What pushing would be called, while this branch has commits its
+    /// upstream lacks. A branch without an upstream counts only on GitHub and
+    /// without a pull request: elsewhere there may be nowhere to push it.
+    pub(super) fn details_push_label(&self, cx: &Context<Self>) -> Option<String> {
+        match self.branch.as_ref()?.ahead_behind {
+            Some((ahead, _)) => (ahead > 0).then(|| tr!("git_panel.push")),
+            None => matches!(self.details_pull(cx), BranchPullView::None { .. })
+                .then(|| tr!("git_panel.publish_branch")),
+        }
+    }
+
     /// The pull request's place in Changes, or `None` where there is nothing
     /// to say.
     pub(super) fn pull_block(&self, theme: Theme, cx: &Context<Self>) -> Option<Div> {
-        let branch = self.branch.as_ref().map(|branch| branch.name.as_str());
-        let view = if self.remote.is_some() {
-            BranchPullView::Hidden
-        } else {
-            self.git_panel.read(cx).branch_pull_view(branch)
-        };
+        let view = self.details_pull(cx);
         let line = |text: String, tip: Option<String>, action: Option<PullAction>| {
             div()
                 .min_h(theme.ui_px(SESSION_DETAILS_ROW_H))

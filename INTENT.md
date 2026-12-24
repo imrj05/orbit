@@ -1096,8 +1096,11 @@ Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
   page's own reading (`git_panel/branch_pull.rs`), so the two surfaces share one answer. It heads
   Changes on two lines: title, then number, size and checks done out of all. Review and merge
   readiness are in its tooltip, and only conflicts or requested changes add a line. The row opens it
-  on the Git page and its **…** menu holds GitHub, the link and a refresh. Without one there is
-  **Create PR**, and an honest line with **Retry**
+  on the Git page and its **…** menu holds GitHub, the link and a refresh. The working-tree row under
+  it shows only what is left to do, from the branch watcher's `git status` and not the session's own
+  edit totals: counts with **Review** and **Commit** while files are changed, **Push** or **Publish
+  branch** for unpushed commits, and no row once the pull request has everything. Without a pull
+  request there is **Create PR**, and an honest line with **Retry**
   when `gh` is missing, signed out or failing. It is read when the panel opens, on a branch change
   and after a turn or git change, at most once a minute (a read inside that minute is deferred);
   with background GitHub checks off, only opening the panel and **Retry** ask. Hidden for remote
@@ -2183,7 +2186,8 @@ controls, so no glyph is a guess. A button that already shows its label does not
 it on hover: New Task, the Git tabs, and a widened access chip keep their visible text
 as the label, while truncated text and icon-only controls keep a tooltip.
 
-The top bar's dirty-tree `+N −N` chip opens the Git page on **Changes**, so the
+The top bar's dirty-tree `+N −N` chip shows git's own count of uncommitted lines (the
+branch watcher's `git status`) and opens the Git page on **Changes**, so the
 counts reveal the files they name instead of opening Review; the plain
 side-panel glyph still toggles the Review dock.
 

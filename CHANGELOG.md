@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `+N −N` in the top bar and **Changes** in session details count what is uncommitted now. They used to add up every edit the agent made in the session, so they stayed after you had committed. In session details, **Review** and **Commit** show only for uncommitted changes, **Push** or **Publish branch** for commits you have not pushed, and neither once your pull request has everything.
 - **Open in Default App** in the Explorer's right-click menu no longer closes Orbit on Windows. Links and folders opened from Settings, Skills, Subagents, bug reports, sign-in and port previews had the same fault and are fixed too (#261).
 - On Windows, the minimize, maximize and close buttons line up with the rest of the header and follow the window card's rounded corner. They were too high, and their square hover cut into it.
 

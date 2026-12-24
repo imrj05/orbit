@@ -969,8 +969,6 @@ impl OrbitApp {
             execution,
             interaction,
             retry_detail: self.retry_detail.take(),
-            added: self.added,
-            removed: self.removed,
             mcp_stamp: self.mcp_stamp,
             widgets,
             queue: self.queue.clone(),
@@ -1722,8 +1720,6 @@ impl OrbitApp {
         self.current_title = None;
         self.reset_session_name(cx);
         self.current_session_path = None;
-        self.added = 0;
-        self.removed = 0;
         self.context = None;
         self.session_usage = None;
         self.extension_widgets.clear();
@@ -1889,8 +1885,6 @@ impl OrbitApp {
         self.quota = QuotaManager::new();
         self.provider_auth.clear();
         self.busy = false;
-        self.added = 0;
-        self.removed = 0;
         self.transcript = Transcript::new();
         // No client means the clock was not parked with a process. Drop it
         // either way so the outgoing session cannot leak into the next one;
@@ -2003,8 +1997,6 @@ impl OrbitApp {
                     );
                 }
             }
-            self.added = parked.added;
-            self.removed = parked.removed;
             self.extension_widgets = parked.widgets;
             // pi re-emits `queue_update` only on a change, so a warm resume
             // restores the pending bar from the drained mirror instead.
@@ -2982,11 +2974,15 @@ impl OrbitApp {
         });
 
         // ── Changes ── the branch's pull request, then what is not in it yet:
-        // the working tree's counts with the two places they
-        // lead: Review beside the chat, and the Git page to commit. A remote
-        // session has no local tree, so the section is left out.
+        // git's own counts for the working tree, with Review beside the chat
+        // and the Git page to commit, or that page to push what is committed.
+        // With nothing left to do and a pull request to show, that row steps
+        // out. A remote session has no local tree, so the section is left out.
         let changes_section = self.remote.is_none().then(|| {
-            let dirty = self.added > 0 || self.removed > 0;
+            let tree = self.git_activity;
+            let dirty = tree.changes > 0;
+            let push = if dirty { None } else { self.details_push_label(cx) };
+            let tree_row = dirty || push.is_some() || !self.details_pull_found(cx);
             let action = |id: &'static str, label: String, open_git: bool| {
                 let this = this.clone();
                 Button::keyed(gpui::ElementId::Name(id.into()), ButtonVariant::Secondary)
@@ -3016,12 +3012,12 @@ impl OrbitApp {
                     .child(
                         div()
                             .text_color(theme.success)
-                            .child(crate::ui::text::number("session-add", format!("+{}", crate::usage::format::exact(self.added)))),
+                            .child(crate::ui::text::number("session-add", format!("+{}", crate::usage::format::exact(tree.additions)))),
                     )
                     .child(
                         div()
                             .text_color(theme.error)
-                            .child(crate::ui::text::number("session-remove", format!("−{}", crate::usage::format::exact(self.removed)))),
+                            .child(crate::ui::text::number("session-remove", format!("−{}", crate::usage::format::exact(tree.deletions)))),
                     )
                     .into_any_element()
             } else {
@@ -3029,7 +3025,7 @@ impl OrbitApp {
             };
             Self::details_section(tr!("git_panel.section_changes"), true, theme)
                 .children(self.pull_block(theme, cx))
-                .child(
+                .children(tree_row.then(||
                 // Wraps rather than clips: at a large UI font or with longer
                 // translated labels the actions drop under the counts.
                 div()
@@ -3053,12 +3049,15 @@ impl OrbitApp {
                             .flex()
                             .flex_wrap()
                             .gap(DynamicSpacing::Base08.px(&theme))
-                            .child(action("sess-review", tr!("sidepane.review"), false))
+                            .children(
+                                dirty.then(|| action("sess-review", tr!("sidepane.review"), false)),
+                            )
                             .children(
                                 dirty.then(|| action("sess-commit", tr!("git_panel.commit"), true)),
-                            ),
+                            )
+                            .children(push.map(|label| action("sess-push", label, true))),
                     ),
-            )
+            ))
         });
 
         // ── Identifiers ── what a bug report or a script needs, each with
