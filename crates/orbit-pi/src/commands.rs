@@ -18,7 +18,7 @@ use gpui::KeyBinding;
 use crate::platform::shortcuts;
 
 /// Stable identity for one app command.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CommandId {
     // Session
     NewSession,
@@ -1447,6 +1447,15 @@ pub fn spec(id: CommandId) -> &'static CommandSpec {
         .iter()
         .find(|spec| spec.id == id)
         .unwrap_or_else(|| panic!("command {id:?} has no spec"))
+}
+
+/// The registry command whose `CommandId` name is `name`: how the files in
+/// `~/.orbit-pi` spell a command.
+pub(crate) fn command_named(name: &str) -> Option<CommandId> {
+    COMMANDS
+        .iter()
+        .map(|spec| spec.id)
+        .find(|id| format!("{id:?}") == name)
 }
 
 /// The registry title for a command. `alternate` picks the toggle's other

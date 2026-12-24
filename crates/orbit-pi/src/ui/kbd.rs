@@ -120,9 +120,8 @@ pub(crate) fn kbd_shortcut(chord: &str, theme: &Theme) -> AnyElement {
         .items_center()
         .gap(DynamicSpacing::Base04.px(theme))
         .children(
-            chord
-                .split('-')
-                .filter(|part| !part.is_empty())
+            crate::platform::shortcuts::parts(chord)
+                .into_iter()
                 .map(|part| kbd_key(crate::platform::shortcuts::label(part), theme)),
         )
         .into_any_element()
@@ -131,9 +130,8 @@ pub(crate) fn kbd_shortcut(chord: &str, theme: &Theme) -> AnyElement {
 /// A chord as plain muted text, `⌘ N`: the quiet form for a row that names its
 /// own shortcut at the trailing edge, where a keycap would outweigh the label.
 pub(crate) fn shortcut_text(chord: &str, theme: &Theme) -> gpui::Div {
-    let keys = chord
-        .split('-')
-        .filter(|part| !part.is_empty())
+    let keys = crate::platform::shortcuts::parts(chord)
+        .into_iter()
         .map(crate::platform::shortcuts::label)
         .collect::<Vec<_>>()
         .join(" ");
