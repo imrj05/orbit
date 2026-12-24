@@ -1140,6 +1140,9 @@ impl OrbitApp {
         if self.shrink_computer_view(cx) {
             return;
         }
+        if self.cancel_shortcut_change(cx) {
+            return;
+        }
         if self.session_name_editing {
             self.cancel_session_name_edit(cx);
             return;

@@ -27,9 +27,11 @@ pub enum Loaded {
 }
 
 pub fn path() -> PathBuf {
-    crate::platform::home_dir()
-        .join(".orbit-pi")
-        .join("keybindings.json")
+    let home = crate::platform::home_dir();
+    // Tests share a home, but each has its own keys.
+    #[cfg(test)]
+    let home = home.join(format!("{:?}", std::thread::current().id()));
+    home.join(".orbit-pi").join("keybindings.json")
 }
 
 pub fn load(path: &Path) -> Loaded {

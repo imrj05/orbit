@@ -2273,8 +2273,10 @@ impl Render for OrbitApp {
             // needs some context to be tested against.
             .key_context("Workbench")
             .track_focus(&self.focus_handle(cx))
+            .capture_key_up(cx.listener(|app, _, _, _| app.release_recorded_key()))
             .on_modifiers_changed(
                 cx.listener(|app, event: &gpui::ModifiersChangedEvent, _, cx| {
+                    app.release_recorded_key();
                     let show = app.window_active && show_session_shortcuts(event.modifiers);
                     if app.sidebar_shortcut_hints != show {
                         app.sidebar_shortcut_hints = show;

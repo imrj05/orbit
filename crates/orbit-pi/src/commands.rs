@@ -196,10 +196,8 @@ pub struct CommandSpec {
     pub alt_chord: Option<&'static str>,
     /// Palette fuzzy-search keywords (never displayed).
     pub keywords: &'static str,
-    /// List in the command palette.
+    /// List in the command palette. Settings → Shortcuts lists them all.
     pub palette: bool,
-    /// List on Settings → Shortcuts.
-    pub help: bool,
 }
 
 impl CommandSpec {
@@ -264,14 +262,12 @@ const fn command(
         alt_chord: None,
         keywords,
         palette: true,
-        help: false,
     }
 }
 
-/// A chorded command: advertised in help as well as the palette.
+/// A command with a key of its own.
 const fn with_chord(mut spec: CommandSpec, chord: &'static str) -> CommandSpec {
     spec.chord = Some(chord);
-    spec.help = true;
     spec
 }
 
@@ -286,11 +282,10 @@ const fn with_alt_chord(mut spec: CommandSpec, alt_chord: &'static str) -> Comma
     spec
 }
 
-/// Context-local command (review tree, Git tabs): in the help reference,
+/// Context-local command (review tree, Git tabs): on Settings → Shortcuts,
 /// never in the palette.
 const fn help_only(mut spec: CommandSpec) -> CommandSpec {
     spec.palette = false;
-    spec.help = true;
     spec
 }
 
@@ -1821,45 +1816,6 @@ mod tests {
         );
     }
 
-    /// Phase 6's done-gate, read against what the registry actually ships.
-    ///
-    /// The gate is "every action reachable from a menu or a shortcut is also
-    /// reachable from the palette". Two kinds of command cannot honestly be a
-    /// palette row, and both are marked `help_only` (in the Shortcuts
-    /// reference, never in the list):
-    ///
-    /// * **Context-local commands** — the review tree's ↑/↓, the Git tab
-    ///   chords. A global row would offer an action that does nothing until a
-    ///   specific pane has focus.
-    /// * **The palette itself** — `⌘P`/`⌘K` cannot open the palette from inside
-    ///   the palette.
-    ///
-    /// `OpenSessionSlot` is the third shape: one command whose chord carries
-    /// the slot (⌘1–⌘9), so a row would have to pick a slot for the user.
-    ///
-    /// Everything else chorded must be listed. Chordless palette rows are
-    /// fine — that is a chip's only keyboard route.
-    #[test]
-    fn every_chorded_command_has_a_route() {
-        for spec in COMMANDS {
-            if spec.chord.is_some() || spec.alt_chord.is_some() {
-                assert!(
-                    spec.palette || spec.help,
-                    "{:?} has a chord but neither a palette row nor a help entry",
-                    spec.id
-                );
-            }
-        }
-        for binding in BINDINGS {
-            let spec = spec(binding.id);
-            assert!(
-                spec.palette || spec.help,
-                "{:?} is bound but has no route",
-                binding.id
-            );
-        }
-    }
-
     #[test]
     fn command_ids_are_unique() {
         let mut seen: HashSet<CommandId> = HashSet::new();
@@ -1940,8 +1896,8 @@ mod tests {
     }
 
     #[test]
-    fn shortcut_help_has_a_row_for_every_help_command_with_a_chord() {
-        for spec in COMMANDS.iter().filter(|spec| spec.help) {
+    fn every_command_with_a_chord_has_a_label() {
+        for spec in COMMANDS {
             if spec.chord.is_some() {
                 // The chip is derived from the same chord the keymap uses, so
                 // help can never drift from the binding.

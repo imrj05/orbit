@@ -93,6 +93,8 @@ pub(crate) enum PendingConfirm {
     /// Settings → Privacy → Clean up now, while the policy is set to delete:
     /// every old session file goes in one pass.
     RunSessionRetention,
+    /// Settings → Shortcuts → Reset all: every change, and the file they are in.
+    ResetShortcuts,
     UnstarOrbit,
     /// Settings → Subagents → Delete: the agent file on disk.
     DeleteSubagent {
@@ -124,6 +126,7 @@ impl PendingConfirm {
             Self::RemoveAccount { .. } => "provider-account-remove-confirm",
             Self::UnstarOrbit => "about-unstar-confirm",
             Self::RunSessionRetention => "session-retention-confirm",
+            Self::ResetShortcuts => "shortcuts-reset-confirm",
             Self::DeleteSubagent { .. } => "subagent-delete-confirm",
         }
     }
@@ -148,6 +151,7 @@ impl PendingConfirm {
             }
             Self::UnstarOrbit => tr!("settings.unstar_confirm"),
             Self::RunSessionRetention => tr!("settings.session_retention_confirm"),
+            Self::ResetShortcuts => tr!("shortcut.reset_all_title"),
             Self::RemoveProvider { .. } => tr!("settings.remove_this_provider"),
             Self::RemovePlugin { .. } => tr!("settings.remove_this_plugin"),
             Self::RemoveMcpServer { .. } => tr!("mcp.remove_confirm"),
@@ -213,6 +217,7 @@ impl PendingConfirm {
             }
             Self::UnstarOrbit => tr!("settings.unstar_tip"),
             Self::RunSessionRetention => tr!("settings.session_retention_confirm_body"),
+            Self::ResetShortcuts => tr!("shortcut.reset_all_body"),
             Self::RemoveProvider { .. } => tr!("settings.remove_provider_body"),
             Self::RemovePlugin { .. } => tr!("settings.remove_plugin_body"),
             Self::RemoveMcpServer { .. } => tr!("mcp.remove_confirm_body"),
@@ -239,6 +244,7 @@ impl PendingConfirm {
         match self {
             Self::UnstarOrbit => None,
             Self::RunSessionRetention => None,
+            Self::ResetShortcuts => None,
             Self::TrustHost(trust) => Some(object_line(
                 &format!("{}-host", self.id()),
                 trust.key.fingerprint.clone(),
@@ -397,6 +403,7 @@ impl PendingConfirm {
             Self::UploadRemoteFiles { .. } => tr!("remote_attachments.confirm_accept"),
             Self::UnstarOrbit => tr!("settings.remove"),
             Self::RunSessionRetention => tr!("settings.session_retention_mode_delete"),
+            Self::ResetShortcuts => tr!("shortcut.reset_all"),
             Self::RemoveProvider { .. } => tr!("settings.remove"),
             Self::RemovePlugin { .. } => tr!("settings.remove"),
             Self::RemoveMcpServer { .. } => tr!("mcp.remove"),
@@ -654,6 +661,7 @@ impl OrbitApp {
             }
             PendingConfirm::UnstarOrbit => self.set_repo_star(false, cx),
             PendingConfirm::RunSessionRetention => self.clean_up_sessions_now(cx),
+            PendingConfirm::ResetShortcuts => self.reset_all_shortcuts(cx),
             PendingConfirm::RemoveProvider { id, .. } => self.provider_remove(id, cx),
             PendingConfirm::RemovePlugin {
                 source, project, ..
@@ -760,6 +768,7 @@ mod tests {
                 name: "alpha".into(),
             },
             PendingConfirm::RunSessionRetention,
+            PendingConfirm::ResetShortcuts,
             PendingConfirm::RemoveAccount {
                 id: "openai~work".into(),
                 label: "Work".into(),
@@ -1152,9 +1161,12 @@ mod tests {
                 "{} has no action label",
                 confirm.id()
             );
-            // Session retention acts on every old session at once; every
-            // other prompt has one object to name.
-            if !matches!(confirm, PendingConfirm::RunSessionRetention) {
+            // These act on everything of their kind at once; every other
+            // prompt has one object to name.
+            if !matches!(
+                confirm,
+                PendingConfirm::RunSessionRetention | PendingConfirm::ResetShortcuts
+            ) {
                 assert!(
                     confirm.target(&theme).is_some(),
                     "{} names no object",

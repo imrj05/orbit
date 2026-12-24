@@ -101,6 +101,7 @@ impl OrbitApp {
         self.tick_computer_use(cx);
         // The Fast switch follows its file, which others can write too.
         self.tick_fast_mode(cx);
+        self.tick_shortcut_saves(cx);
         // A workspace trusted mid-run reloads project resources only once
         // the current run has settled.
         self.tick_project_trust(cx);

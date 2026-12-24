@@ -19,7 +19,6 @@ use crate::ui::chip::{Badge, ChipButton, ChipStyle};
 use crate::ui::feedback::{progress_bar, ProgressSize};
 use crate::ui::field::search_field;
 use crate::ui::field::TextField;
-use crate::ui::kbd::chord_keycap;
 use crate::ui::popover::{popover_picker, PopoverExt};
 use crate::ui::prelude::*;
 use crate::ui::style::text::{section_count, section_label};
@@ -1528,7 +1527,7 @@ impl OrbitApp {
                 Some(host) => self.remote_provider_rows(&host, theme, this.clone()),
                 None => self.provider_rows(theme, this.clone(), cx),
             },
-            SettingsSection::Shortcuts => self.shortcut_rows(theme),
+            SettingsSection::Shortcuts => self.shortcut_rows(theme, this),
             SettingsSection::Privacy => self.privacy_rows(theme, this.clone(), cx),
             SettingsSection::About => {
                 // The header carries the identity (mark, name, version), so
@@ -1601,6 +1600,7 @@ impl OrbitApp {
                     .into_any_element(),
             ),
             SettingsSection::RemoteHosts => Some(self.remote_hosts_toolbar(theme, this)),
+            SettingsSection::Shortcuts => self.shortcuts_header_action(theme, this),
             SettingsSection::GitAccounts => Some(self.git_accounts_toolbar(theme, this)),
             _ => None,
         }
@@ -4720,120 +4720,6 @@ impl OrbitApp {
             })
             .debug_selector(|| "about-github".to_string())
             .into_any_element()
-    }
-
-    // ── Settings → Shortcuts ─────────────────────────────────────
-
-    /// The Shortcuts reference: every workbench-level chord, grouped by the
-    /// surface it acts on. The app-command rows are generated from the
-    /// command registry (`crate::commands`), so the page is complete and can
-    /// never advertise a chord the keymap does not bind. Only the composer's
-    /// text-entry conventions (send/newline/accept — not commands) are
-    /// listed literally, because their labels depend on live preferences.
-    pub(super) fn shortcut_rows(&self, theme: Theme) -> Vec<AnyElement> {
-        use crate::commands::{self, Category};
-
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for category in Category::ORDER {
-            let section: Vec<AnyElement> = commands::COMMANDS
-                .iter()
-                .filter(|spec| spec.help && spec.category == category)
-                .map(|spec| {
-                    let title = tr!(spec.title_key);
-                    let chips = spec.shortcuts();
-                    if chips.is_empty() {
-                        self.setting_row(theme, &title, None, None, None)
-                    } else {
-                        let keys: Vec<&str> = chips.iter().map(String::as_str).collect();
-                        self.shortcut_row(theme, &title, &keys)
-                    }
-                })
-                .collect();
-            if !section.is_empty() {
-                rows.push(self.settings_section(theme, &tr!(category.group_key()), section));
-            }
-            if category == Category::Agent {
-                rows.push(self.composer_shortcut_section(theme));
-            }
-        }
-        rows
-    }
-
-    /// The composer's text-entry conventions — not commands, so kept out of
-    /// the registry — with the live send-mode labels the preference drives.
-    fn composer_shortcut_section(&self, theme: Theme) -> AnyElement {
-        use crate::platform::shortcuts as keys;
-        self.settings_section(
-            theme,
-            &tr!("shortcut.group_composer"),
-            vec![
-                self.shortcut_row(
-                    theme,
-                    &tr!("shortcut.send_idle"),
-                    &[keys::label(keys::SEND).as_str()],
-                ),
-                self.shortcut_row(
-                    theme,
-                    &tr!(
-                        "shortcut.send_while_running",
-                        mode = SendMode::FollowUp.label()
-                    ),
-                    &[SendMode::FollowUp
-                        .shortcut_label(theme.ui.composer_send_mode)
-                        .as_str()],
-                ),
-                self.shortcut_row(
-                    theme,
-                    &tr!(
-                        "shortcut.send_while_running",
-                        mode = SendMode::Steer.label()
-                    ),
-                    &[
-                        SendMode::Steer
-                            .shortcut_label(theme.ui.composer_send_mode)
-                            .as_str(),
-                        keys::label(keys::STEER).as_str(),
-                    ],
-                ),
-                self.shortcut_row(
-                    theme,
-                    &tr!("shortcut.newline"),
-                    &[keys::label(keys::NEWLINE).as_str()],
-                ),
-                self.shortcut_row(
-                    theme,
-                    &tr!("shortcut.accept"),
-                    &[keys::label(keys::ACCEPT).as_str()],
-                ),
-                self.shortcut_row(
-                    theme,
-                    &tr!("shortcut.stop"),
-                    &[keys::label(keys::STOP).as_str()],
-                ),
-            ],
-        )
-    }
-
-    /// One shortcut reference row: the command label on the left, its chord as
-    /// a keycap chip on the shared right axis. `setting_row` owns the layout so
-    /// the page reads like every other settings board.
-    fn shortcut_row(&self, theme: Theme, title: &str, keys: &[&str]) -> AnyElement {
-        self.setting_row(
-            theme,
-            title,
-            None,
-            None,
-            Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(DynamicSpacing::Base04.px(&theme))
-                    .children(keys.iter().map(|key| {
-                        chord_keycap(key.to_string(), DynamicSpacing::Base06, &theme)
-                    }))
-                    .into_any_element(),
-            ),
-        )
     }
 
     // ── Settings → General: notifications ──────────────────────────────
@@ -9069,6 +8955,7 @@ impl OrbitApp {
 
     pub(super) fn close_settings_unchecked(&mut self, cx: &mut Context<Self>) {
         self.subagent_editor = None;
+        self.leave_shortcut_editor(cx);
         self.settings_open = false;
         self.settings_return_focus = Default::default();
         self.provider_editor = None;
@@ -9188,6 +9075,7 @@ impl OrbitApp {
         {
             self.subagent_editor = None;
         }
+        self.leave_shortcut_editor(cx);
         self.settings_section = section;
         self.settings_detail_open = false;
         // A section is a new page: open it at its top, not at wherever the
