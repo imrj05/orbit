@@ -2192,8 +2192,10 @@ counts reveal the files they name instead of opening Review; the plain
 side-panel glyph still toggles the Review dock.
 
 The Git page uses the shell title row for Back and **folder / Git**.
-Local tabs show the branch, ahead/behind counts and outlined Fetch, Pull
-and Push actions. On signed-in GitHub pages at least 1000px wide the account
+Local tabs show the branch, ahead/behind counts and outlined Fetch, Pull,
+Push and Sync actions, each with its icon; a bar too narrow for the labels
+keeps the icons and names them in tooltips. The **…** menu lists the same
+four on every tab, disabled by the same rule. On signed-in GitHub pages at least 1000px wide the account
 and the current tab's action take their place (New issue, New pull request
 or Refresh). The **…** menu holds repository information, the star control,
 the branch pull request and additional Git actions. When the list has room,

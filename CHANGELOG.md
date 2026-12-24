@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The Git page's top bar has a **Sync** button (fetch, pull, then push) beside Fetch, Pull and Push, and all four have icons. Narrow windows show the icons alone. The **…** menu lists the same four, so they are also there on the GitHub tabs.
 - Text in session details is one size throughout, the same as chat messages (14px, up from 12px). The pull request and changes now sit above the model and usage figures.
 - Drag the edge of session details to resize it; Orbit remembers the width. Its default width follows the interface font size, and a value too long for its row moves to the line below instead of being cut off.
 - Session details has roomier rows and lighter dividers, shows the folder's location beside its name, and groups the digits of large change counts.
@@ -25,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `+N −N` in the top bar and **Changes** in session details count what is uncommitted now. They used to add up every edit the agent made in the session, so they stayed after you had committed. In session details, **Review** and **Commit** show only for uncommitted changes, **Push** or **Publish branch** for commits you have not pushed, and neither once your pull request has everything.
 - **Open in Default App** in the Explorer's right-click menu no longer closes Orbit on Windows. Links and folders opened from Settings, Skills, Subagents, bug reports, sign-in and port previews had the same fault and are fixed too (#261).
 - On Windows, the minimize, maximize and close buttons line up with the rest of the header and follow the window card's rounded corner. They were too high, and their square hover cut into it.
+- Opening the Git page's branch picker no longer crashes development builds while a screen reader or other assistive app is connected. A branch listed under both **Recent** and **Local** is now announced in both places.
+- **Fetch**, **Pull** and **Push** on the full-window Git page are no longer cut off at the top and bottom at larger font sizes or spacing densities.
 
 ## [0.2.33] - 2026-12-24
 

@@ -45,6 +45,7 @@ use crate::theme::tokens::{
     StyledExt, TextSize,
 };
 use crate::theme::{self, Theme, ThemeMode};
+use crate::ui::a11y::A11yExt;
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::button::IconButton;
 use crate::ui::button::{Button, ButtonVariant};
@@ -218,6 +219,17 @@ impl GitAction {
             GitAction::Pull | GitAction::Sync | GitAction::Merge | GitAction::Rebase
         )
     }
+}
+
+/// One of the network actions the top bar and the "…" menu both offer.
+struct Transfer {
+    id: &'static str,
+    row_id: &'static str,
+    icon: &'static str,
+    label: String,
+    /// `None` is a plain fetch, which is not a [`GitAction`].
+    action: Option<GitAction>,
+    enabled: bool,
 }
 
 fn network_step_label(step: git::NetworkStep) -> String {
@@ -7339,16 +7351,6 @@ impl GitPanel {
     /// layouts show the branch and network controls.
     pub fn top_bar_trailing(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
         let theme = git_theme(theme);
-        let busy = self.pending.is_some();
-        let ahead = self.ahead_behind.map_or(0, |(ahead, _)| ahead);
-        // A host checkout cannot fetch or pull from here (D30); with no
-        // remote there is nothing to sync with.
-        let local_remote = self.has_remote && self.remote.is_none();
-        let push_label = if ahead > 0 {
-            format!("{} {ahead}", tr!("git_panel.push"))
-        } else {
-            tr!("git_panel.push")
-        };
         div()
             .debug_selector(|| "git-top-bar-trailing".into())
             .flex()
@@ -7391,39 +7393,7 @@ impl GitPanel {
                 if !self.github_title_actions() {
                     return bar
                         .child(self.branch_controls(theme, cx))
-                        .child(
-                            Button::new("git-top-fetch", ButtonVariant::Secondary)
-                                .label(tr!("git_panel.fetch"))
-                                .disabled(busy || self.network_step.is_some() || !local_remote)
-                                .on_click(
-                                    &theme,
-                                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.fetch_remote(cx)
-                                    }),
-                                ),
-                        )
-                        .child(
-                            Button::new("git-top-pull", ButtonVariant::Secondary)
-                                .label(tr!("git_panel.pull"))
-                                .disabled(busy || !local_remote)
-                                .on_click(
-                                    &theme,
-                                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.run_git_action(GitAction::Pull, None, cx)
-                                    }),
-                                ),
-                        )
-                        .child(
-                            Button::new("git-top-push", ButtonVariant::Secondary)
-                                .label(push_label)
-                                .disabled(busy || !self.has_remote)
-                                .on_click(
-                                    &theme,
-                                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.run_git_action(GitAction::Push, None, cx)
-                                    }),
-                                ),
-                        );
+                        .child(self.transfer_buttons(theme, cx));
                 }
                 let bar = bar.children(self.github_account_chip(theme));
                 match self.tab {
@@ -7460,6 +7430,114 @@ impl GitPanel {
                 }
             })
             .child(self.branch_more_controls(theme, cx))
+            .into_any_element()
+    }
+
+    /// Fetch, Pull, Push and Sync as they stand now, for the top bar's
+    /// buttons and the "…" menu's rows.
+    fn transfers(&self) -> [Transfer; 4] {
+        let busy = self.pending.is_some();
+        let fetching = busy || self.network_step.is_some();
+        // A host checkout cannot fetch or pull from here (D30); with no
+        // remote there is nothing to sync with.
+        let local_remote = self.has_remote && self.remote.is_none();
+        let ahead = self.ahead_behind.map_or(0, |(ahead, _)| ahead);
+        [
+            Transfer {
+                id: "git-top-fetch",
+                row_id: "git-more-fetch",
+                icon: "icons/cloud-download.svg",
+                label: tr!("git_panel.fetch"),
+                action: None,
+                enabled: local_remote && !fetching,
+            },
+            Transfer {
+                id: "git-top-pull",
+                row_id: "git-more-pull",
+                icon: "icons/arrow-down.svg",
+                label: tr!("git_panel.pull"),
+                action: Some(GitAction::Pull),
+                enabled: local_remote && !busy,
+            },
+            Transfer {
+                id: "git-top-push",
+                row_id: "git-more-push",
+                icon: "icons/arrow-up.svg",
+                label: if ahead > 0 {
+                    format!("{} {ahead}", tr!("git_panel.push"))
+                } else {
+                    tr!("git_panel.push")
+                },
+                action: Some(GitAction::Push),
+                enabled: self.has_remote && !busy,
+            },
+            // Its first step is a fetch, so it waits for a running one.
+            Transfer {
+                id: "git-top-sync",
+                row_id: "git-more-sync",
+                icon: "icons/refresh.svg",
+                label: tr!("git_panel.sync"),
+                action: Some(GitAction::Sync),
+                enabled: local_remote && !fetching,
+            },
+        ]
+    }
+
+    fn run_transfer(&mut self, action: Option<GitAction>, cx: &mut Context<Self>) {
+        match action {
+            Some(action) => self.run_git_action(action, None, cx),
+            None => self.fetch_remote(cx),
+        }
+    }
+
+    /// The top bar's Fetch, Pull, Push and Sync. A bar too narrow for their
+    /// labels keeps the icons and moves the names to tooltips.
+    fn transfer_buttons(&self, theme: Theme, cx: &mut Context<Self>) -> AnyElement {
+        let transfers = self.transfers();
+        // What the title and the chip's frame need, then the branch name (its
+        // chip stops growing at 180px) and the labels: some translations are
+        // three times the English length.
+        let letters: usize = transfers.iter().map(|t| t.label.chars().count()).sum();
+        let branch = self.branch.as_ref().map_or(0, |name| name.chars().count());
+        let branch_w = (branch as f32 * 7.5).min(180.);
+        let labelled = self.page_width >= theme.ui_px(750. + branch_w + 7.5 * letters as f32);
+        div()
+            .debug_selector(|| "git-transfers".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(DynamicSpacing::Base06.px(&theme))
+            .children(transfers.into_iter().map(|transfer| {
+                let Transfer { id, icon, label, action, enabled, .. } = transfer;
+                let click = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.run_transfer(action, cx)
+                });
+                if labelled {
+                    let button = Button::new(id, ButtonVariant::Secondary)
+                        .icon(icon)
+                        .label(label)
+                        .disabled(!enabled);
+                    // Sync is the one whose name does not say what it runs.
+                    let button = if action == Some(GitAction::Sync) {
+                        button.tip(tr!("git_panel.tip_sync"))
+                    } else {
+                        button
+                    };
+                    button
+                        .on_click(&theme, click)
+                        .debug_selector(move || id.into())
+                        .into_any_element()
+                } else {
+                    IconButton::new(id, icon)
+                        .size(ButtonSize::Medium)
+                        .ink(theme.text_secondary)
+                        .tip(label)
+                        .disabled(!enabled)
+                        .on_click(&theme, click)
+                        .debug_selector(move || id.into())
+                        .into_any_element()
+                }
+            }))
             .into_any_element()
     }
 
@@ -7816,18 +7894,23 @@ impl GitPanel {
                 },
             )
             .children(self.github_menu_section(theme, cx))
-            // Sync (pull, then push) and a manual refresh live here now that
-            // Fetch, Pull and Push are buttons of their own.
-            .child(menu_row(
-                "git-more-sync",
-                "icons/refresh.svg",
-                &tr!("git_panel.sync"),
-                theme,
-                cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.branch_more_open = false;
-                    this.run_git_action(GitAction::Sync, None, cx);
-                }),
-            ))
+            // The same four the top bar carries: the GitHub tabs have no
+            // buttons for them, and a narrow bar shows only their icons.
+            .children(self.transfers().into_iter().map(|transfer| {
+                let action = transfer.action;
+                menu_row_when(
+                    transfer.enabled,
+                    transfer.row_id,
+                    transfer.icon,
+                    &transfer.label,
+                    theme,
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.branch_more_open = false;
+                        this.run_transfer(action, cx);
+                    }),
+                )
+            }))
+            .child(menu_separator(theme))
             .child(menu_row(
                 "git-more-refresh",
                 "icons/rotate-ccw.svg",
@@ -8775,7 +8858,7 @@ impl GitPanel {
                     &push_label,
                     Some(
                         icon(
-                            "icons/upload.svg",
+                            "icons/arrow-up.svg",
                             ButtonSize::Medium.icon_size().px(&theme),
                             if busy {
                                 theme.text_muted
@@ -13945,6 +14028,7 @@ impl GitPanel {
             ));
             for (branch, date) in &recent {
                 list = list.child(self.branch_row(
+                    "recent",
                     branch,
                     *date,
                     current.as_deref(),
@@ -13962,6 +14046,7 @@ impl GitPanel {
             ));
             for entry in &locals {
                 list = list.child(self.branch_row(
+                    "local",
                     &entry.name,
                     entry.commit_date.as_deref(),
                     current.as_deref(),
@@ -13979,6 +14064,7 @@ impl GitPanel {
             ));
             for entry in &remotes {
                 list = list.child(self.branch_row(
+                    "remote",
                     &entry.name,
                     entry.commit_date.as_deref(),
                     current.as_deref(),
@@ -14021,9 +14107,12 @@ impl GitPanel {
     /// One row in the branch picker: the name, the age of its tip commit, a
     /// `Current` marker for HEAD, and a hover-revealed delete for a
     /// non-current local branch. The age is the row's last child so every
-    /// date lands on the same right edge, whatever precedes it.
+    /// date lands on the same right edge, whatever precedes it. `section` keys
+    /// the row: a recent branch is listed again under Local.
+    #[allow(clippy::too_many_arguments)]
     fn branch_row(
         &self,
+        section: &str,
         name: &str,
         commit_date: Option<&str>,
         current: Option<&str>,
@@ -14034,8 +14123,8 @@ impl GitPanel {
         let selected = !remote && current == Some(name);
         let branch = name.to_string();
         let branch_delete = name.to_string();
-        let id = gpui::ElementId::Name(format!("git-branch-{name}").into());
-        let mut row = picker_entry(div().id(id).group("git-branch-row"), &theme)
+        let key = gpui::SharedString::from(format!("git-branch-{section}-{name}"));
+        let mut row = picker_entry(div().id(key.clone()).group("git-branch-row"), &theme)
             .cursor_pointer()
             .when(selected, |row| {
                 row.bg(theme.selected_wash()).text_color(theme.selection_fg)
@@ -14074,7 +14163,7 @@ impl GitPanel {
         } else if !remote {
             // Delete a non-current local branch. The safe `-d` is tried first;
             // an unmerged branch then asks before the forced `-D`.
-            let delete_id = gpui::ElementId::Name(format!("git-branch-delete-{name}").into());
+            let delete_id = gpui::ElementId::Name(format!("git-branch-delete-{section}-{name}").into());
             row = row.child(
                 follow_group(div(), "git-branch-row", Follow::Reveal)
                     .flex_none()
@@ -14111,7 +14200,7 @@ impl GitPanel {
         } else {
             crate::motion::hover(
                 row,
-                format!("git-branch-{name}"),
+                key,
                 &theme,
                 Hover::row(&theme),
             )
@@ -14192,7 +14281,8 @@ impl GitPanel {
             }
             let name = entry.name.clone();
             let label = entry.name.clone();
-            let hover_name = format!("git-ref-{name}");
+            // A tag and a branch can share a name.
+            let hover_name = format!("git-ref-{:?}-{name}", entry.kind);
             let id = gpui::ElementId::Name(hover_name.clone().into());
             menu = menu.child(crate::motion::hover(
                 picker_entry(div().id(id), &theme)
@@ -15571,8 +15661,38 @@ fn menu_row(
     theme: Theme,
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    menu_row_when(true, id, icon_path, label, theme, listener)
+}
+
+/// [`menu_row`], greyed out and inert while `enabled` is false: the row keeps
+/// its place so the menu holds its shape.
+fn menu_row_when(
+    enabled: bool,
+    id: &'static str,
+    icon_path: &'static str,
+    label: &str,
+    theme: Theme,
+    listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    if !enabled {
+        return picker_entry(div().id(id), &theme)
+            .debug_selector(move || id.into())
+            .a11y_disabled(true)
+            .h(picker::entry_height(&theme))
+            .flex_none()
+            .cursor_not_allowed()
+            .text_color(theme.text_disabled)
+            .child(icon(
+                icon_path,
+                context_menu::ICON.px(&theme),
+                theme.text_disabled,
+            ))
+            .child(div().flex_1().min_w_0().truncate().child(label.to_string()))
+            .into_any_element();
+    }
     crate::motion::fade(
             picker_entry(div().id(id).group(BUTTON_GROUP), &theme)
+                .debug_selector(move || id.into())
                 .h(picker::entry_height(&theme))
                 .flex_none()
                 .cursor_pointer()
@@ -20233,6 +20353,90 @@ mod tests {
             panel.network_step = GitAction::Pull.first_step();
             assert!(panel.header_spinner());
         });
+    }
+
+    /// The bar and the "…" menu offer the same four actions, enabled by the
+    /// same rule, and the bar still fits when it is narrow.
+    #[gpui::test]
+    fn the_top_bar_and_its_menu_offer_fetch_pull_push_and_sync(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit)));
+        let panel = cx.update(|cx| cx.new(GitPanel::new));
+        panel.update(cx, |panel, _| {
+            panel.has_remote = true;
+            panel.branch = Some("feature/a-rather-long-branch-name-here".into());
+            panel.ahead_behind = Some((3, 2));
+            panel.branch_more_open = true;
+            let enabled = |panel: &GitPanel| panel.transfers().map(|t| t.enabled);
+            assert_eq!(enabled(panel), [true; 4]);
+            // Sync starts with a fetch, so neither starts during one.
+            panel.network_step = Some(git::NetworkStep::Fetching);
+            assert_eq!(enabled(panel), [false, true, true, false]);
+            panel.pending = Some(GitAction::Push);
+            assert_eq!(enabled(panel), [false; 4]);
+            panel.pending = None;
+            panel.network_step = None;
+            panel.has_remote = false;
+            assert_eq!(enabled(panel), [false; 4]);
+            panel.has_remote = true;
+        });
+        let cx = cx.add_empty_window();
+        // The title beside the bar leaves it this much at each page width.
+        for (page, room, labelled) in [
+            (720., 480., false),
+            (1070., 696., false),
+            (1075., 701., true),
+        ] {
+            panel.update(cx, |panel, _| panel.page_width = px(page));
+            let probe = cx.update(|_, cx| cx.new(|_| TopBarProbe(panel.clone())));
+            cx.draw(point(px(0.), px(0.)), size(px(page), px(600.)), |_, _| {
+                div().size_full().flex().items_start().child(probe)
+            });
+            let bar = cx.debug_bounds("git-top-bar-trailing").unwrap();
+            assert!(bar.size.width <= px(room), "{page}: {bar:?}");
+            for name in ["fetch", "pull", "push", "sync"] {
+                let button: &'static str = format!("git-top-{name}").leak();
+                let row: &'static str = format!("git-more-{name}").leak();
+                let button = cx.debug_bounds(button).expect("a button");
+                assert_eq!(button.size.width > px(40.), labelled, "{name} at {page}");
+                assert!(cx.debug_bounds(row).is_some(), "{name} is in the menu");
+            }
+        }
+    }
+
+    /// A branch is listed under Recent and again under Local. GPUI panics on a
+    /// repeated id while assistive technology is connected, so the top bar's
+    /// menus are drawn with it on.
+    #[gpui::test]
+    fn the_top_bar_menus_give_every_row_its_own_id(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit)));
+        let panel = cx.update(|cx| cx.new(GitPanel::new));
+        panel.update(cx, |panel, _| {
+            panel.has_remote = true;
+            panel.branch = Some("main".into());
+            panel.recent_branches = vec!["main".into(), "feature".into()];
+            panel.branches = ["main", "feature"]
+                .map(|name| git::BranchEntry {
+                    name: name.into(),
+                    commit_date: None,
+                })
+                .into();
+        });
+        let (_, cx) = cx.add_window_view(|_, _| TopBarProbe(panel.clone()));
+        cx.simulate_accessibility_activation();
+        for branches in [true, false] {
+            for has_remote in [true, false] {
+                panel.update(cx, |panel, _| {
+                    panel.has_remote = has_remote;
+                    panel.branch_menu_open = branches;
+                    panel.branch_more_open = !branches;
+                });
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+                let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+                let shown = if branches { "feature" } else { "Refresh" };
+                assert!(tree.contains(shown), "the menu is open");
+            }
+        }
     }
 
     /// Issue #231: a running network action says what it is doing.

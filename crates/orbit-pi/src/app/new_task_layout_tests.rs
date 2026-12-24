@@ -995,3 +995,44 @@ fn closing_the_folder_picker_moves_nothing_in_the_header(cx: &mut gpui::TestAppC
     assert!(focused, "closing hands focus back to the folder control");
     assert_eq!(measure(cx), before, "the focus ring costs no layout");
 }
+
+/// Full-window Git pads its header down inside a fixed 48px bar. Its buttons
+/// grow with the font size, so the part that clips them must have room for them
+/// at every size and density, with the row still on the shared header line. The
+/// page paints from the bar's bottom edge, so the controls must also end above it.
+#[gpui::test]
+fn full_window_git_header_never_clips_its_buttons(cx: &mut gpui::TestAppContext) {
+    for font_size in [11., 14., 15., 16., 20.] {
+        for density in [80, 100, 105, 120] {
+            let app = new_task_app(cx);
+            let mut theme = Theme::for_id(ThemeId::Orbit);
+            theme.ui.ui_font_size = font_size;
+            theme.ui.spacing_density = density;
+            cx.update(|cx| {
+                cx.set_global(theme);
+                app.update(cx, |app, _| app.git_open = true);
+            });
+            let cx = cx.add_empty_window();
+            cx.simulate_resize(gpui::size(px(1200.), px(760.)));
+            draw(cx, &app, 1200., 760.);
+
+            let clip = cx.debug_bounds("top-bar-content").expect("the header row");
+            let bar = cx.debug_bounds("top-bar").expect("the bar");
+            for side in ["git-top-bar-leading", "git-top-bar-trailing"] {
+                let controls = cx.debug_bounds(side).expect("the header controls");
+                assert!(
+                    clip.top() <= controls.top() && controls.bottom() <= clip.bottom(),
+                    "{side} is clipped at {font_size}px / {density}%: {controls:?} in {clip:?}"
+                );
+                assert!(
+                    controls.bottom() < bar.bottom(),
+                    "the page covers {side} at {font_size}px / {density}%: {controls:?} in {bar:?}"
+                );
+                assert!(
+                    (controls.center().y - view::header_center(&theme)).abs() <= px(1.),
+                    "{side} left the header line at {font_size}px / {density}%"
+                );
+            }
+        }
+    }
+}
