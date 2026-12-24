@@ -20,6 +20,7 @@ use crate::ui::button::{Button, ButtonVariant, IconButton};
 use crate::ui::feedback::{empty_state, EmptyFill};
 use crate::ui::field::page_search_field;
 use crate::ui::kbd::chord_keycap;
+use crate::ui::popover::PopoverExt as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RecordTarget {
@@ -771,7 +772,7 @@ fn recorder(theme: &Theme, this: &Entity<OrbitApp>) -> AnyElement {
         .text_size(TextSize::Small.px(theme))
         .text_color(theme.text_secondary)
         .child(tr!("shortcut.recording"))
-        .on_mouse_down_out(move |_, _, cx| {
+        .dismiss_on_outside(move |_, _, cx| {
             this.update(cx, |app, cx| app.stop_recording(cx));
         })
         .into_any_element()
