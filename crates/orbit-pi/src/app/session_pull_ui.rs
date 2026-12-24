@@ -28,7 +28,10 @@ enum PullAction {
 impl OrbitApp {
     /// Bring the panel's pull request up to date, if the panel is open.
     /// `opened` is the reader opening it; anything else is background work and
-    /// follows the background GitHub checks setting.
+    /// follows the background GitHub checks setting. Inside the throttle that
+    /// work is put off, not dropped, so a pull request the agent just opened
+    /// still shows up; it asks here again when due, as the panel may have
+    /// closed or the setting changed by then.
     pub(super) fn refresh_details_pull(&mut self, opened: bool, cx: &mut Context<Self>) {
         if !self.session_details_open
             || self.remote.is_some()
@@ -39,8 +42,19 @@ impl OrbitApp {
         let Some(branch) = self.branch.as_ref().map(|branch| branch.name.clone()) else {
             return;
         };
-        self.git_panel
-            .update(cx, |panel, cx| panel.refresh_branch_pull(branch, false, cx));
+        let wait = self.git_panel.read(cx).branch_pull_wait(&branch);
+        if wait.is_zero() {
+            self.git_panel
+                .update(cx, |panel, cx| panel.refresh_branch_pull(branch, false, cx));
+        } else if self.git_activity_store.github_checks && self.details_pull_timer.is_none() {
+            self.details_pull_timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |app, cx| {
+                    app.details_pull_timer = None;
+                    app.refresh_details_pull(false, cx);
+                });
+            }));
+        }
     }
 
     /// The access mode this session runs under. A remote host's launch script

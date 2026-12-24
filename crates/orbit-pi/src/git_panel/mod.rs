@@ -525,8 +525,6 @@ pub struct GitPanel {
     branch_pull_error: Option<String>,
     /// When session details last asked, and for which branch.
     branch_pull_read: Option<(Instant, String)>,
-    /// A session-details read put off until the throttle allows it.
-    branch_pull_timer: Option<gpui::Task<()>>,
     /// Bumped by each read, so a late reply for another branch or repository
     /// is dropped.
     github_meta_generation: u64,
@@ -936,7 +934,6 @@ impl GitPanel {
             branch_pull: None,
             branch_pull_error: None,
             branch_pull_read: None,
-            branch_pull_timer: None,
             github_meta_generation: 0,
             github_meta_at: None,
             github_menu: None,
@@ -1969,7 +1966,7 @@ impl GitPanel {
                 )) = result
                 {
                     panel.has_remote = has_remote;
-                    panel.branch = branch;
+                    panel.set_checked_out(branch);
                     panel.ahead_behind = ahead_behind;
                     panel.branches = branches;
                     panel.recent_branches = recent_branches;
@@ -2043,11 +2040,6 @@ impl GitPanel {
             return;
         }
         let Some(cwd) = self.cwd() else { return };
-        // Another branch's pull request must not stand in for this one's.
-        if self.github_meta_at.as_ref().is_some_and(|(_, branch)| *branch != self.branch) {
-            self.branch_pull = None;
-            self.branch_pull_error = None;
-        }
         self.github_meta_at = Some((Instant::now(), self.branch.clone()));
         self.github_meta_generation = self.github_meta_generation.wrapping_add(1);
         let generation = self.github_meta_generation;

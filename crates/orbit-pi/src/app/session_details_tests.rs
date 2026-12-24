@@ -813,15 +813,50 @@ fn the_pull_request_and_access_are_shown(cx: &mut gpui::TestAppContext) {
     assert!(access.bottom() <= section.top() && section.bottom() <= review.top());
 }
 
+/// A read put off by the throttle asks `refresh_details_pull(false)` again when
+/// it is due: by then the reader may have closed the panel or turned background
+/// checks off.
+#[gpui::test]
+fn a_background_pull_read_follows_the_panel_and_the_setting(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = new_app(cx);
+    app.update(cx, |app, cx| {
+        app.branch = Some(BranchStatus {
+            name: "feature".into(),
+            ahead_behind: Some((0, 0)),
+        });
+        // Just read, so whatever is allowed next is put off.
+        app.git_panel
+            .update(cx, |panel, cx| panel.refresh_branch_pull("feature".into(), true, cx));
+        for (open, checks) in [(true, true), (false, true), (true, false), (false, false)] {
+            app.details_pull_timer = None;
+            app.session_details_open = open;
+            app.git_activity_store.github_checks = checks;
+            app.refresh_details_pull(false, cx);
+            assert_eq!(app.details_pull_timer.is_some(), open && checks, "{open} {checks}");
+        }
+        app.session_details_open = true;
+        app.refresh_details_pull(true, cx);
+        assert!(app.details_pull_timer.is_none(), "opening it queues nothing with checks off");
+    });
+}
+
 /// A remote session is pinned to Supervised by its launch script, so the row
 /// must not repeat this Mac's mode.
 #[gpui::test]
 fn a_remote_session_reads_as_supervised(cx: &mut gpui::TestAppContext) {
     let (app, cx) = new_app(cx);
     cx.update(|_, cx| {
-        app.update(cx, |app, _| {
+        app.update(cx, |app, cx| {
             app.access_mode = AccessMode::FullAccess;
             assert_eq!(app.session_access_mode(), AccessMode::FullAccess);
+            let theme = crate::theme::Theme::for_id(crate::theme::ThemeId::Orbit);
+            let workspace = std::path::PathBuf::from("/work/app");
+            app.current_workspace = Some(workspace.clone());
+            app.details_instructions = session_env_ui::DetailsInstructions {
+                files: vec![workspace.join("AGENTS.md")],
+                workspace,
+            };
+            assert!(app.instructions_row(theme, cx).is_some());
             app.remote = Some(crate::remote_hosts::RemoteHost {
                 name: "vps".into(),
                 ssh: "vps.example".into(),
@@ -832,6 +867,7 @@ fn a_remote_session_reads_as_supervised(cx: &mut gpui::TestAppContext) {
                 local_dir: None,
             });
             assert_eq!(app.session_access_mode(), AccessMode::Supervised);
+            assert!(app.instructions_row(theme, cx).is_none(), "this Mac's files");
         });
     });
 }

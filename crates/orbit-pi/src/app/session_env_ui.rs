@@ -27,9 +27,9 @@ const INSTRUCTION_NAMES: [&str; 5] = [
 /// The instruction files read for one workspace.
 #[derive(Default)]
 pub(super) struct DetailsInstructions {
-    workspace: PathBuf,
+    pub(super) workspace: PathBuf,
     /// In pi's order: the user's own file first, the nearest folder's last.
-    files: Vec<PathBuf>,
+    pub(super) files: Vec<PathBuf>,
 }
 
 fn canonical(path: &Path) -> PathBuf {
@@ -122,10 +122,11 @@ impl OrbitApp {
         .detach();
     }
 
-    /// The instruction files in force; a click opens the nearest one.
+    /// The instruction files in force; a click opens the nearest one. `None`
+    /// for a remote session, whose files are the host's.
     pub(super) fn instructions_row(&self, theme: Theme, cx: &Context<Self>) -> Option<AnyElement> {
         let read = &self.details_instructions;
-        if self.current_workspace.as_ref() != Some(&read.workspace) {
+        if self.remote.is_some() || self.current_workspace.as_ref() != Some(&read.workspace) {
             return None;
         }
         let nearest = read.files.last()?.clone();

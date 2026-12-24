@@ -71,44 +71,57 @@ impl GitPanel {
         }
     }
 
+    /// How long until `branch`'s pull request may be read again, counting the
+    /// Git page's own reads.
+    pub(crate) fn branch_pull_wait(&self, branch: &str) -> Duration {
+        let page = self
+            .github_meta_at
+            .as_ref()
+            .and_then(|(at, read)| Some((*at, read.clone()?)));
+        let now = Instant::now();
+        read_wait(self.branch_pull_read.as_ref(), branch, now).max(read_wait(
+            page.as_ref(),
+            branch,
+            now,
+        ))
+    }
+
+    /// Note the checked-out branch. Another branch's pull request, or a reply
+    /// about it still on its way, must not stand in for this one's.
+    pub(super) fn set_checked_out(&mut self, branch: Option<String>) {
+        if self.branch != branch {
+            self.branch_pull = None;
+            self.branch_pull_error = None;
+            self.github_meta_generation = self.github_meta_generation.wrapping_add(1);
+            self.branch_pull_read.take_if(|(_, read)| Some(&*read) != branch.as_ref());
+        }
+        self.branch = branch;
+    }
+
     /// Read the pull request for session details, whether or not the page is
-    /// open. Inside the throttle the read is put off, not dropped: a pull
-    /// request the agent just opened still shows up. `force` is the reader
-    /// asking.
+    /// open, once [`Self::branch_pull_wait`] is over. `force` is the reader
+    /// asking, and does not wait.
     pub(crate) fn refresh_branch_pull(
         &mut self,
         branch: String,
         force: bool,
         cx: &mut Context<Self>,
     ) {
-        // Tests must not start `gh` on the developer's account.
-        if cfg!(test) || self.cwd().is_none() {
+        if self.cwd().is_none() || !(force || self.branch_pull_wait(&branch).is_zero()) {
             return;
         }
-        let wait = read_wait(self.branch_pull_read.as_ref(), &branch, Instant::now());
-        if !force && !wait.is_zero() {
-            if self.branch_pull_timer.is_none() {
-                self.branch_pull_timer = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(wait).await;
-                    let _ = this.update(cx, |panel, cx| {
-                        panel.branch_pull_timer = None;
-                        panel.refresh_branch_pull(branch, false, cx);
-                    });
-                }));
-            }
-            return;
-        }
-        self.branch_pull_timer = None;
-        self.branch_pull_read = Some((Instant::now(), branch));
         if force {
-            self.branch_pull = None;
-            self.branch_pull_error = None;
+            self.reset_branch_pull();
+        }
+        self.branch_pull_read = Some((Instant::now(), branch));
+        // Tests must not start `gh` on the developer's account.
+        if cfg!(test) {
+            return;
         }
         // The reader may have installed or signed in to `gh` since.
         if !self.gh_authenticated {
             self.gh_probed = false;
         }
-        self.github_meta_at = None;
         self.refresh_gh(cx);
         self.refresh_branch(cx);
         cx.notify();
@@ -136,7 +149,6 @@ impl GitPanel {
         self.branch_pull = None;
         self.branch_pull_error = None;
         self.branch_pull_read = None;
-        self.branch_pull_timer = None;
         self.github_meta_at = None;
         self.github_meta_generation = self.github_meta_generation.wrapping_add(1);
     }
@@ -230,6 +242,34 @@ mod tests {
         let later = start + Duration::from_secs(20);
         assert_eq!(read_wait(Some(&last), "a", later), GITHUB_META_TTL - Duration::from_secs(20));
         assert_eq!(read_wait(Some(&last), "a", start + GITHUB_META_TTL), Duration::ZERO);
+    }
+
+    #[gpui::test]
+    fn a_checkout_drops_the_previous_branchs_answer(cx: &mut gpui::TestAppContext) {
+        let panel = panel(cx);
+        panel.update(cx, |panel, _| {
+            on_github(panel);
+            panel.branch_pull = Some(Some(pull("OPEN", "CLEAN", "MERGEABLE")));
+            let in_flight = panel.github_meta_generation;
+            panel.set_checked_out(Some("feature".into()));
+            assert!(matches!(panel.branch_pull_view(Some("feature")), BranchPullView::Found(_)));
+            assert_eq!(panel.github_meta_generation, in_flight, "same branch, same answer");
+
+            panel.set_checked_out(Some("other".into()));
+            assert_eq!(panel.branch_pull_view(Some("other")), BranchPullView::Loading);
+            assert_ne!(panel.github_meta_generation, in_flight, "a late reply is dropped");
+        });
+    }
+
+    #[gpui::test]
+    fn the_pages_own_read_counts_toward_the_minute(cx: &mut gpui::TestAppContext) {
+        let panel = panel(cx);
+        panel.update(cx, |panel, _| {
+            assert!(panel.branch_pull_wait("feature").is_zero());
+            panel.github_meta_at = Some((Instant::now(), Some("feature".into())));
+            assert!(!panel.branch_pull_wait("feature").is_zero());
+            assert!(panel.branch_pull_wait("other").is_zero());
+        });
     }
 
     #[gpui::test]

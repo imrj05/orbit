@@ -1351,6 +1351,8 @@ pub struct OrbitApp {
     session_details_ceiling: Pixels,
     /// The instruction files pi reads here, for session details.
     details_instructions: session_env_ui::DetailsInstructions,
+    /// A background pull request read put off until the throttle allows it.
+    details_pull_timer: Option<gpui::Task<()>>,
     /// Session details lists every MCP server instead of the first few.
     details_all_servers: bool,
     /// Whether the Subagents dock is open in the right dock. App-wide, like
@@ -3376,6 +3378,7 @@ impl OrbitApp {
             session_details_w: crate::layout::details_width().map(px),
             session_details_ceiling: px(f32::MAX),
             details_instructions: Default::default(),
+            details_pull_timer: None,
             details_all_servers: false,
             subagent_dock_open: false,
             computer_enlarged: false,
