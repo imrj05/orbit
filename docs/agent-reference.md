@@ -124,6 +124,12 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         prose, and the AppKit `NSSpellChecker` calls behind them
                         (macOS; no grammar, no autocorrect)
   src/model_selector.rs model / thinking picker popover
+  src/recommended_models.rs  pi's recommended model per provider (a copy of pi's
+                        `defaultModelPerProvider`; refresh when pi's list changes)
+  src/recommended_thinking.rs  the thinking level each model's maker publishes as
+                        the one to start on (hand-kept, sources in the header)
+  src/thinking_defaults.rs  the level a new session starts at per model: Orbit's
+                        default, then pi's settings files, clamped as pi clamps
   src/notifications.rs  background notifications + channel prefs in ~/.orbit-pi/notifications.json: desktop banners (UNUserNotificationCenter; its delegate routes a clicked banner back to the session; osascript fallback when unbundled), system alert sound, and in-app toasts (the frontmost-window stand-in for the banner)
   src/toast.rs          the toast stack model: kinds, TTLs, fade, dedupe, cap (painted by app/toast_ui.rs)
   src/gpu_crash.rs      panic hook: a lost GPU ("GPU has crashed" from the pinned renderer)
@@ -241,7 +247,10 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         state, pause/Resume, Esc Esc, end reasons, the screen tools' routing
   src/app/computer_badge_ui.rs  the full-control badge: a non-activating, capture-excluded panel on every
                         Space with Stop / Resume, synced from the holder's state on the heartbeat
-  src/computer_dock.rs  the live computer-use view's per-session state (steps, last action, fading ring)
+  src/app/computer_pointer_ui.rs  the agent's pointer: `paint_agent_pointer` and `paint_ring` (also used over the live
+                        picture) and the click-through window over the real app, hidden while covered
+  src/computer_dock.rs  the live computer-use view's per-session state (steps, activity, gliding pointer,
+                        last action, fading ring)
   src/app/computer_dock_ui.rs  the live band on the composer tray (thumbnail, step and last action,
                         Open app / Stop / Enlarge) and its enlarged full-window view with the window
                         switcher; the picture decoded off-thread and the heartbeat wiring
@@ -249,6 +258,9 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
   src/app/computer_dock_ui.rs  the Computer dock: window switcher with Follow the agent, Stop, the
                         picture decoded off-thread, the top-bar chip and the heartbeat wiring
   src/layout.rs         persisted workbench layout: resizable panel sizes in `~/.orbit-pi/layout.json` (recorded on drag, flushed by the heartbeat once a drag settles)
+  src/last_thinking.rs  the thinking level last used on each model, `~/.orbit-pi/last-thinking.json`, put back after a model switch
+  src/small_store.rs    small JSON files a press changes: one writer thread, and a lock on the file against other Orbit processes
+  src/fast_mode.rs      OpenAI fast mode: the models with a fast rate (the extension's `models.json`) and the sessions that turned it on, `~/.orbit-pi/fast-mode.json`
   src/workflow.rs       workflow mode (Plan / Build / Ask): per-session persistence to `~/.orbit-pi/workflow.json`, which the workflow extension reads
   src/subagent_file.rs  the agent file format: a lenient reader for `~/.pi/agent/agents/*.md` and a surgical writer that changes only the five keys Orbit owns (name, description, model, thinking, tools), preserving comments, key order, foreign keys and the body
   src/subagents.rs      the Orbit-only half of an agent: `~/.orbit-pi/subagents.json` (enabled, pinned workflow mode, limits), lenient + atomic, preserved for unknown entry fields
@@ -330,6 +342,12 @@ contrib/orbit-review-extension/  Orbit's bundled pi extension (loaded with
                         The guard and workflow extensions let these tools run unprompted
                         only when pi reports the `ORBIT_REVIEW_EXTENSION` path as their
                         source. All `node --test` covered
+contrib/orbit-fast-mode-extension/  Orbit's bundled pi extension (loaded with
+                        `pi --extension`, never in a subagent or over SSH): adds
+                        `service_tier: "priority"` to OpenAI requests of the sessions in
+                        `~/.orbit-pi/fast-mode.json`, read on every request, and prices
+                        Codex replies at the fast rate. models.json is shared with
+                        `src/fast_mode.rs`; `node --test` covered
 contrib/orbit-accounts-extension/  Orbit's bundled pi extension (loaded with
                         `pi --extension`): registers every extra account in
                         `~/.orbit-pi/accounts.json` as a copy of its built-in
@@ -714,6 +732,7 @@ on both crates.
 | `enter` / `cmd-enter` | Submit prompt | `Composer` |
 | `shift-enter` | Newline | `Composer` |
 | `enter` / `escape` / `up` / `down` | Confirm / cancel / move | `Picker` (registered after Composer) |
+| `shift-delete` / `shift-backspace` | Take the highlighted model off Recents | `Picker` (model picker) |
 | `enter` / `escape` / `up` / `down` | Run / close / move | `AddMenu` (composer "+" menu; registered after Picker) |
 | `enter` / `escape` / `up` / `down` | Select / close / move | `AccessMenu` (composer access-mode picker) |
 | `enter` / `escape` / `up` / `down` / `home` / `end` / `right` | Open / close / move / first / last / open the Existing worktrees flyout | `WorkInMenu` (worktree "Work in" picker); inside the flyout its search field takes `Composer Picker` keys (↑/↓/Enter, Escape back to the picker) |

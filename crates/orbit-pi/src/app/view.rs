@@ -2665,6 +2665,7 @@ impl OrbitApp {
                     .flex()
                     .items_center()
                     .gap(DynamicSpacing::Base02.px(&theme))
+                    .children(self.fast_mode_chip(theme, compact, cx))
                     .child(self.model_chip(theme, compact, cx))
                     .children(self.thinking_chip(theme, cx)),
             )
@@ -3197,6 +3198,40 @@ impl OrbitApp {
                 .children(self.chip_popup(PickerKind::Thinking, theme::get(cx)))
                 .child(chip)
                 .into_any_element(),
+        )
+    }
+
+    /// The fast mode switch, before the model it belongs to and only on models
+    /// with a fast rate. The bolt is an outline when off and gold when on, the
+    /// favorite star's two states. The label carries the cost, so it is read
+    /// before the switch is turned on; narrow, the bolt stands alone and the tip
+    /// has the cost. Unlike the two pickers it works during a run: turning it off
+    /// there stops the extra cost at the next request.
+    pub(super) fn fast_mode_chip(
+        &self,
+        theme: Theme,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let rate = self.fast_rate()?;
+        let (glyph, ink) = if self.fast_mode {
+            ("icons/flash-filled.svg", theme.warning)
+        } else {
+            ("icons/flash.svg", theme.text_muted)
+        };
+        let chip = ChipButton::new("fast-mode-chip", ChipStyle::Picker)
+            .size(ButtonSize::Medium)
+            .selector("fast-mode-chip")
+            .glyph_toggle(self.fast_mode)
+            .leading(icon(glyph, ButtonSize::Medium.icon_size().px(&theme), ink))
+            .tip(rate.tip());
+        let chip = if compact { chip } else { chip.label(rate.label()) };
+        Some(
+            chip.on_mouse_up(
+                &theme,
+                cx.listener(|app, _: &MouseUpEvent, _, cx| app.toggle_fast_mode(cx)),
+            )
+            .into_any_element(),
         )
     }
 

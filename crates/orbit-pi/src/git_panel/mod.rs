@@ -4163,10 +4163,15 @@ impl GitPanel {
             .child(dropdown_chip(
                 chip_id,
                 &label,
+                true,
                 "icons/file.svg",
                 open,
                 theme,
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    // The press that closed the menu is still on its way up.
+                    if this.menu_dismissed_at.swallows() {
+                        return;
+                    }
                     this.template_menu = if this.template_menu == Some(target) {
                         None
                     } else {
@@ -4298,11 +4303,10 @@ impl GitPanel {
         }
 
         let menu = popover_picker(div().id(id), &theme)
-            .absolute()
-            .left(px(0.))
             .w(px(BRANCH_MENU_W))
             .dismiss_on_outside(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.template_menu = None;
+                this.menu_dismissed_at.arm();
                 cx.notify();
             }))
             .child(picker_header(tr!("git_panel.template"), &theme))
@@ -4310,10 +4314,19 @@ impl GitPanel {
         // Anchor to the chip: the issue form's chip sits near the top, so the
         // menu opens downward; the PR form's chip sits at the bottom, so it
         // opens upward instead of being clipped by the scroll container.
-        let menu = match target {
-            DraftForm::Issue => menu.top(px(30.)),
-            DraftForm::PullRequest => menu.bottom(px(30.)),
+        // The frame holds the position and the menu inside it moves: the
+        // entrance owns its element's own `top` and `left`.
+        let frame = div().absolute().left(px(0.));
+        let (frame, corner) = match target {
+            DraftForm::Issue => (frame.top(px(30.)), gpui::Anchor::TopLeft),
+            DraftForm::PullRequest => (frame.bottom(px(30.)), gpui::Anchor::BottomLeft),
         };
+        let menu = frame.child(crate::ui::popover::popover_enter_from(
+            corner,
+            format!("{id}-in"),
+            menu,
+            &theme,
+        ));
         // `deferred` keeps the menu's layout in this subtree (so it anchors to
         // the chip) but paints it after the form's other fields, which would
         // otherwise draw over it.
@@ -4338,6 +4351,7 @@ impl GitPanel {
             .child(dropdown_chip(
                 "git-pr-new-base",
                 &label,
+                self.pr_new_base.is_some(),
                 "icons/branch.svg",
                 self.ref_menu == Some(RefTarget::PrBase),
                 theme,
@@ -4448,9 +4462,6 @@ impl GitPanel {
         }
 
         let menu = popover_picker(div().id("git-pr-base-menu"), &theme)
-            .absolute()
-            .bottom(px(30.))
-            .left(px(0.))
             .w(px(BRANCH_MENU_W))
             .dismiss_on_outside(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.close_ref_picker(cx);
@@ -4460,6 +4471,16 @@ impl GitPanel {
                 &theme,
             ))
             .child(list);
+        let menu = div()
+            .absolute()
+            .bottom(px(30.))
+            .left(px(0.))
+            .child(crate::ui::popover::popover_enter_from(
+                gpui::Anchor::BottomLeft,
+                "git-pr-base-in",
+                menu,
+                &theme,
+            ));
         Some(deferred(menu).into_any_element())
     }
 
@@ -13187,14 +13208,12 @@ impl GitPanel {
                             let path = path.clone();
                             move |this, _: &ClickEvent, _, cx| this.toggle_pr_file(path.clone(), cx)
                         }))
-                        .child(icon(
-                            if expanded {
-                                "icons/chevron-down.svg"
-                            } else {
-                                "icons/chevron-right.svg"
-                            },
+                        .child(crate::ui::icon::disclosure_chevron(
+                            format!("git-pr-file-caret-{path}"),
+                            expanded,
                             IconSize::XSmall.px(&theme),
                             theme.text_muted,
+                            &theme,
                         ))
                         .child(letter_tile(status, status_color(status, theme), theme))
                         .child(glyph)
@@ -14311,7 +14330,13 @@ impl GitPanel {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(card)
+                .child(crate::motion::enter(
+                    card,
+                    "git-branch-prompt-in",
+                    &theme,
+                    crate::theme::tokens::Motion::Layout,
+                    None,
+                ))
                 .into_any_element(),
         )
     }
@@ -14420,7 +14445,13 @@ impl GitPanel {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(card)
+                .child(crate::motion::enter(
+                    card,
+                    "git-stage-prompt-in",
+                    &theme,
+                    crate::theme::tokens::Motion::Layout,
+                    None,
+                ))
                 .into_any_element(),
         )
     }
@@ -15735,6 +15766,7 @@ fn github_label_filter_button(
     let chip = ChipButton::new(id, ChipStyle::Select)
         .selector("github-label-filter")
         .applied(active)
+        .placeholder(!active)
         .open(open)
         .leading(icon(
             "icons/tag-01.svg",
@@ -15981,10 +16013,11 @@ fn filter_toggle_chip(
 
 /// A chip that opens a picker, styled like the top branch selector: the glyph,
 /// the current value, and a chevron, filling with the active color while its
-/// menu is open.
+/// menu is open. `chosen` is false while `label` is only a prompt.
 fn dropdown_chip(
     id: &'static str,
     label: &str,
+    chosen: bool,
     glyph: &'static str,
     open: bool,
     theme: Theme,
@@ -15993,6 +16026,7 @@ fn dropdown_chip(
     ChipButton::new(id, ChipStyle::Select)
         .icon(glyph)
         .label(label.to_string())
+        .placeholder(!chosen)
         .label_max_w(px(180.))
         .open(open)
         .on_click(&theme, listener)
@@ -18455,6 +18489,36 @@ mod tests {
                 assert!(panel.pr_comment_drafts.is_empty());
             })
         });
+    }
+
+    struct TemplateChipProbe(Entity<GitPanel>);
+
+    impl Render for TemplateChipProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = *theme::get(cx);
+            div().size_full().flex().items_start().child(self.0.update(cx, |panel, cx| {
+                panel.template_selector(theme, DraftForm::Issue, "template-probe", cx)
+            }))
+        }
+    }
+
+    /// The press on the chip dismisses the open menu as an outside press; the
+    /// click that ends it must not open the menu again.
+    #[gpui::test]
+    fn the_template_chip_closes_the_menu_it_opened(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit)));
+        let panel = cx.update(|cx| cx.new(GitPanel::new));
+        let (_, cx) = cx.add_window_view({
+            let panel = panel.clone();
+            |_, _| TemplateChipProbe(panel)
+        });
+        let chip = gpui::point(px(12.), px(12.));
+        for open in [true, false, true] {
+            cx.simulate_click(chip, gpui::Modifiers::default());
+            cx.run_until_parked();
+            let menu = cx.update(|_, cx| panel.read(cx).template_menu);
+            assert_eq!(menu.is_some(), open);
+        }
     }
 
     /// Outside a repository the page says so and offers `git init`; the

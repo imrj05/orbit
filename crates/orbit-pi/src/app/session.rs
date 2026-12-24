@@ -401,6 +401,7 @@ impl OrbitApp {
         // The composer's own prompt is the only one whose `handled` answer may
         // tear down the working row (see `prompt_in_flight`).
         self.prompt_in_flight = Some(id.clone());
+        self.note_thinking_used();
         self.execution.prompt_id = Some(id);
         // The turn is in flight from here, not from pi's `agent_start`: the
         // composer flips to Stop, the heartbeat polls at 60 Hz, and every
@@ -1724,8 +1725,7 @@ impl OrbitApp {
         // clearing the id keeps a mode chosen on the New Task page pending
         // instead of writing it to the session we just parked.
         self.session_id = None;
-        self.workflow_pending = None;
-        self.workflow_mode = WorkflowMode::default();
+        self.forget_session_modes();
         self.remote = None;
         self.supervised_run = None;
     }
@@ -1892,6 +1892,7 @@ impl OrbitApp {
         // worktree read against that session's checkpoints, and the
         // changed-files card listed its files.
         self.session_id = None;
+        self.forget_session_modes();
         self.push_turn_records(cx);
         // The queue belongs to the session we just left; the target's state
         // re-establishes it from `get_state`/`queue_update`.
@@ -3588,11 +3589,6 @@ impl OrbitApp {
         cx: &Context<Self>,
     ) -> AnyElement {
         let open = self.quota_hidden_open;
-        let chevron = if open {
-            "icons/chevron-down.svg"
-        } else {
-            "icons/chevron-right.svg"
-        };
         let mut group = div()
             .debug_selector(|| "quota-hidden".to_string())
             .w_full()
@@ -3613,7 +3609,13 @@ impl OrbitApp {
                     .rounded(Radius::Medium.px(&theme))
                     .lift(&theme, Lift::state(&theme))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::on_quota_hidden_toggle))
-                    .child(icon(chevron, IconSize::XSmall.px(&theme), theme.text_muted))
+                    .child(crate::ui::icon::disclosure_chevron(
+                        "quota-hidden-caret",
+                        open,
+                        IconSize::XSmall.px(&theme),
+                        theme.text_muted,
+                        &theme,
+                    ))
                     .child(
                         div()
                             .flex_1()

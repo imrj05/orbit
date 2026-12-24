@@ -7,7 +7,7 @@
 //! file's status) may pass that ink through [`Badge::tinted`].
 
 use gpui::{
-    div, AnyElement, App, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    div, prelude::FluentBuilder as _, AnyElement, App, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Role, SharedString,
     StatefulInteractiveElement, Styled, Window,
 };
@@ -185,6 +185,8 @@ pub(crate) struct ChipButton {
     label_tip: Option<SharedString>,
     applied: bool,
     subdued: bool,
+    placeholder: bool,
+    min_w: Option<Pixels>,
 }
 
 /// What a chip that is not a trigger reports.
@@ -194,6 +196,8 @@ enum ChipMark {
     Choice(bool),
     /// An independent on/off: `true` is on, and a check says so.
     Toggle(bool),
+    /// An independent on/off whose own glyph says which: no check, no fill.
+    Glyph(bool),
 }
 
 impl ChipMark {
@@ -225,6 +229,8 @@ impl ChipButton {
             label_tip: None,
             applied: false,
             subdued: false,
+            placeholder: false,
+            min_w: None,
         }
     }
 
@@ -233,6 +239,21 @@ impl ChipButton {
     /// neighbour, not a second control. Open and lit still take primary ink.
     pub(crate) fn subdued(mut self) -> Self {
         self.subdued = true;
+        self
+    }
+
+    /// Nothing is chosen yet: the label is a prompt ("Choose base") or the
+    /// default the control follows, in a field's placeholder ink. It keeps that
+    /// ink while open and under the pointer, until a choice replaces it.
+    pub(crate) fn placeholder(mut self, placeholder: bool) -> Self {
+        self.placeholder = placeholder;
+        self
+    }
+
+    /// At least this wide, with the label at the start and the caret at the end,
+    /// so a column of selects shares both edges.
+    pub(crate) fn min_w(mut self, width: Pixels) -> Self {
+        self.min_w = Some(width);
         self
     }
 
@@ -269,6 +290,15 @@ impl ChipButton {
         self
     }
 
+    /// Make the chip an on/off toggle whose **glyph** carries the state: the
+    /// caller swaps an outline for its filled form, as a favorite's star does.
+    /// The shape differs, not the color alone. No caret, check or fill.
+    pub(crate) fn glyph_toggle(mut self, on: bool) -> Self {
+        self.mark = Some(ChipMark::Glyph(on));
+        self.caret = false;
+        self
+    }
+
     /// Whether the chip shows the held "on" treatment (open trigger,
     /// selected choice or checked toggle).
     fn lit(&self) -> bool {
@@ -276,9 +306,9 @@ impl ChipButton {
     }
 
     /// A trigger whose filter is **in force** (a label picked, a scope
-    /// narrowed): the control edge and primary ink, with the caret and the
-    /// ordinary hover kept — it still opens its picker. Unlike
-    /// [`Self::selected`] it says nothing about the fill, so `open` still reads.
+    /// narrowed): primary ink, with the caret kept — it still opens its picker,
+    /// and only `open` turns the caret. A select takes the control edge; a
+    /// toolbar picker has no edge, so it holds the selected wash instead.
     pub(crate) fn applied(mut self, applied: bool) -> Self {
         self.applied = applied;
         self
@@ -366,9 +396,12 @@ impl ChipButton {
         self
     }
 
-    /// The label's ink at rest; every state above rest is primary.
+    /// The label's ink at rest; every state above rest is primary, except a
+    /// placeholder, which holds its own.
     fn rest_ink(&self, theme: &Theme) -> Hsla {
-        if self.lit() || self.style == ChipStyle::Select {
+        if self.placeholder {
+            theme.text_muted
+        } else if self.lit() || self.style == ChipStyle::Select {
             theme.text_primary
         } else if self.subdued {
             theme.text_muted
@@ -382,7 +415,7 @@ impl ChipButton {
         let marked = self.mark.is_some_and(ChipMark::on);
         match self.style {
             _ if marked => Some(theme.selected_wash()),
-            ChipStyle::Picker => self.open.then(|| theme.selected_wash()),
+            ChipStyle::Picker => (self.open || self.applied).then(|| theme.selected_wash()),
             ChipStyle::Select if self.open => Some(theme.control_pressed()),
             ChipStyle::Select => Some(theme.control()),
         }
@@ -418,6 +451,9 @@ impl ChipButton {
         if let Some(max_w) = self.max_w {
             el = el.max_w(max_w);
         }
+        if let Some(min_w) = self.min_w {
+            el = el.min_w(min_w);
+        }
         if let Some(selector) = self.selector.clone() {
             el = el.debug_selector(move || selector.to_string());
         }
@@ -428,7 +464,7 @@ impl ChipButton {
         };
         el = match self.mark {
             Some(ChipMark::Choice(on)) => el.role(Role::RadioButton).aria_toggled(toggled(on)),
-            Some(ChipMark::Toggle(on)) => el.role(Role::CheckBox).aria_toggled(toggled(on)),
+            Some(ChipMark::Toggle(on) | ChipMark::Glyph(on)) => el.role(Role::CheckBox).aria_toggled(toggled(on)),
             // A trigger says whether its menu is open.
             None => el.aria_expanded(self.open),
         };
@@ -447,7 +483,8 @@ impl ChipButton {
         });
         let picker = self.style == ChipStyle::Picker;
         let icon_ink = theme.text_secondary;
-        let caret_ink = theme.text_muted;
+        let caret_ink = if picker { theme.text_muted } else { theme.text_secondary };
+        let spread = self.min_w.is_some();
         let caret_id = SharedString::from(format!("{}-caret-turn", self.id));
         let leading = self.leading.or_else(|| {
             self.icon.map(|path| {
@@ -460,7 +497,9 @@ impl ChipButton {
                 // A chip is one line. Without this a CJK label, which may
                 // break between any two characters, has a one-glyph
                 // min-content width and folds when its row is tight.
-                let mut text = div().whitespace_nowrap();
+                let mut text = div()
+                    .whitespace_nowrap()
+                    .when(spread, |text| text.flex_grow_1());
                 if self.mono {
                     text = text
                         .font_family(crate::theme::code_font_family())
@@ -490,7 +529,7 @@ impl ChipButton {
                 } else {
                     icon(
                         "icons/chevrons-up-down.svg",
-                        IconSize::Indicator.px(theme),
+                        IconSize::XSmall.px(theme),
                         caret_ink,
                     )
                     .into_any_element()
@@ -503,16 +542,22 @@ impl ChipButton {
         let rest = self.rest_fill(theme);
         let hover = if self.disabled {
             Hover::none()
-        } else if self.open || self.mark.is_some_and(ChipMark::on) {
-            // An open trigger, a selected choice or a checked toggle holds its
-            // fill under the pointer.
+        } else if self.open
+            || self.mark.is_some_and(ChipMark::on)
+            || (self.applied && self.style == ChipStyle::Picker)
+        {
+            // An open trigger, a selected choice, a checked toggle or a
+            // toolbar filter in force holds its fill under the pointer.
             Hover::over(rest, rest.unwrap_or_else(|| theme.selected_wash()))
         } else {
             let over = match self.style {
                 ChipStyle::Picker => theme.hover_wash(),
                 ChipStyle::Select => theme.control_hover(),
             };
-            Hover::over(rest, over).with_ink(self.rest_ink(theme), theme.text_primary)
+            Hover::over(rest, over).with_ink(
+                self.rest_ink(theme),
+                if self.placeholder { theme.text_muted } else { theme.text_primary },
+            )
         };
         let el = self.content(el, theme);
         crate::motion::hover(el, name, theme, hover)
@@ -791,6 +836,34 @@ mod tests {
             for off in [select().selected(false), select().checked(false)] {
                 assert_eq!(fill_and_edge(off, &theme), rest, "{id:?}");
             }
+        }
+    }
+
+    /// An unset select reads like an empty field, open or not; a chosen value
+    /// takes body ink.
+    #[test]
+    fn an_unset_select_wears_placeholder_ink() {
+        for id in ThemeId::ALL {
+            let theme = Theme::for_id(id);
+            assert_eq!(select().rest_ink(&theme), theme.text_primary, "{id:?}");
+            for unset in [select().placeholder(true), select().placeholder(true).open(true)] {
+                assert_eq!(unset.rest_ink(&theme), theme.text_muted, "{id:?}");
+            }
+        }
+    }
+
+    /// A toolbar filter in force keeps its wash and says nothing about its
+    /// menu: the caret and the expanded state follow `open` alone.
+    #[test]
+    fn an_applied_picker_is_washed_but_not_open() {
+        for id in ThemeId::ALL {
+            let theme = Theme::for_id(id);
+            let picker = || ChipButton::new("c", ChipStyle::Picker);
+            assert_eq!(picker().rest_fill(&theme), None, "{id:?}");
+            let applied = picker().applied(true);
+            assert_eq!(applied.rest_fill(&theme), Some(theme.selected_wash()), "{id:?}");
+            assert_eq!(applied.rest_ink(&theme), theme.text_primary, "{id:?}");
+            assert!(applied.caret && !applied.open);
         }
     }
 

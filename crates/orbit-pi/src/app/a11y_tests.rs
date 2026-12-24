@@ -83,9 +83,14 @@ impl Tree {
     }
 }
 
+/// The app at rest: these tests read and point at a settled window. A panel
+/// that is still sliding open takes the pointer only where it has been
+/// revealed, so with motion on, what a test hits depends on how fast it runs.
 fn app(cx: &mut gpui::TestAppContext) -> (Entity<OrbitApp>, &mut VisualTestContext) {
     cx.update(|cx| {
-        cx.set_global(Theme::for_id(ThemeId::Orbit));
+        let mut theme = Theme::for_id(ThemeId::Orbit);
+        theme.ui.motion = crate::theme::MotionPreference::Reduced;
+        cx.set_global(theme);
         cx.set_global(crate::theme::AppearancePrefs::default());
         crate::bind_keys(cx);
     });

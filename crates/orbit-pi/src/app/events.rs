@@ -99,6 +99,8 @@ impl OrbitApp {
         // the active session's and every parked one's.
         #[cfg(target_os = "macos")]
         self.tick_computer_use(cx);
+        // The Fast switch follows its file, which others can write too.
+        self.tick_fast_mode(cx);
         // A workspace trusted mid-run reloads project resources only once
         // the current run has settled.
         self.tick_project_trust(cx);
@@ -1128,6 +1130,9 @@ impl OrbitApp {
         refresh_sessions: &mut bool,
         cx: &mut Context<Self>,
     ) {
+        // Only the latest switch's own answers move it on: after a quick second
+        // one, the first answer is for a model that is on its way out.
+        let switch = self.model_switch.take_if(|switch| switch.awaiting == id);
         // An earlier session's state or history must not refill the blank page.
         if self.new_task_request.is_some()
             && matches!(
@@ -1311,7 +1316,16 @@ impl OrbitApp {
                 // overridden by the configured thinking level.
                 "set_model" => {
                     self.default_model_armed = false;
-                    self.send(CommandBody::GetState, "get_state");
+                    let state = self.send_tracked(CommandBody::GetState, "get_state");
+                    if switch.is_some() {
+                        // It stays on the model it was on.
+                        let to = (self.model_provider.clone(), self.model_id.clone());
+                        self.model_switch = state.map(|awaiting| ModelSwitch {
+                            awaiting,
+                            to,
+                            level: None,
+                        });
+                    }
                 }
                 // These changed local UI optimistically; re-read pi's state.
                 "set_thinking_level"
@@ -1331,7 +1345,21 @@ impl OrbitApp {
         // data-required branch below.
         match command {
             "set_model" => {
-                self.send(CommandBody::GetState, "get_state");
+                let (to, level) = switch.map(|switch| (switch.to, switch.level)).unzip();
+                if let Some(level) = level.flatten() {
+                    self.send(
+                        CommandBody::SetThinkingLevel { level },
+                        "set_thinking_level",
+                    );
+                }
+                let state = self.send_tracked(CommandBody::GetState, "get_state");
+                if let Some(to) = to {
+                    self.model_switch = state.map(|awaiting| ModelSwitch {
+                        awaiting,
+                        to,
+                        level: None,
+                    });
+                }
                 self.send(
                     CommandBody::GetAvailableThinkingLevels,
                     "get_available_thinking_levels",
@@ -1345,6 +1373,14 @@ impl OrbitApp {
                 return;
             }
             "set_thinking_level" | "cycle_thinking_level" => {
+                // A cycle picks a level too, and only pi knows which.
+                if let Some(level) = data
+                    .as_ref()
+                    .and_then(|data| data.get("level"))
+                    .and_then(Value::as_str)
+                {
+                    self.note_thinking_picked(level);
+                }
                 self.send(CommandBody::GetState, "get_state");
                 return;
             }

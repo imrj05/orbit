@@ -71,6 +71,7 @@ mod dialog;
 mod diff_view;
 mod explorer;
 mod export_prefs;
+mod fast_mode;
 mod favorites;
 mod gh;
 mod gh_templates;
@@ -87,6 +88,8 @@ mod http;
 mod i18n;
 mod issue_message;
 mod layout;
+mod last_thinking;
+mod small_store;
 mod main_window;
 mod menubar;
 mod mcp;
@@ -119,6 +122,8 @@ mod quota;
 mod quota_hidden;
 mod quota_alerts;
 mod recent_models;
+mod recommended_models;
+mod recommended_thinking;
 mod remote_machine;
 mod remote_ports;
 mod transfer;
@@ -148,6 +153,7 @@ mod subagent_file;
 mod subagents;
 mod terminal;
 mod theme;
+mod thinking_defaults;
 mod toast;
 mod transcript;
 mod transcript_view;
@@ -272,7 +278,8 @@ actions!(
         PickerCancel,
         PickerConfirm,
         PickerSelectNext,
-        PickerSelectPrev
+        PickerSelectPrev,
+        PickerRemoveRecent
     ]
 );
 // New-task folder chip: native button activation while its focus handle owns
@@ -649,6 +656,10 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", PickerConfirm, Some("Picker")),
         KeyBinding::new("up", PickerSelectPrev, Some("Picker")),
         KeyBinding::new("down", PickerSelectNext, Some("Picker")),
+        // The key browsers forget a suggestion with, and Backspace for Mac
+        // keyboards without a Delete key.
+        KeyBinding::new("shift-delete", PickerRemoveRecent, Some("Picker")),
+        KeyBinding::new("shift-backspace", PickerRemoveRecent, Some("Picker")),
         // New-task folder trigger — Enter and Space open its picker while the
         // chip, rather than the composer, owns focus.
         KeyBinding::new("enter", OpenWorkspacePicker, Some("NewTaskFolder")),

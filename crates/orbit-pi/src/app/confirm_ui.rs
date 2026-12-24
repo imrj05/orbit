@@ -653,7 +653,7 @@ impl OrbitApp {
                 self.delete_workspace_files(cwd, label, cx)
             }
             PendingConfirm::UnstarOrbit => self.set_repo_star(false, cx),
-            PendingConfirm::RunSessionRetention => self.run_session_retention(cx),
+            PendingConfirm::RunSessionRetention => self.clean_up_sessions_now(cx),
             PendingConfirm::RemoveProvider { id, .. } => self.provider_remove(id, cx),
             PendingConfirm::RemovePlugin {
                 source, project, ..

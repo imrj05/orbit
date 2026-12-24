@@ -19,7 +19,7 @@ use gpui::{
 
 use crate::motion::{Lift, LiftExt};
 use crate::composer::ComposerInput;
-use crate::theme::tokens::{list_item, modal, ButtonSize, DynamicSpacing, TextSize};
+use crate::theme::tokens::{list_item, modal, popover, ButtonSize, DynamicSpacing, TextSize};
 use crate::theme::{self, Theme};
 use crate::ui::button::{Button, ButtonVariant, IconButton};
 use crate::ui::choice::{split_recommended, ChoiceMark, ChoiceRow};
@@ -670,7 +670,7 @@ impl Dialog {
                     .min_h(px(OPTION_H))
                     .px(modal::header_padding_x(&theme) - list_item::inset(&theme))
                     .py(px(9.))
-                    .rounded(list_item::RADIUS.px(&theme))
+                    .rounded(popover::entry_radius(&theme))
                     .border_1()
                     .border_color(gpui::transparent_black())
                     .cursor_pointer()

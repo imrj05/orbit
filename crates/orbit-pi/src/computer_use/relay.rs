@@ -77,9 +77,12 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
         return Err(ErrorCode::Internal.into());
     }
     let view_only = request.params.get("maxLevel").and_then(Value::as_str) == Some("view");
-    // Before resolving: with app control off the helper refuses every app,
-    // and the model should hear why, not a bare `blocked`.
-    app_control_on(shared)?;
+    // Before resolving: with app control off the helper refuses every app.
+    // The person can turn it on from the chat; if they do not, the model
+    // hears why, not a bare `blocked`.
+    if let Err(off) = app_control_on(shared) {
+        ask_for_app_control(shared, conn, request, off)?;
+    }
 
     let cancelled = || shared.lock().resolve_cancelled(&request.id);
     let mut apps: Vec<AppIdentity> = Vec::new();
@@ -164,23 +167,7 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
             apps: apps.clone(),
         });
     }
-    let answer = match rx.recv_timeout(ACCESS_TIMEOUT) {
-        Ok(answer) => answer,
-        Err(_) => {
-            let mut st = shared.lock();
-            if st.access.remove(&request.id).is_some() {
-                shared.emit(HostEvent::AccessWithdrawn {
-                    request: request.id.clone(),
-                });
-                Answer::Denied
-            } else {
-                // Answered in the instant the wait gave up: take the answer.
-                drop(st);
-                rx.try_recv().unwrap_or(Answer::Denied)
-            }
-        }
-    };
-    match answer {
+    match wait_for_card(shared, &request.id, &rx).unwrap_or(Answer::Denied) {
         Answer::Granted { granted, in_use } => {
             let granted: Vec<Value> = granted
                 .iter()
@@ -204,6 +191,73 @@ fn request_access(shared: &Arc<Shared>, conn: u64, request: &RelayRequest) -> Ou
         }
         Answer::Cancelled => Err(ErrorCode::Cancelled.into()),
         Answer::Withdrawn(why) => Err(Failure::with(ErrorCode::Cancelled, why)),
+    }
+}
+
+/// Waits for the card `id` raised. `None` when no one answered in time; the
+/// card is withdrawn then.
+fn wait_for_card(shared: &Shared, id: &str, rx: &mpsc::Receiver<Answer>) -> Option<Answer> {
+    if let Ok(answer) = rx.recv_timeout(ACCESS_TIMEOUT) {
+        return Some(answer);
+    }
+    let mut st = shared.lock();
+    if st.access.remove(id).is_some() {
+        shared.emit(HostEvent::AccessWithdrawn {
+            request: id.to_owned(),
+        });
+        return None;
+    }
+    // Answered in the instant the wait gave up: take the answer.
+    drop(st);
+    rx.try_recv().ok()
+}
+
+/// App control is off: ask the person, on a card, to turn it on, and go on
+/// once it is (`Ok`). Only the person's press changes the setting, and each
+/// app still gets its own card after it. A no holds for the rest of the chat,
+/// so the agent cannot keep asking.
+fn ask_for_app_control(
+    shared: &Arc<Shared>,
+    conn: u64,
+    request: &RelayRequest,
+    off: Failure,
+) -> Result<(), Failure> {
+    let declined = || Failure::with(ErrorCode::Blocked, wire::APP_CONTROL_DECLINED);
+    let (tx, rx) = mpsc::channel();
+    {
+        let mut st = shared.lock();
+        if st.app_control_declined {
+            return Err(declined());
+        }
+        if !st.relay_is(conn) || st.resolve_cancelled(&request.id) {
+            return Err(ErrorCode::Cancelled.into());
+        }
+        if st.access.contains_key(&request.id) {
+            return Err(ErrorCode::Internal.into());
+        }
+        st.access.insert(
+            request.id.clone(),
+            PendingAccess {
+                apps: Vec::new(),
+                answer: tx,
+            },
+        );
+        shared.emit(HostEvent::AppControlRequested {
+            request: request.id.clone(),
+        });
+    }
+    match wait_for_card(shared, &request.id, &rx) {
+        // The setting was written, or could not be: read what it is now.
+        Some(Answer::Granted { .. }) => app_control_on(shared),
+        Some(Answer::Denied) => {
+            let mut st = shared.lock();
+            // Not for a chat that has since taken this one's place.
+            st.app_control_declined |= st.relay_is(conn);
+            Err(declined())
+        }
+        Some(Answer::Cancelled) => Err(ErrorCode::Cancelled.into()),
+        Some(Answer::Withdrawn(why)) => Err(Failure::with(ErrorCode::Cancelled, why)),
+        None => Err(off),
     }
 }
 
@@ -348,6 +402,8 @@ pub(super) struct Target {
     pub shot: Option<Shot>,
     /// (generation, id) from an `app_ax_find` handle `"<generation>:<id>"`.
     pub element: Option<(u64, u64)>,
+    /// Where that element was found, as a fraction of its window.
+    pub element_at: Option<[f32; 2]>,
 }
 
 impl Target {
@@ -430,6 +486,7 @@ pub(super) fn act_then(
             window,
             shot,
             element,
+            element_at: element.and_then(|key| st.element_points.get(&key).copied()),
         }
     };
     let mut cmd = build(&grant, &target)?;
@@ -438,6 +495,7 @@ pub(super) fn act_then(
     }
     cmd["pid"] = json!(grant.pid);
     cmd["bundle"] = Value::from(grant.bundle.clone());
+    let _acting = preview::begin(shared, request, &grant, &target);
     let result =
         shared.helper_call_full(Some(&request.id), Some(Guard::Act(&grant, action)), cmd)?;
     let mut st = shared.lock();

@@ -8,6 +8,7 @@
 //! never strands an entry.
 
 use std::path::PathBuf;
+#[cfg(not(test))]
 use std::sync::RwLock;
 
 use serde_json::{json, Value};
@@ -23,6 +24,7 @@ pub struct Recents {
 }
 
 impl Recents {
+    #[cfg(not(test))]
     fn load() -> Self {
         let Ok(raw) = std::fs::read_to_string(persist_path()) else {
             return Self::default();
@@ -48,16 +50,15 @@ impl Recents {
     }
 
     fn persist(&self) {
-        let path = persist_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let models: Vec<Value> = self
             .entries
             .iter()
             .map(|(provider, id)| json!({ "provider": provider, "id": id }))
             .collect();
-        let _ = std::fs::write(path, json!({ "models": models }).to_string());
+        let body = json!({ "models": models }).to_string();
+        crate::small_store::run(move || {
+            let _ = crate::subagent_file::write_atomic(&persist_path(), body.as_bytes());
+        });
     }
 
     pub fn contains(&self, provider: &str, id: &str) -> bool {
@@ -75,10 +76,14 @@ impl Recents {
 
     /// Move a model to the front (inserting it if new) and cap the list.
     pub fn touch(&mut self, provider: &str, id: &str) {
-        self.entries.retain(|(p, i)| !(p == provider && i == id));
+        self.remove(provider, id);
         self.entries
             .insert(0, (provider.to_string(), id.to_string()));
         self.entries.truncate(MAX_RECENTS);
+    }
+
+    pub fn remove(&mut self, provider: &str, id: &str) {
+        self.entries.retain(|(p, i)| !(p == provider && i == id));
     }
 
     #[cfg(test)]
@@ -99,11 +104,22 @@ fn persist_path() -> PathBuf {
 }
 
 /// Lazily-loaded global store. Reads and writes lock briefly; the list is tiny.
+#[cfg(not(test))]
 static STORE: RwLock<Option<Recents>> = RwLock::new(None);
 
+#[cfg(not(test))]
 fn with_store<R>(f: impl FnOnce(&mut Recents) -> R) -> R {
     let mut guard = STORE.write().unwrap();
     f(guard.get_or_insert_with(Recents::load))
+}
+
+/// Every test starts with no recents, whatever the others pick.
+#[cfg(test)]
+fn with_store<R>(f: impl FnOnce(&mut Recents) -> R) -> R {
+    thread_local! {
+        static STORE: std::cell::RefCell<Recents> = std::cell::RefCell::default();
+    }
+    STORE.with_borrow_mut(f)
 }
 
 /// A snapshot of the current recents for rendering.
@@ -120,6 +136,14 @@ pub fn record(provider: &str, id: &str) {
         if *store != before {
             store.persist();
         }
+    });
+}
+
+/// Take a model off the list. Picking it again puts it back.
+pub fn remove(provider: &str, id: &str) {
+    with_store(|store| {
+        store.remove(provider, id);
+        store.persist();
     });
 }
 
@@ -153,6 +177,16 @@ mod tests {
         // Newest first, oldest evicted.
         assert_eq!(recents.entries()[0].1, format!("m{}", MAX_RECENTS + 2));
         assert!(!recents.contains("p", "m0"));
+    }
+
+    #[test]
+    fn remove_takes_out_one_model_and_keeps_the_order() {
+        let mut recents =
+            Recents::from_pairs(&[("openai", "a"), ("anthropic", "a"), ("openai", "b")]);
+        recents.remove("anthropic", "a");
+        assert_eq!(recents, Recents::from_pairs(&[("openai", "a"), ("openai", "b")]));
+        recents.remove("openai", "missing");
+        assert_eq!(recents.entries().len(), 2);
     }
 
     #[test]

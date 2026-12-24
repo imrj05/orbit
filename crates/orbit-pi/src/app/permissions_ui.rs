@@ -38,6 +38,9 @@ pub(super) enum ComputerChange {
     Blocked(&'static str, bool),
     /// An autonomous capability (`computer_permissions::CAPS`) on or off.
     Autonomous(&'static str, bool),
+    /// The chat's card: App control on, and computer use with it if that is
+    /// off too.
+    AppControlOn,
 }
 
 /// What a Settings change turns off. Each flag ends that capability's grants
@@ -258,6 +261,9 @@ impl OrbitApp {
         cx: &mut Context<Self>,
     ) {
         if self.computer_permissions_busy || !self.can_manage_computer_use() {
+            // A chat is waiting on this one: do it when the current write is
+            // done, rather than drop it like a repeated press in Settings.
+            self.app_control_wanted |= change == ComputerChange::AppControlOn;
             return;
         }
         // Turning a capability off ends it now in every session that holds
@@ -278,10 +284,18 @@ impl OrbitApp {
             return;
         }
         let helper = self.extensions.computer_use_helper().map(Path::to_owned);
-        if matches!(change, ComputerChange::Enabled(true)) && helper.is_none() {
+        let turns_on = matches!(
+            change,
+            ComputerChange::Enabled(true) | ComputerChange::AppControlOn
+        );
+        if turns_on && helper.is_none() {
+            #[cfg(target_os = "macos")]
+            if change == ComputerChange::AppControlOn {
+                self.app_control_changed();
+            }
             return;
         }
-        if matches!(change, ComputerChange::Enabled(_)) {
+        if turns_on || matches!(change, ComputerChange::Enabled(_)) {
             self.computer_grants.invalidate();
         }
         self.computer_permissions_busy = true;
@@ -300,11 +314,14 @@ impl OrbitApp {
                                 policy.set_autonomous(cap, on)?
                             }
                             ComputerChange::Enabled(false) => policy.set_enabled(false)?,
-                            ComputerChange::Enabled(true) => {
+                            ComputerChange::Enabled(true) | ComputerChange::AppControlOn => {
                                 // Older helpers only support the four operations. Never opt in
                                 // until a real, nonprompting status report proves compatibility.
                                 probe = helper.as_deref().map(DevicePermissions::check);
                                 if matches!(probe, Some(Ok(_))) {
+                                    if change == ComputerChange::AppControlOn {
+                                        policy.set_autonomous("app", true)?;
+                                    }
                                     policy.set_enabled(true)?;
                                 }
                             }
@@ -336,15 +353,32 @@ impl OrbitApp {
     ) {
         let enabled = policy.as_ref().is_ok_and(ComputerPermissions::enabled);
         let request =
-            matches!(change, ComputerChange::Enabled(true)) && matches!(probe, Some(Ok(_))) && enabled;
+            matches!(change, ComputerChange::Enabled(true) | ComputerChange::AppControlOn)
+                && matches!(probe, Some(Ok(_)))
+                && enabled;
         if probe.is_some() {
             self.computer_grants.report = probe;
         } else if matches!(change, ComputerChange::Reload) && !enabled {
             self.computer_grants.invalidate();
         }
         let saved = policy.is_ok();
+        let app_control = policy
+            .as_ref()
+            .is_ok_and(|policy| policy.enabled() && policy.autonomous_enabled("app"));
         self.computer_permissions = Some(policy);
         self.computer_permissions_busy = false;
+        // A chat's card asked for this, or the person turned it on in
+        // Settings while the card was open.
+        if change == ComputerChange::AppControlOn && !app_control {
+            self.toast_error(tr!("computer_use.app_control_failed"));
+        }
+        #[cfg(target_os = "macos")]
+        if app_control || change == ComputerChange::AppControlOn {
+            self.app_control_changed();
+        }
+        if std::mem::take(&mut self.app_control_wanted) {
+            self.update_computer_permissions(ComputerChange::AppControlOn, cx);
+        }
         if saved {
             if let Some(off) = CapabilitiesOff::of(change) {
                 self.end_computer_capabilities(off);

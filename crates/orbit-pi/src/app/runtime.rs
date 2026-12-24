@@ -190,6 +190,7 @@ impl OrbitApp {
         self.tree_moves = false;
         self.tree_fetch_id = None;
         self.tree_move = None;
+        self.model_switch = None;
         self.html_exports.clear();
         self.runtime = RuntimeStatus {
             started_at: Some(Instant::now()),
@@ -320,6 +321,13 @@ impl OrbitApp {
                 }
                 None => self.workflow_mode = crate::workflow::load_for(&id),
             }
+            self.fast_mode = std::mem::take(&mut self.fast_pending);
+            if self.fast_mode {
+                self.save_fast_mode(&id, true);
+            } else {
+                self.fast_known = false;
+                self.read_fast_mode();
+            }
             // A different session is a different pushed-default record.
             self.default_model_pushed = DefaultModelPushed::default();
         }
@@ -353,9 +361,32 @@ impl OrbitApp {
     }
 
     /// The resolved default as `(provider, id)`.
-    fn resolve_default_model(&self) -> Option<(String, String)> {
+    pub(super) fn resolve_default_model(&self) -> Option<(String, String)> {
         self.default_model_entry()
             .map(|model| (model.provider.clone(), model.id.clone()))
+    }
+
+    /// What decides the level each model starts at, for the thinking picker's
+    /// *Default* label. Reads pi's settings files, so call it when the picker
+    /// opens, never per frame.
+    pub(super) fn thinking_defaults(&self) -> crate::thinking_defaults::ThinkingDefaults {
+        use crate::thinking_defaults::ThinkingDefaults;
+        let orbit = self
+            .resolve_default_model()
+            .zip(self.session_default.thinking.clone())
+            .map(|((provider, id), level)| (provider, id, level));
+        if self.remote.is_some() {
+            return ThinkingDefaults::orbit_only(orbit);
+        }
+        let project = self
+            .current_workspace
+            .as_deref()
+            .filter(|project| self.project_trust_for(project).is_trusted());
+        ThinkingDefaults::read(
+            orbit,
+            &crate::pi_install::agent_dir(),
+            project,
+        )
     }
 
     /// Push the default model to the live session. One-shot: armed by a

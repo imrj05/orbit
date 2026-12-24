@@ -10,7 +10,7 @@ use gpui::{div, ParentElement, SharedString, Styled};
 
 use crate::theme::{
     self,
-    tokens::{self, context_menu, list, list_item, StyledExt},
+    tokens::{self, context_menu, list, list_item, popover, StyledExt},
     Theme,
 };
 
@@ -29,14 +29,15 @@ pub(crate) fn context_menu_surface<E: Styled + ParentElement>(el: E, theme: &The
 }
 
 /// One context-menu entry, laid out like Zed's inset `ListItem`: Base04
-/// outside, Base06 inside, 6px corners, one Comfortable line tall, and the
+/// outside, Base06 inside, corners concentric with the menu's
+/// ([`popover::entry_radius`]), one Comfortable line tall, and the
 /// entry label's `gap_1p5` between icon and label. Callers add the id,
 /// colors, hover, and click handling; icons take `context_menu::ICON`.
 pub(crate) fn context_menu_entry<E: Styled>(el: E, theme: &Theme) -> E {
     el.h(context_menu::entry_height(theme))
         .mx(list_item::inset(theme))
         .px(list_item::padding_x(theme))
-        .rounded(list_item::RADIUS.px(theme))
+        .rounded(popover::entry_radius(theme))
         .flex()
         .items_center()
         .gap(context_menu::icon_gap(theme))
@@ -227,9 +228,6 @@ impl MenuCursor {
     }
 }
 
-/// Zed's inset `ListSubHeader`, the section label inside a menu or picker:
-/// a 20px row of Small, muted text, Base02 + `px_2` in from the edges, with
-/// Base04 below.
 /// A [`menu_header`] inside a `popover_picker`. That surface has no vertical
 /// inset of its own (a search row sits flush at its top), so a header that
 /// opens a picker, or follows its search row, carries the list's inset above
@@ -246,6 +244,9 @@ pub(crate) fn menu_section_header(label: impl Into<SharedString>, theme: &Theme)
     menu_header(label, theme).pt(crate::theme::tokens::DynamicSpacing::Base08.px(theme))
 }
 
+/// Zed's inset `ListSubHeader`, the section label inside a menu or picker:
+/// a 20px row of Small, muted text on the rows' content edges, with Base04
+/// below.
 pub(crate) fn menu_header(label: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
     div()
         .w_full()
@@ -297,6 +298,52 @@ mod tests {
             cursor == MenuCursor::default(),
             "equality ignores the cursor"
         );
+    }
+
+    /// Both row builders curve with the menu they sit in: at every density the
+    /// row's corner plus what separates it from the menu's edge is the menu's
+    /// own corner. A tighter row pinches the gap at the corners.
+    #[test]
+    fn menu_rows_run_concentric_with_the_menu() {
+        use crate::theme::tokens::{list_item, BORDER_WIDTH};
+        use gpui::{div, AbsoluteLength, Styled};
+
+        let corner = |mut el: gpui::Div| match el.style().corner_radii.top_left {
+            Some(AbsoluteLength::Pixels(radius)) => radius,
+            other => panic!("no pixel corner: {other:?}"),
+        };
+        for density in [80, 100, 120] {
+            let mut theme = crate::theme::Theme::dark();
+            theme.ui.spacing_density = density;
+            let menu = corner(super::context_menu_surface(div(), &theme));
+            assert_eq!(menu, corner(crate::ui::popover::picker_surface(div(), &theme)));
+            let gap = BORDER_WIDTH + list_item::inset(&theme);
+            for row in [
+                super::context_menu_entry(div(), &theme),
+                crate::ui::row::picker_entry(div(), &theme),
+            ] {
+                let row = corner(row);
+                assert!(
+                    (row + gap - menu).abs() < gpui::px(0.01),
+                    "density {density}: row {row:?} + gap {gap:?} != menu {menu:?}"
+                );
+            }
+        }
+    }
+
+    /// A section title shares its left and right edges with the search field
+    /// above it and the rows below it, whatever the density.
+    #[test]
+    fn a_menu_title_sits_on_the_rows_content_edges() {
+        use crate::theme::tokens::{list, list_item, picker};
+        for density in [80, 100, 120] {
+            let mut theme = crate::theme::Theme::dark();
+            theme.ui.spacing_density = density;
+            let title = list::sub_header_padding_x(&theme) + list::sub_header_inset_x(&theme);
+            let row = list_item::inset(&theme) + list_item::padding_x(&theme);
+            assert_eq!(title, row, "density {density}");
+            assert_eq!(title, picker::search_padding_x(&theme), "density {density}");
+        }
     }
 
     #[test]

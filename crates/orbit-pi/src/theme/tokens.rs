@@ -456,8 +456,8 @@ pub mod list_item {
         DynamicSpacing::Base06.px(theme)
     }
 
-    /// `.rounded()` / `.outlined()` / inset items — the same corner as a
-    /// sidebar destination.
+    /// `.rounded()` / `.outlined()` items — the same corner as a sidebar
+    /// destination. A row inside a menu takes [`popover::entry_radius`].
     pub const RADIUS: Radius = Radius::Medium;
 }
 
@@ -498,14 +498,16 @@ pub mod list {
         theme.rems(1.25)
     }
 
-    /// A `ListSubHeader`'s outer horizontal padding.
+    /// A `ListSubHeader`'s outer horizontal padding: the inset of the rows
+    /// under it, so a title and its trailing count sit on the rows' own
+    /// content edges at every density.
     pub fn sub_header_padding_x(theme: &Theme) -> Pixels {
-        DynamicSpacing::Base02.px(theme)
+        list_item::inset(theme)
     }
 
-    /// An inset `ListSubHeader`'s inner horizontal padding (`px_2`).
+    /// An inset `ListSubHeader`'s inner horizontal padding: the rows' own.
     pub fn sub_header_inset_x(theme: &Theme) -> Pixels {
-        theme.rems(0.5)
+        list_item::padding_x(theme)
     }
 
     /// Below a `ListSubHeader`.
@@ -608,6 +610,19 @@ pub mod popover {
     /// Margin kept from the window edges when a menu snaps into view
     /// (`snap_to_window_with_margin`).
     pub const WINDOW_MARGIN: Pixels = px(8.);
+
+    /// A menu's own corner.
+    pub const RADIUS: Radius = Radius::XLarge;
+
+    /// The corner of a row inset in a menu: the menu's, less its border and
+    /// the row's inset, so the first and last rows follow the menu's curve and
+    /// the gap between them stays even around the corner. 11px at the default
+    /// size; it follows density because the inset does, and never drops below
+    /// a list row's own corner.
+    pub fn entry_radius(theme: &Theme) -> Pixels {
+        (RADIUS.px(theme) - BORDER_WIDTH - list_item::inset(theme))
+            .max(list_item::RADIUS.px(theme))
+    }
 }
 
 /// `ContextMenu` metrics.
@@ -1030,7 +1045,7 @@ fn elevated<E: Styled + ParentElement>(
     bordered: bool,
 ) -> E {
     let radius = match index {
-        ElevationIndex::ElevatedSurface => Radius::XLarge.px(theme),
+        ElevationIndex::ElevatedSurface => popover::RADIUS.px(theme),
         ElevationIndex::ModalSurface => modal::radius(theme),
     };
     elevated_with(el, theme, index, radius, bordered)

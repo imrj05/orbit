@@ -22,7 +22,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::host::{CallOn, Capability, ComputerUseHost, Guard, HostEvent, Shared, Shot, State};
-use super::preview::{Acted, ActedKind};
+use super::preview::{self, Acted, ActedKind};
 use super::relay::{numbers, str_param, to_points};
 use super::wire::{self, Failure};
 use super::{ErrorCode, RelayRequest};
@@ -806,6 +806,11 @@ fn screenshot(shared: &Arc<Shared>, request: &RelayRequest) -> Result<Value, Fai
         }
         (active.gen, display)
     };
+    let _acting = preview::acting(
+        shared,
+        dock_step(ActedKind::Screenshot, display, None),
+        None,
+    );
     let mut result = shared.helper_call_full(
         Some(&request.id),
         Some(Guard::Screen { gen, act: false }),
@@ -844,12 +849,16 @@ fn screenshot(shared: &Arc<Shared>, request: &RelayRequest) -> Result<Value, Fai
 /// The dock's report of a full-control step: no app, the display as the
 /// window, the point as a fraction of the shot.
 fn acted(action: ActedKind, display: u64, point: Option<[f32; 2]>) -> HostEvent {
-    HostEvent::Acted(Acted {
+    HostEvent::Acted(dock_step(action, display, point))
+}
+
+fn dock_step(action: ActedKind, display: u64, point: Option<[f32; 2]>) -> Acted {
+    Acted {
         app: String::new(),
         action,
         window: Some(display),
         point,
-    })
+    }
 }
 
 /// The param `key`, unless absent or `null`.
@@ -885,12 +894,12 @@ fn fraction(shot: Option<Shot>, x: f64, y: f64) -> Option<[f32; 2]> {
 /// One full-control action: active and not paused, `build` the helper
 /// command from the current display and its shot, the call (voided if full
 /// control ends meanwhile), then re-checked. A `paused` reply pauses here
-/// too. `report` names the dock's step (and its point), if any.
+/// too. `kind` and `point` (image pixels) are the dock's step.
 fn act(
     shared: &Arc<Shared>,
     request: &RelayRequest,
     build: impl FnOnce(u64, Option<Shot>) -> Result<Value, Failure>,
-    report: Option<(ActedKind, Option<(f64, f64)>)>,
+    (kind, point): (ActedKind, Option<(f64, f64)>),
 ) -> Result<Value, Failure> {
     let (gen, display, shot) = {
         let st = shared.lock();
@@ -905,6 +914,8 @@ fn act(
         )
     };
     let mut cmd = build(display, shot)?;
+    let point = point.and_then(|(x, y)| fraction(shot, x, y));
+    let _acting = preview::acting(shared, dock_step(kind.clone(), display, point), None);
     // One chat per app: the apps other chats hold are never to the helper,
     // in front, under the pointer or holding key focus. Read from the lock
     // map outside `state` (R1). Orbit's own pid rides along: Orbit in front
@@ -929,12 +940,7 @@ fn act(
             // The helper did it: the model is told so even if control ended
             // meanwhile; only the dock's report is skipped then.
             Ok(_) if st.screen.active_mut(gen).is_err() => {}
-            Ok(_) => {
-                if let Some((kind, point)) = report {
-                    let point = point.and_then(|(x, y)| fraction(shot, x, y));
-                    st.outbox.push(acted(kind, display, point));
-                }
-            }
+            Ok(_) => st.outbox.push(acted(kind, display, point)),
         }
     }
     shared.settle();
@@ -982,7 +988,7 @@ fn left_click(shared: &Arc<Shared>, request: &RelayRequest) -> Result<Value, Fai
             cmd["modifiers"] = json!(modifiers);
             Ok(cmd)
         },
-        Some((kind, Some((x, y)))),
+        (kind, Some((x, y))),
     )
 }
 
@@ -996,7 +1002,7 @@ fn type_text(shared: &Arc<Shared>, request: &RelayRequest) -> Result<Value, Fail
         shared,
         request,
         |_, _| Ok(json!({"cmd": "screen_type", "text": text})),
-        Some((ActedKind::Type(text.to_owned()), None)),
+        (ActedKind::Type(text.to_owned()), None),
     )
 }
 
@@ -1017,7 +1023,7 @@ fn key(shared: &Arc<Shared>, request: &RelayRequest) -> Result<Value, Failure> {
         shared,
         request,
         |_, _| Ok(json!({"cmd": "screen_key", "keys": keys, "repeat": repeat})),
-        Some((ActedKind::Key(keys.to_owned()), None)),
+        (ActedKind::Key(keys.to_owned()), None),
     )
 }
 
@@ -1039,11 +1045,11 @@ fn scroll(shared: &Arc<Shared>, request: &RelayRequest) -> Result<Value, Failure
             cmd["dy"] = json!(dy);
             Ok(cmd)
         },
-        Some((ActedKind::Scroll, Some((x, y)))),
+        (ActedKind::Scroll, Some((x, y))),
     )
 }
 
-/// Moves the pointer to image pixels (x, y). The dock does not report it.
+/// Moves the pointer to image pixels (x, y).
 fn mouse_move(shared: &Arc<Shared>, request: &RelayRequest) -> Result<Value, Failure> {
     let params = &request.params;
     let (x, y) = (finite(params.get("x"))?, finite(params.get("y"))?);
@@ -1055,7 +1061,7 @@ fn mouse_move(shared: &Arc<Shared>, request: &RelayRequest) -> Result<Value, Fai
             cmd["cmd"] = json!("screen_move");
             Ok(cmd)
         },
-        None,
+        (ActedKind::Move, Some((x, y))),
     )
 }
 
@@ -1464,6 +1470,7 @@ pub(crate) mod tests {
             vec![
                 (ActedKind::Screenshot, Some(1), None),
                 (ActedKind::Click, Some(1), Some([0.5, 0.5])),
+                (ActedKind::Move, Some(1), Some([0.0, 0.999])),
             ]
         );
     }

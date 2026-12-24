@@ -3,6 +3,8 @@
 Standard controls and tool icons use [Hugeicons Stroke Rounded](https://hugeicons.com/icons/stroke-rounded)
 from `@hugeicons/core-free-icons` 4.5.0, converted to SVG with their 1.5px
 strokes. `star-filled.svg` fills the same star outline for the selected state.
+`key-command.svg`, `key-option.svg`, `key-return.svg` and `key-shift.svg` (keycap
+marks) are Command, Option, Arrow Turn Backward and Arrow Up Big from 4.3.5.
 `task-edit-01.svg` is the separately supplied New Session glyph.
 
 MIT License

@@ -67,6 +67,9 @@ impl OrbitApp {
     }
 
     pub(super) fn toggle_settings_machine_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu_dismissed_at.swallows() {
+            return;
+        }
         self.settings_machine_menu = !self.settings_machine_menu;
         cx.notify();
     }
@@ -225,6 +228,8 @@ impl OrbitApp {
                     theme,
                     this.clone(),
                     "settings-machine",
+                    // The selector ends the page's header row.
+                    crate::ui::popover::DropdownAlign::End,
                     std::rc::Rc::new(|app, pick, cx| app.select_settings_machine(pick, cx)),
                 )
             }));

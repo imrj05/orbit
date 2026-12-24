@@ -21,8 +21,8 @@
 //!   access/workflow menus use (the command palette stacks rows with none);
 //!   grouping is carried by the uppercase section headers alone, never by a
 //!   hairline between every row
-//! - every model row carries a star: an accent star at rest for favorites,
-//!   revealed on hover for the rest, so any model can be pinned
+//! - every model row carries a star: a filled gold star at rest for favorites,
+//!   an outline revealed on hover for the rest, so any model can be pinned
 //! - keyboard highlight uses `overlay_strong`; the current choice keeps the
 //!   `active` fill plus an accent check, so "highlighted" and "chosen" never
 //!   read as the same state
@@ -44,7 +44,7 @@ use std::time::Duration;
 
 use crate::ui::a11y::announcer;
 use crate::motion::{Lift, LiftExt};
-use crate::ui::chip::{ChipButton, ChipStyle};
+use crate::ui::chip::{Badge, ChipButton, ChipStyle};
 use crate::app::ModelEntry;
 use crate::composer::ComposerInput;
 use crate::context_meter::format_tokens;
@@ -56,7 +56,8 @@ use crate::theme::tokens::{
     context_menu, list, picker, popover, ButtonSize, DynamicSpacing, IconSize,
     TextSize,
 };
-use crate::theme::{self, Theme};
+use crate::theme::{self, Theme, Tone};
+use crate::thinking_defaults::ThinkingDefaults;
 use crate::ui::button::IconButton;
 use crate::ui::field::search_field;
 use crate::ui::glyph::{icon_tile, TileLook};
@@ -207,6 +208,11 @@ pub struct ModelSelector {
     /// highlighted row in view via this handle).
     list_scroll: ScrollHandle,
     highlighted: usize,
+    /// The `(provider, id)` new sessions start on, when the catalog has it.
+    default_model: Option<(String, String)>,
+    /// What decides the level a new session on the current model starts at,
+    /// read once when the thinking picker opens.
+    thinking_defaults: ThinkingDefaults,
     /// Catalog index of the active model (stable match key).
     selected_catalog_ix: Option<usize>,
     /// Window coordinates, independent of which row scrolls under the pointer.
@@ -291,6 +297,8 @@ impl ModelSelector {
             current_model_id,
             current_model_provider,
             current_level,
+            default_model: None,
+            thinking_defaults: ThinkingDefaults::default(),
             filter,
             scope: Scope::All,
             scope_scroll: ScrollHandle::new(),
@@ -313,6 +321,48 @@ impl ModelSelector {
     pub(crate) fn with_trigger_top(mut self, top: Rc<Cell<Option<Pixels>>>) -> Self {
         self.trigger_top = top;
         self
+    }
+
+    /// The `(provider, id)` to label **Default**.
+    pub(crate) fn with_default_model(mut self, model: Option<(String, String)>) -> Self {
+        self.default_model = model;
+        self
+    }
+
+    /// What the thinking picker's *Default* label is worked out from.
+    pub(crate) fn with_thinking_defaults(mut self, defaults: ThinkingDefaults) -> Self {
+        self.thinking_defaults = defaults;
+        self
+    }
+
+    /// The labelled levels of the current model.
+    fn level_labels(&self) -> LevelLabels {
+        if self.kind != PickerKind::Thinking {
+            return LevelLabels::default();
+        }
+        LevelLabels {
+            recommended: crate::recommended_thinking::recommended_level(&self.current_model_id),
+            default: self
+                .thinking_defaults
+                .level(
+                    &self.current_model_provider,
+                    &self.current_model_id,
+                    &self.levels,
+                )
+                .map(str::to_owned),
+        }
+    }
+
+    /// Re-label the default; it can resolve only once the catalog arrives.
+    pub(crate) fn set_default_model(
+        &mut self,
+        model: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.default_model != model {
+            self.default_model = model;
+            cx.notify();
+        }
     }
 
     fn resolve_selected_catalog_ix(
@@ -928,6 +978,33 @@ impl ModelSelector {
         self.step(-1, cx);
     }
 
+    /// The keyboard's route to a Recents row's remove button.
+    fn on_remove_recent(
+        &mut self,
+        _: &crate::PickerRemoveRecent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = self.rows(&self.last_filter);
+        let Some(Row::Model { model_ix, .. }) = rows.get(self.highlighted) else {
+            return;
+        };
+        let model = &self.models[*model_ix];
+        if self.shown_recents().contains(&model.provider, &model.id) {
+            self.remove_recent(*model_ix, cx);
+        }
+    }
+
+    /// The recents whose rows can be taken off the list. The Favorites scope
+    /// lists favorites, recent or not.
+    fn shown_recents(&self) -> Recents {
+        if self.scope == Scope::Favorites {
+            Recents::default()
+        } else {
+            crate::recent_models::all()
+        }
+    }
+
     /// The settings chord, while the model picker has focus, opens its
     /// models page instead of Settings → General: the keyboard route to the
     /// footer's **Manage models…**.
@@ -957,6 +1034,25 @@ impl ModelSelector {
     }
 
     // ── internals ─────────────────────────────────────────────────────────
+
+    /// Take a model off Recents. It stays in the list, under its provider or
+    /// Favorites. The scroll stays put, so several can go in a row.
+    fn remove_recent(&mut self, model_ix: usize, cx: &mut Context<Self>) {
+        let Some(model) = self.models.get(model_ix) else {
+            return;
+        };
+        crate::recent_models::remove(&model.provider, &model.id);
+        let left = Self::scope_count(
+            &Scope::Recents,
+            &self.models,
+            &Favorites::default(),
+            &crate::recent_models::all(),
+        );
+        if self.scope == Scope::Recents && left == 0 {
+            self.set_scope(Scope::All, cx);
+        }
+        cx.notify();
+    }
 
     /// Re-apply the scroll after the deferred popover has laid out (its
     /// `max_offset` is unknown until then). Targets the **current** highlight,
@@ -1115,10 +1211,15 @@ impl Render for ModelSelector {
             .flex()
             .flex_col()
             .gap(px(metrics.row_gap));
+        let level_labels = self.level_labels();
+        let recents = self.shown_recents();
         for ix in 0..rows.len() {
             list = list.child(render_row(
                 &rows,
                 &self.models,
+                self.default_model.as_ref(),
+                &recents,
+                &level_labels,
                 ix,
                 ix == self.highlighted,
                 &this,
@@ -1144,8 +1245,19 @@ impl Render for ModelSelector {
             px(metrics.row_h * MIN_POPUP_ROWS),
         );
         let highlight = match rows.get(self.highlighted) {
-            Some(Row::Level { level, .. }) => thinking_display(level),
-            Some(Row::Model { model_ix, .. }) => self.models[*model_ix].name.clone(),
+            Some(Row::Level { level, .. }) => std::iter::once(thinking_display(level))
+                .chain(level_labels.of(level).map(RowLabel::text))
+                .collect::<Vec<_>>()
+                .join(", "),
+            Some(Row::Model { model_ix, .. }) => {
+                let model = &self.models[*model_ix];
+                std::iter::once(model.name.clone())
+                    .chain(
+                        RowLabel::of_model(model, self.default_model.as_ref()).map(RowLabel::text),
+                    )
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
             Some(Row::Header { .. }) | None => String::new(),
         };
         picker_surface(div(), &theme)
@@ -1168,7 +1280,9 @@ impl Render for ModelSelector {
             .on_action(cx.listener(Self::on_next))
             .on_action(cx.listener(Self::on_prev))
             .when(self.kind == PickerKind::Model, |surface| {
-                surface.on_action(cx.listener(Self::on_open_settings))
+                surface
+                    .on_action(cx.listener(Self::on_open_settings))
+                    .on_action(cx.listener(Self::on_remove_recent))
             })
             // search field — grouped above the list with a divider
             .child(
@@ -1377,19 +1491,21 @@ pub(crate) fn provider_mark(provider: &str, theme: Theme) -> AnyElement {
 }
 
 /// Row action that toggles a model's favorite state. A favorited model keeps
-/// its accent star visible at rest; a hovered row reveals the control for
+/// its filled gold star visible at rest, drawn like a starred repository in
+/// the Git panel, so the state reads by shape as well as colour; a hovered row reveals the control for
 /// every model, so any of them can be pinned.
 fn favorite_button(
     favorited: bool,
     theme: Theme,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::AnyElement {
-    let button = IconButton::new("model-favorite", "icons/star.svg")
-        .ink(if favorited {
-            theme.accent_text
-        } else {
-            theme.text_muted
-        })
+    let (star, ink) = if favorited {
+        ("icons/star-filled.svg", theme.warning)
+    } else {
+        ("icons/star.svg", theme.text_muted)
+    };
+    let button = IconButton::new("model-favorite", star)
+        .ink(ink)
         .tip(if favorited {
             tr!("model_selector.unfavorite")
         } else {
@@ -1405,6 +1521,31 @@ fn favorite_button(
     }
     crate::motion::follow_group(div(), "picker-row", crate::motion::Follow::Reveal)
         .flex_none()
+        .child(button)
+        .into_any_element()
+}
+
+/// Row action that takes a model off Recents, shown while the row is hovered.
+fn remove_recent_button(
+    ix: usize,
+    theme: Theme,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::AnyElement {
+    let button = IconButton::new("model-remove-recent", "icons/x.svg")
+        .ink(theme.text_muted)
+        .tip(format!(
+            "{} ({})",
+            tr!("model_selector.remove_recent"),
+            crate::platform::shortcuts::label(crate::platform::shortcuts::REMOVE_RECENT)
+        ))
+        .on_mouse_down(&theme, move |_, window, cx| {
+            // Keep the row's own click (model selection) from also firing.
+            cx.stop_propagation();
+            on_click(window, cx);
+        });
+    crate::motion::follow_group(div(), "picker-row", crate::motion::Follow::Reveal)
+        .flex_none()
+        .debug_selector(move || format!("picker-remove-recent-{ix}"))
         .child(button)
         .into_any_element()
 }
@@ -1555,14 +1696,18 @@ fn manage_models_button(
     .into_any_element()
 }
 
-fn label_column<P: IntoElement, S: IntoElement>(
+/// A row's title over its secondary line. `badges` follow the title on its own
+/// line, so the secondary line keeps the full width.
+#[allow(clippy::too_many_arguments)]
+fn label_column<P: IntoElement, B: IntoElement, S: IntoElement>(
     primary: P,
+    badges: impl IntoIterator<Item = B>,
     secondary: S,
     selected: bool,
     highlighted: bool,
     secondary_mono: bool,
     theme: Theme,
-) -> impl IntoElement + use<P, S> {
+) -> impl IntoElement {
     // Fixed stacked line boxes: the two lines are exactly what
     // `picker::two_line_entry_height` (the row height) measures.
     let line_box = |size: TextSize| picker::stack_line_height(size, &theme);
@@ -1591,26 +1736,106 @@ fn label_column<P: IntoElement, S: IntoElement>(
         .child(
             div()
                 .w_full()
-                .truncate()
-                .line_height(line_box(picker::TEXT))
-                .font_weight(if selected {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if selected {
-                    theme.text_primary
-                } else {
-                    theme.text_secondary
-                })
-                .child(primary),
+                .h(line_box(picker::TEXT))
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base06.px(&theme))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .line_height(line_box(picker::TEXT))
+                        .font_weight(if selected {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if selected {
+                            theme.text_primary
+                        } else {
+                            theme.text_secondary
+                        })
+                        .child(primary),
+                )
+                .children(badges),
         )
         .child(secondary_text)
 }
 
+/// What a row says about its model or thinking level, in the order it says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowLabel {
+    /// pi's own pick for the provider, or the level the model's maker advises.
+    Recommended,
+    /// What new sessions start on: the model from Settings → Providers &
+    /// models, or the level that model gets.
+    Default,
+}
+
+impl RowLabel {
+    /// The labels `model` carries; it can carry both.
+    fn of_model(
+        model: &ModelEntry,
+        default_model: Option<&(String, String)>,
+    ) -> impl Iterator<Item = Self> {
+        let recommended = crate::recommended_models::is_recommended(&model.provider, &model.id);
+        let default = default_model
+            .is_some_and(|(provider, id)| *provider == model.provider && *id == model.id);
+        Self::present(recommended, default)
+    }
+
+    fn present(recommended: bool, default: bool) -> impl Iterator<Item = Self> {
+        [
+            recommended.then_some(Self::Recommended),
+            default.then_some(Self::Default),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    fn text(self) -> String {
+        match self {
+            Self::Recommended => tr!("model_selector.recommended"),
+            Self::Default => tr!("model_selector.default"),
+        }
+    }
+
+    /// No star on *Recommended*: in this list a star means a favorite.
+    fn badge(self, row: usize, theme: &Theme) -> impl IntoElement + use<> {
+        let (tone, name) = match self {
+            Self::Recommended => (Tone::Accent, "recommended"),
+            Self::Default => (Tone::Neutral, "default"),
+        };
+        Badge::new(self.text(), tone)
+            .element(theme)
+            .debug_selector(move || format!("picker-row-{row}-{name}"))
+    }
+}
+
+/// The current model's labelled levels, each absent when there is none.
+#[derive(Default)]
+struct LevelLabels {
+    recommended: Option<&'static str>,
+    default: Option<String>,
+}
+
+impl LevelLabels {
+    /// The labels `level` carries; it can carry both.
+    fn of(&self, level: &str) -> impl Iterator<Item = RowLabel> + use<> {
+        RowLabel::present(
+            self.recommended == Some(level),
+            self.default.as_deref() == Some(level),
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_row(
     rows: &[Row],
     models: &[ModelEntry],
+    default_model: Option<&(String, String)>,
+    recents: &Recents,
+    level_labels: &LevelLabels,
     ix: usize,
     highlighted: bool,
     this: &Entity<ModelSelector>,
@@ -1726,6 +1951,7 @@ fn render_row(
             .child(thinking_chip(level, theme))
             .child(label_column(
                 thinking_display(level),
+                level_labels.of(level).map(|label| label.badge(ix, &theme)),
                 thinking_hint(level),
                 selected,
                 highlighted,
@@ -1759,6 +1985,8 @@ fn render_row(
                 .unwrap_or_default();
             let model_ix = *model_ix;
             let this_fav = this.clone();
+            let this_recent = this.clone();
+            let in_recents = recents.contains(&model.provider, &model.id);
             row_shell(div())
                 .child(icon_tile(
                     icon_dyn(
@@ -1771,12 +1999,23 @@ fn render_row(
                 ))
                 .child(div().flex_1().min_w_0().text_tip(details).child(label_column(
                     name,
+                    None::<gpui::Empty>,
                     context,
                     selected,
                     highlighted,
                     false,
                     theme,
                 )))
+                .children(
+                    RowLabel::of_model(model, default_model).map(|label| label.badge(ix, &theme)),
+                )
+                .when(in_recents, |row| {
+                    row.child(remove_recent_button(ix, theme, move |_, cx| {
+                        this_recent.update(cx, |selector, cx| {
+                            selector.remove_recent(model_ix, cx);
+                        });
+                    }))
+                })
                 .child(favorite_button(is_favorite, theme, move |_, cx| {
                     this_fav.update(cx, |selector, cx| {
                         selector.toggle_favorite(model_ix, cx);
@@ -2813,6 +3052,192 @@ mod tests {
             asked.borrow().last().cloned().flatten().as_deref(),
             Some("other"),
             "a provider scope names the provider in view"
+        );
+    }
+
+    /// Taking a model off Recents leaves it in the list and is not a pick; the
+    /// button and the key do the same, and an emptied Recents falls back to All.
+    #[gpui::test]
+    fn a_model_can_be_taken_off_recents(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit));
+            cx.bind_keys([gpui::KeyBinding::new(
+                "shift-delete",
+                crate::PickerRemoveRecent,
+                Some("Picker"),
+            )]);
+        });
+        let models = test_models();
+        for model in [&models[1], &models[0]] {
+            crate::recent_models::record(&model.provider, &model.id);
+        }
+        let picked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (selector, cx) = {
+            let (models, picked) = (models.clone(), picked.clone());
+            cx.add_window_view(|_, cx| {
+                ModelSelector::new(
+                    PickerKind::Model,
+                    models,
+                    Vec::new(),
+                    "Model 0".into(),
+                    "m0".into(),
+                    "opencode-go".into(),
+                    "low".into(),
+                    Box::new(move |_, _, _, _| picked.set(true)),
+                    Box::new(|_, _, _| {}),
+                    Box::new(|_, _, _| {}),
+                    Box::new(|_, _, _| {}),
+                    cx,
+                )
+            })
+        };
+        cx.update(|window, cx| {
+            window.focus(&selector.read(cx).focus_handle(cx), cx);
+            selector.update(cx, |selector, cx| selector.set_scope(Scope::Recents, cx));
+        });
+        cx.run_until_parked();
+        let left = || crate::recent_models::all().entries().len();
+
+        // The second row is Model 1: hover it, then click its button.
+        let row = cx.debug_bounds("picker-row-1").expect("two recents");
+        cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let button = cx.debug_bounds("picker-remove-recent-1").expect("its button");
+        assert!(row.contains(&button.center()));
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(left(), 1);
+        assert!(!crate::recent_models::all().contains(&models[1].provider, &models[1].id));
+
+        // The highlight fell back to the row that is left.
+        cx.simulate_keystrokes("shift-delete");
+        cx.run_until_parked();
+        assert_eq!(left(), 0);
+        selector.read_with(cx, |selector, _| {
+            assert!(selector.scope == Scope::All, "nothing recent is left to show");
+            assert_eq!(selector.models.len(), models.len());
+        });
+        assert!(cx.debug_bounds("picker-remove-recent-1").is_none());
+        // On a row that is not recent the key does nothing.
+        cx.simulate_keystrokes("shift-delete");
+        assert!(!picked.get());
+    }
+
+    /// *Recommended* and *Default* sit on the models they describe and nowhere
+    /// else, one model can carry both, and even then its name keeps room.
+    #[gpui::test]
+    fn model_rows_label_the_default_and_the_recommended_model(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit)));
+        let cx = cx.add_empty_window();
+        let selector = open_test_selector(cx);
+        let mut show = |default: (&str, &str)| {
+            cx.update(|_, cx| {
+                selector.update(cx, |selector, cx| {
+                    selector.set_catalog(
+                        vec![
+                            entry("claude-opus-5-5", "Claude Opus 5.5", "anthropic", None),
+                            entry("claude-sonnet-5-6", "Claude Sonnet 5.6", "anthropic", None),
+                        ],
+                        Vec::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        "low".into(),
+                        cx,
+                    );
+                    selector.set_default_model(Some((default.0.into(), default.1.into())), cx);
+                })
+            });
+            let _ = cx.draw(
+                point(px(0.), px(0.)),
+                gpui::size(px(900.), px(900.)),
+                |_, _| selector.clone().into_element(),
+            );
+            // Row 0 is the provider header.
+            [
+                "picker-row-1-recommended",
+                "picker-row-1-default",
+                "picker-row-2-recommended",
+                "picker-row-2-default",
+            ]
+            .map(|selector| cx.debug_bounds(selector))
+        };
+
+        let shown = show(("anthropic", "claude-sonnet-5-6")).map(|bounds| bounds.is_some());
+        assert_eq!(shown, [true, false, false, true]);
+        // The same id under another provider is another model.
+        let shown = show(("opencode", "claude-sonnet-5-6")).map(|bounds| bounds.is_some());
+        assert_eq!(shown, [true, false, false, false]);
+
+        let both = show(("anthropic", "claude-opus-5-5"));
+        assert_eq!(both.map(|bounds| bounds.is_some()), [true, true, false, false]);
+        let recommended = both[0].expect("recommended badge");
+        let default = both[1].expect("default badge");
+        assert!(recommended.right() < default.left(), "the badges do not touch");
+        assert!(
+            recommended.left() > px(MODEL_POPOVER_W * 0.4),
+            "the name keeps room beside both badges: {recommended:?}"
+        );
+    }
+
+    /// The thinking picker marks the level a new session on the model starts
+    /// at and the one its maker recommends, and both follow the model.
+    #[gpui::test]
+    fn level_rows_label_the_default_and_the_recommended_level(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(crate::theme::ThemeId::Orbit)));
+        let cx = cx.add_empty_window();
+        let selector = open_thinking_selector(cx);
+        let own = ["low", "medium", "high"].map(String::from).to_vec();
+        let mut show = |provider: &str, id: &str, default: &str| {
+            let orbit = Some((provider.to_string(), id.to_string(), default.to_string()));
+            cx.update(|_, cx| {
+                selector.update(cx, |selector, cx| {
+                    selector.thinking_defaults = ThinkingDefaults::orbit_only(orbit);
+                    selector.set_catalog(
+                        Vec::new(),
+                        own.clone(),
+                        id.into(),
+                        id.into(),
+                        provider.into(),
+                        "low".into(),
+                        cx,
+                    );
+                    cx.notify();
+                })
+            });
+            let _ = cx.draw(
+                point(px(0.), px(0.)),
+                gpui::size(px(900.), px(900.)),
+                |_, _| selector.clone().into_element(),
+            );
+            [
+                "picker-row-0-default",
+                "picker-row-0-recommended",
+                "picker-row-1-default",
+                "picker-row-1-recommended",
+                "picker-row-2-default",
+                "picker-row-2-recommended",
+            ]
+            .map(|selector| cx.debug_bounds(selector))
+        };
+
+        let shown = show("anthropic", "claude-opus-5-5", "low").map(|b| b.is_some());
+        assert_eq!(shown, [true, false, false, true, false, false]);
+        // No published advice: the default stands alone.
+        let shown = show("ollama-cloud", "deepseek-v4.1-flash", "high").map(|b| b.is_some());
+        assert_eq!(shown, [false, false, false, false, true, false]);
+
+        let both = show("anthropic", "claude-opus-5-5", "medium");
+        let (default, recommended) = (both[2].expect("default"), both[3].expect("recommended"));
+        assert!(recommended.right() < default.left(), "the badges do not touch");
+        let row = cx.debug_bounds("picker-row-1").expect("row");
+        assert!(
+            default.right() < row.right() - px(24.),
+            "both badges clear the check: {default:?} in {row:?}"
+        );
+        assert!(
+            recommended.top() >= row.top() && default.bottom() < row.center().y + px(4.),
+            "the badges sit on the title's line: {default:?} in {row:?}"
         );
     }
 

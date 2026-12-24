@@ -18,14 +18,13 @@ use std::collections::BTreeMap;
 use super::mcp_ui::mcp_text_button;
 use super::ssh_auth_ui::AuthThen;
 use super::*;
-use crate::ui::popover::anchored_menu;
 use crate::ui::chip::{ChipButton, ChipStyle};
 use crate::remote_hosts::{self, ListedModel, ProbeFailure, RemoteHost};
 use crate::theme::tokens::{ButtonSize, DynamicSpacing, IconSize, TextSize};
 use crate::ui::button::ButtonVariant;
 use crate::ui::dialog::modal_button;
 use crate::ui::field::TextField;
-use crate::ui::popover::{popover_picker, PopoverExt};
+use crate::ui::popover::{dropdown_below, popover_picker, DropdownAlign, PopoverExt};
 use crate::ui::prelude::*;
 use crate::ui::banner::{Banner, BannerTone};
 
@@ -114,6 +113,9 @@ impl OrbitApp {
     }
 
     pub(super) fn toggle_providers_machine_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu_dismissed_at.swallows() {
+            return;
+        }
         self.providers_machine_menu = !self.providers_machine_menu;
         cx.notify();
     }
@@ -672,14 +674,12 @@ impl OrbitApp {
                     .text_color(theme.success)
                     .child(tr!("remote_hosts.reachable")),
             )
-            .child(icon(
-                if expanded {
-                    "icons/chevron-up.svg"
-                } else {
-                    "icons/chevron-down.svg"
-                },
+            .child(crate::ui::icon::disclosure_chevron(
+                format!("providers-remote-caret-{}-{provider}", host.name),
+                expanded,
                 IconSize::XSmall.px(&theme),
                 theme.text_muted,
+                &theme,
             ));
         let mut row = div()
             .w_full()
@@ -951,6 +951,7 @@ fn machine_menu(
         theme,
         this,
         "providers-machine",
+        DropdownAlign::Start,
         std::rc::Rc::new(|app, pick, cx| app.select_providers_machine(pick, cx)),
     )
 }
@@ -960,13 +961,15 @@ pub(super) type MachinePick =
     std::rc::Rc<dyn Fn(&mut OrbitApp, Option<String>, &mut Context<OrbitApp>)>;
 
 /// The same menu for another page. `prefix` keeps element ids unique, and
-/// `pick` is the page's own machine selection.
+/// `align` is the side of the page its selector sits on, and `pick` is the
+/// page's own machine selection.
 pub(super) fn machine_menu_with(
     hosts: &[&RemoteHost],
     selected: Option<&RemoteHost>,
     theme: Theme,
     this: Entity<OrbitApp>,
     prefix: &str,
+    align: DropdownAlign,
     pick: MachinePick,
 ) -> AnyElement {
     let theme = theme.for_floating();
@@ -1045,13 +1048,12 @@ pub(super) fn machine_menu_with(
             })
         })
         .child(body);
-    anchored_menu(
-        Anchor::TopLeft,
-        point(
-            px(0.),
-            ButtonSize::Large.height(&theme) + crate::theme::tokens::popover::MENU_OFFSET,
-        ),
+    dropdown_below(
+        align,
+        crate::theme::tokens::popover::MENU_OFFSET,
         popup,
+        format!("{prefix}-menu"),
+        &theme,
     )
 }
 

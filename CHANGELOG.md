@@ -11,10 +11,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Comment on lines in Review. Use the **+** in the gutter, drag it for a range, or press `m`. Comments wait above the message box as drafts and go out together with what you type.
 - The agent answers in the thread: it replies, resolves what it fixed and can leave comments of its own. **Resolve**, **Reopen** and **Reply** are on each thread, and `t` / `Shift+t` step through the open ones. Threads are saved in the pi session; one whose code has changed is marked **Outdated**.
+- The model picker labels your **Default** model and the model pi recommends for each provider (**Recommended**).
+- The thinking picker labels the level new sessions start on (**Default**) and, where the model's maker publishes one, the level it advises (**Recommended**).
+- **Fast** switch in the message box for OpenAI models that support it. Replies come sooner and use more: the switch says how much (2× or 2.5×) before you turn it on, and its bolt turns gold while it is on. It is off by default and set per session.
+- Computer use shows what the agent is doing. A pointer glides to each target in the live picture and over the real app window, with a ring where a click lands, and a badge names the action under way ("Clicking", "Typing"). It never moves your own mouse and your clicks go through it.
+- Turn **App control** on from the chat. When the agent asks for an app while it is off, a card offers to turn it on and the agent carries on. You still allow each app once per chat.
+- Take a model off **Recents** in the model picker: hover its row and click **×**, or press `Shift+Delete` (`⇧⌫` works too).
+
+### Changed
+
+- Favorite models in the model picker carry a filled gold star.
+- File names in chat that open in Orbit are no longer underlined. In the **Changed files** card the whole row opens the file and lights up on hover.
+- Dropdowns with nothing chosen ("pi default", "Choose base", "Label") show muted placeholder text, so a set value stands out. Settings dropdowns share a minimum width, and short ones open without a search box.
+- Every menu fades in from the control that opened it, fold-out arrows turn instead of swapping, copy buttons fade to a green tick, and the Git page's branch and stage dialogs fade in. Some of them used to appear at once.
+- Shortcut keys show larger, centered marks with less empty space around them, and look the same in pickers, hints and Settings.
 
 ### Fixed
 
+- The arrows on the Usage page's filters and on **Open in** turn when their menu opens. A filter's arrow used to point up whenever a filter was set, and screen readers heard its menu as open.
+- Clicking the template button on a new issue or pull request while its menu is open closes the menu. It used to open again on the same click.
+- Switching back to a model restores the thinking level you last used on it. It used to start at pi's default level every time.
+- The **Columns** and **Export** menus on the Usage page open under their own button instead of beside it.
+- The **Machine** menu in Settings opens right under its button, and clicking the button again closes it.
+- Highlighted rows in menus and pickers follow the menu's rounded corners, so the gap around them is even.
+- Section titles in menus and pickers, and the counts beside them, line up with the rows under them.
 - Resuming an SSH session from New Task no longer mixes the two places' unsent text, quotes and attachments, and leaving a chat that pi has not named yet with an empty message box no longer clears the New Task draft.
+- Automatic clean-up no longer says it archived the same old sessions at every launch. **Clean up now** tells you when there is nothing to clean up.
 - Opening a file's diff in Review from the Git page lands on that file.
 - In a partly staged diff, collapsed lines you expand belong to the right file.
 - Diffs no longer drop a removed line that starts with `-- `, as SQL and Lua comments do, or an added one that starts with `++ `. The line numbers after it are right too.

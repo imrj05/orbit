@@ -33,7 +33,7 @@
 //! Sections: Summary · Usage over time · Breakdown · Records · Daily activity.
 
 use crate::motion::{Lift, LiftExt, Lifted};
-use crate::ui::popover::anchored_menu;
+use crate::ui::popover::row_menu;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::button::{ButtonGroup};
 use crate::ui::button::{IconButton, LinkButton};
@@ -312,7 +312,10 @@ impl UsagePage {
             "usage-range-chip",
             range.label(),
             Some("icons/clock.svg"),
-            range.preset != RangePreset::Last7,
+            filters::ChipState {
+                applied: range.preset != RangePreset::Last7,
+                open: range_open,
+            },
             theme,
             move |_, window, cx| {
                 entity.update(cx, |page, cx| page.toggle_menu(MenuKind::Range, window, cx));
@@ -432,7 +435,10 @@ impl UsagePage {
             "usage-model",
             label,
             Some("icons/filter.svg"),
-            !chosen.is_empty(),
+            filters::ChipState {
+                applied: !chosen.is_empty(),
+                open,
+            },
             theme,
             move |_, window, cx| {
                 entity.update(cx, |page, cx| page.toggle_menu(kind, window, cx));
@@ -475,7 +481,10 @@ impl UsagePage {
             "usage-more-filters",
             label,
             Some("icons/plus.svg"),
-            active > 0,
+            filters::ChipState {
+                applied: active > 0,
+                open,
+            },
             theme,
             move |_, window, cx| {
                 entity.update(cx, |page, cx| {
@@ -521,7 +530,10 @@ impl UsagePage {
             id,
             label,
             Some("icons/filter.svg"),
-            !selected.is_empty(),
+            filters::ChipState {
+                applied: !selected.is_empty(),
+                open,
+            },
             theme,
             move |_, window, cx| {
                 entity.update(cx, |page, cx| page.toggle_menu(kind, window, cx));
@@ -2321,11 +2333,12 @@ impl UsagePage {
             .and_then(|(highlight, index)| highlight.label(index));
         let open = self.menu() == Some(MenuKind::TrendHighlight);
         let entity = cx.entity();
-        let chip = filters::chip(
+        let chip = filters::optional_chip(
             "usage-highlight-chip",
-            current.clone().unwrap_or_else(|| tr!("usage.highlight")),
-            Some("icons/chart-analysis.svg"),
-            current.is_some(),
+            current,
+            tr!("usage.highlight"),
+            "icons/chart-analysis.svg",
+            open,
             theme,
             move |_, window, cx| {
                 entity.update(cx, |page, cx| {
@@ -2477,7 +2490,10 @@ impl UsagePage {
             "usage-bucket-columns-chip",
             tr!("usage.columns"),
             None,
-            !self.bucket_hidden_columns().is_empty(),
+            filters::ChipState {
+                applied: !self.bucket_hidden_columns().is_empty(),
+                open,
+            },
             theme,
             move |_, window, cx| {
                 entity.update(cx, |page, cx| {
@@ -2549,7 +2565,10 @@ impl UsagePage {
             "usage-bucket-page-size-chip",
             result.page_size.to_string(),
             None,
-            false,
+            filters::ChipState {
+                open: size_open,
+                ..Default::default()
+            },
             theme,
             move |_, window, cx| {
                 entity.update(cx, |page, cx| {
@@ -2588,7 +2607,10 @@ impl UsagePage {
             "usage-failure-columns-chip",
             tr!("usage.columns"),
             None,
-            !self.failure_hidden_columns().is_empty(),
+            filters::ChipState {
+                applied: !self.failure_hidden_columns().is_empty(),
+                open,
+            },
             theme,
             move |_, window, cx| {
                 entity.update(cx, |page, cx| {
@@ -2651,7 +2673,10 @@ impl UsagePage {
             "usage-failure-page-size-chip",
             result.page_size.to_string(),
             None,
-            false,
+            filters::ChipState {
+                open: size_open,
+                ..Default::default()
+            },
             theme,
             move |_, window, cx| {
                 entity.update(cx, |page, cx| {
@@ -2874,7 +2899,10 @@ impl UsagePage {
             "usage-breakdown-columns-chip",
             tr!("usage.columns"),
             None,
-            !self.breakdown_hidden_columns().is_empty(),
+            filters::ChipState {
+                applied: !self.breakdown_hidden_columns().is_empty(),
+                open,
+            },
             theme,
             move |_, window, cx| {
                 entity.update(cx, |page, cx| {
@@ -2971,7 +2999,10 @@ impl UsagePage {
             "usage-breakdown-page-size-chip",
             page_size.to_string(),
             None,
-            false,
+            filters::ChipState {
+                open: size_open,
+                ..Default::default()
+            },
             theme,
             move |_, window, cx| {
                 entity.update(cx, |page, cx| {
@@ -4246,7 +4277,10 @@ impl UsagePage {
             "usage-columns-chip",
             tr!("usage.columns"),
             None,
-            !self.hidden_columns().is_empty(),
+            filters::ChipState {
+                applied: !self.hidden_columns().is_empty(),
+                open,
+            },
             theme,
             move |_, window, cx| {
                 entity.update(cx, |page, cx| {
@@ -4338,7 +4372,10 @@ impl UsagePage {
             "usage-page-size-chip",
             result.page_size.to_string(),
             None,
-            false,
+            filters::ChipState {
+                open: size_open,
+                ..Default::default()
+            },
             theme,
             move |_, window, cx| {
                 entity.update(cx, |page, cx| {
@@ -4588,7 +4625,14 @@ fn session_context_menu(row: &SessionRow, theme: Theme, page: Entity<UsagePage>)
         }
     }));
 
-    anchored_menu(Anchor::TopLeft, gpui::point(gpui::px(0.), gpui::px(0.)), context_menu_shell(theme, page, items))
+    row_menu(
+        None,
+        Anchor::TopLeft,
+        gpui::px(0.),
+        context_menu_shell(theme, page, items),
+        "usage-row-menu-in",
+        &theme,
+    )
 }
 
 /// The menu shell, on the branch selector's picker metrics

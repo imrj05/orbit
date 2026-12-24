@@ -181,6 +181,11 @@ pub fn apply(
 ) -> RetentionOutcome {
     let mut outcome = RetentionOutcome::default();
     for session in candidates {
+        // Archiving keeps the file, so a session archived by an earlier pass
+        // stays old enough to match every launch. It is already done.
+        if mode == RetentionMode::Archive && crate::archive::contains(&session.path) {
+            continue;
+        }
         if live.contains(&session.path) {
             outcome.skipped_live.push(session.path.clone());
             continue;
@@ -240,6 +245,32 @@ mod tests {
             RetentionConfig::from_json(r#"{"mode":"nuke"}"#).mode,
             RetentionMode::Archive
         );
+    }
+
+    #[test]
+    fn an_archived_session_is_not_counted_again() {
+        let session = |name: &str| SessionInfo {
+            path: PathBuf::from(format!("/store/retention-recount/{name}.jsonl")),
+            id: name.into(),
+            cwd: PathBuf::from("/tmp/ws"),
+            title: name.into(),
+            first_message: "hi".into(),
+            modified: SystemTime::now() - Duration::from_secs(60 * 86_400),
+        };
+        let old = [session("a"), session("b")];
+        let none = HashSet::new();
+        assert_eq!(apply(&old, RetentionMode::Archive, &none).archived, 2);
+        // The next launch finds the same two files and has nothing to report,
+        // even when one of them is open.
+        let live: HashSet<PathBuf> = [old[0].path.clone()].into_iter().collect();
+        assert!(!apply(&old, RetentionMode::Archive, &none).changed());
+        assert!(!apply(&old, RetentionMode::Archive, &live).changed());
+        // A session that has since come of age is the only one counted.
+        let later = [session("a"), session("b"), session("c")];
+        assert_eq!(apply(&later, RetentionMode::Archive, &none).archived, 1);
+        for session in &later {
+            assert!(crate::archive::contains(&session.path));
+        }
     }
 
     #[test]

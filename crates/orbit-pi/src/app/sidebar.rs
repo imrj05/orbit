@@ -2,7 +2,7 @@ use super::format::*;
 use super::*;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::menu::MenuKey;
-use crate::ui::popover::anchored_menu;
+use crate::ui::popover::{anchored_hover_card, popover_enter_from};
 use crate::ui::popover::row_menu;
 use crate::ui::prelude::*;
 use crate::ui::style::text::{section_count, section_label};
@@ -1996,14 +1996,12 @@ pub(crate) fn render_side_row(
                         let chevron = div()
                             .debug_selector(|| "sidebar-project-chevron".into())
                             .flex_none()
-                            .child(icon(
-                                if *collapsed {
-                                    "icons/chevron-right.svg"
-                                } else {
-                                    "icons/chevron-down.svg"
-                                },
+                            .child(crate::ui::icon::disclosure_chevron(
+                                format!("workspace-caret-{label}"),
+                                !*collapsed,
                                 IconSize::XSmall.px(&theme),
                                 theme.text_muted,
+                                &theme,
                             ));
                         crate::motion::follow(
                             chevron.id(ElementId::Name(format!("workspace-fold-{label}").into())),
@@ -2838,7 +2836,7 @@ pub(crate) fn render_side_row(
                     providers: sessions::cached_session_providers(&session.path),
                 };
                 card = card.child(div().absolute().top_0().right_0().size(px(0.)).child(
-                    anchored_menu(
+                    anchored_hover_card(
                         Anchor::TopLeft,
                         point(tooltip::offset_x(&theme), px(0.)),
                         SessionCardPopup {
@@ -3265,6 +3263,8 @@ pub(crate) fn session_menu_popup(
         Anchor::TopLeft,
         TextSize::Default.px(&theme) + DynamicSpacing::Base06.px(&theme),
         popup,
+        "session-menu-in",
+        &theme,
     )
 }
 
@@ -3672,6 +3672,8 @@ pub(crate) fn workspace_menu_popup(
         Anchor::TopLeft,
         ButtonSize::Compact.height(&theme) + popover::MENU_OFFSET,
         popup,
+        "workspace-menu-in",
+        &theme,
     )
 }
 
@@ -4123,13 +4125,19 @@ fn sidebar_show_popup(
                 )),
         );
     // Bespoke: a submenu inside the already-deferred options popup; deferring it
-    // again (as anchored_menu does) would paint it apart from its parent.
+    // again (as anchored_popover does) would paint it apart from its parent.
     anchored()
         .position_mode(AnchoredPositionMode::Local)
         .anchor(Anchor::TopLeft)
         .offset(point(popover::MENU_OFFSET, px(0.)))
         .snap_to_window_with_margin(popover::WINDOW_MARGIN)
-        .child(popup)
+        // It opens beside its row, so it travels sideways out of it.
+        .child(popover_enter_from(
+            Anchor::LeftCenter,
+            "sidebar-show-in",
+            div().child(popup),
+            &theme,
+        ))
         .into_any_element()
 }
 
@@ -7246,7 +7254,7 @@ mod tests {
                             .left(origin.x)
                             .top(origin.y)
                             .size(px(0.))
-                            .child(anchored_menu(
+                            .child(anchored_hover_card(
                                 Anchor::TopLeft,
                                 point(tooltip::offset_x(&self.theme), px(0.)),
                                 card,

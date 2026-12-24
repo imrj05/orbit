@@ -76,6 +76,71 @@ pub(crate) struct Acted {
     pub point: Option<[f32; 2]>,
 }
 
+/// An action that is starting: what [`Acted`] will say if it succeeds, and
+/// where on the desktop it aims. Every one is followed by an
+/// [`HostEvent::ActingEnded`] with its `serial`, however the action ends.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Acting {
+    pub serial: u64,
+    pub step: Acted,
+    /// `None` for an action with no point, and under full control, where the
+    /// real pointer moves.
+    pub aim: Option<Aim>,
+}
+
+/// Where an app action lands on the desktop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Aim {
+    pub pid: i32,
+    pub window: u64,
+    /// A fraction (0..1) of the window, so the aim follows a window that
+    /// moved since its screenshot.
+    pub at: [f32; 2],
+}
+
+/// Reports an action's end when it goes out of scope, so no early return can
+/// leave the UI saying the agent is still clicking.
+pub(super) struct ActingGuard<'a> {
+    shared: &'a Shared,
+    serial: u64,
+}
+
+impl Drop for ActingGuard<'_> {
+    fn drop(&mut self) {
+        self.shared.emit(HostEvent::ActingEnded(self.serial));
+    }
+}
+
+/// Reports that `step` is starting. Hold the guard until it has ended.
+pub(super) fn acting(shared: &Shared, step: Acted, aim: Option<Aim>) -> ActingGuard<'_> {
+    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    shared.emit(HostEvent::Acting(Acting { serial, step, aim }));
+    ActingGuard { shared, serial }
+}
+
+/// [`acting`] for an app tool; `None` for one the dock does not show.
+pub(super) fn begin<'a>(
+    shared: &'a Shared,
+    request: &RelayRequest,
+    grant: &AppIdentity,
+    target: &Target,
+) -> Option<ActingGuard<'a>> {
+    let action = kind(&request.tool, &request.params)?;
+    let point = point(&request.tool, &request.params, target);
+    let aim = match (grant.pid, target.window, point) {
+        (Some(pid), Some(window), Some(at)) => Some(Aim { pid, window, at }),
+        _ => None,
+    };
+    let step = Acted {
+        app: grant.name.clone(),
+        action,
+        window: target.window,
+        point,
+    };
+    Some(acting(shared, step, aim))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ActedKind {
     Screenshot,
@@ -91,6 +156,8 @@ pub(crate) enum ActedKind {
     Menu(Vec<String>),
     Focus,
     Open,
+    /// The pointer moved (full-screen control only).
+    Move,
 }
 
 /// (bundle id, window id).
@@ -471,8 +538,12 @@ fn kind(tool: &str, params: &Value) -> Option<ActedKind> {
 }
 
 /// Where a pointer tool acted, as a fraction of the screenshot it used: the
-/// click or scroll point, a drag's end. An element click has none here.
+/// click or scroll point, a drag's end, or the middle of the element it named
+/// (as the last `app_ax_find` found it).
 fn point(tool: &str, params: &Value, target: &Target) -> Option<[f32; 2]> {
+    if target.element.is_some() {
+        return target.element_at;
+    }
     let shot = target.shot?;
     let (x, y) = match tool {
         "app_click" | "app_scroll" => (params.get("x")?.as_f64()?, params.get("y")?.as_f64()?),
@@ -526,12 +597,17 @@ pub(super) fn report(
 
 /// Reports a successful `open_application` (no window, no point).
 pub(super) fn report_open(shared: &Shared, grant: &AppIdentity) {
-    shared.emit(HostEvent::Acted(Acted {
+    shared.emit(HostEvent::Acted(opened(grant)));
+}
+
+/// The step an `open_application` is.
+pub(super) fn opened(grant: &AppIdentity) -> Acted {
+    Acted {
         app: grant.name.clone(),
         action: ActedKind::Open,
         window: None,
         point: None,
-    }));
+    }
 }
 
 impl ComputerUseHost {
@@ -973,6 +1049,55 @@ mod tests {
             vec![ActedKind::Key("cmd+s".into()), ActedKind::RightClick],
             "each batch step reports itself"
         );
+    }
+
+    #[test]
+    fn every_action_says_when_it_starts_and_ends_and_where_it_aims() {
+        let fx = fixture_with(FAKE_HELPER);
+        let mut c = shot_session(&fx);
+        let steps = |fx: &Fixture| {
+            let mut open = Vec::new();
+            let mut started = Vec::new();
+            for event in fx.host.drain() {
+                match event {
+                    HostEvent::Acting(acting) => {
+                        open.push(acting.serial);
+                        started.push(acting);
+                    }
+                    HostEvent::Acted(_) => assert_eq!(open.len(), 1, "it succeeds while it runs"),
+                    HostEvent::ActingEnded(serial) => {
+                        assert_eq!(open.pop(), Some(serial), "each start has its own end");
+                    }
+                    _ => {}
+                }
+            }
+            assert!(open.is_empty(), "nothing is left running: {open:?}");
+            started
+        };
+        steps(&fx);
+        c.call(
+            "c",
+            "app_click",
+            json!({"app": "TextEdit", "x": 800, "y": 600}),
+        );
+        let started = steps(&fx);
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].step.action, ActedKind::Click);
+        let aim = started[0].aim.expect("a click aims at the desktop");
+        assert_eq!((aim.window, aim.at), (7, [0.5, 0.5]));
+
+        // A click that fails still ends.
+        fx.host.set_helper_timeout(Duration::from_millis(200));
+        let out = c.call("k", "app_key", json!({"app": "TextEdit", "keys": "hang"}));
+        assert_eq!(out["error"], "timeout");
+        let started = steps(&fx);
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].aim, None, "keys have no point");
+
+        // One refused before the helper is asked never starts.
+        let out = c.call("n", "app_click", json!({"app": "Nope", "x": 1, "y": 1}));
+        assert_eq!(out["error"], "not_granted");
+        assert!(steps(&fx).is_empty());
     }
 
     #[test]

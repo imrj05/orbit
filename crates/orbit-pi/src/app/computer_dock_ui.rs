@@ -6,7 +6,7 @@
 //! thumbnail) shows the same stream over the whole window with the window
 //! switcher; Escape, the close button or a click on the scrim shrinks it
 //! back. There is no right dock: the preview never takes the side panels.
-//! The session's own state ([`ComputerDock`]: steps, last action, ring)
+//! The session's own state ([`ComputerDock`]: steps, activity, pointer, ring)
 //! rides on the session and parks with it.
 //!
 //! **Streaming.** The host streams only while this session's band (or its
@@ -25,13 +25,16 @@
 //! reader can look at it themselves; it is not an agent action and takes no
 //! grant.
 
+use super::computer_pointer_ui::{paint_agent_pointer, paint_ring};
 use super::computer_use_ui::granted_names;
 use super::*;
 use crate::computer_dock::ComputerDock;
 use crate::computer_use::host::{ComputerUseHost, HostEvent};
 use crate::computer_use::preview::{PreviewFrame, PreviewState, PreviewStop, PreviewWindow};
 use crate::theme::tokens::{ButtonSize, DynamicSpacing, IconSize, TextSize};
+use crate::theme::Tone;
 use crate::ui::button::{Button, ButtonVariant, IconButton};
+use crate::ui::chip::Badge;
 use crate::ui::prelude::*;
 use gpui::{canvas, Bounds, Corners, RenderImage};
 
@@ -257,8 +260,18 @@ impl OrbitApp {
     }
 
     /// Heartbeat: one action, grant or revocation of the active host.
-    pub(super) fn apply_dock_event(&mut self, event: &HostEvent) {
+    /// `glide` is how long the agent's pointer takes to its next target.
+    pub(super) fn apply_dock_event(&mut self, event: &HostEvent, glide: Duration) {
         match event {
+            // Neither changes the switcher.
+            HostEvent::Acting(acting) => {
+                self.computer_dock.on_acting(acting.clone(), Instant::now(), glide);
+                return;
+            }
+            HostEvent::ActingEnded(serial) => {
+                self.computer_dock.on_acting_ended(*serial, Instant::now());
+                return;
+            }
             HostEvent::Granted(_) => {
                 self.computer_dock.on_granted();
                 if let Some(host) = &self.computer {
@@ -274,7 +287,7 @@ impl OrbitApp {
                 self.computer_dock.set_apps(apps);
             }
             HostEvent::Acted(acted) => {
-                self.computer_dock.on_acted(acted.clone(), Instant::now());
+                self.computer_dock.on_acted(acted.clone(), Instant::now(), glide);
             }
             // Read the host's state rather than the event: an end may come
             // with no start (Stop while it was starting), and a drained batch
@@ -300,6 +313,9 @@ impl OrbitApp {
     /// paint (or release) the frames it decodes, and a minimized, hidden or
     /// covered window shows none of them.
     pub(super) fn tick_computer_dock(&mut self, cx: &mut Context<Self>) {
+        if self.computer_dock.settle_activity(Instant::now()) {
+            cx.notify();
+        }
         let (window_open, window_visible) = main_window_shown(cx);
         let wanted = window_open && window_visible && self.computer_view_shown(cx);
         let view = &mut self.computer_preview;
@@ -610,62 +626,75 @@ impl OrbitApp {
             .map(|w| w.app.as_str())
     }
 
-    /// The live frame, scaled to fit with its aspect kept, and the ring
-    /// where the last pointed action landed; `None` with no frame to show.
-    /// One renderer for the band's thumbnail and the enlarged view.
-    fn computer_frame(&self, theme: Theme, radius: Pixels) -> Option<AnyElement> {
+    /// The live frame, scaled to fit with its aspect kept, and the agent's
+    /// pointer over it, `pointer` tall, with the ring where its last action
+    /// landed; `None` with no frame to show. One renderer for the band's
+    /// thumbnail and the enlarged view.
+    fn computer_frame(&self, theme: Theme, radius: Pixels, pointer: IconSize) -> Option<AnyElement> {
         let view = &self.computer_preview;
         let (image, size) = match (view.status, &view.image, &view.shown) {
             (Status::Live, Some(image), Some(shown)) => (image.clone(), shown.size),
             _ => return None,
         };
-        // The ring marks the last action only over the window it acted in.
-        let same_window = view
-            .shown
-            .as_ref()
-            .is_some_and(|shown| Some(shown.window) == self.computer_dock.last_window());
-        let ring = self
-            .computer_dock
-            .ring_alpha(Instant::now(), theme.reduce_motion())
-            .zip(self.computer_dock.ring_point())
-            .filter(|_| same_window);
-        let ring_size = ButtonSize::Medium.height(&theme);
-        // Bespoke: the action ring's stroke is twice the hairline so it reads
-        // over any picture; no token names a mark drawn on content.
-        let ring_stroke = crate::theme::tokens::BORDER_WIDTH * 2.;
-        let ring_ink = theme.accent;
+        // The pointer and its ring show only over the window they are in.
+        let window_id = view.shown.as_ref().map(|shown| shown.window);
+        let dock = &self.computer_dock;
+        let agent = dock.pointer().filter(|p| Some(p.window()) == window_id);
+        let ring = window_id.and_then(|window| dock.ring_in(window));
+        let busy = dock.activity().is_some();
+        let pointer = pointer.px(&theme);
         Some(
             canvas(
                 move |_, _, _| {},
                 move |bounds, _, window, _| {
                     let rect = fit(bounds, size);
                     let _ = window.paint_image(rect, rect, Corners::all(radius), image, 0, false);
-                    let Some((alpha, [x, y])) = ring else {
+                    let Some(agent) = agent else {
                         return;
                     };
-                    // Repaint until the ring is gone (it fades, or ends at 600 ms).
-                    window.request_animation_frame();
-                    let center = point(
-                        rect.origin.x + rect.size.width * x,
-                        rect.origin.y + rect.size.height * y,
-                    );
-                    let half = ring_size / 2.;
-                    let ring_bounds = Bounds::new(
-                        point(center.x - half, center.y - half),
-                        gpui::size(ring_size, ring_size),
-                    );
-                    window.paint_quad(gpui::quad(
-                        ring_bounds,
-                        Corners::all(half),
-                        gpui::transparent_black(),
-                        ring_stroke,
-                        ring_ink.opacity(alpha),
-                        gpui::BorderStyle::Solid,
-                    ));
+                    let now = Instant::now();
+                    let ring = ring.and_then(|(at, spot)| {
+                        let alpha =
+                            crate::computer_dock::ring_alpha(at, now, theme.reduce_motion())?;
+                        Some((spot, alpha))
+                    });
+                    // Repaint until it has arrived and its ring is gone.
+                    if agent.moving(now) || ring.is_some() {
+                        window.request_animation_frame();
+                    }
+                    let on_picture = |[x, y]: [f32; 2]| {
+                        point(
+                            rect.origin.x + rect.size.width * x,
+                            rect.origin.y + rect.size.height * y,
+                        )
+                    };
+                    if let Some((spot, alpha)) = ring {
+                        paint_ring(on_picture(spot), pointer, alpha, &theme, window);
+                    }
+                    let tip = on_picture(agent.position(now));
+                    paint_agent_pointer(tip, pointer, busy, 1., &theme, window);
                 },
             )
             .size_full()
             .into_any_element(),
+        )
+    }
+
+    /// The activity badge: what the agent is doing right now, with the app's
+    /// spinner. `None` between actions.
+    fn computer_activity_badge(&self, id: &'static str, theme: Theme) -> Option<AnyElement> {
+        let activity = self.computer_dock.activity()?;
+        Some(
+            Badge::new(activity, Tone::Accent)
+                .leading(crate::ui::feedback::spinner(
+                    id,
+                    IconSize::Indicator.px(&theme),
+                    theme.accent_text,
+                    theme,
+                ))
+                .element(&theme)
+                .debug_selector(move || id.to_string())
+                .into_any_element(),
         )
     }
 
@@ -791,7 +820,7 @@ impl OrbitApp {
             .on_click(move |_, _, cx| {
                 enlarge.update(cx, |app, cx| app.enlarge_computer_view(cx));
             })
-            .child(self.computer_frame(theme, radius).unwrap_or_else(|| {
+            .child(self.computer_frame(theme, radius, IconSize::Indicator).unwrap_or_else(|| {
                 icon(
                     "icons/monitor.svg",
                     IconSize::Medium.px(&theme),
@@ -839,13 +868,24 @@ impl OrbitApp {
                         .flex_col()
                         .gap(DynamicSpacing::Base02.px(&theme))
                         .child(
+                            // The badge's height, so the row does not grow
+                            // and shrink as actions come and go.
                             div()
-                                .debug_selector(|| "computer-live-title".to_string())
-                                .truncate()
-                                .text_size(TextSize::Small.px(&theme))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_primary)
-                                .child(self.computer_view_title()),
+                                .h(ButtonSize::Compact.height(&theme))
+                                .flex()
+                                .items_center()
+                                .gap(DynamicSpacing::Base08.px(&theme))
+                                .child(
+                                    div()
+                                        .debug_selector(|| "computer-live-title".to_string())
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(TextSize::Small.px(&theme))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text_primary)
+                                        .child(self.computer_view_title()),
+                                )
+                                .children(self.computer_activity_badge("computer-live-activity", theme)),
                         )
                         .child(
                             div()
@@ -910,6 +950,7 @@ impl OrbitApp {
                             .child(self.computer_view_detail()),
                     ),
             )
+            .children(self.computer_activity_badge("computer-enlarged-activity", theme))
             .child(self.computer_view_actions(theme, cx))
             .child(
                 IconButton::new("computer-view-shrink", "icons/arrow-shrink.svg")
@@ -922,7 +963,7 @@ impl OrbitApp {
                     .debug_selector(|| "computer-view-shrink".to_string()),
             );
         let radius = crate::theme::tokens::Radius::Medium.px(&theme);
-        let body = match self.computer_frame(theme, radius) {
+        let body = match self.computer_frame(theme, radius, IconSize::Medium) {
             Some(frame) => div()
                 .debug_selector(|| "computer-dock-frame".to_string())
                 .flex_1()
@@ -1084,6 +1125,30 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[gpui::test]
+    fn the_band_names_what_the_agent_is_doing(cx: &mut gpui::TestAppContext) {
+        let app = new_app(cx);
+        let (_dir, mut guard) = granted_host("");
+        cx.update(|cx| app.update(cx, |app, _| app.computer = guard.host.take()));
+        guard._client.send(serde_json::json!({
+            "id": "c", "tool": "app_click", "params": {"app": "TextEdit", "x": 800, "y": 600}
+        }));
+        until(cx, &app, "the badge", |app, cx| {
+            app.computer_dock.activity().as_deref() == Some("Clicking")
+                && app
+                    .computer_activity_badge("computer-live-activity", *theme::get(cx))
+                    .is_some()
+        });
+        assert!(guard._client.recv().unwrap().get("result").is_some());
+        until(cx, &app, "the badge goes when it is over", |app, _| {
+            app.computer_dock.activity().is_none()
+        });
+        cx.update(|cx| {
+            let dock = &app.read(cx).computer_dock;
+            assert_eq!(dock.pointer().map(|p| p.target()), Some([0.5, 0.5]), "it stays there");
+        });
     }
 
     #[gpui::test]
@@ -1292,7 +1357,7 @@ mod tests {
                 Status::Idle,
                 "the old frame stays hidden"
             );
-            assert!(app.computer_frame(Theme::for_id(ThemeId::Orbit), px(4.)).is_none());
+            assert!(app.computer_frame(Theme::for_id(ThemeId::Orbit), px(4.), IconSize::Indicator).is_none());
             assert_eq!(
                 app.computer_view_detail(),
                 "Step 1 · Looked at TextEdit",
@@ -1335,6 +1400,7 @@ mod tests {
                         apps: Vec::new(),
                         highlight: 0,
                         armed_at: Instant::now(),
+                        pressed: false,
                     });
                 assert_eq!(
                     app.sidebar_computer_marks()

@@ -17,8 +17,8 @@ use gpui::{
 use crate::theme::{
     self,
     tokens::{
-        context_menu, list_item, picker, BufferLineHeight, ButtonSize, DynamicSpacing, Radius,
-        TextSize,
+        context_menu, list_item, picker, popover, BufferLineHeight, ButtonSize, DynamicSpacing,
+        Radius, TextSize,
     },
     Theme,
 };
@@ -85,7 +85,8 @@ pub(crate) fn setting_row(
 }
 
 /// One picker row, Zed's inset `ListItem` at `Sparse` spacing: Base04
-/// outside, Base06 inside, 4px above and below, 6px corners, and at least
+/// outside, Base06 inside, 4px above and below, corners concentric with the
+/// menu's (`popover::entry_radius`), and at least
 /// one Comfortable line of Default text (31px). A row with a secondary line
 /// grows to fit it (see `picker::two_line_entry_height`). Callers add the id,
 /// colors, hover, selection, and click handling.
@@ -94,7 +95,7 @@ pub(crate) fn picker_entry<E: Styled + InteractiveElement>(el: E, theme: &Theme)
         .mx(list_item::inset(theme))
         .px(list_item::padding_x(theme))
         .py(picker::ROW_SPACING.padding_y(theme))
-        .rounded(list_item::RADIUS.px(theme))
+        .rounded(popover::entry_radius(theme))
         .flex()
         .items_center()
         .gap(list_item::content_gap(theme))

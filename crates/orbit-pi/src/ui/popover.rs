@@ -262,30 +262,27 @@ pub(crate) fn dropdown_above(
 /// A row's action menu: at the pointer when a right-click opened it (`at`, in
 /// window coordinates), otherwise hung `below` the row's top edge from its
 /// `corner` — the keyboard / palette route, where there is no pointer. Snapped
-/// inside the window and deferred above the list. No entrance travel: a menu at
-/// the pointer has no edge to travel from, and the keyboard twin matches it.
+/// inside the window and deferred above the list. At the pointer it only fades,
+/// since there is no edge to travel from; hung from its row it travels out of it.
 pub(crate) fn row_menu(
     at: Option<Point<Pixels>>,
     corner: Anchor,
     below: Pixels,
     popup: impl IntoElement + 'static,
+    id: impl Into<SharedString>,
+    theme: &Theme,
 ) -> AnyElement {
     match at {
-        Some(at) => anchored()
-            .anchor(Anchor::TopLeft)
-            .position(at)
-            .snap_to_window_with_margin(popover::WINDOW_MARGIN)
-            .child(deferred(popup))
-            .into_any_element(),
-        None => anchored_menu(corner, gpui::point(gpui::px(0.), below), popup),
+        Some(at) => anchored_popover_at(at, popup, id, theme),
+        None => anchored_popover(corner, gpui::point(gpui::px(0.), below), popup, id, theme),
     }
 }
 
-/// A floating panel anchored by its `corner` at `offset` from where it is
-/// mounted, snapped inside the window and deferred above the surface — with
-/// no entrance motion (a hover card, a filter panel, a host menu). For a menu
-/// that should travel out of its trigger, use [`anchored_popover`].
-pub(crate) fn anchored_menu(
+/// A hover card anchored by its `corner` at `offset` from where it is mounted,
+/// snapped inside the window and deferred above the surface. It has no entrance
+/// motion: the pointer opens one card after another down a list, and a fade on
+/// each would flicker. A menu always enters, through [`anchored_popover`].
+pub(crate) fn anchored_hover_card(
     corner: Anchor,
     offset: Point<Pixels>,
     popup: impl IntoElement + 'static,
@@ -366,6 +363,61 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every place a row's menu paints from open to rest: from the keyboard it
+    /// starts 6px toward its row, at the pointer it stays put,
+    /// and Reduce Motion paints it at rest from the first frame.
+    #[gpui::test]
+    fn a_row_menu_enters_from_its_row_and_fades_at_the_pointer(cx: &mut gpui::TestAppContext) {
+        use crate::theme::{MotionPreference, ThemeId};
+        use gpui::{point, px, Render};
+        use std::{cell::RefCell, rc::Rc};
+
+        struct Host(
+            Option<Point<Pixels>>,
+            MotionPreference,
+            Rc<RefCell<Vec<Pixels>>>,
+        );
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let mut theme = Theme::for_id(ThemeId::Orbit);
+                theme.ui.motion = self.1;
+                let tops = self.2.clone();
+                let menu = div().w(px(80.)).h(px(40.)).child(
+                    gpui::canvas(
+                        move |bounds, _, _| tops.borrow_mut().push(bounds.top()),
+                        |_, _, _, _| {},
+                    )
+                    .size_full(),
+                );
+                div().size_full().pt(px(100.)).child(
+                    div()
+                        .size(px(0.))
+                        .child(row_menu(self.0, Anchor::TopLeft, px(20.), menu, "menu-in", &theme)),
+                )
+            }
+        }
+
+        let first_top = |cx: &mut gpui::TestAppContext, at, motion| {
+            let tops = Rc::new(RefCell::new(Vec::new()));
+            let seen = tops.clone();
+            cx.add_window_view(move |_, _| Host(at, motion, seen));
+            let first = *tops.borrow().first().expect("the menu painted");
+            first
+        };
+        let travel = px(6.);
+        let at = Some(point(px(30.), px(60.)));
+
+        let rest = first_top(cx, None, MotionPreference::Reduced);
+        assert_eq!(rest, px(120.), "hung below its row");
+        let entering = first_top(cx, None, MotionPreference::Full);
+        assert!(
+            (rest - entering - travel).abs() < px(1.),
+            "started at {entering:?}, rests at {rest:?}"
+        );
+        assert_eq!(first_top(cx, at, MotionPreference::Full), px(60.));
+        assert_eq!(first_top(cx, at, MotionPreference::Reduced), px(60.));
+    }
 
     #[test]
     fn an_idle_guard_lets_every_click_through() {

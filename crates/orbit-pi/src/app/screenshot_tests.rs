@@ -496,3 +496,54 @@ fn the_running_queues_loader_turns_only_while_sessions_run() {
         assert_eq!(moved > 0, turns, "{running} running, {motion:?}: {moved} px");
     }
 }
+
+/// The agent's pointer over a mid-grey picture, resting and at work.
+#[cfg(target_os = "macos")]
+struct AgentPointers(Theme);
+
+#[cfg(target_os = "macos")]
+impl Render for AgentPointers {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.0;
+        div().size_full().bg(rgb(0x808080)).child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    for (x, busy, ring) in [(20., false, None), (70., true, None), (120., true, Some(1.))] {
+                        let tip = gpui::point(px(x), px(20.));
+                        if let Some(alpha) = ring {
+                            super::computer_pointer_ui::paint_ring(
+                                tip, px(20.), alpha, &theme, window,
+                            );
+                        }
+                        super::computer_pointer_ui::paint_agent_pointer(
+                            tip, px(20.), busy, 1., &theme, window,
+                        );
+                    }
+                },
+            )
+            .size_full(),
+        )
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_agents_pointer_reads_in_every_palette() {
+    let grey: Hsla = rgb(0x808080).into();
+    for id in ThemeId::ALL {
+        let theme = Theme::for_id(id);
+        let probe = capture(theme, 160, 60, |theme, _| AgentPointers(theme));
+        if let Ok(dir) = std::env::var("ORBIT_SHOTS") {
+            probe.image.save(format!("{dir}/pointer-{id:?}.png")).unwrap();
+        }
+        for left in [20, 70, 120] {
+            // Inside the arrow, a little below and right of its tip.
+            probe.within(left + 5, 28, theme.accent, 1);
+        }
+        // Up and left of the tip: bare at rest, the disc while it works.
+        probe.at(14, 14, grey);
+        let washed = probe.image.get_pixel(64 * 2 + 4, 14 * 2 + 4).0;
+        assert_ne!(washed[..3], [0x80, 0x80, 0x80], "{id:?}: at work");
+    }
+}

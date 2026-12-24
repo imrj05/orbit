@@ -46,6 +46,16 @@ while IFS= read -r line; do
     *'"type":"get_entries"'*) ok get_entries "$(cat entries)" ;;
     *'"type":"get_messages"'*) ok get_messages "$(cat messages)" ;;
     *'"type":"prompt"'*) ok prompt '{{"disposition":"handled"}}' ;;
+    *'"type":"set_model"'*)
+      # Like pi: a new model starts at the level in the settings.
+      printf '%s' "$line" | sed -n 's/.*"modelId":"\([^"]*\)".*/\1/p' > model
+      echo high > level
+      ok set_model '{{}}' ;;
+    *'"type":"set_thinking_level"'*)
+      printf '%s' "$line" | sed -n 's/.*"level":"\([^"]*\)".*/\1/p' > level
+      ok set_thinking_level null ;;
+    *'"type":"get_state"'*)
+      [ -f level ] && ok get_state "{{\"model\":{{\"id\":\"$(cat model)\",\"provider\":\"$(cat provider)\"}},\"thinkingLevel\":\"$(cat level)\"}}" ;;
     *'"type":"cycle_thinking_level"'*) ok cycle_thinking_level "$(cat cycled)" ;;
     *'"type":"export_html"'*)
       out=$(printf '%s' "$line" | sed -n 's/.*"outputPath":"\([^"]*\)".*/\1/p')
@@ -405,4 +415,102 @@ fn the_next_model_is_one_the_picker_shows(cx: &mut gpui::TestAppContext) {
     crate::hidden_models::set(PROVIDER, "b", false);
     pump_until(&app, cx, |_| fake.sent().matches(r#""type":"set_model""#).count() == 2);
     assert!(!fake.sent().contains(r#""modelId":"b""#), "{}", fake.sent());
+}
+
+/// pi starts every switch at the level in its settings, so without this a
+/// model never comes back the way it was left.
+#[gpui::test]
+fn a_model_comes_back_at_the_level_last_used_on_it(cx: &mut gpui::TestAppContext) {
+    // The store is shared by the whole process.
+    const PROVIDER: &str = "level-test";
+    let fake = FakePi::start("null");
+    std::fs::write(fake.dir.path().join("provider"), PROVIDER).unwrap();
+    let app = app_on(&fake, cx);
+    let cx = cx.add_empty_window();
+    let switch = |id: &str, level: &str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| app.set_model(id.into(), PROVIDER.into(), cx));
+        });
+        pump_until(&app, cx, |app| {
+            app.model_switch.is_none() && app.model_id == id && app.thinking_label == level
+        });
+    };
+    let pick = |level: &str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| app.set_thinking_level(level.into(), cx));
+        });
+        pump_until(&app, cx, |app| app.thinking_label == level);
+    };
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            let model = |id: &str| ModelEntry {
+                id: id.into(),
+                name: id.to_uppercase(),
+                provider: PROVIDER.into(),
+                context_window: None,
+                thinking_levels: ["off", "low", "medium", "high"].map(String::from).into(),
+            };
+            app.available_models = ["a", "b", "c"].map(model).into();
+            app.available_thinking_levels = app.available_models[0].thinking_levels.clone();
+            app.session_default = crate::session_defaults::SessionDefault {
+                provider: Some(PROVIDER.into()),
+                model_id: Some("c".into()),
+                thinking: Some("medium".into()),
+            };
+        })
+    });
+
+    switch("a", "high", cx);
+    pick("low", cx);
+    switch("b", "high", cx);
+    switch("a", "low", cx);
+    // Picking the model that is already active keeps its level too.
+    switch("a", "low", cx);
+    // Never used: Orbit's default for the default model.
+    switch("c", "medium", cx);
+
+    // Sending counts as using the level, also when it was not picked here.
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.input.update(cx, |input, cx| input.set_text("hi", cx));
+            app.submit_typed("hi".into(), SendMode::FollowUp, cx);
+        })
+    });
+    assert_eq!(crate::last_thinking::last(PROVIDER, "c").as_deref(), Some("medium"));
+
+    // A quick second switch must not get the first one's level, nor record it.
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.set_model("a".into(), PROVIDER.into(), cx);
+            app.set_model("b".into(), PROVIDER.into(), cx);
+            app.note_thinking_used();
+        })
+    });
+    pump_until(&app, cx, |app| app.model_switch.is_none());
+    cx.update(|_, cx| {
+        let app = app.read(cx);
+        assert_eq!((app.model_id.as_str(), app.thinking_label.as_str()), ("b", "high"));
+    });
+    assert_eq!(crate::last_thinking::last(PROVIDER, "b"), None);
+
+    // A level chosen while a switch is under way is for the new model, and what
+    // was last used on it no longer comes back on top.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.set_model("a".into(), PROVIDER.into(), cx);
+            assert_eq!(app.model_switch.as_ref().unwrap().level.as_deref(), Some("low"));
+            app.on_cycle_thinking(&crate::CycleThinking, window, cx);
+            assert_eq!(app.model_switch.as_ref().unwrap().level, None);
+            app.note_thinking_picked("medium");
+        })
+    });
+    pump_until(&app, cx, |app| app.model_switch.is_none());
+    assert_eq!(crate::last_thinking::last(PROVIDER, "a").as_deref(), Some("medium"));
+    assert_eq!(crate::last_thinking::last(PROVIDER, "b"), None);
+
+    // A level the model no longer has is left to pi.
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| app.available_models[0].thinking_levels = vec!["high".into()]);
+    });
+    switch("a", "high", cx);
 }

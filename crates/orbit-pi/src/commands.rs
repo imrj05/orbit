@@ -63,6 +63,8 @@ pub enum CommandId {
     /// a plain div with a mouse handler, so without this the session's scope
     /// could not be changed from the keyboard at all.
     ChooseWorkflowMode,
+    /// Palette-only, like the two above. Listed only where the switch shows.
+    ToggleFastMode,
     /// Reopen the explicit project-trust decision for this workspace.
     TrustWorkspace,
     AbortRun,
@@ -518,6 +520,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         "icons/task.svg",
         "command_palette.choose_workflow_mode",
         "workflow mode plan build ask scope read only changes",
+    ),
+    with_alt_title(
+        command(
+            CommandId::ToggleFastMode,
+            Agent,
+            "icons/flash.svg",
+            "command_palette.turn_on_fast_mode",
+            "toggle fast mode speed priority service tier openai codex",
+        ),
+        "command_palette.turn_off_fast_mode",
     ),
     command(
         CommandId::TrustWorkspace,
@@ -1559,6 +1571,7 @@ fn action_binding(cx: &gpui::App, binding: &Binding) -> Option<KeyBinding> {
         | CommandId::FocusComposer
         | CommandId::ChooseAccess
         | CommandId::ChooseWorkflowMode
+        | CommandId::ToggleFastMode
         | CommandId::TrustWorkspace
         | CommandId::CycleAttention
         | CommandId::ToggleSidePanel
@@ -1594,6 +1607,7 @@ mod tests {
             CommandId::ChooseThinking,
             CommandId::ChooseWorkflowMode,
             CommandId::ChooseAccess,
+            CommandId::ToggleFastMode,
         ] {
             let spec = spec(id);
             assert!(

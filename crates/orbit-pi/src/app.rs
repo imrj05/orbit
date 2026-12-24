@@ -844,6 +844,8 @@ pub struct OrbitApp {
     settings_select: Option<SettingsSelect>,
     /// Filter text for the open settings dropdown.
     settings_filter: Entity<ComposerInput>,
+    /// Holds the keyboard while a dropdown too short to need a filter is open.
+    settings_select_focus: FocusHandle,
     wallpaper_preset_focus: FocusHandle,
     /// Keyboard cursor in the open settings dropdown: an original option
     /// index. Filtering resets it to the first visible option; `<Enter>`
@@ -1362,6 +1364,9 @@ pub struct OrbitApp {
     /// The full-control badge window, app-wide (`computer_badge_ui.rs`).
     #[cfg(target_os = "macos")]
     computer_badge: computer_badge_ui::BadgeSlot,
+    /// The agent's pointer over the real window (`computer_pointer_ui.rs`).
+    #[cfg(target_os = "macos")]
+    computer_pointer: computer_pointer_ui::PointerSlot,
     /// Every chat's grants as Settings → Permissions → Active grants last
     /// painted them (`computer_grants_ui.rs`): refreshed on the heartbeat
     /// while that page shows, so a paint never reads a host.
@@ -1526,6 +1531,8 @@ pub struct OrbitApp {
     /// Last local computer-use policy read (or the failure, never a guessed default).
     computer_permissions: Option<Result<crate::computer_permissions::ComputerPermissions, String>>,
     computer_permissions_busy: bool,
+    /// A chat's card asked for App control while another change was being written.
+    app_control_wanted: bool,
     computer_grants: permissions_ui::ComputerGrants,
     /// Policy edits Settings asked for, recorded instead of written (tests).
     #[cfg(test)]
@@ -1553,6 +1560,23 @@ pub struct OrbitApp {
     /// A mode chosen on the New Task page, before a session id exists to key
     /// it to.
     workflow_pending: Option<WorkflowMode>,
+    /// Whether the active session asks OpenAI for its Fast tier, kept in
+    /// `~/.orbit-pi/fast-mode.json`. Read through [`Self::fast_rate`]: it stays
+    /// set while the session is on a model that has no such tier.
+    fast_mode: bool,
+    /// Turned on on the New Task page, before a session id exists to key it to.
+    fast_pending: bool,
+    /// Whether the file has been read for the session: the first answer is where
+    /// it stands, a later one a change to report.
+    fast_known: bool,
+    /// The last look at that file. Dropping it calls off an answer that a press
+    /// or another session has overtaken.
+    fast_sync: Option<composer_ops::FastRead>,
+    /// Changes to that file still being written.
+    fast_saves: Vec<std::sync::mpsc::Receiver<Result<(), String>>>,
+    /// The model switch in flight. Until it settles, the level on screen is the
+    /// previous model's.
+    model_switch: Option<ModelSwitch>,
     /// The model new sessions start on, from
     /// `~/.orbit-pi/session-defaults.json`, loaded at launch.
     session_default: crate::session_defaults::SessionDefault,
@@ -2204,7 +2228,20 @@ pub(crate) struct ModelEntry {
 }
 
 /// pi's thinking-level ladder, in the order pi itself uses.
-const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+pub(crate) const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// A model switch pi has not settled yet: it answers `set_model`, then reports
+/// the new model and its level in a `get_state`.
+struct ModelSwitch {
+    /// pi's id for the request whose answer comes next.
+    awaiting: String,
+    /// The provider and id of the model it is to. The app's own still name the
+    /// one it is leaving.
+    to: (String, String),
+    /// The level to put back once pi has made the switch (see
+    /// [`crate::last_thinking`]).
+    level: Option<String>,
+}
 
 /// The thinking levels a `get_available_models` entry supports — the
 /// client-side mirror of pi-ai's `getSupportedThinkingLevels`. `xhigh` and
@@ -2235,6 +2272,8 @@ pub(crate) fn catalog_thinking_levels(model: &Value) -> Vec<String> {
 
 impl OrbitApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        // A shortcut can switch models before a picker has read the levels.
+        crate::last_thinking::refresh();
         let autocomplete: SharedAutocomplete = Rc::new(std::cell::RefCell::new(
             mentions::AutocompleteState::default(),
         ));
@@ -3108,6 +3147,7 @@ impl OrbitApp {
             git_identity_busy: false,
             git_identity_error: None,
             settings_select: None,
+            settings_select_focus: cx.focus_handle(),
             settings_filter,
             wallpaper_preset_focus: cx.focus_handle().tab_stop(true),
             settings_search: settings_search.clone(),
@@ -3324,6 +3364,8 @@ impl OrbitApp {
             #[cfg(target_os = "macos")]
             computer_badge: Default::default(),
             #[cfg(target_os = "macos")]
+            computer_pointer: Default::default(),
+            #[cfg(target_os = "macos")]
             computer_active_grants: Vec::new(),
             session_name_editing: false,
             session_rename_focus: ModalFocus::default(),
@@ -3397,6 +3439,7 @@ impl OrbitApp {
             permission_rules: crate::permissions::Rules::load(),
             computer_permissions: None,
             computer_permissions_busy: false,
+            app_control_wanted: false,
             computer_grants: Default::default(),
             #[cfg(test)]
             computer_changes: Vec::new(),
@@ -3410,6 +3453,12 @@ impl OrbitApp {
             access_menu_focus: cx.focus_handle(),
             workflow_mode: WorkflowMode::default(),
             workflow_pending: None,
+            fast_mode: false,
+            fast_pending: false,
+            fast_known: false,
+            fast_sync: None,
+            fast_saves: Vec::new(),
+            model_switch: None,
             session_default: crate::session_defaults::SessionDefault::load(),
             default_model_armed: false,
             default_model_pushed: DefaultModelPushed::default(),
@@ -3817,6 +3866,7 @@ impl OrbitApp {
         });
         let quit = cx.on_app_quit(|app, _| {
             app.flush_window_state();
+            crate::small_store::flush();
             async {}
         });
         self._window_state_watchers = vec![bounds, closed, quit];
@@ -5415,6 +5465,8 @@ mod computer_badge_ui;
 mod computer_dock_ui;
 #[cfg(target_os = "macos")]
 mod computer_grants_ui;
+#[cfg(target_os = "macos")]
+mod computer_pointer_ui;
 #[cfg(target_os = "macos")]
 mod computer_use_ui;
 mod confirm_ui;

@@ -13,13 +13,22 @@ impl OrbitApp {
         }
     }
 
-    /// Apply the retention policy now and report the result. Shared by the
-    /// launch pass and Settings → Privacy's "Clean up now".
-    pub(super) fn run_session_retention(&mut self, cx: &mut Context<Self>) {
+    /// Settings → Privacy's "Clean up now": the same pass, but a click always
+    /// gets an answer, so an empty one says so.
+    pub(super) fn clean_up_sessions_now(&mut self, cx: &mut Context<Self>) {
+        if !self.run_session_retention(cx) {
+            self.toast_info(tr!("settings.session_retention_nothing"));
+            cx.notify();
+        }
+    }
+
+    /// Apply the retention policy and report what it did. Returns whether
+    /// there was anything to report.
+    fn run_session_retention(&mut self, cx: &mut Context<Self>) -> bool {
         let live: HashSet<PathBuf> = self.lives.keys().cloned().collect();
         let outcome = crate::session_retention::run(&self.retention, &live, SystemTime::now());
         if !outcome.changed() {
-            return;
+            return false;
         }
         self.reload_session_list_now();
         self.prune_workflow_store();
@@ -30,6 +39,7 @@ impl OrbitApp {
         }
         self.toast_session_retention(&outcome);
         cx.notify();
+        true
     }
 
     /// One compact toast for a retention pass: what moved, what was skipped

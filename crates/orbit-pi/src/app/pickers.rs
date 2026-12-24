@@ -259,6 +259,8 @@ impl OrbitApp {
             self.swap_to_session_draft(run.path.as_deref(), cx);
             self.current_session_path = run.path.clone();
             self.session_id = None;
+            // This run has modes of its own already.
+            self.forget_session_modes();
             self.supervised_run = Some(run);
             self.composer_focus_pending = true;
             self.reconnect_remote(cx);
@@ -327,6 +329,7 @@ impl OrbitApp {
             return;
         }
         self.refresh_catalogs();
+        crate::last_thinking::refresh();
         self.send(CommandBody::GetState, "get_state");
         // Mutually exclusive with the composer's add menu and the new-task
         // page's workspace picker.
@@ -382,6 +385,10 @@ impl OrbitApp {
             },
         ) as Box<dyn Fn(Option<&str>, &mut Window, &mut App)>;
 
+        let thinking_defaults = match kind {
+            PickerKind::Thinking => self.thinking_defaults(),
+            PickerKind::Model => Default::default(),
+        };
         let selector = cx.new(|cx| {
             ModelSelector::new(
                 kind,
@@ -398,6 +405,8 @@ impl OrbitApp {
                 cx,
             )
             .with_trigger_top(self.chip_top.clone())
+            .with_default_model(self.resolve_default_model())
+            .with_thinking_defaults(thinking_defaults)
         });
         // Focus the popup's filter input so typing filters immediately.
         window.focus(&selector.read(cx).focus_handle(cx), cx);
@@ -510,6 +519,7 @@ impl OrbitApp {
             project_panel_visible: self.project_panel.read(cx).is_open(),
             can_choose_model: !self.available_models.is_empty() && !running,
             can_choose_thinking: self.can_choose_thinking() && !running,
+            fast_mode: self.fast_rate().map(|_| self.fast_mode),
             mcp_servers: self
                 .mcp
                 .servers()
@@ -668,6 +678,7 @@ impl OrbitApp {
             // Same shape: the scope chip is the pointer path, the palette the
             // keyboard one.
             CommandId::ChooseWorkflowMode => self.toggle_workflow_menu(window, cx),
+            CommandId::ToggleFastMode => self.toggle_fast_mode(cx),
             CommandId::TrustWorkspace => self.open_project_trust_prompt(cx),
             CommandId::AbortRun => self.on_abort(&crate::AbortRun, window, cx),
             CommandId::ToggleCommandPalette => {
@@ -1063,8 +1074,10 @@ impl OrbitApp {
             let model_id = self.model_id.clone();
             let provider = self.model_provider.clone();
             let level = self.thinking_label.clone();
+            let default_model = self.resolve_default_model();
             selector.update(cx, |selector, cx| {
-                selector.set_catalog(models, levels, model, model_id, provider, level, cx)
+                selector.set_catalog(models, levels, model, model_id, provider, level, cx);
+                selector.set_default_model(default_model, cx);
             });
         }
     }
