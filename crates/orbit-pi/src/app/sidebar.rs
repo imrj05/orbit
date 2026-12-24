@@ -5105,6 +5105,7 @@ impl OrbitApp {
             self.project_panel
                 .update(cx, |panel, cx| panel.set_width(px(width), cx));
         }
+        self.session_details_w = layout.details_width.map(px);
         if let Some(width) = layout.sidepane_width {
             self.sidepane
                 .update(cx, |pane, cx| pane.set_width(px(width), cx));

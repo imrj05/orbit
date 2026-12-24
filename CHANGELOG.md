@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Session details shows the branch's pull request: its state, checks, review and whether it can merge. **Open** takes you to it on the Git page, and a pushed branch without one offers **Create PR**.
+- Session details shows the access mode the session runs under.
+- Session details has an **Instructions** row naming the `AGENTS.md` or `CLAUDE.md` the agent reads for the folder. Point at it to see every file that applies; click it to open the nearest one.
+- Session details lists your enabled MCP servers and how each one stands, those that failed or need a sign-in first. Click a server to open it in Settings.
+
+### Changed
+
+- Text in session details is one size throughout, the same as chat messages (14px, up from 12px). The pull request and changes now sit above the model and usage figures.
+- Drag the edge of session details to resize it; Orbit remembers the width. Its default width follows the interface font size, and a value too long for its row moves to the line below instead of being cut off.
+- Session details has roomier rows and lighter dividers, shows the folder's location beside its name, and groups the digits of large change counts.
+
 ### Fixed
 
 - **Open in Default App** in the Explorer's right-click menu no longer closes Orbit on Windows. Links and folders opened from Settings, Skills, Subagents, bug reports, sign-in and port previews had the same fault and are fixed too (#261).

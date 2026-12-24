@@ -67,6 +67,7 @@ use crate::ui::style::control::ControlExt;
 use crate::ui::style::surface::SurfaceExt;
 use crate::ui::tab::Tab;
 
+pub(crate) mod branch_pull;
 mod failure;
 pub(crate) mod widgets;
 
@@ -520,6 +521,15 @@ pub struct GitPanel {
     /// The checked-out branch's pull request: `None` until read (or when
     /// GitHub could not answer), `Some(None)` when the branch has none.
     branch_pull: Option<Option<gh::GhPull>>,
+    /// Why the last pull request read had no answer.
+    branch_pull_error: Option<String>,
+    /// When session details last asked, and for which branch.
+    branch_pull_read: Option<(Instant, String)>,
+    /// A session-details read put off until the throttle allows it.
+    branch_pull_timer: Option<gpui::Task<()>>,
+    /// Bumped by each read, so a late reply for another branch or repository
+    /// is dropped.
+    github_meta_generation: u64,
     /// When the GitHub facts above were last read, and for which branch.
     github_meta_at: Option<(Instant, Option<String>)>,
     /// The open GitHub dropdown (Agent menus, "for me" filters).
@@ -924,6 +934,10 @@ impl GitPanel {
             repo_info: None,
             repo_star_busy: false,
             branch_pull: None,
+            branch_pull_error: None,
+            branch_pull_read: None,
+            branch_pull_timer: None,
+            github_meta_generation: 0,
             github_meta_at: None,
             github_menu: None,
             github_menu_dismissed_at: Default::default(),
@@ -1271,8 +1285,7 @@ impl GitPanel {
             self.template_menu = None;
             self.gh_probed = false;
             self.repo_info = None;
-            self.branch_pull = None;
-            self.github_meta_at = None;
+            self.reset_branch_pull();
             self.github_menu = None;
             self.pr_diff = None;
             self.pr_diff_open.clear();
@@ -1607,6 +1620,7 @@ impl GitPanel {
         self.ahead_behind = None;
         self.remote_web = None;
         self.repo_info = None;
+        self.reset_branch_pull();
         self.status = None;
         self.selected_commit = None;
         self.commit_detail = None;
@@ -2018,6 +2032,7 @@ impl GitPanel {
         if !self.gh_authenticated || !self.has_remote {
             self.repo_info = None;
             self.branch_pull = None;
+            self.branch_pull_error = None;
             return;
         }
         let fresh = self
@@ -2028,20 +2043,33 @@ impl GitPanel {
             return;
         }
         let Some(cwd) = self.cwd() else { return };
+        // Another branch's pull request must not stand in for this one's.
+        if self.github_meta_at.as_ref().is_some_and(|(_, branch)| *branch != self.branch) {
+            self.branch_pull = None;
+            self.branch_pull_error = None;
+        }
         self.github_meta_at = Some((Instant::now(), self.branch.clone()));
+        self.github_meta_generation = self.github_meta_generation.wrapping_add(1);
+        let generation = self.github_meta_generation;
         let need_repo = force || self.repo_info.is_none();
         self.spawn_data(
             cx,
             move || {
                 let repo = need_repo.then(|| gh::repo_info(&cwd).ok()).flatten();
-                Ok((repo, gh::pull_for_branch(&cwd).ok()))
+                Ok((repo, gh::pull_for_branch(&cwd)))
             },
             move |panel, result, cx| {
+                if panel.github_meta_generation != generation {
+                    return;
+                }
                 if let Ok((repo, pull)) = result {
                     if need_repo {
                         panel.repo_info = repo;
                     }
-                    panel.branch_pull = pull;
+                    (panel.branch_pull, panel.branch_pull_error) = match pull {
+                        Ok(pull) => (Some(pull), None),
+                        Err(error) => (None, Some(error)),
+                    };
                 }
                 cx.notify();
             },
@@ -2094,14 +2122,14 @@ impl GitPanel {
     }
 
     /// Open the branch's pull request in the Pull requests tab.
-    fn open_branch_pull(&mut self, number: u64, cx: &mut Context<Self>) {
+    pub(crate) fn open_branch_pull(&mut self, number: u64, cx: &mut Context<Self>) {
         self.show_pulls_tab(cx);
         self.open_pull(number, cx);
         cx.notify();
     }
 
     /// Start a pull request for the checked-out branch.
-    fn create_branch_pull(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn create_branch_pull(&mut self, cx: &mut Context<Self>) {
         self.show_pulls_tab(cx);
         self.open_pull_new(cx);
         cx.notify();
@@ -16875,42 +16903,51 @@ fn check_status_parts(bucket: gh::CheckBucket, theme: Theme) -> (String, Hsla, &
     }
 }
 
-/// Merge readiness from the fields already present on the list response.
-/// This stays visible even when the optional detail/timeline request fails.
-fn merge_state_summary(pull: &gh::GhPull, theme: Theme) -> Option<AnyElement> {
-    let state = pull.merge_state_status.as_deref().unwrap_or("");
-    let conflicting = pull.mergeable.as_deref() == Some("CONFLICTING") || state == "DIRTY";
-    let (label, color, glyph) = if conflicting {
-        (
+/// Whether the pull request cannot merge because of conflicts.
+fn merge_conflicts(pull: &gh::GhPull) -> bool {
+    pull.mergeable.as_deref() == Some("CONFLICTING")
+        || pull.merge_state_status.as_deref() == Some("DIRTY")
+}
+
+/// The words, semantic colour and glyph for merge readiness, or `None` while
+/// GitHub is still working it out.
+fn merge_state_parts(pull: &gh::GhPull, theme: Theme) -> Option<(String, Hsla, &'static str)> {
+    if merge_conflicts(pull) {
+        return Some((
             tr!("git_panel.merge_conflicts"),
             theme.error,
             "icons/circle-x.svg",
-        )
-    } else {
-        match state {
-            "CLEAN" => (
-                tr!("git_panel.merge_ready"),
-                theme.success,
-                "icons/circle-check.svg",
-            ),
-            "BEHIND" => (
-                tr!("git_panel.merge_behind"),
-                theme.warning,
-                "icons/arrow-down.svg",
-            ),
-            "BLOCKED" => (
-                tr!("git_panel.merge_blocked"),
-                theme.warning,
-                "icons/lock.svg",
-            ),
-            "UNSTABLE" => (
-                tr!("git_panel.merge_unstable"),
-                theme.warning,
-                "icons/info.svg",
-            ),
-            _ => return None,
-        }
-    };
+        ));
+    }
+    Some(match pull.merge_state_status.as_deref().unwrap_or("") {
+        "CLEAN" => (
+            tr!("git_panel.merge_ready"),
+            theme.success,
+            "icons/circle-check.svg",
+        ),
+        "BEHIND" => (
+            tr!("git_panel.merge_behind"),
+            theme.warning,
+            "icons/arrow-down.svg",
+        ),
+        "BLOCKED" => (
+            tr!("git_panel.merge_blocked"),
+            theme.warning,
+            "icons/lock.svg",
+        ),
+        "UNSTABLE" => (
+            tr!("git_panel.merge_unstable"),
+            theme.warning,
+            "icons/info.svg",
+        ),
+        _ => return None,
+    })
+}
+
+/// Merge readiness from the fields already present on the list response.
+/// This stays visible even when the optional detail/timeline request fails.
+fn merge_state_summary(pull: &gh::GhPull, theme: Theme) -> Option<AnyElement> {
+    let (label, color, glyph) = merge_state_parts(pull, theme)?;
     Some(
         div()
             .debug_selector(|| "github-merge-state".into())
@@ -16946,10 +16983,14 @@ fn pull_row_statuses(pull: &gh::GhPull, theme: Theme) -> Vec<(String, Hsla)> {
     statuses
 }
 
-/// A chip for the PR's review decision, or `None` when GitHub has none.
-fn review_chip(pull: &gh::GhPull, theme: Theme) -> Option<AnyElement> {
+/// The words, semantic colour and glyph for the PR's review decision, or
+/// `None` when GitHub has none.
+pub(crate) fn review_parts(
+    pull: &gh::GhPull,
+    theme: Theme,
+) -> Option<(String, Hsla, &'static str)> {
     let decision = pull.review_decision.as_deref()?;
-    let (label, color, glyph) = match decision {
+    Some(match decision {
         "APPROVED" => (
             tr!("git_panel.review_approved"),
             theme.success,
@@ -16966,7 +17007,12 @@ fn review_chip(pull: &gh::GhPull, theme: Theme) -> Option<AnyElement> {
             "icons/eye.svg",
         ),
         _ => return None,
-    };
+    })
+}
+
+/// A chip for the PR's review decision, or `None` when GitHub has none.
+fn review_chip(pull: &gh::GhPull, theme: Theme) -> Option<AnyElement> {
+    let (label, color, glyph) = review_parts(pull, theme)?;
     Some(state_chip(&label, color, Some(glyph), theme))
 }
 

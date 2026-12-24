@@ -1088,6 +1088,22 @@ legacy app today:
 Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
 (1.5px). New Session, the Send/Stop morph and provider marks keep their own artwork.
 
+- **Session details.** Every line, headings and identifiers included, is `TextSize::Reading` (14px),
+  the size of the messages beside it; weight and ink tell a heading from a value. Its leading edge
+  drags (280 to 720px, saved as `details_width`); undragged, the width follows the UI font, and the
+  window's dock ceiling holds either without saving over it. A value that does not fit beside its
+  label wraps below it. The pull request and changes lead the model and usage figures. The pull request is the Git
+  page's own reading (`git_panel/branch_pull.rs`), so the two surfaces share one answer: state,
+  checks, review and merge readiness, **Open** or **Create PR**, and an honest line with **Retry**
+  when `gh` is missing, signed out or failing. It is read when the panel opens, on a branch change
+  and after a turn or git change, at most once a minute (a read inside that minute is deferred);
+  with background GitHub checks off, only opening the panel and **Retry** ask. Hidden for remote
+  sessions, a detached HEAD and folders with no GitHub remote. The Access row states the mode in
+  force, which is always Supervised on a remote host. **Instructions** names the context file
+  nearest the folder and opens it; the files follow pi's `loadProjectContextFiles` (one per folder,
+  the agent folder's first, a nested worktree's main copy skipped). **MCP servers** lists the enabled
+  ones from Orbit's own probe, failures and sign-ins first, folding past four; a click opens the
+  server in Settings. Both are left out for remote sessions (`app/session_env_ui.rs`).
 - **Review comments (D34).** Comment on a line or a range in the Review pane, unified or split,
   with the gutter **+** or from the keyboard (`m`; `t` / `Shift+t` for open threads). Drafts sit
   above the composer and go out in one message with the typed text. The agent lists, replies to,

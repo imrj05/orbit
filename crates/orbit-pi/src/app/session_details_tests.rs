@@ -88,7 +88,7 @@ fn the_panel_takes_its_width_from_the_main_area(cx: &mut gpui::TestAppContext) {
     let before = cx.update(|window, cx| app.read(cx).main_area_width(window, cx));
     cx.update(|_, cx| app.update(cx, |app, cx| app.open_session_details(cx)));
     let during = cx.update(|window, cx| app.read(cx).main_area_width(window, cx));
-    let dock = px(super::session::SESSION_DETAILS_W);
+    let dock = cx.update(|_, cx| app.read(cx).session_details_extent(crate::theme::get(cx)));
     assert_eq!(
         during,
         (before - dock).max(px(0.)),
@@ -189,7 +189,7 @@ fn the_panel_draws_on_the_right_edge(cx: &mut gpui::TestAppContext) {
         .debug_bounds("session-details-panel")
         .expect("the details panel is on screen");
 
-    let dock = px(super::session::SESSION_DETAILS_W);
+    let dock = cx.update(|_, cx| app.read(cx).session_details_extent(crate::theme::get(cx)));
     assert_eq!(bounds.size.width, dock, "card plus gutter: {bounds:?}");
     // The dock is flush with the inside of the card's 1px outline, and the
     // card sits its own gutter inside the window (D31).
@@ -750,4 +750,188 @@ fn a_long_identifier_wraps_inside_the_panel(cx: &mut gpui::TestAppContext) {
         value.size.height > px(30.),
         "the path wraps onto more lines rather than truncating: {value:?}"
     );
+}
+
+/// The pull request and access read above the model and usage figures, and a
+/// lookup that found nothing to say leaves no empty section.
+#[gpui::test]
+fn the_pull_request_and_access_are_shown(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = new_app(cx);
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
+    };
+
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            for dependency in &mut app.deps {
+                dependency.installed = true;
+            }
+            app.branch = Some(BranchStatus {
+                name: "feature".into(),
+                ahead_behind: Some((0, 0)),
+            });
+            app.open_session_details(cx);
+        });
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("sess-access").is_some());
+    assert!(cx.debug_bounds("sess-pull").is_none(), "not known to be on GitHub");
+
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.git_panel.update(cx, |panel, cx| {
+                panel.show_branch_pull_for_test("feature", None, cx)
+            });
+            cx.notify();
+        });
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("sess-pull-create").is_some(), "a pushed branch without one");
+
+    let pull = serde_json::from_value(serde_json::json!({
+        "number": 7, "title": "Fix login", "state": "OPEN", "author": {"login": "octo"},
+        "reviewDecision": "REVIEW_REQUIRED", "mergeStateStatus": "BLOCKED",
+        "statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+    }))
+    .unwrap();
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.git_panel.update(cx, |panel, cx| {
+                panel.show_branch_pull_for_test("feature", Some(pull), cx)
+            });
+            cx.notify();
+        });
+    });
+    draw(cx);
+    for row in ["sess-pull-checks", "sess-pull-review", "sess-pull-merge", "sess-pull-open"] {
+        assert!(cx.debug_bounds(row).is_some(), "{row}");
+    }
+    let access = cx.debug_bounds("sess-access").unwrap();
+    let section = cx.debug_bounds("sess-pull").unwrap();
+    let review = cx.debug_bounds("sess-review").unwrap();
+    assert!(access.bottom() <= section.top() && section.bottom() <= review.top());
+}
+
+/// A remote session is pinned to Supervised by its launch script, so the row
+/// must not repeat this Mac's mode.
+#[gpui::test]
+fn a_remote_session_reads_as_supervised(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = new_app(cx);
+    cx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            app.access_mode = AccessMode::FullAccess;
+            assert_eq!(app.session_access_mode(), AccessMode::FullAccess);
+            app.remote = Some(crate::remote_hosts::RemoteHost {
+                name: "vps".into(),
+                ssh: "vps.example".into(),
+                user: None,
+                port: None,
+                dir: "/srv/app".into(),
+                enabled: true,
+                local_dir: None,
+            });
+            assert_eq!(app.session_access_mode(), AccessMode::Supervised);
+        });
+    });
+}
+
+/// The dock is as wide as the reader dragged it, never wider than the window
+/// can give, and the held width does not replace their own.
+#[gpui::test]
+fn the_panel_width_is_the_readers_within_what_the_window_allows(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = new_app(cx);
+    cx.update(|_, cx| {
+        let mut theme = *crate::theme::get(cx);
+        app.update(cx, |app, cx| {
+            let normal = app.session_details_extent(&theme);
+            theme.ui.ui_font_size *= 1.5;
+            assert_eq!(app.session_details_extent(&theme), normal * 1.5, "grows with the font");
+
+            app.set_session_details_w(px(500.), cx);
+            assert_eq!(app.session_details_extent(&theme), px(500.));
+            app.session_details_ceiling = px(300.);
+            assert_eq!(app.session_details_extent(&theme), px(300.));
+            app.session_details_ceiling = px(900.);
+            assert_eq!(app.session_details_extent(&theme), px(500.), "comes back");
+
+            app.set_session_details_w(px(5000.), cx);
+            assert_eq!(app.session_details_extent(&theme), px(720.));
+            app.set_session_details_w(px(5.), cx);
+            assert_eq!(app.session_details_extent(&theme), px(280.));
+        });
+    });
+}
+
+/// Five servers fold to three, the one that failed first among them; the fold
+/// opens. The nearest instruction file opens in the Files page.
+#[gpui::test]
+fn servers_fold_and_instructions_open(cx: &mut gpui::TestAppContext) {
+    use crate::mcp::manager::{McpProbe, McpProbeServer};
+    use crate::mcp::{McpManager, McpServerStatus};
+
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("repo");
+    std::fs::create_dir_all(home.path().join(".pi/agent")).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("AGENTS.md"), "Be brief.").unwrap();
+    std::fs::write(
+        home.path().join(".pi/agent/mcp.json"),
+        r#"{"mcpServers": {"a": {"command": "x"}, "b": {"command": "x"}, "c": {"command": "x"},
+            "d": {"command": "x"}, "e": {"command": "x"}, "off": {"command": "x", "enabled": false}}}"#,
+    )
+    .unwrap();
+
+    let mut theme = crate::theme::Theme::for_id(crate::theme::ThemeId::Orbit);
+    theme.ui.motion = crate::theme::MotionPreference::Reduced;
+    cx.update(|cx| {
+        cx.set_global(theme);
+        cx.set_global(crate::theme::AppearancePrefs::default());
+    });
+    // The app is the window's own view, so a click repaints it.
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
+    cx.simulate_resize(gpui::size(px(1400.), px(1400.)));
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    app.update(cx, |app, cx| {
+        for dependency in &mut app.deps {
+            dependency.installed = true;
+        }
+        app.setup_open = false;
+        app.transcript.append_user_message("hello", Vec::new());
+        app.current_workspace = Some(repo.clone());
+        app.mcp = McpManager::load_in(home.path(), Some(&repo));
+        app.mcp.apply_probe(McpProbe {
+            servers: vec![McpProbeServer {
+                name: "e".into(),
+                state: McpServerStatus::Failed,
+                tools: Vec::new(),
+                tool_exposure: Default::default(),
+                resources: 0,
+                resource_templates: 0,
+                error: None,
+            }],
+            errors: Vec::new(),
+            note: None,
+            fatal: None,
+        });
+        app.open_session_details(cx);
+    });
+    draw(cx);
+    let failed = cx.debug_bounds("sess-server-e").expect("a failed server is never folded away");
+    assert!(failed.top() < cx.debug_bounds("sess-server-a").unwrap().top());
+    assert!(cx.debug_bounds("sess-server-c").is_none());
+    assert!(cx.debug_bounds("sess-server-off").is_none(), "a disabled server is not in reach");
+
+    let more = cx.debug_bounds("sess-servers-more").unwrap();
+    cx.simulate_click(more.center(), gpui::Modifiers::none());
+    draw(cx);
+    assert!(cx.debug_bounds("sess-server-d").is_some());
+
+    let row = cx.debug_bounds("sess-instructions").unwrap();
+    cx.simulate_click(row.center(), gpui::Modifiers::none());
+    cx.read(|cx| assert!(app.read(cx).file_viewer.read(cx).is_open()));
 }
