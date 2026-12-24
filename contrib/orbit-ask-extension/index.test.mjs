@@ -82,6 +82,15 @@ test("multi-select takes typed text, and out-of-range numbers are text", async (
 	assert.equal((await ask([EXTRAS], ["2,2"])).text, answered('"Which extras?"="Music".'));
 });
 
+// What Orbit sends when a typed number could pass for a row (`ask.rs`,
+// `replay_marks_a_typed_number_that_would_read_as_a_row`).
+test("a typed number beside ticked options is not read as a row", async () => {
+	const NUMBERS = { question: "How many?", multiSelect: true, options: [{ label: "2" }, { label: "3" }, { label: "4" }] };
+	assert.equal((await ask([NUMBERS], ["2, “1”"])).text, answered('"How many?"="2, “1”".'));
+	assert.equal((await ask([NUMBERS], ["“1, 3”"])).text, answered('"How many?"="“1, 3”".'));
+	assert.equal((await ask([NUMBERS], ["1"])).text, answered('"How many?"="2".'));
+});
+
 test("an empty answer says so instead of looking chosen", async () => {
 	assert.equal((await ask([EXTRAS], [""])).text, answered('"Which extras?"="(no answer)".'));
 	assert.equal((await ask([FORMAT], ["3. Type something.", "  "])).text, answered('"Which format?"="(no answer)".'));

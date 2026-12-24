@@ -37,7 +37,8 @@ from subagents (they have no one to ask), changes to the panel.
   can correct, since answers are matched by question text and label.
 - **Exchange.** Per question, in order: `select` with numbered rows plus a last
   "Type something." row, then `input` if that row is chosen; or one `input`
-  answered with `1,3` or typed text for multi-select. This is the exchange
+  answered with `1,3` or typed text for multi-select (a typed number that could
+  pass for a row is sent in quotes). This is the exchange
   `AskReplayState` replays.
 - **Result.** The text `ask.rs` already reads: `User has answered your
   questions: "Q"="A". … You can now continue with the user's answers in mind.`,

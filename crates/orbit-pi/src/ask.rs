@@ -218,10 +218,25 @@ impl AskReplayState {
                             .get(self.ix)
                             .map(|question| question.options.as_slice())
                             .unwrap_or_default();
-                        ticked
+                        let labels: Vec<_> = ticked
                             .filter_map(|ix| options.get(ix))
                             .map(|option| option.label.as_str())
-                            .chain([custom])
+                            .collect();
+                        // Nothing but numbers would read as rows, so there
+                        // the typed text is quoted.
+                        let numbers = labels.iter().chain([&custom]).all(|text| {
+                            text.chars().all(|c| {
+                                c.is_ascii_digit() || c == ',' || c.is_whitespace()
+                            })
+                        });
+                        let custom = if numbers {
+                            format!("“{custom}”")
+                        } else {
+                            custom.to_string()
+                        };
+                        labels
+                            .into_iter()
+                            .chain([custom.as_str()])
                             .collect::<Vec<_>>()
                             .join(", ")
                     };
@@ -498,6 +513,28 @@ mod tests {
         assert_eq!(reply([true, false, false], "2"), value("X, 2"));
         assert_eq!(reply([false; 3], "other"), value("other"));
         assert_eq!(reply([true, false, true], "  "), value("1,3"));
+    }
+
+    /// The extension reads a reply of nothing but numbers as row numbers. Its
+    /// own tests hold the other half: what it makes of these replies.
+    #[test]
+    fn replay_marks_a_typed_number_that_would_read_as_a_row() {
+        let questions = vec![ask_question(true, &["2", "3", "4"])];
+        let reply = |checked: [bool; 3], custom: &str| {
+            let answers = vec![AskAnswer::Multi {
+                checked: checked.to_vec(),
+                custom: custom.into(),
+            }];
+            AskReplayState::default().reply("input", &questions, &answers)
+        };
+        let value = |text: &str| AskReplayReply::Value(text.into());
+        assert_eq!(reply([true, false, false], "1"), value("2, “1”"));
+        assert_eq!(reply([false; 3], "1, 3"), value("“1, 3”"));
+        // Words say enough, and ticks alone are row numbers.
+        assert_eq!(reply([true, false, false], "1 more"), value("2, 1 more"));
+        assert_eq!(reply([true, false, false], ""), value("1"));
+        // The ticked option is still found in the answer.
+        assert!(answer_includes_label("2, “1”", "2"));
     }
 
     #[test]
