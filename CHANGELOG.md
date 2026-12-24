@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.33] - 2026-12-24
+
+### Added
+
+- Agent pointer for computer use, model labels, Fast mode and menu polish (#260)
+- Comment on diff lines and hold threads with the agent (#259)
+
+### Fixed
+
+- Follow the Windows time format for System (#258)
+
 ## [0.2.31] - 2026-12-24
 
 ### Added
@@ -4091,7 +4102,7 @@ not asked on every turn.
 - In-transcript find (⌘F) and a full-window image lightbox.
 - Native macOS app bundle, Developer-ID signed and notarizable.
 
-[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.31...HEAD
+[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.33...HEAD
 [0.0.1]: https://github.com/imrj05/orbit/releases/tag/v0.0.1
 [0.0.2]: https://github.com/imrj05/orbit/releases/tag/v0.0.2
 [0.0.3]: https://github.com/imrj05/orbit/releases/tag/v0.0.3
@@ -4144,3 +4155,4 @@ not asked on every turn.
 [0.2.30]: https://github.com/imrj05/orbit/releases/tag/v0.2.30
 [0.2.31]: https://github.com/imrj05/orbit/releases/tag/v0.2.31
 [0.2.32]: https://github.com/imrj05/orbit/releases/tag/v0.2.32
+[0.2.33]: https://github.com/imrj05/orbit/releases/tag/v0.2.33
