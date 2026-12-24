@@ -142,6 +142,45 @@ fn the_header_row_shares_one_centre_line(cx: &mut gpui::TestAppContext) {
     }
 }
 
+/// The caption buttons the app draws on Windows are part of the header row:
+/// on its centre line, evenly inset from the card's top-right corner, and
+/// inside the room the headers keep for them.
+#[cfg(windows)]
+#[gpui::test]
+fn windows_caption_buttons_sit_on_the_header_row(cx: &mut gpui::TestAppContext) {
+    use crate::theme::{Theme, ThemeId};
+
+    let theme = Theme::for_id(ThemeId::Orbit);
+    cx.update(|cx| cx.set_global(theme));
+    let cx = cx.add_empty_window();
+    let app = cx.update(|_, cx| cx.new(OrbitApp::new));
+    let viewport = gpui::size(px(1280.), px(820.));
+    let inset = view::card_inset(&theme);
+    let card_right = viewport.width - inset;
+
+    for settings in [false, true] {
+        cx.update(|_, cx| {
+            app.update(cx, |app, _| app.settings_open = settings);
+        });
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| {
+            app.clone().into_element()
+        });
+        let [minimize, maximize, close] = ["window-minimize", "window-maximize", "window-close"]
+            .map(|id| cx.debug_bounds(id).expect("the button is on screen"));
+        for button in [minimize, maximize, close] {
+            assert_eq!(button.center().y, view::header_center(&theme));
+        }
+        assert_eq!(card_right - close.right(), close.top() - inset);
+        assert_eq!(maximize.left() - minimize.right(), px(8.));
+        assert_eq!(close.left() - maximize.right(), px(8.));
+        assert_eq!(
+            card_right - minimize.left(),
+            px(crate::platform::WINDOW_CONTROLS_W - 16.),
+            "the headers' reserve no longer matches the buttons"
+        );
+    }
+}
+
 /// The window opens with its lights already on the header line, and their last
 /// button ends before the app's own controls begin.
 #[cfg(target_os = "macos")]

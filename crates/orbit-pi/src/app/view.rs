@@ -2140,15 +2140,20 @@ impl Render for OrbitApp {
             // onboarding, and the session view — and only the headers that
             // reach the window's right edge keep their content clear of them.
             // Drawn before the deferred layers, so an open popover still wins.
+            // The chips sit on the header's centre line, and Close is as far
+            // from the card's right edge as from its top, so the pair of
+            // margins follows the card's rounded corner.
             .children(platform::draws_window_controls().then(|| {
                 div()
                     .absolute()
                     .top_0()
                     .right_0()
-                    .h(px(TOP_BAR_H))
-                    .flex()
-                    .items_center()
-                    .child(window_controls(theme, window.is_maximized()))
+                    .h(header_center(&theme) + px(HEADER_CTRL_H / 2.))
+                    .child(window_controls(
+                        theme,
+                        window.is_maximized(),
+                        card_inset + px((TOP_BAR_H - HEADER_CTRL_H) / 2.),
+                    ))
                     .into_any_element()
             }))
             // ── command palette (⌘P) — a full-window deferred layer above

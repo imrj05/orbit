@@ -9,7 +9,7 @@ use gpui::{
     div, px, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Styled,
 };
 
-use crate::motion::Hover;
+use crate::motion::{follow_group, Follow, Hover};
 use crate::motion::{Lift, LiftExt, Lifted};
 use crate::platform::WindowCommand;
 use crate::theme::{
@@ -103,9 +103,8 @@ pub(crate) fn header_ghost_button(
     crate::motion::fade(button, id, theme, Hover::wash(theme)).pressed()
 }
 
-/// Width of one caption button, matching the metric Windows uses for its own
-/// (`platform::WINDOW_CONTROLS_W` is three of them).
-pub(crate) const CAPTION_BUTTON_W: f32 = 46.;
+/// Space between two caption buttons, the same 8px the top bar's chips use.
+const CAPTION_GAP: f32 = 8.;
 
 /// The window's own minimize / maximize / close buttons, drawn by the app on
 /// the platforms where it paints the caption (`platform::draws_window_controls`).
@@ -113,17 +112,23 @@ pub(crate) const CAPTION_BUTTON_W: f32 = 46.;
 /// Each button runs the system's own command through
 /// [`platform::window_command`] — the same one a real caption button sends — so
 /// nothing about window management is reimplemented here.
-pub(crate) fn window_controls(theme: Theme, maximized: bool) -> impl IntoElement {
+///
+/// They look like the top bar's other chips and share its centre line, but
+/// their hit areas run up to the window's top edge, and Close's out to its
+/// corner: a pointer thrown there still lands on it. `edge` is the space
+/// between the Close chip and the window's right edge. The caller gives the
+/// height, which ends where the chips do.
+pub(crate) fn window_controls(theme: Theme, maximized: bool, edge: Pixels) -> impl IntoElement {
+    let between = px(CAPTION_GAP / 2.);
     div()
         .flex()
-        .items_center()
         .h_full()
         .child(caption_button(
             theme,
             "window-minimize",
             "icons/minus.svg",
             WindowCommand::Minimize,
-            false,
+            between,
             tr!("platform.minimize"),
         ))
         .child(caption_button(
@@ -136,7 +141,7 @@ pub(crate) fn window_controls(theme: Theme, maximized: bool) -> impl IntoElement
                 "icons/window-maximize.svg"
             },
             WindowCommand::ToggleMaximize,
-            false,
+            between,
             if maximized {
                 tr!("platform.restore")
             } else {
@@ -148,48 +153,72 @@ pub(crate) fn window_controls(theme: Theme, maximized: bool) -> impl IntoElement
             "window-close",
             "icons/x.svg",
             WindowCommand::Close,
-            true,
+            edge,
             tr!("platform.close_window"),
         ))
 }
 
-/// One caption button: a flat 46px hit area with a centred glyph. Close is the
-/// one that turns red under the pointer, the way Windows' own does, and its
-/// glyph brightens with it.
+/// One caption button: a header chip at the foot of a taller hit area, `end`
+/// away from that area's right side. Close is the one that turns red under the
+/// pointer, the way Windows' own does, and its glyph takes the ink that reads
+/// on red.
 fn caption_button(
     theme: Theme,
     id: &'static str,
     glyph: &'static str,
     command: WindowCommand,
-    close: bool,
+    end: Pixels,
     label: String,
 ) -> impl IntoElement {
-    let fill = if close {
-        theme.error
+    let size = IconSize::Medium.px(&theme);
+    let (fill, glyph) = if command == WindowCommand::Close {
+        let glyph = gpui::svg()
+            .path(glyph)
+            .flex_none()
+            .size(size)
+            .text_color(theme.text_secondary);
+        (
+            theme.error,
+            follow_group(glyph, BUTTON_GROUP, Follow::Ink(theme.error_fg)),
+        )
     } else {
-        theme.hover_wash()
+        (theme.hover_wash(), icon(glyph, size, theme.text_secondary))
     };
-    let mut glyph_el = icon(glyph, IconSize::Medium.px(&theme), theme.text_secondary);
-    if close {
-        // The close glyph rides the caption's red hover; the shared button ink
-        // lift already brightens it.
-        glyph_el = glyph_el.text_color(theme.text_secondary);
-    }
+    // The chip follows the hit area's hover, so the wash keeps the header's
+    // rounded shape wherever in the area the pointer is.
+    let chip = follow_group(
+        div()
+            .debug_selector(move || id.into())
+            .size(px(HEADER_CTRL_H))
+            .rounded(header_ctrl_radius(&theme))
+            .flex()
+            .items_center()
+            .justify_center(),
+        BUTTON_GROUP,
+        Follow::Fill(fill),
+    )
+    .child(glyph);
     let button = div()
         .id(id)
         .group(BUTTON_GROUP)
-        .w(px(CAPTION_BUTTON_W))
         .h_full()
+        .pl(px(CAPTION_GAP / 2.))
+        .pr(end)
         .flex()
-        .items_center()
-        .justify_center()
+        .items_end()
         .cursor_pointer()
         .on_mouse_up(MouseButton::Left, move |_, window, _| {
             crate::platform::window_command(window, command)
         })
-        .tip(label)
-        .child(glyph_el);
-    crate::motion::fade(button, id, &theme, Hover::wash_in(fill)).pressed()
+        .tip(label);
+    crate::motion::fade(
+        button,
+        id,
+        &theme,
+        Hover::wash_in(gpui::transparent_black()),
+    )
+    .pressed()
+    .child(chip)
 }
 
 /// Turn a header strip into a window drag region.
