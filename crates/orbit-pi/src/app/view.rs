@@ -2269,6 +2269,9 @@ impl Render for OrbitApp {
             // starting, waiting or finishing, and each toast.
             .child(announcer("chat-status", chat_status))
             .child(announcer("toast-status", toast_status))
+            // Never matched by name: a key with a context rule (`!Terminal`)
+            // needs some context to be tested against.
+            .key_context("Workbench")
             .track_focus(&self.focus_handle(cx))
             .on_modifiers_changed(
                 cx.listener(|app, event: &gpui::ModifiersChangedEvent, _, cx| {
@@ -2392,6 +2395,7 @@ impl Render for OrbitApp {
             .on_action(cx.listener(Self::on_open_selection_menu))
             .on_action(cx.listener(Self::on_prev_turn))
             .on_action(cx.listener(Self::on_next_turn))
+            .on_action(cx.listener(Self::on_run_app_command))
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_open_about))
             .on_action(cx.listener(Self::on_toggle_usage))
@@ -4789,7 +4793,10 @@ impl OrbitApp {
             .when(on_new_task, |row| row.bg(theme.session_wash()))
             .justify_start()
             .child(div().flex_1())
-            .child(crate::ui::kbd::shortcut_text(platform::shortcuts::NEW_SESSION, &theme));
+            .children(
+                crate::commands::primary_chord(crate::commands::CommandId::NewSession)
+                    .map(|chord| crate::ui::kbd::shortcut_text(&chord, &theme)),
+            );
         div()
             .px_2()
             .pb(DynamicSpacing::Base02.px(&theme))

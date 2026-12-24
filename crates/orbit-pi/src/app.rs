@@ -5677,6 +5677,8 @@ mod sidebar_review_tests;
 #[cfg(test)]
 mod sidebar_attention_tests;
 #[cfg(test)]
+mod shortcuts_ui_tests;
+#[cfg(test)]
 mod sidebar_search_tests;
 #[cfg(test)]
 mod sidebar_sort_tests;

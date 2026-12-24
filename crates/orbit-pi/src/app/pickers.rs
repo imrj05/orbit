@@ -494,41 +494,7 @@ impl OrbitApp {
         self.session_menu = None;
         self.workspace_menu = None;
 
-        // Model and thinking choices are fixed for the duration of a turn, so
-        // the palette hides those two commands while a run is in flight.
-        let running = self.is_running();
-        let snapshot = PaletteSnapshot {
-            recent_commands: self.palette_recents.commands().to_vec(),
-            sessions: self.sidebar_sessions(),
-            active_path: self.current_session_path.clone(),
-            active_pinned: self
-                .current_session_path
-                .as_ref()
-                .is_some_and(|path| crate::pins::contains(path)),
-            busy: running || self.shell.is_running(),
-            can_open_tree: self.can_open_tree() && !running,
-            has_local_session: self.has_local_session(),
-            session_id: self.session_id.clone(),
-            sidebar_visible: self.active_sidebar_visible(),
-            side_panel_visible: self.sidepane.read(cx).is_open(),
-            terminal_visible: self.terminal_panel.read(cx).is_open(),
-            terminal_tabs: self.terminal_panel.read(cx).tab_count(),
-            remote_session: self.remote.is_some(),
-            project_panel_visible: self.project_panel.read(cx).is_open(),
-            can_choose_model: !self.available_models.is_empty() && !running,
-            can_choose_thinking: self.can_choose_thinking() && !running,
-            fast_mode: self.fast_rate().map(|_| self.fast_mode),
-            mcp_servers: self
-                .mcp
-                .servers()
-                .iter()
-                .map(|server| command_palette::PaletteMcpServer {
-                    name: server.name.clone(),
-                    enabled: server.def.enabled,
-                })
-                .collect(),
-        };
-
+        let snapshot = self.palette_snapshot(cx);
         let this = cx.weak_entity();
         let on_open = Box::new(
             move |session: SessionInfo, _window: &mut Window, cx: &mut App| {
@@ -571,6 +537,62 @@ impl OrbitApp {
             .capture(&palette_focus, window, cx);
         window.focus(&palette_focus, cx);
         self.command_palette = Some(palette);
+        cx.notify();
+    }
+
+    /// What the palette, and a key on a palette-only command, may offer now.
+    fn palette_snapshot(&self, cx: &App) -> PaletteSnapshot {
+        // Model and thinking choices are fixed for the duration of a turn, so
+        // the palette hides those two commands while a run is in flight.
+        let running = self.is_running();
+        PaletteSnapshot {
+            recent_commands: self.palette_recents.commands().to_vec(),
+            sessions: self.sidebar_sessions(),
+            active_path: self.current_session_path.clone(),
+            active_pinned: self
+                .current_session_path
+                .as_ref()
+                .is_some_and(|path| crate::pins::contains(path)),
+            busy: running || self.shell.is_running(),
+            can_open_tree: self.can_open_tree() && !running,
+            has_local_session: self.has_local_session(),
+            session_id: self.session_id.clone(),
+            sidebar_visible: self.active_sidebar_visible(),
+            side_panel_visible: self.sidepane.read(cx).is_open(),
+            terminal_visible: self.terminal_panel.read(cx).is_open(),
+            terminal_tabs: self.terminal_panel.read(cx).tab_count(),
+            remote_session: self.remote.is_some(),
+            project_panel_visible: self.project_panel.read(cx).is_open(),
+            can_choose_model: !self.available_models.is_empty() && !running,
+            can_choose_thinking: self.can_choose_thinking() && !running,
+            fast_mode: self.fast_rate().map(|_| self.fast_mode),
+            mcp_servers: self
+                .mcp
+                .servers()
+                .iter()
+                .map(|server| command_palette::PaletteMcpServer {
+                    name: server.name.clone(),
+                    enabled: server.def.enabled,
+                })
+                .collect(),
+        }
+    }
+
+    /// A key the person gave a palette-only command: it runs what the palette
+    /// would, and only when the palette would list it.
+    pub(super) fn on_run_app_command(
+        &mut self,
+        action: &crate::RunAppCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !command_palette::command_enabled(action.id, &self.palette_snapshot(cx)) {
+            return;
+        }
+        if self.command_palette.take().is_some() {
+            self.restore_palette_focus(window, cx);
+        }
+        self.run_command(action.id, window, cx);
         cx.notify();
     }
 

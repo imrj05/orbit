@@ -520,6 +520,14 @@ pub struct OpenSessionSlot {
     pub slot: usize,
 }
 
+/// Run a command that has no action type of its own: one the palette lists and
+/// only a key the person added can reach.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = orbit_keys, no_json)]
+pub struct RunAppCommand {
+    pub id: commands::CommandId,
+}
+
 /// GPUI's static `KeyBinding::new` rejects `secondary-`. Load these built-in
 /// chords against the host OS so they use Command on macOS and Ctrl elsewhere.
 fn key_binding(
@@ -979,6 +987,7 @@ fn main() {
         // Rename the process before the menu bar is built so macOS labels the
         // application menu "Orbit" instead of the executable (`orbit-pi`).
         platform::set_process_name("Orbit");
+        keybindings::init(cx);
         bind_keys(cx);
         theme::init(cx);
         // Adopt the persisted interface language before the first paint (and

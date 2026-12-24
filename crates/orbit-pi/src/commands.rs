@@ -3,8 +3,9 @@
 //!
 //! Every user-facing command is declared once in [`COMMANDS`] — its title,
 //! category, icon, search keywords, and the chord it advertises. [`BINDINGS`]
-//! is the keymap side of the same table: each row names a chord, a key
-//! context, and the command it runs, and [`key_bindings`] turns those rows
+//! is the keymap side of the same table: each row names a default chord, a key
+//! context, and the command it runs. [`crate::keybindings`] merges the
+//! person's changes over those rows, and [`key_bindings`] turns the result
 //! into gpui bindings. Display surfaces must render [`CommandSpec::shortcut`]
 //! (or [`crate::platform::shortcuts::label`] for raw chords) instead of
 //! hand-typing glyphs, so a chip cannot outlive the binding it describes.
@@ -15,6 +16,7 @@
 
 use gpui::KeyBinding;
 
+use crate::keybindings::{active, Row};
 use crate::platform::shortcuts;
 
 /// Stable identity for one app command.
@@ -201,7 +203,8 @@ pub struct CommandSpec {
 }
 
 impl CommandSpec {
-    /// Every advertised chord as its own display chip, primary first. The
+    /// Every advertised chord as its own display chip, primary first: the
+    /// spec's own, or every key in force once the person changed them. The
     /// palette opens on two, so a surface that draws keycaps gets both.
     pub fn shortcuts(&self) -> Vec<String> {
         match self.id {
@@ -211,6 +214,9 @@ impl CommandSpec {
                 shortcuts::label(shortcuts::FIRST_SESSION_SLOT),
                 shortcuts::label(shortcuts::LAST_SESSION_SLOT)
             )],
+            id if is_changed(id) => {
+                chords(id).iter().map(|chord| shortcuts::label(chord)).collect()
+            }
             _ => self
                 .chord
                 .into_iter()
@@ -1458,6 +1464,37 @@ pub(crate) fn command_named(name: &str) -> Option<CommandId> {
         .find(|id| format!("{id:?}") == name)
 }
 
+/// Every key that runs the command now, defaults first.
+pub fn chords(id: CommandId) -> Vec<String> {
+    let mut chords = Vec::new();
+    for row in &active().rows {
+        if row.id == id && !chords.contains(&row.chord) {
+            chords.push(row.chord.clone());
+        }
+    }
+    chords
+}
+
+/// Whether the command's keys differ from its defaults.
+pub fn is_changed(id: CommandId) -> bool {
+    let active = active();
+    let now = active.rows.iter().filter(|row| row.id == id);
+    let default = BINDINGS.iter().filter(|binding| binding.id == id);
+    !now.map(|row| (row.chord.as_str(), row.context))
+        .eq(default.map(|binding| (binding.chord, binding.context)))
+}
+
+/// The one key to name where there is room for one.
+pub fn primary_chord(id: CommandId) -> Option<String> {
+    let chords = chords(id);
+    let advertised = spec(id).chord;
+    chords
+        .iter()
+        .find(|chord| Some(chord.as_str()) == advertised)
+        .or(chords.first())
+        .cloned()
+}
+
 /// The registry title for a command. `alternate` picks the toggle's other
 /// face — a visible sidebar reads "Hide Sidebar".
 pub fn title(id: CommandId, alternate: bool) -> String {
@@ -1479,8 +1516,8 @@ pub fn tooltip(id: CommandId, alternate: bool) -> String {
     }
 }
 
-/// The typed gpui binding for one row, or `None` for palette-only commands.
-fn action_binding(cx: &gpui::App, binding: &Binding) -> Option<KeyBinding> {
+/// The typed gpui binding for one row.
+fn action_binding(cx: &gpui::App, row: &Row) -> KeyBinding {
     use crate::key_binding;
     use crate::{
         AbortRun, CheckForUpdates, CloseTerminalTab, CopyLastResponse, CycleModel, CycleThinking,
@@ -1496,9 +1533,21 @@ fn action_binding(cx: &gpui::App, binding: &Binding) -> Option<KeyBinding> {
         ToggleProjectPanel, ToggleSearch, ToggleSidebar, ToggleTerminal, ToggleThinkingMenu,
         ToggleUsage,
     };
-    let chord = binding.chord;
-    let context = binding.context;
-    Some(match binding.id {
+    let chord = row.chord.as_str();
+    let modifiers = |name: &str| shortcuts::parts(chord).contains(&name);
+    let context = match row.context {
+        // On macOS ⌃ keys are the shell's: one the person added stays out of
+        // the terminal, so ⌃C still interrupts.
+        None if row.added
+            && cfg!(target_os = "macos")
+            && modifiers("ctrl")
+            && !modifiers("secondary") =>
+        {
+            Some("!Terminal")
+        }
+        context => context,
+    };
+    match row.id {
         CommandId::Quit => key_binding(cx, chord, Quit, context),
         CommandId::AbortRun => key_binding(cx, chord, AbortRun, context),
         CommandId::NewSession => key_binding(cx, chord, NewSession, context),
@@ -1561,7 +1610,7 @@ fn action_binding(cx: &gpui::App, binding: &Binding) -> Option<KeyBinding> {
         CommandId::ReviewThreadNext => key_binding(cx, chord, ReviewThreadNext, context),
         CommandId::ReviewThreadPrev => key_binding(cx, chord, ReviewThreadPrev, context),
         CommandId::ReviewClose => key_binding(cx, chord, ReviewClose, context),
-        // Palette-only commands have no keymap row.
+        // Palette-only commands share one action.
         CommandId::OpenRemoteTerminal
         | CommandId::RenameSession
         | CommandId::NewProject
@@ -1590,13 +1639,16 @@ fn action_binding(cx: &gpui::App, binding: &Binding) -> Option<KeyBinding> {
         | CommandId::RefreshMcpServers
         | CommandId::ReconnectMcpServers
         | CommandId::OpenAbout
-        | CommandId::ManageSubagents => return None,
-    })
+        | CommandId::ManageSubagents => {
+            key_binding(cx, chord, crate::RunAppCommand { id: row.id }, context)
+        }
+    }
 }
 
-/// The keymap rows for every command in [`BINDINGS`].
+/// A gpui binding for every key in force: [`BINDINGS`] with the person's
+/// changes.
 pub fn key_bindings(cx: &gpui::App) -> Vec<KeyBinding> {
-    BINDINGS.iter().filter_map(|row| action_binding(cx, row)).collect()
+    active().rows.iter().map(|row| action_binding(cx, row)).collect()
 }
 
 #[cfg(test)]
@@ -1709,17 +1761,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn every_binding_builds_a_typed_binding(cx: &mut gpui::TestAppContext) {
+    fn every_default_with_its_own_action_binds_it(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
-            for binding in BINDINGS {
+            let bindings = key_bindings(cx);
+            assert_eq!(bindings.len(), BINDINGS.len());
+            for (built, row) in bindings.iter().zip(BINDINGS) {
                 assert!(
-                    action_binding(cx, binding).is_some(),
-                    "{:?} ({}) has a keymap row but no action",
-                    binding.id,
-                    binding.chord
+                    !built.action().as_any().is::<crate::RunAppCommand>(),
+                    "{:?} ({}) has a default key but no action of its own",
+                    row.id,
+                    row.chord
                 );
             }
-            assert_eq!(key_bindings(cx).len(), BINDINGS.len());
         });
     }
 
@@ -1839,6 +1892,51 @@ mod tests {
                 shortcuts::label(shortcuts::SIDEBAR)
             )
         );
+    }
+
+    #[test]
+    fn an_unchanged_command_advertises_what_it_did_before() {
+        for spec in COMMANDS {
+            if spec.id == CommandId::OpenSessionSlot {
+                continue;
+            }
+            let before: Vec<_> = spec
+                .chord
+                .into_iter()
+                .chain(spec.alt_chord)
+                .map(shortcuts::label)
+                .collect();
+            assert_eq!(spec.shortcuts(), before, "{:?}", spec.id);
+        }
+    }
+
+    #[gpui::test]
+    fn a_changed_command_advertises_its_keys_in_force(cx: &mut gpui::TestAppContext) {
+        use crate::keybindings::{apply, Change, Changes};
+        let change = |add: &[&str], remove: &[&str]| Change {
+            add: add.iter().map(|chord| chord.to_string()).collect(),
+            remove: remove.iter().map(|chord| chord.to_string()).collect(),
+        };
+        cx.update(|cx| {
+            apply(
+                Changes::from([
+                    (CommandId::ToggleTerminal, change(&["f6"], &["secondary-j"])),
+                    (CommandId::ToggleSidebar, change(&[], &["secondary-b"])),
+                ]),
+                cx,
+            );
+            assert_eq!(primary_chord(CommandId::ToggleTerminal).as_deref(), Some("f6"));
+            assert_eq!(
+                tooltip(CommandId::ToggleTerminal, false),
+                format!("{} (F6)", title(CommandId::ToggleTerminal, false))
+            );
+            // With no key left, the hint names none.
+            assert_eq!(primary_chord(CommandId::ToggleSidebar), None);
+            assert_eq!(
+                tooltip(CommandId::ToggleSidebar, false),
+                title(CommandId::ToggleSidebar, false)
+            );
+        });
     }
 
     #[test]

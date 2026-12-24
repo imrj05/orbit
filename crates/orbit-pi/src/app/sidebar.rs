@@ -6247,7 +6247,12 @@ impl OrbitApp {
                             crate::commands::CommandId::ToggleCommandPalette,
                             false,
                         ))
-                        .child(crate::ui::kbd::shortcut_text(crate::platform::shortcuts::PALETTE, &theme)),
+                        .children(
+                            crate::commands::primary_chord(
+                                crate::commands::CommandId::ToggleCommandPalette,
+                            )
+                            .map(|chord| crate::ui::kbd::shortcut_text(&chord, &theme)),
+                        ),
                 )
             });
         let clear = (!self.sidebar_query.is_empty()).then(|| {

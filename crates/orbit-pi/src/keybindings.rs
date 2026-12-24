@@ -8,6 +8,9 @@
 pub mod store;
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+#[cfg(not(test))]
+use std::sync::RwLock;
 
 use gpui::{App, Keystroke, OperatingSystem};
 use serde::{Deserialize, Serialize};
@@ -63,6 +66,131 @@ pub enum Check {
     Reserved,
     NeedsModifier,
     UsedBy(Vec<CommandId>),
+}
+
+/// The keys in force, for the keymap and every label.
+#[derive(Clone, Debug)]
+pub struct Active {
+    pub changes: Changes,
+    pub rows: Vec<Row>,
+    pub problems: Vec<Problem>,
+    /// Why the file could not be read. Editing is off until it can.
+    pub unreadable: Option<String>,
+}
+
+impl Default for Active {
+    fn default() -> Self {
+        Self {
+            changes: Changes::new(),
+            rows: BINDINGS
+                .iter()
+                .map(|binding| Row {
+                    id: binding.id,
+                    chord: binding.chord.to_string(),
+                    context: binding.context,
+                    added: false,
+                })
+                .collect(),
+            problems: Vec::new(),
+            unreadable: None,
+        }
+    }
+}
+
+#[cfg(not(test))]
+static ACTIVE: RwLock<Option<Arc<Active>>> = RwLock::new(None);
+
+// Each test has its own keys, whatever runs beside it.
+#[cfg(test)]
+thread_local! {
+    static ACTIVE: std::cell::RefCell<Option<Arc<Active>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub fn active() -> Arc<Active> {
+    #[cfg(not(test))]
+    {
+        if let Some(active) = ACTIVE.read().ok().and_then(|active| active.clone()) {
+            return active;
+        }
+        let active = Arc::<Active>::default();
+        publish(active.clone());
+        active
+    }
+    #[cfg(test)]
+    ACTIVE.with_borrow_mut(|active| active.get_or_insert_default().clone())
+}
+
+fn publish(active: Arc<Active>) {
+    #[cfg(not(test))]
+    if let Ok(mut current) = ACTIVE.write() {
+        *current = Some(active);
+    }
+    #[cfg(test)]
+    ACTIVE.set(Some(active));
+}
+
+/// Read the file, before the first `bind_keys`.
+pub fn init(cx: &App) {
+    publish(Arc::new(match store::load(&store::path()) {
+        store::Loaded::Ok { changes, problems } => merged(changes, problems, cx),
+        store::Loaded::Unreadable(error) => {
+            eprintln!("orbit: cannot read keybindings.json: {error}");
+            Active {
+                unreadable: Some(error),
+                ..Active::default()
+            }
+        }
+    }));
+}
+
+fn merged(changes: Changes, mut problems: Vec<Problem>, cx: &App) -> Active {
+    let os = cx.platform_info().os;
+    let (rows, found) = merge(&changes, &Reserved::new(cx), os);
+    problems.extend(found);
+    Active {
+        changes,
+        rows,
+        problems,
+        unreadable: None,
+    }
+}
+
+/// Put these changes in force everywhere, now.
+pub fn apply(changes: Changes, cx: &mut App) {
+    // Entries the file holds that are no `Change` are still skipped, until the
+    // person sets that command here.
+    let skipped = active()
+        .problems
+        .iter()
+        .filter(|problem| match problem.kind {
+            ProblemKind::UnknownCommand => true,
+            ProblemKind::BadShape => !changes
+                .keys()
+                .any(|id| format!("{id:?}") == problem.entry),
+            _ => false,
+        })
+        .cloned()
+        .collect();
+    publish(Arc::new(merged(changes, skipped, cx)));
+    rebind(cx);
+}
+
+/// Put the defaults in force, forgetting the file's problems with it.
+pub fn clear(cx: &mut App) {
+    publish(Arc::default());
+    rebind(cx);
+}
+
+fn rebind(cx: &mut App) {
+    // Later: the key being handled may still be reading the keymap.
+    cx.defer(|cx| {
+        cx.clear_key_bindings();
+        crate::bind_keys(cx);
+        // The menu bar copies its key equivalents from the keymap.
+        crate::set_app_menus(cx);
+        cx.refresh_windows();
+    });
 }
 
 /// Commands whose keys cannot change.

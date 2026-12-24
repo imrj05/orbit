@@ -6707,12 +6707,15 @@ impl OrbitApp {
                     self.setting_row(
                         theme,
                         &tr!("settings.show_sidebar"),
-                        Some(&tr!(
-                            "settings.show_the_sessions_sidebar_also_toggleable_from_t",
-                            shortcut = crate::platform::shortcuts::label(
-                                crate::platform::shortcuts::SIDEBAR
-                            )
-                        )),
+                        Some(&match crate::commands::primary_chord(
+                            crate::commands::CommandId::ToggleSidebar,
+                        ) {
+                            Some(chord) => tr!(
+                                "settings.show_the_sessions_sidebar_also_toggleable_from_t",
+                                shortcut = crate::platform::shortcuts::label(&chord)
+                            ),
+                            None => tr!("settings.show_the_sessions_sidebar"),
+                        }),
                         None,
                         Some(self.sidebar_toggle(theme, this.clone())),
                     ),

@@ -6665,7 +6665,17 @@ impl GitPanel {
                 // The terminal panel has no "run command" API, so hand the user
                 // the exact command and a place to run it rather than fake it.
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string("gh auth login".into()));
-                self.set_status(tr!("git_panel.reauth_copied"));
+                self.set_status(
+                    match crate::commands::primary_chord(
+                        crate::commands::CommandId::ToggleTerminal,
+                    ) {
+                        Some(chord) => tr!(
+                            "git_panel.reauth_copied",
+                            keys = crate::platform::shortcuts::label(&chord)
+                        ),
+                        None => tr!("git_panel.reauth_copied_no_key"),
+                    },
+                );
                 cx.notify();
             }
             RecoveryAction::OpenConflicts => self.open_conflicts(window, cx),
