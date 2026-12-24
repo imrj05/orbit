@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Open in Default App** in the Explorer's right-click menu no longer closes Orbit on Windows. Links and folders opened from Settings, Skills, Subagents, bug reports, sign-in and port previews had the same fault and are fixed too (#261).
+- On Windows, the minimize, maximize and close buttons line up with the rest of the header and follow the window card's rounded corner. They were too high, and their square hover cut into it.
 
 ## [0.2.33] - 2026-12-24
 

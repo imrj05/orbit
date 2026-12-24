@@ -2031,10 +2031,11 @@ mod windows_chrome {
     }
 }
 
-/// Width the app's caption buttons occupy at the right of the header row —
-/// three 46px buttons, the metric Windows uses for its own. Headers that reach
-/// the window's right edge keep their content clear of it.
-pub const WINDOW_CONTROLS_W: f32 = 46. * 3.;
+/// Room a header that reaches the workspace card's right edge leaves for the
+/// app's caption buttons: their 10px margin, three 28px chips 8px apart
+/// (`ui::chrome::window_controls`), and a 16px lead that parts them from the
+/// app's own controls.
+pub const WINDOW_CONTROLS_W: f32 = 10. + 28. * 3. + 8. * 2. + 16.;
 
 /// Where AppKit puts the close button so the 14px traffic lights are centred on
 /// `header_center`, the header row's line measured from the window's top. 20px
