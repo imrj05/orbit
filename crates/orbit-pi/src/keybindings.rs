@@ -553,11 +553,17 @@ pub fn merge(
             });
         }
         if !BINDINGS[ix + 1..].iter().any(|later| later.id == binding.id) {
-            rows.extend(added.extract_if(.., |row| row.id == binding.id));
+            // Copied, not moved: the defaults still to come are checked
+            // against every added key.
+            rows.extend(added.iter().filter(|row| row.id == binding.id).cloned());
         }
     }
     // Commands with no default keys.
-    rows.append(&mut added);
+    rows.extend(
+        added
+            .into_iter()
+            .filter(|row| BINDINGS.iter().all(|binding| binding.id != row.id)),
+    );
     (rows, problems)
 }
 
@@ -717,6 +723,25 @@ mod tests {
         let (rows, _) = merged(&changes, os);
         assert_eq!(chords(&rows, CommandId::RenameSession), ["secondary-j"]);
         assert_eq!(chords(&rows, CommandId::OpenWorktrees), [""; 0]);
+    }
+
+    /// The file can be written by hand, with nothing removed from the command
+    /// that has the key by default, wherever the two sit in the registry.
+    #[test]
+    fn an_added_key_beats_a_default_that_comes_before_or_after_it() {
+        let place = |id| BINDINGS.iter().position(|row| row.id == id);
+        let terminal = CommandId::ToggleTerminal;
+        assert!(place(CommandId::NewSession) < place(terminal));
+        for (id, key, loser) in [
+            (CommandId::NewSession, "secondary-j", terminal),
+            (terminal, "secondary-n", CommandId::NewSession),
+        ] {
+            let changes = Changes::from([(id, change(&[key], &[]))]);
+            let (rows, problems) = merged(&changes, Mac);
+            assert!(chords(&rows, id).contains(&key));
+            assert!(!chords(&rows, loser).contains(&key), "{loser:?} kept {key}");
+            assert_eq!(problems, []);
+        }
     }
 
     #[test]
