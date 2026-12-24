@@ -504,3 +504,98 @@ fn a_failed_save_keeps_the_key_and_says_so(cx: &mut gpui::TestAppContext) {
             .any(|toast| toast.title.starts_with(&*said)));
     });
 }
+
+fn search(app: &Entity<OrbitApp>, cx: &mut gpui::VisualTestContext, text: &str) {
+    app.update(cx, |app, cx| {
+        app.shortcut_filter
+            .update(cx, |input, cx| input.set_text(text, cx))
+    });
+    cx.run_until_parked();
+}
+
+/// The commands on the page, in its order.
+fn listed(cx: &mut gpui::VisualTestContext) -> Vec<CommandId> {
+    crate::commands::COMMANDS
+        .iter()
+        .map(|spec| spec.id)
+        .filter(|id| drawn(cx, &format!("shortcut-row-{id:?}")).is_some())
+        .collect()
+}
+
+#[gpui::test]
+fn search_matches_the_translated_name_and_the_keywords(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = open_page(cx);
+    let name = crate::commands::title(CommandId::ToggleTerminal, false);
+    search(&app, cx, &format!(" {} ", name.to_uppercase()));
+    assert_eq!(listed(cx), [CommandId::ToggleTerminal]);
+    // "conversation" is only in New Session's keywords.
+    search(&app, cx, "conversation start");
+    assert_eq!(listed(cx), [CommandId::NewSession]);
+}
+
+#[gpui::test]
+fn pressing_keys_lists_every_command_that_uses_them(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = open_page(cx);
+    // Terminal and Review are never active together, so they may share one.
+    let shared = [CommandId::CloseTerminalTab, CommandId::ReviewFileNext];
+    apply(cx, &shared.map(|id| (id, &["f6"] as &[&str], &[] as &[&str])));
+    search(&app, cx, "session");
+    click(cx, "shortcuts-search-keys");
+    press(cx, "f6");
+    let mut found = listed(cx);
+    found.sort();
+    let mut expected = shared.to_vec();
+    expected.sort();
+    assert_eq!(found, expected);
+    cx.read(|cx| {
+        let app = app.read(cx);
+        assert!(app.settings_open);
+        // One search at a time.
+        assert_eq!(app.shortcut_filter.read(cx).text(), "");
+    });
+    search(&app, cx, "session");
+    assert!(!listed(cx).contains(&CommandId::ReviewFileNext));
+    assert!(cx.read(|cx| app.read(cx).shortcut_editor.key_filter.is_none()));
+}
+
+#[gpui::test]
+fn a_key_search_finds_reserved_and_plain_keys(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = open_page(cx);
+    for (chord, id) in [
+        ("n", CommandId::ReviewFileNext),
+        ("secondary-q", CommandId::Quit),
+        ("secondary-3", CommandId::OpenSessionSlot),
+    ] {
+        click(cx, "shortcuts-search-keys");
+        press(cx, chord);
+        assert_eq!(listed(cx), [id], "{chord}");
+    }
+    click(cx, "shortcuts-search-keys");
+    press(cx, "escape");
+    assert!(!recording(&app, cx));
+    assert_eq!(listed(cx), [CommandId::OpenSessionSlot]);
+}
+
+#[gpui::test]
+fn an_empty_result_says_so(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = open_page(cx);
+    assert!(drawn(cx, "shortcuts-none").is_none());
+    search(&app, cx, "zzzz");
+    assert!(listed(cx).is_empty());
+    assert!(drawn(cx, "shortcuts-none").is_some());
+}
+
+#[gpui::test]
+fn clearing_the_search_brings_every_group_back(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = open_page(cx);
+    let all = crate::commands::COMMANDS.len();
+    search(&app, cx, "terminal");
+    assert!(listed(cx).len() < all);
+    search(&app, cx, "");
+    assert_eq!(listed(cx).len(), all);
+    click(cx, "shortcuts-search-keys");
+    press(cx, "secondary-j");
+    assert_eq!(listed(cx).len(), 1);
+    click(cx, "shortcuts-clear-keys");
+    assert_eq!(listed(cx).len(), all);
+}

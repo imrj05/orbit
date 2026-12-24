@@ -1527,7 +1527,7 @@ impl OrbitApp {
                 Some(host) => self.remote_provider_rows(&host, theme, this.clone()),
                 None => self.provider_rows(theme, this.clone(), cx),
             },
-            SettingsSection::Shortcuts => self.shortcut_rows(theme, this),
+            SettingsSection::Shortcuts => self.shortcut_rows(theme, this, cx),
             SettingsSection::Privacy => self.privacy_rows(theme, this.clone(), cx),
             SettingsSection::About => {
                 // The header carries the identity (mark, name, version), so
@@ -1639,6 +1639,7 @@ impl OrbitApp {
                 }
                 rows
             }
+            SettingsSection::Shortcuts => vec![self.shortcuts_toolbar(theme, this)],
             _ => Vec::new(),
         }
     }

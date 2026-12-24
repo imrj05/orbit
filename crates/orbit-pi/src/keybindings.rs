@@ -275,6 +275,12 @@ fn key_text(chord: &str, os: OperatingSystem) -> Option<String> {
     Some(parse(chord, os)?.unparse(os))
 }
 
+/// Whether two spellings are one key.
+pub fn same_key(one: &str, other: &str, os: OperatingSystem) -> bool {
+    let key = key_text(one, os);
+    key.is_some() && key == key_text(other, os)
+}
+
 /// How the file and the labels spell a pressed key, or `None` while only
 /// modifiers are held.
 pub fn chord_of(keystroke: &Keystroke, os: OperatingSystem) -> Option<String> {

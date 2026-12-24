@@ -1,6 +1,6 @@
 //! Orbit's bundled pi extensions.
 //!
-//! Orbit ships eight small pi extensions under `contrib/` and loads them with
+//! Orbit ships small pi extensions under `contrib/` and loads them with
 //! `pi --extension <path>` on every session process it spawns:
 //!
 //! - **quota bridge** (`contrib/orbit-quota-extension/`) — fetches each
@@ -29,6 +29,10 @@
 //!   and answers review comment threads with. Its entry point is exported as
 //!   `ORBIT_REVIEW_EXTENSION`, which the guard and workflow extensions trust
 //!   those tools by. Never forwarded to subagents.
+//! - **ask** (`contrib/orbit-ask-extension/`) — the `ask_user_question` tool
+//!   behind the question panel (see [`crate::ask`]), left out when the user has
+//!   a question tool of their own. Trusted through `ORBIT_ASK_EXTENSION` like
+//!   the review tools. Never forwarded: a child has no one to ask.
 //! - **fast mode** (`contrib/orbit-fast-mode-extension/`) — asks OpenAI for its
 //!   Fast service tier in the sessions the user turned it on for (see
 //!   [`crate::fast_mode`]). Never forwarded: it costs more, and a child was not
@@ -154,6 +158,11 @@ const REVIEW_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+const ASK_FILES: &[(&str, &str)] = &[(
+    "index.js",
+    include_str!("../../../contrib/orbit-ask-extension/index.js"),
+)];
+
 const FAST_MODE_FILES: &[(&str, &str)] = &[
     (
         "index.js",
@@ -183,6 +192,7 @@ fn remote_assets() -> anyhow::Result<(String, Vec<u8>)> {
         ("quota", QUOTA_FILES),
         ("subagents", SUBAGENTS_FILES),
         ("review", REVIEW_FILES),
+        ("ask", ASK_FILES),
     ];
     let bytes = serde_json::to_vec(files)?;
     // A cache namespace, not a security check: the installer also compares
@@ -242,6 +252,9 @@ pub(crate) struct BundledExtensions {
     /// The review extension's `index.js`; `None` when it could not be written
     /// (the agent then has no review tools).
     review: Option<PathBuf>,
+    /// The ask extension's `index.js`; `None` when it could not be written
+    /// (the agent then asks in its reply).
+    ask: Option<PathBuf>,
     /// The fast mode extension's `index.js`; `None` when it could not be written
     /// (the switch is then hidden).
     fast_mode: Option<PathBuf>,
@@ -284,6 +297,7 @@ impl BundledExtensions {
             subagents: install_subagents_extension(),
             accounts: install_accounts_extension(),
             review: install_review_extension(),
+            ask: install_ask_extension(),
             fast_mode: install_fast_mode_extension(),
         }
     }
@@ -303,14 +317,14 @@ impl BundledExtensions {
             .flatten()
     }
 
-    /// The value of `ORBIT_REVIEW_EXTENSION`: the installed entry point, or
-    /// `""`, which proves no tool.
+    /// The value of `ORBIT_REVIEW_EXTENSION`.
     fn review_extension_env(&self) -> &str {
-        self.review
-            .as_deref()
-            .filter(|entry| entry.is_absolute())
-            .and_then(Path::to_str)
-            .unwrap_or("")
+        trusted_entry(&self.review)
+    }
+
+    /// The value of `ORBIT_ASK_EXTENSION`.
+    fn ask_extension_env(&self) -> &str {
+        trusted_entry(&self.ask)
     }
 
     pub(crate) fn computer_use_helper(&self) -> Option<&Path> {
@@ -427,11 +441,12 @@ impl BundledExtensions {
         if let Some(entry) = computer_use_entry.as_deref() {
             env_refs.push(("ORBIT_COMPUTER_USE_EXTENSION", entry));
         }
-        // The guard and the workflow extension trust the review tools only
-        // when registered from exactly this entry point.
+        // The guard and the workflow extension trust the review and question
+        // tools only when registered from exactly these entry points.
         // Always set, so a value inherited from Orbit's own environment
         // never reaches pi.
         env_refs.push(("ORBIT_REVIEW_EXTENSION", self.review_extension_env()));
+        env_refs.push(("ORBIT_ASK_EXTENSION", self.ask_extension_env()));
         // The relay socket only means something beside the extension that
         // reads it, and only as an absolute, UTF-8 path.
         let computer_socket = computer_socket
@@ -627,6 +642,7 @@ impl BundledExtensions {
             &self.subagents,
             &self.accounts,
             &self.review,
+            &self.ask,
             &self.fast_mode,
         ]
         .into_iter()
@@ -721,6 +737,20 @@ fn install_subagents_extension() -> Option<PathBuf> {
 
 fn install_review_extension() -> Option<PathBuf> {
     install_extension(&home_dir()?, "review-extension", REVIEW_FILES)
+}
+
+fn install_ask_extension() -> Option<PathBuf> {
+    install_extension(&home_dir()?, "ask-extension", ASK_FILES)
+}
+
+/// An installed entry point as the guard and workflow extensions compare it
+/// with pi's `sourceInfo.path`, or `""`, which proves no tool.
+fn trusted_entry(entry: &Option<PathBuf>) -> &str {
+    entry
+        .as_deref()
+        .filter(|entry| entry.is_absolute())
+        .and_then(Path::to_str)
+        .unwrap_or("")
 }
 
 fn install_fast_mode_extension() -> Option<PathBuf> {
@@ -884,6 +914,46 @@ mod tests {
             .unwrap()
             .iter()
             .any(|extension| extension[0] == "review"));
+    }
+
+    #[test]
+    fn the_ask_extension_reaches_sessions_but_not_subagents() {
+        let dir = scratch_dir();
+        let entry =
+            install_extension(&dir, "ask-extension", ASK_FILES).expect("ask extension installs");
+        fs::remove_dir_all(&dir).ok();
+        let extensions = BundledExtensions {
+            ask: Some(entry.clone()),
+            ..Default::default()
+        };
+        assert_eq!(Some(extensions.ask_extension_env()), entry.to_str());
+        assert_eq!(extensions.extension_paths(), vec![entry]);
+        assert!(extensions.guardrails_json().is_none());
+        // Never left as Orbit inherited it, nor relative: pi reports full paths.
+        assert_eq!(BundledExtensions::default().ask_extension_env(), "");
+        let relative = BundledExtensions {
+            ask: Some("ask-extension/index.js".into()),
+            ..Default::default()
+        };
+        assert_eq!(relative.ask_extension_env(), "");
+        let (_, assets) = remote_assets().unwrap();
+        let assets: serde_json::Value = serde_json::from_slice(&assets).unwrap();
+        assert!(assets
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|extension| extension[0] == "ask"));
+    }
+
+    #[test]
+    fn the_ask_extension_registers_a_tool_the_panel_answers() {
+        let (_, source) = ASK_FILES[0];
+        let name = source
+            .split("ASK_TOOL = \"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap();
+        assert!(crate::ask::is_ask_tool(name));
     }
 
     #[test]

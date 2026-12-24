@@ -1308,6 +1308,9 @@ pub struct OrbitApp {
     /// and may flip what the app-level chrome shows (a live send control, the
     /// attachment tray, the follow-up chips).
     _input_sub: Subscription,
+    /// Settings → Shortcuts: search by command name.
+    shortcut_filter: Entity<ComposerInput>,
+    _shortcut_filter_sub: Subscription,
     /// Settings → Shortcuts: the key being recorded and what it runs into.
     shortcut_editor: shortcuts_ui::ShortcutEditor,
     _shortcut_record_sub: Subscription,
@@ -2460,6 +2463,20 @@ impl OrbitApp {
                 .with_wrap(false)
         });
         let plugins_filter_sub = cx.observe(&plugins_filter, |_, _, cx| cx.notify());
+        let shortcut_filter = cx.new(|cx| {
+            ComposerInput::new(cx)
+                .with_element_id("shortcut-filter")
+                .with_placeholder_key("shortcut.search")
+                .with_key_context("Composer Picker")
+                .with_max_lines(1)
+                .with_wrap(false)
+        });
+        let shortcut_filter_sub = cx.observe(&shortcut_filter, |app: &mut Self, filter, cx| {
+            if !filter.read(cx).text().is_empty() {
+                app.shortcut_editor.key_filter = None;
+            }
+            cx.notify();
+        });
 
         // Settings → Skills: the list filter. `Composer Picker` keeps editing
         // keys live so typing filters the master list.
@@ -3377,6 +3394,8 @@ impl OrbitApp {
             open_in_save_task: None,
             _theme_sub: theme_sub,
             _input_sub: input_sub,
+            shortcut_filter,
+            _shortcut_filter_sub: shortcut_filter_sub,
             shortcut_editor: shortcuts_ui::ShortcutEditor::new(cx),
             _shortcut_record_sub: shortcut_record_sub,
             _autocomplete_right_sub: autocomplete_right_sub,

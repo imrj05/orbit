@@ -7,21 +7,25 @@
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use gpui::{Keystroke, KeystrokeEvent, Role};
+use gpui::{Keystroke, KeystrokeEvent, OperatingSystem, Role};
 
 use super::*;
 use crate::commands::{self, Category, CommandId, CommandSpec, BINDINGS};
-use crate::keybindings::{self, store, Changes, Check, Problem, ProblemKind, Reserved};
+use crate::keybindings::{self, store, Changes, Check, Problem, ProblemKind, Reserved, Row};
 use crate::platform::shortcuts as keys;
 use crate::theme::tokens::{ButtonSize, DynamicSpacing, TextSize};
 use crate::ui::a11y::announcer;
 use crate::ui::banner::{Banner, BannerTone};
 use crate::ui::button::{Button, ButtonVariant, IconButton};
+use crate::ui::feedback::{empty_state, EmptyFill};
+use crate::ui::field::page_search_field;
 use crate::ui::kbd::chord_keycap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RecordTarget {
     Command(CommandId),
+    /// Search by keys.
+    Filter,
 }
 
 /// A change that takes keys from other commands, waiting for an answer.
@@ -40,6 +44,9 @@ pub(super) struct ShortcutEditor {
     pub pending: Option<Pending>,
     /// Why the last key was turned down, already translated.
     pub refused: Option<String>,
+    /// Show only the commands with this key. The search field's text and this
+    /// clear each other.
+    pub key_filter: Option<String>,
     /// Saves on their way to disk, read on the heartbeat.
     saves: Vec<Receiver<Result<(), String>>>,
     /// The last key the recorder took, until it is released: the system
@@ -56,6 +63,7 @@ impl ShortcutEditor {
             recording: None,
             pending: None,
             refused: None,
+            key_filter: None,
             saves: Vec::new(),
             held: None,
             at: None,
@@ -79,7 +87,7 @@ impl OrbitApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if keybindings::active().unreadable.is_some() {
+        if target != RecordTarget::Filter && keybindings::active().unreadable.is_some() {
             return;
         }
         let editor = &mut self.shortcut_editor;
@@ -158,7 +166,16 @@ impl OrbitApp {
         let Some(chord) = keybindings::chord_of(keystroke, os) else {
             return;
         };
-        let RecordTarget::Command(id) = target;
+        let id = match target {
+            RecordTarget::Command(id) => id,
+            RecordTarget::Filter => {
+                self.stop_recording(cx);
+                self.shortcut_filter.update(cx, |input, cx| input.clear(cx));
+                self.shortcut_editor.key_filter = Some(chord);
+                cx.notify();
+                return;
+            }
+        };
         let active = keybindings::active();
         match keybindings::check(id, &chord, &active.rows, &Reserved::new(cx), os) {
             Check::Ok => {
@@ -313,11 +330,88 @@ impl OrbitApp {
         )
     }
 
+    /// Search by name, or by pressing the keys.
+    pub(super) fn shortcuts_toolbar(&self, theme: Theme, this: Entity<OrbitApp>) -> AnyElement {
+        let editor = &self.shortcut_editor;
+        let recording = editor.recording == Some(RecordTarget::Filter);
+        let keys = editor.key_filter.as_ref().map(|chord| {
+            let this = this.clone();
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base04.px(&theme))
+                .child(chord_keycap(keys::label(chord), DynamicSpacing::Base06, &theme))
+                .child(
+                    IconButton::new("shortcuts-clear-keys", "icons/x.svg")
+                        .size(ButtonSize::Compact)
+                        .ink(theme.text_muted)
+                        .tip(tr!("common.clear"))
+                        .on_click(&theme, move |_, _, cx| {
+                            this.update(cx, |app, cx| {
+                                app.stop_recording(cx);
+                                app.shortcut_editor.key_filter = None;
+                                cx.notify();
+                            });
+                        })
+                        .focusable()
+                        .tab_stop(true)
+                        .debug_selector(|| "shortcuts-clear-keys".into()),
+                )
+                .into_any_element()
+        });
+        let trailing = if recording {
+            Some(recorder(&theme, &this))
+        } else {
+            keys
+        };
+        let by_keys = IconButton::new("shortcuts-search-keys", "icons/keyboard.svg")
+            .size(ButtonSize::Medium)
+            .open(recording)
+            .tip(tr!("shortcut.search_by_keys"))
+            .on_click(&theme, move |_, window, cx| {
+                this.update(cx, |app, cx| app.start_recording(RecordTarget::Filter, window, cx));
+            })
+            .focusable()
+            .tab_stop(true)
+            .debug_selector(|| "shortcuts-search-keys".into());
+        div()
+            .id("shortcuts-toolbar")
+            .w_full()
+            .when(editor.at == Some(RecordTarget::Filter), |bar| {
+                bar.role(Role::Group)
+                    .aria_label(tr!("shortcut.search_by_keys"))
+                    .track_focus(&editor.focus)
+            })
+            .child(
+                page_search_field(self.shortcut_filter.clone(), &theme)
+                    .w_full()
+                    .children(trailing)
+                    .child(by_keys),
+            )
+            .into_any_element()
+    }
+
+    /// The search field's text, lowercased, or the keys searched for.
+    fn shortcut_search(&self, cx: &gpui::App) -> Search {
+        match &self.shortcut_editor.key_filter {
+            Some(chord) => Search::Keys(chord.clone(), cx.platform_info().os),
+            None => Search::Text(self.shortcut_filter.read(cx).text().trim().to_lowercase()),
+        }
+    }
+
     /// Every command, grouped by the surface it acts on. The composer's
     /// text-entry keys are not commands; they are listed literally, because
     /// their labels depend on live preferences.
-    pub(super) fn shortcut_rows(&self, theme: Theme, this: &Entity<OrbitApp>) -> Vec<AnyElement> {
+    pub(super) fn shortcut_rows(
+        &self,
+        theme: Theme,
+        this: &Entity<OrbitApp>,
+        cx: &gpui::App,
+    ) -> Vec<AnyElement> {
         let active = keybindings::active();
+        let search = self.shortcut_search(cx);
+        let mut found = false;
         let mut rows: Vec<AnyElement> = Vec::new();
         if active.unreadable.is_some() {
             rows.push(
@@ -343,15 +437,32 @@ impl OrbitApp {
         for category in Category::ORDER {
             let section: Vec<AnyElement> = commands::COMMANDS
                 .iter()
-                .filter(|spec| spec.category == category)
+                .filter(|spec| spec.category == category && search.finds(spec, &active.rows))
                 .map(|spec| self.command_row(theme, this, spec, editable))
                 .collect();
             if !section.is_empty() {
+                found = true;
                 rows.push(self.settings_section(theme, &tr!(category.group_key()), section));
             }
             if category == Category::Agent {
-                rows.push(self.composer_shortcut_section(theme));
+                let section = self.composer_shortcut_section(theme, &search);
+                found |= section.is_some();
+                rows.extend(section);
             }
+        }
+        if !found {
+            rows.push(
+                div()
+                    .debug_selector(|| "shortcuts-none".into())
+                    .child(empty_state(
+                        theme,
+                        "icons/keyboard.svg",
+                        &tr!("shortcut.no_match"),
+                        None,
+                        EmptyFill::Grow,
+                    ))
+                    .into_any_element(),
+            );
         }
         // Last and out of the flow, so it takes no gap between sections.
         rows.push(announcer("shortcut-status", self.shortcut_status()).into_any_element());
@@ -531,16 +642,15 @@ impl OrbitApp {
 
     /// The composer's text-entry conventions — not commands, so kept out of
     /// the registry — with the live send-mode labels the preference drives.
-    fn composer_shortcut_section(&self, theme: Theme) -> AnyElement {
+    fn composer_shortcut_section(&self, theme: Theme, search: &Search) -> Option<AnyElement> {
         let row = |title: String, labels: &[String]| {
-            self.setting_row(theme, &title, None, None, Some(keycaps(labels, &theme)))
+            search.finds_row(&title, labels).then(|| {
+                self.setting_row(theme, &title, None, None, Some(keycaps(labels, &theme)))
+            })
         };
         let mode = theme.ui.composer_send_mode;
         let running = |mode: SendMode| tr!("shortcut.send_while_running", mode = mode.label());
-        self.settings_section(
-            theme,
-            &tr!("shortcut.group_composer"),
-            vec![
+        let rows: Vec<AnyElement> = [
                 row(tr!("shortcut.send_idle"), &[keys::label(keys::SEND)]),
                 row(
                     running(SendMode::FollowUp),
@@ -556,8 +666,41 @@ impl OrbitApp {
                 row(tr!("shortcut.newline"), &[keys::label(keys::NEWLINE)]),
                 row(tr!("shortcut.accept"), &[keys::label(keys::ACCEPT)]),
                 row(tr!("shortcut.stop"), &[keys::label(keys::STOP)]),
-            ],
-        )
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!rows.is_empty())
+            .then(|| self.settings_section(theme, &tr!("shortcut.group_composer"), rows))
+    }
+}
+
+enum Search {
+    Text(String),
+    Keys(String, OperatingSystem),
+}
+
+impl Search {
+    fn finds(&self, spec: &CommandSpec, rows: &[Row]) -> bool {
+        match self {
+            Self::Text(needle) => {
+                spec.keywords.contains(needle)
+                    || std::iter::once(spec.title_key)
+                        .chain(spec.alt_title_key)
+                        .any(|key| tr!(key).to_lowercase().contains(needle))
+            }
+            Self::Keys(chord, os) => rows
+                .iter()
+                .any(|row| row.id == spec.id && keybindings::same_key(&row.chord, chord, *os)),
+        }
+    }
+
+    /// The same for a row that is no command.
+    fn finds_row(&self, title: &str, labels: &[String]) -> bool {
+        match self {
+            Self::Text(needle) => title.to_lowercase().contains(needle),
+            Self::Keys(chord, _) => labels.contains(&keys::label(chord)),
+        }
     }
 }
 
