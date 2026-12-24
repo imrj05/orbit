@@ -16,6 +16,7 @@ import {
   DEFAULT_MODE,
   REVIEW_TOOLS,
   provenAppTools,
+  provenAskTools,
   provenReviewTools,
   allowedTools,
   applyToolScoping,
@@ -401,4 +402,17 @@ test("plan and ask keep the proven review tools and nothing that only looks like
   // Neither proof covers the other's names.
   assert.deepEqual([...provenReviewTools([{ name: "app_screenshot", sourceInfo: { path: entry } }], entry)], []);
   assert.deepEqual([...provenAppTools(ours, entry)], []);
+});
+
+test("plan and ask keep Orbit's own question tool and block a foreign one", async () => {
+  const { ASK_TOOL } = await import("../orbit-ask-extension/index.js");
+  const entry = "/home/u/.orbit-pi/ask-extension/index.js";
+  const proven = provenAskTools([{ name: ASK_TOOL, sourceInfo: { path: entry } }], entry);
+  const foreign = provenAskTools([{ name: ASK_TOOL, sourceInfo: { path: "/tmp/other.js" } }], entry);
+  for (const mode of ["plan", "ask"]) {
+    assert.deepEqual(allowedTools(mode, ["read", "edit", ASK_TOOL], proven), ["read", ASK_TOOL]);
+    assert.equal(blockReason(mode, ASK_TOOL, {}, proven), undefined);
+    assert.deepEqual(allowedTools(mode, ["read", ASK_TOOL], foreign), ["read"]);
+    assert.ok(blockReason(mode, ASK_TOOL, {}, foreign));
+  }
 });

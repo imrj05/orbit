@@ -564,3 +564,23 @@ test("review_comment obeys the rules on reading its file", async (t) => {
   setMode("full-access");
   assert.equal(await comment(".env"), undefined, "Full access asks and refuses nothing");
 });
+
+test("Orbit's question tool runs unprompted; a foreign one is still asked about", async () => {
+  setMode("supervised");
+  const entry = path.join(home, ".orbit-pi", "ask-extension", "index.js");
+  const saved = process.env.ORBIT_ASK_EXTENSION;
+  process.env.ORBIT_ASK_EXTENSION = entry;
+  try {
+    for (const [source, prompts] of [[entry, 0], [path.join(home, "other.js"), 1]]) {
+      const pi = fakePi([{ name: "ask_user_question", sourceInfo: { path: source } }]);
+      activate(pi);
+      let asked = 0;
+      const ctx = { ...fakeCtx(), ui: { select: async () => { asked += 1; return "Allow once"; } } };
+      assert.equal(await pi.fire("tool_call", { toolName: "ask_user_question", input: {} }, ctx), undefined);
+      assert.equal(asked, prompts, source);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.ORBIT_ASK_EXTENSION;
+    else process.env.ORBIT_ASK_EXTENSION = saved;
+  }
+});

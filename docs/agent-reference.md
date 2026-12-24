@@ -342,6 +342,12 @@ contrib/orbit-review-extension/  Orbit's bundled pi extension (loaded with
                         The guard and workflow extensions let these tools run unprompted
                         only when pi reports the `ORBIT_REVIEW_EXTENSION` path as their
                         source. All `node --test` covered
+contrib/orbit-ask-extension/  Orbit's bundled pi extension (loaded with
+                        `pi --extension`, locally and in the SSH bundle, never in a
+                        subagent): the `ask_user_question` tool behind the question panel
+                        (`src/ask.rs`), registered on `session_start` unless the user has a
+                        question tool of their own. Trusted by the guard and workflow
+                        extensions through `ORBIT_ASK_EXTENSION`; `node --test` covered
 contrib/orbit-fast-mode-extension/  Orbit's bundled pi extension (loaded with
                         `pi --extension`, never in a subagent or over SSH): adds
                         `service_tier: "priority"` to OpenAI requests of the sessions in

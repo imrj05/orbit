@@ -1110,6 +1110,14 @@ Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
   the agent folder's first, a nested worktree's main copy skipped). **MCP servers** lists the enabled
   ones from Orbit's own probe, failures and sign-ins first, folding past four; a click opens the
   server in Settings. Both are left out for remote sessions (`app/session_env_ui.rs`).
+- **Questions.** `contrib/orbit-ask-extension/` gives every local and SSH session
+  `ask_user_question` (1–4 questions, 2–6 options), so the panel above the composer no longer needs
+  an extension the user installs. It speaks the `select` / `input` exchange `ask.rs` replays, and
+  registers on `session_start` only when no other question tool is loaded. It runs unprompted, in
+  Plan and Ask too, only when pi reports Orbit's own entry point as its source
+  (`ORBIT_ASK_EXTENSION`); permission rules still win outside Full access. Subagents do not get it.
+  Whether to ask is the model's choice: Orbit never turns prose into options. Covered by the
+  extension's `node --test`, the guard, workflow and remote suites, and `bundled_extensions::` tests.
 - **Review comments (D34).** Comment on a line or a range in the Review pane, unified or split,
   with the gutter **+** or from the keyboard (`m`; `t` / `Shift+t` for open threads). Drafts sit
   above the composer and go out in one message with the typed text. The agent lists, replies to,

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The agent can ask you to choose without any setup: its questions open as options above the composer, in every session and mode, including Plan and remote machines. Before, this needed a separately installed pi extension; if you have one, it stays in charge.
 - Session details shows the branch's pull request at the top of Changes: its title, number, size and how many checks are done. Point at it for its review and merge state; conflicts and requested changes get a line of their own. Click it to open it on the Git page, or use **…** to open it on GitHub, copy its link or refresh it. A pushed branch without one offers **Create PR**.
 - Session details shows the access mode the session runs under.
 - Session details has an **Instructions** row naming the `AGENTS.md` or `CLAUDE.md` the agent reads for the folder. Point at it to see every file that applies; click it to open the nearest one.

@@ -515,3 +515,24 @@ test("a process that opened a running session records its mode without hiding th
   const modes = second.getBranch().filter((entry) => entry.customType === "orbit:workflow");
   assert.deepEqual(modes.map((entry) => entry.data.mode), ["plan"]);
 });
+
+test("Orbit's question tool, registered after the mode is applied, stays in Plan", async () => {
+  const entry = path.join(home, ".orbit-pi", "ask-extension", "index.js");
+  const saved = process.env.ORBIT_ASK_EXTENSION;
+  process.env.ORBIT_ASK_EXTENSION = entry;
+  try {
+    const pi = fakePi();
+    activate(pi);
+    writeStore({ s1: "plan" });
+    await pi.fire("session_start", {}, fakeCtx("s1", []));
+    const base = pi.getAllTools();
+    pi.getAllTools = () => [...base, { name: "ask_user_question", sourceInfo: { path: entry } }];
+    pi.state.tools = [...pi.state.tools, "ask_user_question"];
+    await pi.fire("before_agent_start", {}, fakeCtx("s1", []));
+    assert.ok(pi.state.tools.includes("ask_user_question"));
+    assert.equal(await pi.fire("tool_call", { toolName: "ask_user_question", input: {} }, fakeCtx("s1", [])), undefined);
+  } finally {
+    if (saved === undefined) delete process.env.ORBIT_ASK_EXTENSION;
+    else process.env.ORBIT_ASK_EXTENSION = saved;
+  }
+});

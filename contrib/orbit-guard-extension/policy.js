@@ -220,7 +220,8 @@ function decideCall(mode, name, allowlist, options) {
   if (kind === "delegate") return "allow";
   // A self-gated tool asks the person itself on every call (see
   // [`isSelfGated`]); a second Allow once here would only repeat the question.
-  // Orbit's own review tools come in the same way (see [`isReviewTool`]).
+  // Orbit's own review and question tools come in the same way (see
+  // [`isReviewTool`] and [`isAskTool`]).
   if (options.selfGated === true) return "allow";
   if (grantable(name) && allowlist.includes(name)) return "allow";
   return defaultAction(mode, kind);
@@ -627,6 +628,18 @@ function registeredFrom(toolName, tools, expectedPath) {
  */
 export function isReviewTool(toolName, tools, expectedPath) {
   return REVIEW_TOOLS.includes(toolName) && registeredFrom(toolName, tools, expectedPath);
+}
+
+/** Orbit's question tool. Source of truth: contrib/orbit-ask-extension/index.js. */
+const ASK_TOOL = "ask_user_question";
+
+/**
+ * Whether `toolName` is Orbit's own question tool. It does nothing but ask the
+ * person, so an approval first would only be a second question. `expectedPath`
+ * is `ORBIT_ASK_EXTENSION` (see `registeredFrom`).
+ */
+export function isAskTool(toolName, tools, expectedPath) {
+  return toolName === ASK_TOOL && registeredFrom(toolName, tools, expectedPath);
 }
 
 /**

@@ -32,6 +32,7 @@
  * Orbit's review comment tools are not asked about either, on the same terms:
  * only the registration from `ORBIT_REVIEW_EXTENSION` (see `isReviewTool`).
  * `review_comment` quotes a file, so a rule on reading that file covers it too.
+ * Nor is its question tool, from `ORBIT_ASK_EXTENSION` (see `isAskTool`).
  *
  * Fail-safe: if no UI is available to confirm (print/json mode) or the prompt
  * throws/returns nothing, the call is blocked rather than allowed.
@@ -47,6 +48,7 @@ import {
   decide,
   formatTitle,
   grantable,
+  isAskTool,
   isReviewTool,
   isSelfGated,
   matchText,
@@ -112,7 +114,8 @@ export default function activate(pi) {
       readPaths,
       input: event.input,
       selfGated: isSelfGated(tool, tools, process.env.ORBIT_COMPUTER_USE_EXTENSION)
-        || isReviewTool(tool, tools, process.env.ORBIT_REVIEW_EXTENSION),
+        || isReviewTool(tool, tools, process.env.ORBIT_REVIEW_EXTENSION)
+        || isAskTool(tool, tools, process.env.ORBIT_ASK_EXTENSION),
     });
     if (decision === "allow") return;
 

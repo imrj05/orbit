@@ -25,6 +25,7 @@ import {
   defaultAction,
   formatTitle,
   grantable,
+  isAskTool,
   isReviewTool,
   modeFilePath,
   normalizeMode,
@@ -545,4 +546,20 @@ test("the guard's review list is exactly what the review extension registers", a
     const entry = path.join(os.homedir(), "index.js");
     assert.equal(isReviewTool(name, [{ name, sourceInfo: { path: entry } }], entry), true, name);
   }
+});
+
+test("Orbit's question tool is exempt only from its own single registration", async () => {
+  const { ASK_TOOL } = await import("../orbit-ask-extension/index.js");
+  const entry = path.join(os.homedir(), ".orbit-pi", "ask-extension", "index.js");
+  const ours = { name: ASK_TOOL, sourceInfo: { path: entry } };
+  const selfGated = isAskTool(ASK_TOOL, [ours], entry);
+  assert.equal(selfGated, true);
+  assert.equal(decide("supervised", ASK_TOOL, [], { selfGated }), "allow");
+  const rules = [{ scope: "any", target: "other", action: "deny" }];
+  assert.equal(decide("supervised", ASK_TOOL, [], { selfGated, rules }), "deny");
+  const foreign = { name: ASK_TOOL, sourceInfo: { path: "/tmp/elsewhere/index.js" } };
+  for (const [tools, expected] of [[[foreign], entry], [[ours, foreign], entry], [[ours], ""], [[ours], undefined]]) {
+    assert.equal(isAskTool(ASK_TOOL, tools, expected), false);
+  }
+  assert.equal(isAskTool("ask_user", [{ name: "ask_user", sourceInfo: { path: entry } }], entry), false);
 });

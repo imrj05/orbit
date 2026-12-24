@@ -1,0 +1,11 @@
+{
+  "name": "orbit-ask",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Orbit's question tool: a pi extension loaded with --extension that lets the agent ask the person to choose, on Orbit's panel above the composer.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test"
+  }
+}
