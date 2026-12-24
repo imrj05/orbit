@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Open in Default App** in the Explorer's right-click menu no longer closes Orbit on Windows. Links and folders opened from Settings, Skills, Subagents, bug reports, sign-in and port previews had the same fault and are fixed too (#261).
+
 ## [0.2.33] - 2026-12-24
 
 ### Added

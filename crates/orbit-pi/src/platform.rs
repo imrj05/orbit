@@ -937,7 +937,9 @@ pub fn open_path_default(path: &Path) {
 pub fn open_path_default(path: &Path) {
     // Windows has no `xdg-open`; the shell's default verb is the equivalent.
     #[cfg(target_os = "windows")]
-    let _ = shell_open(path.as_os_str());
+    if let Err(error) = shell_open(path.as_os_str()) {
+        eprintln!("Could not open {}: {error}", path.display());
+    }
     #[cfg(not(target_os = "windows"))]
     let _ = std::process::Command::new("xdg-open").arg(path).spawn();
 }
@@ -1458,33 +1460,77 @@ pub fn open_url(url: &str) -> Result<(), String> {
         .map_err(|err| tr!("platform.browser_failed", error = err))
 }
 
-/// Open a URL or path with its registered handler through `ShellExecuteW`,
-/// which takes the target verbatim instead of reparsing it as a cmd.exe
-/// command line.
+/// Open a URL or path with its registered handler, without waiting for it.
+///
+/// The shell pumps window messages while it launches the handler. On the UI
+/// thread that delivers a paint to Orbit's window procedure while GPUI already
+/// holds the app borrowed for the click being handled, and the second borrow
+/// aborts the process (issue #261). So the call gets a thread of its own, and
+/// `Err` only means that thread could not start: the shell reports a missing
+/// handler to the user itself, and the failure is logged here.
 #[cfg(target_os = "windows")]
 fn shell_open(target: &std::ffi::OsStr) -> std::io::Result<()> {
+    run_shell_open(target, shell_execute)
+}
+
+/// Run `open` on `target` on a new thread and return at once.
+#[cfg(any(target_os = "windows", test))]
+fn run_shell_open(
+    target: &std::ffi::OsStr,
+    open: impl FnOnce(&std::ffi::OsStr) -> std::io::Result<()> + Send + 'static,
+) -> std::io::Result<()> {
+    let target = target.to_os_string();
+    std::thread::Builder::new()
+        .name("shell-open".into())
+        .spawn(move || {
+            if let Err(error) = open(&target) {
+                eprintln!("Could not open {}: {error}", target.to_string_lossy());
+            }
+        })
+        .map(|_| ())
+}
+
+/// Hand `target` to the shell verbatim, rather than as a cmd.exe command line
+/// that would be parsed again. Blocks and pumps messages, so it must not run
+/// on the UI thread; see [`shell_open`].
+#[cfg(target_os = "windows")]
+fn shell_execute(target: &std::ffi::OsStr) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let target: Vec<u16> = target.encode_wide().chain(Some(0)).collect();
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            target.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
-        )
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
     };
-    // ShellExecute reports success as any value above 32.
-    if result as isize <= 32 {
-        return Err(std::io::Error::other(format!(
-            "ShellExecute failed (error {})",
-            result as isize
-        )));
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let target: Vec<u16> = target.encode_wide().chain(Some(0)).collect();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        // This thread ends right after the call and has no message loop, so
+        // the shell must finish the launch before it returns.
+        fMask: SEE_MASK_NOASYNC,
+        lpFile: target.as_ptr(),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    // SAFETY: `target` is NUL-terminated and outlives the call, `info` is a
+    // correctly sized struct whose other fields are optional, and COM is
+    // released on this same thread only if it was initialized here.
+    unsafe {
+        // Handlers can be COM shell extensions, some of which need an STA.
+        let com = CoInitializeEx(
+            std::ptr::null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        );
+        let result = if ShellExecuteExW(&mut info) == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        };
+        if com >= 0 {
+            CoUninitialize();
+        }
+        result
     }
-    Ok(())
 }
 
 /// Start a second instance of this build without waiting for it. Used by the
@@ -2460,6 +2506,34 @@ fn macos_clipboard_png() -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #261: the shell pumps messages while it opens a file, which must
+    /// never happen under the UI thread's click handler.
+    #[test]
+    fn shell_open_does_not_run_on_or_block_the_calling_thread() {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (report, reported) = std::sync::mpsc::channel();
+        run_shell_open(std::ffi::OsStr::new("a b&c.txt"), move |target| {
+            // Held until the caller has returned, so a synchronous call fails.
+            let caller_returned = released
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .is_ok();
+            let _ = report.send((
+                std::thread::current().id(),
+                target.to_os_string(),
+                caller_returned,
+            ));
+            Ok(())
+        })
+        .unwrap();
+        let _ = release.send(());
+        let (thread, target, caller_returned) = reported
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        assert!(caller_returned, "the caller waited for the shell");
+        assert_ne!(thread, std::thread::current().id());
+        assert_eq!(target, "a b&c.txt");
+    }
 
     #[test]
     fn tests_never_resolve_the_real_home() {

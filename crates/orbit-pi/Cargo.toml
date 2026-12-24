@@ -222,10 +222,14 @@ windows-sys = { version = "0.61", features = [
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
+    # `CoInitializeEx` for the thread that opens files and links (`platform`).
+    "Win32_System_Com",
     "Win32_System_DataExchange",
     # `GetModuleHandleW` for the tray icon's helper window (`tray::windows`).
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    # `SHELLEXECUTEINFOW` names `HKEY`, which lives here.
+    "Win32_System_Registry",
     # `CreateMutexW` for the one-instance guard (`platform`); its signature
     # names `SECURITY_ATTRIBUTES`, which lives behind `Win32_Security`.
     "Win32_Security",
