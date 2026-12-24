@@ -54,9 +54,9 @@ pub enum AskAnswer {
     Option(usize),
     /// Single-select "Type something." (or a multi custom answer): free text.
     Custom(String),
-    /// Multi-select: per-option toggles plus an optional custom answer. An
-    /// empty selection is a deliberate commit, exactly as the extension's RPC
-    /// fallback treats a blank input.
+    /// Multi-select: per-option toggles plus an optional custom answer, sent
+    /// together. An empty selection is a deliberate commit, exactly as the
+    /// extension's RPC fallback treats a blank input.
     Multi { checked: Vec<bool>, custom: String },
 }
 
@@ -199,17 +199,31 @@ impl AskReplayState {
         } else {
             match answers.get(self.ix).cloned() {
                 Some(AskAnswer::Multi { checked, custom }) => {
+                    let ticked = checked
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, on)| **on)
+                        .map(|(ix, _)| ix);
                     let custom = custom.trim();
+                    // The extension reads the reply as row numbers or as free
+                    // text, never both, so beside typed text the ticked rows
+                    // go by label.
                     let value = if custom.is_empty() {
-                        checked
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, on)| **on)
-                            .map(|(ix, _)| (ix + 1).to_string())
+                        ticked
+                            .map(|ix| (ix + 1).to_string())
                             .collect::<Vec<_>>()
                             .join(",")
                     } else {
-                        custom.to_string()
+                        let options = questions
+                            .get(self.ix)
+                            .map(|question| question.options.as_slice())
+                            .unwrap_or_default();
+                        ticked
+                            .filter_map(|ix| options.get(ix))
+                            .map(|option| option.label.as_str())
+                            .chain([custom])
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     };
                     self.ix += 1;
                     AskReplayReply::Value(value)
@@ -469,17 +483,21 @@ mod tests {
     }
 
     #[test]
-    fn replay_prefers_multi_custom_over_toggles() {
-        let questions = vec![ask_question(true, &["X", "Y"])];
-        let answers = vec![AskAnswer::Multi {
-            checked: vec![true, false],
-            custom: "other".into(),
-        }];
-        let mut state = AskReplayState::default();
-        assert_eq!(
-            state.reply("input", &questions, &answers),
-            AskReplayReply::Value("other".into())
-        );
+    fn replay_sends_ticked_options_with_typed_text() {
+        let questions = vec![ask_question(true, &["X", "Y", "Z"])];
+        let reply = |checked: [bool; 3], custom: &str| {
+            let answers = vec![AskAnswer::Multi {
+                checked: checked.to_vec(),
+                custom: custom.into(),
+            }];
+            AskReplayState::default().reply("input", &questions, &answers)
+        };
+        let value = |text: &str| AskReplayReply::Value(text.into());
+        assert_eq!(reply([true, false, true], " other "), value("X, Z, other"));
+        // A typed number must not read as one more ticked row.
+        assert_eq!(reply([true, false, false], "2"), value("X, 2"));
+        assert_eq!(reply([false; 3], "other"), value("other"));
+        assert_eq!(reply([true, false, true], "  "), value("1,3"));
     }
 
     #[test]
