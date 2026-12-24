@@ -1353,6 +1353,8 @@ pub struct OrbitApp {
     details_instructions: session_env_ui::DetailsInstructions,
     /// A background pull request read put off until the throttle allows it.
     details_pull_timer: Option<gpui::Task<()>>,
+    /// The pull request whose menu is open in session details.
+    details_pull_menu: Option<u64>,
     /// Session details lists every MCP server instead of the first few.
     details_all_servers: bool,
     /// Whether the Subagents dock is open in the right dock. App-wide, like
@@ -3379,6 +3381,7 @@ impl OrbitApp {
             session_details_ceiling: px(f32::MAX),
             details_instructions: Default::default(),
             details_pull_timer: None,
+            details_pull_menu: None,
             details_all_servers: false,
             subagent_dock_open: false,
             computer_enlarged: false,

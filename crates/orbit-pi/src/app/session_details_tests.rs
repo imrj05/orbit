@@ -804,9 +804,8 @@ fn the_pull_request_and_access_are_shown(cx: &mut gpui::TestAppContext) {
         });
     });
     draw(cx);
-    for row in ["sess-pull-checks", "sess-pull-review", "sess-pull-merge", "sess-pull-open"] {
-        assert!(cx.debug_bounds(row).is_some(), "{row}");
-    }
+    assert!(cx.debug_bounds("sess-pull-checks").is_some());
+    assert!(cx.debug_bounds("sess-pull-blocker").is_none(), "nothing for the reader to fix");
     let access = cx.debug_bounds("sess-access").unwrap();
     let section = cx.debug_bounds("sess-pull").unwrap();
     let review = cx.debug_bounds("sess-review").unwrap();
@@ -970,4 +969,73 @@ fn servers_fold_and_instructions_open(cx: &mut gpui::TestAppContext) {
     let row = cx.debug_bounds("sess-instructions").unwrap();
     cx.simulate_click(row.center(), gpui::Modifiers::none());
     cx.read(|cx| assert!(app.read(cx).file_viewer.read(cx).is_open()));
+}
+
+/// The "…" button opens the pull request's menu under itself and leaves the
+/// page alone; the row itself opens the pull request on the Git page.
+#[gpui::test]
+fn the_pull_request_row_and_its_menu_do_different_things(cx: &mut gpui::TestAppContext) {
+    let mut theme = crate::theme::Theme::for_id(crate::theme::ThemeId::Orbit);
+    theme.ui.motion = crate::theme::MotionPreference::Reduced;
+    cx.update(|cx| {
+        cx.set_global(theme);
+        cx.set_global(crate::theme::AppearancePrefs::default());
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
+    cx.simulate_resize(gpui::size(px(1400.), px(1200.)));
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    let pull = serde_json::from_value(serde_json::json!({
+        "number": 7, "title": "Fix login", "state": "OPEN", "author": {"login": "octo"},
+        "url": "https://github.com/o/r/pull/7", "mergeable": "CONFLICTING",
+    }))
+    .unwrap();
+    app.update(cx, |app, cx| {
+        for dependency in &mut app.deps {
+            dependency.installed = true;
+        }
+        app.setup_open = false;
+        app.transcript.append_user_message("hello", Vec::new());
+        app.branch = Some(BranchStatus {
+            name: "feature".into(),
+            ahead_behind: Some((0, 0)),
+        });
+        app.open_session_details(cx);
+        app.git_panel.update(cx, |panel, cx| {
+            panel.show_branch_pull_for_test("feature", Some(pull), cx)
+        });
+    });
+    draw(cx);
+    // The branch read of the test's own checkout may have landed since.
+    app.update(cx, |app, cx| {
+        app.branch = Some(BranchStatus {
+            name: "feature".into(),
+            ahead_behind: Some((0, 0)),
+        });
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("sess-pull-blocker").is_some(), "conflicts need the reader");
+
+    let more = cx.debug_bounds("sess-pull-more").unwrap();
+    cx.simulate_click(more.center(), gpui::Modifiers::none());
+    draw(cx);
+    let menu = cx.debug_bounds("sess-pull-menu").expect("the menu opened");
+    assert!(menu.top() >= more.bottom());
+    cx.read(|cx| assert!(!app.read(cx).git_open, "the button is not the row"));
+
+    let copy = cx.debug_bounds("sess-pull-copy").unwrap();
+    cx.simulate_click(copy.center(), gpui::Modifiers::none());
+    draw(cx);
+    assert!(cx.debug_bounds("sess-pull-menu").is_none());
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("https://github.com/o/r/pull/7"));
+    cx.read(|cx| assert!(!app.read(cx).git_open));
+
+    let row = cx.debug_bounds("sess-pull-row").unwrap();
+    cx.simulate_click(row.center(), gpui::Modifiers::none());
+    cx.read(|cx| assert!(app.read(cx).git_open));
 }

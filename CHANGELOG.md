@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Session details shows the branch's pull request: its state, checks, review and whether it can merge. **Open** takes you to it on the Git page, and a pushed branch without one offers **Create PR**.
+- Session details shows the branch's pull request at the top of Changes: its title, number, size and how many checks are done. Point at it for its review and merge state; conflicts and requested changes get a line of their own. Click it to open it on the Git page, or use **…** to open it on GitHub, copy its link or refresh it. A pushed branch without one offers **Create PR**.
 - Session details shows the access mode the session runs under.
 - Session details has an **Instructions** row naming the `AGENTS.md` or `CLAUDE.md` the agent reads for the folder. Point at it to see every file that applies; click it to open the nearest one.
 - Session details lists your enabled MCP servers and how each one stands, those that failed or need a sign-in first. Click a server to open it in Settings.

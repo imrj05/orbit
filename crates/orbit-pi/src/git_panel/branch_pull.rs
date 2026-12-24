@@ -200,6 +200,20 @@ pub(crate) fn pull_merge(pull: &gh::GhPull, theme: Theme) -> Option<PullStatus> 
     Some((label, color, glyph))
 }
 
+/// What stops the pull request until the reader acts: conflicts first, then
+/// requested changes. Failing checks have their own mark.
+pub(crate) fn pull_blocker(pull: &gh::GhPull, theme: Theme) -> Option<PullStatus> {
+    if !pull.is_open() {
+        None
+    } else if merge_conflicts(pull) {
+        merge_state_parts(pull, theme)
+    } else if pull.review_decision.as_deref() == Some("CHANGES_REQUESTED") {
+        review_parts(pull, theme)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,6 +245,30 @@ mod tests {
             owner: "o".into(),
             name: "r".into(),
         });
+    }
+
+    #[test]
+    fn only_what_needs_the_reader_is_a_blocker() {
+        let theme = Theme::for_id(crate::theme::ThemeId::Orbit);
+        assert!(pull_blocker(&pull("OPEN", "BLOCKED", "MERGEABLE"), theme).is_none());
+        assert!(pull_blocker(&pull("OPEN", "DIRTY", "CONFLICTING"), theme).is_some());
+        assert!(pull_blocker(&pull("MERGED", "DIRTY", "CONFLICTING"), theme).is_none());
+        let mut asked = pull("OPEN", "BLOCKED", "MERGEABLE");
+        asked.review_decision = Some("CHANGES_REQUESTED".into());
+        assert!(pull_blocker(&asked, theme).is_some());
+    }
+
+    #[test]
+    fn skipped_checks_count_as_done() {
+        let mut found = pull("OPEN", "UNSTABLE", "MERGEABLE");
+        found.checks = serde_json::from_value(serde_json::json!([
+            {"name": "a", "status": "COMPLETED", "conclusion": "SUCCESS"},
+            {"name": "b", "status": "COMPLETED", "conclusion": "SKIPPED"},
+            {"name": "c", "status": "COMPLETED", "conclusion": "FAILURE"},
+            {"name": "d", "status": "IN_PROGRESS"},
+        ]))
+        .unwrap();
+        assert_eq!(found.checks_progress(), (2, 4));
     }
 
     #[test]

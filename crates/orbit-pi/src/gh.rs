@@ -1151,6 +1151,19 @@ impl GhPull {
     pub fn checks_summary(&self) -> Option<CheckBucket> {
         checks_rollup(&self.checks)
     }
+
+    /// How many checks are done without a failure, and how many there are. A
+    /// skipped check counts as done, as it does on GitHub.
+    pub fn checks_progress(&self) -> (usize, usize) {
+        let done = self
+            .checks
+            .iter()
+            .filter(|check| {
+                matches!(check.bucket_kind(), CheckBucket::Passed | CheckBucket::Skipped)
+            })
+            .count();
+        (done, self.checks.len())
+    }
 }
 
 /// The overall CI state of a set of checks: any failure wins, then anything

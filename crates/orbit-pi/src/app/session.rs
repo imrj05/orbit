@@ -2210,6 +2210,7 @@ impl OrbitApp {
     pub(super) fn close_session_details(&mut self, cx: &mut Context<Self>) {
         if self.session_details_open {
             self.session_details_open = false;
+            self.details_pull_menu = None;
             cx.notify();
         }
     }
@@ -2828,7 +2829,6 @@ impl OrbitApp {
         // Access is part of where the session runs: what it may do there.
         environment = environment.child(self.access_row(theme));
         environment = environment.children(self.instructions_row(theme, cx));
-        let pull_section = self.pull_section(theme, cx);
         let servers_section = self.servers_section(theme, cx);
 
         // ── Model ── the provider's mark, the model, and the thinking level
@@ -2981,7 +2981,8 @@ impl OrbitApp {
                 }))
         });
 
-        // ── Changes ── the working tree's counts with the two places they
+        // ── Changes ── the branch's pull request, then what is not in it yet:
+        // the working tree's counts with the two places they
         // lead: Review beside the chat, and the Git page to commit. A remote
         // session has no local tree, so the section is left out.
         let changes_section = self.remote.is_none().then(|| {
@@ -3024,9 +3025,11 @@ impl OrbitApp {
                     )
                     .into_any_element()
             } else {
-                Self::details_meta_left(tr!("sidepane.no_changes"), theme).into_any_element()
+                Self::details_meta_left(tr!("git_panel.working_tree_clean"), theme).into_any_element()
             };
-            Self::details_section(tr!("git_panel.section_changes"), true, theme).child(
+            Self::details_section(tr!("git_panel.section_changes"), true, theme)
+                .children(self.pull_block(theme, cx))
+                .child(
                 // Wraps rather than clips: at a large UI font or with longer
                 // translated labels the actions drop under the counts.
                 div()
@@ -3084,7 +3087,6 @@ impl OrbitApp {
                     .children(name_block),
             )
             .child(environment)
-            .children(pull_section)
             .children(changes_section)
             .children(servers_section)
             .child(model_section)

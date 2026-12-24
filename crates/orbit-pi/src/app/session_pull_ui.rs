@@ -9,18 +9,23 @@ use super::session::{SESSION_DETAILS_ROW_H, SESSION_DETAILS_TEXT};
 use super::*;
 use gpui::{Div, Stateful};
 
+use crate::gh::GhPull;
 use crate::git_panel::branch_pull::{
-    pull_checks, pull_merge, pull_state, BranchPullView, PullStatus,
+    pull_blocker, pull_checks, pull_merge, pull_state, BranchPullView,
 };
 use crate::git_panel::review_parts;
-use crate::theme::tokens::{DynamicSpacing, IconSize};
-use crate::ui::button::{Button, ButtonVariant};
+use crate::theme::tokens::{context_menu, picker, popover, ButtonSize, DynamicSpacing, IconSize};
+use crate::ui::button::{Button, ButtonVariant, IconButton};
+use crate::ui::popover::{dropdown_below, popover_picker, DropdownAlign, PopoverExt};
 use crate::ui::prelude::*;
+use crate::ui::row::{list_row, picker_entry, RowState};
 
-/// What a button in the section does.
-#[derive(Clone, Copy)]
+/// What a button, the row or its menu does.
+#[derive(Clone)]
 enum PullAction {
     Open(u64),
+    Browse(String),
+    CopyLink(String),
     Create,
     Retry,
 }
@@ -84,166 +89,308 @@ impl OrbitApp {
         .tip(tip)
     }
 
-    /// The pull request section, or `None` where there is nothing to say.
-    pub(super) fn pull_section(&self, theme: Theme, cx: &Context<Self>) -> Option<Div> {
+    /// The pull request's place in Changes, or `None` where there is nothing
+    /// to say.
+    pub(super) fn pull_block(&self, theme: Theme, cx: &Context<Self>) -> Option<Div> {
         let branch = self.branch.as_ref().map(|branch| branch.name.as_str());
         let view = if self.remote.is_some() {
             BranchPullView::Hidden
         } else {
             self.git_panel.read(cx).branch_pull_view(branch)
         };
-        let section = Self::details_section(tr!("git_panel.pull_request_kind"), true, theme)
-            .debug_selector(|| "sess-pull".into());
-        let note = |text: String, tip: Option<String>| {
+        let line = |text: String, tip: Option<String>, action: Option<PullAction>| {
             div()
-                .id("sess-pull-note")
-                .flex_1()
-                .min_w_0()
+                .min_h(theme.ui_px(SESSION_DETAILS_ROW_H))
+                .px(DynamicSpacing::Base12.px(&theme))
+                .py(DynamicSpacing::Base04.px(&theme))
                 .flex()
-                .when_some(tip, |note, tip| note.tip(tip))
-                .child(Self::details_meta_left(text, theme))
-        };
-        Some(match view {
-            BranchPullView::Hidden => return None,
-            BranchPullView::Loading => {
-                section.child(Self::pull_line(theme).child(note(tr!("git_panel.loading"), None)))
-            }
-            BranchPullView::Missing => section.child(
-                Self::pull_line(theme)
-                    .child(note(
-                        tr!("git_panel.gh_missing_title"),
-                        Some(tr!("git_panel.gh_missing_body")),
-                    ))
-                    .child(self.pull_button(PullAction::Retry, theme, cx)),
-            ),
-            BranchPullView::SignedOut => section.child(
-                Self::pull_line(theme)
-                    .child(note(
-                        tr!("git_panel.gh_auth_title"),
-                        Some(tr!("session.pull_sign_in_hint")),
-                    ))
-                    .child(self.pull_button(PullAction::Retry, theme, cx)),
-            ),
-            BranchPullView::Failed(error) => section.child(
-                Self::pull_line(theme)
-                    .child(note(
-                        tr!("session.pull_read_failed"),
-                        Some(error.trim().to_string()),
-                    ))
-                    .child(self.pull_button(PullAction::Retry, theme, cx)),
-            ),
-            BranchPullView::None { can_create } => section.child(
-                Self::pull_line(theme)
-                    .child(note(tr!("session.pull_none"), None))
-                    .children(can_create.then(|| self.pull_button(PullAction::Create, theme, cx))),
-            ),
-            BranchPullView::Found(pull) => {
-                let (state, color, glyph) = pull_state(pull, theme);
-                let mut section = section.child(
-                    Self::pull_line(theme)
-                        .child(icon(glyph, IconSize::Medium.px(&theme), color))
-                        .child(
-                            div()
-                                .id("sess-pull-title")
-                                .flex_1()
-                                .min_w_0()
-                                .whitespace_normal()
-                                .line_clamp(2)
-                                .text_size(SESSION_DETAILS_TEXT.px(&theme))
-                                .text_color(theme.text_primary)
-                                .tip(pull.title.clone())
-                                .child(format!("#{} {}", pull.number, pull.title)),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(SESSION_DETAILS_TEXT.px(&theme))
-                                .text_color(theme.text_muted)
-                                .child(state),
-                        ),
-                );
-                // Checks, review and merge readiness are about what is left to
-                // do; a merged or closed pull request has nothing left.
-                if pull.is_open() {
-                    let rows = [
-                        ("sess-pull-checks", tr!("git_panel.checks"), pull_checks(pull, theme)),
-                        ("sess-pull-review", tr!("git_panel.review"), review_parts(pull, theme)),
-                        ("sess-pull-merge", tr!("git_panel.merge"), pull_merge(pull, theme)),
-                    ];
-                    section = section.children(rows.into_iter().filter_map(|(id, label, status)| {
-                        status.map(|status| Self::pull_status_row(id, label, status, theme))
-                    }));
-                }
-                section.child(
-                    Self::pull_line(theme).child(self.pull_button(
-                        PullAction::Open(pull.number),
-                        theme,
-                        cx,
-                    )),
+                .items_center()
+                .gap(DynamicSpacing::Base12.px(&theme))
+                .child(icon(
+                    "icons/git-pull-request.svg",
+                    IconSize::Medium.px(&theme),
+                    theme.text_muted,
+                ))
+                .child(
+                    div()
+                        .id("sess-pull-note")
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .when_some(tip, |note, tip| note.tip(tip))
+                        .child(Self::details_meta_left(text, theme)),
                 )
-            }
-        })
+                .children(action.map(|action| self.pull_button(action, theme, cx)))
+                .into_any_element()
+        };
+        let row = match view {
+            BranchPullView::Hidden => return None,
+            BranchPullView::Loading => line(tr!("git_panel.loading"), None, None),
+            BranchPullView::Missing => line(
+                tr!("git_panel.gh_missing_title"),
+                Some(tr!("git_panel.gh_missing_body")),
+                Some(PullAction::Retry),
+            ),
+            BranchPullView::SignedOut => line(
+                tr!("git_panel.gh_auth_title"),
+                Some(tr!("session.pull_sign_in_hint")),
+                Some(PullAction::Retry),
+            ),
+            BranchPullView::Failed(error) => line(
+                tr!("session.pull_read_failed"),
+                Some(error.trim().to_string()),
+                Some(PullAction::Retry),
+            ),
+            BranchPullView::None { can_create } => line(
+                tr!("session.pull_none"),
+                None,
+                can_create.then_some(PullAction::Create),
+            ),
+            BranchPullView::Found(pull) => self.pull_row(pull, theme, cx),
+        };
+        Some(div().debug_selector(|| "sess-pull".into()).child(row))
     }
 
-    /// One line of the section: a note, a status, or its action.
-    fn pull_line(theme: Theme) -> Div {
-        div()
-            .min_h(theme.ui_px(SESSION_DETAILS_ROW_H))
-            .px(DynamicSpacing::Base12.px(&theme))
-            .py(DynamicSpacing::Base04.px(&theme))
+    /// The pull request on two lines: its title, then its number, size and how
+    /// far its checks are. A third line appears only while something blocks
+    /// it; the rest is in the tooltip. A click opens it on the Git page.
+    fn pull_row(&self, pull: &GhPull, theme: Theme, cx: &Context<Self>) -> AnyElement {
+        let (state, color, glyph) = pull_state(pull, theme);
+        let number = pull.number;
+        let mut facts = vec![pull.title.clone(), state.clone()];
+        let checks = pull_checks(pull, theme);
+        if pull.is_open() {
+            let named = [
+                (tr!("git_panel.checks"), checks.clone()),
+                (tr!("git_panel.review"), review_parts(pull, theme)),
+                (tr!("git_panel.merge"), pull_merge(pull, theme)),
+            ];
+            facts.extend(
+                named
+                    .into_iter()
+                    .filter_map(|(name, status)| Some(format!("{name}: {}", status?.0))),
+            );
+        }
+        // Under the title, past the glyph.
+        let under = || {
+            div()
+                .pl(IconSize::Medium.px(&theme) + DynamicSpacing::Base12.px(&theme))
+                .flex()
+                .items_center()
+                .gap(DynamicSpacing::Base08.px(&theme))
+        };
+        let figure = |id: &'static str, text: String, ink: Hsla| {
+            div()
+                .flex_none()
+                .text_color(ink)
+                .child(crate::ui::text::number(id, text))
+        };
+        let exact = crate::usage::format::exact;
+        let title = div()
             .flex()
             .items_center()
             .gap(DynamicSpacing::Base12.px(&theme))
+            .child(icon(glyph, IconSize::Medium.px(&theme), color))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.text_primary)
+                    .child(pull.title.clone()),
+            )
+            .child(self.pull_more(pull, theme, cx));
+        let summary = under()
+            .flex_wrap()
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(theme.text_muted)
+                    .child(format!("#{number}")),
+            )
+            // An open pull request says so with its glyph; any other state is
+            // worth a word.
+            .when(!pull.is_open() || pull.is_draft, |line| {
+                line.child(div().flex_none().text_color(color).child(state))
+            })
+            .child(figure("sess-pull-add", format!("+{}", exact(pull.additions)), theme.success))
+            .child(figure("sess-pull-remove", format!("−{}", exact(pull.deletions)), theme.error))
+            .children(checks.filter(|_| pull.is_open()).map(|(_, ink, glyph)| {
+                let (done, total) = pull.checks_progress();
+                div()
+                    .debug_selector(|| "sess-pull-checks".into())
+                    .flex_none()
+                    .ml_auto()
+                    .flex()
+                    .items_center()
+                    .gap(DynamicSpacing::Base06.px(&theme))
+                    .text_color(theme.text_muted)
+                    .child(icon(glyph, IconSize::XSmall.px(&theme), ink))
+                    .child(crate::ui::text::number("sess-pull-progress", format!("{done}/{total}")))
+            }));
+        let blocker = pull_blocker(pull, theme).map(|(text, ink, glyph)| {
+            under()
+                .debug_selector(|| "sess-pull-blocker".into())
+                .child(icon(glyph, IconSize::XSmall.px(&theme), ink))
+                .child(div().min_w_0().truncate().text_color(ink).child(text))
+        });
+        let this = cx.entity();
+        let row = div()
+            .id("sess-pull-row")
+            .debug_selector(|| "sess-pull-row".into())
+            .px(DynamicSpacing::Base12.px(&theme))
+            .py(DynamicSpacing::Base04.px(&theme))
+            .flex()
+            .flex_col()
+            .text_size(SESSION_DETAILS_TEXT.px(&theme))
+            .tip(facts.join("\n"))
+            .child(title)
+            .child(summary)
+            .children(blocker)
+            .on_click(move |_, _, cx| {
+                this.update(cx, |app, cx| {
+                    // The click that closed the menu only closes it.
+                    if !app.menu_dismissed_at.swallows() {
+                        app.run_pull_action(PullAction::Open(number), cx);
+                    }
+                });
+            });
+        list_row(row, "sess-pull-row", RowState::Rest, &theme)
     }
 
-    /// A muted label, then the status as a coloured glyph and a word.
-    fn pull_status_row(
-        id: &'static str,
-        label: String,
-        (text, color, glyph): PullStatus,
-        theme: Theme,
-    ) -> Div {
-        Self::pull_line(theme)
-            .debug_selector(move || id.into())
+    /// The row's "…" button and its menu.
+    fn pull_more(&self, pull: &GhPull, theme: Theme, cx: &Context<Self>) -> Div {
+        let number = pull.number;
+        let open = self.details_pull_menu == Some(number);
+        let menu = open.then(|| self.pull_menu(pull, theme, cx));
+        let this = cx.entity();
+        // A press here is the button's, not the row's.
+        div()
+            .flex_none()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                Self::details_ends(theme)
-                    .child(div().text_color(theme.text_muted).child(label))
-                    .child(
-                        div()
-                            .max_w_full()
-                            .flex()
-                            .items_center()
-                            .gap(DynamicSpacing::Base06.px(&theme))
-                            .child(icon(glyph, IconSize::Medium.px(&theme), color))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(theme.text_primary)
-                                    .child(text),
-                            ),
-                    ),
+                IconButton::new("sess-pull-more", "icons/more.svg")
+                    .size(ButtonSize::Compact)
+                    .open(open)
+                    .tip(tr!("sidebar.more_actions"))
+                    .on_mouse_up(&theme, move |_, _, cx| {
+                        cx.stop_propagation();
+                        this.update(cx, |app, cx| {
+                            if app.menu_dismissed_at.swallows() {
+                                return;
+                            }
+                            app.details_pull_menu =
+                                (app.details_pull_menu != Some(number)).then_some(number);
+                            cx.notify();
+                        });
+                    })
+                    .relative()
+                    .debug_selector(|| "sess-pull-more".into())
+                    .children(menu),
             )
+    }
+
+    fn pull_menu(&self, pull: &GhPull, theme: Theme, cx: &Context<Self>) -> AnyElement {
+        let theme = theme.for_floating();
+        let this = cx.entity();
+        let mut entries = vec![(
+            "sess-pull-open",
+            "icons/git-pull-request.svg",
+            tr!("session.pull_open"),
+            PullAction::Open(pull.number),
+        )];
+        if !pull.url.is_empty() {
+            entries.push((
+                "sess-pull-browse",
+                "icons/github.svg",
+                tr!("git_panel.open_on_github"),
+                PullAction::Browse(pull.url.clone()),
+            ));
+            entries.push((
+                "sess-pull-copy",
+                "icons/copy.svg",
+                tr!("session.pull_copy_link"),
+                PullAction::CopyLink(pull.url.clone()),
+            ));
+        }
+        entries.push((
+            "sess-pull-refresh",
+            "icons/refresh.svg",
+            tr!("common.refresh"),
+            PullAction::Retry,
+        ));
+        let rows = entries.into_iter().map(|(id, glyph, label, action)| {
+            let this = this.clone();
+            let row = picker_entry(div().id(id), &theme)
+                .debug_selector(move || id.into())
+                .h(picker::entry_height(&theme))
+                .flex_none()
+                .cursor_pointer()
+                .child(icon(glyph, context_menu::ICON.px(&theme), theme.text_muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.text_secondary)
+                        .child(label),
+                )
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    this.update(cx, |app, cx| app.run_pull_action(action.clone(), cx));
+                });
+            crate::motion::hover(row, id, &theme, crate::motion::Hover::wash(&theme))
+        });
+        let dismiss = this.clone();
+        let popup = popover_picker(div(), &theme)
+            .debug_selector(|| "sess-pull-menu".into())
+            .min_w(context_menu::MIN_WIDTH)
+            .dismiss_on_outside(move |_, _, cx| {
+                dismiss.update(cx, |app, cx| {
+                    app.menu_dismissed_at.arm();
+                    app.details_pull_menu = None;
+                    cx.notify();
+                })
+            })
+            .child(
+                div()
+                    .py(picker::list_padding_y(&theme))
+                    .flex()
+                    .flex_col()
+                    .children(rows),
+            );
+        dropdown_below(
+            DropdownAlign::End,
+            popover::MENU_OFFSET,
+            popup,
+            "sess-pull-menu-in",
+            &theme,
+        )
     }
 
     fn pull_button(&self, action: PullAction, theme: Theme, cx: &Context<Self>) -> AnyElement {
         let (id, label) = match action {
-            PullAction::Open(_) => ("sess-pull-open", tr!("session.pull_open")),
             PullAction::Create => ("sess-pull-create", tr!("git_panel.create_pr")),
-            PullAction::Retry => ("sess-pull-retry", tr!("common.retry")),
+            _ => ("sess-pull-retry", tr!("common.retry")),
         };
         let this = cx.entity();
         Button::keyed(gpui::ElementId::Name(id.into()), ButtonVariant::Secondary)
             .label(label)
             .on_click(&theme, move |_, _, cx| {
-                this.update(cx, |app, cx| app.run_pull_action(action, cx));
+                this.update(cx, |app, cx| app.run_pull_action(action.clone(), cx));
             })
             .debug_selector(move || id.to_string())
             .into_any_element()
     }
 
     fn run_pull_action(&mut self, action: PullAction, cx: &mut Context<Self>) {
+        self.details_pull_menu = None;
         match action {
+            PullAction::Browse(url) => cx.open_url(&url),
+            PullAction::CopyLink(url) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(url));
+                self.toast_success(tr!("common.copied"));
+            }
             PullAction::Open(number) => {
                 self.open_git(cx);
                 self.git_panel

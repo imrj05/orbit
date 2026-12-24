@@ -1092,9 +1092,12 @@ Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
   the size of the messages beside it; weight and ink tell a heading from a value. Its leading edge
   drags (280 to 720px, saved as `details_width`); undragged, the width follows the UI font, and the
   window's dock ceiling holds either without saving over it. A value that does not fit beside its
-  label wraps below it. The pull request and changes lead the model and usage figures. The pull request is the Git
-  page's own reading (`git_panel/branch_pull.rs`), so the two surfaces share one answer: state,
-  checks, review and merge readiness, **Open** or **Create PR**, and an honest line with **Retry**
+  label wraps below it. Changes leads the model and usage figures. The pull request is the Git
+  page's own reading (`git_panel/branch_pull.rs`), so the two surfaces share one answer. It heads
+  Changes on two lines: title, then number, size and checks done out of all. Review and merge
+  readiness are in its tooltip, and only conflicts or requested changes add a line. The row opens it
+  on the Git page and its **…** menu holds GitHub, the link and a refresh. Without one there is
+  **Create PR**, and an honest line with **Retry**
   when `gh` is missing, signed out or failing. It is read when the panel opens, on a branch change
   and after a turn or git change, at most once a minute (a read inside that minute is deferred);
   with background GitHub checks off, only opening the panel and **Retry** ask. Hidden for remote

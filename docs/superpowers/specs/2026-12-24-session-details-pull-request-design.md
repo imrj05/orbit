@@ -13,12 +13,15 @@ access mode in force.
   mismatched. It follows the UI font size.
 - **Width:** draggable from 280 to 720px and remembered; the default follows the
   UI font. Values wrap below their label when the two do not fit.
-- **Order:** session, environment (with access and instructions), pull request,
-  changes, MCP servers, model, context, activity, usage, identifiers.
+- **Order:** session, environment (with access and instructions), changes
+  (with the pull request), MCP servers, model, context, activity, usage, identifiers.
 - **Access:** the mode in force. A remote session is always Supervised.
   Changing it stays in the composer.
-- **Pull request:** number, title and state; for an open one, checks, review and
-  merge readiness, each a glyph and a word. **Open** shows it on the Git page.
+- **Pull request:** two lines at the top of Changes: the title, then number,
+  size and checks done out of all. Review and merge readiness are in the
+  tooltip; conflicts or requested changes add a third line. A click opens it on
+  the Git page; **…** has GitHub, copy link and refresh. (First built as a
+  section with a row per status; made compact on request.)
   A pushed non-base branch without one offers **Create PR**.
 - **Instructions and MCP servers** (added from a reference sidebar): the context
   files pi loads, and the enabled servers with their state, folded past four.
