@@ -78,6 +78,9 @@ pub fn now_stamp() -> String {
 pub struct Activity {
     /// Changed files in the working tree (staged or not).
     pub changes: usize,
+    /// Lines added and removed across those files.
+    pub additions: u64,
+    pub deletions: u64,
     pub new_issues: usize,
     pub new_pulls: usize,
     /// Open pull requests in this repository waiting on the user's review.
@@ -311,6 +314,8 @@ mod tests {
         assert!(Activity::default().reasons().is_empty());
         let activity = Activity {
             changes: 4,
+            additions: 0,
+            deletions: 0,
             new_issues: 0,
             new_pulls: 1,
             review_requests: 0,

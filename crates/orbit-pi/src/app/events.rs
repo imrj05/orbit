@@ -563,10 +563,6 @@ impl OrbitApp {
                         }
                     }
                     self.on_review_message_end(value);
-                    // Real edit stats from finalized tool calls.
-                    let (a, r) = transcript::diff_from_message(value);
-                    self.added += a;
-                    self.removed += r;
                     // Every finalized message — the prompt, an assistant step,
                     // or a tool result — grows the context. Re-read the meter
                     // now so the ring follows the run instead of waiting for
@@ -980,12 +976,6 @@ impl OrbitApp {
                         parked.interaction = ParkedInteraction::default();
                     }
                 }
-                Event::MessageEnd { value } => {
-                    // Real edit stats from finalized tool calls.
-                    let (a, r) = transcript::diff_from_message(value);
-                    parked.added += a;
-                    parked.removed += r;
-                }
                 Event::Response {
                     command,
                     success,
@@ -1070,15 +1060,6 @@ impl OrbitApp {
             )
         });
         self.transcript.load_from(data);
-        self.added = 0;
-        self.removed = 0;
-        if let Some(messages) = data.get("messages").and_then(Value::as_array) {
-            for message in messages {
-                let (a, r) = transcript::diff_from_message(message);
-                self.added += a;
-                self.removed += r;
-            }
-        }
         // Message indices moved. Rebuild the turn clock without letting the
         // latest number step backwards, then refresh Last Turn.
         if old_len == self.transcript.message_count()
@@ -1458,8 +1439,6 @@ impl OrbitApp {
                 self.current_title = None;
                 self.reset_session_name(cx);
                 self.current_session_path = None;
-                self.added = 0;
-                self.removed = 0;
                 self.context = None;
                 self.session_usage = None;
                 self.reset_turns(cx);

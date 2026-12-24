@@ -97,6 +97,9 @@ const PANE_MAX_RESERVE: f32 = 480.;
 /// Drag marker for the sidebar resize handle (gpui typed drag state).
 struct SidebarResize;
 
+/// Drag marker for the session-details dock's resize handle.
+struct SessionDetailsResize;
+
 /// An invisible drag ghost — resizing leaves no floating preview.
 struct DragGhost;
 
@@ -220,8 +223,6 @@ struct ParkedSession {
     execution: SessionExecution,
     interaction: ParkedInteraction,
     retry_detail: Option<RetryDetail>,
-    added: u64,
-    removed: u64,
     /// MCP config fingerprint this parked process was spawned with. A stale
     /// process is dropped when the session is next opened, so it reloads the
     /// current servers instead of running the old ones.
@@ -716,9 +717,6 @@ pub struct OrbitApp {
     sidebar_branches_for: Vec<PathBuf>,
     /// Generation of the newest sidebar branch scan; a late result is dropped.
     sidebar_branches_fetch: u64,
-    /// Real line counts from edit/write tool calls this session.
-    added: u64,
-    removed: u64,
     focus: FocusHandle,
     /// Catalog of models reported by `get_available_models`.
     available_models: Vec<ModelEntry>,
@@ -1342,6 +1340,18 @@ pub struct OrbitApp {
     refreshing: bool,
     /// Whether the session-details panel is open in the right dock.
     session_details_open: bool,
+    /// The width the reader dragged session details to, if they have.
+    session_details_w: Option<Pixels>,
+    /// The widest the window lets it be this frame.
+    session_details_ceiling: Pixels,
+    /// The instruction files pi reads here, for session details.
+    details_instructions: session_env_ui::DetailsInstructions,
+    /// A background pull request read put off until the throttle allows it.
+    details_pull_timer: Option<gpui::Task<()>>,
+    /// The pull request whose menu is open in session details.
+    details_pull_menu: Option<u64>,
+    /// Session details lists every MCP server instead of the first few.
+    details_all_servers: bool,
     /// Whether the Subagents dock is open in the right dock. App-wide, like
     /// the other docks; its entries ride on the session's transcript, so the
     /// dock shows only while the current session has one.
@@ -1442,6 +1452,8 @@ pub struct OrbitApp {
     /// chat column from its own header chip, and the *app* is what mounts it
     /// outside the column, so that change has to repaint the shell.
     _terminal_width_sub: Subscription,
+    /// Repaints session details when its pull request changes.
+    _git_panel_sub: Subscription,
     /// Keeps the file viewer's observer alive: the Explorer marks the active
     /// file from the viewer's selected tab.
     _file_viewer_sub: Subscription,
@@ -2756,6 +2768,13 @@ impl OrbitApp {
         });
         // Full-page Git panel (Changes / History / Graph).
         let git_panel = cx.new(GitPanel::new);
+        // Session details shows the Git page's pull request, so an answer that
+        // lands while the page is closed has to reach the shell's render.
+        let git_panel_sub = cx.observe(&git_panel, |app: &mut Self, _, cx| {
+            if app.session_details_open {
+                cx.notify();
+            }
+        });
         // Usage analytics over pi's own session store. It is deliberately not
         // warmed here: on a large store the scan walks every session file and
         // keeps a parsed copy of each, growing the process while the user sits
@@ -3095,8 +3114,6 @@ impl OrbitApp {
             sidebar_logos: HashMap::new(),
             sidebar_branches_for: Vec::new(),
             sidebar_branches_fetch: 0,
-            added: 0,
-            removed: 0,
             focus: cx.focus_handle(),
             available_models: Vec::new(),
             request_caps: HashMap::new(),
@@ -3353,6 +3370,12 @@ impl OrbitApp {
             host,
             refreshing: false,
             session_details_open: false,
+            session_details_w: crate::layout::details_width().map(px),
+            session_details_ceiling: px(f32::MAX),
+            details_instructions: Default::default(),
+            details_pull_timer: None,
+            details_pull_menu: None,
+            details_all_servers: false,
             subagent_dock_open: false,
             computer_enlarged: false,
             #[cfg(target_os = "macos")]
@@ -3396,6 +3419,7 @@ impl OrbitApp {
             _review_comment_subs: [review_comment_sub, review_threads_sub],
             _remote_review_sub: remote_review_sub,
             _terminal_width_sub: terminal_width_sub,
+            _git_panel_sub: git_panel_sub,
             project_panel,
             file_viewer,
             remote_viewer,
@@ -4154,7 +4178,7 @@ impl OrbitApp {
         };
         let row_cwd = cwd.clone();
         cx.spawn(async move |this, cx| {
-            let (branch, changes) = cx
+            let (branch, (changes, (additions, deletions))) = cx
                 .background_executor()
                 .spawn(async move {
                     let branch = crate::git::current_branch(&cwd).map(|name| BranchStatus {
@@ -4164,8 +4188,14 @@ impl OrbitApp {
                     // One porcelain line per changed path, staged or not: the
                     // Git button's local-changes count. Not a repository (or
                     // no git) reads as nothing changed.
-                    let changes = crate::git::status_rows(&cwd).map_or(0, |rows| rows.len());
-                    (branch, changes)
+                    let rows = crate::git::status_rows(&cwd).unwrap_or_default();
+                    let lines = rows.iter().fold((0, 0), |(added, removed), row| {
+                        (
+                            added + row.staged_additions + row.unstaged_additions,
+                            removed + row.staged_deletions + row.unstaged_deletions,
+                        )
+                    });
+                    (branch, (rows.len(), lines))
                 })
                 .await;
             let line = branch.as_ref().map(|branch| BranchLine {
@@ -4193,10 +4223,18 @@ impl OrbitApp {
                     app.branch = branch;
                     cx.notify();
                 }
-                if app.git_activity.changes != changes {
-                    app.git_activity.changes = changes;
+                let activity = crate::git_activity::Activity {
+                    changes,
+                    additions,
+                    deletions,
+                    ..app.git_activity
+                };
+                if app.git_activity != activity {
+                    app.git_activity = activity;
                     cx.notify();
                 }
+                app.refresh_details_pull(false, cx);
+                app.refresh_details_instructions(cx);
             });
         })
         .detach();
@@ -5510,6 +5548,10 @@ mod rewind_ui;
 mod runtime;
 mod search;
 mod session;
+mod session_env_ui;
+mod session_pull_ui;
+#[cfg(test)]
+pub(crate) use session::{SESSION_DETAILS_MAX_W, SESSION_DETAILS_MIN_W};
 mod session_status;
 mod settings;
 #[cfg(test)]

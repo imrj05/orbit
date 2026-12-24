@@ -42,6 +42,8 @@ fn the_git_button_marks_activity_and_says_why(cx: &mut gpui::TestAppContext) {
         app.update(cx, |app, _| {
             app.git_activity = Activity {
                 changes: 3,
+                additions: 0,
+                deletions: 0,
                 new_issues: 0,
                 new_pulls: 1,
                 review_requests: 0,

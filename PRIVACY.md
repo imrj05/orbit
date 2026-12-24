@@ -22,6 +22,10 @@ the Markdown you open (below):
   was opened and by whom), to mark the sidebar's Git button when any are new
   since you last looked. Without `gh`, a sign-in or a GitHub remote nothing is
   asked. Turn it off in Settings → Privacy → GitHub.
+* **The branch's pull request** — while session details is open, Orbit asks
+  GitHub through your signed-in `gh` about the current branch's pull request,
+  at most once a minute. With the GitHub check above turned off, it asks only
+  when you open the panel or press Retry.
 * **Starring Orbit** — the first time Settings → About opens in a launch, Orbit
   asks GitHub through your signed-in `gh` whether you have starred its
   repository; it stars or unstars only when you click the button.

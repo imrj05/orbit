@@ -88,7 +88,7 @@ fn the_panel_takes_its_width_from_the_main_area(cx: &mut gpui::TestAppContext) {
     let before = cx.update(|window, cx| app.read(cx).main_area_width(window, cx));
     cx.update(|_, cx| app.update(cx, |app, cx| app.open_session_details(cx)));
     let during = cx.update(|window, cx| app.read(cx).main_area_width(window, cx));
-    let dock = px(super::session::SESSION_DETAILS_W);
+    let dock = cx.update(|_, cx| app.read(cx).session_details_extent(crate::theme::get(cx)));
     assert_eq!(
         during,
         (before - dock).max(px(0.)),
@@ -189,7 +189,7 @@ fn the_panel_draws_on_the_right_edge(cx: &mut gpui::TestAppContext) {
         .debug_bounds("session-details-panel")
         .expect("the details panel is on screen");
 
-    let dock = px(super::session::SESSION_DETAILS_W);
+    let dock = cx.update(|_, cx| app.read(cx).session_details_extent(crate::theme::get(cx)));
     assert_eq!(bounds.size.width, dock, "card plus gutter: {bounds:?}");
     // The dock is flush with the inside of the card's 1px outline, and the
     // card sits its own gutter inside the window (D31).
@@ -266,45 +266,57 @@ fn a_closing_dock_keeps_painting_its_own_card(cx: &mut gpui::TestAppContext) {
     );
 }
 
-/// The Changes section reports the working tree as it is: Review is always
-/// one click away, and Commit appears only once there is something to commit.
+/// The Changes section offers only what is left to do: Review and Commit for
+/// uncommitted edits, Push for unpushed commits, and nothing once the pull
+/// request has it all.
 #[gpui::test]
-fn the_changes_section_offers_commit_only_when_dirty(cx: &mut gpui::TestAppContext) {
+fn the_changes_section_offers_only_what_is_left_to_do(cx: &mut gpui::TestAppContext) {
     let (app, cx) = new_app(cx);
     let viewport = cx.update(|window, _| window.viewport_size());
-
-    cx.update(|_, cx| {
-        app.update(cx, |app, cx| {
-            for dependency in &mut app.deps {
-                dependency.installed = true;
-            }
-            app.added = 0;
-            app.removed = 0;
-            app.open_session_details(cx);
-        });
+    let pull: crate::gh::GhPull = serde_json::from_value(serde_json::json!({
+        "number": 7, "title": "Fix login", "state": "OPEN", "author": {"login": "octo"},
+    }))
+    .unwrap();
+    app.update(cx, |app, cx| {
+        for dependency in &mut app.deps {
+            dependency.installed = true;
+        }
+        app.open_session_details(cx);
     });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
-    assert!(
-        cx.debug_bounds("sess-review").is_some(),
-        "Review is always offered"
-    );
-    assert!(
-        cx.debug_bounds("sess-commit").is_none(),
-        "a clean tree has nothing to commit"
-    );
-
-    cx.update(|_, cx| {
+    // (changed files, ahead/behind, pull request) → the buttons on show.
+    let both: &[&str] = &["sess-review", "sess-commit"];
+    let push: &[&str] = &["sess-push"];
+    let none: &[&str] = &[];
+    let cases = [
+        (0, Some((0, 0)), true, none),
+        (0, Some((0, 0)), false, none),
+        (0, Some((2, 0)), true, push),
+        (0, None, false, push),
+        (0, None, true, none),
+        (3, Some((0, 0)), true, both),
+        (3, Some((2, 0)), false, both),
+    ];
+    for (changes, ahead_behind, found, shown) in cases {
         app.update(cx, |app, cx| {
-            app.added = 12;
-            app.removed = 3;
+            app.git_activity.changes = changes;
+            app.branch = Some(BranchStatus {
+                name: "feature".into(),
+                ahead_behind,
+            });
+            let pull = found.then(|| pull.clone());
+            app.git_panel
+                .update(cx, |panel, cx| panel.show_branch_pull_for_test("feature", pull, cx));
             cx.notify();
         });
-    });
-    let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
-    assert!(
-        cx.debug_bounds("sess-commit").is_some(),
-        "a dirty tree offers Commit"
-    );
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
+        for id in ["sess-review", "sess-commit", "sess-push"] {
+            assert_eq!(
+                cx.debug_bounds(id).is_some(),
+                shown.contains(&id),
+                "{id}: {changes} changed, {ahead_behind:?}, pull request {found}"
+            );
+        }
+    }
 }
 
 /// Opening the rename dialog doesn't replace the details row or lose the
@@ -750,4 +762,293 @@ fn a_long_identifier_wraps_inside_the_panel(cx: &mut gpui::TestAppContext) {
         value.size.height > px(30.),
         "the path wraps onto more lines rather than truncating: {value:?}"
     );
+}
+
+/// The pull request and access read above the model and usage figures, and a
+/// lookup that found nothing to say leaves no empty section.
+#[gpui::test]
+fn the_pull_request_and_access_are_shown(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = new_app(cx);
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        let _ = cx.draw(gpui::point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
+    };
+
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            for dependency in &mut app.deps {
+                dependency.installed = true;
+            }
+            app.branch = Some(BranchStatus {
+                name: "feature".into(),
+                ahead_behind: Some((0, 0)),
+            });
+            app.git_activity.changes = 1;
+            app.open_session_details(cx);
+        });
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("sess-access").is_some());
+    assert!(cx.debug_bounds("sess-pull").is_none(), "not known to be on GitHub");
+
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.git_panel.update(cx, |panel, cx| {
+                panel.show_branch_pull_for_test("feature", None, cx)
+            });
+            cx.notify();
+        });
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("sess-pull-create").is_some(), "a pushed branch without one");
+
+    let pull = serde_json::from_value(serde_json::json!({
+        "number": 7, "title": "Fix login", "state": "OPEN", "author": {"login": "octo"},
+        "reviewDecision": "REVIEW_REQUIRED", "mergeStateStatus": "BLOCKED",
+        "statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+    }))
+    .unwrap();
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.git_panel.update(cx, |panel, cx| {
+                panel.show_branch_pull_for_test("feature", Some(pull), cx)
+            });
+            cx.notify();
+        });
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("sess-pull-checks").is_some());
+    assert!(cx.debug_bounds("sess-pull-blocker").is_none(), "nothing for the reader to fix");
+    let access = cx.debug_bounds("sess-access").unwrap();
+    let section = cx.debug_bounds("sess-pull").unwrap();
+    let review = cx.debug_bounds("sess-review").unwrap();
+    assert!(access.bottom() <= section.top() && section.bottom() <= review.top());
+}
+
+/// A read put off by the throttle asks `refresh_details_pull(false)` again when
+/// it is due: by then the reader may have closed the panel or turned background
+/// checks off.
+#[gpui::test]
+fn a_background_pull_read_follows_the_panel_and_the_setting(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = new_app(cx);
+    app.update(cx, |app, cx| {
+        app.branch = Some(BranchStatus {
+            name: "feature".into(),
+            ahead_behind: Some((0, 0)),
+        });
+        // Just read, so whatever is allowed next is put off.
+        app.git_panel
+            .update(cx, |panel, cx| panel.refresh_branch_pull("feature".into(), true, cx));
+        for (open, checks) in [(true, true), (false, true), (true, false), (false, false)] {
+            app.details_pull_timer = None;
+            app.session_details_open = open;
+            app.git_activity_store.github_checks = checks;
+            app.refresh_details_pull(false, cx);
+            assert_eq!(app.details_pull_timer.is_some(), open && checks, "{open} {checks}");
+        }
+        app.session_details_open = true;
+        app.refresh_details_pull(true, cx);
+        assert!(app.details_pull_timer.is_none(), "opening it queues nothing with checks off");
+    });
+}
+
+/// A remote session is pinned to Supervised by its launch script, so the row
+/// must not repeat this Mac's mode.
+#[gpui::test]
+fn a_remote_session_reads_as_supervised(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = new_app(cx);
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.access_mode = AccessMode::FullAccess;
+            assert_eq!(app.session_access_mode(), AccessMode::FullAccess);
+            let theme = crate::theme::Theme::for_id(crate::theme::ThemeId::Orbit);
+            let workspace = std::path::PathBuf::from("/work/app");
+            app.current_workspace = Some(workspace.clone());
+            app.details_instructions = session_env_ui::DetailsInstructions {
+                files: vec![workspace.join("AGENTS.md")],
+                workspace,
+            };
+            assert!(app.instructions_row(theme, cx).is_some());
+            app.remote = Some(crate::remote_hosts::RemoteHost {
+                name: "vps".into(),
+                ssh: "vps.example".into(),
+                user: None,
+                port: None,
+                dir: "/srv/app".into(),
+                enabled: true,
+                local_dir: None,
+            });
+            assert_eq!(app.session_access_mode(), AccessMode::Supervised);
+            assert!(app.instructions_row(theme, cx).is_none(), "this Mac's files");
+        });
+    });
+}
+
+/// The dock is as wide as the reader dragged it, never wider than the window
+/// can give, and the held width does not replace their own.
+#[gpui::test]
+fn the_panel_width_is_the_readers_within_what_the_window_allows(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = new_app(cx);
+    cx.update(|_, cx| {
+        let mut theme = *crate::theme::get(cx);
+        app.update(cx, |app, cx| {
+            let normal = app.session_details_extent(&theme);
+            theme.ui.ui_font_size *= 1.5;
+            assert_eq!(app.session_details_extent(&theme), normal * 1.5, "grows with the font");
+
+            app.set_session_details_w(px(500.), cx);
+            assert_eq!(app.session_details_extent(&theme), px(500.));
+            app.session_details_ceiling = px(300.);
+            assert_eq!(app.session_details_extent(&theme), px(300.));
+            app.session_details_ceiling = px(900.);
+            assert_eq!(app.session_details_extent(&theme), px(500.), "comes back");
+
+            app.set_session_details_w(px(5000.), cx);
+            assert_eq!(app.session_details_extent(&theme), px(720.));
+            app.set_session_details_w(px(5.), cx);
+            assert_eq!(app.session_details_extent(&theme), px(280.));
+        });
+    });
+}
+
+/// Five servers fold to three, the one that failed first among them; the fold
+/// opens. The nearest instruction file opens in the Files page.
+#[gpui::test]
+fn servers_fold_and_instructions_open(cx: &mut gpui::TestAppContext) {
+    use crate::mcp::manager::{McpProbe, McpProbeServer};
+    use crate::mcp::{McpManager, McpServerStatus};
+
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("repo");
+    std::fs::create_dir_all(home.path().join(".pi/agent")).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("AGENTS.md"), "Be brief.").unwrap();
+    std::fs::write(
+        home.path().join(".pi/agent/mcp.json"),
+        r#"{"mcpServers": {"a": {"command": "x"}, "b": {"command": "x"}, "c": {"command": "x"},
+            "d": {"command": "x"}, "e": {"command": "x"}, "off": {"command": "x", "enabled": false}}}"#,
+    )
+    .unwrap();
+
+    let mut theme = crate::theme::Theme::for_id(crate::theme::ThemeId::Orbit);
+    theme.ui.motion = crate::theme::MotionPreference::Reduced;
+    cx.update(|cx| {
+        cx.set_global(theme);
+        cx.set_global(crate::theme::AppearancePrefs::default());
+    });
+    // The app is the window's own view, so a click repaints it.
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
+    cx.simulate_resize(gpui::size(px(1400.), px(1400.)));
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    app.update(cx, |app, cx| {
+        for dependency in &mut app.deps {
+            dependency.installed = true;
+        }
+        app.setup_open = false;
+        app.transcript.append_user_message("hello", Vec::new());
+        app.current_workspace = Some(repo.clone());
+        app.mcp = McpManager::load_in(home.path(), Some(&repo));
+        app.mcp.apply_probe(McpProbe {
+            servers: vec![McpProbeServer {
+                name: "e".into(),
+                state: McpServerStatus::Failed,
+                tools: Vec::new(),
+                tool_exposure: Default::default(),
+                resources: 0,
+                resource_templates: 0,
+                error: None,
+            }],
+            errors: Vec::new(),
+            note: None,
+            fatal: None,
+        });
+        app.open_session_details(cx);
+    });
+    draw(cx);
+    let failed = cx.debug_bounds("sess-server-e").expect("a failed server is never folded away");
+    assert!(failed.top() < cx.debug_bounds("sess-server-a").unwrap().top());
+    assert!(cx.debug_bounds("sess-server-c").is_none());
+    assert!(cx.debug_bounds("sess-server-off").is_none(), "a disabled server is not in reach");
+
+    let more = cx.debug_bounds("sess-servers-more").unwrap();
+    cx.simulate_click(more.center(), gpui::Modifiers::none());
+    draw(cx);
+    assert!(cx.debug_bounds("sess-server-d").is_some());
+
+    let row = cx.debug_bounds("sess-instructions").unwrap();
+    cx.simulate_click(row.center(), gpui::Modifiers::none());
+    cx.read(|cx| assert!(app.read(cx).file_viewer.read(cx).is_open()));
+}
+
+/// The "…" button opens the pull request's menu under itself and leaves the
+/// page alone; the row itself opens the pull request on the Git page.
+#[gpui::test]
+fn the_pull_request_row_and_its_menu_do_different_things(cx: &mut gpui::TestAppContext) {
+    let mut theme = crate::theme::Theme::for_id(crate::theme::ThemeId::Orbit);
+    theme.ui.motion = crate::theme::MotionPreference::Reduced;
+    cx.update(|cx| {
+        cx.set_global(theme);
+        cx.set_global(crate::theme::AppearancePrefs::default());
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
+    cx.simulate_resize(gpui::size(px(1400.), px(1200.)));
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    let pull = serde_json::from_value(serde_json::json!({
+        "number": 7, "title": "Fix login", "state": "OPEN", "author": {"login": "octo"},
+        "url": "https://github.com/o/r/pull/7", "mergeable": "CONFLICTING",
+    }))
+    .unwrap();
+    app.update(cx, |app, cx| {
+        for dependency in &mut app.deps {
+            dependency.installed = true;
+        }
+        app.setup_open = false;
+        app.transcript.append_user_message("hello", Vec::new());
+        app.branch = Some(BranchStatus {
+            name: "feature".into(),
+            ahead_behind: Some((0, 0)),
+        });
+        app.open_session_details(cx);
+        app.git_panel.update(cx, |panel, cx| {
+            panel.show_branch_pull_for_test("feature", Some(pull), cx)
+        });
+    });
+    draw(cx);
+    // The branch read of the test's own checkout may have landed since.
+    app.update(cx, |app, cx| {
+        app.branch = Some(BranchStatus {
+            name: "feature".into(),
+            ahead_behind: Some((0, 0)),
+        });
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("sess-pull-blocker").is_some(), "conflicts need the reader");
+
+    let more = cx.debug_bounds("sess-pull-more").unwrap();
+    cx.simulate_click(more.center(), gpui::Modifiers::none());
+    draw(cx);
+    let menu = cx.debug_bounds("sess-pull-menu").expect("the menu opened");
+    assert!(menu.top() >= more.bottom());
+    cx.read(|cx| assert!(!app.read(cx).git_open, "the button is not the row"));
+
+    let copy = cx.debug_bounds("sess-pull-copy").unwrap();
+    cx.simulate_click(copy.center(), gpui::Modifiers::none());
+    draw(cx);
+    assert!(cx.debug_bounds("sess-pull-menu").is_none());
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("https://github.com/o/r/pull/7"));
+    cx.read(|cx| assert!(!app.read(cx).git_open));
+
+    let row = cx.debug_bounds("sess-pull-row").unwrap();
+    cx.simulate_click(row.center(), gpui::Modifiers::none());
+    cx.read(|cx| assert!(app.read(cx).git_open));
 }

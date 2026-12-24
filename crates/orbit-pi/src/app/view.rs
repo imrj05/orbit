@@ -1,5 +1,5 @@
 use super::format::*;
-use super::session::SESSION_DETAILS_W;
+use super::session::{SESSION_DETAILS_MAX_W, SESSION_DETAILS_MIN_W, SESSION_DETAILS_W};
 use super::sidebar::*;
 use super::*;
 use crate::ui::a11y::{announcer, A11yExt};
@@ -623,6 +623,11 @@ impl Render for OrbitApp {
         };
         // ── session details (right dock) ── shares the slot with Review and
         // the Explorer; opening any one of them closes the others.
+        self.session_details_ceiling = step.dock_ceiling(
+            viewport.width
+                - if sidebar_beside { self.sidebar_width } else { px(0.) }
+                - card_inset(&theme) * 2.,
+        );
         let details_width = self.session_details_width(cx);
         // ── Subagents (right dock) ── one entry per delegated child; it takes
         // the slot Review would, and borrows Review's width.
@@ -2291,6 +2296,14 @@ impl Render for OrbitApp {
                 },
             ))
             .on_drag_move(cx.listener(move |app: &mut Self,
+                 event: &DragMoveEvent<SessionDetailsResize>,
+                 _: &mut Window,
+                 cx: &mut Context<Self>| {
+                    let width = event.bounds.size.width - card_inset - event.event.position.x;
+                    app.set_session_details_w(width, cx);
+                },
+            ))
+            .on_drag_move(cx.listener(move |app: &mut Self,
                  event: &DragMoveEvent<SidePaneResize>,
                  _: &mut Window,
                  cx: &mut Context<Self>| {
@@ -2707,11 +2720,7 @@ impl OrbitApp {
         // A remote host runs Supervised whatever this Mac's mode is (its
         // launch script pins it), so the chip shows that and says why.
         let remote = self.remote_host_name().map(str::to_owned);
-        let mode = if remote.is_some() {
-            AccessMode::Supervised
-        } else {
-            self.access_mode
-        };
+        let mode = self.session_access_mode();
         let label = mode.label();
         let terse = compact || mode == AccessMode::default();
         let tip = match &remote {
@@ -3457,9 +3466,31 @@ impl OrbitApp {
     /// plus the gutter beside the chat, or nothing while it is hidden.
     pub(super) fn session_details_width(&self, cx: &App) -> Pixels {
         if self.session_details_visible(cx) {
-            px(SESSION_DETAILS_W)
+            self.session_details_extent(theme::get(cx))
         } else {
             px(0.)
+        }
+    }
+
+    /// The session-details dock's width, open or not: the reader's own, or one
+    /// that suits the UI font, held to what the window can give it. The held
+    /// width is never saved, so a wider window brings the reader's back.
+    pub(super) fn session_details_extent(&self, theme: &Theme) -> Pixels {
+        self.session_details_w
+            .unwrap_or_else(|| theme.ui_px(SESSION_DETAILS_W))
+            .clamp(px(SESSION_DETAILS_MIN_W), px(SESSION_DETAILS_MAX_W))
+            .min(self.session_details_ceiling)
+    }
+
+    /// Drag the session-details dock to `width`, and remember it.
+    pub(super) fn set_session_details_w(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        let width = width
+            .min(self.session_details_ceiling)
+            .clamp(px(SESSION_DETAILS_MIN_W), px(SESSION_DETAILS_MAX_W));
+        if self.session_details_w != Some(width) {
+            self.session_details_w = Some(width);
+            crate::layout::set_details_width(f32::from(width));
+            cx.notify();
         }
     }
 
@@ -3528,12 +3559,12 @@ impl OrbitApp {
             self.right_dock_slot = slot;
         }
 
-        // The extent only has to survive the close, and both entities keep the
-        // width the reader dialled in after they shut; details is a constant.
+        // The extent only has to survive the close, and every dock keeps the
+        // width the reader dialled in after it shuts.
         let extent = match slot {
             RightDock::Explorer => self.project_panel.read(cx).width(),
             RightDock::Review => self.sidepane.read(cx).width(),
-            RightDock::Details => px(SESSION_DETAILS_W),
+            RightDock::Details => self.session_details_extent(&theme),
             RightDock::Subagents => self.sidepane.read(cx).docked_width(),
             RightDock::None => px(0.),
         };
@@ -4530,7 +4561,7 @@ impl OrbitApp {
             })
     }
 
-    /// The working tree's `+N −N`, while it is dirty: opens the Git page's
+    /// The working tree's `+N −N` as git counts it, while it is dirty: opens the Git page's
     /// **Changes** tab, the diff it names. It steps out while that diff is
     /// already on screen, in Git or in the open Review pane.
     pub(super) fn render_changes_control(
@@ -4539,8 +4570,9 @@ impl OrbitApp {
         pane_visible: bool,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
+        let tree = self.git_activity;
         let dirty = self.remote.is_none()
-            && (self.added > 0 || self.removed > 0)
+            && tree.changes > 0
             && !pane_visible
             && !self.git_open;
         dirty.then(|| {
@@ -4565,8 +4597,8 @@ impl OrbitApp {
                 &theme,
             )
             .pressed()
-            .child(count(theme.success, "additions", format!("+{}", self.added)))
-            .child(count(theme.error, "deletions", format!("-{}", self.removed)))
+            .child(count(theme.success, "additions", format!("+{}", tree.additions)))
+            .child(count(theme.error, "deletions", format!("-{}", tree.deletions)))
             .tip(commands::tooltip(CommandId::OpenGit, false))
             .on_mouse_up(
                 MouseButton::Left,

@@ -7,6 +7,7 @@ use crate::theme::tokens::{
     panel, popover, ButtonSize, DynamicSpacing, IconSize, Motion, Radius, StyledExt, TextSize,
 };
 use crate::theme::Tone;
+use crate::ui::resize::{resize_handle, ResizeAxis, ResizeLook};
 use crate::ui::button::IconButton;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::button::{ButtonGroup};
@@ -78,17 +79,23 @@ const QUOTA_POPOVER_MAX_H: f32 = 460.;
 /// height cap subtracts this row, so it has to be one number the header and the
 /// cap both read.
 const QUOTA_HEADER_PAD_Y: f32 = 10.;
-/// The session-details dock's width: a flat pane flush with the chat column
-/// and the window's right edge, like the Explorer.
-pub(super) const SESSION_DETAILS_W: f32 = 332.;
+/// The session-details dock's width until the reader drags it: it grows with
+/// the UI font, so a line holds as much at any size.
+pub(super) const SESSION_DETAILS_W: f32 = 360.;
+/// How narrow and how wide a drag can make it.
+pub(crate) const SESSION_DETAILS_MIN_W: f32 = 280.;
+pub(crate) const SESSION_DETAILS_MAX_W: f32 = 720.;
+/// Every line in the panel, headings and identifiers too: the size of the
+/// chat's messages beside it. Weight and ink tell a heading from a value.
+pub(super) const SESSION_DETAILS_TEXT: TextSize = TextSize::Reading;
 /// The details card's header row, matching the Explorer's header height.
 pub(super) const SESSION_DETAILS_HEADER_H: f32 = 40.;
 /// One inspector row in the details panel (a minimum: rows grow with the UI
 /// font instead of clipping).
-const SESSION_DETAILS_ROW_H: f32 = 28.;
+pub(super) const SESSION_DETAILS_ROW_H: f32 = 32.;
 /// A figure row in the Activity and Usage groups: denser than an inspector
 /// row, since it carries one line of text and no glyph.
-const SESSION_DETAILS_STAT_H: f32 = 24.;
+const SESSION_DETAILS_STAT_H: f32 = 28.;
 
 /// Attached images as the request carries them, in base64.
 fn attached_bytes(attachments: &[Attachment]) -> usize {
@@ -486,6 +493,8 @@ impl OrbitApp {
         let turn = self.turns.open.then_some(self.turns.latest).flatten();
         self.turns.finish();
         self.push_turn_records(cx);
+        // The run may have pushed or opened a pull request.
+        self.refresh_details_pull(false, cx);
         // Last Turn already reloaded from the records just pushed. Git
         // sources still need a worktree refresh.
         self.sidepane
@@ -960,8 +969,6 @@ impl OrbitApp {
             execution,
             interaction,
             retry_detail: self.retry_detail.take(),
-            added: self.added,
-            removed: self.removed,
             mcp_stamp: self.mcp_stamp,
             widgets,
             queue: self.queue.clone(),
@@ -1713,8 +1720,6 @@ impl OrbitApp {
         self.current_title = None;
         self.reset_session_name(cx);
         self.current_session_path = None;
-        self.added = 0;
-        self.removed = 0;
         self.context = None;
         self.session_usage = None;
         self.extension_widgets.clear();
@@ -1880,8 +1885,6 @@ impl OrbitApp {
         self.quota = QuotaManager::new();
         self.provider_auth.clear();
         self.busy = false;
-        self.added = 0;
-        self.removed = 0;
         self.transcript = Transcript::new();
         // No client means the clock was not parked with a process. Drop it
         // either way so the outgoing session cannot leak into the next one;
@@ -1994,8 +1997,6 @@ impl OrbitApp {
                     );
                 }
             }
-            self.added = parked.added;
-            self.removed = parked.removed;
             self.extension_widgets = parked.widgets;
             // pi re-emits `queue_update` only on a change, so a warm resume
             // restores the pending bar from the drained mirror instead.
@@ -2169,6 +2170,8 @@ impl OrbitApp {
         // when pi auto-titled via `session_info_changed` and hasn't echoed
         // `sessionName` yet.
         self.seed_session_name_input(cx);
+        self.refresh_details_pull(true, cx);
+        self.refresh_details_instructions(cx);
         cx.notify();
     }
 
@@ -2199,6 +2202,7 @@ impl OrbitApp {
     pub(super) fn close_session_details(&mut self, cx: &mut Context<Self>) {
         if self.session_details_open {
             self.session_details_open = false;
+            self.details_pull_menu = None;
             cx.notify();
         }
     }
@@ -2677,7 +2681,7 @@ impl OrbitApp {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(TextSize::Small.px(&theme))
+                    .text_size(SESSION_DETAILS_TEXT.px(&theme))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text_primary)
                     .child(tr!("session.session_details")),
@@ -2700,7 +2704,7 @@ impl OrbitApp {
             div()
                 .px(DynamicSpacing::Base12.px(&theme))
                 .pb(DynamicSpacing::Base04.px(&theme))
-                .text_size(TextSize::Small.px(&theme))
+                .text_size(SESSION_DETAILS_TEXT.px(&theme))
                 .text_color(theme.text_muted)
                 .child(tr!("session.no_active"))
         });
@@ -2714,7 +2718,7 @@ impl OrbitApp {
                 .flex()
                 .items_center()
                 .gap(DynamicSpacing::Base04.px(&theme))
-                .text_size(TextSize::Small.px(&theme));
+                .text_size(SESSION_DETAILS_TEXT.px(&theme));
 
             let title = self
                 .session_name
@@ -2735,7 +2739,8 @@ impl OrbitApp {
                     .debug_selector(|| "sess-title".into())
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .whitespace_normal()
+                    .line_clamp(2)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if untitled {
                         theme.text_muted
@@ -2766,7 +2771,7 @@ impl OrbitApp {
         // ── Environment ── where this session runs: the machine, the folder
         // and the checked-out branch. A remote session names its host and
         // leaves out the local branch, which would be the wrong machine's.
-        let mut environment = Self::details_section(tr!("session.environment"), false, theme);
+        let mut environment = Self::details_section(tr!("session.environment"), true, theme);
         match &self.remote {
             Some(host) => {
                 environment = environment.child(Self::details_row(
@@ -2787,13 +2792,8 @@ impl OrbitApp {
                         theme,
                     ))
                     .child(
-                        Self::details_row(
-                            "sess-folder",
-                            "icons/folder.svg",
-                            sessions::workspace_label(&workspace_path),
-                            Some(crate::skills::display_path(&workspace_path)),
-                            theme,
-                        )
+                        Self::details_line("sess-folder", "icons/folder.svg", theme)
+                            .child(Self::details_folder(&workspace_path, theme))
                         .tip(workspace_path.to_string_lossy().into_owned()),
                     )
                     .children(self.branch.as_ref().map(|branch| {
@@ -2818,6 +2818,11 @@ impl OrbitApp {
             }
         }
 
+        // Access is part of where the session runs: what it may do there.
+        environment = environment.child(self.access_row(theme));
+        environment = environment.children(self.instructions_row(theme, cx));
+        let servers_section = self.servers_section(theme, cx);
+
         // ── Model ── the provider's mark, the model, and the thinking level
         // on one line, as the composer's chips name them.
         let model_section = Self::details_section(tr!("session.detail_model"), true, theme).child(
@@ -2827,21 +2832,21 @@ impl OrbitApp {
                 .px(DynamicSpacing::Base12.px(&theme))
                 .flex()
                 .items_center()
-                .gap(DynamicSpacing::Base08.px(&theme))
+                .gap(DynamicSpacing::Base12.px(&theme))
                 .child(icon_dyn(
                     crate::model_selector::provider_icon(&self.model_provider),
                     IconSize::Medium.px(&theme),
                     provider_mark_color(&self.model_provider, &theme, theme.text_muted),
                 ))
-                .child(Self::details_label(
+                .child(Self::details_pair(
                     if model.is_empty() {
                         "—".to_string()
                     } else {
                         model
                     },
+                    (!thinking.is_empty()).then_some(thinking),
                     theme,
-                ))
-                .children((!thinking.is_empty()).then(|| Self::details_meta(thinking, theme))),
+                )),
         );
 
         // ── Context ── the window's fill as a short bar plus the numbers.
@@ -2875,11 +2880,11 @@ impl OrbitApp {
                                 )
                             });
                     row.child(Self::context_bar(fraction, theme))
-                        .child(Self::details_label(
+                        .child(Self::details_pair(
                             crate::context_meter::format_percent(usage).unwrap_or_default(),
+                            tokens,
                             theme,
                         ))
-                        .children(tokens.map(|tokens| Self::details_meta(tokens, theme)))
                 }
                 None => row.child(Self::details_meta_left(tr!("session.no_usage"), theme)),
             };
@@ -2968,11 +2973,16 @@ impl OrbitApp {
                 }))
         });
 
-        // ── Changes ── the working tree's counts with the two places they
-        // lead: Review beside the chat, and the Git page to commit. A remote
-        // session has no local tree, so the section is left out.
+        // ── Changes ── the branch's pull request, then what is not in it yet:
+        // git's own counts for the working tree, with Review beside the chat
+        // and the Git page to commit, or that page to push what is committed.
+        // With nothing left to do and a pull request to show, that row steps
+        // out. A remote session has no local tree, so the section is left out.
         let changes_section = self.remote.is_none().then(|| {
-            let dirty = self.added > 0 || self.removed > 0;
+            let tree = self.git_activity;
+            let dirty = tree.changes > 0;
+            let push = if dirty { None } else { self.details_push_label(cx) };
+            let tree_row = dirty || push.is_some() || !self.details_pull_found(cx);
             let action = |id: &'static str, label: String, open_git: bool| {
                 let this = this.clone();
                 Button::keyed(gpui::ElementId::Name(id.into()), ButtonVariant::Secondary)
@@ -2992,28 +3002,30 @@ impl OrbitApp {
             };
             let counts = if dirty {
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_grow(1.)
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap(DynamicSpacing::Base06.px(&theme))
-                    .text_size(TextSize::Small.px(&theme))
+                    .text_size(SESSION_DETAILS_TEXT.px(&theme))
                     .font_family(theme::code_font_family())
                     .child(
                         div()
                             .text_color(theme.success)
-                            .child(crate::ui::text::number("session-add", format!("+{}", self.added))),
+                            .child(crate::ui::text::number("session-add", format!("+{}", crate::usage::format::exact(tree.additions)))),
                     )
                     .child(
                         div()
                             .text_color(theme.error)
-                            .child(crate::ui::text::number("session-remove", format!("−{}", self.removed))),
+                            .child(crate::ui::text::number("session-remove", format!("−{}", crate::usage::format::exact(tree.deletions)))),
                     )
                     .into_any_element()
             } else {
-                Self::details_meta_left(tr!("sidepane.no_changes"), theme).into_any_element()
+                Self::details_meta_left(tr!("git_panel.working_tree_clean"), theme).into_any_element()
             };
-            Self::details_section(tr!("git_panel.section_changes"), true, theme).child(
+            Self::details_section(tr!("git_panel.section_changes"), true, theme)
+                .children(self.pull_block(theme, cx))
+                .children(tree_row.then(||
                 // Wraps rather than clips: at a large UI font or with longer
                 // translated labels the actions drop under the counts.
                 div()
@@ -3024,15 +3036,28 @@ impl OrbitApp {
                     .flex_wrap()
                     .items_center()
                     .gap(DynamicSpacing::Base08.px(&theme))
-                    .child(icon(
+                    // Lines up with the wider glyph gap of the other rows.
+                    .child(div().flex_none().mr(DynamicSpacing::Base04.px(&theme)).child(icon(
                         "icons/file-diff.svg",
                         IconSize::Medium.px(&theme),
                         theme.text_muted,
-                    ))
+                    )))
                     .child(counts)
-                    .child(action("sess-review", tr!("sidepane.review"), false))
-                    .children(dirty.then(|| action("sess-commit", tr!("git_panel.commit"), true))),
-            )
+                    // One unit, so the two wrap together.
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(DynamicSpacing::Base08.px(&theme))
+                            .children(
+                                dirty.then(|| action("sess-review", tr!("sidepane.review"), false)),
+                            )
+                            .children(
+                                dirty.then(|| action("sess-commit", tr!("git_panel.commit"), true)),
+                            )
+                            .children(push.map(|label| action("sess-push", label, true))),
+                    ),
+            ))
         });
 
         // ── Identifiers ── what a bug report or a script needs, each with
@@ -3060,27 +3085,38 @@ impl OrbitApp {
                     .children(no_session)
                     .children(name_block),
             )
-            .child(
-                environment
-                    .border_t_1()
-                    .border_color(theme.hairline_subtle()),
-            )
+            .child(environment)
+            .children(changes_section)
+            .children(servers_section)
             .child(model_section)
             .child(context_section)
             .children(activity_section)
             .children(usage_section)
-            .children(changes_section)
             .children(identifiers)
             .child(div().flex_none().h(DynamicSpacing::Base08.px(&theme)));
 
         // A flat dock like the Explorer: flush with the window's edges and
         // the chat, a hairline on its leading edge, glass over a full-window
         // wallpaper like the pages.
+        let resize = resize_handle(
+            "session-details-resize",
+            &theme,
+            ResizeAxis::Horizontal,
+            ResizeLook::Wash,
+        )
+        .debug_selector(|| "session-details-resize".into())
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left_0()
+        .w(px(6.))
+        .on_drag(SessionDetailsResize, |_, _, _, cx| cx.new(|_| DragGhost));
         div()
             .id("session-details-panel")
             .debug_selector(|| "session-details-panel".into())
+            .relative()
             .flex_none()
-            .w(px(SESSION_DETAILS_W))
+            .w(self.session_details_extent(&theme))
             .h_full()
             .flex()
             .flex_col()
@@ -3107,6 +3143,8 @@ impl OrbitApp {
                             .child(body),
                     ),
             )
+            // Last, so the grab strip lies over the pane's leading hairline.
+            .child(resize)
             .into_any_element()
     }
 
@@ -3793,7 +3831,7 @@ impl OrbitApp {
                     .gap(DynamicSpacing::Base02.px(&theme))
                     .child(
                         div()
-                            .text_size(TextSize::Small.px(&theme))
+                            .text_size(SESSION_DETAILS_TEXT.px(&theme))
                             .text_color(theme.text_muted)
                             .child(label),
                     )
@@ -3806,8 +3844,7 @@ impl OrbitApp {
                             .w_full()
                             .min_w_0()
                             .font_family(theme::code_font_family())
-                            .text_size(theme.code_px(12.))
-                            .line_height(theme.code_px(17.))
+                            .text_size(SESSION_DETAILS_TEXT.px(&theme))
                             .text_color(theme.text_primary)
                             .whitespace_normal()
                             .child(if value.is_empty() {
@@ -3830,21 +3867,28 @@ impl OrbitApp {
 
     /// One titled group of the session-details panel. `rule` draws the
     /// quiet hairline that separates it from the group above.
-    fn details_section(title: String, rule: bool, theme: Theme) -> Div {
+    pub(super) fn details_section(title: String, rule: bool, theme: Theme) -> Div {
         div()
             .flex_none()
             .flex()
             .flex_col()
-            .pt(DynamicSpacing::Base12.px(&theme))
-            .pb(DynamicSpacing::Base06.px(&theme))
+            .pb(DynamicSpacing::Base08.px(&theme))
+            // Inset to the text, so the groups read as one page.
             .when(rule, |section| {
-                section.border_t_1().border_color(theme.hairline_subtle())
+                section.child(
+                    div()
+                        .flex_none()
+                        .mx(DynamicSpacing::Base12.px(&theme))
+                        .h(px(1.))
+                        .bg(theme.hairline_subtle()),
+                )
             })
             .child(
                 div()
                     .px(DynamicSpacing::Base12.px(&theme))
+                    .pt(DynamicSpacing::Base12.px(&theme))
                     .pb(DynamicSpacing::Base06.px(&theme))
-                    .text_size(TextSize::Small.px(&theme))
+                    .text_size(SESSION_DETAILS_TEXT.px(&theme))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text_secondary)
                     .child(title),
@@ -3852,7 +3896,7 @@ impl OrbitApp {
     }
 
     /// An inspector row: glyph, primary label, and a muted trailing value
-    /// that truncates first so the label stays readable.
+    /// that drops under the label when the two do not fit on one line.
     pub(super) fn details_row(
         id: &'static str,
         glyph: &'static str,
@@ -3860,16 +3904,52 @@ impl OrbitApp {
         meta: Option<String>,
         theme: Theme,
     ) -> Stateful<Div> {
+        Self::details_line(id, glyph, theme).child(Self::details_pair(label, meta, theme))
+    }
+
+    /// The frame of an inspector row: its glyph, then whatever it says.
+    pub(super) fn details_line(
+        id: impl Into<gpui::ElementId>,
+        glyph: &'static str,
+        theme: Theme,
+    ) -> Stateful<Div> {
         div()
             .id(id)
             .min_h(theme.ui_px(SESSION_DETAILS_ROW_H))
             .px(DynamicSpacing::Base12.px(&theme))
+            .py(DynamicSpacing::Base04.px(&theme))
             .flex()
             .items_center()
-            .gap(DynamicSpacing::Base08.px(&theme))
+            .gap(DynamicSpacing::Base12.px(&theme))
             .child(icon(glyph, IconSize::Medium.px(&theme), theme.text_muted))
-            .child(Self::details_label(label, theme))
-            .children(meta.map(|meta| Self::details_meta(meta, theme)))
+    }
+
+    /// The folder's name, then where it is. The path leaves the name out, so
+    /// it is short enough to sit beside it.
+    fn details_folder(path: &std::path::Path, theme: Theme) -> Div {
+        let parent = path.parent().map(crate::skills::display_path).map(|parent| {
+            // The home folder itself comes back as `~/`.
+            match parent.strip_suffix('/') {
+                Some(home) if !home.is_empty() => home.to_string(),
+                _ => parent,
+            }
+        });
+        Self::details_ends(theme)
+            .justify_start()
+            .child(
+                div()
+                    .max_w_full()
+                    .truncate()
+                    .text_color(theme.text_primary)
+                    .child(sessions::workspace_label(path)),
+            )
+            .children(parent.map(|parent| {
+                div()
+                    .max_w_full()
+                    .truncate()
+                    .text_color(theme.text_muted)
+                    .child(parent)
+            }))
     }
 
     /// A figure row: a muted label leading and the value trailing in
@@ -3890,61 +3970,71 @@ impl OrbitApp {
             .px(DynamicSpacing::Base12.px(&theme))
             .flex()
             .items_center()
-            .gap(DynamicSpacing::Base08.px(&theme))
-            .text_size(TextSize::Small.px(&theme))
+            .child(
+                Self::details_ends(theme)
+                    .child(
+                        div()
+                            .max_w_full()
+                            .truncate()
+                            .text_color(theme.text_muted)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(DynamicSpacing::Base08.px(&theme))
+                            .font(crate::ui::style::text::num_font())
+                            .children(note.map(|(note, ink)| div().text_color(ink).child(note)))
+                            .child(
+                                div()
+                                    .text_color(theme.text_primary)
+                                    .child(crate::ui::text::number("session-stat", value)),
+                            ),
+                    ),
+            )
+    }
+
+    /// A label and its value: at the row's two ends while both fit, the value
+    /// on a line of its own below when they do not. Only a value longer than
+    /// the whole row is cut.
+    fn details_pair(label: String, value: Option<String>, theme: Theme) -> Div {
+        Self::details_ends(theme)
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .max_w_full()
                     .truncate()
-                    .text_color(theme.text_muted)
+                    .text_color(theme.text_primary)
                     .child(label),
             )
-            .children(note.map(|(note, ink)| {
+            .children(value.map(|value| {
                 div()
-                    .flex_none()
-                    .font(crate::ui::style::text::num_font())
-                    .text_color(ink)
-                    .child(note)
+                    .max_w_full()
+                    .truncate()
+                    .text_color(theme.text_muted)
+                    .child(value)
             }))
-            .child(
-                div()
-                    .flex_none()
-                    .font(crate::ui::style::text::num_font())
-                    .text_color(theme.text_primary)
-                    .child(crate::ui::text::number("session-stat", value)),
-            )
     }
 
-    fn details_label(text: String, theme: Theme) -> Div {
+    /// The wrapping line behind every label and value in the panel.
+    pub(super) fn details_ends(theme: Theme) -> Div {
         div()
-            .flex_shrink_0()
-            .max_w(px(SESSION_DETAILS_W * 0.6))
-            .truncate()
-            .text_size(TextSize::Small.px(&theme))
-            .text_color(theme.text_primary)
-            .child(text)
-    }
-
-    /// The trailing value: right-aligned, muted, and the first to give way.
-    fn details_meta(text: String, theme: Theme) -> Div {
-        div().flex_1().min_w_0().flex().justify_end().child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(TextSize::Small.px(&theme))
-                .text_color(theme.text_muted)
-                .child(text),
-        )
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_x(DynamicSpacing::Base08.px(&theme))
+            .text_size(SESSION_DETAILS_TEXT.px(&theme))
     }
 
     /// A muted note that fills a row on its own ("No changes").
-    fn details_meta_left(text: String, theme: Theme) -> Div {
+    pub(super) fn details_meta_left(text: String, theme: Theme) -> Div {
         div()
             .flex_1()
             .min_w_0()
             .truncate()
-            .text_size(TextSize::Small.px(&theme))
+            .text_size(SESSION_DETAILS_TEXT.px(&theme))
             .text_color(theme.text_muted)
             .child(text)
     }

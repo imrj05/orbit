@@ -151,6 +151,8 @@ pub struct Layout {
     pub sidebar_width: Option<f32>,
     pub sidepane_width: Option<f32>,
     pub explorer_width: Option<f32>,
+    /// Width of the session-details dock. Presets leave it alone.
+    pub details_width: Option<f32>,
     pub terminal_height: Option<f32>,
     /// Width of the GitHub list pane inside the Issues/Pulls split view.
     pub github_list_width: Option<f32>,
@@ -173,6 +175,7 @@ impl Layout {
             sidebar_width: field(value, "sidebar_width"),
             sidepane_width: field(value, "sidepane_width"),
             explorer_width: field(value, "explorer_width"),
+            details_width: field(value, "details_width"),
             terminal_height: field(value, "terminal_height"),
             github_list_width: field(value, "github_list_width"),
             sidebar_visible: flag(value, "sidebar_visible"),
@@ -189,6 +192,7 @@ impl Layout {
             "sidebar_width": self.sidebar_width,
             "sidepane_width": self.sidepane_width,
             "explorer_width": self.explorer_width,
+            "details_width": self.details_width,
             "terminal_height": self.terminal_height,
             "github_list_width": self.github_list_width,
             "sidebar_visible": self.sidebar_visible,
@@ -459,6 +463,9 @@ pub fn sidepane_width() -> Option<f32> {
 pub fn explorer_width() -> Option<f32> {
     with_store(|store| store.arrangement.layout.explorer_width)
 }
+pub fn details_width() -> Option<f32> {
+    with_store(|store| store.arrangement.layout.details_width)
+}
 pub fn terminal_height() -> Option<f32> {
     with_store(|store| store.arrangement.layout.terminal_height)
 }
@@ -492,6 +499,9 @@ pub fn set_sidepane_width(px: f32) {
 }
 pub fn set_explorer_width(px: f32) {
     record(|layout| layout.explorer_width = Some(px));
+}
+pub fn set_details_width(px: f32) {
+    record(|layout| layout.details_width = Some(px));
 }
 pub fn set_terminal_height(px: f32) {
     record(|layout| layout.terminal_height = Some(px));
@@ -724,6 +734,11 @@ mod tests {
                 crate::explorer::PANEL_MAX_W,
             ),
             (
+                "session details",
+                crate::app::SESSION_DETAILS_MIN_W,
+                crate::app::SESSION_DETAILS_MAX_W,
+            ),
+            (
                 "terminal",
                 crate::terminal::PANEL_MIN_H,
                 crate::terminal::PANEL_MAX_H,
@@ -751,6 +766,7 @@ mod tests {
             sidebar_width: Some(248.),
             sidepane_width: Some(460.),
             explorer_width: Some(300.),
+            details_width: Some(420.),
             terminal_height: Some(260.),
             github_list_width: Some(360.),
             sidebar_visible: Some(true),
