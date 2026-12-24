@@ -5,6 +5,8 @@
 //! The keymap and every label read the merged rows. Chords are compared as
 //! keystrokes, never as text: `ctrl-j` and `secondary-j` are one key off macOS.
 
+pub mod store;
+
 use std::collections::{BTreeMap, HashSet};
 
 use gpui::{App, Keystroke, OperatingSystem};
@@ -14,7 +16,7 @@ use crate::commands::{CommandId, BINDINGS, COMMANDS};
 
 /// What the person changed about one command.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Change {
     pub add: Vec<String>,
     pub remove: Vec<String>,

@@ -79,6 +79,28 @@ where
     Ok(contents)
 }
 
+/// [`update`] for a file people edit by hand: one that is there but does not
+/// parse is an error, never something to write over.
+pub(crate) fn update_strict<T>(
+    path: &Path,
+    edit: impl FnOnce(&mut T) -> bool,
+) -> Result<T, String>
+where
+    T: Serialize + DeserializeOwned + Default,
+{
+    let _lock = lock(path)?;
+    let mut contents = match std::fs::read(path) {
+        Ok(raw) => serde_json::from_slice(&raw).map_err(|error| error.to_string())?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => T::default(),
+        Err(error) => return Err(error.to_string()),
+    };
+    if edit(&mut contents) {
+        let body = serde_json::to_vec_pretty(&contents).map_err(|error| error.to_string())?;
+        crate::subagent_file::write_atomic(path, &body)?;
+    }
+    Ok(contents)
+}
+
 /// Held until dropped. A file of its own: the store itself is replaced by each
 /// write, and a lock on the old one would hold nobody back.
 fn lock(path: &Path) -> Result<std::fs::File, String> {
