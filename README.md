@@ -230,7 +230,8 @@ Settings → **Git Accounts** inspects local Git author settings, generic and ho
 
 **Native**
 
-- A command palette (⌘P / ⌘K) and a registry-driven shortcut layer: the keymap, palette chips, and the Settings → Shortcuts reference all read from one command table, with Tab focus traversal, context-aware keys (review tree, pickers, dialogs), custom macOS window chrome, native dialogs, and reduce-motion
+- Editable shortcuts — Settings → Shortcuts lists every command; add, replace, remove or reset its keys, and search by name or by pressing keys. Changes apply at once and are kept in `~/.orbit-pi/keybindings.json`
+- A command palette (⌘P / ⌘K) and a registry-driven shortcut layer: the keymap, palette chips, menu bar and Settings → Shortcuts all read from one command table, with Tab focus traversal, context-aware keys (review tree, pickers, dialogs), custom macOS window chrome, native dialogs, and reduce-motion
 - Zed-derived, Orbit-adapted design tokens in `theme/tokens.rs` for spacing, type, controls, elevation and motion. Dynamic spacing follows UI font size and Spacing Density; other tokens use their own resolvers and preferences. Settings, usage, the sidebar, transcript chrome, pickers, modals, the Explorer, Git and terminal use the shared vocabulary.
 - **Open in** — open the workspace in a detected editor or terminal right from the header, with each app's real icon
 - macOS window handling — closing the window keeps the session, its pi process, and any running stream alive; clicking the Dock icon reopens that same session, and a run that settles with no window open still posts its notification. The window's frame, display, maximized state, and native fullscreen state are restored on the next open; leaving fullscreen returns to the remembered ordinary frame

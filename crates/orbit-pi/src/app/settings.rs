@@ -619,7 +619,7 @@ const SETTINGS_SEARCH_INDEX: &[(SettingsSection, &str, &str)] = &[
     (
         SettingsSection::Shortcuts,
         "settings.shortcuts",
-        "shortcuts keyboard keys chords",
+        "shortcuts keyboard keys chords keybindings change customize rebind",
     ),
     (
         SettingsSection::Privacy,

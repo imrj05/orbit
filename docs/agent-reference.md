@@ -14,7 +14,11 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         exposes `main_window(cx)` (the one main window, never the badge);
                         spawns the heartbeat on the app (not the window) so a parked session keeps
                         draining while no window is open
-  src/commands.rs       command registry (D13): keymap rows, palette metadata, and the shortcut reference
+  src/commands.rs       command registry (D13): default keymap rows, palette metadata, labels
+  src/keybindings.rs    the person's shortcut changes merged over the registry's defaults, conflict checks,
+                        and the keys in force; `keybindings/store.rs` reads and writes
+                        `~/.orbit-pi/keybindings.json`
+  src/app/shortcuts_ui.rs Settings → Shortcuts: the command list, key recorder, conflict prompt and search
   src/i18n.rs           AppLanguage + locale detection; the `tr!`/`tr_cow!` macros
   locales/              translations: en.yml is the source of truth for keys, one hand-edited
                         file per locale (kept in step by scripts/check_i18n.py --sync)
@@ -715,6 +719,8 @@ on both crates.
 - **Fonts:** `cx.text_system().add_fonts` for embedded `Symbols Nerd Font` (devicons) and the curated catalog under `assets/fonts/bundled/`. `assets::register_zed_fonts` loads IBM Plex Sans / Lilex; `assets::register_bundled_fonts` recursively loads the bundled faces so `theme::UI_FONTS` / `CODE_FONTS` resolve without an OS dependency. Each family is a statically instanced, subset 400/500/600/700 TTF with a normalized name table (one typographic family, unique PostScript names) so font-kit weight selection works. Inter, the default UI face, also has Italic and SemiBold Italic.
 
 ## Keybindings (current)
+
+These are the defaults. A person can change them in Settings → Shortcuts (`keybindings.rs`).
 
 | Keys | Action | Context |
 |---|---|---|

@@ -346,7 +346,7 @@ fn recording_stops_on_a_click_elsewhere_leaving_the_page_closing_settings_and_lo
 fn holding_a_modifier_keeps_recording(cx: &mut gpui::TestAppContext) {
     let (app, cx) = open_page(cx);
     click(cx, "shortcut-add-OpenWorktrees");
-    let held = cx.read(|cx| gpui::Modifiers::secondary_key(cx));
+    let held = cx.read(gpui::Modifiers::secondary_key);
     cx.simulate_modifiers_change(held);
     assert!(recording(&app, cx));
     cx.simulate_modifiers_change(gpui::Modifiers::none());

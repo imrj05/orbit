@@ -484,3 +484,56 @@ fn shared_controls_carry_their_name_state_and_action(cx: &mut gpui::TestAppConte
     let typed = controls.read_with(cx, |controls, cx| controls.secret.read(cx).text());
     assert_eq!(typed, "swordfish");
 }
+
+#[gpui::test]
+fn editing_a_shortcut_is_named_and_announced(cx: &mut gpui::TestAppContext) {
+    use super::shortcuts_ui::RecordTarget;
+    use crate::commands::CommandId;
+    let (app, cx) = app(cx);
+    let start = |target: RecordTarget, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.settings_open = true;
+                app.settings_section = SettingsSection::Shortcuts;
+                app.start_recording(target, window, cx);
+            })
+        });
+        cx.run_until_parked();
+    };
+    let said = |expected: String, cx: &mut VisualTestContext| {
+        let tree = Tree::of(cx);
+        assert!(
+            tree.nodes().any(|node| node["aria"]["role"] == "Status"
+                && node["aria"]["value"].as_str() == Some(&expected)),
+            "nothing says {expected:?}"
+        );
+        let broken = tree.broken_controls();
+        assert!(broken.is_empty(), "{broken:#?}");
+        tree
+    };
+    let worktrees = crate::commands::title(CommandId::OpenWorktrees, false);
+
+    start(RecordTarget::Command(CommandId::OpenWorktrees), cx);
+    said(tr!("shortcut.recording"), cx).find("Group", &worktrees);
+
+    cx.simulate_keystrokes("secondary-a");
+    let keys = crate::platform::shortcuts::label("secondary-a");
+    said(tr!("shortcut.reserved", keys = keys), cx);
+
+    cx.simulate_keystrokes("secondary-j");
+    let keys = crate::platform::shortcuts::label("secondary-j");
+    let terminal = crate::commands::title(CommandId::ToggleTerminal, false);
+    let conflict = tr!("shortcut.used_by", keys = keys.clone(), commands = terminal.clone());
+    let tree = said(conflict, cx);
+    tree.find("Button", &tr!("shortcut.replace"));
+    tree.find("Button", &tr!("shortcut.remove", keys = keys, command = terminal.clone()));
+    // An icon is named in full; a button with words keeps them as its name.
+    tree.find("Button", &tr!("shortcut.add_for", command = terminal));
+    let described = tr!("shortcut.add_for", command = worktrees);
+    assert!(tree
+        .nodes()
+        .any(|node| node["aria"]["description"].as_str() == Some(&described)));
+
+    start(RecordTarget::Filter, cx);
+    said(tr!("shortcut.recording"), cx);
+}

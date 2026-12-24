@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The agent can ask you to choose without any setup: its questions open as options above the composer, in every session and mode, including Plan and remote machines. Before, this needed a separately installed pi extension; if you have one, it stays in charge.
+- Change Orbit's keyboard shortcuts in Settings → Shortcuts. Every command is listed: press **+** and the keys to add one, **×** to remove one, or **Reset** to go back to the default. If another command has the key, Orbit asks before moving it. Search by name, or by pressing keys to see what they do. Changes apply at once and are kept in `~/.orbit-pi/keybindings.json`.
 - Session details shows the branch's pull request at the top of Changes: its title, number, size and how many checks are done. Point at it for its review and merge state; conflicts and requested changes get a line of their own. Click it to open it on the Git page, or use **…** to open it on GitHub, copy its link or refresh it. A pushed branch without one offers **Create PR**.
 - Session details shows the access mode the session runs under.
 - Session details has an **Instructions** row naming the `AGENTS.md` or `CLAUDE.md` the agent reads for the folder. Point at it to see every file that applies; click it to open the nearest one.

@@ -324,6 +324,13 @@ added.
 run arm — and appears in the palette, the shortcut reference, and the keymap together.
 Context actions (the review tree, Git tabs) are registry commands too, but never palette
 rows.
+**Editable layer (2026-12-25):** the registry owns the *defaults*; the person's changes sit
+over them in `~/.orbit-pi/keybindings.json`, and `keybindings.rs` merges the two into the one
+map that the keymap, the menu bar and every label read. The file holds only what changed
+(`{ "ToggleTerminal": { "add": [...], "remove": [...] } }`), so new defaults still arrive with
+updates. Keys are compared as parsed keystrokes, never as text: `ctrl-j` and `secondary-j` are
+one key off macOS. The person's key beats a default; `Esc`, `Tab`, Quit, ⌘1–⌘9 and the literal
+text-entry rows cannot be changed or taken. A file that is not JSON is never written over.
 
 ### D14 — Git worktrees are workspaces, not a parallel filesystem
 **Choice:** a Git worktree is modeled by a dedicated `WorktreeManager`
@@ -2490,7 +2497,16 @@ text. A tint the palette collapsed onto body ink falls back to the default hue.
 
 The keyboard layer is command-registry driven (`commands.rs`, D13): every app
 command declares its chord once, and the command palette, Settings →
-Shortcuts, and tooltips all render from that table. The palette gained session
+Shortcuts, and tooltips all render from that table. Settings → Shortcuts edits
+the keys (`app/shortcuts_ui.rs`): **+** records the next key press, × removes
+one, **Reset** and **Reset all** restore defaults, and a key another command
+has is moved only after **Replace**. The recorder is a keystroke interceptor
+installed ahead of the app's others, so recording ⌘N starts no session, and a
+key that stays down is ignored until it is released. Search takes a name or
+pressed keys. A change applies at once and is saved off the UI thread. On
+macOS a ⌃ key added without ⌘ does not fire in the terminal, so ⌃C still
+interrupts. Two-step shortcuts, import and export, and reloading a hand edit
+while Orbit runs are not supported. The palette gained session
 rename/pin/clone/delete, model and thinking pickers (⌘⇧M / ⌘⇧T), Review
 (⌘⇧R), and the shortcut reference (⌘/). Session management is number- and
 cycle-addressable: ⌘1…⌘9 open the Nth session in the sidebar's visible order
