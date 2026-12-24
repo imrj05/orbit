@@ -1366,6 +1366,11 @@ impl TerminalView {
 
     fn on_key_down(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let modifiers = &event.keystroke.modifiers;
+        // The shell owns ⌃ keys. macOS offers one nobody took to the menu
+        // bar, whose command may show the same key.
+        if modifiers.control && !modifiers.platform {
+            cx.stop_propagation();
+        }
         // macOS copies with cmd, other platforms follow the terminal
         // convention of ctrl+shift.
         if modifiers.platform || (modifiers.control && modifiers.shift) {
@@ -3085,6 +3090,34 @@ mod tests {
     /// The production path: `TerminalPanel::toggle` (what ⌘J calls) creates the
     /// view, focuses it, and the grid receives keystrokes through the panel's
     #[cfg(unix)]
+    /// macOS offers a key nobody took to the menu bar, so a ⌃ key the shell
+    /// got would run the menu command that shows the same key.
+    #[gpui::test]
+    fn a_ctrl_key_sent_to_the_shell_goes_no_further(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::for_id(theme::ThemeId::Orbit)));
+        let session = TerminalSession::with_shell(
+            &std::env::temp_dir(),
+            40,
+            8,
+            test_palette(),
+            std::path::Path::new("/bin/cat"),
+            Vec::new(),
+        )
+        .expect("spawn cat");
+        let (view, cx) = cx.add_window_view(|_, cx| TerminalView::with_session(session, cx));
+        cx.simulate_resize(size(px(400.), px(160.)));
+        cx.update(|window, cx| view.read(cx).handle().focus(window, cx));
+        cx.run_until_parked();
+        let mut taken = |chord: &'static str| {
+            let key = gpui::Keystroke::parse(chord).expect("a key");
+            cx.update(|window, cx| window.dispatch_keystroke(key, cx))
+        };
+        assert!(taken("ctrl-j"));
+        assert!(taken("ctrl-shift-j"));
+        // ⌘ keys never reach the shell, so the menu bar still gets them.
+        assert!(!taken("cmd-j"));
+    }
+
     #[gpui::test]
     fn remote_terminal_keeps_its_target_after_title_change_and_restart(cx: &mut gpui::TestAppContext) {
         let cx = cx.add_empty_window();

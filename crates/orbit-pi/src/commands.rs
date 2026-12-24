@@ -1538,7 +1538,7 @@ fn action_binding(cx: &gpui::App, row: &Row) -> KeyBinding {
             && modifiers("ctrl")
             && !modifiers("secondary") =>
         {
-            Some("!Terminal")
+            Some("!Terminal && !CustomUi")
         }
         context => context,
     };

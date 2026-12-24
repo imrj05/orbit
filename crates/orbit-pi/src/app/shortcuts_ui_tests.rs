@@ -119,6 +119,8 @@ fn a_ctrl_key_added_on_macos_stays_with_the_terminal(cx: &mut gpui::TestAppConte
     );
     let worktrees = Some(CommandId::OpenWorktrees);
     assert_eq!(runs(cx, "ctrl-c", &["Workbench", "Terminal"]), None);
+    // pi's own screens take control keys as a terminal does.
+    assert_eq!(runs(cx, "ctrl-c", &["Workbench", "CustomUi"]), None);
     assert_eq!(runs(cx, "ctrl-c", &["Workbench", "Composer"]), worktrees);
     // ⌘ never reaches the shell, so it works there too.
     assert_eq!(

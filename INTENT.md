@@ -2504,8 +2504,9 @@ has is moved only after **Replace**. The recorder is a keystroke interceptor
 installed ahead of the app's others, so recording ⌘N starts no session, and a
 key that stays down is ignored until it is released. Search takes a name or
 pressed keys. A change applies at once and is saved off the UI thread. On
-macOS a ⌃ key added without ⌘ does not fire in the terminal, so ⌃C still
-interrupts. Two-step shortcuts, import and export, and reloading a hand edit
+macOS a ⌃ key added without ⌘ does not fire in the terminal or in pi's custom
+screens, so ⌃C still interrupts; both also consume ⌃ keys, or macOS would offer
+them to the menu bar. Two-step shortcuts, import and export, and reloading a hand edit
 while Orbit runs are not supported. The palette gained session
 rename/pin/clone/delete, model and thinking pickers (⌘⇧M / ⌘⇧T), Review
 (⌘⇧R), and the shortcut reference (⌘/). Session management is number- and
