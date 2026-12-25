@@ -24,6 +24,7 @@ let connects;
 let answer;
 let addresses;
 let proxy;
+let interfaces;
 
 beforeEach(async () => {
   seen = [];
@@ -32,6 +33,7 @@ beforeEach(async () => {
   connects = [];
   answer = async () => true;
   addresses = async () => [PUBLIC];
+  interfaces = {};
   site = http.createServer((request, response) => {
     seen.push({ url: request.url, headers: request.headers });
     response.end("hello");
@@ -46,6 +48,7 @@ beforeEach(async () => {
       lookups.push(host);
       return addresses(host);
     },
+    interfaces: () => interfaces,
     // Every address leads to the local server; the test sees which was dialled.
     connect: (port, address) => {
       connects.push([port, address]);
@@ -153,6 +156,24 @@ test("an allowed name may not lead to this Mac or its network", async () => {
   assert.deepEqual(connects, [[443, PUBLIC]]);
   addresses = async () => { throw new Error("no such name"); };
   assert.match(await connectTo("gone.com:443"), /^HTTP\/1\.1 502 /);
+});
+
+test("this Mac and its network are refused at their public addresses too", async () => {
+  interfaces = {
+    en0: [{ cidr: "2a00:1:2:3:aaaa::5/64", address: "2a00:1:2:3:aaaa::5" }, { cidr: "93.184.217.9/24", address: "93.184.217.9" }],
+    utun0: [{ cidr: "5.6.7.8/0", address: "5.6.7.8" }, { cidr: null, address: "5.6.7.9" }],
+  };
+  for (const found of ["2a00:1:2:3:aaaa::5", "2a00:1:2:3::99", "93.184.217.1", "5.6.7.8", "5.6.7.9"]) {
+    addresses = async () => [found];
+    assert.match(await connectTo("allowed.com:443"), /^HTTP\/1\.1 403 /, found);
+  }
+  asked = [];
+  assert.match(await connectTo("[2a00:1:2:3::99]:443"), /^HTTP\/1\.1 403 /);
+  assert.deepEqual([asked, connects], [[], []]);
+  for (const found of ["2a00:1:2:4::1", PUBLIC]) {
+    addresses = async () => [found];
+    assert.match(await connectTo("allowed.com:443"), /^HTTP\/1\.1 200 /, found);
+  }
 });
 
 test("this Mac and private addresses are refused without a question", async () => {

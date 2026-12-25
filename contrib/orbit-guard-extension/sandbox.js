@@ -6,7 +6,8 @@
  * A command may read files, but write only to the session's folder and its
  * temporary one, and any the person allowed. It reaches no network but one port
  * on this Mac, where `network.js` asks about each site. What would run later
- * *outside* the sandbox stays read-only: git's hooks and config, and `.pi`.
+ * *outside* the sandbox stays read-only: git's hooks and config, `.pi`,
+ * `.orbit`, and Orbit's and pi's own settings wherever they are kept.
  *
  * Design and known limits: docs/superpowers/specs/2026-12-25-sandboxing-design.md
  */
@@ -72,10 +73,12 @@ function readLine(file) {
  * keep the answer: the agent can change what is on disk.
  *
  * `parentRoot` is `ORBIT_SANDBOX_ROOT`. The agent picks a subagent's folder, so
- * without it delegating would be a way out.
+ * without it delegating would be a way out. `agentDir` is
+ * `PI_CODING_AGENT_DIR`, for a pi whose settings are not in `~/.pi`.
  */
-export function resolveScope(cwd, { home, parentRoot = "" }) {
-  const none = { root: null, gitDirs: [], locked: [], submodules: [] };
+export function resolveScope(cwd, { home, parentRoot = "", agentDir = "" }) {
+  const settings = settingsOf(home, agentDir);
+  const none = { root: null, gitDirs: [], locked: [], submodules: [], settings };
   const root = real(cwd);
   const realHome = real(home) ?? home;
   if (root === null || within(root, realHome) || parentRoot === NO_ROOT) return none;
@@ -83,7 +86,79 @@ export function resolveScope(cwd, { home, parentRoot = "" }) {
   if (parentRoot && !within(parentRoot, root)) return none;
   const gitDirs = gitDirsOf(root);
   const whole = [path.join(root, ".git"), ...gitDirs.filter((dir) => dir.kind === "main").map((dir) => dir.path)];
-  return { root, gitDirs, locked: gitFilesIn(root), submodules: whole.flatMap(submodulesOf) };
+  const locked = [...gitFilesIn(root, home), ...setupScripts(root, home), ...settings];
+  return {
+    root,
+    gitDirs,
+    locked: [...new Set(locked)].filter((file) => file !== root && within(root, file) && !GIT_EDIT.test(file.slice(root.length))),
+    submodules: whole.flatMap(submodulesOf),
+    settings,
+  };
+}
+
+/** `file` as settings name one: from the home folder, or from `dir`. */
+function expanded(file, dir, home) {
+  return file === "~" || file.startsWith("~/") ? path.join(home, file.slice(1)) : path.resolve(dir, file);
+}
+
+/**
+ * `file` and every place its links lead through, whether or not anything is
+ * there: who can put a file at the end of a link has written the link's file.
+ */
+function trail(file) {
+  const found = [file];
+  for (let at = file; found.length < 40;) {
+    const parent = real(path.dirname(at));
+    if (parent !== null) at = path.join(parent, path.basename(at));
+    found.push(at);
+    try {
+      at = path.resolve(path.dirname(at), fs.readlinkSync(at));
+    } catch {
+      break;
+    }
+    found.push(at);
+  }
+  const end = real(file);
+  if (end !== null) found.push(end);
+  return [...new Set(found)];
+}
+
+/**
+ * Orbit's and pi's settings, which decide what runs outside the sandbox and
+ * whether there is one. Dotfile managers keep them, or single files of them,
+ * elsewhere and leave links, so the places those lead to count as well.
+ */
+function settingsOf(home, agentDir) {
+  const own = [path.join(home, ".pi"), path.join(home, ".orbit-pi")];
+  const agents = [path.join(home, ".pi", "agent")];
+  if (agentDir) agents.push(expanded(agentDir, home, home));
+  const found = [...own, ...agents].flatMap(trail);
+  for (const dir of [...own, ...agents, ...agents.map((agent) => path.join(agent, "extensions"))]) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      // Not there, so nothing in it leads anywhere.
+    }
+    for (const entry of entries) {
+      // Text for the model, not something that runs.
+      if (["skills", "prompts", "themes"].includes(entry.name)) continue;
+      if (entry.isSymbolicLink()) found.push(...trail(path.join(dir, entry.name)));
+    }
+  }
+  return [...new Set(found)];
+}
+
+/** The script Orbit itself runs in a new worktree, where a setting names one. */
+function setupScripts(root, home) {
+  return [path.join(root, ".orbit", "worktree.json"), path.join(home, ".orbit-pi", "worktrees.json")].flatMap((file) => {
+    try {
+      const script = JSON.parse(fs.readFileSync(file, "utf8"))?.setup_script;
+      return typeof script === "string" && script.trim() ? trail(expanded(script.trim(), root, home)) : [];
+    } catch {
+      return [];
+    }
+  });
 }
 
 /** Git data outside `root`: `main` whole, `linked` whole, `common` in part. */
@@ -153,8 +228,10 @@ function submodulesOf(dir) {
 /**
  * Git's hooks and config files that the project keeps among its own files, as
  * husky does with `core.hooksPath`. Git runs or obeys them wherever they are.
+ * A file that is only named counts too: whoever writes it first decides what
+ * git does next.
  */
-function gitFilesIn(root) {
+function gitFilesIn(root, home) {
   const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
   let top;
   let entries;
@@ -164,17 +241,33 @@ function gitFilesIn(root) {
   } catch {
     return [];
   }
-  const found = [];
-  for (let ix = 0; ix + 1 < entries.length; ix += 2) {
-    if (entries[ix].startsWith("file:")) found.push(path.resolve(top, entries[ix].slice("file:".length)));
-    const [key, value] = entries[ix + 1].split(/\n(.*)/s);
-    if (key !== "core.hookspath" || !value) continue;
-    const hooks = path.resolve(top, value);
-    // husky's own folder only calls the scripts beside it.
-    found.push(path.basename(hooks) === "_" ? path.dirname(hooks) : hooks);
-  }
-  const both = found.flatMap((file) => [file, real(file) ?? file]);
-  return [...new Set(both)].filter((file) => file !== root && within(root, file) && !GIT_EDIT.test(file.slice(root.length)));
+  const found = new Set();
+  const read = (list) => {
+    for (let ix = 0; ix + 1 < list.length; ix += 2) {
+      const origin = list[ix].startsWith("file:") ? path.resolve(top, list[ix].slice("file:".length)) : null;
+      if (origin) found.add(origin);
+      const [key, value] = list[ix + 1].split(/\n(.*)/s);
+      if (!value) continue;
+      if (key === "core.hookspath") {
+        const hooks = expanded(value, top, home);
+        // husky's own folder only calls the scripts beside it.
+        found.add(path.basename(hooks) === "_" ? path.dirname(hooks) : hooks);
+      }
+      if (!origin || !/^include(if\..*)?\.path$/is.test(key)) continue;
+      // Git lists what it read, which leaves out files that are missing or
+      // whose condition does not hold now.
+      const file = expanded(value, path.dirname(real(origin) ?? origin), home);
+      if (found.has(file)) continue;
+      found.add(file);
+      try {
+        read(git("config", "--file", file, "--list", "--show-origin", "-z").split("\0"));
+      } catch {
+        // Not there yet, or not a config file.
+      }
+    }
+  };
+  read(entries);
+  return [...found].flatMap(trail);
 }
 
 // ── the protected names ─────────────────────────────────────────────────
@@ -192,10 +285,11 @@ const GIT_PATTERN = `/${anyCase(".git")}(/(.*/)?${GIT_CODE})?$`;
 /** The same inside a linked worktree's folder, whose path may lack `.git`. */
 const LINKED_PATTERN = `/worktrees/[^/]+/${GIT_CODE}$`;
 
-/** Project settings, extensions and MCP servers, which pi itself runs. */
 /** All of any `.git`. Nothing says which of it is safe in a folder of others. */
 const GIT_WHOLE = `/${anyCase(".git")}(/.*)?$`;
-const PI_PATTERN = `/${anyCase(".pi")}(/.*)?$`;
+
+/** Project settings, extensions, MCP servers and scripts that pi or Orbit runs. */
+const PI_PATTERN = `/(${anyCase(".pi")}|${anyCase(".orbit")})(/.*)?$`;
 
 /**
  * The folders of submodules and linked worktrees. macOS checks a folder that is
@@ -214,14 +308,15 @@ const GIT_STATE = [...GIT_DATA, "rebase-merge", "rebase-apply", "sequencer"];
 /**
  * Services a build or a script needs. What is left out matters more: opening
  * apps, Apple events, the clipboard, launchd and the keychain all reach a
- * process outside the sandbox.
+ * process outside the sandbox. So does trustd, which checks certificates: it
+ * downloads from whatever address a certificate names, so anyone who can make
+ * one can send a request anywhere. Go programs cannot check any without it.
  */
 const SERVICES = [
   "com.apple.system.opendirectoryd.libinfo",
   "com.apple.system.logger",
   "com.apple.logd",
   "com.apple.system.notification_center",
-  "com.apple.trustd.agent",
   "com.apple.SystemConfiguration.configd",
   "com.apple.bsd.dirhelper",
   "com.apple.PowerManagement.control",
@@ -270,7 +365,7 @@ function generatedNames(userTemp) {
 }
 
 /** The Seatbelt profile for `scope`. The last matching rule wins. */
-export function buildProfile({ root, gitDirs, locked, submodules }, { tmp, userTemp, home, port = null, folders = [] }) {
+export function buildProfile({ root, gitDirs, locked, submodules, settings }, { tmp, userTemp, port = null, folders = [] }) {
   const allow = [subpath(tmp), ...generatedNames(userTemp), ...folders.map(subpath)];
   // A folder prepared anywhere could be moved into the project whole, so the
   // protected names are refused in the temporary folders too.
@@ -298,18 +393,21 @@ export function buildProfile({ root, gitDirs, locked, submodules }, { tmp, userT
 
   if (root !== null) places.push(root);
   places.push(...folders);
-  const always = [path.join(home, ".pi"), path.join(home, ".orbit-pi"), ...locked].map(subpath);
+  const always = [...settings, ...locked].map(subpath);
   always.push(...folders.flatMap((dir) => [literal(dir), matching(dir, GIT_WHOLE)]));
   always.push(...places.map((dir) => matching(dir, PI_PATTERN)));
   // The folders the rules are about must stay where they are, and so must
   // those on the way to a locked file.
   always.push(literal(tmp), ...gitDirs.map((dir) => literal(dir.path)));
   if (root !== null) always.push(literal(root));
-  for (const file of locked) {
-    for (let dir = path.dirname(file); dir !== root; dir = path.dirname(dir)) always.push(literal(dir));
+  for (const place of [root, ...folders]) {
+    for (const file of [...locked, ...settings]) {
+      if (place === null || file === place || !within(place, file)) continue;
+      for (let dir = path.dirname(file); dir !== place; dir = path.dirname(dir)) always.push(literal(dir));
+    }
   }
   const gitData = [...gitDirs.map((dir) => dir.path), ...(root === null ? [] : [path.join(root, ".git")])];
-  const state = [...submodules, ...gitDirs.map((dir) => dir.path)]
+  const state = [...submodules, ...gitData]
     .flatMap((dir) => GIT_STATE.map((name) => subpath(path.join(dir, name))));
   const free = state.length > 0 ? ` (require-not (require-any ${state.join(" ")}))` : "";
   const fixed = gitData.flatMap((dir) => [
@@ -322,7 +420,7 @@ export function buildProfile({ root, gitDirs, locked, submodules }, { tmp, userT
     `(allow file-write* ${allow.join(" ")})`,
     `(deny file-write* ${deny.join(" ")})`,
     allowAgain.length > 0 ? `(allow file-write* ${allowAgain.join(" ")})` : "",
-    `(deny file-write* ${always.join(" ")})`,
+    `(deny file-write* ${[...new Set(always)].join(" ")})`,
     fixed.length > 0 ? `(deny file-write-create file-write-unlink ${fixed.join(" ")})` : "",
     port === null ? "" : `(allow network-outbound (remote ip "localhost:${port}"))`,
   ].filter(Boolean).join("\n");
@@ -350,17 +448,16 @@ export function resolved(file) {
 }
 
 const GIT_EDIT = /\/\.git(\/|$)/i;
-const PI_EDIT = /\/\.pi(\/|$)/i;
+const PI_EDIT = /\/\.(pi|orbit)(\/|$)/i;
 
 /**
  * Whether pi's own edit tools may write `file`, an absolute path, without
  * asking. They run outside the sandbox, so this answers in its place.
  */
-export function canWrite({ root, locked = [] }, file, { tmp, home, folders = [] }) {
+export function canWrite({ root, locked, settings }, file, { tmp, folders = [] }) {
   const target = resolved(file);
   if (target === null) return false;
-  const realHome = real(home) ?? home;
-  if ([".pi", ".orbit-pi"].some((name) => within(path.join(realHome, name), target))) return false;
+  if (settings.some((entry) => within(entry, target))) return false;
   // Both were resolved before any command ran. Resolving them again would
   // follow a link a command has put in their place.
   const place = [tmp, root, ...folders].find((dir) => dir && within(dir, target));
@@ -376,16 +473,14 @@ export function canWrite({ root, locked = [] }, file, { tmp, home, folders = [] 
  */
 export function folderRequest(text, scope, { cwd, home, tmp }) {
   if (typeof text !== "string" || !text.trim()) return { block: "is not a folder" };
-  const expanded = text === "~" || text.startsWith("~/") ? path.join(home, text.slice(1)) : text;
-  const folder = real(path.resolve(cwd, expanded));
+  const folder = real(expanded(text, cwd, home));
   if (folder === null || !fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) return { block: "is not a folder that exists" };
-  const realHome = real(home) ?? home;
-  if (GIT_EDIT.test(folder) || PI_EDIT.test(folder) || [".pi", ".orbit-pi"].some((name) => within(path.join(realHome, name), folder))) {
+  const { root, gitDirs, locked, settings } = scope;
+  if (GIT_EDIT.test(folder) || PI_EDIT.test(folder) || settings.some((entry) => within(entry, folder))) {
     return { block: "holds files that run outside the sandbox, so it stays read-only" };
   }
-  if (canWrite(scope, folder, { tmp, home })) return { inside: true };
-  const { root, gitDirs, locked = [] } = scope;
-  if ([realHome, tmp, root, ...gitDirs.map((dir) => dir.path)].some((dir) => dir && within(folder, dir))
+  if (canWrite(scope, folder, { tmp })) return { inside: true };
+  if ([real(home) ?? home, tmp, root, ...gitDirs.map((dir) => dir.path), ...settings].some((dir) => dir && within(folder, dir))
     || gitDirs.some((dir) => within(dir.path, folder)) || locked.some((entry) => within(entry, folder))) {
     return { block: "holds too much to allow: name a folder inside it" };
   }

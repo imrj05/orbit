@@ -217,9 +217,10 @@ impl ApprovalRequest {
     }
 
     /// The answer Enter gives before an arrow key moved. A question that turns
-    /// up while someone types must not take that Enter for a yes.
+    /// up while someone types must not take that Enter for a yes to anything
+    /// that opens the sandbox.
     pub fn first_highlight(&self) -> usize {
-        if self.lasting_warning().is_none() {
+        if self.sandbox_heading().is_none() {
             return 0;
         }
         self.options
@@ -1086,7 +1087,11 @@ mod tests {
         assert_eq!(folder.shown_detail(), "/x — cargo fetch — r");
         assert_eq!(folder.first_highlight(), 3);
         let exit = request("[orbit-guard] sandbox-exit\tgit push — r", &["Allow once", "Deny"]);
-        assert_eq!(exit.first_highlight(), 0);
+        assert_eq!(exit.first_highlight(), 1, "leaving is the widest yes there is");
+        let edit = request("[orbit-guard] outside-edit\t/x", &["Allow once", "Deny"]);
+        assert_eq!(edit.first_highlight(), 1);
+        let plain = request("[orbit-guard] bash\tls", &["Allow once", "Deny"]);
+        assert_eq!(plain.first_highlight(), 0, "other questions are as they were");
         assert!(exit.lasting_warning().is_none());
     }
 

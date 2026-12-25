@@ -1115,6 +1115,10 @@ reaches the network only through a proxy that asks. Design and later stages:
   port. Names are looked up only after a yes, and the address checked is the one used; this Mac and
   private addresses are never reachable. The command's time limit stands still meanwhile, and a
   question whose command is over is taken back (`setStatus`, key `orbit-guard-withdrawn`).
+- **`trustd` stays closed**, though Go and `gh` then cannot use HTTPS inside: it downloads from
+  whatever address a certificate names, so a command could send anything out without a question.
+- **Whatever Orbit or pi obeys is read-only where it really is:** links in `~/.orbit-pi` and `~/.pi`,
+  git config files that are only named, and `.orbit` with its worktree setup script.
 - **One more folder is asked for in advance** (`write` on `bash`). Answers last for the command, the
   chat, or always (`~/.orbit-pi/sandbox-allow.json`, `approvals.js`). Leaving is never remembered.
 - **What would run later, outside, stays read-only:** git hooks and config, and `.pi`. Commits and

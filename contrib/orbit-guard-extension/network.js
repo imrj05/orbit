@@ -9,6 +9,7 @@
 import dns from "node:dns/promises";
 import http from "node:http";
 import net from "node:net";
+import os from "node:os";
 
 const CONNECT_TIMEOUT_MS = 10_000;
 /** What a program may send before it is answered. */
@@ -32,6 +33,23 @@ export function isPublic(address) {
   if (net.isIPv4(address)) return !PRIVATE_V4.check(address, "ipv4");
   if (!net.isIPv6(address) || address.includes("%")) return false;
   return GLOBAL_V6.check(address, "ipv6") && !SPECIAL_V6.check(address, "ipv6");
+}
+
+/**
+ * The addresses of this Mac and of the networks it is in. IPv6 gives every
+ * machine a public address, so being public does not make one somebody else's.
+ */
+function ownNetworks(interfaces) {
+  const own = new net.BlockList();
+  for (const { address, cidr } of Object.values(interfaces).flat()) {
+    const family = net.isIPv4(address) ? "ipv4" : "ipv6";
+    if (!net.isIP(address)) continue;
+    own.addAddress(address, family);
+    // A VPN may claim nearly everything as its network.
+    const bits = Number(cidr?.split("/")[1]);
+    if (bits >= (family === "ipv4" ? 8 : 32)) own.addSubnet(address, bits, family);
+  }
+  return own;
 }
 
 const LABEL = "[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?";
@@ -62,9 +80,9 @@ export function siteOf(host, port) {
 }
 
 /** Whether a name or address can only be this Mac or a network around it. */
-function isLocal(name) {
+function isLocal(name, isOutside) {
   const address = name.replace(/^\[|\]$/g, "");
-  if (net.isIP(address)) return !isPublic(address);
+  if (net.isIP(address)) return !isOutside(address);
   return /(^|\.)(localhost|local)$/.test(name);
 }
 
@@ -88,10 +106,14 @@ export async function startProxy({
   allow,
   onBlocked = () => {},
   lookup = systemLookup,
+  interfaces = os.networkInterfaces,
   connect = (port, address) => net.connect(port, address),
 }) {
   const sockets = new Set();
   let closed = false;
+  // Asked each time: a Mac changes networks while a command runs.
+  const isOutside = (address) =>
+    isPublic(address) && !ownNetworks(interfaces()).check(address, net.isIPv4(address) ? "ipv4" : "ipv6");
   const track = (socket) => {
     sockets.add(socket);
     socket.on("error", () => socket.destroy());
@@ -125,7 +147,7 @@ export async function startProxy({
       return { status: 403, text: `Blocked by Orbit's sandbox: ${site}${local ? " is on this Mac or its network" : ""}` };
     };
     const name = hostName(host);
-    if (isLocal(name)) return refuse(true);
+    if (isLocal(name, isOutside)) return refuse(true);
     if (!(await allow(site))) return refuse(false);
     if (client.destroyed) return { status: 499, text: "" };
     // Only now: looking a name up already tells its owner something.
@@ -136,7 +158,7 @@ export async function startProxy({
     } catch {
       return { status: 502, text: `Could not find ${site}` };
     }
-    if (addresses.length === 0 || !addresses.every(isPublic)) return refuse(true);
+    if (addresses.length === 0 || !addresses.every(isOutside)) return refuse(true);
     if (client.destroyed) return { status: 499, text: "" };
     const socket = await dial(port, addresses);
     return socket ? { socket, site } : { status: 502, text: `Could not connect to ${site}` };

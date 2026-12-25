@@ -1993,6 +1993,7 @@ impl OrbitApp {
             self.ask_replay = parked.interaction.ask_replay;
             self.dialog_focus_pending = self.dialog.is_some();
             self.approval_focus_pending = self.approval.is_some();
+            self.approval_scroll = gpui::ScrollHandle::new();
             self.approval_highlight = self
                 .approval
                 .as_ref()

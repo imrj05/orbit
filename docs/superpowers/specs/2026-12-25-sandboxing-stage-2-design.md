@@ -89,7 +89,7 @@ again; "once" covers only the command that asked.
 
 **Package caches.** npm, pip and bun get a private cache for the chat, because they
 can simply download again. Cargo and Go keep theirs, so that packages already there
-still work offline; adding to them needs `~/.cargo/registry` or `~/go/pkg` allowed.
+still work offline; adding to Cargo's needs `~/.cargo/registry` allowed.
 The agent is told which.
 
 **Subagents** may use what is saved, and what this chat had allowed when they
@@ -124,6 +124,14 @@ dependencies: Node's own `http` and `net` are enough.
   because it keeps a `.git` in its cache.
 - Node uses its built-in certificates, not the Mac's, whose keychain is shut: with
   `NODE_USE_SYSTEM_CA` it would crash. Company sites with their own may fail.
+- **Programs written in Go, `gh` among them, cannot use HTTPS inside the sandbox** and
+  have to leave it. They check certificates through macOS's `trustd`, which downloads
+  from any address a certificate names. Leaving it open let a command send requests
+  anywhere without a question, so it is closed. pip is told to use its own list.
+- VPNs that answer every name with an address in 198.18.0.0/15, and networks with only
+  IPv6 (NAT64), make every site look local, so all are refused.
+- A router's own public address is not known to be the person's, so an allowed name
+  could lead to it.
 - A question from another extension already on screen counts as Deny.
 
 ## What was tested
@@ -131,9 +139,9 @@ dependencies: Node's own `http` and `net` are enough.
 macOS 27.3, stage 1's rules plus one open port, with a throwaway proxy and home
 folder:
 
-- **Work:** Node, npm, bun, git over HTTPS, Python, pip; Cargo with
-  `~/.cargo/registry` writable, and Go with `~/go/pkg`. `curl` reached four of five
-  sites. `gh` connected; signed-in use was not tried.
+- **Work:** Node, npm, bun, git over HTTPS, pip; Cargo with `~/.cargo/registry`
+  writable. `curl` reached four of five sites. All were tried again after `trustd`
+  was closed; Go and `gh` worked only before.
 - **With the finished guard and pi's own tool:** npm asked, installed and asked again;
   Cargo asked for its folder and two sites, then ran silently; a 2.5-second question
   did not use up a 2-second limit.

@@ -1039,6 +1039,7 @@ fn a_command_leaving_the_sandbox_is_shown_whole(cx: &mut gpui::TestAppContext) {
     let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
     let size = gpui::size(px(1000.), px(720.));
     cx.simulate_resize(size);
+    let mut hidden = px(0.);
     let mut draw = |tool: &str, detail: String| {
         cx.update(|_, cx| {
             app.update(cx, |app, _| {
@@ -1061,6 +1062,8 @@ fn a_command_leaving_the_sandbox_is_shown_whole(cx: &mut gpui::TestAppContext) {
         let composer = cx.debug_bounds("composer-box").expect("composer drawn");
         assert!(bar.contains(&detail.origin) && detail.bottom() <= bar.bottom());
         assert!(detail.right() <= bar.right() && bar.bottom() <= composer.top());
+        // What the scroll thumb is drawn from.
+        hidden = cx.update(|_, cx| app.read(cx).approval_scroll.max_offset().y);
         (bar.size.height, detail.size.height)
     };
     let (plain, one_line) = draw("bash", "x ".repeat(400));
@@ -1072,6 +1075,8 @@ fn a_command_leaving_the_sandbox_is_shown_whole(cx: &mut gpui::TestAppContext) {
     assert!(unbroken >= one_line * 2., "{unbroken:?} {one_line:?}");
     assert!(short < wrapped && wrapped < longest);
     assert!(tall > plain && tall < px(260.), "{tall:?}");
+    draw("sandbox-exit", "word ".repeat(400));
+    assert!(hidden > px(0.), "the thumb shows that there is more");
 }
 
 /// A site's whole name and all four answers have to be seen to choose.

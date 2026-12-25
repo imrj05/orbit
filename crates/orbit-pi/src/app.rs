@@ -754,6 +754,8 @@ pub struct OrbitApp {
     approval: Option<ApprovalRequest>,
     /// Highlighted button in the approval bar (arrow keys + hover move it).
     approval_highlight: usize,
+    /// How far the open question is scrolled, when it is longer than its place.
+    approval_scroll: gpui::ScrollHandle,
     /// Focus handle that carries the `Approval` key context while the bar is
     /// open (focus moves here so ↑/↓/Enter/Escape hit it).
     approval_focus: FocusHandle,
@@ -3177,6 +3179,7 @@ impl OrbitApp {
             dialog_focus_pending: false,
             approval: None,
             approval_highlight: 0,
+            approval_scroll: gpui::ScrollHandle::new(),
             approval_focus: cx.focus_handle(),
             approval_focus_pending: false,
             approval_focus_return: false,

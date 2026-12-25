@@ -67,7 +67,8 @@ test("the setting is off when missing and on when it cannot be read", () => {
 
 test("a folder that holds the home folder is never writable", () => {
   for (const cwd of [home, base, "/"]) {
-    assert.deepEqual(resolveScope(cwd, { home }), { root: null, gitDirs: [], locked: [], submodules: [] }, cwd);
+    const { root, gitDirs, locked, submodules } = resolveScope(cwd, { home });
+    assert.deepEqual({ root, gitDirs, locked, submodules }, { root: null, gitDirs: [], locked: [], submodules: [] }, cwd);
   }
   const project = folder("home", "project");
   assert.equal(resolveScope(project, { home }).root, project);
@@ -150,7 +151,7 @@ test("edits are checked against what a command could write", () => {
   fs.symlinkSync(home, tmp);
   assert.equal(check(path.join(tmp, ".zshrc")), false);
   assert.equal(check(path.join(home, ".orbit-pi/sandbox.json")), false);
-  assert.equal(canWrite({ root: null, gitDirs: [] }, path.join(project, "x"), { tmp, home }), false);
+  assert.equal(canWrite(resolveScope(home, { home }), path.join(project, "x"), { tmp, home }), false);
 });
 
 // ── against macOS ───────────────────────────────────────────────────────
@@ -199,6 +200,14 @@ test("ordinary work runs, in a folder with an awkward name", { skip }, () => {
   refused(repo, "echo x > .git/hooks/pre-commit");
   refused(repo, "mkdir .pi");
   refused(repo, "git config a.b c");
+  for (const name of ["modules/foo", "feat/modules/foo", "worktrees/foo"]) {
+    works(repo, `git checkout -q -b ${name} && git commit -q --allow-empty -m x && git checkout -q - && git branch -qD ${name}`);
+  }
+});
+
+test("no service outside the sandbox can be sent to a site", () => {
+  // trustd downloads whatever address a certificate names, asking nobody.
+  assert.doesNotMatch(buildProfile(resolveScope(home, { home }), { tmp: runTmp, userTemp, home }), /trustd/);
 });
 
 test("commits work where git's data is outside the folder", { skip }, () => {
@@ -375,6 +384,70 @@ test("hooks and config kept in the project stay as they are", { skip }, () => {
   refused(repo, "mv tools old");
   works(repo, "echo x > tools/other/file && git add tools && git commit -qm tools");
   assert.deepEqual(resolveScope(folder("hooked", "tools", "other"), { home }).locked, [], "outside the folder already");
+});
+
+test("a config file git would read later cannot be planted", { skip }, () => {
+  const repo = repository("includes");
+  folder("includes", "tools");
+  fs.writeFileSync(path.join(repo, "tools/inactive"), "[include]\npath = nested\n");
+  fs.symlinkSync("real-target", path.join(repo, "tools/dangling"));
+  git(repo, "config", "include.path", "../.gitconfig.local");
+  git(repo, "config", "--add", "include.path", "../tools/dangling");
+  git(repo, "config", "includeIf.onbranch:Other/**.path", "../tools/inactive");
+  const scope = resolveScope(repo, { home });
+  for (const file of [".gitconfig.local", "tools/inactive", "tools/nested", "tools/real-target", "tools/dangling"]) {
+    refused(repo, `printf '[core]\\nfsmonitor = x\\n' > ${file}`);
+    assert.equal(canWrite(scope, path.join(repo, file), { tmp: runTmp, home }), false, file);
+  }
+  works(repo, "echo x > tools/other");
+});
+
+test("the script Orbit runs for a new worktree stays as it is", { skip }, () => {
+  const repo = repository("setup");
+  folder("setup", ".orbit");
+  folder("setup", "scripts");
+  fs.writeFileSync(path.join(repo, ".orbit/worktree.json"), JSON.stringify({ setup_script: "scripts/new.sh" }));
+  const scope = resolveScope(repo, { home });
+  for (const file of [".orbit/worktree-setup.sh", ".orbit/worktree.json", ".ORBIT/x", "scripts/new.sh"]) {
+    refused(repo, `echo x > ${file}`);
+    assert.equal(canWrite(scope, path.join(repo, file), { tmp: runTmp, home }), false, file);
+  }
+  refused(repo, "mv .orbit old");
+  refused(repo, "mv scripts old");
+  works(repo, "echo x > scripts/other");
+  refused(repository("setup-none"), "mkdir made && mv made .orbit");
+});
+
+test("settings that are links are protected where they lead", { skip }, () => {
+  const house = folder("linked-home");
+  const files = folder("linked-home", "dotfiles", "deep", "orbit");
+  const agent = folder("linked-home", "dotfiles", "agent");
+  const own = folder("linked-home", "dotfiles", "own", "ext");
+  folder("linked-home", ".pi", "agent", "extensions");
+  fs.symlinkSync(files, path.join(house, ".orbit-pi"));
+  fs.symlinkSync(own, path.join(house, ".pi/agent/extensions/ext"));
+  fs.symlinkSync("../../dotfiles/pi.json", path.join(house, ".pi/agent/settings.json"));
+  const dotfiles = path.join(house, "dotfiles");
+  const protectedFiles = ["deep/orbit/sandbox.json", "agent/settings.json", "own/ext/index.js", "pi.json"];
+  const more = { home: house, agentDir: agent };
+  const project = folder("linked-home", "project");
+  const outside = resolveScope(project, more);
+  for (const name of [dotfiles, path.join(dotfiles, "deep"), files, agent, own]) {
+    assert.equal(typeof folderRequest(name, outside, { cwd: project, home: house, tmp: runTmp }).block, "string", name);
+  }
+  const run = (scope, cwd, command, folders = []) => spawnSync("/bin/bash", ["-c",
+    wrapCommand(buildProfile(scope, { tmp: runTmp, userTemp, home: house, folders }), `echo started; ${command}`)], { cwd, encoding: "utf8" });
+  const inside = resolveScope(dotfiles, more);
+  // As the project itself, and as a folder allowed before the link was made.
+  for (const [scope, folders] of [[inside, []], [outside, [dotfiles]]]) {
+    for (const file of protectedFiles) {
+      const { status, stdout } = run(scope, dotfiles, `echo x > ${file}`, folders);
+      assert.ok(stdout.includes("started") && status !== 0, file);
+      assert.equal(canWrite(scope, path.join(dotfiles, file), { tmp: runTmp, home: house, folders }), false, file);
+    }
+    assert.notEqual(run(scope, dotfiles, "mv deep old", folders).status, 0);
+    assert.equal(run(scope, dotfiles, "echo x > zshrc", folders).status, 0);
+  }
 });
 
 test("a terminal of its own, and nobody else's", { skip }, () => {

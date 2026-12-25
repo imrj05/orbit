@@ -246,6 +246,13 @@ test("nothing in the question can hide or reorder what it says", async () => {
   assert.equal(asked[0].title, "[orbit-guard] sandbox-exit\techo a\\u{202e}b\\u{200b}c\\u{1b}[2Jd\\u{2028}e — r\\u{202e}");
 });
 
+test("nothing after blank space can be missed", async () => {
+  const { call } = await session();
+  const blank = ["\u00A0", "\u2003", "\u3000", " "].map((char) => char.repeat(200)).join("");
+  await call("bash", { command: `git status${blank}; x\u2800\u3164\u115F\u1160\uFFA0\u034F`, unsandboxed: true, reason: "r" });
+  assert.equal(asked[0].title, "[orbit-guard] sandbox-exit\tgit status ; x\\u{2800}\\u{3164}\\u{115f}\\u{1160}\\u{ffa0}\\u{34f} — r");
+});
+
 test("a write is checked again as it happens", async () => {
   const { call, registered } = await session();
   const rc = path.join(home, ".zshrc");
@@ -465,6 +472,7 @@ test("each confined command has a proxy of its own while it runs", async () => {
       assert.ok(entry.env[name].startsWith(entry.env.TMPDIR), name);
     }
     assert.equal(entry.env.NODE_USE_ENV_PROXY, "1");
+    assert.equal(entry.env.PIP_USE_DEPRECATED, "legacy-certs");
     assert.equal(proxies[at].open, false, "closed with its command");
   }
   work = async () => { throw new Error("exit"); };

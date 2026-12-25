@@ -49,11 +49,11 @@ A few properties are **by design** and are not vulnerabilities on their own:
   folder, unless the user approves one command. They reach the network only
   through a proxy on this Mac that asks about each new site, and write other
   folders only once the user allows them; an answer lasts for the command, the
-  chat, or until removed in Settings. This Mac and private addresses cannot be
-  allowed. An allowed site can receive anything the command can read, and the
+  chat, or until removed in Settings. This Mac and the networks it is in cannot
+  be allowed. An allowed site can receive anything the command can read, and the
   proxy believes the name a program gives, so a service that hosts many sites can
   be told another inside the encryption. Git hooks, git
-  config and `.pi` stay read-only. By design it does **not** cover pi itself, MCP
+  config, `.pi`, `.orbit` and Orbit's and pi's own settings stay read-only. By design it does **not** cover pi itself, MCP
   servers, other extensions' tools, `!` commands or the Terminal panel; commands
   can read any file the user can, and change files other programs keep under
   names made up by `mktemp` in the shared temporary folder; and code the agent writes is unconfined when

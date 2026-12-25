@@ -6100,18 +6100,30 @@ impl OrbitApp {
             .when(whole, |bar| {
                 bar.child(
                     div()
-                        .id(ElementId::Name(
-                            format!("approval-whole-{}", request.id).into(),
-                        ))
-                        .debug_selector(|| "approval-detail".to_string())
+                        .relative()
                         .w_full()
-                        .max_h(px(WHOLE_H))
                         .mb(DynamicSpacing::Base12.px(&theme))
-                        .overflow_y_scroll()
-                        .font_family(theme::code_font_family())
-                        .text_size(theme.code_px(12.))
-                        .text_color(theme.text_primary)
-                        .child(detail),
+                        .child(
+                            div()
+                                .id(ElementId::Name(
+                                    format!("approval-whole-{}", request.id).into(),
+                                ))
+                                .debug_selector(|| "approval-detail".to_string())
+                                .w_full()
+                                .max_h(px(WHOLE_H))
+                                .pr(DynamicSpacing::Base12.px(&theme))
+                                .overflow_y_scroll()
+                                .track_scroll(&self.approval_scroll)
+                                .font_family(theme::code_font_family())
+                                .text_size(theme.code_px(12.))
+                                .text_color(theme.text_primary)
+                                .child(detail),
+                        )
+                        // Shows that there is more to read before answering.
+                        .child(crate::ui::confirm::target_scroll_indicator(
+                            self.approval_scroll.clone(),
+                            &theme,
+                        )),
                 )
             })
             .children(footer);

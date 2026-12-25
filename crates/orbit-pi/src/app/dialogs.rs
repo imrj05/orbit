@@ -288,6 +288,7 @@ impl OrbitApp {
             return;
         }
         self.approval_highlight = request.first_highlight();
+        self.approval_scroll = gpui::ScrollHandle::new();
         self.approval = Some(request);
         self.approval_focus_pending = true;
         cx.notify();

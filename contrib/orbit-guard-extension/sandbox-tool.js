@@ -78,7 +78,7 @@ function darwinTemp() {
 
 function guideline(root) {
   const where = root === null ? "$TMPDIR" : "the project and $TMPDIR";
-  return `Commands run in a sandbox: they can write only to ${where}, and the user is asked when one connects to a new site. Local servers and private addresses cannot be reached. Git hooks, git config and .pi are read-only. To write another folder, name it in write with a short reason; the user is asked. Cargo needs ~/.cargo/registry to download, Go needs ~/go/pkg. If a command still fails because of this, run it again with unsandboxed: true and a short reason; the user is asked. Do not work around it.`;
+  return `Commands run in a sandbox: they can write only to ${where}, and the user is asked when one connects to a new site. Local servers and private addresses cannot be reached. Git hooks, git config, .pi and .orbit are read-only. To write another folder, name it in write with a short reason; the user is asked. Cargo needs ~/.cargo/registry to download. Programs written in Go, such as go and gh, cannot check certificates here, so they need unsandboxed to use the network. If a command still fails because of this, run it again with unsandboxed: true and a short reason; the user is asked. Do not work around it.`;
 }
 
 /**
@@ -88,8 +88,9 @@ function guideline(root) {
 function oneLine(text) {
   return text.trim()
     .replace(/\r?\n|\r/g, "⏎")
-    .replace(/[\t\v\f ]+/g, " ")
-    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) => `\\u{${char.codePointAt(0).toString(16)}}`);
+    .replace(/[\t\v\f\p{Zs}]+/gu, " ")
+    // The last two show nothing, or a blank as wide as a letter.
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/gu, (char) => `\\u{${char.codePointAt(0).toString(16)}}`);
 }
 
 /**
@@ -132,6 +133,8 @@ function commandEnv(env, tmp, port) {
     GOCACHE: path.join(tmp, "go-build"),
     npm_config_cache: path.join(tmp, "npm"),
     PIP_CACHE_DIR: path.join(tmp, "pip"),
+    // pip asks macOS about certificates, which cannot be reached; this is its own list.
+    PIP_USE_DEPRECATED: "legacy-certs",
     BUN_INSTALL_CACHE_DIR: path.join(tmp, "bun"),
     BUN_TMPDIR: tmp,
   };
@@ -194,7 +197,7 @@ export function createSandbox(pi, {
   function start(ctx) {
     if (!supported) return undefined;
     cwd = ctx.cwd;
-    scope = resolveScope(cwd, { home, parentRoot });
+    scope = resolveScope(cwd, { home, parentRoot, agentDir: process.env.PI_CODING_AGENT_DIR });
     // Subagents get this process's environment.
     process.env.ORBIT_SANDBOX_ROOT = scope.root ?? NO_ROOT;
     const hand = (text) => { process.env.ORBIT_SANDBOX_ALLOW = text; };
@@ -216,7 +219,7 @@ export function createSandbox(pi, {
         registerEdits(sdk);
         registered = true;
       }
-      broken = !(await probe(buildProfile(scope, { tmp, userTemp, home })));
+      broken = !(await probe(buildProfile(scope, { tmp, userTemp })));
     } catch {
       broken = true;
     }
@@ -252,7 +255,7 @@ export function createSandbox(pi, {
     const { open, mkdir, readFile, access } = fs.promises;
     const check = (file, ok) => {
       const target = resolved(file);
-      if (target === null || !(ok(target) || canWrite(scope, target, { tmp, home, folders: folders() }))) {
+      if (target === null || !(ok(target) || canWrite(scope, target, { tmp, folders: folders() }))) {
         throw new Error("Blocked: this file is outside the sandbox, or changed place after it was checked.");
       }
       return target;
@@ -302,7 +305,7 @@ export function createSandbox(pi, {
     }
     try {
       const port = way?.port ?? null;
-      const profile = buildProfile(scope, { tmp, userTemp, home, port, folders: folders(once) });
+      const profile = buildProfile(scope, { tmp, userTemp, port, folders: folders(once) });
       return await run(wrapCommand(profile, command), dir, {
         ...options,
         onData,
@@ -375,7 +378,7 @@ export function createSandbox(pi, {
     for (const text of write) {
       const { path: folder, block } = folderRequest(text, scope, { cwd, home, tmp });
       if (block) return { block: `Blocked: ${oneLine(String(text)).slice(0, MAX_REASON)} ${block}.` };
-      if (folder && !canWrite(scope, folder, { tmp, home, folders: folders() })) wanted.add(folder);
+      if (folder && !canWrite(scope, folder, { tmp, folders: folders() })) wanted.add(folder);
     }
     if (wanted.size === 0) return null;
     if (typeof reason !== "string" || !reason.trim()) return { block: 'Blocked: say in "reason" why this has to write there.' };
@@ -408,7 +411,7 @@ export function createSandbox(pi, {
     const file = [input.path, input.file_path, input.filename].find((value) => typeof value === "string" && value !== "");
     if (file === undefined) return null;
     const target = editTarget(file, cwd, home);
-    if (target !== null && canWrite(scope, target, { tmp, home, folders: folders() })) {
+    if (target !== null && canWrite(scope, target, { tmp, folders: folders() })) {
       // pi's edit also tries other spellings of a name it cannot find, and one
       // of those could be a link out of the project.
       if (tool !== "edit" || fs.existsSync(target)) return null;
