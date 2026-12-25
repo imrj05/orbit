@@ -66,6 +66,7 @@ impl OrbitApp {
     fn tick_once(&mut self, cx: &mut Context<Self>) -> bool {
         // The sidebar Git button's GitHub half: due checks and seen marks.
         self.tick_git_activity(cx);
+        self.tick_auto_fix(cx);
         // Let a lapsed status message disappear from the status bar.
         if self
             .status_at
@@ -858,6 +859,7 @@ impl OrbitApp {
             parked.execution.apply_event(&event);
             parked.queue_images.observe(&event);
             if own_prompt && !parked.execution.status().is_in_progress() {
+                parked.busy = false;
                 parked.transcript.abandon_reply();
                 parked.turns.finish();
                 parked.transcript.set_review_turn_open(false);

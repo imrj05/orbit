@@ -26,6 +26,15 @@ the Markdown you open (below):
   GitHub through your signed-in `gh` about the current branch's pull request,
   at most once a minute. With the GitHub check above turned off, it asks only
   when you open the panel or press Retry.
+* **Auto-fix** — after you push a branch, Orbit asks GitHub through your
+  signed-in `gh` whether it has an open pull request, up to ten times, a minute
+  apart, to offer Auto-fix. Turn that off in Settings → Privacy → GitHub; it is
+  also off with the check for new issues and pull requests. For each pull
+  request you turn Auto-fix on for, Orbit then asks for its checks, reviews and
+  merge state every 1 to 5 minutes while the app is open, whether a commenter
+  can push to the repository, and the logs of failed checks. Those logs and
+  comments go into the chat, and so to your model provider. Which pull requests
+  you turned on or declined is kept in `~/.orbit-pi/auto-fix.json`.
 * **Starring Orbit** — the first time Settings → About opens in a launch, Orbit
   asks GitHub through your signed-in `gh` whether you have starred its
   repository; it stars or unstars only when you click the button.

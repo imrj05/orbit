@@ -142,7 +142,7 @@ impl OrbitApp {
                 .children(action.map(|action| self.pull_button(action, theme, cx)))
                 .into_any_element()
         };
-        let row = match view {
+        let row = match &view {
             BranchPullView::Hidden => return None,
             BranchPullView::Loading => line(tr!("git_panel.loading"), None, None),
             BranchPullView::Missing => line(
@@ -167,7 +167,16 @@ impl OrbitApp {
             ),
             BranchPullView::Found(pull) => self.pull_row(pull, theme, cx),
         };
-        Some(div().debug_selector(|| "sess-pull".into()).child(row))
+        let auto_fix = match view {
+            BranchPullView::Found(pull) => self.auto_fix_row(pull, theme, cx),
+            _ => None,
+        };
+        Some(
+            div()
+                .debug_selector(|| "sess-pull".into())
+                .child(row)
+                .children(auto_fix),
+        )
     }
 
     /// The pull request on two lines: its title, then its number, size and how

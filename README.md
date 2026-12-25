@@ -169,6 +169,7 @@ Settings → **Git Accounts** inspects local Git author settings, generic and ho
 - An **Agent** menu on issues and pull requests: work on an issue on a new linked branch (its PR then says `Closes #N`), fix it on the current branch, review or summarize a PR, or address its unresolved review comments
 - **For me** filters (review requested, assigned, created, mentioning me), **Assign me**, and **Request review…**
 - A pull request's changed files expand into an inline diff, with a comment button on each line that posts to GitHub
+- **Auto-fix pull requests**: after a push Orbit offers to watch the branch's pull request, and has the chat's agent fix failed checks, review comments and merge conflicts and push. It pauses after three tries and never merges or force-pushes. Off until you turn it on for a pull request (with `gh`)
 - An **Actions** tab with recent workflow runs (re-run failed, cancel), **Create release…** with generated notes, **Fork and push** when you can't push, **Copy GitHub link** from History and the file viewer, and review requests on the sidebar Git button
 - The clone dialog lists your GitHub repositories as you type, and picking one fills in the URL and folder
 - **Publish to GitHub** from the Git page's commit bar when a repository has commits but no remote: name it (prefilled from the folder), keep it private or make it public, and `gh repo create` adds it as `origin` and pushes the branch. **New pull request** pushes an unpublished branch first

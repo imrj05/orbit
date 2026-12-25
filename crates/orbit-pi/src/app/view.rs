@@ -2269,6 +2269,7 @@ impl Render for OrbitApp {
             // starting, waiting or finishing, and each toast.
             .child(announcer("chat-status", chat_status))
             .child(announcer("toast-status", toast_status))
+            .child(announcer("auto-fix-status", self.auto_fix_offer_spoken()))
             // Never matched by name: a key with a context rule (`!Terminal`)
             // needs some context to be tested against.
             .key_context("Workbench")
@@ -6057,6 +6058,7 @@ impl OrbitApp {
             // nearest the composer below it.
             #[cfg(target_os = "macos")]
             self.computer_live_band(cx),
+            self.auto_fix_card(cx),
             self.run_status_strip(cx),
             self.shell_strip(cx),
             self.queue_bar(cx),

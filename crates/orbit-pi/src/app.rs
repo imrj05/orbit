@@ -689,6 +689,8 @@ pub struct OrbitApp {
     git_activity: crate::git_activity::Activity,
     /// The GitHub-check switch and what the user has seen, per repository.
     git_activity_store: crate::git_activity::Store,
+    /// Auto-fix for pull requests (`auto_fix_ui`).
+    auto_fix: auto_fix_ui::AutoFix,
     /// When the last GitHub check started; `None` before the first.
     github_checked_at: Option<Instant>,
     /// Whether a GitHub check is running (one at a time).
@@ -3139,6 +3141,7 @@ impl OrbitApp {
             branch_fetch: 0,
             git_activity: crate::git_activity::Activity::default(),
             git_activity_store: crate::git_activity::Store::load(),
+            auto_fix: auto_fix_ui::AutoFix::load(),
             github_checked_at: None,
             github_checking: false,
             github_checked_for: None,
@@ -4221,13 +4224,16 @@ impl OrbitApp {
         };
         let row_cwd = cwd.clone();
         cx.spawn(async move |this, cx| {
-            let (branch, (changes, (additions, deletions))) = cx
+            let (branch, push, (changes, (additions, deletions))) = cx
                 .background_executor()
                 .spawn(async move {
                     let branch = crate::git::current_branch(&cwd).map(|name| BranchStatus {
                         name,
                         ahead_behind: crate::git::ahead_behind(&cwd),
                     });
+                    let push = branch
+                        .as_ref()
+                        .and_then(|branch| crate::git::last_push(&cwd, &branch.name));
                     // One porcelain line per changed path, staged or not: the
                     // Git button's local-changes count. Not a repository (or
                     // no git) reads as nothing changed.
@@ -4238,7 +4244,7 @@ impl OrbitApp {
                             removed + row.staged_deletions + row.unstaged_deletions,
                         )
                     });
-                    (branch, (rows.len(), lines))
+                    (branch, push, (rows.len(), lines))
                 })
                 .await;
             let line = branch.as_ref().map(|branch| BranchLine {
@@ -4246,6 +4252,9 @@ impl OrbitApp {
                 ahead_behind: branch.ahead_behind,
             });
             let _ = this.update(cx, |app, cx| {
+                if let (Some(line), Some(push)) = (&line, push) {
+                    app.note_push(row_cwd.clone(), line.name.clone(), push);
+                }
                 // The sidebar's metadata line shows the same fact for this
                 // workspace, so one fetch feeds both. It is not gated on the
                 // status bar's generation: a superseded read still told us
@@ -5538,6 +5547,7 @@ mod annotations;
 mod attention;
 mod ask;
 mod auth_prompt;
+mod auto_fix_ui;
 mod bug_report_ui;
 mod composer_ops;
 #[cfg(target_os = "macos")]
@@ -5614,6 +5624,8 @@ mod worktrees;
 
 #[cfg(test)]
 mod annotation_tests;
+#[cfg(all(test, unix))]
+mod auto_fix_tests;
 #[cfg(test)]
 mod attachment_tray_tests;
 #[cfg(test)]

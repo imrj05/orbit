@@ -16,6 +16,8 @@ use std::process::Command;
 
 use serde::{Deserialize, Deserializer};
 
+use crate::auto_fix::{Author, Said, Thread};
+
 /// Environment override for the `gh` binary, mirroring `PI_BIN`.
 pub const GH_BIN_ENV: &str = "GH_BIN";
 
@@ -2106,6 +2108,109 @@ pub fn parse_review_thread_page(raw: &str) -> Result<(Vec<ReviewThread>, Option<
     Ok((threads, next))
 }
 
+const FEEDBACK_QUERY: &str = "query($url:URI!,$after:String){resource(url:$url){... on PullRequest{reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved path line originalLine comments(last:30){nodes{id author{__typename login} authorAssociation viewerDidAuthor body}}}} latestOpinionatedReviews(first:50,writersOnly:true){nodes{id state author{__typename login} viewerDidAuthor body}}}}}";
+
+/// What Auto-fix may act on in the pull request at `url`: its unresolved
+/// review threads, and the text of reviews that still ask for changes, with
+/// who wrote each. `may_write` says whether a login can push there.
+pub fn review_feedback(
+    url: &str,
+    mut may_write: impl FnMut(&str) -> bool,
+) -> Result<Vec<Thread>, String> {
+    let query = format!("query={FEEDBACK_QUERY}");
+    let url = format!("url={url}");
+    let mut threads = Vec::new();
+    let mut after: Option<String> = None;
+    for page in 0..MAX_REVIEW_THREAD_PAGES {
+        let after_field = after.as_ref().map(|cursor| format!("after={cursor}"));
+        let mut args = vec!["api", "graphql", "-f", &query, "-f", &url];
+        if let Some(field) = after_field.as_deref() {
+            args.extend(["-f", field]);
+        }
+        let raw = run(&std::env::temp_dir(), &args)?;
+        // Every page repeats the reviews.
+        let (found, next) = parse_feedback_page(&raw, page == 0, &mut may_write)?;
+        threads.extend(found);
+        match next {
+            Some(cursor) => after = Some(cursor),
+            None => return Ok(threads),
+        }
+    }
+    Err(tr!("git_panel.review_threads_truncated"))
+}
+
+fn parse_feedback_page(
+    raw: &str,
+    reviews: bool,
+    may_write: &mut impl FnMut(&str) -> bool,
+) -> Result<(Vec<Thread>, Option<String>), String> {
+    let value: serde_json::Value = parse_json(raw)?;
+    let pull = &value["data"]["resource"];
+    let list = |value: &serde_json::Value| value["nodes"].as_array().cloned().unwrap_or_default();
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
+    let mut said = |node: &serde_json::Value, writer: bool| {
+        let login = node["author"]["login"].as_str().unwrap_or("ghost");
+        let trusted = matches!(
+            node["authorAssociation"].as_str(),
+            Some("OWNER" | "MEMBER" | "COLLABORATOR")
+        );
+        Said {
+            id: text(&node["id"]),
+            author: if node["viewerDidAuthor"] == true {
+                Author::Me
+            } else if node["author"]["__typename"] == "Bot" {
+                Author::Bot
+            // A member of the organization may still only read this repository.
+            } else if writer || trusted && may_write(login) {
+                Author::Writer
+            } else {
+                Author::Other
+            },
+            login: login.to_string(),
+            body: text(&node["body"]),
+        }
+    };
+    let mut threads: Vec<Thread> = list(&pull["reviewThreads"])
+        .iter()
+        .filter(|node| node["isResolved"] != true)
+        .map(|node| {
+            let path = text(&node["path"]);
+            Thread {
+                place: match node["line"].as_u64().or_else(|| node["originalLine"].as_u64()) {
+                    Some(line) => format!("{path}:{line}"),
+                    None => path,
+                },
+                comments: list(&node["comments"]).iter().map(|node| said(node, false)).collect(),
+            }
+        })
+        .collect();
+    if reviews {
+        for review in list(&pull["latestOpinionatedReviews"]) {
+            let asks = review["state"] == "CHANGES_REQUESTED";
+            if asks && review["body"].as_str().is_some_and(|body| !body.trim().is_empty()) {
+                // The query only returns reviews by people who can write.
+                threads.push(Thread { place: String::new(), comments: vec![said(&review, true)] });
+            }
+        }
+    }
+    let info = &pull["reviewThreads"]["pageInfo"];
+    let next = info["endCursor"].as_str().filter(|_| info["hasNextPage"] == true);
+    Ok((threads, next.map(str::to_string)))
+}
+
+/// Whether `login` can push to the repository. Not known counts as no.
+pub fn can_write(owner: &str, name: &str, login: &str) -> bool {
+    let endpoint = format!("repos/{owner}/{name}/collaborators/{login}/permission");
+    run(&std::env::temp_dir(), &["api", &endpoint, "--jq", ".permission"])
+        .is_ok_and(|permission| matches!(permission.as_str(), "admin" | "write"))
+}
+
+/// The pull request at `url`, with the commit its checks belong to.
+pub fn pull_at(url: &str) -> Result<GhPull, String> {
+    let fields = format!("headRefOid,{PR_LIST_FIELDS}");
+    parse_json(&run(&std::env::temp_dir(), &["pr", "view", url, "--json", &fields])?)
+}
+
 // ── GitHub Actions runs ─────────────────────────────────────────────────
 
 /// One workflow run.
@@ -2817,6 +2922,60 @@ mod tests {
         assert!(names("https://github.com/me/orbit", 5).is_empty());
         assert!(names("git@github.com:me/orbit.git", 5).is_empty());
         assert_eq!(repos[2].name(), "Orbit-site");
+    }
+
+    #[test]
+    fn feedback_says_who_wrote_each_comment() {
+        use crate::auto_fix::Author::*;
+        let comment = |id: &str, kind: &str, login: &str, role: &str, me: bool| {
+            serde_json::json!({
+                "id": id, "author": {"__typename": kind, "login": login},
+                "authorAssociation": role, "viewerDidAuthor": me, "body": "b",
+            })
+        };
+        let review = |state: &str, body: &str| {
+            serde_json::json!({
+                "id": "r", "state": state, "viewerDidAuthor": false, "body": body,
+                "author": {"__typename": "User", "login": "ann"},
+            })
+        };
+        let raw = serde_json::json!({"data": {"resource": {
+            "reviewThreads": {
+                "pageInfo": {"hasNextPage": true, "endCursor": "next"},
+                "nodes": [
+                    {"isResolved": true, "path": "a.rs", "line": 1, "comments": {"nodes": [
+                        comment("0", "User", "ann", "MEMBER", false)]}},
+                    {"isResolved": false, "path": "b.rs", "line": null, "originalLine": 4,
+                     "comments": {"nodes": [
+                        comment("1", "User", "ann", "MEMBER", false),
+                        comment("2", "User", "reader", "MEMBER", false),
+                        comment("3", "User", "stranger", "NONE", false),
+                        comment("4", "Bot", "greptile-apps", "NONE", false),
+                        comment("5", "User", "me", "OWNER", true),
+                        {"id": "6", "author": null, "authorAssociation": "NONE", "body": "b"}]}},
+                ],
+            },
+            "latestOpinionatedReviews": {"nodes": [
+                review("CHANGES_REQUESTED", "Split this"),
+                review("CHANGES_REQUESTED", " "),
+                review("APPROVED", "Nice")]},
+        }}})
+        .to_string();
+        let mut asked = Vec::new();
+        let mut may_write = |login: &str| {
+            asked.push(login.to_string());
+            login == "ann"
+        };
+        let (threads, next) = super::parse_feedback_page(&raw, true, &mut may_write).unwrap();
+        assert_eq!(next.as_deref(), Some("next"));
+        assert_eq!(threads.len(), 2, "one thread is open, one review asks for something");
+        assert_eq!(threads[0].place, "b.rs:4");
+        let authors: Vec<_> = threads[0].comments.iter().map(|said| said.author).collect();
+        assert_eq!(authors, [Writer, Other, Other, Bot, Me, Other]);
+        assert_eq!((threads[1].place.as_str(), threads[1].comments[0].author), ("", Writer));
+        let (again, _) = super::parse_feedback_page(&raw, false, &mut may_write).unwrap();
+        assert_eq!(again.len(), 1, "the next page does not repeat the reviews");
+        assert_eq!(asked, ["ann", "reader", "ann", "reader"], "strangers are not looked up");
     }
 
     #[test]
