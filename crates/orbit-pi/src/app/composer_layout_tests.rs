@@ -1074,6 +1074,99 @@ fn a_command_leaving_the_sandbox_is_shown_whole(cx: &mut gpui::TestAppContext) {
     assert!(tall > plain && tall < px(260.), "{tall:?}");
 }
 
+/// A site's whole name and all four answers have to be seen to choose.
+#[gpui::test]
+fn a_site_question_fits_the_smallest_window(cx: &mut gpui::TestAppContext) {
+    use crate::theme::{Theme, ThemeId};
+
+    cx.update(|cx| {
+        let mut theme = Theme::for_id(ThemeId::Orbit);
+        theme.ui.motion = crate::theme::MotionPreference::Reduced;
+        cx.set_global(theme);
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
+    let size = gpui::size(px(720.), px(640.));
+    cx.simulate_resize(size);
+    let mut heights = Vec::new();
+    for site in ["a.com".to_string(), format!("{}.example.com", "x".repeat(60)), "y".repeat(250)] {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                for dependency in &mut app.deps {
+                    dependency.installed = true;
+                }
+                app.setup_open = false;
+                app.layout_restored = true;
+                app.approval = None;
+                app.open_approval(
+                    crate::dialog::ApprovalRequest {
+                        id: "fixture".into(),
+                        tool: "sandbox-site".into(),
+                        detail: format!("{site} — npm install"),
+                        options: ["Allow once", "Allow for this chat", "Always allow", "Deny"]
+                            .map(String::from)
+                            .to_vec(),
+                    },
+                    cx,
+                );
+                assert_eq!(app.approval_highlight, 3, "a stray Enter denies");
+            });
+        });
+        let _ = cx.draw(point(px(0.), px(0.)), size, |_, _| app.clone().into_element());
+        let bar = cx.debug_bounds("approval-bar").expect("bar");
+        let composer = cx.debug_bounds("composer-box").expect("composer");
+        assert!(bar.top() >= px(0.) && bar.bottom() <= composer.top());
+        for part in [
+            "approval-heading",
+            "approval-detail",
+            "approval-warning",
+            "approval-option-0",
+            "approval-option-1",
+            "approval-option-2",
+            "approval-option-3",
+        ] {
+            let bounds = cx.debug_bounds(part).expect(part);
+            assert!(bounds.left() >= bar.left() && bounds.right() <= bar.right(), "{part} {bounds:?} {bar:?}");
+            assert!(bounds.top() >= bar.top() && bounds.bottom() <= bar.bottom(), "{part} {bounds:?} {bar:?}");
+        }
+        heights.push(cx.debug_bounds("approval-heading").unwrap().size.height);
+    }
+    assert!(heights[0] < heights[2], "a long name wraps instead of hiding: {heights:?}");
+}
+
+/// The guard takes a question back when its command is over.
+#[gpui::test]
+fn a_question_taken_back_closes_and_returns_the_keyboard(cx: &mut gpui::TestAppContext) {
+    use crate::theme::{Theme, ThemeId};
+
+    cx.update(|cx| cx.set_global(Theme::for_id(ThemeId::Orbit)));
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
+    let size = gpui::size(px(1000.), px(720.));
+    cx.simulate_resize(size);
+    let title = "[orbit-guard] sandbox-site\ta.com — curl a.com";
+    let mut say = |method: &str, value: serde_json::Value| {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                for dependency in &mut app.deps {
+                    dependency.installed = true;
+                }
+                app.setup_open = false;
+                app.layout_restored = true;
+                app.handle_extension_ui_request("q".into(), method, &value, cx);
+            });
+        });
+        let _ = cx.draw(point(px(0.), px(0.)), size, |_, _| app.clone().into_element());
+        cx.update(|window, cx| {
+            let app = app.read(cx);
+            (app.approval.is_some(), app.approval_focus.is_focused(window))
+        })
+    };
+    let key = crate::dialog::WITHDRAWN_KEY;
+    assert_eq!(say("select", serde_json::json!({"title": title, "options": ["Allow once", "Deny"]})), (true, true));
+    let other = title.replace("a.com", "b.com");
+    assert_eq!(say("setStatus", serde_json::json!({"statusKey": key, "statusText": other})), (true, true));
+    assert_eq!(say("setStatus", serde_json::json!({"statusKey": key, "statusText": title})), (false, false));
+}
+
 /// The composer card with an OpenAI model on it, drawn at `width`.
 fn fast_mode_composer<'a>(
     cx: &'a mut gpui::TestAppContext,

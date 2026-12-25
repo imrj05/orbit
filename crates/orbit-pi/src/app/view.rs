@@ -818,6 +818,12 @@ impl Render for OrbitApp {
                 None => window.focus(&self.input.read(cx).focus_handle(cx), cx),
             }
         }
+        if std::mem::take(&mut self.approval_focus_return) {
+            let opener = self.approval_return_focus.take();
+            if self.approval_focus.is_focused(window) {
+                self.return_focus(opener, window, cx);
+            }
+        }
         // The inline approval bar owns the keyboard the same way.
         if self.approval_focus_pending {
             self.approval_focus_pending = false;
@@ -5926,6 +5932,8 @@ impl OrbitApp {
         const BAR_H: f32 = 48.;
         /// The most a whole command takes under that row before it scrolls.
         const WHOLE_H: f32 = 160.;
+        /// Room to reveal the warning and the wrapped answers in.
+        const LASTING_H: f32 = 240.;
 
         let request = self.approval.as_ref()?;
         let theme = *theme::get(cx);
@@ -5941,7 +5949,10 @@ impl OrbitApp {
             } else {
                 tr!("approval.allow_tool", tool = request.tool)
             };
-        let detail = request.detail.clone();
+        let detail = request.shown_detail().to_owned();
+        // These have four answers and a warning, which take rows of their own.
+        let warning = request.lasting_warning();
+        let lasting = warning.is_some();
         // What would leave the sandbox is approved by reading it, so nothing of
         // it may hide behind an ellipsis.
         let whole = request.sandbox_heading().is_some() && !detail.trim().is_empty();
@@ -5949,11 +5960,16 @@ impl OrbitApp {
         let mut buttons = div()
             .flex()
             .items_center()
+            .when(lasting, |row| row.flex_wrap().justify_end())
             .gap(DynamicSpacing::Base06.px(&theme));
         for (ix, option) in request.options.iter().enumerate() {
             let highlighted = ix == self.approval_highlight;
             let is_deny = option.eq_ignore_ascii_case("deny");
-            let is_primary = !is_deny && !option.to_ascii_lowercase().contains("always");
+            let is_primary = if lasting {
+                ix == 0
+            } else {
+                !is_deny && !option.to_ascii_lowercase().contains("always")
+            };
             let id = ElementId::NamedInteger("approval-option".into(), ix as u64);
             let variant = if is_primary {
                 ButtonVariant::Primary
@@ -5973,6 +5989,7 @@ impl OrbitApp {
             // would make wears the focus line itself, clear of every face.
             buttons = buttons.child(
                 div()
+                    .debug_selector(move || format!("approval-option-{ix}"))
                     .p(px(2.))
                     .rounded(button::RADIUS.px(&theme) + px(3.))
                     .border_1()
@@ -5987,7 +6004,11 @@ impl OrbitApp {
 
         let row = div()
             .w_full()
-            .h(px(BAR_H))
+            // A site's name may be long, and has to be read whole.
+            .map(|row| match lasting {
+                true => row.min_h(px(BAR_H)).py(DynamicSpacing::Base08.px(&theme)),
+                false => row.h(px(BAR_H)),
+            })
             .flex_none()
             .flex()
             .items_center()
@@ -6011,9 +6032,11 @@ impl OrbitApp {
                     .gap(DynamicSpacing::Base12.px(&theme))
                     .child(
                         div()
-                            .flex_none()
-                            .max_w_full()
-                            .truncate()
+                            .debug_selector(|| "approval-heading".to_string())
+                            .map(|line| match lasting {
+                                true => line.flex_1().min_w_0(),
+                                false => line.flex_none().max_w_full().truncate(),
+                            })
                             .text_size(TextSize::Default.px(&theme))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_primary)
@@ -6034,8 +6057,30 @@ impl OrbitApp {
                                 .child(detail),
                         )
                     }),
-            )
-            .child(buttons);
+            );
+        let (row, footer) = match warning {
+            None => (row.child(buttons), None),
+            Some(warning) => (
+                row,
+                Some(
+                    div()
+                        .w_full()
+                        .flex_none()
+                        .pb(DynamicSpacing::Base12.px(&theme))
+                        .flex()
+                        .flex_col()
+                        .gap(DynamicSpacing::Base08.px(&theme))
+                        .child(
+                            div()
+                                .debug_selector(|| "approval-warning".to_string())
+                                .text_size(TextSize::Small.px(&theme))
+                                .text_color(theme.text_secondary)
+                                .child(warning),
+                        )
+                        .child(buttons),
+                ),
+            ),
+        };
 
         let bar = div()
             .id("approval-bar")
@@ -6068,8 +6113,11 @@ impl OrbitApp {
                         .text_color(theme.text_primary)
                         .child(detail),
                 )
-            });
-        let full_h = if whole {
+            })
+            .children(footer);
+        let full_h = if lasting {
+            BAR_H + WHOLE_H + LASTING_H
+        } else if whole {
             BAR_H + WHOLE_H + f32::from(DynamicSpacing::Base12.px(&theme))
         } else {
             BAR_H

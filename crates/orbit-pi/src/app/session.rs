@@ -1993,7 +1993,10 @@ impl OrbitApp {
             self.ask_replay = parked.interaction.ask_replay;
             self.dialog_focus_pending = self.dialog.is_some();
             self.approval_focus_pending = self.approval.is_some();
-            self.approval_highlight = 0;
+            self.approval_highlight = self
+                .approval
+                .as_ref()
+                .map_or(0, |request| request.first_highlight());
             self.ask_focus_pending = self.ask.is_some();
             // Requests received while parked have no UI entity yet. Reopen
             // the saved request only when there is no existing surface.

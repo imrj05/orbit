@@ -550,6 +550,37 @@ fn the_sandbox_switch_is_saved_and_named_wherever_the_mode_is(cx: &mut gpui::Tes
             });
             assert!(!app.session_sandboxed(), "a host has none yet");
             app.remote = None;
+            app.refresh_sandbox_saved(cx);
+        });
+    });
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
+    };
+    draw(cx);
+    assert!(cx.debug_bounds("sandbox-saved-none").is_some());
+    let file = crate::platform::home_dir().join(".orbit-pi/sandbox-allow.json");
+    std::fs::write(&file, r#"{"sites":["a.com"],"folders":["/x/y"]}"#).unwrap();
+    cx.update(|_, cx| app.update(cx, |app, cx| app.refresh_permissions(cx)));
+    draw(cx);
+    assert!(cx.debug_bounds("sandbox-saved-none").is_none());
+    assert!(cx.debug_bounds("sandbox-saved-1").is_some());
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            assert_eq!(crate::access::remembered_approvals(), ["a.com", "/x/y"], "Privacy counts them");
+            app.forget_sandbox_saved(crate::sandbox::SavedKind::Site, "a.com", cx);
+            assert_eq!(app.sandbox_saved.len(), 1);
+            assert!(crate::sandbox::saved().sites.is_empty());
+            app.clear_remembered_approvals(cx);
+            assert_eq!(crate::sandbox::saved(), crate::sandbox::Saved::default());
+        });
+    });
+    std::fs::write(&file, "{broken").unwrap();
+    cx.update(|_, cx| app.update(cx, |app, cx| app.refresh_permissions(cx)));
+    draw(cx);
+    assert!(cx.debug_bounds("sandbox-saved-damaged").is_some());
+    std::fs::remove_file(&file).unwrap();
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
             app.set_sandbox(false, cx);
             assert!(!crate::sandbox::enabled());
             assert!(!app.session_sandboxed());

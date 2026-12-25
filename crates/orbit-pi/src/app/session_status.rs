@@ -232,6 +232,18 @@ impl SessionExecution {
             {
                 self.sandbox_failed = value["statusText"].is_string();
             }
+            Event::ExtensionUiRequest { method, value, .. }
+                if method == "setStatus"
+                    && value["statusKey"] == crate::dialog::WITHDRAWN_KEY =>
+            {
+                if self
+                    .pending_request
+                    .as_ref()
+                    .is_some_and(|pending| pending.value["title"] == value["statusText"])
+                {
+                    self.pending_request = None;
+                }
+            }
             Event::ExtensionUiRequest { id, method, value } => {
                 if self.pending_request.is_none()
                     && DialogRequest::from_event(id.clone(), method, value).is_some()
@@ -295,6 +307,25 @@ impl super::OrbitApp {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_question_taken_back_is_no_longer_waited_for() {
+        let event = |method: &str, value: Value| Event::ExtensionUiRequest {
+            id: "q".into(),
+            method: method.into(),
+            value,
+        };
+        let title = "[orbit-guard] sandbox-site\ta.com — curl a.com";
+        let mut state = SessionExecution::default();
+        state.start();
+        state.apply_event(&event("select", json!({"title": title, "options": ["Deny"]})));
+        assert_eq!(state.status(), SessionStatus::WaitingApproval);
+        let take_back = |text: &str| event("setStatus", json!({"statusKey": crate::dialog::WITHDRAWN_KEY, "statusText": text}));
+        state.apply_event(&take_back("[orbit-guard] sandbox-site\tb.com — curl b.com"));
+        assert_eq!(state.status(), SessionStatus::WaitingApproval);
+        state.apply_event(&take_back(title));
+        assert_eq!(state.status(), SessionStatus::Running);
+    }
 
     #[test]
     fn a_failed_sandbox_is_remembered_until_the_guard_says_it_works() {

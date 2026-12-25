@@ -759,6 +759,8 @@ pub struct OrbitApp {
     approval_focus: FocusHandle,
     /// Focus the approval bar on the next paint (`tick` has no window).
     approval_focus_pending: bool,
+    /// The bar went away by itself; hand its focus back on the next paint.
+    approval_focus_return: bool,
     /// Whatever held focus when the approval bar took it.
     approval_return_focus: ReturnFocus,
     /// The id of the running `ask_user_question` tool call, if any. Set on
@@ -1547,6 +1549,11 @@ pub struct OrbitApp {
     /// Whether the sandbox switch is on (see [`crate::sandbox`]). What a session
     /// runs under is `session_sandboxed`.
     sandbox_on: bool,
+    /// The sites and folders sandboxed commands may always reach, read when
+    /// Settings → Permissions opens, each with its Remove button's focus.
+    sandbox_saved: Vec<(crate::sandbox::SavedKind, String, FocusHandle)>,
+    sandbox_saved_damaged: bool,
+    sandbox_clear_focus: FocusHandle,
     /// The per-command / per-agent rules from `~/.orbit-pi/access-rules.json`,
     /// which the guard also reads fresh on every tool call. Settings →
     /// Permissions writes them; the extension is the only enforcer.
@@ -3172,6 +3179,7 @@ impl OrbitApp {
             approval_highlight: 0,
             approval_focus: cx.focus_handle(),
             approval_focus_pending: false,
+            approval_focus_return: false,
             ask_tool_id: None,
             ask_questions: Vec::new(),
             ask: None,
@@ -3506,6 +3514,9 @@ impl OrbitApp {
             account_clone_pending: false,
             access_mode,
             sandbox_on: crate::sandbox::enabled(),
+            sandbox_saved: Vec::new(),
+            sandbox_saved_damaged: false,
+            sandbox_clear_focus: cx.focus_handle(),
             permission_rules: crate::permissions::Rules::load(),
             computer_permissions: None,
             computer_permissions_busy: false,

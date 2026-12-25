@@ -927,6 +927,10 @@ impl OrbitApp {
                 // Native requests remain blocked until this session is opened.
                 // The reducer saved the raw request; no answer is fabricated.
                 Event::ExtensionUiRequest { id, method, .. } => {
+                    // Its question was taken back while it was parked open.
+                    if parked.execution.pending_request.is_none() {
+                        parked.interaction.approval = None;
+                    }
                     if matches!(method.as_str(), "select" | "input") {
                         if let Some(replay) = parked.interaction.ask_replay.as_mut() {
                             // These answers were already committed by the user;
