@@ -67,7 +67,7 @@ test("the setting is off when missing and on when it cannot be read", () => {
 
 test("a folder that holds the home folder is never writable", () => {
   for (const cwd of [home, base, "/"]) {
-    assert.deepEqual(resolveScope(cwd, { home }), { root: null, gitDirs: [], locked: [] }, cwd);
+    assert.deepEqual(resolveScope(cwd, { home }), { root: null, gitDirs: [], locked: [], submodules: [] }, cwd);
   }
   const project = folder("home", "project");
   assert.equal(resolveScope(project, { home }).root, project);
@@ -272,6 +272,56 @@ test("there is no network, not even to this machine", { skip }, async () => {
 test("a session with no folder of its own writes only to its temporary one", { skip }, () => {
   works(home, "echo x > \"$TMPDIR/x\"");
   refused(home, "echo x > x");
+});
+
+test("submodules commit like any repository", { skip }, () => {
+  const lib = repository("sub-lib");
+  const repo = repository("super");
+  for (const place of ["sub", "deep/refs/inner"]) {
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, place);
+  }
+  git(repo, "commit", "-qm", "subs");
+  const work = "echo x >> new && git add new && git commit -qm one && git switch -qc feat/hooks"
+    + " && git commit -q --allow-empty -m two && git switch -q - && git rebase -q --force-rebase feat/hooks"
+    + " && test ! -e \"$(git rev-parse --git-path rebase-merge)\" && git branch -qD feat/hooks";
+  for (const place of ["sub", "deep/refs/inner"]) {
+    works(repo, `cd ${place} && ${work}`);
+    const inside = path.join(repo, place);
+    const data = path.join(repo, ".git/modules", place);
+    assert.deepEqual(resolveScope(inside, { home }).gitDirs, [{ path: data, kind: "main" }]);
+    works(inside, "git switch -qc from-inside && git commit -q --allow-empty -m three");
+    for (const cwd of [repo, inside]) {
+      for (const command of [
+        `echo x > '${data}/hooks/pre-commit'`,
+        `echo x >> '${data}/config'`,
+        `mv '${data}' old`,
+        `ln -s /tmp '${data}/logs/x'`,
+      ]) {
+        refused(cwd, command);
+      }
+    }
+    refused(inside, `echo x > '${repo}/out'`);
+    refused(inside, `echo x > '${repo}/.git/HEAD'`);
+  }
+});
+
+test("a planted submodule pointer opens nothing", () => {
+  const project = folder("not-a-sub");
+  const elsewhere = repository("victim");
+  // Looks like a submodule's data and names the project, but is not above it.
+  const data = folder("victim", ".git", "modules", "fake");
+  fs.writeFileSync(path.join(data, "config"), `[core]\nworktree = ${project}\n`);
+  fs.writeFileSync(path.join(project, ".git"), `gitdir: ${data}\n`);
+  assert.ok(elsewhere);
+  assert.deepEqual(resolveScope(project, { home }).gitDirs, []);
+});
+
+test("a rebase works in a linked worktree", { skip }, () => {
+  const repo = repository("rebase");
+  const linked = path.join(base, "rebase-linked");
+  git(repo, "worktree", "add", "-q", linked);
+  works(linked, "git commit -q --allow-empty -m a && git switch -qc side HEAD~1 && git commit -q --allow-empty -m b"
+    + " && git rebase -q --force-rebase rebase-linked && test ! -e \"$(git rev-parse --git-path rebase-merge)\"");
 });
 
 /** Every way found to carry a prepared folder past rules on its contents. */

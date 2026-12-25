@@ -1110,7 +1110,8 @@ has no network. Design and later stages:
   "nothing asks" while the sandbox is on. An `allow` rule does not cover an exit; a `deny` rule
   refuses one, in Full access too.
 - **What would run later, outside, stays read-only:** git hooks and config, and `.pi`. Commits and
-  branches still work, also in linked worktrees (D14), whose git data is outside the folder.
+  branches still work, also in submodules and linked worktrees (D14), whose git
+  data may be outside the folder.
   Hooks and config files the project itself keeps (`core.hooksPath`, `include.path`) count too, as
   read when the session starts.
 - **Seatbelt checks a moved folder by its own name, not by what it holds.** So the protected names
@@ -1121,7 +1122,8 @@ has no network. Design and later stages:
   not the system's.
 - **A subagent is held to its parent's folder** (`ORBIT_SANDBOX_ROOT`): the agent picks the child's
   folder, so delegating would otherwise be a way out.
-- **It fails towards asking.** A sandbox that cannot start asks before every command, and an
+- **It fails towards asking.** A sandbox that cannot start asks before every command, and the labels
+  say it is not working (the guard reports it with `setStatus`, key `orbit-sandbox`). An
   unreadable setting counts as on.
 
 **Rationale:** confining all of pi would cover extensions too, but pi needs sign-ins and the model's

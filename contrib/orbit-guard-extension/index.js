@@ -106,7 +106,7 @@ async function ask(ctx, title, options) {
 export default function activate(pi, options) {
   const sandbox = createSandbox(pi, options);
   pi.on("session_start", (_event, ctx) => sandbox.start(ctx));
-  pi.on("before_agent_start", () => sandbox.prepare());
+  pi.on("before_agent_start", (_event, ctx) => sandbox.prepare(ctx));
   pi.on("session_shutdown", () => sandbox.stop());
 
   pi.on("tool_call", async (event, ctx) => {

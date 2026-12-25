@@ -8,6 +8,10 @@
 
 use std::path::{Path, PathBuf};
 
+/// The `setStatus` key under which the guard says that a session's sandbox does
+/// not work (`STATUS` in its `sandbox-tool.js`).
+pub(crate) const STATUS_KEY: &str = "orbit-sandbox";
+
 /// Whether this machine can confine commands at all.
 pub(crate) fn supported() -> bool {
     cfg!(target_os = "macos") && Path::new("/usr/bin/sandbox-exec").exists()

@@ -27,6 +27,7 @@ let answer;
 let ran;
 let probeOk;
 let opened = [];
+let statuses;
 
 beforeEach(() => {
   home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "orbit-sandbox-tool-")));
@@ -36,6 +37,7 @@ beforeEach(() => {
   process.env.HOME = home;
   process.env.ORBIT_SANDBOX_ROOT = "";
   asked = [];
+  statuses = [];
   answer = OPTION_ALLOW_ONCE;
   ran = [];
   probeOk = true;
@@ -108,6 +110,7 @@ async function session({ cwd = project, hasUI = true, all = [], tools = ["read",
     cwd,
     hasUI,
     ui: {
+      setStatus: (key, text) => statuses.push([key, text]),
       select: async (title, options) => {
         asked.push({ title, options });
         return answer;
@@ -333,6 +336,19 @@ test("a sandbox that cannot start asks before every command", async () => {
   await call("bash", { command: "pwd" });
   assert.equal(asked.length, 2, "it is tried again with the next message");
   assert.ok(confined(ran.at(-1)));
+});
+
+test("Orbit is told when the sandbox is not working, and when it is again", async () => {
+  probeOk = false;
+  const { fire } = await session();
+  assert.deepEqual(statuses, [["orbit-sandbox", "unavailable"]]);
+  probeOk = true;
+  await fire("before_agent_start");
+  assert.deepEqual(statuses.at(-1), ["orbit-sandbox", undefined]);
+  store("sandbox.json", { enabled: false });
+  statuses = [];
+  await session({ platform: "linux" });
+  assert.deepEqual(statuses, [], "nothing to say where there is none");
 });
 
 test("a pi whose tool cannot be replaced asks too", async () => {

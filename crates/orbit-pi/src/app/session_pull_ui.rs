@@ -83,22 +83,32 @@ impl OrbitApp {
         self.remote.is_none() && self.sandbox_active()
     }
 
+    /// The access mode with what the sandbox adds to it, for this session.
+    pub(super) fn access_label(&self) -> String {
+        let mode = self.session_access_mode().label();
+        if !self.session_sandboxed() {
+            mode
+        } else if self.execution.sandbox_failed {
+            tr!("sandbox.mode_failed", mode = mode)
+        } else {
+            tr!("sandbox.mode_on", mode = mode)
+        }
+    }
+
     pub(super) fn access_row(&self, theme: Theme) -> Stateful<Div> {
         let mode = self.session_access_mode();
         let tip = match &self.remote {
             Some(host) => tr!("remote.access_chip_tip", host = host.name.clone()),
+            None if self.session_sandboxed() && self.execution.sandbox_failed => {
+                tr!("sandbox.failed_hint")
+            }
             None => mode.description_in(self.session_sandboxed()),
-        };
-        let value = if self.session_sandboxed() {
-            tr!("sandbox.mode_on", mode = mode.label())
-        } else {
-            mode.label()
         };
         Self::details_row(
             "sess-access",
             mode.icon(),
             tr!("session.access"),
-            Some(value),
+            Some(self.access_label()),
             theme,
         )
         .debug_selector(|| "sess-access".into())

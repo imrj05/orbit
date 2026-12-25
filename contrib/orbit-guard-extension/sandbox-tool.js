@@ -33,6 +33,10 @@ export const ASK_EDIT = "outside-edit";
 const MAX_COMMAND = 2000;
 const MAX_REASON = 300;
 
+/** Tells Orbit's labels when the sandbox does not work. Kept in sync with
+ * `SessionExecution::apply_event`. */
+const STATUS = "orbit-sandbox";
+
 const INHERITED = Symbol.for("orbit.sandbox.inherited-root");
 
 /**
@@ -116,11 +120,11 @@ export function createSandbox(pi, {
     scope = resolveScope(cwd, { home, parentRoot });
     // Subagents get this process's environment.
     process.env.ORBIT_SANDBOX_ROOT = scope.root ?? NO_ROOT;
-    return prepare();
+    return prepare(ctx);
   }
 
   /** Bring the sandbox up if it is on and not up yet. */
-  async function prepare() {
+  async function prepare(ctx) {
     if (!isOn() || (registered && !broken)) return;
     if (!pi.getActiveTools().includes("bash")) return;
     try {
@@ -137,6 +141,7 @@ export function createSandbox(pi, {
     } catch {
       broken = true;
     }
+    if (ctx?.hasUI) ctx.ui.setStatus?.(STATUS, broken ? "unavailable" : undefined);
   }
 
   /**

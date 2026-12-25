@@ -57,6 +57,8 @@ impl OrbitApp {
                     }
                 }
             }
+            // For the access labels, which read it from `execution`.
+            "setStatus" if value["statusKey"] == crate::sandbox::STATUS_KEY => cx.notify(),
             "setStatus" => {
                 if let Some(text) = value.get("statusText").and_then(Value::as_str) {
                     self.set_status(text.to_owned());

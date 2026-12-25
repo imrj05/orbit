@@ -529,6 +529,11 @@ fn the_sandbox_switch_is_saved_and_named_wherever_the_mode_is(cx: &mut gpui::Tes
             app.set_sandbox(true, cx);
             assert!(crate::sandbox::enabled());
             assert!(app.session_sandboxed());
+            let working = app.access_label();
+            app.execution.sandbox_failed = true;
+            assert_ne!(app.access_label(), working, "it does not claim to work");
+            assert_ne!(app.access_label(), app.access_mode.label());
+            app.execution.sandbox_failed = false;
             assert_ne!(
                 AccessMode::FullAccess.description_in(true),
                 AccessMode::FullAccess.description_in(false),

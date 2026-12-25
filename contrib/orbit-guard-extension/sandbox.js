@@ -74,13 +74,15 @@ function readLine(file) {
  * without it delegating would be a way out.
  */
 export function resolveScope(cwd, { home, parentRoot = "" }) {
-  const none = { root: null, gitDirs: [], locked: [] };
+  const none = { root: null, gitDirs: [], locked: [], submodules: [] };
   const root = real(cwd);
   const realHome = real(home) ?? home;
   if (root === null || within(root, realHome) || parentRoot === NO_ROOT) return none;
   // As the parent resolved it: by now a link may stand in its place.
   if (parentRoot && !within(parentRoot, root)) return none;
-  return { root, gitDirs: gitDirsOf(root), locked: gitFilesIn(root) };
+  const gitDirs = gitDirsOf(root);
+  const whole = [path.join(root, ".git"), ...gitDirs.filter((dir) => dir.kind === "main").map((dir) => dir.path)];
+  return { root, gitDirs, locked: gitFilesIn(root), submodules: whole.flatMap(submodulesOf) };
 }
 
 /** Git data outside `root`: `main` whole, `linked` whole, `common` in part. */
@@ -89,26 +91,62 @@ function gitDirsOf(root) {
     const entry = path.join(dir, ".git");
     const stat = fs.lstatSync(entry, { throwIfNoEntry: false });
     if (stat?.isDirectory()) return dir === root ? [] : [{ path: entry, kind: "main" }];
-    if (stat?.isFile()) return linkedWorktree(entry);
+    if (stat?.isFile()) return pointedAt(entry);
     if (stat || dir === path.dirname(dir)) return [];
   }
 }
 
 /**
- * The folders behind a linked worktree's `.git` file. Anyone who made the
- * project wrote that file, so it is believed only when git's side names it back
- * and lies where git puts it.
+ * The folders behind the `.git` file of a linked worktree or a submodule.
+ * Anyone who made the project wrote that file, so it is believed only when
+ * git's side names it back and lies where git puts it.
  */
-function linkedWorktree(entry) {
+function pointedAt(entry) {
   const pointer = /^gitdir: (.+)$/.exec(readLine(entry))?.[1];
   const linked = pointer && real(path.resolve(path.dirname(entry), pointer));
   if (!linked) return [];
+  if (isSubmodule(linked, path.dirname(entry))) return [{ path: linked, kind: "main" }];
   const back = readLine(path.join(linked, "gitdir"));
   if (!back || real(path.resolve(linked, back)) !== real(entry)) return [];
   const shared = readLine(path.join(linked, "commondir"));
   const common = shared && real(path.resolve(linked, shared));
   if (!common || path.dirname(linked) !== path.join(common, "worktrees")) return [];
   return [{ path: linked, kind: "linked" }, { path: common, kind: "common" }];
+}
+
+/** Whether `data` is where the repository around `dir` keeps submodule `dir`. */
+function isSubmodule(data, dir) {
+  const [above, name] = data.split("/.git/modules/");
+  if (!name || dir === above || !within(above, dir)) return false;
+  try {
+    const worktree = execFileSync("git", ["config", "--file", path.join(data, "config"), "core.worktree"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
+    return real(path.resolve(data, worktree.trimEnd())) === dir;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The data folders of the submodules in the git folder `dir`, theirs included.
+ * Read from the disk: a submodule's name may hold slashes, or be `refs`.
+ */
+function submodulesOf(dir) {
+  const found = [];
+  const visit = (at) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(at, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    if (entries.some((entry) => entry.name === "HEAD")) {
+      found.push(at, ...submodulesOf(at));
+      return;
+    }
+    for (const entry of entries) if (entry.isDirectory()) visit(path.join(at, entry.name));
+  };
+  visit(path.join(dir, "modules"));
+  return found;
 }
 
 /**
@@ -161,10 +199,12 @@ const PI_PATTERN = `/${anyCase(".pi")}(/.*)?$`;
  * moved by its own name, not by what it holds, so none may come or go.
  */
 const GIT_FOLDERS = "/(modules|worktrees)(/.*)?$";
-const GIT_FOLDERS_DATA = "/(modules|worktrees)/.+/(objects|refs|logs)/.+$";
 
 /** Where git keeps branches and history: a branch may be called `feat/hooks`. */
 const GIT_DATA = ["objects", "refs", "logs"];
+
+/** Folders git itself makes and removes as it works. */
+const GIT_STATE = [...GIT_DATA, "rebase-merge", "rebase-apply", "sequencer"];
 
 // ── the profile ─────────────────────────────────────────────────────────
 
@@ -227,7 +267,7 @@ function generatedNames(userTemp) {
 }
 
 /** The Seatbelt profile for `scope`. The last matching rule wins. */
-export function buildProfile({ root, gitDirs, locked }, { tmp, userTemp, home }) {
+export function buildProfile({ root, gitDirs, locked, submodules }, { tmp, userTemp, home }) {
   const allow = [subpath(tmp), ...generatedNames(userTemp)];
   // A folder prepared anywhere could be moved into the project whole, so the
   // protected names are refused in the temporary folders too.
@@ -251,6 +291,7 @@ export function buildProfile({ root, gitDirs, locked }, { tmp, userTemp, home })
     deny.push(matching(dir, kind === "main" ? GIT_PATTERN : LINKED_PATTERN));
     if (kind === "main") history(dir);
   }
+  submodules.forEach(history);
 
   if (root !== null) places.push(root);
   const always = [path.join(home, ".pi"), path.join(home, ".orbit-pi"), ...locked].map(subpath);
@@ -263,8 +304,11 @@ export function buildProfile({ root, gitDirs, locked }, { tmp, userTemp, home })
     for (let dir = path.dirname(file); dir !== root; dir = path.dirname(dir)) always.push(literal(dir));
   }
   const gitData = [...gitDirs.map((dir) => dir.path), ...(root === null ? [] : [path.join(root, ".git")])];
+  const state = [...submodules, ...gitDirs.map((dir) => dir.path)]
+    .flatMap((dir) => GIT_STATE.map((name) => subpath(path.join(dir, name))));
+  const free = state.length > 0 ? ` (require-not (require-any ${state.join(" ")}))` : "";
   const fixed = gitData.flatMap((dir) => [
-    `(require-all (vnode-type DIRECTORY) ${subpath(dir)} (regex #"${GIT_FOLDERS}") (require-not (regex #"${GIT_FOLDERS_DATA}")))`,
+    `(require-all (vnode-type DIRECTORY) ${subpath(dir)} (regex #"${GIT_FOLDERS}")${free})`,
     // Git outside the sandbox would write through a link to anywhere.
     `(require-all (vnode-type SYMLINK) ${subpath(dir)})`,
   ]);

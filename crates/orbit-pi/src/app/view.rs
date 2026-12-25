@@ -2758,8 +2758,7 @@ impl OrbitApp {
         let sandboxed = self.session_sandboxed();
         let tip = match &remote {
             Some(host) => tr!("remote.access_chip_tip", host = host.clone()),
-            None if sandboxed => tr!("sandbox.mode_on", mode = label),
-            None => label.clone(),
+            None => self.access_label(),
         };
         div()
             .flex()
