@@ -65,6 +65,8 @@ pub(super) enum SubagentAction {
     QuickOpen,
     OpenWorktrees,
     OpenFile(PathBuf, String),
+    /// A clicked notification's session, by its file.
+    OpenNotifiedSession(PathBuf),
     NewSession,
     NewSessionInWorkspace(PathBuf),
     NewGithubTask(PathBuf, String),
@@ -2136,7 +2138,7 @@ impl OrbitApp {
     }
 
     /// Build the editor from the selected agent (or an empty new-agent draft).
-    fn rebuild_subagent_editor(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn rebuild_subagent_editor(&mut self, cx: &mut Context<Self>) {
         let Some(agent) = self.selected_agent() else {
             self.subagent_editor = None;
             return;
@@ -2453,6 +2455,10 @@ impl OrbitApp {
             SubagentAction::OpenWorktrees => {
                 self.close_settings_unchecked(cx);
                 self.open_worktrees(cx);
+            }
+            SubagentAction::OpenNotifiedSession(path) => {
+                self.close_settings_unchecked(cx);
+                self.activate_session_from_notification(path, cx);
             }
             SubagentAction::OpenFile(path, display) => {
                 self.close_settings_unchecked(cx);

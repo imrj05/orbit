@@ -2530,6 +2530,10 @@ impl OrbitApp {
     /// Open the session a clicked notification announced, by session-file
     /// path. The banner may outlive its session (deleted, or the list is
     /// stale); a missing target is a no-op rather than an error.
+    ///
+    /// Whatever page covers the chat is left first, or the click would switch
+    /// out of sight. Unsaved subagent edits ask before Settings closes, and
+    /// discarding them comes back here.
     pub(super) fn activate_session_from_notification(
         &mut self,
         path: PathBuf,
@@ -2542,6 +2546,25 @@ impl OrbitApp {
             target = self.sessions.iter().find(|s| s.path == path).cloned();
         }
         if let Some(session) = target {
+            if self.guard_subagent_navigation(
+                subagents_ui::SubagentAction::OpenNotifiedSession(path),
+                cx,
+            ) {
+                return;
+            }
+            if self.settings_open {
+                self.close_settings_unchecked(cx);
+            }
+            if self.worktrees_open {
+                self.close_worktrees(cx);
+            }
+            if self.active_viewer().read(cx).is_open() {
+                self.close_files(cx);
+            }
+            self.sidepane
+                .update(cx, |pane, cx| pane.leave_full_width(cx));
+            self.composer_focus_pending = true;
+            // Leaves Git and Usage itself, also for the session already open.
             self.switch_to_session(session, true, cx);
         }
         cx.notify();

@@ -319,7 +319,7 @@ settings.no_notification_service_hint: "На этом рабочем столе 
 settings.windows_notifications: "Настройки уведомлений Windows"
 settings.windows_notifications_hint: "Если баннеры не появляются, проверьте, разрешает ли их Windows для Orbit Pi."
 settings.open_windows_settings: "Открыть параметры Windows"
-settings.no_sound_player: "Не найден проигрыватель звука"
+settings.no_sound_player: "Нет работающего проигрывателя звука"
 settings.no_sound_player_hint: "Чтобы слышать сигнал, установите canberra-gtk-play либо pw-play или paplay со звуковой темой freedesktop и перезапустите Orbit."
 settings.open_source_under_apache_2_0_code_issues_and_rel: "Открытый исходный код под Apache-2.0 — код, задачи и заметки о выпусках на GitHub."
 settings.orbit_is_running_from_a_bare_binary_so_banners_a: "Orbit запущен как отдельный исполняемый файл, поэтому баннеры публикуются от имени «Редактора скриптов», и щелчок не открывает сеанс. Упакованное приложение публикует их как Orbit Pi."

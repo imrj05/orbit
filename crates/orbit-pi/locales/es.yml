@@ -319,7 +319,7 @@ settings.no_notification_service_hint: "No hay ningún servicio de notificacione
 settings.windows_notifications: "Ajustes de notificaciones de Windows"
 settings.windows_notifications_hint: "Si no aparecen avisos, comprueba que Windows los permita para Orbit Pi."
 settings.open_windows_settings: "Abrir Configuración de Windows"
-settings.no_sound_player: "No se encontró un reproductor de sonido"
+settings.no_sound_player: "Ningún reproductor de sonido funciona"
 settings.no_sound_player_hint: "Para oír la alerta, instala canberra-gtk-play, o pw-play o paplay con el tema de sonido de freedesktop, y reinicia Orbit."
 settings.open_source_under_apache_2_0_code_issues_and_rel: "Código abierto bajo Apache-2.0 — el código, los issues y las notas de versión están en GitHub."
 settings.orbit_is_running_from_a_bare_binary_so_banners_a: "Orbit se ejecuta como binario suelto, así que los avisos se publican como Editor de Scripts y los clics no pueden abrir su sesión. La app empaquetada los publica como Orbit Pi."

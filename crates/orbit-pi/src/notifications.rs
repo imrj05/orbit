@@ -52,7 +52,7 @@ pub fn init(on_click: impl FnMut(Option<PathBuf>, &mut App) + 'static, cx: &mut 
         return;
     }
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    linux::find_player_in_background();
+    linux::find_players_in_background();
     system::init(on_click, cx);
 }
 
@@ -326,8 +326,8 @@ pub fn play_sound() {
     linux::play();
 }
 
-/// Whether the alert sound can be heard. Linux needs a player from the
-/// desktop; until the search at startup finishes the answer is yes.
+/// Whether the alert sound can be heard. Linux needs a working player from
+/// the desktop; until the search at startup finishes the answer is yes.
 pub fn sound_available() -> bool {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     return linux::sound_available();
@@ -336,8 +336,8 @@ pub fn sound_available() -> bool {
 }
 
 /// The alert sound on Linux. There is no system call for one, so Orbit runs
-/// whichever common player the desktop has. The search is compiled for tests
-/// everywhere.
+/// whichever common player the desktop has. Finding and choosing one is
+/// compiled for tests everywhere.
 #[cfg(any(target_os = "linux", target_os = "freebsd", test))]
 mod linux {
     use std::path::{Path, PathBuf};
@@ -352,24 +352,43 @@ mod linux {
         args: Vec<&'static str>,
     }
 
-    /// The first usable player on `dirs`. `canberra-gtk-play` follows the
-    /// user's sound theme; the PipeWire and PulseAudio players need the file.
-    pub(super) fn find_player(dirs: &[PathBuf], sound_file: &Path) -> Option<Player> {
-        let find = |name: &str| dirs.iter().map(|dir| dir.join(name)).find(|p| p.is_file());
-        if let Some(program) = find("canberra-gtk-play") {
-            return Some(Player {
-                program,
-                args: vec!["-i", SOUND_ID],
-            });
-        }
-        if !sound_file.is_file() {
-            return None;
-        }
-        ["pw-play", "paplay"].into_iter().find_map(|name| {
-            Some(Player {
-                program: find(name)?,
-                args: vec![SOUND_FILE],
-            })
+    /// The players on `dirs` that could make the sound, best first.
+    /// `canberra-gtk-play` follows the user's sound theme; the PipeWire and
+    /// PulseAudio players need the file.
+    pub(super) fn find_players(dirs: &[PathBuf], sound_file: &Path) -> Vec<Player> {
+        [
+            ("canberra-gtk-play", vec!["-i", SOUND_ID], true),
+            ("pw-play", vec![SOUND_FILE], sound_file.is_file()),
+            ("paplay", vec![SOUND_FILE], sound_file.is_file()),
+        ]
+        .into_iter()
+        .filter(|(_, _, usable)| *usable)
+        .filter_map(|(name, args, _)| {
+            let program = dirs
+                .iter()
+                .map(|dir| dir.join(name))
+                .find(|path| path.is_file())?;
+            Some(Player { program, args })
+        })
+        .collect()
+    }
+
+    /// Run the players in turn until one succeeds; whether any did. An
+    /// installed player can still fail: `pw-play` has no PipeWire to talk to
+    /// on a PulseAudio desktop.
+    pub(super) fn play_first_working(
+        players: &[Player],
+        mut run: impl FnMut(&Player) -> Result<(), String>,
+    ) -> bool {
+        players.iter().any(|player| match run(player) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!(
+                    "Orbit: {} could not play the alert sound: {error}",
+                    player.program.display()
+                );
+                false
+            }
         })
     }
 
@@ -380,42 +399,60 @@ mod linux {
     mod live {
         use super::*;
         use std::process::{Command, Stdio};
+        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::OnceLock;
 
-        static PLAYER: OnceLock<Option<Player>> = OnceLock::new();
+        static PLAYERS: OnceLock<Vec<Player>> = OnceLock::new();
+        /// The last alert could not be played by any of them.
+        static FAILED: AtomicBool = AtomicBool::new(false);
 
-        fn player() -> Option<&'static Player> {
-            PLAYER
-                .get_or_init(|| {
-                    let path = std::env::var_os("PATH").unwrap_or_default();
-                    let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
-                    find_player(&dirs, Path::new(SOUND_FILE))
-                })
-                .as_ref()
+        fn players() -> &'static [Player] {
+            PLAYERS.get_or_init(|| {
+                let path = std::env::var_os("PATH").unwrap_or_default();
+                let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+                find_players(&dirs, Path::new(SOUND_FILE))
+            })
         }
 
-        pub(in super::super) fn find_player_in_background() {
-            std::thread::spawn(player);
+        pub(in super::super) fn find_players_in_background() {
+            std::thread::spawn(players);
         }
 
         pub(in super::super) fn sound_available() -> bool {
-            PLAYER.get().is_none_or(Option::is_some)
+            PLAYERS.get().is_none_or(|players| !players.is_empty())
+                && !FAILED.load(Ordering::Relaxed)
         }
 
-        /// Play on a thread of its own, which also reaps the player.
+        /// Play on a thread of its own, which also reaps the players.
         pub(in super::super) fn play() {
             std::thread::spawn(|| {
-                let Some(player) = player() else {
-                    return;
-                };
-                let _ = Command::new(&player.program)
-                    .args(&player.args)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
+                let played = play_first_working(players(), run);
+                FAILED.store(!played, Ordering::Relaxed);
             });
         }
+
+        fn run(player: &Player) -> Result<(), String> {
+            let output = Command::new(&player.program)
+                .args(&player.args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .output()
+                .map_err(|error| error.to_string())?;
+            if output.status.success() {
+                return Ok(());
+            }
+            let said = String::from_utf8_lossy(&output.stderr);
+            Err(format!("{} {}", output.status, said.trim()))
+        }
+    }
+
+    #[cfg(test)]
+    fn names(players: &[Player]) -> Vec<String> {
+        players
+            .iter()
+            .map(|player| player.program.file_name().unwrap().to_string_lossy().into())
+            .collect()
     }
 
     #[test]
@@ -423,25 +460,44 @@ mod linux {
         let dir = tempfile::tempdir().expect("temp dir");
         let dirs = [dir.path().to_path_buf()];
         let sound = dir.path().join("sound.oga");
-        let program = |player: Option<Player>| player.map(|player| player.program);
-        assert_eq!(find_player(&dirs, &sound), None);
+        assert!(find_players(&dirs, &sound).is_empty());
 
-        std::fs::write(dir.path().join("paplay"), "").unwrap();
-        assert_eq!(find_player(&dirs, &sound), None, "no file to play");
+        for name in ["paplay", "pw-play", "canberra-gtk-play"] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        assert_eq!(
+            names(&find_players(&dirs, &sound)),
+            ["canberra-gtk-play"],
+            "the others have no file to play"
+        );
 
         std::fs::write(&sound, "").unwrap();
         assert_eq!(
-            program(find_player(&dirs, &sound)),
-            Some(dir.path().join("paplay"))
+            names(&find_players(&dirs, &sound)),
+            ["canberra-gtk-play", "pw-play", "paplay"]
         );
+    }
 
-        std::fs::write(dir.path().join("canberra-gtk-play"), "").unwrap();
-        std::fs::remove_file(&sound).unwrap();
-        assert_eq!(
-            program(find_player(&dirs, &sound)),
-            Some(dir.path().join("canberra-gtk-play")),
-            "it finds the sound in the user's theme"
-        );
+    #[test]
+    fn a_failed_player_hands_over_to_the_next() {
+        let players = ["pw-play", "paplay", "unreached"].map(|name| Player {
+            program: name.into(),
+            args: Vec::new(),
+        });
+        let mut tried = Vec::new();
+        let played = play_first_working(&players, |player| {
+            tried.push(player.program.clone());
+            if player.program == Path::new("paplay") {
+                Ok(())
+            } else {
+                Err("Host is down".into())
+            }
+        });
+        assert!(played);
+        assert_eq!(tried, [PathBuf::from("pw-play"), PathBuf::from("paplay")]);
+
+        assert!(!play_first_working(&players, |_| Err("no".into())));
+        assert!(!play_first_working(&[], |_| Ok(())));
     }
 }
 

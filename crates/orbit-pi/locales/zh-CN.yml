@@ -319,7 +319,7 @@ settings.no_notification_service_hint: "此桌面上没有运行通知服务，�
 settings.windows_notifications: "Windows 通知设置"
 settings.windows_notifications_hint: "如果横幅没有出现，请检查 Windows 是否允许 Orbit Pi 发送通知。"
 settings.open_windows_settings: "打开 Windows 设置"
-settings.no_sound_player: "未找到声音播放器"
+settings.no_sound_player: "没有可用的声音播放器"
 settings.no_sound_player_hint: "要听到提示音，请安装 canberra-gtk-play，或安装 pw-play 或 paplay 及 freedesktop 声音主题，然后重启 Orbit。"
 settings.open_source_under_apache_2_0_code_issues_and_rel: "基于 Apache-2.0 开源 — 代码、问题和发行说明都在 GitHub 上。"
 settings.orbit_is_running_from_a_bare_binary_so_banners_a: "Orbit 以裸二进制文件运行，因此横幅由“脚本编辑器”发出，点击也无法打开对应会话。打包后的应用会以 Orbit Pi 的名义发送。"

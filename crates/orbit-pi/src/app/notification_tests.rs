@@ -72,33 +72,89 @@ async fn no_banner_in_front_or_when_switched_off(cx: &mut TestAppContext) {
     assert!(cx.shown_system_notifications().is_empty());
 }
 
-#[gpui::test]
-async fn a_click_brings_the_window_and_opens_the_session(cx: &mut TestAppContext) {
-    let (app, window) = background_shell(cx).await;
-    // A folder that is gone opens the session without starting an agent.
+/// List a session whose folder is gone: it opens without starting an agent.
+fn list_session(app: &Entity<OrbitApp>, cx: &mut TestAppContext) -> PathBuf {
+    let path = PathBuf::from("/tmp/orbit-banner-click.jsonl");
     let session = SessionInfo {
-        path: PathBuf::from("/tmp/orbit-banner-click.jsonl"),
+        path: path.clone(),
         id: "banner-click".into(),
         cwd: PathBuf::from("/tmp/orbit-banner-click-missing"),
         title: "Fix the parser".into(),
         first_message: String::new(),
         modified: SystemTime::UNIX_EPOCH,
     };
-    let path = session.path.clone();
     app.update(cx, |app, _| app.sessions.push(session));
-    finish_turn(&app, "/tmp/orbit-banner-click.jsonl", cx);
+    path
+}
 
+fn click_the_banner(cx: &mut TestAppContext) {
     let tag = cx.delivered_system_notifications()[0].tag.clone();
     cx.simulate_system_notification_response(SystemNotificationResponse {
         tag,
         action_id: None,
     });
     cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_click_brings_the_window_and_opens_the_session(cx: &mut TestAppContext) {
+    let (app, window) = background_shell(cx).await;
+    let path = list_session(&app, cx);
+    finish_turn(&app, "/tmp/orbit-banner-click.jsonl", cx);
+    click_the_banner(cx);
 
     assert!(window
         .update(cx, |_, window, _| window.is_window_active())
         .unwrap());
     app.read_with(cx, |app, _| {
+        assert_eq!(app.current_session_path, Some(path));
+    });
+}
+
+/// Also for the session already open, where switching is a no-op.
+#[gpui::test]
+async fn a_click_uncovers_the_chat(cx: &mut TestAppContext) {
+    let (app, _window) = background_shell(cx).await;
+    let path = list_session(&app, cx);
+    finish_turn(&app, "/tmp/orbit-banner-click.jsonl", cx);
+    for current in [None, Some(path.clone())] {
+        app.update(cx, |app, _| {
+            app.current_session_path = current;
+            app.settings_open = true;
+            app.worktrees_open = true;
+        });
+        click_the_banner(cx);
+        app.read_with(cx, |app, _| {
+            assert!(!app.settings_open);
+            assert!(!app.worktrees_open);
+            assert_eq!(app.current_session_path.as_ref(), Some(&path));
+        });
+    }
+}
+
+#[gpui::test]
+async fn a_click_asks_before_dropping_unsaved_subagent_edits(cx: &mut TestAppContext) {
+    use subagents_ui::SubagentAction;
+
+    let (app, _window) = background_shell(cx).await;
+    let path = list_session(&app, cx);
+    finish_turn(&app, "/tmp/orbit-banner-click.jsonl", cx);
+    app.update(cx, |app, cx| {
+        app.settings_open = true;
+        app.settings_section = SettingsSection::Subagents;
+        app.subagents = crate::subagent_file::builtin_agents();
+        app.selected_subagent = Some(app.subagents[0].name().to_string());
+        app.rebuild_subagent_editor(cx);
+        let prompt = app.subagent_editor.as_ref().unwrap().prompt.clone();
+        prompt.update(cx, |input, cx| input.set_text("edited", cx));
+    });
+    click_the_banner(cx);
+    app.update(cx, |app, cx| {
+        assert!(app.settings_open, "the edits stay on screen");
+        assert_eq!(app.current_session_path, None);
+
+        app.apply_subagent_action(SubagentAction::ConfirmDiscard, cx);
+        assert!(!app.settings_open);
         assert_eq!(app.current_session_path, Some(path));
     });
 }
@@ -109,12 +165,7 @@ async fn a_click_on_a_deleted_session_only_brings_the_window(cx: &mut TestAppCon
     finish_turn(&app, "/sessions/gone.jsonl", cx);
     let before = app.read_with(cx, |app, _| app.current_session_path.clone());
 
-    let tag = cx.delivered_system_notifications()[0].tag.clone();
-    cx.simulate_system_notification_response(SystemNotificationResponse {
-        tag,
-        action_id: None,
-    });
-    cx.run_until_parked();
+    click_the_banner(cx);
 
     assert!(window
         .update(cx, |_, window, _| window.is_window_active())

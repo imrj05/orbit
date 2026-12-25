@@ -72,7 +72,8 @@ Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 ; The id the app gives itself at startup (APP_ID in bug_report.rs). Without it
 ; a pinned shortcut and the running window are two taskbar buttons, and banners
-; have no icon.
+; have no icon. A pin made by an older version is the user's own copy, which an
+; installer cannot update; the changelog asks them to pin it again.
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; AppUserModelID: "{#AppUserModelID}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; AppUserModelID: "{#AppUserModelID}"; Tasks: desktopicon
 

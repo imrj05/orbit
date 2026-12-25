@@ -1129,12 +1129,14 @@ Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
   alert sound there too, under the same three switches and `notifications.json`. Banners are GPUI's
   own (`App::show_system_notification`: WinRT toasts, `org.freedesktop.Notifications`); macOS keeps
   its direct `UNUserNotificationCenter` path, because that center has one delegate. A click brings
-  the window back, hidden or closed, and opens the session. The app names itself `dev.orbit.pi`
+  the window back, hidden or closed, leaves any page over the chat and opens the session. The app names itself `dev.orbit.pi`
   (`set_app_identity`), and the Windows installer's shortcuts carry the same id. The sound is
-  `PlaySoundW` on Windows and the first of `canberra-gtk-play`, `pw-play` or `paplay` on Linux.
+  `PlaySoundW` on Windows and, on Linux, the first of `canberra-gtk-play`, `pw-play` or `paplay`
+  that succeeds.
   Settings says when Linux has no notification service or player, and links to Windows' own
   notification settings, whose state GPUI does not expose. Known limits: a banner clicked after
-  Orbit quit does not start it, and on Linux a newer banner does not replace an older one from the
+  Orbit quit does not start it, a taskbar pin made before this needs re-pinning (the changelog says
+  so), and on Linux a newer banner does not replace an older one from the
   same session. Covered by GPUI's test platform; not yet tried by hand on Windows or Linux.
 - **Auto-fix pull requests (D35).** A push to a branch with an open pull request brings an offer
   above the composer, once per pull request. While it is on, session details shows its state and

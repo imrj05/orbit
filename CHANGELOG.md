@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- On Windows, if Orbit is already pinned to your taskbar, unpin it and pin it again after this update. The old pin cannot recognize the running app any more, so Orbit would show as two taskbar buttons (#152).
 - The Git page's top bar has a **Sync** button (fetch, pull, then push) beside Fetch, Pull and Push, and all four have icons. Narrow windows show the icons alone. The **…** menu lists the same four, so they are also there on the GitHub tabs.
 - Text in session details is one size throughout, the same as chat messages (14px, up from 12px). The pull request and changes now sit above the model and usage figures.
 - Drag the edge of session details to resize it; Orbit remembers the width. Its default width follows the interface font size, and a value too long for its row moves to the line below instead of being cut off.
