@@ -4798,7 +4798,7 @@ impl OrbitApp {
                         &tr!("settings.open_system_settings"),
                         false,
                         theme,
-                        this,
+                        this.clone(),
                         |_, _| {
                             let _ = platform::open_notification_settings();
                         },
@@ -4813,8 +4813,44 @@ impl OrbitApp {
                     None,
                     None,
                 )),
+                notifications::DesktopAuth::NoService => rows.push(self.setting_row(
+                    theme,
+                    &tr!("settings.no_notification_service"),
+                    Some(&tr!("settings.no_notification_service_hint")),
+                    None,
+                    None,
+                )),
                 notifications::DesktopAuth::Granted | notifications::DesktopAuth::Unknown => {}
             }
+            // Orbit cannot see whether Windows blocks it, so the way there is
+            // always offered.
+            if cfg!(windows) {
+                rows.push(self.setting_row(
+                    theme,
+                    &tr!("settings.windows_notifications"),
+                    Some(&tr!("settings.windows_notifications_hint")),
+                    None,
+                    Some(self.runtime_button(
+                        "notification-open-settings",
+                        &tr!("settings.open_windows_settings"),
+                        false,
+                        theme,
+                        this,
+                        |_, _| {
+                            let _ = platform::open_notification_settings();
+                        },
+                    )),
+                ));
+            }
+        }
+        if self.notification_prefs.sound && !notifications::sound_available() {
+            rows.push(self.setting_row(
+                theme,
+                &tr!("settings.no_sound_player"),
+                Some(&tr!("settings.no_sound_player_hint")),
+                None,
+                None,
+            ));
         }
         self.settings_section_desc(
             theme,
@@ -5004,7 +5040,7 @@ impl OrbitApp {
         cx.notify();
     }
 
-    /// Read macOS's banner permission without blocking the UI. Called when
+    /// Read the system's banner state without blocking the UI. Called when
     /// General opens and after the desktop switch flips on.
     pub(super) fn refresh_notification_auth(&mut self, cx: &mut Context<Self>) {
         if self.notification_auth_pending || !self.notification_prefs.desktop {
@@ -5012,8 +5048,8 @@ impl OrbitApp {
         }
         self.notification_auth_pending = true;
         cx.spawn(async move |this, cx| {
-            // The framework answers on a background queue; the blocking read
-            // runs off the UI thread.
+            // macOS answers on a background queue and Linux over D-Bus; the
+            // blocking read runs off the UI thread.
             let auth = cx
                 .background_executor()
                 .spawn(async { notifications::permission() })

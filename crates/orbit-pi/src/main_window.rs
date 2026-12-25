@@ -370,7 +370,7 @@ fn spawn_heartbeat(cx: &mut App, app: &Entity<OrbitApp>) {
                 // an unchanged reading costs nothing (the backend compares
                 // before touching AppKit).
                 tray::set_status(app.menu_bar_status().as_deref(), app.menu_bar_fraction());
-                app.check_quota_alerts();
+                app.check_quota_alerts(cx);
                 Beat {
                     on_screen,
                     any: on_screen || app.background_run_live(),

@@ -88,8 +88,7 @@ from the same codebase and ship via `.github/workflows/release.yml`; they are be
 window chrome on Windows, no macOS-only assumptions in shared code), so once the macOS app
 shipped the earlier "out of scope" framing no longer held. The dev machine is macOS, which is
 why its backend (Metal + font-kit) got first attention.
-**Open platform gaps:** notifications and the alert sound are macOS-only stubs; Windows/Linux
-native polish and signing remain.
+**Open platform gaps:** Windows/Linux native polish and signing remain.
 
 ### D6 — Reference, don't vendor
 Waku's gpui is a fork (`waku-webview` branch) — **their code is pattern reference, not
@@ -1126,6 +1125,19 @@ legacy app today:
 Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
 (1.5px). New Session, the Send/Stop morph and provider marks keep their own artwork.
 
+- **Notifications on Windows and Linux (#152).** Background events raise a system banner and the
+  alert sound there too, under the same three switches and `notifications.json`. Banners are GPUI's
+  own (`App::show_system_notification`: WinRT toasts, `org.freedesktop.Notifications`); macOS keeps
+  its direct `UNUserNotificationCenter` path, because that center has one delegate. A click brings
+  the window back, hidden or closed, leaves any page over the chat and opens the session. The app names itself `dev.orbit.pi`
+  (`set_app_identity`), and the Windows installer's shortcuts carry the same id. The sound is
+  `PlaySoundW` on Windows and, on Linux, the first of `canberra-gtk-play`, `pw-play` or `paplay`
+  that succeeds.
+  Settings says when Linux has no notification service or player, and links to Windows' own
+  notification settings, whose state GPUI does not expose. Known limits: a banner clicked after
+  Orbit quit does not start it, a taskbar pin made before this needs re-pinning (the changelog says
+  so), and on Linux a newer banner does not replace an older one from the
+  same session. Covered by GPUI's test platform; not yet tried by hand on Windows or Linux.
 - **Auto-fix pull requests (D35).** A push to a branch with an open pull request brings an offer
   above the composer, once per pull request. While it is on, session details shows its state and
   switch under the pull request, and failed checks (with the end of their logs), review comments

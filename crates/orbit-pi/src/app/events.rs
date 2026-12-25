@@ -285,7 +285,7 @@ impl OrbitApp {
                     self.handle_extension_ui_request(id.clone(), method, value, cx);
                     // A dialog blocks the run until answered — the one state a
                     // user who walked away cannot otherwise discover.
-                    self.notify_input_needed(method, value);
+                    self.notify_input_needed(method, value, cx);
                     cx.notify();
                 }
                 Event::SessionInfoChanged { name } => {
@@ -1989,7 +1989,7 @@ impl OrbitApp {
         } else {
             summary.body.as_str()
         };
-        self.post_notification(session, title, &subtitle, body, kind);
+        self.post_notification(session, title, &subtitle, body, kind, cx);
     }
 
     /// Whether a full-page surface has replaced the chat column: Files, Git,
@@ -2020,7 +2020,7 @@ impl OrbitApp {
 
     /// A run is blocked on an extension dialog — the one event a user cannot
     /// discover once they have left the window.
-    fn notify_input_needed(&mut self, method: &str, value: &Value) {
+    fn notify_input_needed(&mut self, method: &str, value: &Value, cx: &App) {
         if !matches!(method, "select" | "confirm" | "input" | "editor") {
             return;
         }
@@ -2042,6 +2042,7 @@ impl OrbitApp {
             &tr!("events.notify_waiting"),
             body,
             ToastKind::Warning,
+            cx,
         );
     }
 
@@ -2055,6 +2056,7 @@ impl OrbitApp {
         subtitle: &str,
         body: &str,
         kind: ToastKind,
+        cx: &App,
     ) {
         let prefs = self.notification_prefs;
         if !prefs.desktop && !prefs.sound && !prefs.toasts {
@@ -2080,7 +2082,7 @@ impl OrbitApp {
             let title = title
                 .filter(|title| !title.trim().is_empty())
                 .unwrap_or("Orbit Pi");
-            notifications::notify(session, title, subtitle, body);
+            notifications::notify(session, title, subtitle, body, cx);
         }
         if prefs.sound {
             notifications::play_sound();

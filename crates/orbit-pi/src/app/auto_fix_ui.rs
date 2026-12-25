@@ -460,6 +460,7 @@ impl OrbitApp {
             &tr!("auto_fix.title"),
             &body,
             ToastKind::Warning,
+            cx,
         );
     }
 

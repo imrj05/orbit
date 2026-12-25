@@ -77,6 +77,12 @@ jobs:
           cargo test -p orbit-pi --bin orbit-pi working_folder::
           cargo test -p orbit-pi --bin orbit-pi worktree::
 
+      # Banners and the alert sound take a different path on each system.
+      - name: Notification tests
+        run: |
+          cargo test -p orbit-pi --bin orbit-pi notifications::
+          cargo test -p orbit-pi --bin orbit-pi notification_tests::
+
   # Signing key material must never enter the repository. `.gitignore` covers
   # the common extensions, but `git add -f` and new key formats do not respect
   # it, so the tree itself is checked on every push and pull request.

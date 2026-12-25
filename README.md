@@ -136,7 +136,7 @@ slots; catalog additions/removals can reassign them):
 - Execution status for sessions observed during this app launch — Running, Waiting for approval/input, Retrying, Compacting, Completed, Failed, Stopped, Disconnected, or Idle. Open and background sessions use the same real pi events; outcomes remain after reading and switching. Historical or externally written sessions get no guessed status
 - A turn that ends while you are elsewhere leaves a separate unread mark on its row (a green eye plus "Needs review", or a red cross with a corner dot when it failed) until you open it in the foreground. Reading spends the mark and leaves the Completed/Failed state behind; a collapsed project shows only its header, which carries the most urgent state of the sessions it hides
 - Native approvals and input dialogs stay pending when you switch sessions, and return with their answers intact when you reopen the session
-- Background turn notifications — a desktop banner and alert sound when the window isn't frontmost, an in-app toast otherwise, and a heads-up when a run is waiting on an extension dialog
+- Background turn notifications on macOS, Windows and Linux — a desktop banner and alert sound when the window isn't frontmost, an in-app toast otherwise, and a heads-up when a run is waiting on an extension dialog
 
 **Safeguards**
 
@@ -320,6 +320,7 @@ These features are implemented and awaiting manual verification.
 | [#146](https://github.com/imrj05/orbit/issues/146) | Composer | Check the warning shown before sending a chat whose images exceed the provider's limit. |
 | [#150](https://github.com/imrj05/orbit/issues/150) | Transcript | Check todo, plan and search cards in a live session. |
 | [#151](https://github.com/imrj05/orbit/issues/151) | Accessibility | Listen through the main screens with VoiceOver, Narrator and Orca. |
+| [#152](https://github.com/imrj05/orbit/issues/152) | Platform | Check banners, clicks and the alert sound on Windows and on Linux (GNOME and KDE). |
 | [#236](https://github.com/imrj05/orbit/issues/236) | Sessions | Verify conversation rewind and fork, Markdown export and SSH sessions on a real VPS. |
 | [#237](https://github.com/imrj05/orbit/issues/237) | Design system | Check shared UI components across every color palette. |
 | [#238](https://github.com/imrj05/orbit/issues/238) | Platform | Test worktree clone cancellation and the installer on Windows. |
@@ -330,7 +331,6 @@ These features are implemented and awaiting manual verification.
 | --- | --- | --- |
 | [#7](https://github.com/imrj05/orbit/issues/7) | Settings | Add a dedicated view for configuring and debugging pi extensions. |
 | [#147](https://github.com/imrj05/orbit/issues/147) | Sessions | Run two sessions side by side. |
-| [#152](https://github.com/imrj05/orbit/issues/152) | Platform | Add notification banners and alert sounds on Windows and Linux. |
 | [#153](https://github.com/imrj05/orbit/issues/153) | Transcript | Render Mermaid sequence, state, class and entity-relationship diagrams natively. |
 | [#239](https://github.com/imrj05/orbit/issues/239) | Transcript | Add a streaming text veil and limit display updates during streaming to 8.3 Hz. |
 | [#241](https://github.com/imrj05/orbit/issues/241) | Settings | Let users inspect individual subagent runs and their transcripts. |
