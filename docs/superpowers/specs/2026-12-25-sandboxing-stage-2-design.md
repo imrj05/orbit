@@ -1,7 +1,6 @@
 # Sandboxing stage 2: sites and folders
 
-Asking when a command connects was chosen 2026-12-25. The rest of this design
-awaits approval. It builds on [the sandboxing design](2026-12-25-sandboxing-design.md),
+Approved 2026-12-25. It builds on [the sandboxing design](2026-12-25-sandboxing-design.md),
 whose rules stand unless changed here.
 
 ## Why
@@ -75,20 +74,23 @@ are shown in their plain ASCII form, so a lookalike letter is visible.
 **Never reachable,** whatever is allowed: this Mac, private and link-local
 addresses, and cloud metadata addresses. The proxy looks the name up itself and
 connects to the very address it checked, so a name cannot change its answer in
-between.
+between. It looks nothing up before the person agrees: a lookup alone can carry
+data out in the name.
 
 **Folders.** A command asks in advance with `write`, a list of folders, and
 `reason`; the approval bar asks before it runs, with the same four answers. The
 question shows the real path and says that programs may use those files later. A
 folder must exist. Refused without asking: the home folder or anything containing
-it, `~/.pi`, `~/.orbit-pi`, and any folder inside a `.git`. Git hooks and config
-stay read-only inside an allowed folder. While a folder is
+it, any folder containing the project or its git data, `~/.pi`, `~/.orbit-pi`, and
+any folder inside a `.git` or `.pi`. Every `.git` and `.pi` inside an allowed folder
+stays read-only. While a folder is
 allowed, every command and pi's edit and write tools can use it without naming it
 again; "once" covers only the command that asked.
 
-**Package caches.** npm and pip get a private cache for the chat, because they can
-simply download again. Cargo and Go keep theirs, so that packages already there
-still work offline; adding to it asks for that folder once.
+**Package caches.** npm, pip and bun get a private cache for the chat, because they
+can simply download again. Cargo and Go keep theirs, so that packages already there
+still work offline; adding to them needs `~/.cargo/registry` or `~/go/pkg` allowed.
+The agent is told which.
 
 **Subagents** may use what is saved, and what this chat had allowed when they
 started. They cannot ask, so anything else is refused, naming the site.
@@ -118,23 +120,25 @@ dependencies: Node's own `http` and `net` are enough.
 - Local servers, databases and Docker remain out of reach, as do company sites on
   private addresses and networks that need a proxy of their own.
 - Allowing a cache folder lets a command change packages that other projects use.
+- pnpm does not install inside the sandbox, nor does Cargo fetch from a git address,
+  because it keeps a `.git` in its cache.
 - A question from another extension already on screen counts as Deny.
 
 ## What was tested
 
-macOS 27.3, stage 1's rules plus one open port, with a throwaway proxy and caches
-in the temporary folder:
+macOS 27.3, stage 1's rules plus one open port, with a throwaway proxy and home
+folder:
 
-- **Work:** Node, npm, git over HTTPS, Python, pip, cargo, Go; `curl` to four of
-  five sites. `gh` connected; signed-in use was not tried.
+- **Work:** Node, npm, bun, git over HTTPS, Python, pip; Cargo with
+  `~/.cargo/registry` writable, and Go with `~/go/pkg`. `curl` reached four of five
+  sites. `gh` connected; signed-in use was not tried.
 - **Refused:** connecting directly, another port on this Mac, listening on a port.
 - **Waiting:** curl, npm and git carried on after 25 seconds.
-- **Failed on writing files:** bun and pnpm; not looked into.
+- **Not enough:** Go with only `~/go/pkg/mod`; pnpm even with its folders moved to
+  the temporary one.
 - **Failed on its certificate:** macOS's `curl` to `example.com`, which works
   outside the sandbox. Cause unknown; allowing `trustd` did not help.
 
 From reading pi 1.11.0: it hands a command's time limit to the guard's own
-runner, so that can pause it; and commands have no limit unless the agent sets one.
-
-**Not tested, so first in the plan:** cargo and Go with their usual cache folders
-allowed, pausing a time limit, and refusing private addresses.
+runner, so that can pause it; commands have no limit unless the agent sets one;
+and a question can be withdrawn on pi's side, but Orbit is not told.
