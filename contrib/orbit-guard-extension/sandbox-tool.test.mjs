@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import test, { beforeEach } from "node:test";
+import test, { afterEach, beforeEach } from "node:test";
 
 import activate from "./index.js";
 import { inheritedRoot } from "./sandbox-tool.js";
@@ -26,6 +26,7 @@ let asked;
 let answer;
 let ran;
 let probeOk;
+let opened = [];
 
 beforeEach(() => {
   home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "orbit-sandbox-tool-")));
@@ -40,6 +41,12 @@ beforeEach(() => {
   probeOk = true;
   store("access.json", { mode: "full-access" });
   store("sandbox.json", { enabled: true });
+});
+
+afterEach(async () => {
+  for (const close of opened) await close();
+  opened = [];
+  fs.rmSync(home, { recursive: true, force: true });
 });
 
 function store(name, value) {
@@ -113,6 +120,7 @@ async function session({ cwd = project, hasUI = true, all = [], tools = ["read",
     for (const handler of handlers.get(event) ?? []) last = (await handler(payload, ctx)) ?? last;
     return last;
   };
+  opened.push(() => fire("session_shutdown"));
   await fire("session_start");
   let id = 0;
   const call = async (toolName, input, { mutate, between } = {}) => {
