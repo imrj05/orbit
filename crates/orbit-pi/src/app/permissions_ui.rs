@@ -219,6 +219,7 @@ impl OrbitApp {
     /// Re-read the rules and the agents a scope can name. Called when the page
     /// opens, so a hand-edited file or a new agent shows up without a restart.
     pub(super) fn refresh_permissions(&mut self, cx: &mut Context<Self>) {
+        self.sandbox_on = crate::sandbox::enabled();
         self.update_computer_permissions(ComputerChange::Reload, cx);
         self.permission_rules = Rules::load();
         self.permission_agents = crate::subagent_file::discover()
@@ -603,6 +604,9 @@ impl OrbitApp {
         if self.active_grants_shown() {
             sections.push(self.active_grants_section(theme, this.clone()));
         }
+        if crate::sandbox::supported() && self.extensions.guard().is_some() {
+            sections.push(self.sandbox_section(theme, this.clone()));
+        }
         sections.push(self.permissions_baseline(theme, this.clone(), cx));
         sections.push(if self.access_mode == AccessMode::FullAccess {
             self.full_access_statement(theme)
@@ -610,6 +614,39 @@ impl OrbitApp {
             self.permissions_tools(theme, this)
         });
         sections
+    }
+
+    /// Flip the sandbox switch. The guard reads the file on every call, so what
+    /// could not be saved is not in force and the switch stays where it was.
+    pub(super) fn set_sandbox(&mut self, on: bool, cx: &mut Context<Self>) {
+        match crate::sandbox::set_enabled(on) {
+            Ok(()) => self.sandbox_on = on,
+            Err(error) => self.toast_error(tr!("sandbox.save_failed", error = error)),
+        }
+        cx.notify();
+    }
+
+    fn sandbox_section(&self, theme: Theme, this: Entity<OrbitApp>) -> AnyElement {
+        let on = self.sandbox_on;
+        let title = tr!("sandbox.switch");
+        let control = crate::ui::switch::switch("sandbox", title.clone(), on, &theme, move |_, cx| {
+            this.update(cx, |app, cx| app.set_sandbox(!on, cx));
+        });
+        self.settings_section_desc(
+            theme,
+            &tr!("sandbox.title"),
+            Some(&tr!("sandbox.limits")),
+            vec![div()
+                .debug_selector(|| "sandbox-row".into())
+                .child(self.setting_row(
+                    theme,
+                    &title,
+                    Some(&tr!("sandbox.description")),
+                    None,
+                    Some(control),
+                ))
+                .into_any_element()],
+        )
     }
 
     pub(super) fn computer_use_section(
@@ -902,7 +939,11 @@ impl OrbitApp {
             vec![self.setting_row(
                 theme,
                 &tr!("permissions.full_access_row"),
-                Some(&tr!("permissions.full_access_row_description")),
+                Some(&if self.sandbox_active() {
+                    tr!("sandbox.full_access_row_description")
+                } else {
+                    tr!("permissions.full_access_row_description")
+                }),
                 None,
                 None,
             )],
@@ -938,7 +979,7 @@ impl OrbitApp {
             vec![self.setting_row(
                 theme,
                 &tr!("permissions.access_mode"),
-                Some(&self.access_mode.description()),
+                Some(&self.access_mode.description_in(self.sandbox_active())),
                 None,
                 Some(control),
             )],

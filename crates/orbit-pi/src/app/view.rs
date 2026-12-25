@@ -2755,8 +2755,10 @@ impl OrbitApp {
         let mode = self.session_access_mode();
         let label = mode.label();
         let terse = compact || mode == AccessMode::default();
+        let sandboxed = self.session_sandboxed();
         let tip = match &remote {
             Some(host) => tr!("remote.access_chip_tip", host = host.clone()),
+            None if sandboxed => tr!("sandbox.mode_on", mode = label),
             None => label.clone(),
         };
         div()
@@ -2774,6 +2776,8 @@ impl OrbitApp {
                     .caret(!terse);
                 let chip = if terse {
                     chip.tip(tip)
+                } else if sandboxed {
+                    chip.label(label).tip(tip)
                 } else {
                     chip.label(label)
                 };
@@ -2854,7 +2858,7 @@ impl OrbitApp {
                         &theme,
                         mode.icon(),
                         mode.label(),
-                        mode.description(),
+                        mode.description_in(self.sandbox_active()),
                         selected,
                         highlighted,
                     )),
@@ -5929,6 +5933,8 @@ impl OrbitApp {
         let heading =
             if let Some((server, tool)) = crate::transcript_view::mcp_tool_parts(&request.tool) {
                 tr!("mcp.allow_tool", server = server, tool = tool)
+            } else if let Some(heading) = request.sandbox_heading() {
+                heading
             } else if request.tool.trim().is_empty() {
                 tr!("approval.permission_needed")
             } else {

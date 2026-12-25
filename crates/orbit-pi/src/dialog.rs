@@ -174,6 +174,19 @@ impl ApprovalRequest {
     }
 }
 
+impl ApprovalRequest {
+    /// The question for a call that would leave the sandbox. The kinds are the
+    /// `ASK_…` constants of the guard's `sandbox-tool.js`.
+    pub fn sandbox_heading(&self) -> Option<String> {
+        match self.tool.as_str() {
+            "sandbox-exit" => Some(tr!("sandbox.exit_heading")),
+            "sandbox-unavailable" => Some(tr!("sandbox.unavailable_heading")),
+            "outside-edit" => Some(tr!("sandbox.edit_heading")),
+            _ => None,
+        }
+    }
+}
+
 /// A blocking extension dialog, rendered as a modal card.
 pub struct Dialog {
     request: DialogRequest,
@@ -981,6 +994,28 @@ mod tests {
         assert_eq!(request.tool, "bash");
         assert_eq!(request.detail, "rm -rf build");
         assert_eq!(request.options.len(), 3);
+    }
+
+    #[test]
+    fn leaving_the_sandbox_has_a_question_of_its_own() {
+        let source = include_str!("../../../contrib/orbit-guard-extension/sandbox-tool.js");
+        let heading = |tool: &str| {
+            ApprovalRequest {
+                id: "id".into(),
+                tool: tool.into(),
+                detail: String::new(),
+                options: Vec::new(),
+            }
+            .sandbox_heading()
+        };
+        let mut headings = Vec::new();
+        for kind in ["sandbox-exit", "sandbox-unavailable", "outside-edit"] {
+            assert!(source.contains(&format!("= \"{kind}\";")), "{kind}");
+            headings.push(heading(kind).expect(kind));
+        }
+        headings.dedup();
+        assert_eq!(headings.len(), 3);
+        assert_eq!(heading("bash"), None);
     }
 
     #[test]

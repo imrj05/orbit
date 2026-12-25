@@ -1544,6 +1544,9 @@ pub struct OrbitApp {
     /// The active access mode. Persisted to `~/.orbit-pi/access.json`, which
     /// the guard extension reads fresh on every tool call.
     access_mode: AccessMode,
+    /// Whether the sandbox switch is on (see [`crate::sandbox`]). What a session
+    /// runs under is `session_sandboxed`.
+    sandbox_on: bool,
     /// The per-command / per-agent rules from `~/.orbit-pi/access-rules.json`,
     /// which the guard also reads fresh on every tool call. Settings →
     /// Permissions writes them; the extension is the only enforcer.
@@ -3502,6 +3505,7 @@ impl OrbitApp {
             account_store_healthy: true,
             account_clone_pending: false,
             access_mode,
+            sandbox_on: crate::sandbox::enabled(),
             permission_rules: crate::permissions::Rules::load(),
             computer_permissions: None,
             computer_permissions_busy: false,

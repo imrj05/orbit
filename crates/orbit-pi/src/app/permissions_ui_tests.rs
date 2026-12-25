@@ -511,3 +511,43 @@ fn computer_use_section_keeps_its_layout_while_busy_or_checking(cx: &mut gpui::T
         }
     }
 }
+
+#[gpui::test]
+fn the_sandbox_switch_is_saved_and_named_wherever_the_mode_is(cx: &mut gpui::TestAppContext) {
+    if !crate::sandbox::supported() {
+        return;
+    }
+    let cx = cx.add_empty_window();
+    let app = open_page(cx);
+    let viewport = gpui::size(px(960.), px(2400.));
+    cx.draw(point(px(0.), px(0.)), viewport, |_, _| app.clone().into_element());
+    assert!(cx.debug_bounds("sandbox-row").is_some());
+
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            assert!(!app.session_sandboxed(), "off until turned on");
+            app.set_sandbox(true, cx);
+            assert!(crate::sandbox::enabled());
+            assert!(app.session_sandboxed());
+            assert_ne!(
+                AccessMode::FullAccess.description_in(true),
+                AccessMode::FullAccess.description_in(false),
+                "Full access no longer promises to never ask"
+            );
+            app.remote = Some(crate::remote_hosts::RemoteHost {
+                name: "vps".into(),
+                ssh: "vps.example".into(),
+                user: None,
+                port: None,
+                dir: "/srv/app".into(),
+                enabled: true,
+                local_dir: None,
+            });
+            assert!(!app.session_sandboxed(), "a host has none yet");
+            app.remote = None;
+            app.set_sandbox(false, cx);
+            assert!(!crate::sandbox::enabled());
+            assert!(!app.session_sandboxed());
+        });
+    });
+}

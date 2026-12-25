@@ -75,6 +75,15 @@ impl AccessMode {
         }
     }
 
+    /// [`description`](Self::description), or what the sandbox makes of it: Full
+    /// access then asks after all, before anything leaves the sandbox.
+    pub fn description_in(self, sandboxed: bool) -> String {
+        match self {
+            Self::FullAccess if sandboxed => tr!("access.full_access_sandbox_hint"),
+            _ => self.description(),
+        }
+    }
+
     /// The bundled icon path for the chip and picker row.
     pub fn icon(self) -> &'static str {
         match self {
