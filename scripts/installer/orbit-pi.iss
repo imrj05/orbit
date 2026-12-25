@@ -33,6 +33,7 @@
 #define AppName "Orbit Pi"
 #define AppPublisher "Orbit"
 #define AppExeName "orbit-pi.exe"
+#define AppUserModelID "dev.orbit.pi"
 
 [Setup]
 ; A stable AppId keeps upgrades (and the silent self-update) tied to one
@@ -69,8 +70,11 @@ Source: "{#SourceDir}\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
+; The id the app gives itself at startup (APP_ID in bug_report.rs). Without it
+; a pinned shortcut and the running window are two taskbar buttons, and banners
+; have no icon.
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; AppUserModelID: "{#AppUserModelID}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; AppUserModelID: "{#AppUserModelID}"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

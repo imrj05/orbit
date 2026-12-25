@@ -3800,8 +3800,22 @@ impl OrbitApp {
         // password waits for its group's refresh button.
         app.restore_remote_sessions(cx);
         app.check_plugin_updates_on_launch(cx);
-        // Route banner clicks back to their session (bundle builds only).
-        notifications::init();
+        // Route banner clicks back to their session.
+        let shell = cx.weak_entity();
+        notifications::init(
+            move |session, cx| {
+                // The window may be closed or hidden in the tray.
+                crate::main_window::reveal(cx);
+                if let Some(path) = session {
+                    shell
+                        .update(cx, |app, cx| {
+                            app.activate_session_from_notification(path, cx)
+                        })
+                        .ok();
+                }
+            },
+            cx,
+        );
         // A first launch with notifications on shows macOS's permission
         // prompt, the way any native app announces them. Unbundled runs
         // no-op here; the settings row reports that state instead.
@@ -5758,6 +5772,8 @@ mod terminal_full_width_tests;
 mod theme_switch_tests;
 #[cfg(test)]
 mod titlebar_layout_tests;
+#[cfg(test)]
+mod notification_tests;
 #[cfg(test)]
 mod window_watch_tests;
 #[cfg(test)]

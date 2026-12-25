@@ -1719,7 +1719,15 @@ pub fn open_notification_settings() -> Result<(), String> {
     Err(tr!("platform.open_settings_failed"))
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Open Settings → System → Notifications, where Windows lists every app that
+/// has posted a banner.
+#[cfg(windows)]
+pub fn open_notification_settings() -> Result<(), String> {
+    shell_open(std::ffi::OsStr::new("ms-settings:notifications"))
+        .map_err(|_| tr!("platform.open_settings_failed"))
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn open_notification_settings() -> Result<(), String> {
     Ok(())
 }

@@ -89,7 +89,7 @@ impl OrbitApp {
     /// Post a notification for every quota window that newly passed the
     /// user's threshold or ran out (`quota_alerts::due_alerts`). Called from
     /// the heartbeat; does its work at most every [`ALERT_CHECK_EVERY`].
-    pub(crate) fn check_quota_alerts(&mut self) {
+    pub(crate) fn check_quota_alerts(&mut self, cx: &App) {
         if !self.menubar_prefs.alerts {
             return;
         }
@@ -136,7 +136,7 @@ impl OrbitApp {
                 ),
             };
             let body = super::session::quota_reset_hint(alert.resets_at, now_ms);
-            self.post_notification(None, Some(&title), &alert.window_label, &body, kind);
+            self.post_notification(None, Some(&title), &alert.window_label, &body, kind, cx);
         }
         self.quota_alerts.mark(&alerts, now_ms);
     }

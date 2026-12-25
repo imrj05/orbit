@@ -10,7 +10,7 @@
 //! window you are reading is noise); the toast channel is what those events
 //! surface through instead.
 //!
-//! macOS is the shipping target (INTENT.md D5). Banners go through
+//! On macOS banners go through
 //! `UNUserNotificationCenter` when Orbit runs from its `.app` bundle — the
 //! only API that attributes the banner to Orbit itself. A bare `cargo run`
 //! binary cannot use that API (it raises without a bundle), so it falls back
@@ -18,15 +18,20 @@
 //! Script Editor; Settings says so rather than pretending otherwise. A
 //! bundled banner carries the session path in its identifier, and the
 //! notification delegate routes a click back to that session.
+//!
+//! On Windows and Linux banners are GPUI's own system notifications (WinRT
+//! toasts and `org.freedesktop.Notifications`), see [`system`]. macOS keeps
+//! its own path because the notification center has a single delegate, and
+//! installing GPUI's would replace the one here.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use gpui::App;
 use serde_json::Value;
 
 /// Prefix marking a banner identifier as carrying a session path, so a
 /// clicked banner knows which session to open.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const SESSION_PREFIX: &str = "orbit-session:";
 
 /// A session path parked by the notification delegate. The ObjC callback has
@@ -35,11 +40,20 @@ const SESSION_PREFIX: &str = "orbit-session:";
 static CLICKED_SESSION: Mutex<Option<String>> = Mutex::new(None);
 
 /// Install the click handler that routes a clicked banner back to its
-/// session. Called once during startup. A no-op without a bundle: osascript
-/// banners have no click callback.
-pub fn init() {
+/// session. Called once during startup, before the first window opens.
+///
+/// macOS parks the click for the heartbeat ([`take_clicked_session`]), and
+/// has none without a bundle: osascript banners have no click callback.
+/// Elsewhere `on_click` runs directly, with the session the banner was about.
+pub fn init(on_click: impl FnMut(Option<PathBuf>, &mut App) + 'static, cx: &mut App) {
     #[cfg(target_os = "macos")]
-    notification_delegate::install();
+    if !cfg!(test) {
+        notification_delegate::install();
+        return;
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    linux::find_player_in_background();
+    system::init(on_click, cx);
 }
 
 /// The session a clicked banner pointed at, if one is waiting to be routed.
@@ -57,7 +71,6 @@ const SOUND_NAME: &str = "Glass";
 pub(crate) const BODY_PREVIEW_CHARS: usize = 180;
 
 /// Longest title / subtitle kept, in characters.
-#[cfg(target_os = "macos")]
 const LINE_PREVIEW_CHARS: usize = 64;
 
 /// The three notification channels, persisted between runs.
@@ -147,6 +160,10 @@ pub enum DesktopAuth {
     /// macOS reaches this state; other platforms report [`Unknown`].
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Unbundled,
+    /// No notification service answers on the session bus (Linux), so there
+    /// is nothing to show a banner.
+    #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
+    NoService,
 }
 
 /// Collapse whitespace and truncate on a word boundary. Notification bodies
@@ -176,19 +193,259 @@ pub(crate) fn preview(text: &str, max_chars: usize) -> String {
     format!("{}…", collapsed[..end].trim_end())
 }
 
-// ── macOS ───────────────────────────────────────────────────────────────
-
-#[cfg(target_os = "macos")]
-pub fn notify(session: Option<&Path>, title: &str, subtitle: &str, body: &str) {
+/// Post a system banner. Never blocks: every platform hands the work to the
+/// system or to a thread of its own.
+pub fn notify(session: Option<&Path>, title: &str, subtitle: &str, body: &str, cx: &App) {
     let title = preview(title, LINE_PREVIEW_CHARS);
     let subtitle = preview(subtitle, LINE_PREVIEW_CHARS);
     let body = preview(body, BODY_PREVIEW_CHARS);
-    if is_bundled() {
-        post_banner(session, &title, &subtitle, &body);
-    } else {
-        post_osascript(&title, &subtitle, &body);
+    // Tests take the GPUI path on every platform: its test platform records
+    // the banner instead of raising a real one on the developer's desktop.
+    #[cfg(target_os = "macos")]
+    if !cfg!(test) {
+        if is_bundled() {
+            post_banner(session, &title, &subtitle, &body);
+        } else {
+            post_osascript(&title, &subtitle, &body);
+        }
+        return;
+    }
+    system::show(session, &title, &subtitle, &body, cx);
+}
+
+/// Banner identifier. A session banner encodes the session file path so a
+/// click can route back to it; one without a session falls back to a
+/// per-process sequence that merely keeps identifiers unique.
+fn banner_identifier(session: Option<&Path>) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    match session {
+        Some(path) => format!("{SESSION_PREFIX}{}", path.to_string_lossy()),
+        None => format!("orbit-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
     }
 }
+
+/// The session a banner identifier names, if it names one.
+fn session_in(identifier: &str) -> Option<&str> {
+    identifier.strip_prefix(SESSION_PREFIX)
+}
+
+// ── Windows and Linux ───────────────────────────────────────────────────
+
+/// Banners through GPUI's system notifications.
+///
+/// GPUI gives no answer about delivery: a failed banner is logged there, off
+/// the UI thread.
+mod system {
+    use super::*;
+    use gpui::SystemNotification;
+
+    pub(super) fn init(
+        mut on_click: impl FnMut(Option<PathBuf>, &mut App) + 'static,
+        cx: &mut App,
+    ) {
+        // Windows drops banners from a process without an identity. The
+        // installer's shortcuts carry the same id, which keeps a pinned Orbit
+        // and its window one taskbar button.
+        cx.set_app_identity(crate::bug_report::APP_ID, "Orbit Pi");
+        cx.on_system_notification_response(move |response, cx| {
+            on_click(session_in(&response.tag).map(PathBuf::from), cx);
+        });
+    }
+
+    pub(super) fn show(session: Option<&Path>, title: &str, subtitle: &str, body: &str, cx: &App) {
+        let body = body_text(subtitle, body);
+        let body = if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+            escape_markup(&body)
+        } else {
+            body
+        };
+        cx.show_system_notification(SystemNotification {
+            tag: banner_identifier(session).into(),
+            title: title.to_string().into(),
+            body: body.into(),
+            actions: Vec::new(),
+        });
+    }
+
+    /// These banners have no subtitle, so it becomes the body's first line.
+    fn body_text(subtitle: &str, body: &str) -> String {
+        [subtitle, body]
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The freedesktop body is a small HTML-like markup, so agent text such as
+    /// `Vec<String>` would lose its tag or fail to parse.
+    fn escape_markup(text: &str) -> String {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+
+    #[test]
+    fn the_subtitle_leads_the_body() {
+        assert_eq!(body_text("Turn finished", "Done."), "Turn finished\nDone.");
+        assert_eq!(body_text("", "Done."), "Done.");
+        assert_eq!(body_text("5-hour limit", ""), "5-hour limit");
+    }
+
+    #[test]
+    fn agent_text_is_not_markup() {
+        assert_eq!(
+            escape_markup("Vec<String> && &lt;"),
+            "Vec&lt;String&gt; &amp;&amp; &amp;lt;"
+        );
+    }
+}
+
+#[cfg(windows)]
+pub fn play_sound() {
+    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_NODEFAULT, SND_SYNC};
+
+    // Opening the audio device can take a moment, so not on the UI thread.
+    std::thread::spawn(|| {
+        // The user's own choice for this system event, in Sound settings.
+        let alias: Vec<u16> = "SystemAsterisk\0".encode_utf16().collect();
+        // SAFETY: `alias` is NUL-terminated and outlives this synchronous
+        // call; an alias needs no module handle.
+        unsafe {
+            PlaySoundW(
+                alias.as_ptr(),
+                std::ptr::null_mut(),
+                SND_ALIAS | SND_SYNC | SND_NODEFAULT,
+            );
+        }
+    });
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub fn play_sound() {
+    linux::play();
+}
+
+/// Whether the alert sound can be heard. Linux needs a player from the
+/// desktop; until the search at startup finishes the answer is yes.
+pub fn sound_available() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    return linux::sound_available();
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    true
+}
+
+/// The alert sound on Linux. There is no system call for one, so Orbit runs
+/// whichever common player the desktop has. The search is compiled for tests
+/// everywhere.
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+mod linux {
+    use std::path::{Path, PathBuf};
+
+    /// The freedesktop sound theme's message sound, by name and as a file.
+    const SOUND_ID: &str = "message-new-instant";
+    const SOUND_FILE: &str = "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga";
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) struct Player {
+        program: PathBuf,
+        args: Vec<&'static str>,
+    }
+
+    /// The first usable player on `dirs`. `canberra-gtk-play` follows the
+    /// user's sound theme; the PipeWire and PulseAudio players need the file.
+    pub(super) fn find_player(dirs: &[PathBuf], sound_file: &Path) -> Option<Player> {
+        let find = |name: &str| dirs.iter().map(|dir| dir.join(name)).find(|p| p.is_file());
+        if let Some(program) = find("canberra-gtk-play") {
+            return Some(Player {
+                program,
+                args: vec!["-i", SOUND_ID],
+            });
+        }
+        if !sound_file.is_file() {
+            return None;
+        }
+        ["pw-play", "paplay"].into_iter().find_map(|name| {
+            Some(Player {
+                program: find(name)?,
+                args: vec![SOUND_FILE],
+            })
+        })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub(super) use live::*;
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    mod live {
+        use super::*;
+        use std::process::{Command, Stdio};
+        use std::sync::OnceLock;
+
+        static PLAYER: OnceLock<Option<Player>> = OnceLock::new();
+
+        fn player() -> Option<&'static Player> {
+            PLAYER
+                .get_or_init(|| {
+                    let path = std::env::var_os("PATH").unwrap_or_default();
+                    let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+                    find_player(&dirs, Path::new(SOUND_FILE))
+                })
+                .as_ref()
+        }
+
+        pub(in super::super) fn find_player_in_background() {
+            std::thread::spawn(player);
+        }
+
+        pub(in super::super) fn sound_available() -> bool {
+            PLAYER.get().is_none_or(Option::is_some)
+        }
+
+        /// Play on a thread of its own, which also reaps the player.
+        pub(in super::super) fn play() {
+            std::thread::spawn(|| {
+                let Some(player) = player() else {
+                    return;
+                };
+                let _ = Command::new(&player.program)
+                    .args(&player.args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            });
+        }
+    }
+
+    #[test]
+    fn a_player_is_used_only_when_it_can_make_the_sound() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let dirs = [dir.path().to_path_buf()];
+        let sound = dir.path().join("sound.oga");
+        let program = |player: Option<Player>| player.map(|player| player.program);
+        assert_eq!(find_player(&dirs, &sound), None);
+
+        std::fs::write(dir.path().join("paplay"), "").unwrap();
+        assert_eq!(find_player(&dirs, &sound), None, "no file to play");
+
+        std::fs::write(&sound, "").unwrap();
+        assert_eq!(
+            program(find_player(&dirs, &sound)),
+            Some(dir.path().join("paplay"))
+        );
+
+        std::fs::write(dir.path().join("canberra-gtk-play"), "").unwrap();
+        std::fs::remove_file(&sound).unwrap();
+        assert_eq!(
+            program(find_player(&dirs, &sound)),
+            Some(dir.path().join("canberra-gtk-play")),
+            "it finds the sound in the user's theme"
+        );
+    }
+}
+
+// ── macOS ───────────────────────────────────────────────────────────────
 
 /// Whether the process runs from a `.app` bundle. The UserNotifications
 /// framework raises without a bundle identifier, so this gate is what keeps
@@ -223,24 +480,6 @@ fn post_banner(session: Option<&Path>, title: &str, subtitle: &str, body: &str) 
     );
     UNUserNotificationCenter::currentNotificationCenter()
         .addNotificationRequest_withCompletionHandler(&request, None);
-}
-
-/// Banner identifier. A session banner encodes the session file path so a
-/// click can route back to it; one without a session falls back to a
-/// per-process sequence that merely keeps identifiers unique.
-#[cfg(target_os = "macos")]
-fn banner_identifier(session: Option<&Path>) -> String {
-    match session {
-        Some(path) => format!("{SESSION_PREFIX}{}", path.to_string_lossy()),
-        None => format!("orbit-{}", request_id()),
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn request_id() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Fallback for unbundled dev builds: AppleScript Standard Additions.
@@ -285,7 +524,7 @@ pub fn play_sound() {
 /// routed; anything else (another app's banner, a stale one) is ignored.
 #[cfg(target_os = "macos")]
 fn record_click(identifier: &str) {
-    let Some(path) = identifier.strip_prefix(SESSION_PREFIX) else {
+    let Some(path) = session_in(identifier) else {
         return;
     };
     if let Ok(mut slot) = CLICKED_SESSION.lock() {
@@ -413,20 +652,27 @@ pub fn permission() -> DesktopAuth {
     }
 }
 
-// ── other platforms (D5: Windows/Linux land after macOS) ────────────────
+// ── permission elsewhere ────────────────────────────────────────────────
 
-#[cfg(not(target_os = "macos"))]
-pub fn notify(_session: Option<&Path>, _title: &str, _subtitle: &str, _body: &str) {}
-
-#[cfg(not(target_os = "macos"))]
-pub fn play_sound() {}
-
+/// Neither Windows nor a Linux desktop asks before the first banner.
 #[cfg(not(target_os = "macos"))]
 pub fn request_permission() {}
 
-#[cfg(not(target_os = "macos"))]
+/// Windows reports nothing Orbit can read through GPUI, so Settings links to
+/// its notification page instead of guessing.
+#[cfg(windows)]
 pub fn permission() -> DesktopAuth {
     DesktopAuth::Unknown
+}
+
+/// Whether a notification service answers. A D-Bus round trip: call it from a
+/// background thread, never from the UI thread.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub fn permission() -> DesktopAuth {
+    match notify_rust::get_server_information() {
+        Ok(_) => DesktopAuth::Granted,
+        Err(_) => DesktopAuth::NoService,
+    }
 }
 
 #[cfg(test)]

@@ -138,7 +138,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         the one to start on (hand-kept, sources in the header)
   src/thinking_defaults.rs  the level a new session starts at per model: Orbit's
                         default, then pi's settings files, clamped as pi clamps
-  src/notifications.rs  background notifications + channel prefs in ~/.orbit-pi/notifications.json: desktop banners (UNUserNotificationCenter; its delegate routes a clicked banner back to the session; osascript fallback when unbundled), system alert sound, and in-app toasts (the frontmost-window stand-in for the banner)
+  src/notifications.rs  background notifications + channel prefs in ~/.orbit-pi/notifications.json: desktop banners (UNUserNotificationCenter; its delegate routes a clicked banner back to the session; osascript fallback when unbundled; GPUI system notifications on Windows and Linux), system alert sound, and in-app toasts (the frontmost-window stand-in for the banner)
   src/toast.rs          the toast stack model: kinds, TTLs, fade, dedupe, cap (painted by app/toast_ui.rs)
   src/gpu_crash.rs      panic hook: a lost GPU ("GPU has crashed" from the pinned renderer)
                         logs one line and exits cleanly instead of a double panic (#213)
@@ -461,6 +461,7 @@ Look-up order:
 | Crate | Owns here | Docs | Repo rules |
 |---|---|---|---|
 | `cocoa` `=0.26.0` | Dock icon when running unbundled | https://docs.rs/cocoa/0.26.0 | Pinned to gpui's own pin; `#[cfg(target_os = "macos")]` only. |
+| `notify-rust` 4 (Linux) | is a notification service running | https://docs.rs/notify-rust/4.19.0 | Only `get_server_information`, a blocking D-Bus call, off the UI thread. GPUI posts the banners through the same crate; never post through it directly. |
 | `objc2` 0.6 + `objc2-app-kit` / `objc2-foundation` / `objc2-user-notifications` 0.3 + `block2` 0.6 | window chrome, "open in" icons, notification banners, locale | https://docs.rs/objc2/0.6 | One objc2 generation across the tree; enable only the framework features actually used; every `unsafe` block carries a comment. |
 | `windows-sys` 0.61 | Win32 shell, GDI, window messages | https://docs.rs/windows-sys/0.61 | `#[cfg(windows)]`; features are opt-in. |
 | `raw-window-handle` 0.6 | HWND for window drag and the caption | https://docs.rs/raw-window-handle/0.6 | Must stay on gpui's version. |
