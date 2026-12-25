@@ -747,6 +747,8 @@ These are the defaults. A person can change them in Settings → Shortcuts (`key
 | `escape` / `cmd-.` | Close settings → close picker → `abort` | global / Composer |
 | `enter` / `cmd-enter` | Submit prompt | `Composer` |
 | `shift-enter` | Newline | `Composer` |
+| `ctrl-a` / `ctrl-e` | macOS: start / end of the whole line, however it wraps. Windows and Linux have `ctrl-e` only (`ctrl-a` selects all) | `Composer` / `Editor` |
+| `ctrl-b` / `ctrl-f` / `ctrl-p` / `ctrl-n` | macOS only: the same as `left` / `right` / `up` / `down`, prompt history included. Elsewhere these are app commands (`control_key_bindings`) | `Composer` / `Editor`; `ctrl-p` / `ctrl-n` also `Picker` |
 | `enter` / `escape` / `up` / `down` | Confirm / cancel / move | `Picker` (registered after Composer) |
 | `shift-delete` / `shift-backspace` | Take the highlighted model off Recents | `Picker` (model picker) |
 | `enter` / `escape` / `up` / `down` | Run / close / move | `AddMenu` (composer "+" menu; registered after Picker) |

@@ -28,7 +28,7 @@ use crate::{
     highlight::{self, Lang},
     mentions::{detect_trigger, tokenize_mentions, MentionKind, SharedAutocomplete, Trigger},
     theme, Backspace, Copy, Cut, Delete, DeleteWordBackward, Down, End, Home, Left, LineLeft, LineRight, Newline,
-    Paste, Redo, Right, SelectAll, SelectLeft, SelectLineLeft, SelectLineRight, SelectRight,
+    ParagraphEnd, ParagraphStart, Paste, Redo, Right, SelectAll, SelectLeft, SelectLineLeft, SelectLineRight, SelectRight,
     SelectWordLeft, SelectWordRight, Undo, Up, WordLeft, WordRight,
 };
 
@@ -1159,6 +1159,32 @@ impl ComposerInput {
             return;
         }
         self.select_to(self.line_end(self.selected_range.end), cx)
+    }
+
+    /// Ctrl+A / Ctrl+E: the ends of the whole line, however it wraps, as in a
+    /// macOS text field or a shell. ⌘← / ⌘→ stop at the wrapped row's.
+    fn paragraph_start(&mut self, _: &ParagraphStart, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_composing() {
+            return;
+        }
+        let before = &self.content[..self.selected_range.start];
+        self.move_to(before.rfind('\n').map_or(0, |at| at + 1), cx);
+    }
+
+    fn paragraph_end(&mut self, _: &ParagraphEnd, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_composing() {
+            return;
+        }
+        let from = self.selected_range.end;
+        let end = match self.content[from..].find('\n') {
+            Some(at) => {
+                // A CRLF ending stays whole: the Explorer keeps a file's own.
+                let line = &self.content[..from + at];
+                line.strip_suffix('\r').unwrap_or(line).len()
+            }
+            None => self.content.len(),
+        };
+        self.move_to(end, cx);
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
@@ -3043,6 +3069,8 @@ impl Render for ComposerInput {
             .on_action(cx.listener(Self::line_right))
             .on_action(cx.listener(Self::select_line_left))
             .on_action(cx.listener(Self::select_line_right))
+            .on_action(cx.listener(Self::paragraph_start))
+            .on_action(cx.listener(Self::paragraph_end))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
             .on_action(cx.listener(Self::paste))
@@ -4075,6 +4103,109 @@ mod geometry_tests {
             11,
             "the primary modifier + right moves to the line end"
         );
+    }
+
+    /// The Explorer keeps a file's CRLF endings: Ctrl+E stops before the pair,
+    /// so typing there cannot split it.
+    #[gpui::test]
+    fn ctrl_e_stops_before_a_crlf_ending(cx: &mut TestAppContext) {
+        let input = cx.update(|cx| {
+            cx.set_global(theme::Theme::for_id(theme::ThemeId::Orbit));
+            crate::bind_keys(cx);
+            cx.new(ComposerInput::new)
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Harness { input: input.clone() });
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                input.set_text("abc\r\n\r\nxyz", cx);
+                input.focus(window, cx);
+            })
+        });
+        cx.run_until_parked();
+        // Inside a line, at its end, between the pair, on an empty line, and
+        // on the last line, which has no ending.
+        for (from, end) in [(1, 3), (3, 3), (4, 3), (5, 5), (8, 10)] {
+            cx.update(|_, cx| input.update(cx, |input, cx| input.move_to(from, cx)));
+            cx.simulate_keystrokes("ctrl-e");
+            let caret = cx.update(|_, cx| input.read(cx).selected_range.clone());
+            assert_eq!(caret, end..end, "from {from}");
+        }
+        cx.update(|_, cx| input.update(cx, |input, cx| input.move_to(0, cx)));
+        cx.simulate_keystrokes("ctrl-e X");
+        assert_eq!(
+            cx.update(|_, cx| input.read(cx).text().to_string()),
+            "abcX\r\n\r\nxyz"
+        );
+    }
+
+    /// The Ctrl keys of a native macOS text field (issue #266), through the
+    /// app's own keymap.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn macos_control_keys_move_the_caret(cx: &mut TestAppContext) {
+        let input = cx.update(|cx| {
+            cx.set_global(theme::Theme::for_id(theme::ThemeId::Orbit));
+            crate::bind_keys(cx);
+            cx.new(ComposerInput::new)
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Harness { input: input.clone() });
+        cx.simulate_resize(size(px(500.), px(400.)));
+        let long = "word ".repeat(60);
+        let text = format!("abc\n{long}\nxyz");
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                input.set_text(&text, cx);
+                input.focus(window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let caret =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| input.read(cx).selected_range.clone());
+        let place = |at: Range<usize>, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                input.update(cx, |input, cx| {
+                    input.move_to(at.start, cx);
+                    input.select_to(at.end, cx);
+                })
+            })
+        };
+
+        // The middle line wraps, and Ctrl+A / Ctrl+E still go to its own ends.
+        let (start, end) = (4, 4 + long.len());
+        place(150..150, cx);
+        assert_ne!(
+            cx.update(|_, cx| input.read(cx).line_start(150)),
+            start,
+            "the line wraps"
+        );
+        for _ in 0..2 {
+            cx.simulate_keystrokes("ctrl-a");
+            assert_eq!(caret(cx), start..start);
+        }
+        for _ in 0..2 {
+            cx.simulate_keystrokes("ctrl-e");
+            assert_eq!(caret(cx), end..end);
+        }
+        // From a selection, each leaves from its own side.
+        place(1..150, cx);
+        cx.simulate_keystrokes("ctrl-a");
+        assert_eq!(caret(cx), 0..0);
+        place(1..150, cx);
+        cx.simulate_keystrokes("ctrl-e");
+        assert_eq!(caret(cx), end..end);
+
+        place(2..2, cx);
+        cx.simulate_keystrokes("ctrl-b");
+        assert_eq!(caret(cx), 1..1);
+        cx.simulate_keystrokes("ctrl-f ctrl-f");
+        assert_eq!(caret(cx), 3..3);
+
+        place(1..1, cx);
+        cx.simulate_keystrokes("ctrl-n");
+        assert_eq!(caret(cx), 5..5);
+        cx.simulate_keystrokes("ctrl-p");
+        assert_eq!(caret(cx), 1..1);
+        assert_eq!(cx.update(|_, cx| input.read(cx).text().to_string()), text);
     }
 
     /// A fixed-height harness: `with_fill(true)` needs a definite parent

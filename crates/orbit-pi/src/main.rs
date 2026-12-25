@@ -204,6 +204,8 @@ actions!(
         LineRight,
         SelectLineLeft,
         SelectLineRight,
+        ParagraphStart,
+        ParagraphEnd,
         Home,
         End,
         Paste,
@@ -875,6 +877,35 @@ pub(crate) fn literal_bindings(cx: &App) -> Vec<KeyBinding> {
             KeyBinding::new("ctrl-right", WordRight, Some("Editor")),
             KeyBinding::new("ctrl-shift-left", SelectWordLeft, Some("Editor")),
             KeyBinding::new("ctrl-shift-right", SelectWordRight, Some("Editor")),
+        ]);
+    }
+    bindings.extend(control_key_bindings(cx.platform_info().is_mac()));
+    bindings
+}
+
+/// The Ctrl keys macOS text fields and shells share (issue #266). Off macOS,
+/// Ctrl is the primary modifier: A selects all, and B, F, N and P are app
+/// commands that keep their keys, which leaves E.
+pub(crate) fn control_key_bindings(mac: bool) -> Vec<KeyBinding> {
+    let mut bindings = Vec::new();
+    for context in ["Composer", "Editor"].map(Some) {
+        bindings.push(KeyBinding::new("ctrl-e", ParagraphEnd, context));
+        if mac {
+            bindings.extend([
+                KeyBinding::new("ctrl-a", ParagraphStart, context),
+                KeyBinding::new("ctrl-b", Left, context),
+                KeyBinding::new("ctrl-f", Right, context),
+                KeyBinding::new("ctrl-p", Up, context),
+                KeyBinding::new("ctrl-n", Down, context),
+            ]);
+        }
+    }
+    if mac {
+        // A picker's filter field is a `Composer` too: last, so these move the
+        // highlight, as its arrows do.
+        bindings.extend([
+            KeyBinding::new("ctrl-p", PickerSelectPrev, Some("Picker")),
+            KeyBinding::new("ctrl-n", PickerSelectNext, Some("Picker")),
         ]);
     }
     bindings
