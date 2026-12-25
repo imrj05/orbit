@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.34] - 2026-12-26
+
 ### Added
 
 - **Sandbox for the agent's commands (macOS).** Turn it on in Settings → Permissions, and commands the agent runs can change only the project and temporary files. When one connects to a new site, such as `registry.npmjs.org` during `npm install`, Orbit asks: allow it once, for this chat, always, or deny. The same goes for a folder outside the project, such as Cargo's downloads. Go programs, `gh` among them, can't check certificates in the sandbox, so the agent asks to run them outside it. What you always allow is listed there and can be removed. This Mac and your local network can't be allowed. Local git commits still work, in submodules and linked worktrees too. Everyday git (`push`, `pull`, `fetch`, `commit`) runs without a question when its remote is one you set up; forced and deleting pushes still ask. When another command has to leave the sandbox, such as `git init`, the agent asks you with a reason, also in Full access; so do edits outside the project. MCP servers, other extensions' tools and commands you type with `!` are not covered, and commands can still read your files. It is off by default.
@@ -4135,7 +4137,7 @@ not asked on every turn.
 - In-transcript find (⌘F) and a full-window image lightbox.
 - Native macOS app bundle, Developer-ID signed and notarizable.
 
-[Unreleased]: https://github.com/imrj05/orbit/compare/v0.2.33...HEAD
+[Unreleased]: https://github.com/imrj05/orbit-pi/compare/v0.2.34...HEAD
 [0.0.1]: https://github.com/imrj05/orbit/releases/tag/v0.0.1
 [0.0.2]: https://github.com/imrj05/orbit/releases/tag/v0.0.2
 [0.0.3]: https://github.com/imrj05/orbit/releases/tag/v0.0.3
@@ -4189,3 +4191,4 @@ not asked on every turn.
 [0.2.31]: https://github.com/imrj05/orbit/releases/tag/v0.2.31
 [0.2.32]: https://github.com/imrj05/orbit/releases/tag/v0.2.32
 [0.2.33]: https://github.com/imrj05/orbit/releases/tag/v0.2.33
+[0.2.34]: https://github.com/imrj05/orbit-pi/releases/tag/v0.2.34
