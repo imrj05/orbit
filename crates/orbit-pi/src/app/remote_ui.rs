@@ -38,6 +38,53 @@ pub(super) struct LocalPi {
 }
 
 impl LocalPi {
+    #[cfg(all(test, unix))]
+    pub(super) fn for_test(client: PiClient) -> Self {
+        Self {
+            client,
+            #[cfg(target_os = "macos")]
+            computer: None,
+        }
+    }
+
+    pub(super) fn client(&self) -> &PiClient {
+        &self.client
+    }
+
+    /// Keep it as a chat in the background that was never on screen.
+    pub(super) fn into_parked(
+        self,
+        workspace: PathBuf,
+        transcript: Transcript,
+        turns: crate::turn_review::TurnClock,
+        mcp_stamp: u64,
+    ) -> ParkedSession {
+        ParkedSession {
+            client: self.client,
+            workspace: Some(workspace),
+            #[cfg(target_os = "macos")]
+            computer: self.computer,
+            #[cfg(target_os = "macos")]
+            computer_access: None,
+            #[cfg(target_os = "macos")]
+            computer_dock: Default::default(),
+            transcript,
+            busy: false,
+            execution: SessionExecution::default(),
+            interaction: ParkedInteraction::default(),
+            retry_detail: None,
+            mcp_stamp,
+            turns,
+            widgets: Vec::new(),
+            queue: PendingQueue::default(),
+            queue_images: Default::default(),
+            shell: Default::default(),
+            tree_moves: false,
+            review_sync: Default::default(),
+            parked_at: Instant::now(),
+        }
+    }
+
     pub(super) fn install(self, _app: &mut OrbitApp) -> PiClient {
         #[cfg(target_os = "macos")]
         {

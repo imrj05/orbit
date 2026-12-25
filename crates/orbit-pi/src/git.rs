@@ -140,6 +140,35 @@ pub fn pushed_head(cwd: &Path) -> Result<String, String> {
     }
 }
 
+/// A push made from this clone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Push {
+    pub commit: String,
+    /// Seconds since the epoch.
+    pub at: u64,
+}
+
+/// The push that put `branch` where its remote now has it. `None` when a fetch
+/// did, so someone else's push is never taken for the user's: git's reflog
+/// keeps which of the two moved the remote branch.
+pub fn last_push(cwd: &Path, branch: &str) -> Option<Push> {
+    let pattern = format!("refs/remotes/*/{branch}");
+    let refs = run_git(cwd, &["for-each-ref", "--format=%(refname)", &pattern]).ok()?;
+    refs.lines()
+        .filter_map(|name| {
+            let args = ["reflog", "show", "-1", "--date=unix", "--format=%H %gd %gs", name, "--"];
+            let entry = run_git(cwd, &args).ok()?;
+            let (commit, rest) = entry.split_once(' ')?;
+            let (_, rest) = rest.rsplit_once("@{")?;
+            let (at, why) = rest.split_once("} ")?;
+            (why == "update by push").then(|| Push {
+                commit: commit.to_string(),
+                at: at.parse().unwrap_or_default(),
+            })
+        })
+        .max_by_key(|push| push.at)
+}
+
 /// Current branch name, if any.
 pub fn current_branch(cwd: &Path) -> Option<String> {
     run_git(cwd, &["branch", "--show-current"])
@@ -1678,6 +1707,36 @@ mod tests {
 
         git_ok(&clone, &["commit", "-qm", "mine"]);
         assert_eq!(steps(), [NetworkStep::Fetching, NetworkStep::Pushing]);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&remote);
+    }
+
+    #[test]
+    fn a_push_is_told_from_a_fetch() {
+        let root = scratch_repo("last-push");
+        let remote = scratch_repo("last-push-remote");
+        let url = remote.to_string_lossy().into_owned();
+        for repo in [&root, &remote] {
+            git_ok(repo, &["config", "commit.gpgsign", "false"]);
+        }
+        git_ok(&remote, &["config", "receive.denyCurrentBranch", "ignore"]);
+        git_ok(&root, &["remote", "add", "origin", &url]);
+        git_ok(&root, &["checkout", "-qb", "feat/one"]);
+        git_ok(&root, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        assert_eq!(last_push(&root, "feat/one"), None, "never pushed");
+
+        // Pushed without `-u`: the branch has no upstream to ask.
+        git_ok(&root, &["push", "-q", "origin", "feat/one"]);
+        let push = last_push(&root, "feat/one").expect("the push");
+        assert_eq!(push.commit, run_git(&root, &["rev-parse", "HEAD"]).unwrap());
+        assert!(push.at > 1_600_000_000, "{push:?}");
+        assert_eq!(last_push(&root, "one"), None, "another branch");
+
+        // Someone else moves it, and this clone fast-forwards to it.
+        git_ok(&remote, &["checkout", "-q", "feat/one"]);
+        git_ok(&remote, &["commit", "-q", "--allow-empty", "-m", "theirs"]);
+        git_ok(&root, &["pull", "-q", "--ff-only", "origin", "feat/one"]);
+        assert_eq!(last_push(&root, "feat/one"), None, "a pull is not a push");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&remote);
     }

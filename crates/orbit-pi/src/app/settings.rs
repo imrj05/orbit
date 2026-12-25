@@ -627,6 +627,11 @@ const SETTINGS_SEARCH_INDEX: &[(SettingsSection, &str, &str)] = &[
         "privacy session retention cleanup local data",
     ),
     (
+        SettingsSection::Privacy,
+        "settings.auto_fix_offer",
+        "auto-fix autofix pull request github actions ci checks review comments bots push",
+    ),
+    (
         SettingsSection::About,
         "settings.about",
         "about version updates source github",
@@ -6082,7 +6087,10 @@ impl OrbitApp {
                         this.clone(),
                         Self::toggle_github_checks,
                     )),
-                )],
+                )]
+                .into_iter()
+                .chain(self.auto_fix_settings(theme, this.clone()))
+                .collect(),
             ),
             self.remembered_approvals_section(theme, this),
         ]

@@ -102,6 +102,10 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         on arrival, the Settings → Privacy switch and the button's tooltip
   src/git_identity.rs   a repository's own commit identity: read / validate / save / clear
                         `user.name` + `user.email` with `git config --local` (Settings → Git Accounts)
+  src/app/auto_fix_ui.rs  Auto-fix: push offer card, background `gh` readings, sending a fix to a
+                        chat on screen, parked or closed, the session details switch (D35)
+  src/auto_fix.rs       Auto-fix rules without UI or network: what to send, wait for or pause on,
+                        whose comments count, the prompt, `~/.orbit-pi/auto-fix.json`
   src/git_activity.rs   what the Git button flags: changed files + new issues / PRs, "new" =
                         opened after the last view, `~/.orbit-pi/git-activity.json` (switch +
                         per-`owner/name` view times, first sight baselined)

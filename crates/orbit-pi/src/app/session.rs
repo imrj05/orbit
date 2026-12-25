@@ -404,6 +404,20 @@ impl OrbitApp {
         {
             self.add_workspace(cwd, cx);
         }
+        let previews = attachments.iter().filter_map(|a| a.preview.clone()).collect();
+        self.prompt_sent(id, &text, previews, cx);
+        self.input.update(cx, |input, cx| input.clear(cx));
+        cx.notify();
+    }
+
+    /// The prompt pi will answer as `id` is away: show its turn as running.
+    pub(super) fn prompt_sent(
+        &mut self,
+        id: String,
+        text: &str,
+        images: Vec<Arc<Image>>,
+        cx: &mut Context<Self>,
+    ) {
         let opened = self.begin_turn(cx);
         // The composer's own prompt is the only one whose `handled` answer may
         // tear down the working row (see `prompt_in_flight`).
@@ -433,13 +447,7 @@ impl OrbitApp {
         // Show the prompt immediately — pi does not echo it back in RPC mode.
         // The decoded previews ride along so the chat window shows what was
         // attached (pi echoes/snapshots carry image blocks for reloads).
-        let appended = self.transcript.append_user_message(
-            &text,
-            attachments
-                .iter()
-                .filter_map(|a| a.preview.clone())
-                .collect(),
-        );
+        let appended = self.transcript.append_user_message(text, images);
         // The same prompt after an aborted turn is deduped onto the existing
         // user row. Drop the turn we just opened so a reload does not invent
         // an extra number for a row that was never stored.
@@ -449,7 +457,6 @@ impl OrbitApp {
             self.turns.open = true;
             self.push_turn_records(cx);
         }
-        self.input.update(cx, |input, cx| input.clear(cx));
         cx.notify();
     }
 
@@ -4000,7 +4007,7 @@ impl OrbitApp {
     /// A label and its value: at the row's two ends while both fit, the value
     /// on a line of its own below when they do not. Only a value longer than
     /// the whole row is cut.
-    fn details_pair(label: String, value: Option<String>, theme: Theme) -> Div {
+    pub(super) fn details_pair(label: String, value: Option<String>, theme: Theme) -> Div {
         Self::details_ends(theme)
             .child(
                 div()

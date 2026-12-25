@@ -47,6 +47,7 @@ mod ask;
 mod assets;
 mod attachments;
 mod auth;
+mod auto_fix;
 mod auto_title;
 mod backdrop;
 mod branch_picker;

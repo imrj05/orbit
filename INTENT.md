@@ -1068,6 +1068,37 @@ host-side copy for SSH and cleanup, and disagrees with a rewound session.
 - Sent comments cannot be edited or deleted, only resolved. Threads are not shared between
   sessions, and plain `pi` shows the comments as text with no review tools.
 
+### D35 — Auto-fix sends ordinary prompts, from a poll
+
+**Choice:** Orbit can watch a pull request and send its failed checks, review comments and merge
+conflicts to a chat's agent (2026-12-25). It is turned on per pull request and belongs to the chat
+it was turned on in. The rules are pure (`auto_fix.rs`); `app/auto_fix_ui.rs` reads GitHub through
+`gh` and delivers.
+
+- **A fix is an ordinary prompt.** It passes the same access mode and approvals as a typed one; a
+  Supervised chat waits for its answers. There is no second permission path.
+- **A push is what git's reflog calls a push** (`update by push` on the remote-tracking branch),
+  whoever ran it: Orbit, the agent or a terminal. A fetch or pull never triggers the offer.
+- **One agent per folder.** Nothing is sent while any chat works in it, or while another branch
+  is checked out. A closed chat's pi is started in the background, and gets the prompt only after
+  it confirms the session is loaded.
+- **Only people who can push are heard**, by GitHub's permission lookup, since anyone can comment
+  on a public pull request. Bots count only when the user allows them. Text from GitHub is quoted
+  and labelled as information.
+- **It stops itself.** A problem is sent once (checks and conflicts per commit, comments by id).
+  It pauses after three tries, a stopped run or a failed one. Tries reset after 30 clean minutes,
+  not at once, so a bot that comments on every push still meets the limit.
+
+**Rationale:** polling through `gh` needs no server, webhook or token of Orbit's own, and works on
+all three platforms.
+
+**Consequences:**
+- It works only while Orbit is open and `gh` is signed in, on github.com, for local sessions.
+- `~/.orbit-pi/auto-fix.json` is claimed under a file lock before sending, so two Orbits do not
+  send the same fix.
+- The instructions not to merge, rebase, force-push or answer comments are in the prompt, not
+  enforced: what the agent may run is the access mode's job.
+
 ## The feature parity contract
 
 Everything below must behave identically in the GPUI app (against the pi CLI) as it does in the
@@ -1095,6 +1126,13 @@ legacy app today:
 Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
 (1.5px). New Session, the Send/Stop morph and provider marks keep their own artwork.
 
+- **Auto-fix pull requests (D35).** A push to a branch with an open pull request brings an offer
+  above the composer, once per pull request. While it is on, session details shows its state and
+  switch under the pull request, and failed checks (with the end of their logs), review comments
+  and merge conflicts go to the chat's agent as one prompt, on screen, parked or closed. Failures
+  wait for the other checks to finish, at most 30 minutes. It ends when the pull request is merged
+  or closed. Settings → Privacy → GitHub holds the offer and the review-bot switch. Left out:
+  SSH sessions, GitLab and GitHub Enterprise. Not yet exercised end to end on a live pull request.
 - **Session details.** Every line, headings and identifiers included, is `TextSize::Reading` (14px),
   the size of the messages beside it; weight and ink tell a heading from a value. Its leading edge
   drags (280 to 720px, saved as `details_width`); undragged, the width follows the UI font, and the
