@@ -31,8 +31,8 @@ replace pi, and it uses your existing pi configuration and sessions.
 ## Links
 
 - Website: https://orbitpi.app
-- Download: https://github.com/imrj05/orbit/releases/latest
-- Source: https://github.com/imrj05/orbit
+- Download: https://github.com/imrj05/orbit-pi/releases/latest
+- Source: https://github.com/imrj05/orbit-pi
 - Changelog: https://orbitpi.app/changelog
 - RSS: https://orbitpi.app/changelog/rss.xml
 - Privacy: https://orbitpi.app/privacy

@@ -80,7 +80,7 @@ export async function SiteNav({
               ))}
 
               <a
-                href="https://github.com/imrj05/orbit"
+                href="https://github.com/imrj05/orbit-pi"
                 target="_blank"
                 rel="noreferrer"
                 aria-label={

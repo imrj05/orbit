@@ -1,10 +1,10 @@
 import { getDownloads, type Downloads, type GithubAsset } from "@/lib/downloads";
 
 const LATEST_RELEASE_API =
-  "https://api.github.com/repos/imrj05/orbit/releases/latest";
-const REPO_API = "https://api.github.com/repos/imrj05/orbit";
+  "https://api.github.com/repos/imrj05/orbit-pi/releases/latest";
+const REPO_API = "https://api.github.com/repos/imrj05/orbit-pi";
 const CONTRIBUTORS_API = `${REPO_API}/contributors?per_page=100`;
-const RELEASES_PAGE = "https://github.com/imrj05/orbit/releases";
+const RELEASES_PAGE = "https://github.com/imrj05/orbit-pi/releases";
 
 /** Where to send someone when we cannot resolve a concrete asset. */
 export const LATEST_RELEASE_URL = `${RELEASES_PAGE}/latest`;

@@ -108,7 +108,7 @@ Priority: optional
 Architecture: ${deb_arch}
 Maintainer: Orbit Pi maintainers <noreply@github.com>
 Depends: ${depends}
-Homepage: https://github.com/imrj05/orbit
+Homepage: https://github.com/imrj05/orbit-pi
 Description: Native workbench for the pi coding agent
  A GPUI desktop client that drives the pi coding agent over its RPC
  protocol. Assets and bundled pi extensions are compiled into the binary.

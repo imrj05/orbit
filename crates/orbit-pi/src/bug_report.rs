@@ -14,7 +14,7 @@ use crate::gh;
 use crate::issue_message::{self, ReportKind};
 
 /// The repository every in-app report is filed against.
-pub const REPO: &str = "imrj05/orbit";
+pub const REPO: &str = "imrj05/orbit-pi";
 
 /// The bundle identifier in `[package.metadata.bundle]`. Reported alongside the
 /// version so a bug is never ambiguous with a renamed or forked build.
@@ -504,7 +504,7 @@ mod tests {
     #[test]
     fn the_browser_fallback_url_is_prefilled_and_encoded() {
         let url = new_issue_url("bug: it crashed", "line one\nline two & more", Some("bug"));
-        assert!(url.starts_with("https://github.com/imrj05/orbit/issues/new?"));
+        assert!(url.starts_with("https://github.com/imrj05/orbit-pi/issues/new?"));
         assert!(url.contains("title=bug%3A+it+crashed"), "{url}");
         assert!(url.contains("body=line+one%0Aline+two+%26+more"), "{url}");
         assert!(url.contains("labels=bug"), "{url}");

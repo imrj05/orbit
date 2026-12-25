@@ -16,7 +16,7 @@ public key ships.
 
 Usage:
     python3 scripts/appcast.py \
-        --version 0.0.3 --tag v0.0.3 --repo imrj05/orbit \
+        --version 0.0.3 --tag v0.0.3 --repo imrj05/orbit-pi \
         --assets artifacts --out artifacts
 
 Signing key:

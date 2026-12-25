@@ -1266,9 +1266,9 @@ Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
 
 - **Live counters.** Usage, spend, quotas, context, queue counts, standalone timers, settings and Git summaries use the shared sliding number renderer. GPUI measures the final label and clips rolling digits at paint time. New rows start settled, and Reduce Motion skips interpolation. Live throughput labels, sliders and chart hover values update immediately.
 
-- **Explorer navigation ([#148](https://github.com/imrj05/orbit/issues/148)).** Quick Open File uses a file-only fuzzy index built with the local or remote Explorer snapshot. Background results are scoped to the snapshot, picker and query. Enter and pointer selection follow the same viewer route as the tree. Results stay up while a new query runs, a file change on disk keeps the selected row, and Escape returns focus to where it was. Quick Open and the tree filter share one search box. The tree keeps a chosen expansion depth through refreshes until a manual expansion change or workspace switch. Pinned parent paths use the same push-off calculation as Review.
+- **Explorer navigation ([#148](https://github.com/imrj05/orbit-pi/issues/148)).** Quick Open File uses a file-only fuzzy index built with the local or remote Explorer snapshot. Background results are scoped to the snapshot, picker and query. Enter and pointer selection follow the same viewer route as the tree. Results stay up while a new query runs, a file change on disk keeps the selected row, and Escape returns focus to where it was. Quick Open and the tree filter share one search box. The tree keeps a chosen expansion depth through refreshes until a manual expansion change or workspace switch. Pinned parent paths use the same push-off calculation as Review.
 
-- **Queued follow-ups ([#145](https://github.com/imrj05/orbit/issues/145)).** The virtualized transcript adds one preview per session follow-up after the working or changed-files row. The queue owns these previews across history reloads and session switches. Only real messages enter search, export and turn navigation. Steering stays in the composer. Both clear controls use pi’s queue-wide `clear_queue`.
+- **Queued follow-ups ([#145](https://github.com/imrj05/orbit-pi/issues/145)).** The virtualized transcript adds one preview per session follow-up after the working or changed-files row. The queue owns these previews across history reloads and session switches. Only real messages enter search, export and turn navigation. Steering stays in the composer. Both clear controls use pi’s queue-wide `clear_queue`.
 
 - **Usage spend overview.** The trend and cost ring share the filtered snapshot and stack on narrow panes. Cost is the first-run metric; unavailable selections fall back to tokens or requests without overwriting preferences. Cost bars mark the peak and average (idle buckets count, unpriced activity does not). The ring ranks known costs independently of token rank, combining the tail as Other. Session rows show known cost, with a dash for unavailable pricing. Advanced reveals the remaining metrics, comparison, highlight and style controls.
 
@@ -2508,7 +2508,7 @@ the section headings; when pi is unavailable the draft falls back to the notes
 themselves. Screenshots are supported too: they upload with
 `gh issue create --attach` when `gh` supports the upload and the account has permission (Orbit writes them to a temp
 directory first). Otherwise, when the CLI reports a pre-creation limitation or is signed out, GitHub's prefilled web form and the saved image folder open for the user to drag the images in.
-Filing goes to `imrj05/orbit` with the machine's build details attached — Orbit
+Filing goes to `imrj05/orbit-pi` with the machine's build details attached — Orbit
 version, app ID (`dev.orbit.pi`), OS and architecture, install kind, pi CLI
 version, and the signed-in `gh` account — through `gh issue create --repo` when
 the CLI is installed and authenticated, falling back to GitHub's new-issue page

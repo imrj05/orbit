@@ -15,7 +15,7 @@ Orbit is pre-1.0. Security fixes are made against the latest release and the
 
 Please report vulnerabilities **privately** — do not open a public issue.
 
-Use GitHub's [private vulnerability reporting](https://github.com/imrj05/orbit/security/advisories/new)
+Use GitHub's [private vulnerability reporting](https://github.com/imrj05/orbit-pi/security/advisories/new)
 on this repository, or email the maintainer at
 **info@orbitpi.app**.
 

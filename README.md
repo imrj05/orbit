@@ -1,6 +1,6 @@
 # Orbit PI
 
-[![CI](https://github.com/imrj05/orbit/actions/workflows/ci.yml/badge.svg)](https://github.com/imrj05/orbit/actions/workflows/ci.yml)
+[![CI](https://github.com/imrj05/orbit-pi/actions/workflows/ci.yml/badge.svg)](https://github.com/imrj05/orbit-pi/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.100.1-orange.svg)](https://rustup.rs/)
 
@@ -310,8 +310,8 @@ for shipped work.
 
 | Issue | Area | Planned work |
 | --- | --- | --- |
-| [#145](https://github.com/imrj05/orbit/issues/145) | Transcript | Show queued follow-ups inline until pi takes them (pending review). |
-| [#148](https://github.com/imrj05/orbit/issues/148) | Explorer | Find files by fuzzy path, expand folders to a chosen depth and keep the parent path visible while scrolling. |
+| [#145](https://github.com/imrj05/orbit-pi/issues/145) | Transcript | Show queued follow-ups inline until pi takes them (pending review). |
+| [#148](https://github.com/imrj05/orbit-pi/issues/148) | Explorer | Find files by fuzzy path, expand folders to a chosen depth and keep the parent path visible while scrolling. |
 
 ### In review
 
@@ -319,30 +319,30 @@ These features are implemented and awaiting manual verification.
 
 | Issue | Area | What to verify |
 | --- | --- | --- |
-| [#146](https://github.com/imrj05/orbit/issues/146) | Composer | Check the warning shown before sending a chat whose images exceed the provider's limit. |
-| [#150](https://github.com/imrj05/orbit/issues/150) | Transcript | Check todo, plan and search cards in a live session. |
-| [#151](https://github.com/imrj05/orbit/issues/151) | Accessibility | Listen through the main screens with VoiceOver, Narrator and Orca. |
-| [#152](https://github.com/imrj05/orbit/issues/152) | Platform | Check banners, clicks and the alert sound on Windows and on Linux (GNOME and KDE). |
-| [#236](https://github.com/imrj05/orbit/issues/236) | Sessions | Verify conversation rewind and fork, Markdown export and SSH sessions on a real VPS. |
-| [#237](https://github.com/imrj05/orbit/issues/237) | Design system | Check shared UI components across every color palette. |
-| [#238](https://github.com/imrj05/orbit/issues/238) | Platform | Test worktree clone cancellation and the installer on Windows. |
+| [#146](https://github.com/imrj05/orbit-pi/issues/146) | Composer | Check the warning shown before sending a chat whose images exceed the provider's limit. |
+| [#150](https://github.com/imrj05/orbit-pi/issues/150) | Transcript | Check todo, plan and search cards in a live session. |
+| [#151](https://github.com/imrj05/orbit-pi/issues/151) | Accessibility | Listen through the main screens with VoiceOver, Narrator and Orca. |
+| [#152](https://github.com/imrj05/orbit-pi/issues/152) | Platform | Check banners, clicks and the alert sound on Windows and on Linux (GNOME and KDE). |
+| [#236](https://github.com/imrj05/orbit-pi/issues/236) | Sessions | Verify conversation rewind and fork, Markdown export and SSH sessions on a real VPS. |
+| [#237](https://github.com/imrj05/orbit-pi/issues/237) | Design system | Check shared UI components across every color palette. |
+| [#238](https://github.com/imrj05/orbit-pi/issues/238) | Platform | Test worktree clone cancellation and the installer on Windows. |
 
 ### Backlog
 
 | Issue | Area | Planned work |
 | --- | --- | --- |
-| [#7](https://github.com/imrj05/orbit/issues/7) | Settings | Add a dedicated view for configuring and debugging pi extensions. |
-| [#147](https://github.com/imrj05/orbit/issues/147) | Sessions | Run two sessions side by side. |
-| [#153](https://github.com/imrj05/orbit/issues/153) | Transcript | Render Mermaid sequence, state, class and entity-relationship diagrams natively. |
-| [#239](https://github.com/imrj05/orbit/issues/239) | Transcript | Add a streaming text veil and limit display updates during streaming to 8.3 Hz. |
-| [#241](https://github.com/imrj05/orbit/issues/241) | Settings | Let users inspect individual subagent runs and their transcripts. |
-| [#244](https://github.com/imrj05/orbit/issues/244) | Review & Git | Browse remote GitHub commits and their graph. |
-| [#245](https://github.com/imrj05/orbit/issues/245) | Composer | Dictate prompts into the composer. |
-| [#246](https://github.com/imrj05/orbit/issues/246) | Remote | Send [turn notifications](docs/plans/remote-turn-notifications.md) to paired devices. |
-| [#247](https://github.com/imrj05/orbit/issues/247) | Platform | Run pi [directly in WSL](docs/plans/remote-targets.md) without an SSH server. |
-| [#248](https://github.com/imrj05/orbit/issues/248) | Remote | Edit and save files on the SSH host. |
-| [#249](https://github.com/imrj05/orbit/issues/249) | Remote | Support Git merge, rebase and guarded force-push over SSH. |
-| [#250](https://github.com/imrj05/orbit/issues/250) | Design system | Export theme tokens and fonts from Orbit’s design system. |
+| [#7](https://github.com/imrj05/orbit-pi/issues/7) | Settings | Add a dedicated view for configuring and debugging pi extensions. |
+| [#147](https://github.com/imrj05/orbit-pi/issues/147) | Sessions | Run two sessions side by side. |
+| [#153](https://github.com/imrj05/orbit-pi/issues/153) | Transcript | Render Mermaid sequence, state, class and entity-relationship diagrams natively. |
+| [#239](https://github.com/imrj05/orbit-pi/issues/239) | Transcript | Add a streaming text veil and limit display updates during streaming to 8.3 Hz. |
+| [#241](https://github.com/imrj05/orbit-pi/issues/241) | Settings | Let users inspect individual subagent runs and their transcripts. |
+| [#244](https://github.com/imrj05/orbit-pi/issues/244) | Review & Git | Browse remote GitHub commits and their graph. |
+| [#245](https://github.com/imrj05/orbit-pi/issues/245) | Composer | Dictate prompts into the composer. |
+| [#246](https://github.com/imrj05/orbit-pi/issues/246) | Remote | Send [turn notifications](docs/plans/remote-turn-notifications.md) to paired devices. |
+| [#247](https://github.com/imrj05/orbit-pi/issues/247) | Platform | Run pi [directly in WSL](docs/plans/remote-targets.md) without an SSH server. |
+| [#248](https://github.com/imrj05/orbit-pi/issues/248) | Remote | Edit and save files on the SSH host. |
+| [#249](https://github.com/imrj05/orbit-pi/issues/249) | Remote | Support Git merge, rebase and guarded force-push over SSH. |
+| [#250](https://github.com/imrj05/orbit-pi/issues/250) | Design system | Export theme tokens and fonts from Orbit’s design system. |
 
 ---
 
@@ -404,10 +404,10 @@ comes from [tandpfun/skill-icons](https://github.com/tandpfun/skill-icons) (MIT)
 
 - Rajeshwar Kashyap ([@imrj05](https://github.com/imrj05)), maintainer
 - Dumitru Moloșnic, for transcript scrolling and table fixes, per-workspace
-  "Open in" preferences, and the configurable Enter behavior ([#11](https://github.com/imrj05/orbit/pull/11),
-  [#17](https://github.com/imrj05/orbit/pull/17), [#33](https://github.com/imrj05/orbit/pull/33))
+  "Open in" preferences, and the configurable Enter behavior ([#11](https://github.com/imrj05/orbit-pi/pull/11),
+  [#17](https://github.com/imrj05/orbit-pi/pull/17), [#33](https://github.com/imrj05/orbit-pi/pull/33))
 - Bougie ([@bougieL](https://github.com/bougieL)), for reopening the window from
-  the macOS Dock ([#63](https://github.com/imrj05/orbit/pull/63))
+  the macOS Dock ([#63](https://github.com/imrj05/orbit-pi/pull/63))
 - Everyone who filed an issue, opened a pull request, or sent a report through
   Settings → Report a bug
 

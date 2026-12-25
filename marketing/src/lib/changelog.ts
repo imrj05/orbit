@@ -1,6 +1,6 @@
 import { getDownloads, type Downloads } from "@/lib/downloads";
 
-const REPO = "imrj05/orbit";
+const REPO = "imrj05/orbit-pi";
 const CHANGELOG_URL = `https://raw.githubusercontent.com/${REPO}/main/CHANGELOG.md`;
 const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=100`;
 
