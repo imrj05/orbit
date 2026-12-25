@@ -81,7 +81,7 @@ is on.
 Each gets its own plan and ships alone.
 
 1. **macOS files.** Everything above, opt-in. Seatbelt through `sandbox-exec`.
-2. **Approvals.** The proxy, per-site access, Allow for this chat / Always, extra
+2. **[Approvals](2026-12-25-sandboxing-stage-2-design.md).** The proxy, per-site access, Allow for this chat / Always, extra
    writable folders, and the list of saved approvals in Settings.
 3. **Linux.** The same rules through Bubblewrap, which people may need to
    install.
