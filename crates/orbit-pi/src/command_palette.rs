@@ -280,7 +280,9 @@ impl PaletteItem {
             label,
             detail: Some(tr!("command_palette.settings")),
             shortcut: (section == SettingsSection::General)
-                .then(|| shortcuts::label(crate::platform::shortcuts::SETTINGS)),
+                .then(|| commands::primary_chord(CommandId::OpenSettings))
+                .flatten()
+                .map(|chord| shortcuts::label(&chord)),
             action: PaletteAction::Run(PaletteCommand::OpenSettings(section)),
             order,
             recency: 0,
@@ -304,7 +306,7 @@ fn command_title(spec: &CommandSpec, snapshot: &PaletteSnapshot) -> String {
 }
 
 /// Whether the snapshot gives a command enough state to be worth listing.
-fn command_enabled(id: CommandId, snapshot: &PaletteSnapshot) -> bool {
+pub(crate) fn command_enabled(id: CommandId, snapshot: &PaletteSnapshot) -> bool {
     match id {
         CommandId::ChooseModel | CommandId::CycleModel => snapshot.can_choose_model,
         CommandId::ChooseThinking | CommandId::CycleThinking => snapshot.can_choose_thinking,

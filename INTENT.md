@@ -324,6 +324,13 @@ added.
 run arm — and appears in the palette, the shortcut reference, and the keymap together.
 Context actions (the review tree, Git tabs) are registry commands too, but never palette
 rows.
+**Editable layer (2026-12-25):** the registry owns the *defaults*; the person's changes sit
+over them in `~/.orbit-pi/keybindings.json`, and `keybindings.rs` merges the two into the one
+map that the keymap, the menu bar and every label read. The file holds only what changed
+(`{ "ToggleTerminal": { "add": [...], "remove": [...] } }`), so new defaults still arrive with
+updates. Keys are compared as parsed keystrokes, never as text: `ctrl-j` and `secondary-j` are
+one key off macOS. The person's key beats a default; `Esc`, `Tab`, Quit, ⌘1–⌘9 and the literal
+text-entry rows cannot be changed or taken. A file that is not JSON is never written over.
 
 ### D14 — Git worktrees are workspaces, not a parallel filesystem
 **Choice:** a Git worktree is modeled by a dedicated `WorktreeManager`
@@ -1110,6 +1117,14 @@ Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
   the agent folder's first, a nested worktree's main copy skipped). **MCP servers** lists the enabled
   ones from Orbit's own probe, failures and sign-ins first, folding past four; a click opens the
   server in Settings. Both are left out for remote sessions (`app/session_env_ui.rs`).
+- **Questions.** `contrib/orbit-ask-extension/` gives every local and SSH session
+  `ask_user_question` (1–4 questions, 2–6 options), so the panel above the composer no longer needs
+  an extension the user installs. It speaks the `select` / `input` exchange `ask.rs` replays, and
+  registers on `session_start` only when no other question tool is loaded. It runs unprompted, in
+  Plan and Ask too, only when pi reports Orbit's own entry point as its source
+  (`ORBIT_ASK_EXTENSION`); permission rules still win outside Full access. Subagents do not get it.
+  Whether to ask is the model's choice: Orbit never turns prose into options. Covered by the
+  extension's `node --test`, the guard, workflow and remote suites, and `bundled_extensions::` tests.
 - **Review comments (D34).** Comment on a line or a range in the Review pane, unified or split,
   with the gutter **+** or from the keyboard (`m`; `t` / `Shift+t` for open threads). Drafts sit
   above the composer and go out in one message with the typed text. The agent lists, replies to,
@@ -2192,8 +2207,10 @@ counts reveal the files they name instead of opening Review; the plain
 side-panel glyph still toggles the Review dock.
 
 The Git page uses the shell title row for Back and **folder / Git**.
-Local tabs show the branch, ahead/behind counts and outlined Fetch, Pull
-and Push actions. On signed-in GitHub pages at least 1000px wide the account
+Local tabs show the branch, ahead/behind counts and outlined Fetch, Pull,
+Push and Sync actions, each with its icon; a bar too narrow for the labels
+keeps the icons and names them in tooltips. The **…** menu lists the same
+four on every tab, disabled by the same rule. On signed-in GitHub pages at least 1000px wide the account
 and the current tab's action take their place (New issue, New pull request
 or Refresh). The **…** menu holds repository information, the star control,
 the branch pull request and additional Git actions. When the list has room,
@@ -2480,7 +2497,17 @@ text. A tint the palette collapsed onto body ink falls back to the default hue.
 
 The keyboard layer is command-registry driven (`commands.rs`, D13): every app
 command declares its chord once, and the command palette, Settings →
-Shortcuts, and tooltips all render from that table. The palette gained session
+Shortcuts, and tooltips all render from that table. Settings → Shortcuts edits
+the keys (`app/shortcuts_ui.rs`): **+** records the next key press, × removes
+one, **Reset** and **Reset all** restore defaults, and a key another command
+has is moved only after **Replace**. The recorder is a keystroke interceptor
+installed ahead of the app's others, so recording ⌘N starts no session, and a
+key that stays down is ignored until it is released. Search takes a name or
+pressed keys. A change applies at once and is saved off the UI thread. On
+macOS a ⌃ key added without ⌘ does not fire in the terminal or in pi's custom
+screens, so ⌃C still interrupts; both also consume ⌃ keys, or macOS would offer
+them to the menu bar. Two-step shortcuts, import and export, and reloading a hand edit
+while Orbit runs are not supported. The palette gained session
 rename/pin/clone/delete, model and thinking pickers (⌘⇧M / ⌘⇧T), Review
 (⌘⇧R), and the shortcut reference (⌘/). Session management is number- and
 cycle-addressable: ⌘1…⌘9 open the Nth session in the sidebar's visible order

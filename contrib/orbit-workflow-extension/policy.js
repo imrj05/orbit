@@ -89,6 +89,13 @@ const ACT_TOOLS = [...APP_ACT_TOOLS, ...SCREEN_ACT_TOOLS];
 export const REVIEW_TOOLS = ["review_comments", "review_comment", "review_reply", "review_resolve"];
 
 /**
+ * Orbit's question tool (source of truth: contrib/orbit-ask-extension/index.js).
+ * It only asks the person, which planning needs most, so it stays in Plan/Ask
+ * under the same provenance rule.
+ */
+const ASK_TOOL = "ask_user_question";
+
+/**
  * The `names` proven to be Orbit's own: exactly one tool of that name,
  * registered from the absolute entry point `expectedPath`. The guard's
  * `registeredFrom` applies the same rule. Anything else — no path, a relative
@@ -117,16 +124,22 @@ export function provenReviewTools(tools, expectedPath) {
   return provenTools(REVIEW_TOOLS, tools, expectedPath);
 }
 
+/** The question tool, when proven against `ORBIT_ASK_EXTENSION`. */
+export function provenAskTools(tools, expectedPath) {
+  return provenTools([ASK_TOOL], tools, expectedPath);
+}
+
 /**
  * Whether a tool may stay active in Plan/Ask. Everything else is untrusted.
- * `proven` holds Orbit's own app and review tools. `name` is lowercased for the
+ * `proven` holds Orbit's own app, review and question tools. `name` is lowercased for the
  * built-ins; proven tools match `rawName` exactly,
  * as provenance does, so a foreign `App_Screenshot` never borrows the proof
  * of Orbit's `app_screenshot`.
  */
 function availableInReadOnlyMode(name, proven, rawName) {
   if (READ_ONLY_TOOLS.has(name) || EXEC_TOOLS.has(name) || DELEGATE_TOOLS.has(name)) return true;
-  return (OBSERVE_TOOLS.includes(rawName) || REVIEW_TOOLS.includes(rawName)) && proven.has(rawName);
+  return (OBSERVE_TOOLS.includes(rawName) || REVIEW_TOOLS.includes(rawName) || rawName === ASK_TOOL)
+    && proven.has(rawName);
 }
 
 /** Coerce an arbitrary value to a known mode, falling back to the default. */

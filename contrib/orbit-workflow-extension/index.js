@@ -18,7 +18,8 @@
  * the store is lost; the pure pieces live in `policy.js`.
  *
  * Orbit's review comment tools stay available in Plan/Ask when registered from
- * `ORBIT_REVIEW_EXTENSION` (see `provenReviewTools`).
+ * `ORBIT_REVIEW_EXTENSION` (see `provenReviewTools`), and its question tool when
+ * registered from `ORBIT_ASK_EXTENSION` (see `provenAskTools`).
  *
  * A restricted tool set outlives the process that applied it: pi starts a
  * resumed session with the tools the last one left active. That entry is also
@@ -42,6 +43,7 @@ import {
   guidance,
   policyTools,
   provenAppTools,
+  provenAskTools,
   provenReviewTools,
   wasScopedReadOnly,
 } from "./policy.js";
@@ -167,7 +169,7 @@ function registeredPolicyTools(pi) {
   return names.filter((name) => owned.has(name));
 }
 
-/** The app and review tool names proven to be Orbit's own. */
+/** The app, review and question tool names proven to be Orbit's own. */
 function provenOrbitTools(pi) {
   let tools = [];
   try {
@@ -178,6 +180,7 @@ function provenOrbitTools(pi) {
   return new Set([
     ...provenAppTools(tools, process.env.ORBIT_COMPUTER_USE_EXTENSION),
     ...provenReviewTools(tools, process.env.ORBIT_REVIEW_EXTENSION),
+    ...provenAskTools(tools, process.env.ORBIT_ASK_EXTENSION),
   ]);
 }
 

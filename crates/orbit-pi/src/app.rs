@@ -1308,6 +1308,12 @@ pub struct OrbitApp {
     /// and may flip what the app-level chrome shows (a live send control, the
     /// attachment tray, the follow-up chips).
     _input_sub: Subscription,
+    /// Settings → Shortcuts: search by command name.
+    shortcut_filter: Entity<ComposerInput>,
+    _shortcut_filter_sub: Subscription,
+    /// Settings → Shortcuts: the key being recorded and what it runs into.
+    shortcut_editor: shortcuts_ui::ShortcutEditor,
+    _shortcut_record_sub: Subscription,
     /// Keeps the `→` completion interceptor alive (see `CompletionIntent`).
     _autocomplete_right_sub: Subscription,
     /// The composer facts that chrome was last built from. An edit that leaves
@@ -2457,6 +2463,20 @@ impl OrbitApp {
                 .with_wrap(false)
         });
         let plugins_filter_sub = cx.observe(&plugins_filter, |_, _, cx| cx.notify());
+        let shortcut_filter = cx.new(|cx| {
+            ComposerInput::new(cx)
+                .with_element_id("shortcut-filter")
+                .with_placeholder_key("shortcut.search")
+                .with_key_context("Composer Picker")
+                .with_max_lines(1)
+                .with_wrap(false)
+        });
+        let shortcut_filter_sub = cx.observe(&shortcut_filter, |app: &mut Self, filter, cx| {
+            if !filter.read(cx).text().is_empty() {
+                app.shortcut_editor.key_filter = None;
+            }
+            cx.notify();
+        });
 
         // Settings → Skills: the list filter. `Composer Picker` keeps editing
         // keys live so typing filters the master list.
@@ -2637,6 +2657,15 @@ impl OrbitApp {
             }
         });
 
+        // Settings → Shortcuts records a key before it is anything else, so it
+        // comes ahead of the two interceptors below.
+        let shortcut_record_sub = {
+            let app = cx.entity().downgrade();
+            cx.intercept_keystrokes(move |event, _window, cx| {
+                let _ = app.update(cx, |app, cx| app.intercept_recorded_key(event, cx));
+            })
+        };
+
         // Ctrl+C / Cmd+C with a live transcript selection copies that
         // selection even while the composer holds focus. An interceptor is
         // the only hook that runs before focus-path action dispatch, so the
@@ -2665,6 +2694,9 @@ impl OrbitApp {
                     return;
                 }
                 let _ = app.update(cx, |app, cx| {
+                    if app.shortcut_editor.takes(&event.keystroke) {
+                        return;
+                    }
                     let Some(text) = app.transcript.selected_text() else {
                         return;
                     };
@@ -2697,6 +2729,9 @@ impl OrbitApp {
                     return;
                 }
                 let _ = app.update(cx, |app, cx| {
+                    if app.shortcut_editor.takes(&event.keystroke) {
+                        return;
+                    }
                     let menu_open = app.autocomplete.borrow().open;
                     if !menu_open && app.input.read(cx).visible_suggestion().is_none() {
                         return;
@@ -3359,6 +3394,10 @@ impl OrbitApp {
             open_in_save_task: None,
             _theme_sub: theme_sub,
             _input_sub: input_sub,
+            shortcut_filter,
+            _shortcut_filter_sub: shortcut_filter_sub,
+            shortcut_editor: shortcuts_ui::ShortcutEditor::new(cx),
+            _shortcut_record_sub: shortcut_record_sub,
             _autocomplete_right_sub: autocomplete_right_sub,
             composer_chrome: composer_ops::ComposerChrome::default(),
             _copy_selection_sub: copy_selection_sub,
@@ -3785,6 +3824,10 @@ impl OrbitApp {
             // Live-state loops hold still behind another app (and resume on
             // the repaint below when the window comes back).
             theme::set_window_frontmost(app.window_active);
+            if !app.window_active {
+                app.stop_recording(cx);
+                app.release_recorded_key();
+            }
             app.sidebar_shortcut_hints =
                 app.window_active && sidebar::show_session_shortcuts(window.modifiers());
             cx.notify();
@@ -5554,6 +5597,7 @@ mod session_pull_ui;
 pub(crate) use session::{SESSION_DETAILS_MAX_W, SESSION_DETAILS_MIN_W};
 mod session_status;
 mod settings;
+mod shortcuts_ui;
 #[cfg(test)]
 mod settings_header_layout_tests;
 mod sidebar;
@@ -5676,6 +5720,8 @@ mod sidebar_remove_tests;
 mod sidebar_review_tests;
 #[cfg(test)]
 mod sidebar_attention_tests;
+#[cfg(test)]
+mod shortcuts_ui_tests;
 #[cfg(test)]
 mod sidebar_search_tests;
 #[cfg(test)]

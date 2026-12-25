@@ -2951,9 +2951,22 @@ fn render_rail_hint(
                 .text_size(TextSize::Small.px(&theme))
                 .line_height(theme.ui_px(16.))
                 .text_color(theme.text_muted)
-                .child(tr!(
-                    "transcript_view.click_a_line_or_press_to_revisit_any_prompt"
-                )),
+                .child(
+                    match (
+                        crate::commands::primary_chord(crate::commands::CommandId::PrevTurn),
+                        crate::commands::primary_chord(crate::commands::CommandId::NextTurn),
+                    ) {
+                        (Some(prev), Some(next)) => tr!(
+                            "transcript_view.click_a_line_or_press_to_revisit_any_prompt",
+                            keys = format!(
+                                "{} {}",
+                                crate::platform::shortcuts::label(&prev),
+                                crate::platform::shortcuts::label(&next)
+                            )
+                        ),
+                        _ => tr!("transcript_view.click_a_line"),
+                    },
+                ),
         )
         .on_click(move |_, _, cx| {
             crate::transcript::dismiss_rail_hint_state(&rail_hint_dismissed, &rail_hint_shown_at);

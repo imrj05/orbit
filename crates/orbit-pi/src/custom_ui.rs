@@ -244,6 +244,11 @@ impl CustomUi {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // As in the terminal: the menu bar must not act on a ⌃ key too.
+        let modifiers = &event.keystroke.modifiers;
+        if modifiers.control && !modifiers.platform {
+            cx.stop_propagation();
+        }
         if let Some(bytes) = encode_key(&event.keystroke, TermMode::empty()) {
             (self.on_input)(String::from_utf8_lossy(&bytes).into_owned(), window, cx);
         }
@@ -703,6 +708,27 @@ mod render_tests {
 
     /// A narrow window constrains the chrome without shrinking the terminal
     /// grid, which must stay scrollable at the width the extension rendered.
+    /// macOS offers a key nobody took to the menu bar.
+    #[gpui::test]
+    fn a_ctrl_key_sent_to_the_component_goes_no_further(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(theme::Theme::for_id(ThemeId::Orbit)));
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (ui, cx) = cx.add_window_view(|_, cx| {
+            let sent = sent.clone();
+            CustomUi::new(
+                surface(),
+                Box::new(move |text, _, _| sent.borrow_mut().push(text)),
+                Box::new(|_, _| {}),
+                cx,
+            )
+        });
+        cx.update(|window, cx| ui.focus_handle(cx).focus(window, cx));
+        cx.run_until_parked();
+        let key = gpui::Keystroke::parse("ctrl-c").expect("a key");
+        assert!(cx.update(|window, cx| window.dispatch_keystroke(key, cx)));
+        assert_eq!(*sent.borrow(), ["\u{3}"]);
+    }
+
     #[gpui::test]
     fn narrow_window_keeps_the_grid_wide_enough_to_scroll(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();

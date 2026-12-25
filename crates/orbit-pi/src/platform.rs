@@ -1191,6 +1191,20 @@ pub mod shortcuts {
         "shift-delete"
     };
 
+    /// A chord's keys, modifiers first. `-` separates them and is a key too:
+    /// `secondary--` is ⌘ and `-`.
+    pub fn parts(chord: &str) -> Vec<&str> {
+        let (modifiers, minus) = match chord.strip_suffix('-') {
+            Some(modifiers) => (modifiers, Some("-")),
+            None => (chord, None),
+        };
+        modifiers
+            .split('-')
+            .filter(|part| !part.is_empty())
+            .chain(minus)
+            .collect()
+    }
+
     /// Render one canonical chord the way this platform labels it: macOS
     /// glyphs (`⌘⇧B`) or explicit names (`Ctrl+Shift+B`).
     ///
@@ -1200,7 +1214,7 @@ pub mod shortcuts {
         #[cfg(target_os = "macos")]
         {
             let mut out = String::new();
-            for part in chord.split('-') {
+            for part in parts(chord) {
                 match part {
                     "secondary" | "cmd" | "super" | "win" => out.push('⌘'),
                     "shift" => out.push('⇧'),
@@ -1214,19 +1228,20 @@ pub mod shortcuts {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let mut parts: Vec<String> = Vec::new();
-            for part in chord.split('-') {
+            let mut labels: Vec<String> = Vec::new();
+            for part in parts(chord) {
                 match part {
-                    "secondary" | "cmd" | "super" | "win" | "ctrl" | "control" => {
-                        parts.push("Ctrl".to_string())
+                    "secondary" | "ctrl" | "control" => labels.push("Ctrl".to_string()),
+                    "cmd" | "super" | "win" => {
+                        labels.push(if cfg!(windows) { "Win" } else { "Super" }.to_string())
                     }
-                    "shift" => parts.push("Shift".to_string()),
-                    "alt" => parts.push("Alt".to_string()),
-                    "fn" => parts.push("Fn".to_string()),
-                    key => parts.push(key_label_other(key)),
+                    "shift" => labels.push("Shift".to_string()),
+                    "alt" => labels.push("Alt".to_string()),
+                    "fn" => labels.push("Fn".to_string()),
+                    key => labels.push(key_label_other(key)),
                 }
             }
-            parts.join("+")
+            labels.join("+")
         }
     }
 
@@ -1253,6 +1268,9 @@ pub mod shortcuts {
             "{" => "⇧[".to_string(),
             "}" => "⇧]".to_string(),
             other if other.chars().count() == 1 => other.to_uppercase(),
+            other if other.starts_with('f') && other[1..].parse::<u8>().is_ok() => {
+                other.to_uppercase()
+            }
             other => other.to_string(),
         }
     }
@@ -1277,7 +1295,36 @@ pub mod shortcuts {
             "{" => "Shift+[".to_string(),
             "}" => "Shift+]".to_string(),
             other if other.chars().count() == 1 => other.to_uppercase(),
+            other if other.starts_with('f') && other[1..].parse::<u8>().is_ok() => {
+                other.to_uppercase()
+            }
             other => other.to_string(),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn labels_keep_a_minus_key() {
+            assert_eq!(parts("secondary--"), ["secondary", "-"]);
+            assert_eq!(parts("-"), ["-"]);
+            assert_eq!(parts("secondary-shift-b"), ["secondary", "shift", "b"]);
+            let minus = if cfg!(target_os = "macos") { "⌘-" } else { "Ctrl+-" };
+            assert_eq!(label("secondary--"), minus);
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        #[test]
+        fn the_super_key_is_not_called_ctrl() {
+            let name = if cfg!(windows) { "Win+J" } else { "Super+J" };
+            assert_eq!(label("cmd-j"), name);
+        }
+
+        #[test]
+        fn function_keys_are_named_as_on_the_keyboard() {
+            assert!(label("shift-f10").ends_with("F10"));
         }
     }
 }

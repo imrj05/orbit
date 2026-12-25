@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::commands::{CommandId, COMMANDS};
+use crate::commands::{command_named, CommandId};
 
 /// How many commands the palette remembers.
 pub const MAX_RECENT: usize = 5;
@@ -86,14 +86,6 @@ impl Recents {
     pub fn commands(&self) -> &[CommandId] {
         &self.commands
     }
-}
-
-/// The registry command whose `CommandId` name is `name`.
-fn command_named(name: &str) -> Option<CommandId> {
-    COMMANDS
-        .iter()
-        .map(|spec| spec.id)
-        .find(|id| format!("{id:?}") == name)
 }
 
 fn persist_path() -> PathBuf {

@@ -18,7 +18,7 @@ fn session(title: &str, cwd: &str, id: &str) -> SessionInfo {
     }
 }
 
-fn open_app(cx: &mut gpui::TestAppContext) -> (Entity<OrbitApp>, &mut gpui::VisualTestContext) {
+pub(super) fn open_app(cx: &mut gpui::TestAppContext) -> (Entity<OrbitApp>, &mut gpui::VisualTestContext) {
     use crate::theme::{Theme, ThemeId};
 
     cx.update(|cx| {

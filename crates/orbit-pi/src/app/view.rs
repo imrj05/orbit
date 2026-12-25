@@ -1474,20 +1474,25 @@ impl Render for OrbitApp {
                 // is collapsed. The drag spacer between the title and the right
                 // cluster drags the window.
                 let main_top_bar = {
+                    // Full-window Git has no card around it, so its row is
+                    // centred on the header line from the window's top edge.
+                    // Its buttons scale with the text and the page paints from
+                    // the bar's bottom, so the bar ends below them.
+                    let git_center = header_center(&theme);
+                    let git_bar_h = px(TOP_BAR_H)
+                        .max(git_center + ButtonSize::Medium.height(&theme) / 2. + px(1.));
                     let bar = div()
-                        // Full-window Git has no card around it, so its 48px
-                        // bar pads its row down onto the same header line.
-                        .map(|bar| {
-                            if standalone_git {
-                                bar.h(px(48.)).pt(header_center(&theme) * 2. - px(48.))
-                            } else {
-                                bar.h(px(TOP_BAR_H))
-                            }
-                        })
+                        .debug_selector(|| "top-bar".into())
                         .flex_none()
                         .w_full()
                         .flex()
-                        .items_center()
+                        .map(|bar| {
+                            if standalone_git {
+                                bar.h(git_bar_h).items_start()
+                            } else {
+                                bar.h(px(TOP_BAR_H)).items_center()
+                            }
+                        })
                         // The bar spans the main area to the window's right
                         // edge, so it owns the caption buttons.
                         .pr(px(if platform::draws_window_controls() {
@@ -1497,10 +1502,20 @@ impl Render for OrbitApp {
                         }))
                         .child({
                             let left = div()
+                                .debug_selector(|| "top-bar-content".into())
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
-                                .h_full()
+                                // This row clips, so Git's is as tall as the
+                                // header line is the middle of: centred on it,
+                                // with room for the controls.
+                                .map(|left| {
+                                    if standalone_git {
+                                        left.h(git_center * 2.)
+                                    } else {
+                                        left.h_full()
+                                    }
+                                })
                                 .flex()
                                 .items_center();
                             if let Some(leading) = git_leading
@@ -1514,7 +1529,17 @@ impl Render for OrbitApp {
                                 // window move. The bar after them still drags the
                                 // window.
                                 left.child(leading)
-                                    .child(window_drag_region(div().flex_1().min_w_0().h_full()))
+                                    .child(window_drag_region(div().flex_1().min_w_0().map(
+                                        |drag| {
+                                            // Kept inside the bar, so pressing the
+                                            // page below never moves the window.
+                                            if standalone_git {
+                                                drag.h((git_bar_h - git_center) * 2.)
+                                            } else {
+                                                drag.h_full()
+                                            }
+                                        },
+                                    )))
                                     .children(git_trailing)
                             } else {
                                 // `folder / session`: the folder the session
@@ -2244,9 +2269,14 @@ impl Render for OrbitApp {
             // starting, waiting or finishing, and each toast.
             .child(announcer("chat-status", chat_status))
             .child(announcer("toast-status", toast_status))
+            // Never matched by name: a key with a context rule (`!Terminal`)
+            // needs some context to be tested against.
+            .key_context("Workbench")
             .track_focus(&self.focus_handle(cx))
+            .capture_key_up(cx.listener(|app, _, _, _| app.release_recorded_key()))
             .on_modifiers_changed(
                 cx.listener(|app, event: &gpui::ModifiersChangedEvent, _, cx| {
+                    app.release_recorded_key();
                     let show = app.window_active && show_session_shortcuts(event.modifiers);
                     if app.sidebar_shortcut_hints != show {
                         app.sidebar_shortcut_hints = show;
@@ -2367,6 +2397,7 @@ impl Render for OrbitApp {
             .on_action(cx.listener(Self::on_open_selection_menu))
             .on_action(cx.listener(Self::on_prev_turn))
             .on_action(cx.listener(Self::on_next_turn))
+            .on_action(cx.listener(Self::on_run_app_command))
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_open_about))
             .on_action(cx.listener(Self::on_toggle_usage))
@@ -4764,7 +4795,10 @@ impl OrbitApp {
             .when(on_new_task, |row| row.bg(theme.session_wash()))
             .justify_start()
             .child(div().flex_1())
-            .child(crate::ui::kbd::shortcut_text(platform::shortcuts::NEW_SESSION, &theme));
+            .children(
+                crate::commands::primary_chord(crate::commands::CommandId::NewSession)
+                    .map(|chord| crate::ui::kbd::shortcut_text(&chord, &theme)),
+            );
         div()
             .px_2()
             .pb(DynamicSpacing::Base02.px(&theme))

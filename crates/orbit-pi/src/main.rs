@@ -88,6 +88,7 @@ mod http;
 mod i18n;
 mod issue_message;
 mod layout;
+mod keybindings;
 mod last_thinking;
 mod small_store;
 mod main_window;
@@ -519,6 +520,14 @@ pub struct OpenSessionSlot {
     pub slot: usize,
 }
 
+/// Run a command that has no action type of its own: one the palette lists and
+/// only a key the person added can reach.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = orbit_keys, no_json)]
+pub struct RunAppCommand {
+    pub id: commands::CommandId,
+}
+
 /// GPUI's static `KeyBinding::new` rejects `secondary-`. Load these built-in
 /// chords against the host OS so they use Command on macOS and Ctrl elsewhere.
 fn key_binding(
@@ -549,23 +558,30 @@ fn startup_registers_registry_and_editor_shortcuts(cx: &mut gpui::TestAppContext
 }
 
 pub(crate) fn bind_keys(cx: &mut App) {
-    // The app-command keymap comes from the command registry
-    // (`commands::BINDINGS`), so a chord and the chip that advertises it can
-    // never drift apart. Text-entry and modal keymaps below stay literal:
-    // they are conventions, not commands.
-    cx.bind_keys(commands::key_bindings(cx));
     // ⌘⌥P starts or stops a frame-time capture (`src/perf.rs`). Debug builds
     // only, and deliberately outside the command registry: it is a developer
     // tool, not a user command, so it must not appear in the palette or help.
     // Two chords, on purpose: `alt` participates in macOS character composition
     // (⌥P types "π"), and a chord that never fires is indistinguishable from a
-    // sampler that never ran. `⌘⇧P` carries no such ambiguity.
+    // sampler that never ran. `⌘⇧P` carries no such ambiguity. First, so a
+    // key the person chose wins over them.
     #[cfg(debug_assertions)]
     cx.bind_keys([
         key_binding(cx, "secondary-alt-p", RecordFrameTimes, None),
         key_binding(cx, "secondary-shift-p", RecordFrameTimes, None),
     ]);
-    cx.bind_keys([
+    // The app-command keymap comes from the command registry
+    // (`commands::BINDINGS`), so a chord and the chip that advertises it can
+    // never drift apart. The text-entry and modal keymaps stay literal: they
+    // are conventions, not commands. They come last, so typing wins a tie.
+    cx.bind_keys(commands::key_bindings(cx));
+    cx.bind_keys(literal_bindings(cx));
+}
+
+/// Text entry, modal and focus keys, which no command may take
+/// (`keybindings::Reserved`).
+pub(crate) fn literal_bindings(cx: &App) -> Vec<KeyBinding> {
+    let mut bindings = vec![
         // Focus traversal: every surface with a focus handle is reachable
         // without the mouse. The composer's `Tab` (autocomplete accept) and
         // the terminal's re-bind below take precedence at their depth.
@@ -846,10 +862,10 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // disclosure button.
         KeyBinding::new("enter", ActivityToggle, Some("ActivityToggle")),
         KeyBinding::new("space", ActivityToggle, Some("ActivityToggle")),
-    ]);
+    ];
     // Ctrl+arrow moves by word off macOS; registered later so it wins over secondary-left/right.
     if !cx.platform_info().is_mac() {
-        cx.bind_keys([
+        bindings.extend([
             KeyBinding::new("ctrl-left", WordLeft, Some("Composer")),
             KeyBinding::new("ctrl-right", WordRight, Some("Composer")),
             KeyBinding::new("ctrl-shift-left", SelectWordLeft, Some("Composer")),
@@ -860,6 +876,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-shift-right", SelectWordRight, Some("Editor")),
         ]);
     }
+    bindings
 }
 
 /// The native macOS menu bar. GPUI dispatches these as ordinary actions
@@ -970,6 +987,7 @@ fn main() {
         // Rename the process before the menu bar is built so macOS labels the
         // application menu "Orbit" instead of the executable (`orbit-pi`).
         platform::set_process_name("Orbit");
+        keybindings::init(cx);
         bind_keys(cx);
         theme::init(cx);
         // Adopt the persisted interface language before the first paint (and

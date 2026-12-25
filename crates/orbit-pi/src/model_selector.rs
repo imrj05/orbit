@@ -1683,9 +1683,13 @@ fn manage_models_button(
         .tip(tr!("model_selector.manage_models_tooltip"))
         .on_click(on_click)
         .child(tr!("model_selector.manage_models"))
-        .child(div().text_color(theme.text_muted).child(
-            crate::platform::shortcuts::label(crate::platform::shortcuts::SETTINGS),
-        ));
+        .children(
+            crate::commands::primary_chord(crate::commands::CommandId::OpenSettings).map(|chord| {
+                div()
+                    .text_color(theme.text_muted)
+                    .child(crate::platform::shortcuts::label(&chord))
+            }),
+        );
     crate::motion::fade(
         button,
         "picker-manage-models",
