@@ -34,15 +34,22 @@
  * `review_comment` quotes a file, so a rule on reading that file covers it too.
  * Nor is its question tool, from `ORBIT_ASK_EXTENSION` (see `isAskTool`).
  *
+ * With the sandbox on (`~/.orbit-pi/sandbox.json`, macOS), commands run confined
+ * and leaving it is asked about here in every mode, Full access included, as is
+ * an edit outside the project. No rule allows either in advance; a `deny` rule
+ * still refuses. See `sandbox-tool.js`.
+ *
  * Fail-safe: if no UI is available to confirm (print/json mode) or the prompt
  * throws/returns nothing, the call is blocked rather than allowed.
  */
 import {
   OPTION_ALLOW_ONCE,
   OPTION_ALWAYS_ALLOW,
+  OPTION_DENY,
   addToAllowlist,
   ceilingAllows,
   ceilingBlockReason,
+  classify,
   commentedPaths,
   confirmOptions,
   decide,
@@ -58,6 +65,7 @@ import {
   ruleDecision,
   summarize,
 } from "./policy.js";
+import { createSandbox } from "./sandbox-tool.js";
 
 /**
  * Prompts are serialized: pi can preflight several sibling tool calls from one
@@ -86,7 +94,21 @@ function registeredTools(pi) {
   }
 }
 
-export default function activate(pi) {
+/** Ask in Orbit's approval bar; no answer reads as no. */
+async function ask(ctx, title, options) {
+  try {
+    return await serializePrompt(() => ctx.ui.select(title, options));
+  } catch {
+    return undefined;
+  }
+}
+
+export default function activate(pi, options) {
+  const sandbox = createSandbox(pi, options);
+  pi.on("session_start", (_event, ctx) => sandbox.start(ctx));
+  pi.on("before_agent_start", () => sandbox.prepare());
+  pi.on("session_shutdown", () => sandbox.stop());
+
   pi.on("tool_call", async (event, ctx) => {
     const mode = readMode();
     const tool = String(event.toolName ?? "");
@@ -107,6 +129,28 @@ export default function activate(pi) {
     }
     const tools = registeredTools(pi);
     const agent = process.env.ORBIT_SUBAGENT_AGENT ?? null;
+
+    // Before the mode: the sandbox is what makes Full access safe to leave
+    // running, so what crosses it is asked about there too.
+    const kind = classify(tool);
+    const crossing = sandbox.verdict(tool, kind, event.input);
+    if (crossing) {
+      if (ruleDecision(rules, agent, tool, kind, event.input) === "deny") {
+        return { block: true, reason: `Blocked by an Orbit permission rule: ${tool} ${matchText(tool, event.input)}` };
+      }
+      if (crossing.block) return { block: true, reason: crossing.block };
+      if (!ctx?.hasUI) {
+        return { block: true, reason: "Blocked: this needs the user's approval to go outside the sandbox, and there is no one to ask here" };
+      }
+      const { command } = event.input ?? {};
+      const title = formatTitle(crossing.ask, crossing.detail);
+      if ((await ask(ctx, title, [OPTION_ALLOW_ONCE, OPTION_DENY])) !== OPTION_ALLOW_ONCE) {
+        return { block: true, reason: "Denied in Orbit" };
+      }
+      if (tool === "bash") sandbox.approve(event.toolCallId, command);
+      return;
+    }
+
     const readPaths = commentedPaths(tool, event.input, ctx?.cwd);
     const decision = decide(mode, tool, readAllowlist(mode), {
       rules,
@@ -134,15 +178,8 @@ export default function activate(pi) {
       return { block: true, reason: "Blocked: Orbit has no UI to confirm this action" };
     }
 
-    let choice;
-    try {
-      const title = formatTitle(tool, summarize(tool, event.input));
-      choice = await serializePrompt(() =>
-        ctx.ui.select(title, confirmOptions(tool)),
-      );
-    } catch {
-      choice = undefined;
-    }
+    const title = formatTitle(tool, summarize(tool, event.input));
+    const choice = await ask(ctx, title, confirmOptions(tool));
 
     if (choice === OPTION_ALWAYS_ALLOW && grantable(tool)) {
       addToAllowlist(mode, tool);
