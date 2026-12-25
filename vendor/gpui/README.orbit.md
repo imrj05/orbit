@@ -57,6 +57,11 @@ X11 and Wayland event-loop changes.
   for inline code (#168). Round and pad only matching background colours at
   paint time. Other runs keep rectangular backgrounds; glyphs do not move.
 
+### Images
+
+- `src/assets.rs`: `RenderImage::render_size` is public. An SVG's bitmap is
+  larger than the image, and Orbit lays images out before they paint.
+
 ### Scrolling
 
 - `src/elements/div.rs`: `shift_wheel_to_horizontal()` lets nested scrollers

@@ -15,7 +15,7 @@ Orbit is pre-1.0. Security fixes are made against the latest release and the
 
 Please report vulnerabilities **privately** — do not open a public issue.
 
-Use GitHub's [private vulnerability reporting](https://github.com/imrj05/orbit/security/advisories/new)
+Use GitHub's [private vulnerability reporting](https://github.com/imrj05/orbit-pi/security/advisories/new)
 on this repository, or email the maintainer at
 **info@orbitpi.app**.
 
@@ -42,8 +42,27 @@ A few properties are **by design** and are not vulnerabilities on their own:
   the tool.
 - **Access modes are a confirmation guard, not a sandbox.** Supervised /
   Auto-accept edits / Full access decide which mutating tool calls prompt first.
-  `pi` ships no sandbox, and Orbit does not add one. A mode that auto-approves a
-  call is not an isolation boundary.
+  A mode that auto-approves a call is not an isolation boundary.
+- **The sandbox is a boundary, for commands only.** It is macOS only and off by
+  default (Settings → Permissions). While it is on, macOS holds the agent's
+  `bash` commands, and its subagents', to writing in the project and a temporary
+  folder, unless the user approves one command. They reach the network only
+  through a proxy on this Mac that asks about each new site, and write other
+  folders only once the user allows them; an answer lasts for the command, the
+  chat, or until removed in Settings. This Mac and the networks it is in cannot
+  be allowed. An allowed site can receive anything the command can read, and the
+  proxy believes the name a program gives, so a service that hosts many sites can
+  be told another inside the encryption. Git hooks, git
+  config, `.pi`, `.orbit` and Orbit's and pi's own settings stay read-only.
+  Everyday git (`push`, `pull`, `fetch`, `commit`, with a remote from git's
+  config) leaves the sandbox without a question, so the project's git hooks, and
+  any script they call, run unconfined then. By design it does **not** cover pi itself, MCP
+  servers, other extensions' tools, `!` commands or the Terminal panel; commands
+  can read any file the user can, and change files other programs keep under
+  names made up by `mktemp` in the shared temporary folder; and code the agent writes is unconfined when
+  the user runs it. pi's edit and write tools are checked by Orbit before they
+  leave the project, and the write itself runs under the same macOS rules as a
+  command.
 - **Project trust is explicit.** Unknown and denied workspaces run with
   `--no-approve`: project settings, extensions, skills, and MCP servers stay
   disabled and MCP secrets are withheld. Only an explicit decision stored in
@@ -58,6 +77,7 @@ A few properties are **by design** and are not vulnerabilities on their own:
   Orbit reads and writes the same files the `pi` CLI does.
 
 Reports we do want: memory-safety bugs, command or prompt injection that crosses
-a boundary Orbit claims to enforce, credentials leaking across the RPC surface
+a boundary Orbit claims to enforce, a sandboxed command that changes something
+outside it or reaches the network without approval, credentials leaking across the RPC surface
 (see `crates/orbit-rpc/docs/auth-rpc.md` and `quota-rpc.md`), or the signed
 updater accepting an unverifiable artifact.

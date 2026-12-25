@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Sandbox for the agent's commands (macOS).** Turn it on in Settings → Permissions, and commands the agent runs can change only the project and temporary files. When one connects to a new site, such as `registry.npmjs.org` during `npm install`, Orbit asks: allow it once, for this chat, always, or deny. The same goes for a folder outside the project, such as Cargo's downloads. Go programs, `gh` among them, can't check certificates in the sandbox, so the agent asks to run them outside it. What you always allow is listed there and can be removed. This Mac and your local network can't be allowed. Local git commits still work, in submodules and linked worktrees too. Everyday git (`push`, `pull`, `fetch`, `commit`) runs without a question when its remote is one you set up; forced and deleting pushes still ask. When another command has to leave the sandbox, such as `git init`, the agent asks you with a reason, also in Full access; so do edits outside the project. MCP servers, other extensions' tools and commands you type with `!` are not covered, and commands can still read your files. It is off by default.
 - The agent can ask you to choose without any setup: its questions open as options above the composer, in every session and mode, including Plan and remote machines. Before, this needed a separately installed pi extension; if you have one, it stays in charge.
 - Change Orbit's keyboard shortcuts in Settings → Shortcuts. Every command is listed: press **+** and the keys to add one, **×** to remove one, or **Reset** to go back to the default. If another command has the key, Orbit asks before moving it. Search by name, or by pressing keys to see what they do. Changes apply at once and are kept in `~/.orbit-pi/keybindings.json`.
 - Session details shows the branch's pull request at the top of Changes: its title, number, size and how many checks are done. Point at it for its review and merge state; conflicts and requested changes get a line of their own. Click it to open it on the Git page, or use **…** to open it on GitHub, copy its link or refresh it. A pushed branch without one offers **Create PR**.
@@ -21,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The loading icon and the arrow sit at the right edge of every tool call, in one column. On commands they used to follow the text, so they moved with its length; on subagent rows the loading icon came first.
 - On Windows, if Orbit is already pinned to your taskbar, unpin it and pin it again after this update. The old pin cannot recognize the running app any more, so Orbit would show as two taskbar buttons (#152).
 - The Git page's top bar has a **Sync** button (fetch, pull, then push) beside Fetch, Pull and Push, and all four have icons. Narrow windows show the icons alone. The **…** menu lists the same four, so they are also there on the GitHub tabs.
 - Text in session details is one size throughout, the same as chat messages (14px, up from 12px). The pull request and changes now sit above the model and usage figures.
@@ -29,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Pull requests, issues, comments and reviews on the Git page now read as they do on GitHub. Badges sit in their line at their own size, `<details>` sections fold, and quotes, numbered lists, tables and diagrams inside them are drawn. Hidden `<!-- … -->` notes no longer show, and images no longer leave a large blank area under them.
+- Text after a **bold** or *italic* passage is no longer bold or italic too, in chat as well.
 - When a question lets you pick several options, the ones you ticked are now sent along with an answer you type. Typing used to drop them.
 - The `+N −N` in the top bar and **Changes** in session details count what is uncommitted now. They used to add up every edit the agent made in the session, so they stayed after you had committed. In session details, **Review** and **Commit** show only for uncommitted changes, **Push** or **Publish branch** for commits you have not pushed, and neither once your pull request has everything.
 - **Open in Default App** in the Explorer's right-click menu no longer closes Orbit on Windows. Links and folders opened from Settings, Skills, Subagents, bug reports, sign-in and port previews had the same fault and are fixed too (#261).

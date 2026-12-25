@@ -81,6 +81,12 @@ provider calls above:
   last enabled host covering that folder clears the mapping;
 * explicit workspace project-trust decisions (`project-trust.json`), including
   canonical local folders and remote account+directory identities;
+* while the sandbox is on, the names of sites its commands connect to pass
+  through a small proxy on this Mac, which asks you about new ones. It keeps no
+  record and sends nothing to Orbit;
+* the sites and folders you always allow sandboxed commands to reach
+  (`sandbox-allow.json`, readable only by you), until you remove them in
+  Settings → Permissions;
 * theme, appearance, and interface preferences, including your favorite
   and recently used models;
 * window, terminal, and layout state;

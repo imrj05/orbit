@@ -188,7 +188,7 @@ export async function renderOgCard({
               fontFamily: "Geist Mono",
             }}
           >
-            github.com/imrj05/orbit
+            github.com/imrj05/orbit-pi
           </div>
         </div>
       </div>

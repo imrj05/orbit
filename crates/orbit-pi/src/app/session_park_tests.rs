@@ -975,6 +975,62 @@ while IFS= read -r line; do :; done
     });
 }
 
+/// A command that ends in the background takes its open question with it.
+#[gpui::test]
+fn a_background_question_can_be_taken_back(cx: &mut gpui::TestAppContext) {
+    let app = test_app(cx);
+    let fake = FakePi::install("withdrawn-question", r#"#!/bin/sh
+printf '%s\n' '{"type":"agent_start"}' '{"type":"extension_ui_request","id":"q","method":"select","title":"[orbit-guard] sandbox-site\ta.com — curl a.com","options":["Allow once","Deny"]}'
+while IFS= read -r line; do
+  case "$line" in *take-back*) printf '%s\n' '{"type":"extension_ui_request","id":"s","method":"setStatus","statusKey":"orbit-guard-withdrawn","statusText":"[orbit-guard] sandbox-site\ta.com — curl a.com"}';; esac
+done
+"#.to_string());
+    let path = fake.dir.join("session.jsonl");
+    let session = SessionInfo {
+        path: path.clone(),
+        id: "withdrawn-question".into(),
+        cwd: fake.dir.clone(),
+        title: "Withdrawn question".into(),
+        first_message: "curl".into(),
+        modified: SystemTime::now(),
+    };
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            let client = spawn_fake(app, &fake);
+            app.adopt_client(client);
+            app.current_session_path = Some(path.clone());
+            app.busy = true;
+            app.execution.start();
+            app.park_active_session();
+        });
+    });
+    let waiting = |app: &OrbitApp| {
+        app.lives
+            .get(&path)
+            .is_some_and(|parked| parked.execution.status() == SessionStatus::WaitingApproval)
+    };
+    pump_until(cx, &app, Duration::from_secs(5), waiting);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            // Opened once, so the parked session holds the bar itself.
+            app.switch_to_session(session.clone(), true, cx);
+            assert!(app.approval.is_some());
+            app.park_active_session();
+            let parked = app.lives.get_mut(&path).unwrap();
+            assert!(parked.interaction.approval.is_some());
+            parked.client.send(CommandBody::Raw(serde_json::json!({"type": "take-back"}))).unwrap();
+        });
+    });
+    pump_until(cx, &app, Duration::from_secs(5), |app| !waiting(app));
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.switch_to_session(session.clone(), true, cx);
+            assert!(app.approval.is_none());
+            assert_eq!(app.execution.status(), SessionStatus::Running);
+        });
+    });
+}
+
 #[gpui::test]
 fn background_completion_survives_process_reaping_and_reading(cx: &mut gpui::TestAppContext) {
     let app = test_app(cx);

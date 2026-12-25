@@ -754,11 +754,15 @@ pub struct OrbitApp {
     approval: Option<ApprovalRequest>,
     /// Highlighted button in the approval bar (arrow keys + hover move it).
     approval_highlight: usize,
+    /// How far the open question is scrolled, when it is longer than its place.
+    approval_scroll: gpui::ScrollHandle,
     /// Focus handle that carries the `Approval` key context while the bar is
     /// open (focus moves here so ↑/↓/Enter/Escape hit it).
     approval_focus: FocusHandle,
     /// Focus the approval bar on the next paint (`tick` has no window).
     approval_focus_pending: bool,
+    /// The bar went away by itself; hand its focus back on the next paint.
+    approval_focus_return: bool,
     /// Whatever held focus when the approval bar took it.
     approval_return_focus: ReturnFocus,
     /// The id of the running `ask_user_question` tool call, if any. Set on
@@ -1544,6 +1548,14 @@ pub struct OrbitApp {
     /// The active access mode. Persisted to `~/.orbit-pi/access.json`, which
     /// the guard extension reads fresh on every tool call.
     access_mode: AccessMode,
+    /// Whether the sandbox switch is on (see [`crate::sandbox`]). What a session
+    /// runs under is `session_sandboxed`.
+    sandbox_on: bool,
+    /// The sites and folders sandboxed commands may always reach, read when
+    /// Settings → Permissions opens, each with its Remove button's focus.
+    sandbox_saved: Vec<(crate::sandbox::SavedKind, String, FocusHandle)>,
+    sandbox_saved_damaged: bool,
+    sandbox_clear_focus: FocusHandle,
     /// The per-command / per-agent rules from `~/.orbit-pi/access-rules.json`,
     /// which the guard also reads fresh on every tool call. Settings →
     /// Permissions writes them; the extension is the only enforcer.
@@ -3167,8 +3179,10 @@ impl OrbitApp {
             dialog_focus_pending: false,
             approval: None,
             approval_highlight: 0,
+            approval_scroll: gpui::ScrollHandle::new(),
             approval_focus: cx.focus_handle(),
             approval_focus_pending: false,
+            approval_focus_return: false,
             ask_tool_id: None,
             ask_questions: Vec::new(),
             ask: None,
@@ -3502,6 +3516,10 @@ impl OrbitApp {
             account_store_healthy: true,
             account_clone_pending: false,
             access_mode,
+            sandbox_on: crate::sandbox::enabled(),
+            sandbox_saved: Vec::new(),
+            sandbox_saved_damaged: false,
+            sandbox_clear_focus: cx.focus_handle(),
             permission_rules: crate::permissions::Rules::load(),
             computer_permissions: None,
             computer_permissions_busy: false,

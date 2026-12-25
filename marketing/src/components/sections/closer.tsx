@@ -60,7 +60,7 @@ export async function Closer({ locale }: { locale: Locale }) {
                 labels={downloadLabels(locale)}
               />
               <ButtonLink
-                href="https://github.com/imrj05/orbit"
+                href="https://github.com/imrj05/orbit-pi"
                 variant="secondary"
                 className="min-h-12 px-6 text-sm"
                 external

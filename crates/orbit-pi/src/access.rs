@@ -75,6 +75,15 @@ impl AccessMode {
         }
     }
 
+    /// [`description`](Self::description), or what the sandbox makes of it: Full
+    /// access then asks after all, before anything leaves the sandbox.
+    pub fn description_in(self, sandboxed: bool) -> String {
+        match self {
+            Self::FullAccess if sandboxed => tr!("access.full_access_sandbox_hint"),
+            _ => self.description(),
+        }
+    }
+
     /// The bundled icon path for the chip and picker row.
     pub fn icon(self) -> &'static str {
         match self {
@@ -184,10 +193,13 @@ pub(crate) fn allowlist_path() -> PathBuf {
 }
 
 /// Tool names the user has chosen "Always allow" for, across every mode, in a
-/// stable order. Anything unreadable or malformed reads as "nothing granted" —
+/// stable order, then the sites and folders sandboxed commands may always reach. Anything unreadable or malformed reads as "nothing granted" —
 /// the safe direction, since a missing grant only means the prompt returns.
 pub(crate) fn remembered_approvals() -> Vec<String> {
-    remembered_approvals_at(&allowlist_path())
+    let mut all = remembered_approvals_at(&allowlist_path());
+    let saved = crate::sandbox::saved();
+    all.extend(saved.sites.into_iter().chain(saved.folders));
+    all
 }
 
 fn remembered_approvals_at(path: &std::path::Path) -> Vec<String> {
@@ -215,7 +227,8 @@ fn remembered_approvals_at(path: &std::path::Path) -> Vec<String> {
 /// Forget every "Always allow" grant. Returns how many tool names were dropped
 /// so the caller can report it; a missing file is not an error.
 pub(crate) fn clear_remembered_approvals() -> Result<usize, String> {
-    clear_remembered_approvals_at(&allowlist_path())
+    let tools = clear_remembered_approvals_at(&allowlist_path())?;
+    Ok(tools + crate::sandbox::forget_all()?)
 }
 
 fn clear_remembered_approvals_at(path: &std::path::Path) -> Result<usize, String> {

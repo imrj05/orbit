@@ -2,7 +2,7 @@
 
 ## Current baseline · 2026-12-23
 
-[Issue #149](https://github.com/imrj05/orbit/issues/149) · Apple M4, 16 GiB,
+[Issue #149](https://github.com/imrj05/orbit-pi/issues/149) · Apple M4, 16 GiB,
 macOS 27.3, 1280 × 800 point window, 60 Hz. GPUI 0.3.0, Rust 1.100.1, Cargo dev
 profile (app opt-level 0, dependencies 1). Three runs on `cf7503f0` plus the
 uncommitted work of `fix/issues-242-150-146`. A release build is faster; these
@@ -66,7 +66,7 @@ the palette must hold the typed text and the divider must have moved.
 
 ## Desktop interactions by hand · 2026-12-20
 
-[Issue #149](https://github.com/imrj05/orbit/issues/149) · Apple M4, 16 GiB,
+[Issue #149](https://github.com/imrj05/orbit-pi/issues/149) · Apple M4, 16 GiB,
 macOS 27.3 (26C62), Retina 2×, 961 × 641 point window, approximately 60 Hz
 during streaming. GPUI 0.3.0, Rust 1.100.1, Cargo dev profile (app opt-level 0,
 dependencies 1), debug sampler, no test-support. The checkout included the local

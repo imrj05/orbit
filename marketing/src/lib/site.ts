@@ -28,7 +28,7 @@ export const SITE = {
   ogDescription:
     "A native workbench for the pi coding agent — chat, review, and commit in one window.",
   url: SITE_URL,
-  github: "https://github.com/imrj05/orbit",
+  github: "https://github.com/imrj05/orbit-pi",
   email: "info@orbitpi.app",
   twitter: "@i_am_rj05",
   twitterUrl: "https://purl.ink/x",

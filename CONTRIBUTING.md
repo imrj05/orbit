@@ -15,7 +15,7 @@ what we expect from changes, and how to get them merged.
 
 ## Ways to contribute
 
-- Report bugs with the [issue form](https://github.com/imrj05/orbit/issues/new/choose).
+- Report bugs with the [issue form](https://github.com/imrj05/orbit-pi/issues/new/choose).
 - Propose features with the feature-request form.
 - Improve docs (`README.md`, `PRODUCT.md`, `AGENTS.md`, `INTENT.md`).
 - Submit pull requests for open roadmap items.
@@ -35,7 +35,7 @@ what we expect from changes, and how to get them merged.
 1. **Check the checkout.** Clone the repo and run the package check before launching the UI:
 
    ```bash
-   git clone https://github.com/imrj05/orbit.git
+   git clone https://github.com/imrj05/orbit-pi.git
    cd orbit
    cargo check -p orbit-pi
    ```
@@ -208,7 +208,7 @@ the release. Notes come from `CHANGELOG.md`.
 
 5. The same job signs each artifact and attaches the update feeds to the
    release itself (`scripts/appcast.py`), so a published release serves them at
-   `https://github.com/imrj05/orbit/releases/latest/download/appcast-<os>-<arch>.xml`.
+   `https://github.com/imrj05/orbit-pi/releases/latest/download/appcast-<os>-<arch>.xml`.
    Nothing is committed back to `main`.
 
 Assets and the bundled pi extensions are compiled into the binary

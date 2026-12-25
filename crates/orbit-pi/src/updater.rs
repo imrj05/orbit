@@ -107,22 +107,22 @@ const FEED_URL: &str = match option_env!("ORBIT_UPDATE_FEED_URL") {
 // published release. Keep these paths in sync with `.github/workflows/release.yml`.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const DEFAULT_FEED_URL: &str =
-    "https://github.com/imrj05/orbit/releases/latest/download/appcast-macos-aarch64.xml";
+    "https://github.com/imrj05/orbit-pi/releases/latest/download/appcast-macos-aarch64.xml";
 #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
 const DEFAULT_FEED_URL: &str =
-    "https://github.com/imrj05/orbit/releases/latest/download/appcast-macos-x86_64.xml";
+    "https://github.com/imrj05/orbit-pi/releases/latest/download/appcast-macos-x86_64.xml";
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 const DEFAULT_FEED_URL: &str =
-    "https://github.com/imrj05/orbit/releases/latest/download/appcast-linux-aarch64.xml";
+    "https://github.com/imrj05/orbit-pi/releases/latest/download/appcast-linux-aarch64.xml";
 #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
 const DEFAULT_FEED_URL: &str =
-    "https://github.com/imrj05/orbit/releases/latest/download/appcast-linux-x86_64.xml";
+    "https://github.com/imrj05/orbit-pi/releases/latest/download/appcast-linux-x86_64.xml";
 #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
 const DEFAULT_FEED_URL: &str =
-    "https://github.com/imrj05/orbit/releases/latest/download/appcast-windows-aarch64.xml";
+    "https://github.com/imrj05/orbit-pi/releases/latest/download/appcast-windows-aarch64.xml";
 #[cfg(all(target_os = "windows", not(target_arch = "aarch64")))]
 const DEFAULT_FEED_URL: &str =
-    "https://github.com/imrj05/orbit/releases/latest/download/appcast-windows-x86_64.xml";
+    "https://github.com/imrj05/orbit-pi/releases/latest/download/appcast-windows-x86_64.xml";
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 const DEFAULT_FEED_URL: &str = "";
 

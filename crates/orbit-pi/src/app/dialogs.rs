@@ -57,6 +57,19 @@ impl OrbitApp {
                     }
                 }
             }
+            "setStatus" if value["statusKey"] == crate::dialog::WITHDRAWN_KEY => {
+                let title = value["statusText"].as_str().unwrap_or_default();
+                if self.approval.as_ref().is_some_and(|open| open.is_titled(title)) {
+                    // Nobody waits for an answer, so none is sent.
+                    self.approval = None;
+                    self.approval_highlight = 0;
+                    // One that was never drawn took no focus.
+                    self.approval_focus_return = !std::mem::take(&mut self.approval_focus_pending);
+                    cx.notify();
+                }
+            }
+            // For the access labels, which read it from `execution`.
+            "setStatus" if value["statusKey"] == crate::sandbox::STATUS_KEY => cx.notify(),
             "setStatus" => {
                 if let Some(text) = value.get("statusText").and_then(Value::as_str) {
                     self.set_status(text.to_owned());
@@ -274,7 +287,8 @@ impl OrbitApp {
             self.respond_to_dialog(&request.id, &DialogResponse::Cancelled);
             return;
         }
-        self.approval_highlight = 0;
+        self.approval_highlight = request.first_highlight();
+        self.approval_scroll = gpui::ScrollHandle::new();
         self.approval = Some(request);
         self.approval_focus_pending = true;
         cx.notify();

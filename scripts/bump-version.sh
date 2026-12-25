@@ -36,7 +36,7 @@ if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 2
 fi
 
-REPO_URL="https://github.com/imrj05/orbit"
+REPO_URL="https://github.com/imrj05/orbit-pi"
 
 # 1 — Cargo crate versions (the app and its RPC client).
 python3 - "$VERSION" <<'PY'

@@ -454,7 +454,7 @@ lets a worker run `git status` at all.
 can be gated, while its mode default stays `allow` — no existing session changed
 behaviour. The file has one writer each: the app owns `access-rules.json`, the
 extension owns `access-allow.json`, so there is no read-modify-write race. A
-rule is a guard, not a sandbox: command matching is a glob, not a shell parser,
+rule is a guard, not a sandbox (that is D36): command matching is a glob, not a shell parser,
 which is why an `allow` is refused for chained/redirected/substituted commands
 and why `deny` re-checks every segment.
 
@@ -1098,6 +1098,60 @@ all three platforms.
 - The instructions not to merge, rebase, force-push or answer comments are in the prompt, not
   enforced: what the agent may run is the access mode's job.
 
+### D36 — The sandbox confines each command, from inside the guard
+
+**Choice:** with the switch on (`~/.orbit-pi/sandbox.json`, off by default, macOS only for now), the
+guard extension replaces pi's `bash` with one that runs each command through Seatbelt
+(`sandbox-exec`). A command writes only to the session's folder and a private temporary one, and
+reaches the network only through a proxy that asks. Design and later stages:
+[sandboxing design](docs/superpowers/specs/2026-12-25-sandboxing-design.md),
+[sites and folders](docs/superpowers/specs/2026-12-25-sandboxing-stage-2-design.md).
+
+- **Leaving it always asks**, in every access mode. This amends D19: Full access no longer means
+  "nothing asks" while the sandbox is on. An `allow` rule does not cover an exit; a `deny` rule
+  refuses one, in Full access too.
+- **A new site asks when a command connects to it**, not before: the question names the site really
+  reached. Each command has its own proxy in the guard (`network.js`), and Seatbelt opens that one
+  port. Names are looked up only after a yes, and the address checked is the one used; this Mac and
+  private addresses are never reachable. The command's time limit stands still meanwhile, and a
+  question whose command is over is taken back (`setStatus`, key `orbit-guard-withdrawn`).
+- **`trustd` stays closed**, though Go and `gh` then cannot use HTTPS inside: it downloads from
+  whatever address a certificate names, so a command could send anything out without a question.
+- **Whatever Orbit or pi obeys is read-only where it really is:** links in `~/.orbit-pi` and `~/.pi`,
+  git config files that are only named, `.orbit` with its worktree setup script, and hooks and
+  scripts kept in an allowed folder outside the project. A subagent cannot take such a folder as its own.
+- **One more folder is asked for in advance** (`write` on `bash`). Answers last for the command, the
+  chat, or always (`~/.orbit-pi/sandbox-allow.json`, `approvals.js`). Leaving is never remembered.
+- **Everyday git leaves without a question** (`plain-git.js`), because most pushes need the person's
+  keys and asked each time. It is a list of known commands and options, so forced or deleting pushes,
+  `-c` and joined programs still ask. The remote must be in git's config: git also reads
+  `.git/remotes`, which a sandboxed command can write. The access mode still decides about the
+  command itself. The cost: the project's git hooks then run outside, with whatever scripts they call.
+- **What would run later, outside, stays read-only:** git hooks and config, and `.pi`. Commits and
+  branches still work, also in submodules and linked worktrees (D14), whose git
+  data may be outside the folder.
+  Hooks and config files the project itself keeps (`core.hooksPath`, `include.path`) count too, as
+  read when the session starts.
+- **Seatbelt checks a moved folder by its own name, not by what it holds.** So the protected names
+  are refused in the temporary folders as well, and the project folder, the temporary one and the
+  folders of submodules and worktrees cannot be moved or replaced.
+- **pi's own edit and write tools run outside it**, so the guard asks before they touch a path a
+  command could not, and Orbit's versions of them check again and write through the sandbox, so
+  the system refuses a path that became a link in between.
+- **A subagent is held to its parent's folder** (`ORBIT_SANDBOX_ROOT`): the agent picks the child's
+  folder, so delegating would otherwise be a way out.
+- **It fails towards asking.** A sandbox that cannot start asks before every command, and the labels
+  say it is not working (the guard reports it with `setStatus`, key `orbit-sandbox`). An
+  unreadable setting counts as on.
+
+**Rationale:** confining all of pi would cover extensions too, but pi needs sign-ins and the model's
+network, and every command would inherit both. The guard already reaches every session and subagent,
+so the sandbox needs no second extension, and its questions share one queue.
+
+**Consequence:** the guard's local folder must not have a `package.json`: with one, Node loads the
+files itself and the import of pi's own package fails. Not confined: MCP servers, other extensions'
+tools, `!` commands, the Terminal panel. Commands can still read files, secrets included.
+
 ## The feature parity contract
 
 Everything below must behave identically in the GPUI app (against the pi CLI) as it does in the
@@ -1125,6 +1179,13 @@ legacy app today:
 Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
 (1.5px). New Session, the Send/Stop morph and provider marks keep their own artwork.
 
+- **Sandbox for agent commands, stages 1 and 2 (D36).** Settings → Permissions → **Sandbox**, macOS, off by
+  default. The approval bar asks "Run outside the sandbox?" with the command and the agent's reason,
+  and before an edit outside the project. The access chip's tooltip and session details say when it
+  is on. A command that connects to a new site, or names another folder to write, asks with "Allow
+  once / for this chat / Always allow / Deny"; the page lists and removes what is always allowed. Everyday
+  git (push, pull, fetch, commit) runs without asking. Not yet: Linux, Windows and
+  SSH hosts.
 - **Notifications on Windows and Linux (#152).** Background events raise a system banner and the
   alert sound there too, under the same three switches and `notifications.json`. Banners are GPUI's
   own (`App::show_system_notification`: WinRT toasts, `org.freedesktop.Notifications`); macOS keeps
@@ -1205,9 +1266,9 @@ Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
 
 - **Live counters.** Usage, spend, quotas, context, queue counts, standalone timers, settings and Git summaries use the shared sliding number renderer. GPUI measures the final label and clips rolling digits at paint time. New rows start settled, and Reduce Motion skips interpolation. Live throughput labels, sliders and chart hover values update immediately.
 
-- **Explorer navigation ([#148](https://github.com/imrj05/orbit/issues/148)).** Quick Open File uses a file-only fuzzy index built with the local or remote Explorer snapshot. Background results are scoped to the snapshot, picker and query. Enter and pointer selection follow the same viewer route as the tree. Results stay up while a new query runs, a file change on disk keeps the selected row, and Escape returns focus to where it was. Quick Open and the tree filter share one search box. The tree keeps a chosen expansion depth through refreshes until a manual expansion change or workspace switch. Pinned parent paths use the same push-off calculation as Review.
+- **Explorer navigation ([#148](https://github.com/imrj05/orbit-pi/issues/148)).** Quick Open File uses a file-only fuzzy index built with the local or remote Explorer snapshot. Background results are scoped to the snapshot, picker and query. Enter and pointer selection follow the same viewer route as the tree. Results stay up while a new query runs, a file change on disk keeps the selected row, and Escape returns focus to where it was. Quick Open and the tree filter share one search box. The tree keeps a chosen expansion depth through refreshes until a manual expansion change or workspace switch. Pinned parent paths use the same push-off calculation as Review.
 
-- **Queued follow-ups ([#145](https://github.com/imrj05/orbit/issues/145)).** The virtualized transcript adds one preview per session follow-up after the working or changed-files row. The queue owns these previews across history reloads and session switches. Only real messages enter search, export and turn navigation. Steering stays in the composer. Both clear controls use pi’s queue-wide `clear_queue`.
+- **Queued follow-ups ([#145](https://github.com/imrj05/orbit-pi/issues/145)).** The virtualized transcript adds one preview per session follow-up after the working or changed-files row. The queue owns these previews across history reloads and session switches. Only real messages enter search, export and turn navigation. Steering stays in the composer. Both clear controls use pi’s queue-wide `clear_queue`.
 
 - **Usage spend overview.** The trend and cost ring share the filtered snapshot and stack on narrow panes. Cost is the first-run metric; unavailable selections fall back to tokens or requests without overwriting preferences. Cost bars mark the peak and average (idle buckets count, unpriced activity does not). The ring ranks known costs independently of token rank, combining the tail as Other. Session rows show known cost, with a dash for unavailable pricing. Advanced reveals the remaining metrics, comparison, highlight and style controls.
 
@@ -1261,6 +1322,7 @@ Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
 
 - **Time format.** Settings → Appearance → Time format (`system` / `12h` / `24h`, `ui.json` `time_format`). Every label with an hour goes through `clock.rs`: message and run footers, quota resets, credential expiry, commit times and Usage. `System` reads the macOS 24-Hour Time switch or the Windows short time format (`GetLocaleInfoEx`, parsed by `windows_format_uses_24h`) at launch and on window activation; on Linux the time locale's region decides.
 
+- **One column for tool call marks.** Every tool call ends its row with its state (spinner, exit code or failure mark) and then its caret, through `activity_end_mark`; a command's text takes the free space, so its length no longer moves them. A delegation row leads with the tool glyph and carries the child's state at the end, like the other calls. The activity group's summary line keeps its leading spinner: it is a text control, not a card.
 - **Motion feedback.** Every hover and press fades: 100ms in, 200ms out and 50ms for a press, from one pair of `Motion` roles. A control that already carries its resting look takes `.lift(…)` (`motion/lift.rs`), which keeps its fade in element state. Icons and hidden row actions follow the fade of the control they sit in (`motion/group.rs`), through two `Interactivity` fields the vendored GPUI now makes public. `scripts/check_hovers.py` bans gpui's one-frame `.hover(…)`, `.active(…)` and `.group_hover(…)` styles outside `src/motion/` instead of budgeting them. A menu highlight fades for the pointer and lands at once for an arrow key. Every menu enters, including the Usage filters, the row menus and the flyouts beside a row; only hover cards appear at once. Every fold-out arrow turns, and `scripts/check_motion.py` fails on a glyph swap or a menu without an entrance. Port forwarding, server transfer and the enlarged computer view enter like the other dialogs, and a dismissed toast fades over the same 180ms as a lapsed one. In a headless test window a frame of 60 rows with an icon each took about 0.28ms, 0.1ms more than with the old one-frame styles; frame rate and feel in the running app are not yet verified by hand. Navigation selection, shell actions and command carets retarget without delaying input. Every copy control in the transcript cross-fades its glyph into the check. What the reader opens in the transcript — a turn's work, an activity group, a thought, a tool or subagent detail, a summary, a diagram's source, the lines behind "show more" — fades in over 150ms on its chevron's clock, at its final height from the first frame, so the virtualized row is measured once. `MessageScrollerState::just_toggled` limits it to the reader's own toggle: scrolling, switching session and streaming never replay it, and closing is immediate. Toasts schedule fade wakeups instead of animating through their stationary lifetime. Model-picker hover follows pointer movement rather than a timer.
 
 - **Shared controls.** Settings and command search share keycaps; credential notices use compact banners. On macOS, `app::screenshot_tests` checks Metal-rendered buttons, switches, sidebar rows, transcript bubbles, composer and confirmation dialogs across all palettes using synthetic windows without session data. Sidebar selection is checked under both full and reduced motion.
@@ -1466,6 +1528,19 @@ plain `http://` URL) falls back to the alt text and an **Open** action. `file://
 `data:` images never load. This revises the earlier passive-image rule; PDF export
 still omits remote images. Covered by layout tests for inline, wide, quoted and
 failing images; not yet verified by hand in the running app.
+
+GitHub bodies (pull requests, issues, comments, reviews) are Markdown with raw HTML in it.
+`gh_html.rs` rewrites the tags GitHub allows as Markdown and drops comments;
+`transcript_view::render_github_document` draws the result under `LineBreaks::GitHub`,
+where a line break is one, `<details>` folds and a quote holds blocks of its own. In
+documents an image flows with the text beside it, takes its `width`/`height`/`align` and
+its dark-mode source, and an SVG paints at its own size rather than its bitmap's. A body
+GitHub cut short closes what was still open. Nesting stops at a fixed depth, so a hostile
+comment cannot run the stack out. In the transcript, where the text is one selectable run,
+an image inside a line stays a link. Not covered: small `<sub>` text, `#123` and
+`@name` links, and Mermaid types other than flowcharts. Covered by converter, parser and
+layout tests, and by painting real comments of this repository offscreen; not yet verified
+by hand in the running app.
 
 The shared tooltip fades in on the interaction motion role; persistent update
 notice actions and their close control use the retargetable hover treatment.
@@ -2433,7 +2508,7 @@ the section headings; when pi is unavailable the draft falls back to the notes
 themselves. Screenshots are supported too: they upload with
 `gh issue create --attach` when `gh` supports the upload and the account has permission (Orbit writes them to a temp
 directory first). Otherwise, when the CLI reports a pre-creation limitation or is signed out, GitHub's prefilled web form and the saved image folder open for the user to drag the images in.
-Filing goes to `imrj05/orbit` with the machine's build details attached — Orbit
+Filing goes to `imrj05/orbit-pi` with the machine's build details attached — Orbit
 version, app ID (`dev.orbit.pi`), OS and architecture, install kind, pi CLI
 version, and the signed-in `gh` account — through `gh issue create --repo` when
 the CLI is installed and authenticated, falling back to GitHub's new-issue page

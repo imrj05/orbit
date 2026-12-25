@@ -72,17 +72,43 @@ impl OrbitApp {
         }
     }
 
+    /// Whether commands on this Mac run confined: the switch is on and the
+    /// extension that does it is installed.
+    pub(super) fn sandbox_active(&self) -> bool {
+        self.sandbox_on && crate::sandbox::supported() && self.extensions.guard().is_some()
+    }
+
+    /// Whether this session's commands do. A remote host has no sandbox yet.
+    pub(super) fn session_sandboxed(&self) -> bool {
+        self.remote.is_none() && self.sandbox_active()
+    }
+
+    /// The access mode with what the sandbox adds to it, for this session.
+    pub(super) fn access_label(&self) -> String {
+        let mode = self.session_access_mode().label();
+        if !self.session_sandboxed() {
+            mode
+        } else if self.execution.sandbox_failed {
+            tr!("sandbox.mode_failed", mode = mode)
+        } else {
+            tr!("sandbox.mode_on", mode = mode)
+        }
+    }
+
     pub(super) fn access_row(&self, theme: Theme) -> Stateful<Div> {
         let mode = self.session_access_mode();
         let tip = match &self.remote {
             Some(host) => tr!("remote.access_chip_tip", host = host.name.clone()),
-            None => mode.description(),
+            None if self.session_sandboxed() && self.execution.sandbox_failed => {
+                tr!("sandbox.failed_hint")
+            }
+            None => mode.description_in(self.session_sandboxed()),
         };
         Self::details_row(
             "sess-access",
             mode.icon(),
             tr!("session.access"),
-            Some(mode.label()),
+            Some(self.access_label()),
             theme,
         )
         .debug_selector(|| "sess-access".into())

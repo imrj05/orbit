@@ -219,12 +219,19 @@ pub(super) fn render(
                 })),
         )
         .when(working, |row| {
-            row.child(crate::ui::prelude::spinner(
+            let spinner = crate::ui::prelude::spinner(
                 ElementId::NamedInteger("review-row-spin".into(), id),
                 IconSize::XSmall.px(&theme),
                 theme.accent_text,
                 theme,
+            );
+            row.child(activity_end_mark(
+                move || format!("tool-state-{}-{}", key.0, key.1),
+                spinner,
+                &theme,
             ))
+            // It has no caret, but leaves its place, as other calls do.
+            .child(div().flex_none().w(IconSize::XSmall.px(&theme)))
         });
     // A call whose thread is gone, or that has none, leads nowhere.
     let target = links

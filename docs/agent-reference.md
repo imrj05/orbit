@@ -188,6 +188,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         comments/draw.rs draws drafts and the field, comments/threads.rs
                         threads, the open count and Not in this view
   src/git.rs            git plumbing: branch discovery, review diffs, status/staging/history/graph
+  src/gh_html.rs        GitHub bodies (Markdown + raw HTML) → the Markdown transcript_view.rs reads
   src/git_panel.rs      full-page Git surface: Changes / History / Graph + commit bar
   src/terminal.rs       bottom terminal panel (⌘J): tabbed shells (one PTY per tab, background tabs keep
                         running) with each tab's login-shell profile mark; alacritty_terminal VT grid,
@@ -229,6 +230,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         both open their thread
   src/quota.rs          account quota/balance/spend reducer over the `quota.*` RPC and the bridge's session entries (no secrets, no I/O)
   src/access.rs         access mode (Supervised / Auto-accept edits / Full access): persistence to `~/.orbit-pi/access.json`, which the guard extension reads
+  src/sandbox.rs        the sandbox switch (`~/.orbit-pi/sandbox.json`) and the saved sites and folders (`sandbox-allow.json`), both shared with the guard extension (D36)
   src/permissions.rs    per-command / per-agent permission rules: tool families, scope, glob matching,
                         `~/.orbit-pi/access-rules.json` (the guard reads it fresh per call), lenient + atomic;
                         see docs/permissions.md
@@ -318,6 +320,16 @@ contrib/orbit-guard-extension/  Orbit's bundled pi extension (loaded with
                         per-command / per-agent rules Settings → Permissions
                         writes to `~/.orbit-pi/access-rules.json` (rule →
                         allow / ask / deny, most specific scope first);
+                        sandbox.js turns the sandbox's rules into a Seatbelt
+                        profile and sandbox-tool.js is the `bash` that runs
+                        under it (D36; no package.json in the local install).
+                        network.js is the proxy that asks about each site a
+                        sandboxed command connects to, plain-git.js which
+                        git commands leave it unasked, approvals.js what was
+                        allowed and for how long
+                        (`~/.orbit-pi/sandbox-allow.json`).
+                        sandbox.test.mjs drives the real `sandbox-exec`, so it
+                        skips inside another sandbox: run it in a terminal.
                         policy.test.mjs / index.test.mjs are `node --test`
 contrib/orbit-title-extension/  Orbit's bundled pi extension (loaded with
                         `pi --extension`): when a turn settles, asks a model
@@ -607,7 +619,7 @@ stack is gone; do not resurrect it.
 | Composer | `composer.rs`, `app/composer_ops.rs` | Multiline input, commands, file mentions, image attachments, queued follow-ups, steer, abort, and access/workflow controls. |
 | Explorer / Files | `src/explorer/` | Gitignore-aware workspace tree, keyboard navigation, file editor, Markdown/image views, autosave, file operations, and honest binary/oversized/non-UTF-8 states. |
 | Review / Git | `review.rs`, `sidepane.rs`, `review_comments/`, `git.rs`, `git_panel.rs`, `worktree.rs`, `worktree_setup.rs`, `app/worktrees.rs` | Diff review, changed-file navigation, Git status/history/graph, staging, commit, branch operations, comment threads on lines (D34), GitHub issue/PR workflows where `gh` is available, and Git worktrees as first-class workspaces (optional setup script, sessions rooted in the worktree). |
-| Agent controls | `access.rs`, `workflow.rs` | Supervised/Auto-accept edits/Full access and Plan/Build/Ask workflow modes. These are extension-backed controls, not a sandbox. |
+| Agent controls | `access.rs`, `workflow.rs` | Supervised/Auto-accept edits/Full access and Plan/Build/Ask workflow modes. These are extension-backed controls, not a sandbox; `sandbox.rs` switches on the real one (macOS, D36). |
 | Settings | `app/settings.rs`, `providers.rs`, `auth.rs`, `quota.rs`, `skills_ui.rs` | General/runtime/agent/worktrees/skills/plugins/models/appearance/providers/about/shortcuts plus provider auth, model catalog, quota, skills and plugin management. |
 | Native infrastructure | `notifications.rs`, `pi_update.rs`, `app/open_in.rs` | Desktop notifications, pi self-update, open-in-editor/terminal integration, and native menus. |
 
@@ -616,7 +628,7 @@ stack is gone; do not resurrect it.
 - Session truth lives in pi's session store and live RPC events.
 - Orbit must not fabricate capabilities, metrics, state, provider information, or
   successful operations.
-- Access modes are an extension-backed confirmation guard, not a sandbox.
+- Access modes are an extension-backed confirmation guard, not a sandbox. The sandbox (D36, macOS) confines `bash` commands only.
 - Plan/Build/Ask are extension-backed workflow modes.
 - Git/file/network work that can block rendering must run off the UI thread.
 - Long lists and transcripts must remain virtualized.

@@ -120,6 +120,10 @@ pub(crate) const GITHUB_LIST_DEFAULT_W: f32 = 460.;
 pub(crate) const GITHUB_LIST_MIN_W: f32 = 240.;
 pub(crate) const GITHUB_LIST_MAX_W: f32 = 460.;
 const GITHUB_DETAIL_MIN_W: f32 = 400.;
+/// The GitHub bodies of a pull request page and of an issue page. The two pages
+/// can hold the same document numbers, and what is open in them is kept apart.
+const PULL_DOCS: u64 = 0;
+const ISSUE_DOCS: u64 = 1;
 /// The grab strip between the list and the detail. Its 1px divider is drawn
 /// inside it, so the divider is a handle rather than a static rule.
 const GITHUB_LIST_HANDLE_W: f32 = 8.;
@@ -555,6 +559,9 @@ pub struct GitPanel {
     pr_diff_loading: Option<PrDiffKey>,
     /// Files whose diff is expanded inline in the pull request detail.
     pr_diff_open: HashSet<String>,
+    /// What the reader opened in the GitHub bodies on the page: `<details>` and
+    /// a diagram's source. Issues and pull requests are namespaces of it.
+    doc_folds: crate::transcript_view::ExpandedBlocks,
     /// The Actions tab: recent workflow runs.
     runs: Vec<gh::GhRun>,
     /// The run the Actions detail card shows.
@@ -953,6 +960,7 @@ impl GitPanel {
             pr_diff: None,
             pr_diff_loading: None,
             pr_diff_open: HashSet::new(),
+            doc_folds: Default::default(),
             runs: Vec::new(),
             selected_run: None,
             run_jobs: None,
@@ -3793,6 +3801,9 @@ impl GitPanel {
             cx,
         );
         self.issue_detail = None;
+        if self.selected_issue != Some(number) {
+            self.close_folds(ISSUE_DOCS);
+        }
         self.selected_issue = Some(number);
         self.issue_request = self.issue_request.wrapping_add(1);
         let request = self.issue_request;
@@ -4643,6 +4654,13 @@ impl GitPanel {
         );
     }
 
+    /// Forget what was open in the `docs` of the page being left.
+    fn close_folds(&mut self, docs: u64) {
+        self.doc_folds
+            .borrow_mut()
+            .retain(|(_, namespace, _)| *namespace != docs);
+    }
+
     fn open_pull(&mut self, number: u64, cx: &mut Context<Self>) {
         let Some(cwd) = self.cwd() else { return };
         if self.pr_diff.as_ref().map(|(key, _)| key.0) != Some(number) {
@@ -4663,6 +4681,7 @@ impl GitPanel {
         self.pr_detail_error = None;
         if self.selected_pr != Some(number) {
             self.pr_section = None;
+            self.close_folds(PULL_DOCS);
         }
         self.selected_pr = Some(number);
         self.pr_request = self.pr_request.wrapping_add(1);
@@ -11528,10 +11547,11 @@ impl GitPanel {
                 .debug_selector(|| "github-description".into())
                 .w_full()
                 .min_w_0()
-                .child(crate::transcript_view::render_markdown_document(
+                .child(crate::transcript_view::render_github_document(
                     &issue.body,
                     0,
-                    0,
+                    ISSUE_DOCS,
+                    &self.doc_folds,
                     theme,
                 ))
                 .into_any_element()
@@ -11699,7 +11719,7 @@ impl GitPanel {
                 .comments
                 .iter()
                 .enumerate()
-                .map(|(ix, comment)| issue_discussion_row(comment, ix + 1, theme));
+                .map(|(ix, comment)| issue_discussion_row(comment, ix + 1, &self.doc_folds, theme));
             let document = div()
                 .id("git-issue-detail-scroll")
                 .debug_selector(|| "github-detail-scroll".into())
@@ -11893,7 +11913,7 @@ impl GitPanel {
         // The description and every comment render Markdown on one page, so
         // each document needs its own id namespace: they share a parent.
         for (ix, comment) in issue.comments.iter().enumerate() {
-            main = main.child(issue_comment_card(comment, ix + 1, theme));
+            main = main.child(issue_comment_card(comment, ix + 1, ISSUE_DOCS, &self.doc_folds, theme));
         }
         main = main.child(composer_field(theme, self.issue_comment.clone(), px(88.)));
         // State toggle and submit share the footer row — close/reopen on the
@@ -13066,8 +13086,12 @@ impl GitPanel {
                         .debug_selector(|| "github-description".into())
                         .w_full()
                         .min_w_0()
-                        .child(crate::transcript_view::render_markdown_document(
-                            &pull.body, 0, 0, theme,
+                        .child(crate::transcript_view::render_github_document(
+                            &pull.body,
+                            0,
+                            PULL_DOCS,
+                            &self.doc_folds,
+                            theme,
                         )),
                 );
             }
@@ -13403,10 +13427,10 @@ impl GitPanel {
         // on this page, so each document names itself: document 0 is the
         // description, the comments follow, then the reviews.
         for (ix, comment) in pull.comments.iter().enumerate() {
-            content = content.child(issue_comment_card(comment, ix + 1, theme));
+            content = content.child(issue_comment_card(comment, ix + 1, PULL_DOCS, &self.doc_folds, theme));
         }
         for (ix, review) in pull.reviews.iter().enumerate() {
-            content = content.child(review_card(review, pull.comments.len() + 1 + ix, theme));
+            content = content.child(review_card(review, pull.comments.len() + 1 + ix, &self.doc_folds, theme));
         }
 
         // Merge controls come before the composer: the primary action of the
@@ -16831,7 +16855,12 @@ fn issue_avatar(login: &str, diameter: f32, theme: Theme) -> AnyElement {
         .render(&theme)
 }
 
-fn issue_discussion_row(comment: &gh::GhComment, doc_ix: usize, theme: Theme) -> AnyElement {
+fn issue_discussion_row(
+    comment: &gh::GhComment,
+    doc_ix: usize,
+    folds: &crate::transcript_view::ExpandedBlocks,
+    theme: Theme,
+) -> AnyElement {
     let author = comment
         .author
         .as_ref()
@@ -16865,10 +16894,11 @@ fn issue_discussion_row(comment: &gh::GhComment, doc_ix: usize, theme: Theme) ->
                         .child(gh::relative_time(&comment.created_at)),
                 )
                 .when(!comment.body.trim().is_empty(), |body| {
-                    body.child(crate::transcript_view::render_markdown_document(
+                    body.child(crate::transcript_view::render_github_document(
                         &comment.body,
                         doc_ix,
-                        0,
+                        ISSUE_DOCS,
+                        folds,
                         theme,
                     ))
                 }),
@@ -16881,8 +16911,14 @@ fn issue_discussion_row(comment: &gh::GhComment, doc_ix: usize, theme: Theme) ->
 /// another surface competing with the message.
 ///
 /// `doc_ix` identifies the comment's Markdown among the documents on the
-/// page (see [`crate::transcript_view::render_markdown_document`]).
-fn issue_comment_card(comment: &gh::GhComment, doc_ix: usize, theme: Theme) -> AnyElement {
+/// page (see [`crate::transcript_view::render_github_document`]).
+fn issue_comment_card(
+    comment: &gh::GhComment,
+    doc_ix: usize,
+    docs: u64,
+    folds: &crate::transcript_view::ExpandedBlocks,
+    theme: Theme,
+) -> AnyElement {
     let author = comment
         .author
         .as_ref()
@@ -16926,8 +16962,12 @@ fn issue_comment_card(comment: &gh::GhComment, doc_ix: usize, theme: Theme) -> A
         )
         .when(has_body, |card| {
             card.child(div().w_full().min_w_0().child(
-                crate::transcript_view::render_markdown_document(
-                    &comment.body, doc_ix, 0, theme,
+                crate::transcript_view::render_github_document(
+                    &comment.body,
+                    doc_ix,
+                    docs,
+                    folds,
+                    theme,
                 ),
             ))
         })
@@ -17141,8 +17181,13 @@ fn review_chip(pull: &gh::GhPull, theme: Theme) -> Option<AnyElement> {
 /// One submitted review: author header with a state chip and optional body.
 ///
 /// `doc_ix` identifies the review's Markdown among the documents on the page
-/// (see [`crate::transcript_view::render_markdown_document`]).
-fn review_card(review: &gh::GhReview, doc_ix: usize, theme: Theme) -> AnyElement {
+/// (see [`crate::transcript_view::render_github_document`]).
+fn review_card(
+    review: &gh::GhReview,
+    doc_ix: usize,
+    folds: &crate::transcript_view::ExpandedBlocks,
+    theme: Theme,
+) -> AnyElement {
     let author = review
         .author
         .as_ref()
@@ -17204,7 +17249,13 @@ fn review_card(review: &gh::GhReview, doc_ix: usize, theme: Theme) -> AnyElement
         )
         .when(has_body, |card| {
             card.child(div().w_full().min_w_0().child(
-                crate::transcript_view::render_markdown_document(&review.body, doc_ix, 0, theme),
+                crate::transcript_view::render_github_document(
+                    &review.body,
+                    doc_ix,
+                    PULL_DOCS,
+                    folds,
+                    theme,
+                ),
             ))
         })
         .into_any_element()

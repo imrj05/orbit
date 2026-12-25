@@ -7,7 +7,7 @@ Appearance), `auto_title.rs` (the `~/.orbit-pi/*.json` store pattern),
 `app/sidebar.rs` (row menus, sidebar key context), `transcript_view.rs`
 (activity-group expansion)
 
-Issue numbers here are GitHub `imrj05/orbit` issue numbers (issues and PRs share
+Issue numbers here are GitHub `imrj05/orbit-pi` issue numbers (issues and PRs share
 one sequence).
 
 ---

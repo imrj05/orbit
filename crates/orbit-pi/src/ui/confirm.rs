@@ -331,7 +331,7 @@ impl ConfirmPrompt {
 /// A passive thumb at the body's edge, like the composer's: show scroll
 /// position only during overflow. Draw after the body so its scroll handle
 /// already knows the viewport and content size for this frame.
-fn target_scroll_indicator(scroll: ScrollHandle, theme: &Theme) -> impl IntoElement {
+pub(crate) fn target_scroll_indicator(scroll: ScrollHandle, theme: &Theme) -> impl IntoElement {
     let width = DynamicSpacing::Base03.px(theme);
     let inset = DynamicSpacing::Base04.px(theme);
     let min_thumb = DynamicSpacing::Base24.px(theme);

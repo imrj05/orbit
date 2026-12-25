@@ -10,7 +10,7 @@ exclude = ["vendor/gpui", "vendor/gpui_platform_apple", "vendor/gpui_platform_wi
 [workspace.package]
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/imrj05/orbit"
+repository = "https://github.com/imrj05/orbit-pi"
 
 [patch.crates-io]
 gpui = { path = "vendor/gpui" }

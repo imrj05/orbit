@@ -41,7 +41,7 @@ def main() -> int:
     ap.add_argument("--pr", required=True, type=int, help="merged pull-request number")
     ap.add_argument("--login", required=True, help="contributor's GitHub login")
     ap.add_argument("--title", required=True, help="pull-request title")
-    ap.add_argument("--repo", default="imrj05/orbit", help="owner/name for links")
+    ap.add_argument("--repo", default="imrj05/orbit-pi", help="owner/name for links")
     ap.add_argument("--changelog", default="CHANGELOG.md", help="path to the changelog")
     args = ap.parse_args()
 

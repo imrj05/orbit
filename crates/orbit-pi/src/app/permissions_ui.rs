@@ -219,6 +219,8 @@ impl OrbitApp {
     /// Re-read the rules and the agents a scope can name. Called when the page
     /// opens, so a hand-edited file or a new agent shows up without a restart.
     pub(super) fn refresh_permissions(&mut self, cx: &mut Context<Self>) {
+        self.sandbox_on = crate::sandbox::enabled();
+        self.refresh_sandbox_saved(cx);
         self.update_computer_permissions(ComputerChange::Reload, cx);
         self.permission_rules = Rules::load();
         self.permission_agents = crate::subagent_file::discover()
@@ -603,6 +605,9 @@ impl OrbitApp {
         if self.active_grants_shown() {
             sections.push(self.active_grants_section(theme, this.clone()));
         }
+        if crate::sandbox::supported() && self.extensions.guard().is_some() {
+            sections.push(self.sandbox_section(theme, this.clone()));
+        }
         sections.push(self.permissions_baseline(theme, this.clone(), cx));
         sections.push(if self.access_mode == AccessMode::FullAccess {
             self.full_access_statement(theme)
@@ -610,6 +615,130 @@ impl OrbitApp {
             self.permissions_tools(theme, this)
         });
         sections
+    }
+
+    /// Flip the sandbox switch. The guard reads the file on every call, so what
+    /// could not be saved is not in force and the switch stays where it was.
+    pub(super) fn set_sandbox(&mut self, on: bool, cx: &mut Context<Self>) {
+        match crate::sandbox::set_enabled(on) {
+            Ok(()) => self.sandbox_on = on,
+            Err(error) => self.toast_error(tr!("sandbox.save_failed", error = error)),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn refresh_sandbox_saved(&mut self, cx: &mut Context<Self>) {
+        use crate::sandbox::SavedKind;
+        let saved = crate::sandbox::saved();
+        self.sandbox_saved_damaged = saved.damaged;
+        let sites = saved.sites.into_iter().map(|site| (SavedKind::Site, site));
+        let folders = saved.folders.into_iter().map(|folder| (SavedKind::Folder, folder));
+        self.sandbox_saved = sites
+            .chain(folders)
+            .map(|(kind, value)| (kind, value, cx.focus_handle()))
+            .collect();
+    }
+
+    /// Take back one site or folder. What could not be removed is still
+    /// allowed, so its row stays.
+    pub(super) fn forget_sandbox_saved(&mut self, kind: crate::sandbox::SavedKind, value: &str, cx: &mut Context<Self>) {
+        if let Err(error) = crate::sandbox::forget(kind, value) {
+            self.toast_error(tr!("sandbox.forget_failed", error = error));
+        }
+        self.refresh_sandbox_saved(cx);
+        cx.notify();
+    }
+
+    fn clear_sandbox_saved(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = crate::sandbox::forget_all() {
+            self.toast_error(tr!("sandbox.forget_failed", error = error));
+        }
+        self.refresh_sandbox_saved(cx);
+        cx.notify();
+    }
+
+    /// The sites and folders commands may always reach, each with Remove.
+    fn sandbox_saved_rows(&self, theme: Theme, this: &Entity<OrbitApp>) -> Vec<AnyElement> {
+        use crate::sandbox::SavedKind;
+        if self.sandbox_saved_damaged {
+            let view = this.clone();
+            let clear = Button::new("sandbox-clear", ButtonVariant::Secondary)
+                .size(ButtonSize::Large)
+                .label(tr!("sandbox.saved_reset"))
+                .focus(&self.sandbox_clear_focus)
+                .on_click(&theme, move |_, _, cx| {
+                    view.update(cx, |app, cx| app.clear_sandbox_saved(cx));
+                });
+            return vec![div()
+                .debug_selector(|| "sandbox-saved-damaged".into())
+                .child(self.setting_row(
+                    theme,
+                    &tr!("sandbox.saved"),
+                    Some(&tr!("sandbox.saved_damaged")),
+                    None,
+                    Some(clear.into_any_element()),
+                ))
+                .into_any_element()];
+        }
+        if self.sandbox_saved.is_empty() {
+            return if self.sandbox_on {
+                vec![div()
+                    .debug_selector(|| "sandbox-saved-none".into())
+                    .child(note_row(&tr!("sandbox.saved_none"), theme.text_muted, theme))
+                    .into_any_element()]
+            } else {
+                Vec::new()
+            };
+        }
+        self.sandbox_saved
+            .iter()
+            .enumerate()
+            .map(|(ix, (kind, value, focus))| {
+                let (kind, view, target) = (*kind, this.clone(), value.clone());
+                let remove = Button::new(format!("sandbox-forget-{ix}"), ButtonVariant::Secondary)
+                    .size(ButtonSize::Large)
+                    .label(tr!("sandbox.forget"))
+                    .tip(tr!("sandbox.forget_name", name = value.clone()))
+                    .focus(focus)
+                    .on_click(&theme, move |_, _, cx| {
+                        view.update(cx, |app, cx| app.forget_sandbox_saved(kind, &target, cx));
+                    });
+                let what = match kind {
+                    SavedKind::Site => tr!("sandbox.saved_site"),
+                    SavedKind::Folder => tr!("sandbox.saved_folder"),
+                };
+                div()
+                    .debug_selector(move || format!("sandbox-saved-{ix}"))
+                    .child(self.setting_row(theme, value, Some(&what), None, Some(remove.into_any_element())))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn sandbox_section(&self, theme: Theme, this: Entity<OrbitApp>) -> AnyElement {
+        let saved = self.sandbox_saved_rows(theme, &this);
+        let on = self.sandbox_on;
+        let title = tr!("sandbox.switch");
+        let control = crate::ui::switch::switch("sandbox", title.clone(), on, &theme, move |_, cx| {
+            this.update(cx, |app, cx| app.set_sandbox(!on, cx));
+        });
+        self.settings_section_desc(
+            theme,
+            &tr!("sandbox.title"),
+            Some(&tr!("sandbox.limits")),
+            std::iter::once(div()
+                .debug_selector(|| "sandbox-row".into())
+                .child(self.setting_row(
+                    theme,
+                    &title,
+                    Some(&tr!("sandbox.description")),
+                    None,
+                    Some(control),
+                ))
+                .into_any_element())
+            .chain(saved)
+            .collect(),
+        )
     }
 
     pub(super) fn computer_use_section(
@@ -902,7 +1031,11 @@ impl OrbitApp {
             vec![self.setting_row(
                 theme,
                 &tr!("permissions.full_access_row"),
-                Some(&tr!("permissions.full_access_row_description")),
+                Some(&if self.sandbox_active() {
+                    tr!("sandbox.full_access_row_description")
+                } else {
+                    tr!("permissions.full_access_row_description")
+                }),
                 None,
                 None,
             )],
@@ -938,7 +1071,7 @@ impl OrbitApp {
             vec![self.setting_row(
                 theme,
                 &tr!("permissions.access_mode"),
-                Some(&self.access_mode.description()),
+                Some(&self.access_mode.description_in(self.sandbox_active())),
                 None,
                 Some(control),
             )],

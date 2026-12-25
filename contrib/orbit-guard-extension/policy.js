@@ -60,6 +60,18 @@ export const OPTION_DENY = "Deny";
 export const CONFIRM_OPTIONS = [OPTION_ALLOW_ONCE, OPTION_ALWAYS_ALLOW, OPTION_DENY];
 
 /**
+ * `setStatus` key telling Orbit that nobody waits for a question any more; the
+ * text is its title. pi drops it without a word. Kept in sync with
+ * `crate::dialog::WITHDRAWN_KEY`.
+ */
+export const WITHDRAWN = "orbit-guard-withdrawn";
+
+/** For what a sandboxed command may reach: how long each answer lasts. */
+export const OPTION_ALLOW_CHAT = "Allow for this chat";
+export const OPTION_ALWAYS = "Always allow";
+export const LASTING_OPTIONS = [OPTION_ALLOW_ONCE, OPTION_ALLOW_CHAT, OPTION_ALWAYS, OPTION_DENY];
+
+/**
  * The tool families a rule may name. They are exactly [`classify`]'s kinds
  * plus `"any"`, so a rule can never target something the decision table does
  * not understand. Kept in sync with `crate::permissions::Target`.

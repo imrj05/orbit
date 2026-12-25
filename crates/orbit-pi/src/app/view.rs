@@ -818,6 +818,12 @@ impl Render for OrbitApp {
                 None => window.focus(&self.input.read(cx).focus_handle(cx), cx),
             }
         }
+        if std::mem::take(&mut self.approval_focus_return) {
+            let opener = self.approval_return_focus.take();
+            if self.approval_focus.is_focused(window) {
+                self.return_focus(opener, window, cx);
+            }
+        }
         // The inline approval bar owns the keyboard the same way.
         if self.approval_focus_pending {
             self.approval_focus_pending = false;
@@ -2755,9 +2761,10 @@ impl OrbitApp {
         let mode = self.session_access_mode();
         let label = mode.label();
         let terse = compact || mode == AccessMode::default();
+        let sandboxed = self.session_sandboxed();
         let tip = match &remote {
             Some(host) => tr!("remote.access_chip_tip", host = host.clone()),
-            None => label.clone(),
+            None => self.access_label(),
         };
         div()
             .flex()
@@ -2774,6 +2781,8 @@ impl OrbitApp {
                     .caret(!terse);
                 let chip = if terse {
                     chip.tip(tip)
+                } else if sandboxed {
+                    chip.label(label).tip(tip)
                 } else {
                     chip.label(label)
                 };
@@ -2854,7 +2863,7 @@ impl OrbitApp {
                         &theme,
                         mode.icon(),
                         mode.label(),
-                        mode.description(),
+                        mode.description_in(self.sandbox_active()),
                         selected,
                         highlighted,
                     )),
@@ -5921,6 +5930,10 @@ impl OrbitApp {
         /// Fixed row height — a single-line prompt, so the reveal can animate
         /// a known height and the surrounding layout can never reflow abruptly.
         const BAR_H: f32 = 48.;
+        /// The most a whole command takes under that row before it scrolls.
+        const WHOLE_H: f32 = 160.;
+        /// Room to reveal the warning and the wrapped answers in.
+        const LASTING_H: f32 = 240.;
 
         let request = self.approval.as_ref()?;
         let theme = *theme::get(cx);
@@ -5929,21 +5942,34 @@ impl OrbitApp {
         let heading =
             if let Some((server, tool)) = crate::transcript_view::mcp_tool_parts(&request.tool) {
                 tr!("mcp.allow_tool", server = server, tool = tool)
+            } else if let Some(heading) = request.sandbox_heading() {
+                heading
             } else if request.tool.trim().is_empty() {
                 tr!("approval.permission_needed")
             } else {
                 tr!("approval.allow_tool", tool = request.tool)
             };
-        let detail = request.detail.clone();
+        let detail = request.shown_detail().to_owned();
+        // These have four answers and a warning, which take rows of their own.
+        let warning = request.lasting_warning();
+        let lasting = warning.is_some();
+        // What would leave the sandbox is approved by reading it, so nothing of
+        // it may hide behind an ellipsis.
+        let whole = request.sandbox_heading().is_some() && !detail.trim().is_empty();
 
         let mut buttons = div()
             .flex()
             .items_center()
+            .when(lasting, |row| row.flex_wrap().justify_end())
             .gap(DynamicSpacing::Base06.px(&theme));
         for (ix, option) in request.options.iter().enumerate() {
             let highlighted = ix == self.approval_highlight;
             let is_deny = option.eq_ignore_ascii_case("deny");
-            let is_primary = !is_deny && !option.to_ascii_lowercase().contains("always");
+            let is_primary = if lasting {
+                ix == 0
+            } else {
+                !is_deny && !option.to_ascii_lowercase().contains("always")
+            };
             let id = ElementId::NamedInteger("approval-option".into(), ix as u64);
             let variant = if is_primary {
                 ButtonVariant::Primary
@@ -5963,6 +5989,7 @@ impl OrbitApp {
             // would make wears the focus line itself, clear of every face.
             buttons = buttons.child(
                 div()
+                    .debug_selector(move || format!("approval-option-{ix}"))
                     .p(px(2.))
                     .rounded(button::RADIUS.px(&theme) + px(3.))
                     .border_1()
@@ -5975,22 +6002,17 @@ impl OrbitApp {
             );
         }
 
-        let bar = div()
-            .id("approval-bar")
-            .debug_selector(|| "approval-bar".to_string())
+        let row = div()
             .w_full()
-            .h(px(BAR_H))
-            .px(DynamicSpacing::Base12.px(&theme))
+            // A site's name may be long, and has to be read whole.
+            .map(|row| match lasting {
+                true => row.min_h(px(BAR_H)).py(DynamicSpacing::Base08.px(&theme)),
+                false => row.h(px(BAR_H)),
+            })
+            .flex_none()
             .flex()
             .items_center()
             .gap(px(10.))
-            .overflow_hidden()
-            .key_context("Approval")
-            .track_focus(&self.approval_focus)
-            .on_action(cx.listener(Self::on_approval_next))
-            .on_action(cx.listener(Self::on_approval_prev))
-            .on_action(cx.listener(Self::on_approval_confirm))
-            .on_action(cx.listener(Self::on_approval_close))
             .child(icon(
                 if crate::transcript_view::mcp_tool_parts(&request.tool).is_some() {
                     "icons/tools/mcp.svg"
@@ -6010,18 +6032,22 @@ impl OrbitApp {
                     .gap(DynamicSpacing::Base12.px(&theme))
                     .child(
                         div()
-                            .flex_none()
-                            .max_w_full()
-                            .truncate()
+                            .debug_selector(|| "approval-heading".to_string())
+                            .map(|line| match lasting {
+                                true => line.flex_1().min_w_0(),
+                                false => line.flex_none().max_w_full().truncate(),
+                            })
                             .text_size(TextSize::Default.px(&theme))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text_primary)
                             .child(heading),
                     )
-                    .when(!detail.trim().is_empty(), |line| {
+                    .when(!whole && !detail.trim().is_empty(), |line| {
+                        let detail = detail.clone();
                         line.child(
                             div()
                                 .id("approval-detail")
+                                .debug_selector(|| "approval-detail".to_string())
                                 .min_w_0()
                                 .truncate()
                                 .font_family(theme::code_font_family())
@@ -6031,8 +6057,83 @@ impl OrbitApp {
                                 .child(detail),
                         )
                     }),
-            )
-            .child(buttons);
+            );
+        let (row, footer) = match warning {
+            None => (row.child(buttons), None),
+            Some(warning) => (
+                row,
+                Some(
+                    div()
+                        .w_full()
+                        .flex_none()
+                        .pb(DynamicSpacing::Base12.px(&theme))
+                        .flex()
+                        .flex_col()
+                        .gap(DynamicSpacing::Base08.px(&theme))
+                        .child(
+                            div()
+                                .debug_selector(|| "approval-warning".to_string())
+                                .text_size(TextSize::Small.px(&theme))
+                                .text_color(theme.text_secondary)
+                                .child(warning),
+                        )
+                        .child(buttons),
+                ),
+            ),
+        };
+
+        let bar = div()
+            .id("approval-bar")
+            .debug_selector(|| "approval-bar".to_string())
+            .w_full()
+            .px(DynamicSpacing::Base12.px(&theme))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .key_context("Approval")
+            .track_focus(&self.approval_focus)
+            .on_action(cx.listener(Self::on_approval_next))
+            .on_action(cx.listener(Self::on_approval_prev))
+            .on_action(cx.listener(Self::on_approval_confirm))
+            .on_action(cx.listener(Self::on_approval_close))
+            .child(row)
+            .when(whole, |bar| {
+                bar.child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .mb(DynamicSpacing::Base12.px(&theme))
+                        .child(
+                            div()
+                                .id(ElementId::Name(
+                                    format!("approval-whole-{}", request.id).into(),
+                                ))
+                                .debug_selector(|| "approval-detail".to_string())
+                                .w_full()
+                                .max_h(px(WHOLE_H))
+                                .pr(DynamicSpacing::Base12.px(&theme))
+                                .overflow_y_scroll()
+                                .track_scroll(&self.approval_scroll)
+                                .font_family(theme::code_font_family())
+                                .text_size(theme.code_px(12.))
+                                .text_color(theme.text_primary)
+                                .child(detail),
+                        )
+                        // Shows that there is more to read before answering.
+                        .child(crate::ui::confirm::target_scroll_indicator(
+                            self.approval_scroll.clone(),
+                            &theme,
+                        )),
+                )
+            })
+            .children(footer);
+        let full_h = if lasting {
+            BAR_H + WHOLE_H + LASTING_H
+        } else if whole {
+            BAR_H + WHOLE_H + f32::from(DynamicSpacing::Base12.px(&theme))
+        } else {
+            BAR_H
+        };
 
         // Reveal by easing the bar's own height from zero, so the
         // prompt unfolds in place instead of the page snapping down a row.
@@ -6043,7 +6144,7 @@ impl OrbitApp {
                 "approval-in",
                 Animation::new(Motion::Layout.duration(&theme))
                     .with_easing(Motion::Layout.easing()),
-                move |el, d| el.max_h(px(BAR_H * d)).opacity(d),
+                move |el, d| el.max_h(px(full_h * d)).opacity(d),
             )
             .into_any_element()
         };

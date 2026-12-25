@@ -1,6 +1,6 @@
 # Orbit PI
 
-[![CI](https://github.com/imrj05/orbit/actions/workflows/ci.yml/badge.svg)](https://github.com/imrj05/orbit/actions/workflows/ci.yml)
+[![CI](https://github.com/imrj05/orbit-pi/actions/workflows/ci.yml/badge.svg)](https://github.com/imrj05/orbit-pi/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.100.1-orange.svg)](https://rustup.rs/)
 
@@ -85,6 +85,7 @@ slots; catalog additions/removals can reassign them):
 - **Fast mode for OpenAI** — a **Fast** switch before the model name asks OpenAI for quicker replies, for ChatGPT sign-in and API keys. Its label names the extra cost (2× or 2.5×). Off by default, set per session, and not passed to subagents; SSH sessions do not have it
 - GPU-rendered transcript — virtualized so cost is independent of message count, with stick-to-latest streaming and coalesced commits
 - GFM markdown and syntax-highlighted code; highlighting is paint-only so streaming code blocks never reflow. Markdown images (issue and PR bodies, agent replies) load inline over HTTPS at their own size, scaled to the column; an image that cannot load shows its alt text and an **Open** action for the browser
+- **GitHub bodies as GitHub shows them** — pull requests, issues, comments and reviews keep their inline badges, folding `<details>`, quotes, tables and diagrams, with no webview
 - **Wide transcript tables** wrap to fit the chat; past their minimum column width they pan sideways with Shift+wheel; a plain wheel scrolls the conversation
 - **Mermaid flowcharts drawn natively** — a `flowchart`/`graph` fence paints as a real diagram
   (GPUI paths and text, no webview), `subgraph` groups included, with the copyable source one
@@ -144,8 +145,9 @@ slots; catalog additions/removals can reassign them):
 - Access modes — Supervised, Auto-accept edits, or Full access, chosen from the composer
 - Enforced by a bundled pi extension that hooks `tool_call` and confirms mutating calls the mode does not auto-approve
 - An inline bar above the composer offers **Allow once / Always allow this tool / Deny** (↑ ↓ ⏎ esc), with the allowlist recorded per mode
-- **Permissions** — one row per tool family (commands, edits, reads, fetches, MCP, delegation, other) with `Inherit · Allow · Ask · Deny`, the resolved value shown beside it, and pattern rules beneath (`rm *` → Deny). Switch the scope between every session, main sessions only, or one subagent. Full access still means full access: it is answered before the rules, so nothing asks and nothing is refused there. "`bash` may run, but `rm` asks" needs no mode change; a subagent has no approval window, so its rules are what let a worker use a command at all
-- A confirmation guard, not a sandbox — pi ships no sandbox, and Orbit does not add one. Permission rules change when Orbit asks; they are not a shell parser, so a chained command is never auto-approved by an `allow` rule
+- **Permissions** — one row per tool family (commands, edits, reads, fetches, MCP, delegation, other) with `Inherit · Allow · Ask · Deny`, the resolved value shown beside it, and pattern rules beneath (`rm *` → Deny). Switch the scope between every session, main sessions only, or one subagent. Full access is answered before the rules, so nothing asks and nothing is refused there, except what would leave the sandbox while that is on. "`bash` may run, but `rm` asks" needs no mode change; a subagent has no approval window, so its rules are what let a worker use a command at all
+- **Sandbox** (macOS, off by default) — Settings → Permissions runs the agent's commands so that they can change only the project and temporary files. Orbit asks when one connects to a new site or needs another folder: allow it once, for the chat or always, and take it back in Settings. Local commits work; git hooks, git config, `.pi` and `.orbit` stay read-only. Everyday git, such as push and pull, does not ask; running anything else outside the sandbox always does, in Full access too. MCP servers, other extensions' tools and `!` commands are not covered, and commands can still read your files
+- Without the sandbox, access modes and rules are a confirmation guard, not a boundary. Permission rules change when Orbit asks; they are not a shell parser, so a chained command is never auto-approved by an `allow` rule
 - **Subagents** — the model can delegate a scoped task to a child `pi` process with its own context window and get back a short report plus its cost. Children inherit the session's access and workflow modes; a delegation the session mode cannot finish is refused before it spends anything. Cross-workspace children never inherit project trust or MCP secrets
 - **Read-only workflow enforcement** — Plan and Ask use conservative per-command shell policies, reject mutating options and subcommands, and default-deny MCP, custom, and orchestration tools even under Full access. Invalid persisted mode state falls back to the session's own branch record instead of silently becoming Build
 - **Network and updater bounds** — quota credentials go only to exact official HTTPS origins; clone URLs lose embedded credentials before remote use; avatar responses have HTTPS, timeout, redirect, and size limits. The updater uses an owner-only scratch root and extracts the same open artifact whose signature was verified
@@ -308,8 +310,8 @@ for shipped work.
 
 | Issue | Area | Planned work |
 | --- | --- | --- |
-| [#145](https://github.com/imrj05/orbit/issues/145) | Transcript | Show queued follow-ups inline until pi takes them (pending review). |
-| [#148](https://github.com/imrj05/orbit/issues/148) | Explorer | Find files by fuzzy path, expand folders to a chosen depth and keep the parent path visible while scrolling. |
+| [#145](https://github.com/imrj05/orbit-pi/issues/145) | Transcript | Show queued follow-ups inline until pi takes them (pending review). |
+| [#148](https://github.com/imrj05/orbit-pi/issues/148) | Explorer | Find files by fuzzy path, expand folders to a chosen depth and keep the parent path visible while scrolling. |
 
 ### In review
 
@@ -317,30 +319,30 @@ These features are implemented and awaiting manual verification.
 
 | Issue | Area | What to verify |
 | --- | --- | --- |
-| [#146](https://github.com/imrj05/orbit/issues/146) | Composer | Check the warning shown before sending a chat whose images exceed the provider's limit. |
-| [#150](https://github.com/imrj05/orbit/issues/150) | Transcript | Check todo, plan and search cards in a live session. |
-| [#151](https://github.com/imrj05/orbit/issues/151) | Accessibility | Listen through the main screens with VoiceOver, Narrator and Orca. |
-| [#152](https://github.com/imrj05/orbit/issues/152) | Platform | Check banners, clicks and the alert sound on Windows and on Linux (GNOME and KDE). |
-| [#236](https://github.com/imrj05/orbit/issues/236) | Sessions | Verify conversation rewind and fork, Markdown export and SSH sessions on a real VPS. |
-| [#237](https://github.com/imrj05/orbit/issues/237) | Design system | Check shared UI components across every color palette. |
-| [#238](https://github.com/imrj05/orbit/issues/238) | Platform | Test worktree clone cancellation and the installer on Windows. |
+| [#146](https://github.com/imrj05/orbit-pi/issues/146) | Composer | Check the warning shown before sending a chat whose images exceed the provider's limit. |
+| [#150](https://github.com/imrj05/orbit-pi/issues/150) | Transcript | Check todo, plan and search cards in a live session. |
+| [#151](https://github.com/imrj05/orbit-pi/issues/151) | Accessibility | Listen through the main screens with VoiceOver, Narrator and Orca. |
+| [#152](https://github.com/imrj05/orbit-pi/issues/152) | Platform | Check banners, clicks and the alert sound on Windows and on Linux (GNOME and KDE). |
+| [#236](https://github.com/imrj05/orbit-pi/issues/236) | Sessions | Verify conversation rewind and fork, Markdown export and SSH sessions on a real VPS. |
+| [#237](https://github.com/imrj05/orbit-pi/issues/237) | Design system | Check shared UI components across every color palette. |
+| [#238](https://github.com/imrj05/orbit-pi/issues/238) | Platform | Test worktree clone cancellation and the installer on Windows. |
 
 ### Backlog
 
 | Issue | Area | Planned work |
 | --- | --- | --- |
-| [#7](https://github.com/imrj05/orbit/issues/7) | Settings | Add a dedicated view for configuring and debugging pi extensions. |
-| [#147](https://github.com/imrj05/orbit/issues/147) | Sessions | Run two sessions side by side. |
-| [#153](https://github.com/imrj05/orbit/issues/153) | Transcript | Render Mermaid sequence, state, class and entity-relationship diagrams natively. |
-| [#239](https://github.com/imrj05/orbit/issues/239) | Transcript | Add a streaming text veil and limit display updates during streaming to 8.3 Hz. |
-| [#241](https://github.com/imrj05/orbit/issues/241) | Settings | Let users inspect individual subagent runs and their transcripts. |
-| [#244](https://github.com/imrj05/orbit/issues/244) | Review & Git | Browse remote GitHub commits and their graph. |
-| [#245](https://github.com/imrj05/orbit/issues/245) | Composer | Dictate prompts into the composer. |
-| [#246](https://github.com/imrj05/orbit/issues/246) | Remote | Send [turn notifications](docs/plans/remote-turn-notifications.md) to paired devices. |
-| [#247](https://github.com/imrj05/orbit/issues/247) | Platform | Run pi [directly in WSL](docs/plans/remote-targets.md) without an SSH server. |
-| [#248](https://github.com/imrj05/orbit/issues/248) | Remote | Edit and save files on the SSH host. |
-| [#249](https://github.com/imrj05/orbit/issues/249) | Remote | Support Git merge, rebase and guarded force-push over SSH. |
-| [#250](https://github.com/imrj05/orbit/issues/250) | Design system | Export theme tokens and fonts from Orbit’s design system. |
+| [#7](https://github.com/imrj05/orbit-pi/issues/7) | Settings | Add a dedicated view for configuring and debugging pi extensions. |
+| [#147](https://github.com/imrj05/orbit-pi/issues/147) | Sessions | Run two sessions side by side. |
+| [#153](https://github.com/imrj05/orbit-pi/issues/153) | Transcript | Render Mermaid sequence, state, class and entity-relationship diagrams natively. |
+| [#239](https://github.com/imrj05/orbit-pi/issues/239) | Transcript | Add a streaming text veil and limit display updates during streaming to 8.3 Hz. |
+| [#241](https://github.com/imrj05/orbit-pi/issues/241) | Settings | Let users inspect individual subagent runs and their transcripts. |
+| [#244](https://github.com/imrj05/orbit-pi/issues/244) | Review & Git | Browse remote GitHub commits and their graph. |
+| [#245](https://github.com/imrj05/orbit-pi/issues/245) | Composer | Dictate prompts into the composer. |
+| [#246](https://github.com/imrj05/orbit-pi/issues/246) | Remote | Send [turn notifications](docs/plans/remote-turn-notifications.md) to paired devices. |
+| [#247](https://github.com/imrj05/orbit-pi/issues/247) | Platform | Run pi [directly in WSL](docs/plans/remote-targets.md) without an SSH server. |
+| [#248](https://github.com/imrj05/orbit-pi/issues/248) | Remote | Edit and save files on the SSH host. |
+| [#249](https://github.com/imrj05/orbit-pi/issues/249) | Remote | Support Git merge, rebase and guarded force-push over SSH. |
+| [#250](https://github.com/imrj05/orbit-pi/issues/250) | Design system | Export theme tokens and fonts from Orbit’s design system. |
 
 ---
 
@@ -402,10 +404,10 @@ comes from [tandpfun/skill-icons](https://github.com/tandpfun/skill-icons) (MIT)
 
 - Rajeshwar Kashyap ([@imrj05](https://github.com/imrj05)), maintainer
 - Dumitru Moloșnic, for transcript scrolling and table fixes, per-workspace
-  "Open in" preferences, and the configurable Enter behavior ([#11](https://github.com/imrj05/orbit/pull/11),
-  [#17](https://github.com/imrj05/orbit/pull/17), [#33](https://github.com/imrj05/orbit/pull/33))
+  "Open in" preferences, and the configurable Enter behavior ([#11](https://github.com/imrj05/orbit-pi/pull/11),
+  [#17](https://github.com/imrj05/orbit-pi/pull/17), [#33](https://github.com/imrj05/orbit-pi/pull/33))
 - Bougie ([@bougieL](https://github.com/bougieL)), for reopening the window from
-  the macOS Dock ([#63](https://github.com/imrj05/orbit/pull/63))
+  the macOS Dock ([#63](https://github.com/imrj05/orbit-pi/pull/63))
 - Everyone who filed an issue, opened a pull request, or sent a report through
   Settings → Report a bug
 

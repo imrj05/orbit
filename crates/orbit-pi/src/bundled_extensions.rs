@@ -55,13 +55,35 @@ const QUOTA_INDEX_JS: &str = include_str!("../../../contrib/orbit-quota-extensio
 const QUOTA_ADAPTERS_JS: &str = include_str!("../../../contrib/orbit-quota-extension/adapters.js");
 const GUARD_INDEX_JS: &str = include_str!("../../../contrib/orbit-guard-extension/index.js");
 const GUARD_POLICY_JS: &str = include_str!("../../../contrib/orbit-guard-extension/policy.js");
+const GUARD_APPROVALS_JS: &str =
+    include_str!("../../../contrib/orbit-guard-extension/approvals.js");
+const GUARD_NETWORK_JS: &str = include_str!("../../../contrib/orbit-guard-extension/network.js");
+const GUARD_PLAIN_GIT_JS: &str =
+    include_str!("../../../contrib/orbit-guard-extension/plain-git.js");
+const GUARD_SANDBOX_JS: &str = include_str!("../../../contrib/orbit-guard-extension/sandbox.js");
+const GUARD_SANDBOX_TOOL_JS: &str =
+    include_str!("../../../contrib/orbit-guard-extension/sandbox-tool.js");
 const GUARD_PACKAGE_JSON: &str =
     include_str!("../../../contrib/orbit-guard-extension/package.json");
+
+/// A host has no sandbox yet. Without this, one that is itself a Mac with the
+/// switch on would start a sandbox that Orbit does not show.
+const REMOTE_SANDBOX_JS: &str = "export const createSandbox = () => ({ start() {}, prepare() {}, stop() {}, approve() {}, verdict: () => null });\n";
+
+const GUARD_FILES: &[(&str, &str)] = &[
+    ("index.js", GUARD_INDEX_JS),
+    ("policy.js", GUARD_POLICY_JS),
+    ("approvals.js", GUARD_APPROVALS_JS),
+    ("network.js", GUARD_NETWORK_JS),
+    ("plain-git.js", GUARD_PLAIN_GIT_JS),
+    ("sandbox.js", GUARD_SANDBOX_JS),
+    ("sandbox-tool.js", GUARD_SANDBOX_TOOL_JS),
+];
 
 /// The guard as it is written onto a remote host. `package.json` ships too:
 /// it carries `"type": "module"`, without which Node loads `index.js` as
 /// CommonJS and the guard fails to import.
-const REMOTE_GUARD_FILES: [RemoteFile<'static>; 3] = [
+const REMOTE_GUARD_FILES: [RemoteFile<'static>; 4] = [
     RemoteFile {
         name: "index.js",
         contents: GUARD_INDEX_JS,
@@ -69,6 +91,10 @@ const REMOTE_GUARD_FILES: [RemoteFile<'static>; 3] = [
     RemoteFile {
         name: "policy.js",
         contents: GUARD_POLICY_JS,
+    },
+    RemoteFile {
+        name: "sandbox-tool.js",
+        contents: REMOTE_SANDBOX_JS,
     },
     RemoteFile {
         name: "package.json",
@@ -447,6 +473,10 @@ impl BundledExtensions {
         // never reaches pi.
         env_refs.push(("ORBIT_REVIEW_EXTENSION", self.review_extension_env()));
         env_refs.push(("ORBIT_ASK_EXTENSION", self.ask_extension_env()));
+        // The folder a parent session was held to, and what it was allowed.
+        // This is nobody's child.
+        env_refs.push(("ORBIT_SANDBOX_ROOT", ""));
+        env_refs.push(("ORBIT_SANDBOX_ALLOW", ""));
         // The relay socket only means something beside the extension that
         // reads it, and only as an absolute, UTF-8 path.
         let computer_socket = computer_socket
@@ -700,12 +730,10 @@ fn install_quota_bridge() -> Option<PathBuf> {
     install_extension(&home_dir()?, "quota-extension", QUOTA_FILES)
 }
 
+/// No `package.json` here, unlike on a host: with one, Node loads the files
+/// itself and the sandbox cannot import pi's own package.
 fn install_guard() -> Option<PathBuf> {
-    install_extension(
-        &home_dir()?,
-        "guard-extension",
-        &[("index.js", GUARD_INDEX_JS), ("policy.js", GUARD_POLICY_JS)],
-    )
+    install_extension(&home_dir()?, "guard-extension", GUARD_FILES)
 }
 
 fn install_accounts_extension() -> Option<PathBuf> {
@@ -1113,6 +1141,43 @@ mod tests {
         assert!(entry.ends_with("title-extension/index.js"));
         assert!(entry.with_file_name("title.js").exists());
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The guard fails to load, and so guards nothing, without a file it
+    /// imports.
+    #[test]
+    fn every_file_the_guard_imports_ships_with_it() {
+        fn imports(source: &str) -> impl Iterator<Item = &str> {
+            source
+                .split("from \"./")
+                .skip(1)
+                .map(|rest| rest.split('"').next().unwrap())
+        }
+        for (name, source) in GUARD_FILES {
+            for import in imports(source) {
+                assert!(
+                    GUARD_FILES.iter().any(|(file, _)| *file == import),
+                    "{name} imports {import}"
+                );
+            }
+        }
+        for file in &REMOTE_GUARD_FILES {
+            for import in imports(file.contents) {
+                assert!(
+                    REMOTE_GUARD_FILES.iter().any(|other| other.name == import),
+                    "{} imports {import} on a host",
+                    file.name
+                );
+            }
+        }
+        // The stand-in answers everything the guard asks of the real one.
+        for call in GUARD_INDEX_JS.split("sandbox.").skip(1) {
+            let name = call.split('(').next().unwrap();
+            if name.chars().all(|c| c.is_ascii_lowercase()) {
+                assert!(REMOTE_SANDBOX_JS.contains(name), "{name}");
+            }
+        }
+        assert!(!GUARD_FILES.iter().any(|(file, _)| *file == "package.json"));
     }
 
     /// The launch script travels as one argument of the remote login shell's

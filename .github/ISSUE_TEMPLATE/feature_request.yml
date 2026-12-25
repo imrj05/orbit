@@ -8,8 +8,8 @@ body:
       value: |
         Orbit is growing toward a full workbench. Before proposing a feature,
         please read the roadmap in
-        [PRODUCT.md](https://github.com/imrj05/orbit/blob/main/PRODUCT.md) and
-        [README.md](https://github.com/imrj05/orbit/blob/main/README.md).
+        [PRODUCT.md](https://github.com/imrj05/orbit-pi/blob/main/PRODUCT.md) and
+        [README.md](https://github.com/imrj05/orbit-pi/blob/main/README.md).
 
   - type: textarea
     id: problem

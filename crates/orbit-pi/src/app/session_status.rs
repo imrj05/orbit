@@ -94,6 +94,9 @@ pub(super) struct SessionExecution {
     outcome: SessionStatus,
     pub pending_request: Option<PendingSessionRequest>,
     pub prompt_id: Option<String>,
+    /// The guard said this session's sandbox does not start, so each command
+    /// asks. It lasts beyond a turn; the guard says when it works again.
+    pub sandbox_failed: bool,
 }
 
 impl SessionExecution {
@@ -102,6 +105,14 @@ impl SessionExecution {
             outcome,
             ..Self::default()
         }
+    }
+
+    /// End the current work, keeping what is true of the process itself.
+    fn finish(&mut self, outcome: SessionStatus) {
+        *self = Self {
+            sandbox_failed: self.sandbox_failed,
+            ..Self::from_status(outcome)
+        };
     }
 
     pub fn status(&self) -> SessionStatus {
@@ -140,11 +151,11 @@ impl SessionExecution {
     }
 
     pub fn fail(&mut self) {
-        *self = Self::from_status(SessionStatus::Failed);
+        self.finish(SessionStatus::Failed);
     }
 
     pub fn stop(&mut self) {
-        *self = Self::from_status(SessionStatus::Stopped);
+        self.finish(SessionStatus::Stopped);
     }
 
     pub fn reconcile(&mut self, state: &SessionState) {
@@ -175,7 +186,7 @@ impl SessionExecution {
                     .and_then(Value::as_str)
                     == Some("handled")
                 {
-                    *self = Self::default();
+                    self.finish(SessionStatus::default());
                 }
             }
             Event::MessageEnd { value } => {
@@ -200,7 +211,7 @@ impl SessionExecution {
                 } else {
                     self.outcome
                 };
-                *self = Self::from_status(outcome);
+                self.finish(outcome);
             }
             Event::AutoRetryStart { .. } => self.retrying = true,
             Event::AutoRetryEnd { value } => {
@@ -214,6 +225,23 @@ impl SessionExecution {
                 self.compacting = false;
                 if value.get("errorMessage").and_then(Value::as_str).is_some() {
                     self.outcome = SessionStatus::Failed;
+                }
+            }
+            Event::ExtensionUiRequest { method, value, .. }
+                if method == "setStatus" && value["statusKey"] == crate::sandbox::STATUS_KEY =>
+            {
+                self.sandbox_failed = value["statusText"].is_string();
+            }
+            Event::ExtensionUiRequest { method, value, .. }
+                if method == "setStatus"
+                    && value["statusKey"] == crate::dialog::WITHDRAWN_KEY =>
+            {
+                if self
+                    .pending_request
+                    .as_ref()
+                    .is_some_and(|pending| pending.value["title"] == value["statusText"])
+                {
+                    self.pending_request = None;
                 }
             }
             Event::ExtensionUiRequest { id, method, value } => {
@@ -279,6 +307,52 @@ impl super::OrbitApp {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_question_taken_back_is_no_longer_waited_for() {
+        let event = |method: &str, value: Value| Event::ExtensionUiRequest {
+            id: "q".into(),
+            method: method.into(),
+            value,
+        };
+        let title = "[orbit-guard] sandbox-site\ta.com — curl a.com";
+        let mut state = SessionExecution::default();
+        state.start();
+        state.apply_event(&event("select", json!({"title": title, "options": ["Deny"]})));
+        assert_eq!(state.status(), SessionStatus::WaitingApproval);
+        let take_back = |text: &str| event("setStatus", json!({"statusKey": crate::dialog::WITHDRAWN_KEY, "statusText": text}));
+        state.apply_event(&take_back("[orbit-guard] sandbox-site\tb.com — curl b.com"));
+        assert_eq!(state.status(), SessionStatus::WaitingApproval);
+        state.apply_event(&take_back(title));
+        assert_eq!(state.status(), SessionStatus::Running);
+    }
+
+    #[test]
+    fn a_failed_sandbox_is_remembered_until_the_guard_says_it_works() {
+        let source = include_str!("../../../../contrib/orbit-guard-extension/sandbox-tool.js");
+        assert!(source.contains(&format!("STATUS = \"{}\";", crate::sandbox::STATUS_KEY)));
+        let say = |key: &str, text: Option<&str>| Event::ExtensionUiRequest {
+            id: "s".into(),
+            method: "setStatus".into(),
+            value: json!({"statusKey": key, "statusText": text}),
+        };
+        let mut state = SessionExecution::default();
+        state.apply_event(&say("other", Some("unavailable")));
+        assert!(!state.sandbox_failed);
+        state.apply_event(&say("orbit-sandbox", Some("unavailable")));
+        assert!(state.sandbox_failed);
+        assert!(state.pending_request.is_none());
+        state.start();
+        state.apply_event(&Event::AgentSettled { aborted: false });
+        assert!(state.sandbox_failed, "it outlives the turn");
+        state.stop();
+        assert!(state.sandbox_failed);
+        state.apply_event(&say("orbit-sandbox", None));
+        assert!(!state.sandbox_failed);
+        state.apply_event(&say("orbit-sandbox", Some("unavailable")));
+        state.apply_event(&Event::ProcessExited);
+        assert!(!state.sandbox_failed, "a new process speaks for itself");
+    }
 
     #[test]
     fn the_voice_says_each_new_status_of_one_chat_and_nothing_on_a_switch() {
