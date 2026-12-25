@@ -77,7 +77,10 @@ model-supplied different cwd gets `--no-approve` and no MCP secrets, and Orbit's
 guardrail variables are re-applied after secret removal. Workflow resolution
 mirrors the parent (store → env → newest valid session entry), so missing or
 invalid state cannot turn a resumed Plan/Ask into Build. This is a **guard, not
-a sandbox**: a child in Full access can do what the parent could do.
+a sandbox**: a child in Full access can do what the parent could do. With the
+Sandbox switch on (macOS), a child's commands are confined too, to the parent's
+folder whatever `cwd` the model chose; what would leave it is refused, since a
+child has no one to ask.
 
 ## The three shapes
 

@@ -454,7 +454,7 @@ lets a worker run `git status` at all.
 can be gated, while its mode default stays `allow` — no existing session changed
 behaviour. The file has one writer each: the app owns `access-rules.json`, the
 extension owns `access-allow.json`, so there is no read-modify-write race. A
-rule is a guard, not a sandbox: command matching is a glob, not a shell parser,
+rule is a guard, not a sandbox (that is D36): command matching is a glob, not a shell parser,
 which is why an `allow` is refused for chained/redirected/substituted commands
 and why `deny` re-checks every segment.
 
@@ -1098,6 +1098,34 @@ all three platforms.
 - The instructions not to merge, rebase, force-push or answer comments are in the prompt, not
   enforced: what the agent may run is the access mode's job.
 
+### D36 — The sandbox confines each command, from inside the guard
+
+**Choice:** with the switch on (`~/.orbit-pi/sandbox.json`, off by default, macOS only for now), the
+guard extension replaces pi's `bash` with one that runs each command through Seatbelt
+(`sandbox-exec`). A command writes only to the session's folder and a private temporary one, and
+has no network. Design and later stages:
+[sandboxing design](docs/superpowers/specs/2026-12-25-sandboxing-design.md).
+
+- **Leaving it always asks**, in every access mode. This amends D19: Full access no longer means
+  "nothing asks" while the sandbox is on. An `allow` rule does not cover an exit; a `deny` rule
+  refuses one, in Full access too.
+- **What would run later, outside, stays read-only:** git hooks and config, and `.pi`. Commits and
+  branches still work, also in linked worktrees (D14), whose git data is outside the folder.
+- **pi's own edit and write tools run outside it**, so the guard asks before they touch a path a
+  command could not. That is Orbit's check, not the system's.
+- **A subagent is held to its parent's folder** (`ORBIT_SANDBOX_ROOT`): the agent picks the child's
+  folder, so delegating would otherwise be a way out.
+- **It fails towards asking.** A sandbox that cannot start asks before every command, and an
+  unreadable setting counts as on.
+
+**Rationale:** confining all of pi would cover extensions too, but pi needs sign-ins and the model's
+network, and every command would inherit both. The guard already reaches every session and subagent,
+so the sandbox needs no second extension, and its questions share one queue.
+
+**Consequence:** the guard's local folder must not have a `package.json`: with one, Node loads the
+files itself and the import of pi's own package fails. Not confined: MCP servers, other extensions'
+tools, `!` commands, the Terminal panel. Commands can still read files, secrets included.
+
 ## The feature parity contract
 
 Everything below must behave identically in the GPUI app (against the pi CLI) as it does in the
@@ -1125,6 +1153,11 @@ legacy app today:
 Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
 (1.5px). New Session, the Send/Stop morph and provider marks keep their own artwork.
 
+- **Sandbox for agent commands, stage 1 (D36).** Settings → Permissions → **Sandbox**, macOS, off by
+  default. The approval bar asks "Run outside the sandbox?" with the command and the agent's reason,
+  and before an edit outside the project. The access chip's tooltip and session details say when it
+  is on. Not yet: per-site network access, approvals that last (every push asks), Linux, Windows and
+  SSH hosts.
 - **Notifications on Windows and Linux (#152).** Background events raise a system banner and the
   alert sound there too, under the same three switches and `notifications.json`. Banners are GPUI's
   own (`App::show_system_notification`: WinRT toasts, `org.freedesktop.Notifications`); macOS keeps

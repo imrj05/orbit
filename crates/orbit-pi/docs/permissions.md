@@ -40,7 +40,7 @@ Commands   bash, powershell, shell, exec, terminal      → Ask
   every tool call without a prompt, so there is nothing to configure. Stored
   rules are kept and reappear when the mode is confined again.
 
-This page is a *guard*, not a sandbox — the same disclaimer as the access modes.
+The rules are a *guard*, not a sandbox — the same disclaimer as the access modes.
 It changes when Orbit asks; it cannot stop a process that has already been
 allowed to run from doing something else.
 
@@ -87,7 +87,10 @@ Three consequences worth knowing:
 0. **Full access answers first.** The mode runs before the whole rule table:
    nothing asks and nothing is refused, whatever is stored. Rules exist for the
    confined modes, and the page says so instead of showing rows that cannot take
-   effect. Switch to Supervised or Auto-accept edits to use them.
+   effect. Switch to Supervised or Auto-accept edits to use them. One
+   exception, while the **Sandbox** switch is on: a command or edit that would
+   leave the sandbox asks in every mode. An `allow` rule does not cover it, and a
+   `deny` rule still refuses it.
 1. The subagent **ceiling** — derived from the agent's `tools:` line — is
    enforced first. No rule can widen it.
 2. Then scopes, **most specific first**: `agent:<name>` (only in that child),

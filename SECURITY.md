@@ -42,8 +42,16 @@ A few properties are **by design** and are not vulnerabilities on their own:
   the tool.
 - **Access modes are a confirmation guard, not a sandbox.** Supervised /
   Auto-accept edits / Full access decide which mutating tool calls prompt first.
-  `pi` ships no sandbox, and Orbit does not add one. A mode that auto-approves a
-  call is not an isolation boundary.
+  A mode that auto-approves a call is not an isolation boundary.
+- **The sandbox is a boundary, for commands only.** It is macOS only and off by
+  default (Settings → Permissions). While it is on, macOS holds the agent's
+  `bash` commands, and its subagents', to writing in the project and a temporary
+  folder, with no network, unless the user approves one command. Git hooks, git
+  config and `.pi` stay read-only. By design it does **not** cover pi itself, MCP
+  servers, other extensions' tools, `!` commands or the Terminal panel; commands
+  can read any file the user can; and code the agent writes is unconfined when
+  the user runs it. pi's edit and write tools are checked by Orbit before they
+  leave the project, not held by the system.
 - **Project trust is explicit.** Unknown and denied workspaces run with
   `--no-approve`: project settings, extensions, skills, and MCP servers stay
   disabled and MCP secrets are withheld. Only an explicit decision stored in
@@ -58,6 +66,7 @@ A few properties are **by design** and are not vulnerabilities on their own:
   Orbit reads and writes the same files the `pi` CLI does.
 
 Reports we do want: memory-safety bugs, command or prompt injection that crosses
-a boundary Orbit claims to enforce, credentials leaking across the RPC surface
+a boundary Orbit claims to enforce, a sandboxed command that changes something
+outside it or reaches the network without approval, credentials leaking across the RPC surface
 (see `crates/orbit-rpc/docs/auth-rpc.md` and `quota-rpc.md`), or the signed
 updater accepting an unverifiable artifact.
