@@ -13,11 +13,15 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { createApprovals } from "./approvals.js";
+import { startProxy } from "./network.js";
+import { LASTING_OPTIONS, formatTitle } from "./policy.js";
 import {
   NO_ROOT,
   SANDBOX_EXEC,
   buildProfile,
   canWrite,
+  folderRequest,
   readSandboxEnabled,
   resolveScope,
   resolved,
@@ -28,25 +32,31 @@ import {
 export const ASK_EXIT = "sandbox-exit";
 export const ASK_UNAVAILABLE = "sandbox-unavailable";
 export const ASK_EDIT = "outside-edit";
+export const ASK_SITE = "sandbox-site";
 
 /** Longer commands cannot be read in the approval bar, so cannot be approved. */
 const MAX_COMMAND = 2000;
 const MAX_REASON = 300;
+/** How much of a command a question about a site shows. */
+const MAX_SHOWN = 300;
+/** The longest time limit pi takes; it refuses others itself. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
 /** Tells Orbit's labels when the sandbox does not work. Kept in sync with
  * `SessionExecution::apply_event`. */
 const STATUS = "orbit-sandbox";
 
-const INHERITED = Symbol.for("orbit.sandbox.inherited-root");
+const INHERITED = Symbol.for("orbit.sandbox.inherited");
 
 /**
- * The folder the parent session was held to, or `""`. pi loads this extension
- * again whenever the session changes, in one process, and by then the variable
- * holds this session's own folder, so the first value is kept.
+ * What the parent session set `name` to, or `""`. pi loads this extension again
+ * whenever the session changes, in one process, and by then the variable holds
+ * this session's own value, so the first one is kept.
  */
-export function inheritedRoot(env = process.env, memory = globalThis) {
-  memory[INHERITED] ??= env.ORBIT_SANDBOX_ROOT ?? "";
-  return memory[INHERITED];
+export function inherited(name, env = process.env, memory = globalThis) {
+  memory[INHERITED] ??= {};
+  memory[INHERITED][name] ??= env[name] ?? "";
+  return memory[INHERITED][name];
 }
 
 function startsSandbox(profile) {
@@ -66,7 +76,7 @@ function darwinTemp() {
 
 function guideline(root) {
   const where = root === null ? "$TMPDIR" : "the project and $TMPDIR";
-  return `Commands run in a sandbox: they can write only to ${where}, and have no network. Git hooks, git config and .pi are read-only. If a command fails because of this, run it again with unsandboxed: true and a short reason; the user is asked. Do not work around it.`;
+  return `Commands run in a sandbox: they can write only to ${where}, and the user is asked when one connects to a new site. Local servers and private addresses cannot be reached. Git hooks, git config and .pi are read-only. If a command fails because of this, run it again with unsandboxed: true and a short reason; the user is asked. Do not work around it.`;
 }
 
 /**
@@ -78,6 +88,58 @@ function oneLine(text) {
     .replace(/\r?\n|\r/g, "⏎")
     .replace(/[\t\v\f ]+/g, " ")
     .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) => `\\u{${char.codePointAt(0).toString(16)}}`);
+}
+
+/**
+ * A time limit that can stand still, or `null` where pi's own has to do: with
+ * none, or one that it refuses.
+ */
+function startClock(seconds, onEnd) {
+  let left = seconds * 1000;
+  if (!(left > 0 && left <= MAX_TIMEOUT_MS)) return null;
+  let since;
+  let timer;
+  let paused = 0;
+  const run = () => {
+    since = performance.now();
+    timer = setTimeout(onEnd, left);
+  };
+  run();
+  return {
+    pause() {
+      if (paused++ > 0) return;
+      clearTimeout(timer);
+      left -= performance.now() - since;
+    },
+    resume() {
+      if (--paused === 0) run();
+    },
+    stop() {
+      paused = Infinity;
+      clearTimeout(timer);
+    },
+  };
+}
+
+/** What a command finds the proxy and a place for downloads by. */
+function commandEnv(env, tmp, port) {
+  const own = {
+    TMPDIR: tmp,
+    TMP: tmp,
+    TEMP: tmp,
+    GOCACHE: path.join(tmp, "go-build"),
+    npm_config_cache: path.join(tmp, "npm"),
+    PIP_CACHE_DIR: path.join(tmp, "pip"),
+    BUN_INSTALL_CACHE_DIR: path.join(tmp, "bun"),
+    BUN_TMPDIR: tmp,
+  };
+  if (port !== null) {
+    const url = `http://127.0.0.1:${port}`;
+    Object.assign(own, { HTTP_PROXY: url, HTTPS_PROXY: url, http_proxy: url, https_proxy: url, NODE_USE_ENV_PROXY: "1" });
+  }
+  // Programs differ in which spelling they prefer, so none of the user's stays.
+  const replaced = new Set([...Object.keys(own), "no_proxy", "all_proxy"].map((name) => name.toLowerCase()));
+  return { ...Object.fromEntries(Object.entries(env).filter(([name]) => !replaced.has(name.toLowerCase()))), ...own };
 }
 
 /** Where pi would write `file` (its `resolveToCwd`), or `null`. */
@@ -99,7 +161,10 @@ export function createSandbox(pi, {
   platform = process.platform,
   loadPi = () => import("@earendil-works/pi-coding-agent"),
   probe = startsSandbox,
-  parentRoot = inheritedRoot(),
+  parentRoot = inherited("ORBIT_SANDBOX_ROOT"),
+  parentAllow = inherited("ORBIT_SANDBOX_ALLOW"),
+  ask = async () => undefined,
+  proxy = startProxy,
 } = {}) {
   const home = process.env.HOME || os.homedir();
   const supported = platform === "darwin";
@@ -107,11 +172,19 @@ export function createSandbox(pi, {
   let scope = { root: null, gitDirs: [] };
   let cwd = "";
   let tmp = null;
-  let profile = null;
+  let userTemp = null;
+  let approvals = createApprovals({ inherited: parentAllow });
   let registered = false;
   let broken = false;
 
   const isOn = () => supported && readSandboxEnabled();
+
+  /**
+   * The folders allowed beside the scope. One saved in another project may hold
+   * this one, or have become part of what is protected.
+   */
+  const folders = (once = []) => [...new Set([...approvals.folders(), ...once])]
+    .filter((folder) => folderRequest(folder, scope, { cwd, home, tmp }).path === folder);
 
   /** Fix what may be written before any command has run. */
   function start(ctx) {
@@ -120,6 +193,9 @@ export function createSandbox(pi, {
     scope = resolveScope(cwd, { home, parentRoot });
     // Subagents get this process's environment.
     process.env.ORBIT_SANDBOX_ROOT = scope.root ?? NO_ROOT;
+    const hand = (text) => { process.env.ORBIT_SANDBOX_ALLOW = text; };
+    approvals = createApprovals({ inherited: parentAllow, onChange: hand });
+    hand(approvals.export());
     return prepare(ctx);
   }
 
@@ -128,16 +204,15 @@ export function createSandbox(pi, {
     if (!isOn() || (registered && !broken)) return;
     if (!pi.getActiveTools().includes("bash")) return;
     try {
-      const userTemp = darwinTemp();
+      userTemp ??= darwinTemp();
       tmp ??= fs.mkdtempSync(path.join(userTemp, "orbit-sandbox-"));
-      profile = buildProfile(scope, { tmp, userTemp, home });
       if (!registered) {
         const sdk = await loadPi();
         registerBash(sdk);
         registerEdits(sdk);
         registered = true;
       }
-      broken = !(await probe(profile));
+      broken = !(await probe(buildProfile(scope, { tmp, userTemp, home })));
     } catch {
       broken = true;
     }
@@ -173,7 +248,7 @@ export function createSandbox(pi, {
     const { open, mkdir, readFile, access } = fs.promises;
     const check = (file, ok) => {
       const target = resolved(file);
-      if (target === null || !(ok(target) || canWrite(scope, target, { tmp, home }))) {
+      if (target === null || !(ok(target) || canWrite(scope, target, { tmp, home, folders: folders() }))) {
         throw new Error("Blocked: this file is outside the sandbox, or changed place after it was checked.");
       }
       return target;
@@ -198,18 +273,62 @@ export function createSandbox(pi, {
     };
   }
 
+  /**
+   * Run `command` in the sandbox, asking `ctx`'s person about each new site.
+   * `shown` is the command as the agent wrote it.
+   */
+  async function runConfined(run, { shown, ctx }, command, dir, { onData, signal, timeout, env, ...options }) {
+    const blocked = new Map();
+    const over = new AbortController();
+    const clock = startClock(timeout, () => over.abort());
+    const sites = approvals.forCommand(async (site, withdrawn) => {
+      const title = formatTitle(ASK_SITE, `${site} — ${oneLine(shown).slice(0, MAX_SHOWN)}`);
+      clock?.pause();
+      try {
+        return await ask(ctx, title, LASTING_OPTIONS, withdrawn);
+      } finally {
+        clock?.resume();
+      }
+    });
+    let way = null;
+    try {
+      way = await proxy({ allow: sites.allow, onBlocked: (site, local) => blocked.set(site, local) });
+    } catch {
+      // No proxy, no network: less than the person allowed, never more.
+    }
+    try {
+      const port = way?.port ?? null;
+      const profile = buildProfile(scope, { tmp, userTemp, home, port, folders: folders() });
+      return await run(wrapCommand(profile, command), dir, {
+        ...options,
+        onData,
+        signal: AbortSignal.any([over.signal, ...(signal ? [signal] : [])]),
+        timeout: clock ? undefined : timeout,
+        env: commandEnv(env ?? process.env, tmp, port),
+      });
+    } catch (error) {
+      if (over.signal.aborted && !signal?.aborted) throw new Error(`timeout:${timeout}`);
+      throw error;
+    } finally {
+      clock?.stop();
+      sites.end();
+      way?.close();
+      const notes = [...blocked].map(([site, local]) => {
+        const why = local ? ", which is on this Mac or its network" : "";
+        const who = local || ctx?.hasUI ? "" : ". The user can only be asked by the main agent's own commands.";
+        return `[Orbit's sandbox blocked: ${site}${why}${who}]\n`;
+      });
+      if (notes.length > 0) onData(Buffer.from(`\n${notes.join("")}`));
+    }
+  }
+
   function registerBash(sdk) {
     const { shellPath, shellCommandPrefix: commandPrefix } = pi.getSettings?.() ?? {};
     const local = sdk.createLocalBashOperations({ shellPath });
     const outside = sdk.createBashToolDefinition(cwd, { shellPath, commandPrefix });
-    const inside = sdk.createBashToolDefinition(cwd, {
+    const inside = (call) => sdk.createBashToolDefinition(cwd, {
       commandPrefix,
-      operations: {
-        exec: (command, dir, options) => local.exec(wrapCommand(profile, command), dir, {
-          ...options,
-          env: { ...(options.env ?? process.env), TMPDIR: tmp, TMP: tmp, TEMP: tmp, GOCACHE: path.join(tmp, "go-build") },
-        }),
-      },
+      operations: { exec: (...run) => runConfined(local.exec, call, ...run) },
     });
     pi.registerTool({
       ...outside,
@@ -227,7 +346,9 @@ export function createSandbox(pi, {
         const allowed = approved.get(id);
         approved.delete(id);
         if (!isOn()) return outside.execute(id, params, signal, onUpdate, ctx);
-        if (!broken && unsandboxed !== true) return inside.execute(id, params, signal, onUpdate, ctx);
+        if (!broken && unsandboxed !== true) {
+          return inside({ shown: command, ctx }).execute(id, params, signal, onUpdate, ctx);
+        }
         // The guard asked about one command. Another extension may have changed
         // it since, or this call may never have been asked about.
         if (allowed !== command) {
@@ -256,7 +377,7 @@ export function createSandbox(pi, {
     const file = [input.path, input.file_path, input.filename].find((value) => typeof value === "string" && value !== "");
     if (file === undefined) return null;
     const target = editTarget(file, cwd, home);
-    if (target !== null && canWrite(scope, target, { tmp, home })) {
+    if (target !== null && canWrite(scope, target, { tmp, home, folders: folders() })) {
       // pi's edit also tries other spellings of a name it cannot find, and one
       // of those could be a link out of the project.
       if (tool !== "edit" || fs.existsSync(target)) return null;

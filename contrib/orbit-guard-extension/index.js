@@ -36,8 +36,8 @@
  *
  * With the sandbox on (`~/.orbit-pi/sandbox.json`, macOS), commands run confined
  * and leaving it is asked about here in every mode, Full access included, as is
- * an edit outside the project. No rule allows either in advance; a `deny` rule
- * still refuses. See `sandbox-tool.js`.
+ * an edit outside the project, or a site a command connects to. No rule allows
+ * these in advance; a `deny` rule still refuses the command. See `sandbox-tool.js`.
  *
  * Fail-safe: if no UI is available to confirm (print/json mode) or the prompt
  * throws/returns nothing, the call is blocked rather than allowed.
@@ -46,6 +46,7 @@ import {
   OPTION_ALLOW_ONCE,
   OPTION_ALWAYS_ALLOW,
   OPTION_DENY,
+  WITHDRAWN,
   addToAllowlist,
   ceilingAllows,
   ceilingBlockReason,
@@ -94,17 +95,30 @@ function registeredTools(pi) {
   }
 }
 
-/** Ask in Orbit's approval bar; no answer reads as no. */
-async function ask(ctx, title, options) {
+/**
+ * Ask in Orbit's approval bar; no answer reads as no. `signal` says that nobody
+ * waits for the answer any more, which takes the question away.
+ */
+async function ask(ctx, title, options, signal) {
+  if (!ctx?.hasUI) return undefined;
   try {
-    return await serializePrompt(() => ctx.ui.select(title, options));
+    return await serializePrompt(async () => {
+      if (signal?.aborted) return undefined;
+      const withdraw = () => ctx.ui.setStatus?.(WITHDRAWN, title);
+      signal?.addEventListener("abort", withdraw, { once: true });
+      try {
+        return await ctx.ui.select(title, options, { signal });
+      } finally {
+        signal?.removeEventListener("abort", withdraw);
+      }
+    });
   } catch {
     return undefined;
   }
 }
 
 export default function activate(pi, options) {
-  const sandbox = createSandbox(pi, options);
+  const sandbox = createSandbox(pi, { ...options, ask });
   pi.on("session_start", (_event, ctx) => sandbox.start(ctx));
   pi.on("before_agent_start", (_event, ctx) => sandbox.prepare(ctx));
   pi.on("session_shutdown", () => sandbox.stop());

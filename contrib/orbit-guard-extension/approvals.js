@@ -72,16 +72,20 @@ function stillThere(folder) {
 
 /**
  * One chat's answers. `inherited` is a parent session's `export()`, which a
- * subagent starts from.
+ * subagent starts from; `onChange` hears of each new one.
  */
-export function createApprovals({ inherited = "", file = savedPath() } = {}) {
+export function createApprovals({ inherited = "", file = savedPath(), onChange = () => {} } = {}) {
   const { sites, folders } = parse(inherited) ?? { sites: [], folders: [] };
   const chat = { sites: new Set(sites), folders: new Set(folders) };
+  const exported = () => JSON.stringify({ sites: [...chat.sites], folders: [...chat.folders] });
   const allowed = (kind, value) => chat[kind].has(value) || readSaved(file)[kind].includes(value);
 
   /** Keep an answer as long as it says. */
   function remember(kind, value, choice) {
-    if (choice === OPTION_ALLOW_CHAT || (choice === OPTION_ALWAYS && !save(kind, value, file))) chat[kind].add(value);
+    if (choice === OPTION_ALLOW_CHAT || (choice === OPTION_ALWAYS && !save(kind, value, file))) {
+      chat[kind].add(value);
+      onChange(exported());
+    }
   }
 
   return {
@@ -89,7 +93,7 @@ export function createApprovals({ inherited = "", file = savedPath() } = {}) {
     remember,
     /** The folders every command may write now. */
     folders: () => [...new Set([...chat.folders, ...readSaved(file).folders])].filter(stillThere),
-    export: () => JSON.stringify({ sites: [...chat.sites], folders: [...chat.folders] }),
+    export: exported,
     /**
      * The sites of one command. `askSite(site, signal)` asks the person; the
      * signal says that the command is over and nobody waits for the answer.

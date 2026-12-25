@@ -14,10 +14,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { afterEach, beforeEach } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import activate from "./index.js";
-import { inheritedRoot } from "./sandbox-tool.js";
-import { OPTION_ALLOW_ONCE, OPTION_DENY } from "./policy.js";
+import { inherited } from "./sandbox-tool.js";
+import { LASTING_OPTIONS, OPTION_ALLOW_CHAT, OPTION_ALLOW_ONCE, OPTION_ALWAYS, OPTION_DENY } from "./policy.js";
 import { isDenial } from "../orbit-subagents-extension/run.js";
 
 let home;
@@ -28,6 +29,29 @@ let ran;
 let probeOk;
 let opened = [];
 let statuses;
+/** What a command does while it runs, given its proxy. */
+let work;
+let proxies;
+let output;
+let proxyFails;
+
+/** Stands in for `startProxy`: a command "connects" by calling `reach`. */
+async function fakeProxy({ allow, onBlocked }) {
+  if (proxyFails) throw new Error("no port");
+  const made = {
+    port: 40000 + proxies.length,
+    open: true,
+    reach: async (site) => {
+      const ok = await allow(site);
+      if (!ok) onBlocked(site, false);
+      return ok;
+    },
+    reachLocal: (site) => onBlocked(site, true),
+    close: () => { made.open = false; },
+  };
+  proxies.push(made);
+  return made;
+}
 
 beforeEach(() => {
   home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "orbit-sandbox-tool-")));
@@ -36,8 +60,13 @@ beforeEach(() => {
   fs.mkdirSync(path.join(home, ".orbit-pi"));
   process.env.HOME = home;
   process.env.ORBIT_SANDBOX_ROOT = "";
+  process.env.ORBIT_SANDBOX_ALLOW = "";
   asked = [];
   statuses = [];
+  proxies = [];
+  proxyFails = false;
+  output = "";
+  work = async () => {};
   answer = OPTION_ALLOW_ONCE;
   ran = [];
   probeOk = true;
@@ -59,7 +88,12 @@ function store(name, value) {
 const piPackage = {
   createLocalBashOperations: ({ shellPath } = {}) => ({
     exec: async (command, cwd, options) => {
-      ran.push({ command, cwd, shellPath, env: options?.env, local: true });
+      const entry = { command, cwd, shellPath, env: options?.env, timeout: options?.timeout, output: "" };
+      ran.push(entry);
+      const send = (text) => { entry.output += text; };
+      entry.onData = options?.onData;
+      const stopped = new Promise((_, fail) => options?.signal?.addEventListener("abort", () => fail(new Error("aborted")), { once: true }));
+      await Promise.race([work({ site: proxies.at(-1), send }), stopped]);
       return { exitCode: 0 };
     },
   }),
@@ -87,16 +121,19 @@ const piPackage = {
     description: "Runs a command.",
     promptGuidelines: ["pi's own."],
     parameters: { type: "object", required: ["command"], properties: { command: { type: "string" }, timeout: { type: "number" } } },
-    execute: async (_id, params) => {
+    execute: async (_id, params, signal) => {
       const ops = operations ?? piPackage.createLocalBashOperations({ shellPath });
       const command = commandPrefix ? `${commandPrefix}\n${params.command}` : params.command;
-      await ops.exec(command, cwd, { env: { KEEP: "1" } });
-      return { content: [{ type: "text", text: "ran" }] };
+      let text = "";
+      const onData = (data) => { text += data; };
+      const env = { KEEP: "1", NO_PROXY: "a.com", all_proxy: "socks5://x", NPM_CONFIG_CACHE: "/x", https_proxy: "http://y" };
+      await ops.exec(command, cwd, { env, onData, signal, timeout: params.timeout }).finally(() => { output = text; });
+      return { content: [{ type: "text", text: text || "ran" }] };
     },
   }),
 };
 
-async function session({ cwd = project, hasUI = true, all = [], tools = ["read", "bash", "edit", "write"], platform = "darwin", settings = {}, parentRoot = "", loadPi = async () => piPackage } = {}) {
+async function session({ cwd = project, hasUI = true, all = [], tools = ["read", "bash", "edit", "write"], platform = "darwin", settings = {}, parentRoot = "", parentAllow = "", loadPi = async () => piPackage } = {}) {
   const handlers = new Map();
   const registered = new Map();
   const pi = {
@@ -111,13 +148,15 @@ async function session({ cwd = project, hasUI = true, all = [], tools = ["read",
     hasUI,
     ui: {
       setStatus: (key, text) => statuses.push([key, text]),
-      select: async (title, options) => {
+      select: async (title, options, { signal } = {}) => {
         asked.push({ title, options });
-        return answer;
+        if (typeof answer !== "function") return answer;
+        const gone = new Promise((done) => signal?.addEventListener("abort", () => done(undefined), { once: true }));
+        return Promise.race([answer(title), gone]);
       },
     },
   };
-  activate(pi, { platform, loadPi, probe: async () => probeOk, parentRoot });
+  activate(pi, { platform, loadPi, probe: async () => probeOk, parentRoot, parentAllow, proxy: fakeProxy });
   const fire = async (event, payload = {}) => {
     let last;
     for (const handler of handlers.get(event) ?? []) last = (await handler(payload, ctx)) ?? last;
@@ -126,14 +165,14 @@ async function session({ cwd = project, hasUI = true, all = [], tools = ["read",
   opened.push(() => fire("session_shutdown"));
   await fire("session_start");
   let id = 0;
-  const call = async (toolName, input, { mutate, between } = {}) => {
+  const call = async (toolName, input, { mutate, between, signal } = {}) => {
     const toolCallId = `call-${++id}`;
     const verdict = await fire("tool_call", { toolName, toolCallId, input });
     if (verdict?.block) return { blocked: verdict.reason };
     await between?.();
     if ((toolName !== "bash" && !between) || !registered.has(toolName)) return { passed: true };
     mutate?.(input);
-    return registered.get(toolName).execute(toolCallId, input, undefined, undefined, ctx);
+    return registered.get(toolName).execute(toolCallId, input, signal, undefined, ctx);
   };
   return { call, fire, registered, ctx };
 }
@@ -389,14 +428,16 @@ test("a subagent is told its parent's folder and held to it", async () => {
   assert.equal(asked.length, 1);
 });
 
-test("a session's own folder is never mistaken for a parent's", () => {
+test("a session's own values are never mistaken for a parent's", () => {
   const memory = {};
   const env = { ORBIT_SANDBOX_ROOT: "/parent" };
-  assert.equal(inheritedRoot(env, memory), "/parent");
+  assert.equal(inherited("ORBIT_SANDBOX_ROOT", env, memory), "/parent");
+  assert.equal(inherited("ORBIT_SANDBOX_ALLOW", env, memory), "");
   // pi loads the extension again when the session changes, in the same process.
   env.ORBIT_SANDBOX_ROOT = "/own";
-  assert.equal(inheritedRoot(env, memory), "/parent");
-  assert.equal(inheritedRoot({}, {}), "");
+  env.ORBIT_SANDBOX_ALLOW = "own";
+  assert.equal(inherited("ORBIT_SANDBOX_ROOT", env, memory), "/parent");
+  assert.equal(inherited("ORBIT_SANDBOX_ALLOW", env, memory), "");
 });
 
 test("the temporary folder goes when the session does", async () => {
@@ -406,4 +447,143 @@ test("the temporary folder goes when the session does", async () => {
   assert.ok(fs.statSync(TMPDIR).isDirectory());
   await fire("session_shutdown");
   assert.ok(!fs.existsSync(TMPDIR));
+});
+
+const networkRule = (port) => `(allow network-outbound (remote ip "localhost:${port}"))`;
+
+test("each confined command has a proxy of its own while it runs", async () => {
+  const { call } = await session();
+  await call("bash", { command: "ls" });
+  await call("bash", { command: "ls" });
+  assert.equal(proxies.length, 2);
+  for (const [at, entry] of ran.entries()) {
+    const { port } = proxies[at];
+    assert.ok(entry.command.includes(networkRule(port)));
+    for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) assert.equal(entry.env[name], `http://127.0.0.1:${port}`);
+    for (const name of ["NO_PROXY", "all_proxy", "NPM_CONFIG_CACHE"]) assert.ok(!(name in entry.env), name);
+    for (const name of ["npm_config_cache", "PIP_CACHE_DIR", "BUN_INSTALL_CACHE_DIR", "BUN_TMPDIR"]) {
+      assert.ok(entry.env[name].startsWith(entry.env.TMPDIR), name);
+    }
+    assert.equal(entry.env.NODE_USE_ENV_PROXY, "1");
+    assert.equal(proxies[at].open, false, "closed with its command");
+  }
+  work = async () => { throw new Error("exit"); };
+  await assert.rejects(call("bash", { command: "ls" }), /exit/);
+  assert.equal(proxies.at(-1).open, false);
+  const count = proxies.length;
+  work = async () => {};
+  await call("bash", { command: "git push", unsandboxed: true, reason: "r" });
+  assert.equal(proxies.length, count, "none outside the sandbox");
+  assert.equal(ran.at(-1).env.https_proxy, "http://y");
+});
+
+test("a new site asks, and the answer lasts as chosen", async () => {
+  const { call } = await session();
+  let reached;
+  work = async ({ site }) => { reached = await site.reach("registry.npmjs.org"); };
+  await call("bash", { command: "npm install\nx" });
+  assert.equal(reached, true);
+  assert.deepEqual(asked, [{ title: "[orbit-guard] sandbox-site\tregistry.npmjs.org — npm install⏎x", options: LASTING_OPTIONS }]);
+  answer = OPTION_ALLOW_CHAT;
+  await call("bash", { command: "npm install" });
+  answer = OPTION_DENY;
+  await call("bash", { command: "npm install" });
+  assert.equal(asked.length, 2);
+  assert.equal(reached, true);
+  assert.equal(output, "");
+
+  await session();
+  const other = await session();
+  await other.call("bash", { command: "npm install" });
+  assert.equal(asked.length, 3, "another chat has to ask");
+  assert.equal(reached, false);
+  answer = OPTION_ALWAYS;
+  await other.call("bash", { command: "npm install" });
+  const third = await session();
+  await third.call("bash", { command: "npm install" });
+  assert.equal(asked.length, 4);
+  assert.equal(reached, true);
+});
+
+test("the agent is told what was blocked, once", async () => {
+  answer = OPTION_DENY;
+  const { call } = await session();
+  work = async ({ site }) => {
+    await site.reach("evil.com");
+    await site.reach("evil.com");
+    site.reachLocal("127.0.0.1:8080");
+  };
+  await call("bash", { command: "curl evil.com" });
+  assert.equal(asked.length, 1);
+  assert.equal(output, "\n[Orbit's sandbox blocked: evil.com]\n[Orbit's sandbox blocked: 127.0.0.1:8080, which is on this Mac or its network]\n");
+  const child = await session({ hasUI: false });
+  work = async ({ site }) => { await site.reach("evil.com"); };
+  await child.call("bash", { command: "curl evil.com" });
+  assert.equal(asked.length, 1);
+  assert.match(output, /blocked: evil\.com\. The user can only be asked by the main agent's own commands\./);
+});
+
+test("without a proxy a command has no network, not more", async () => {
+  proxyFails = true;
+  const { call } = await session();
+  await call("bash", { command: "ls" });
+  assert.ok(confined(ran[0]));
+  assert.ok(!ran[0].command.includes("network-outbound"));
+});
+
+test("a command's time limit stands still while a question is open", async () => {
+  const { call } = await session();
+  answer = async () => { await sleep(400); return OPTION_ALLOW_ONCE; };
+  work = async ({ site }) => { await sleep(50); await site.reach("a.com"); await sleep(50); };
+  await call("bash", { command: "slow", timeout: 0.3 });
+  assert.equal(ran[0].timeout, undefined, "pi's own clock would run on");
+  work = async ({ site }) => { await sleep(200); await site.reach("a.com"); await sleep(1500); };
+  const started = performance.now();
+  await assert.rejects(call("bash", { command: "slow", timeout: 0.3 }), /^Error: timeout:0\.3$/);
+  assert.ok(performance.now() - started < 2000);
+  for (const timeout of [-1, 0, 1e9]) {
+    work = async () => {};
+    await call("bash", { command: "x", timeout });
+    assert.equal(ran.at(-1).timeout, timeout, "left to pi, which refuses it");
+  }
+});
+
+test("a command that ends takes its question with it", async () => {
+  const { call } = await session();
+  let ask;
+  const shown = new Promise((done) => { ask = done; });
+  answer = (title) => { ask(title); return new Promise(() => {}); };
+  work = async ({ site }) => {
+    site.reach("a.com");
+    site.reach("queued.com");
+    await shown;
+  };
+  await call("bash", { command: "curl a.com" });
+  assert.deepEqual(statuses.at(-1), ["orbit-guard-withdrawn", asked[0].title]);
+  answer = OPTION_ALLOW_ONCE;
+  work = async ({ site }) => { await site.reach("b.com"); };
+  await call("bash", { command: "curl b.com" });
+  assert.deepEqual(asked.map(({ title }) => title.split("\t")[1]), ["a.com — curl a.com", "b.com — curl b.com"], "the queued one was never shown");
+
+  // Stopping does the same.
+  const stop = new AbortController();
+  answer = () => { stop.abort(); return new Promise(() => {}); };
+  await assert.rejects(call("bash", { command: "curl c.com" }, { signal: stop.signal }), /aborted/);
+  assert.equal(statuses.at(-1)[0], "orbit-guard-withdrawn");
+});
+
+test("a subagent starts with what the chat allowed", async () => {
+  const { call } = await session();
+  answer = OPTION_ALLOW_CHAT;
+  work = async ({ site }) => { await site.reach("a.com"); };
+  await call("bash", { command: "curl a.com" });
+  const parentAllow = process.env.ORBIT_SANDBOX_ALLOW;
+  const child = await session({ hasUI: false, parentAllow });
+  let reached;
+  work = async ({ site }) => { reached = await site.reach("a.com"); };
+  await child.call("bash", { command: "curl a.com" });
+  assert.equal(reached, true);
+  assert.equal(asked.length, 1);
+  await session();
+  assert.doesNotMatch(process.env.ORBIT_SANDBOX_ALLOW, /a\.com/, "the next chat in this process starts afresh");
 });

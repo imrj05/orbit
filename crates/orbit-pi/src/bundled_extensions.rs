@@ -55,6 +55,9 @@ const QUOTA_INDEX_JS: &str = include_str!("../../../contrib/orbit-quota-extensio
 const QUOTA_ADAPTERS_JS: &str = include_str!("../../../contrib/orbit-quota-extension/adapters.js");
 const GUARD_INDEX_JS: &str = include_str!("../../../contrib/orbit-guard-extension/index.js");
 const GUARD_POLICY_JS: &str = include_str!("../../../contrib/orbit-guard-extension/policy.js");
+const GUARD_APPROVALS_JS: &str =
+    include_str!("../../../contrib/orbit-guard-extension/approvals.js");
+const GUARD_NETWORK_JS: &str = include_str!("../../../contrib/orbit-guard-extension/network.js");
 const GUARD_SANDBOX_JS: &str = include_str!("../../../contrib/orbit-guard-extension/sandbox.js");
 const GUARD_SANDBOX_TOOL_JS: &str =
     include_str!("../../../contrib/orbit-guard-extension/sandbox-tool.js");
@@ -68,6 +71,8 @@ const REMOTE_SANDBOX_JS: &str = "export const createSandbox = () => ({ start() {
 const GUARD_FILES: &[(&str, &str)] = &[
     ("index.js", GUARD_INDEX_JS),
     ("policy.js", GUARD_POLICY_JS),
+    ("approvals.js", GUARD_APPROVALS_JS),
+    ("network.js", GUARD_NETWORK_JS),
     ("sandbox.js", GUARD_SANDBOX_JS),
     ("sandbox-tool.js", GUARD_SANDBOX_TOOL_JS),
 ];
@@ -465,8 +470,10 @@ impl BundledExtensions {
         // never reaches pi.
         env_refs.push(("ORBIT_REVIEW_EXTENSION", self.review_extension_env()));
         env_refs.push(("ORBIT_ASK_EXTENSION", self.ask_extension_env()));
-        // The folder a parent session was held to. This is nobody's child.
+        // The folder a parent session was held to, and what it was allowed.
+        // This is nobody's child.
         env_refs.push(("ORBIT_SANDBOX_ROOT", ""));
+        env_refs.push(("ORBIT_SANDBOX_ALLOW", ""));
         // The relay socket only means something beside the extension that
         // reads it, and only as an absolute, UTF-8 path.
         let computer_socket = computer_socket
