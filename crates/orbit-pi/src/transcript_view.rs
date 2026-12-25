@@ -5124,7 +5124,7 @@ fn activity_keys(
 /// The collapsed header's middle slot for one child: what it is doing now, or
 /// the terminal state. Data (a tool preview) passes through untranslated; the
 /// status words are keys.
-/// A child's state as one leading mark, in the parent's own activity
+/// A child's state as one mark, in the parent's own activity
 /// language: a working child turns the shared spinner (static under Reduce
 /// Motion), a queued one waits in muted ink, and a settled one shows its
 /// outcome. Shape differs per state, so tone is never the only signal. The
@@ -5323,14 +5323,20 @@ fn render_subagent_card(
             child,
             pulse,
             ElementId::NamedInteger("subagent-spin".into(), id << 8 | ix as u64),
-            IconSize::Medium.px(&theme),
+            IconSize::XSmall.px(&theme),
             theme,
         );
+        // The kind leads and the state ends the row, as on every tool call.
+        let tone = match child.status {
+            Status::Failed => theme.error,
+            Status::Running if pulse => theme.accent_text,
+            _ => theme.text_muted,
+        };
         // A chain runs in order, so its rows carry their step number: the
         // footer's `step 2 of 3` then points at a row the eye can find.
         let chain = matches!(run.mode, crate::subagent::Mode::Chain) && children_len > 1;
         row = row
-            .child(status_mark)
+            .child(activity_glyph(activity_icon("subagent"), tone, &theme))
             .when(chain, |row| {
                 row.child(
                     div()
@@ -5456,13 +5462,22 @@ fn render_subagent_card(
                     .debug_selector(move || format!("subagent-open-in-pane-{ix}")),
                 )
             })
+            .child(activity_end_mark(
+                move || format!("subagent-state-{}-{}-{ix}", key.0, key.1),
+                status_mark,
+                &theme,
+            ))
             // The row opens a log, so it says so the way every other
             // expandable activity row does.
-            .child(disclosure_chevron(
-                format!("subagent-row-caret-{}-{}-{ix}", key.0, key.1),
-                open && open_child == Some(ix),
-                IconSize::XSmall.px(&theme),
-                theme.text_muted,
+            .child(activity_end_mark(
+                move || format!("subagent-caret-{}-{}-{ix}", key.0, key.1),
+                disclosure_chevron(
+                    format!("subagent-row-caret-{}-{}-{ix}", key.0, key.1),
+                    open && open_child == Some(ix),
+                    IconSize::XSmall.px(&theme),
+                    theme.text_muted,
+                    &theme,
+                ),
                 &theme,
             ));
         card = card.child(SubagentRowKeys {
@@ -6856,10 +6871,11 @@ fn render_activity_card(
                 .when(is_command, |row| {
                     let mut row = row
                         .h(DynamicSpacing::Base40.px(&theme))
-                        .px(DynamicSpacing::Base12.px(&theme))
-                        .gap(DynamicSpacing::Base04.px(&theme))
+                        // Only the text is inset further; the end marks keep
+                        // the column of the rows around the card.
+                        .pl(DynamicSpacing::Base12.px(&theme))
                         .text_color(theme.text_secondary);
-                    let title = div().min_w_0().truncate();
+                    let title = div().flex_1().min_w_0().truncate();
                     if let Some(caption) = purpose {
                         let hint = if completed {
                             format!("{} · {caption}", tr!("transcript.shell_completed"))
@@ -6901,6 +6917,10 @@ fn render_activity_card(
                             })
                             .child(action),
                     )
+                })
+                // Whatever fills the row, its end marks sit at the end.
+                .when(detail.is_empty() && !is_command, |row| {
+                    row.child(div().flex_1())
                 })
                 .when(!detail.is_empty() && !is_command, |row| {
                     if let Some(url) = tool_url(tool) {
@@ -7029,7 +7049,7 @@ fn render_activity_card(
                     )
                 })
                 .when(pulse, |row| {
-                    row.child(crate::ui::prelude::spinner(
+                    let spinner = crate::ui::prelude::spinner(
                         ElementId::NamedInteger(
                             "activity-spin".into(),
                             (key.0 as u64) << 16 | key.1 as u64,
@@ -7037,6 +7057,11 @@ fn render_activity_card(
                         IconSize::XSmall.px(&theme),
                         theme.accent_text,
                         theme,
+                    );
+                    row.child(activity_end_mark(
+                        move || format!("tool-state-{}-{}", key.0, key.1),
+                        spinner,
+                        &theme,
                     ))
                 })
                 .when(is_command && tool.failed, |row| {
@@ -7059,7 +7084,7 @@ fn render_activity_card(
                     } else {
                         theme.text_muted.opacity(0.)
                     };
-                    if is_command {
+                    let caret = if is_command {
                         CommandChevron {
                             id: id.into(),
                             open: detail_shown,
@@ -7070,7 +7095,12 @@ fn render_activity_card(
                         .into_any_element()
                     } else {
                         disclosure_chevron(id, detail_shown, size, color, &theme)
-                    }
+                    };
+                    activity_end_mark(
+                        move || format!("tool-caret-{}-{}", key.0, key.1),
+                        caret,
+                        &theme,
+                    )
                 }),
             has_detail.then(|| {
                 (
@@ -13663,6 +13693,21 @@ fn activity_row_height(theme: &Theme) -> Pixels {
     ButtonSize::Medium.height(theme)
 }
 
+/// One mark at the end of a tool call's header: its state, then its caret.
+/// Every card ends with these two, so both hold one column down the turn
+/// however long the text before them is.
+fn activity_end_mark(
+    selector: impl FnOnce() -> String,
+    mark: impl IntoElement,
+    theme: &Theme,
+) -> gpui::Div {
+    div()
+        .flex_none()
+        .w(IconSize::XSmall.px(theme))
+        .debug_selector(selector)
+        .child(mark)
+}
+
 /// A settled activity row: no fill, no frost — only the inspector radius so
 /// its hover wash has the card's shape, and a transparent 1px edge so it is
 /// the same size as the card it becomes when opened (no layout jump).
@@ -18690,6 +18735,97 @@ mod tests {
         assert!(cx.debug_bounds("tool-section-copy-0-0-0").is_none());
         assert!(cx.debug_bounds("tool-section-copy-0-1-0").is_some());
         assert!(cx.debug_bounds("tool-header-0-1").unwrap().top() < next.top());
+    }
+
+    /// Every tool call ends its row with its state and its caret, on one
+    /// column, however long the text before them is.
+    #[gpui::test]
+    fn every_tool_call_ends_with_its_state_and_caret(cx: &mut gpui::TestAppContext) {
+        struct Calls(Vec<ToolCall>);
+        impl gpui::Render for Calls {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let theme = theme::Theme::for_id(theme::ThemeId::Orbit);
+                let rows = self.0.iter().enumerate().map(|(ix, tool)| {
+                    let row = render_activity_card(
+                        tool,
+                        true,
+                        theme,
+                        None,
+                        (0, ix),
+                        false,
+                        Rc::default(),
+                        Rc::default(),
+                        Rc::default(),
+                        Rc::default(),
+                        Rc::default(),
+                        MessageScrollerState::new(1),
+                        None,
+                        None,
+                        None,
+                        None,
+                    );
+                    // As in a turn: only a command stands in a card already.
+                    let frame = div().w_full();
+                    match tool_command(tool) {
+                        Some(_) => frame.inspector_card(&theme, theme.surface),
+                        None => frame,
+                    }
+                    .child(row)
+                });
+                div().w(px(600.)).flex().flex_col().children(rows.collect::<Vec<_>>())
+            }
+        }
+        let named = |name: &str, args: Value| {
+            let mut tool = bash_tool("", "");
+            (tool.name, tool.args, tool.output) = (name.into(), Some(args), None);
+            tool
+        };
+        let mut delegation = named("subagent", Value::Null);
+        delegation.details = Some(serde_json::json!({
+            "orbit": "subagent/1", "mode": "single",
+            "children": [{"agent": "scout", "status": "running", "phase": "thinking"}]
+        }));
+        let calls = vec![
+            bash_tool("ls", "a"),
+            bash_tool(&"cargo test --workspace ".repeat(20), "a"),
+            named("read", serde_json::json!({"path": "src/main.rs"})),
+            named("frobnicate", serde_json::json!({})),
+            named("review_reply", serde_json::json!({"path": "src/main.rs", "line": 4})),
+            delegation,
+        ];
+        let (view, cx) = cx.add_window_view(|_, _| Calls(calls));
+        cx.draw(
+            point(px(0.), px(0.)),
+            gpui::size(px(600.), px(600.)),
+            |_, _| view.clone().into_element(),
+        );
+        let states = [
+            "tool-state-0-0",
+            "tool-state-0-1",
+            "tool-state-0-2",
+            "tool-state-0-3",
+            "tool-state-0-4",
+            "subagent-state-0-5-0",
+        ];
+        let right = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector}")).right()
+        };
+        let state = right(cx, states[0]);
+        for selector in states {
+            assert_eq!(right(cx, selector), state, "{selector}");
+        }
+        let carets = [
+            "tool-caret-0-0",
+            "tool-caret-0-1",
+            "tool-caret-0-2",
+            "tool-caret-0-3",
+            "subagent-caret-0-5-0",
+        ];
+        for selector in carets {
+            let caret = right(cx, selector);
+            assert_eq!(caret, right(cx, carets[0]), "{selector}");
+            assert!(caret > state && caret > px(580.), "{selector} at {caret:?}");
+        }
     }
 
     /// Unrecognized commands retain the actual command preview.

@@ -352,7 +352,10 @@ details, Review, Explorer). Inside an expanded activity group, a thought and a
 settled tool call are **flat rows** on the group's rail (approved 2026-11-21):
 no fill, a bare `IconSize::Medium` glyph in muted ink (no tinted tile), a Medium
 `text_secondary` label, one `ButtonSize::Medium` row height, and no per-row
-success check — only the running spinner and the failure mark. A tool row
+success check — only the running spinner and the failure mark. Every tool call,
+command cards and delegation rows included, ends with optional controls, then its
+state, then its caret (`activity_end_mark`), on one column at the row's end: the
+text takes the free space, never the marks. A tool row
 becomes an inspector card when its detail opens or it fails; the flat row keeps
 a transparent 1px edge so that change moves nothing. The group's folded summary
 is a `ChipStyle::Picker` text control in muted ink with a trailing `›`

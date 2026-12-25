@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The loading icon and the arrow sit at the right edge of every tool call, in one column. On commands they used to follow the text, so they moved with its length; on subagent rows the loading icon came first.
 - On Windows, if Orbit is already pinned to your taskbar, unpin it and pin it again after this update. The old pin cannot recognize the running app any more, so Orbit would show as two taskbar buttons (#152).
 - The Git page's top bar has a **Sync** button (fetch, pull, then push) beside Fetch, Pull and Push, and all four have icons. Narrow windows show the icons alone. The **…** menu lists the same four, so they are also there on the GitHub tabs.
 - Text in session details is one size throughout, the same as chat messages (14px, up from 12px). The pull request and changes now sit above the model and usage figures.
