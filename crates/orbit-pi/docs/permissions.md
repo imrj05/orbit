@@ -89,7 +89,8 @@ Three consequences worth knowing:
    confined modes, and the page says so instead of showing rows that cannot take
    effect. Switch to Supervised or Auto-accept edits to use them. One
    exception, while the **Sandbox** switch is on: a command or edit that would
-   leave the sandbox asks in every mode. An `allow` rule does not cover it, and a
+   leave the sandbox, connect to a new site or write another folder asks in
+   every mode. An `allow` rule does not cover it, and a
    `deny` rule still refuses it.
 1. The subagent **ceiling** — derived from the agent's `tools:` line — is
    enforced first. No rule can widen it.

@@ -1103,12 +1103,20 @@ all three platforms.
 **Choice:** with the switch on (`~/.orbit-pi/sandbox.json`, off by default, macOS only for now), the
 guard extension replaces pi's `bash` with one that runs each command through Seatbelt
 (`sandbox-exec`). A command writes only to the session's folder and a private temporary one, and
-has no network. Design and later stages:
-[sandboxing design](docs/superpowers/specs/2026-12-25-sandboxing-design.md).
+reaches the network only through a proxy that asks. Design and later stages:
+[sandboxing design](docs/superpowers/specs/2026-12-25-sandboxing-design.md),
+[sites and folders](docs/superpowers/specs/2026-12-25-sandboxing-stage-2-design.md).
 
 - **Leaving it always asks**, in every access mode. This amends D19: Full access no longer means
   "nothing asks" while the sandbox is on. An `allow` rule does not cover an exit; a `deny` rule
   refuses one, in Full access too.
+- **A new site asks when a command connects to it**, not before: the question names the site really
+  reached. Each command has its own proxy in the guard (`network.js`), and Seatbelt opens that one
+  port. Names are looked up only after a yes, and the address checked is the one used; this Mac and
+  private addresses are never reachable. The command's time limit stands still meanwhile, and a
+  question whose command is over is taken back (`setStatus`, key `orbit-guard-withdrawn`).
+- **One more folder is asked for in advance** (`write` on `bash`). Answers last for the command, the
+  chat, or always (`~/.orbit-pi/sandbox-allow.json`, `approvals.js`). Leaving is never remembered.
 - **What would run later, outside, stays read-only:** git hooks and config, and `.pi`. Commits and
   branches still work, also in submodules and linked worktrees (D14), whose git
   data may be outside the folder.
@@ -1161,10 +1169,12 @@ legacy app today:
 Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
 (1.5px). New Session, the Send/Stop morph and provider marks keep their own artwork.
 
-- **Sandbox for agent commands, stage 1 (D36).** Settings → Permissions → **Sandbox**, macOS, off by
+- **Sandbox for agent commands, stages 1 and 2 (D36).** Settings → Permissions → **Sandbox**, macOS, off by
   default. The approval bar asks "Run outside the sandbox?" with the command and the agent's reason,
   and before an edit outside the project. The access chip's tooltip and session details say when it
-  is on. Not yet: per-site network access, approvals that last (every push asks), Linux, Windows and
+  is on. A command that connects to a new site, or names another folder to write, asks with "Allow
+  once / for this chat / Always allow / Deny"; the page lists and removes what is always allowed. A
+  push over SSH still leaves the sandbox, so it asks each time. Not yet: Linux, Windows and
   SSH hosts.
 - **Notifications on Windows and Linux (#152).** Background events raise a system banner and the
   alert sound there too, under the same three switches and `notifications.json`. Banners are GPUI's

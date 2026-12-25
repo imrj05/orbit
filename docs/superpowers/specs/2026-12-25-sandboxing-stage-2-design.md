@@ -122,6 +122,8 @@ dependencies: Node's own `http` and `net` are enough.
 - Allowing a cache folder lets a command change packages that other projects use.
 - pnpm does not install inside the sandbox, nor does Cargo fetch from a git address,
   because it keeps a `.git` in its cache.
+- Node uses its built-in certificates, not the Mac's, whose keychain is shut: with
+  `NODE_USE_SYSTEM_CA` it would crash. Company sites with their own may fail.
 - A question from another extension already on screen counts as Deny.
 
 ## What was tested
@@ -132,6 +134,9 @@ folder:
 - **Work:** Node, npm, bun, git over HTTPS, Python, pip; Cargo with
   `~/.cargo/registry` writable, and Go with `~/go/pkg`. `curl` reached four of five
   sites. `gh` connected; signed-in use was not tried.
+- **With the finished guard and pi's own tool:** npm asked, installed and asked again;
+  Cargo asked for its folder and two sites, then ran silently; a 2.5-second question
+  did not use up a 2-second limit.
 - **Refused:** connecting directly, another port on this Mac, listening on a port.
 - **Waiting:** curl, npm and git carried on after 25 seconds.
 - **Not enough:** Go with only `~/go/pkg/mod`; pnpm even with its folders moved to

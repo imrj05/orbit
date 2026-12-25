@@ -229,7 +229,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         both open their thread
   src/quota.rs          account quota/balance/spend reducer over the `quota.*` RPC and the bridge's session entries (no secrets, no I/O)
   src/access.rs         access mode (Supervised / Auto-accept edits / Full access): persistence to `~/.orbit-pi/access.json`, which the guard extension reads
-  src/sandbox.rs        the sandbox switch: `~/.orbit-pi/sandbox.json`, which the guard extension reads (D36)
+  src/sandbox.rs        the sandbox switch (`~/.orbit-pi/sandbox.json`) and the saved sites and folders (`sandbox-allow.json`), both shared with the guard extension (D36)
   src/permissions.rs    per-command / per-agent permission rules: tool families, scope, glob matching,
                         `~/.orbit-pi/access-rules.json` (the guard reads it fresh per call), lenient + atomic;
                         see docs/permissions.md
@@ -322,6 +322,10 @@ contrib/orbit-guard-extension/  Orbit's bundled pi extension (loaded with
                         sandbox.js turns the sandbox's rules into a Seatbelt
                         profile and sandbox-tool.js is the `bash` that runs
                         under it (D36; no package.json in the local install).
+                        network.js is the proxy that asks about each site a
+                        sandboxed command connects to, approvals.js what was
+                        allowed and for how long
+                        (`~/.orbit-pi/sandbox-allow.json`).
                         sandbox.test.mjs drives the real `sandbox-exec`, so it
                         skips inside another sandbox: run it in a terminal.
                         policy.test.mjs / index.test.mjs are `node --test`
