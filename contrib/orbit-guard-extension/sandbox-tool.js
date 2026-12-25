@@ -140,7 +140,8 @@ function commandEnv(env, tmp, port) {
     Object.assign(own, { HTTP_PROXY: url, HTTPS_PROXY: url, http_proxy: url, https_proxy: url, NODE_USE_ENV_PROXY: "1" });
   }
   // Programs differ in which spelling they prefer, so none of the user's stays.
-  const replaced = new Set([...Object.keys(own), "no_proxy", "all_proxy"].map((name) => name.toLowerCase()));
+  // Node crashes when told to read certificates from the keychain, which is shut.
+  const replaced = new Set([...Object.keys(own), "no_proxy", "all_proxy", "node_use_system_ca"].map((name) => name.toLowerCase()));
   return { ...Object.fromEntries(Object.entries(env).filter(([name]) => !replaced.has(name.toLowerCase()))), ...own };
 }
 

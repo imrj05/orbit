@@ -126,7 +126,7 @@ const piPackage = {
       const command = commandPrefix ? `${commandPrefix}\n${params.command}` : params.command;
       let text = "";
       const onData = (data) => { text += data; };
-      const env = { KEEP: "1", NO_PROXY: "a.com", all_proxy: "socks5://x", NPM_CONFIG_CACHE: "/x", https_proxy: "http://y" };
+      const env = { KEEP: "1", NO_PROXY: "a.com", all_proxy: "socks5://x", NODE_USE_SYSTEM_CA: "1", NPM_CONFIG_CACHE: "/x", https_proxy: "http://y" };
       await ops.exec(command, cwd, { env, onData, signal, timeout: params.timeout }).finally(() => { output = text; });
       return { content: [{ type: "text", text: text || "ran" }] };
     },
@@ -460,7 +460,7 @@ test("each confined command has a proxy of its own while it runs", async () => {
     const { port } = proxies[at];
     assert.ok(entry.command.includes(networkRule(port)));
     for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) assert.equal(entry.env[name], `http://127.0.0.1:${port}`);
-    for (const name of ["NO_PROXY", "all_proxy", "NPM_CONFIG_CACHE"]) assert.ok(!(name in entry.env), name);
+    for (const name of ["NO_PROXY", "all_proxy", "NPM_CONFIG_CACHE", "NODE_USE_SYSTEM_CA"]) assert.ok(!(name in entry.env), name);
     for (const name of ["npm_config_cache", "PIP_CACHE_DIR", "BUN_INSTALL_CACHE_DIR", "BUN_TMPDIR"]) {
       assert.ok(entry.env[name].startsWith(entry.env.TMPDIR), name);
     }

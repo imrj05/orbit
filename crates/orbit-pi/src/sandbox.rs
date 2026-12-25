@@ -110,7 +110,7 @@ fn forget_at(path: &Path, kind: SavedKind, value: &str) -> Result<(), String> {
     }
     .retain(|entry| entry != value);
     let body = serde_json::json!({ "sites": saved.sites, "folders": saved.folders }).to_string();
-    crate::subagent_file::write_atomic(path, body.as_bytes())
+    crate::mcp::config::write_atomic_secure(path, &body).map_err(|error| error.to_string())
 }
 
 /// Take all of them back, a damaged file included. Returns how many there were.
@@ -152,6 +152,12 @@ mod tests {
         std::fs::write(&path, r#"{"sites":["a.com","b.com"],"folders":["/x"]}"#).unwrap();
         forget_at(&path, SavedKind::Site, "a.com").unwrap();
         forget_at(&path, SavedKind::Folder, "b.com").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "stays readable only by its owner");
+        }
         let left = saved_at(&path);
         assert_eq!((left.sites, left.folders), (vec!["b.com".into()], vec!["/x".into()]));
         assert_eq!(forget_all_at(&path), Ok(2));
