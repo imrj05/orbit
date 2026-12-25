@@ -1121,6 +1121,11 @@ reaches the network only through a proxy that asks. Design and later stages:
   git config files that are only named, and `.orbit` with its worktree setup script.
 - **One more folder is asked for in advance** (`write` on `bash`). Answers last for the command, the
   chat, or always (`~/.orbit-pi/sandbox-allow.json`, `approvals.js`). Leaving is never remembered.
+- **Everyday git leaves without a question** (`plain-git.js`), because most pushes need the person's
+  keys and asked each time. It is a list of known commands and options, so forced or deleting pushes,
+  `-c` and joined programs still ask. The remote must be in git's config: git also reads
+  `.git/remotes`, which a sandboxed command can write. The access mode still decides about the
+  command itself. The cost: the project's git hooks then run outside, with whatever scripts they call.
 - **What would run later, outside, stays read-only:** git hooks and config, and `.pi`. Commits and
   branches still work, also in submodules and linked worktrees (D14), whose git
   data may be outside the folder.
@@ -1177,8 +1182,8 @@ Navigation, controls and tool rows use embedded Hugeicons Stroke Rounded SVGs
   default. The approval bar asks "Run outside the sandbox?" with the command and the agent's reason,
   and before an edit outside the project. The access chip's tooltip and session details say when it
   is on. A command that connects to a new site, or names another folder to write, asks with "Allow
-  once / for this chat / Always allow / Deny"; the page lists and removes what is always allowed. A
-  push over SSH still leaves the sandbox, so it asks each time. Not yet: Linux, Windows and
+  once / for this chat / Always allow / Deny"; the page lists and removes what is always allowed. Everyday
+  git (push, pull, fetch, commit) runs without asking. Not yet: Linux, Windows and
   SSH hosts.
 - **Notifications on Windows and Linux (#152).** Background events raise a system banner and the
   alert sound there too, under the same three switches and `notifications.json`. Banners are GPUI's

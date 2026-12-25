@@ -114,9 +114,10 @@ dependencies: Node's own `http` and `net` are enough.
   uploads as well as downloads.
 - The proxy believes the name a program gives. A service hosting many sites can
   be told one name outside the encryption and another inside it.
-- These still have to leave the sandbox: git over SSH, which needs the person's
-  keys, and git over HTTPS when the password is in the keychain. So **most pushes
-  still ask each time**.
+- Git over SSH needs the person's keys, and over HTTPS often the keychain, so both have
+  to leave the sandbox. The person chose that **everyday git leaves without a question**
+  (`plain-git.js`). A push can then run the project's git hooks outside the sandbox, and
+  scripts those call may be ones the agent wrote.
 - Local servers, databases and Docker remain out of reach, as do company sites on
   private addresses and networks that need a proxy of their own.
 - Allowing a cache folder lets a command change packages that other projects use.

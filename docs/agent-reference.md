@@ -323,7 +323,8 @@ contrib/orbit-guard-extension/  Orbit's bundled pi extension (loaded with
                         profile and sandbox-tool.js is the `bash` that runs
                         under it (D36; no package.json in the local install).
                         network.js is the proxy that asks about each site a
-                        sandboxed command connects to, approvals.js what was
+                        sandboxed command connects to, plain-git.js which
+                        git commands leave it unasked, approvals.js what was
                         allowed and for how long
                         (`~/.orbit-pi/sandbox-allow.json`).
                         sandbox.test.mjs drives the real `sandbox-exec`, so it

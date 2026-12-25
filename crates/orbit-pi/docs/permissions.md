@@ -91,7 +91,9 @@ Three consequences worth knowing:
    exception, while the **Sandbox** switch is on: a command or edit that would
    leave the sandbox, connect to a new site or write another folder asks in
    every mode. An `allow` rule does not cover it, and a
-   `deny` rule still refuses it.
+   `deny` rule still refuses it. Everyday git (`push`, `pull`, `fetch`, `commit`)
+   leaves the sandbox without that question wherever the mode or a rule lets the
+   command run; a `deny` rule refuses it in every mode.
 1. The subagent **ceiling** — derived from the agent's `tools:` line — is
    enforced first. No rule can widen it.
 2. Then scopes, **most specific first**: `agent:<name>` (only in that child),

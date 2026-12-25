@@ -38,6 +38,8 @@
  * and leaving it is asked about here in every mode, Full access included, as is
  * an edit outside the project, or a site a command connects to. No rule allows
  * these in advance; a `deny` rule still refuses the command. See `sandbox-tool.js`.
+ * Everyday git is the exception (`plain-git.js`): it leaves unasked wherever the
+ * mode or a rule lets the command itself run.
  *
  * Fail-safe: if no UI is available to confirm (print/json mode) or the prompt
  * throws/returns nothing, the call is blocked rather than allowed.
@@ -152,6 +154,12 @@ export default function activate(pi, options) {
       if (ruleDecision(rules, agent, tool, kind, event.input) === "deny") {
         return { block: true, reason: `Blocked by an Orbit permission rule: ${tool} ${matchText(tool, event.input)}` };
       }
+      if (crossing.plain && decide(mode, tool, readAllowlist(mode), { rules, agent, input: event.input }) === "allow") {
+        sandbox.approve(event.toolCallId, crossing.plain);
+        return;
+      }
+    }
+    if (crossing?.block || crossing?.ask) {
       if (crossing.block) return { block: true, reason: crossing.block };
       if (!ctx?.hasUI) {
         return { block: true, reason: "Blocked: this needs the user's approval to go outside the sandbox, and there is no one to ask here" };

@@ -1882,7 +1882,7 @@ access.full_access_hint: "Autoriser les commandes et les modifications sans conf
 access.full_access_sandbox_hint: "Travailler dans le projet sans demander, demander avant de quitter la sandbox"
 sandbox.title: "Sandbox"
 sandbox.switch: "Exécuter les commandes de l’agent dans une sandbox"
-sandbox.description: "Les commandes ne peuvent modifier que ce projet et des fichiers temporaires. Orbit demande avant que l'une se connecte à un nouveau site, modifie un autre dossier ou s'exécute hors de la sandbox."
+sandbox.description: "Les commandes ne peuvent modifier que ce projet et des fichiers temporaires. Orbit demande avant que l'une se connecte à un nouveau site, modifie un autre dossier ou s'exécute hors de la sandbox. Les commandes git courantes, comme push et pull, ne demandent rien."
 sandbox.limits: "Les serveurs MCP, les outils d’autres extensions et les commandes saisies avec ! ne passent pas par la sandbox. Les commandes peuvent toujours lire vos fichiers."
 sandbox.exit_heading: "Exécuter hors de la sandbox ?"
 sandbox.unavailable_heading: "La sandbox ne fonctionne pas. Exécuter sans elle ?"

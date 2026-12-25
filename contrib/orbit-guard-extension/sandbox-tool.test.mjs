@@ -10,6 +10,7 @@
  */
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -290,6 +291,63 @@ test("another extension's edit tool is left in place", async () => {
     { name: "write", sourceInfo: { source: "builtin" } },
   ] });
   assert.deepEqual([...registered.keys()].sort(), ["bash", "write"]);
+});
+
+/** Make the project a repository with a remote. */
+function withRemote() {
+  const git = (...args) => execFileSync("git", args, { cwd: project, stdio: "ignore" });
+  git("init", "-q");
+  git("remote", "add", "origin", "git@github.com:a/b.git");
+}
+
+test("everyday git leaves without a question", async () => {
+  withRemote();
+  const { call } = await session();
+  // With or without the agent asking for it, and with no reason given.
+  await call("bash", { command: "git push -u origin x" });
+  await call("bash", { command: "git commit -m x", unsandboxed: true });
+  assert.deepEqual(asked, []);
+  for (const entry of ran) {
+    assert.ok(!confined(entry), entry.command);
+    assert.equal(entry.env.GIT_ALLOW_PROTOCOL, "http:https:ssh");
+    assert.equal(entry.env.https_proxy, "http://y", "the user's own settings");
+  }
+  await call("bash", { command: "git commit -m x" });
+  assert.ok(confined(ran.at(-1)), "what works inside stays inside");
+  for (const command of ["git push --force", "git push && ls", "git push evil"]) {
+    await call("bash", { command, unsandboxed: true, reason: "r" });
+    assert.match(asked.at(-1).title, /sandbox-exit/, command);
+    assert.ok(!("GIT_ALLOW_PROTOCOL" in ran.at(-1).env), "the user read this one");
+    await call("bash", { command });
+    assert.ok(confined(ran.at(-1)), command);
+  }
+  assert.equal(asked.length, 3);
+  await assert.rejects(call("bash", { command: "git push" }, { mutate: (input) => { input.command = "ls"; input.unsandboxed = true; } }), /Blocked:/);
+  await call("bash", { command: "git push" }, { mutate: (input) => { input.command = "git push evil"; } });
+  assert.ok(confined(ran.at(-1)), "a changed command is not the one that was checked");
+  const child = await session({ hasUI: false });
+  await child.call("bash", { command: "git push" });
+  assert.ok(!confined(ran.at(-1)));
+});
+
+test("git still asks where every command does, and where a rule says so", async () => {
+  withRemote();
+  const { call } = await session();
+  store("access.json", { mode: "supervised" });
+  await call("bash", { command: "git push", unsandboxed: true, reason: "r" });
+  assert.match(asked.at(-1).title, /sandbox-exit/);
+  await call("bash", { command: "git push" });
+  assert.equal(asked.length, 2);
+  assert.ok(confined(ran.at(-1)), "a yes to the command is not a yes to leaving");
+  store("access-rules.json", { rules: [{ scope: "any", target: "exec", pattern: "git push*", action: "allow" }] });
+  await call("bash", { command: "git push" });
+  assert.equal(asked.length, 2);
+  assert.ok(!confined(ran.at(-1)));
+  store("access.json", { mode: "full-access" });
+  store("access-rules.json", { rules: [{ scope: "any", target: "exec", pattern: "git push*", action: "deny" }] });
+  for (const more of [{}, { unsandboxed: true, reason: "r" }]) {
+    assert.match((await call("bash", { command: "git push", ...more })).blocked, /^Blocked by an Orbit permission rule/);
+  }
 });
 
 test("rules cannot open the sandbox but can keep it shut", async () => {

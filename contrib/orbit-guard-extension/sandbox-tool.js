@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 
 import { createApprovals } from "./approvals.js";
 import { startProxy } from "./network.js";
+import { gitEnv, isPlainGit, parseGit } from "./plain-git.js";
 import { LASTING_OPTIONS, formatTitle } from "./policy.js";
 import {
   NO_ROOT,
@@ -78,7 +79,7 @@ function darwinTemp() {
 
 function guideline(root) {
   const where = root === null ? "$TMPDIR" : "the project and $TMPDIR";
-  return `Commands run in a sandbox: they can write only to ${where}, and the user is asked when one connects to a new site. Local servers and private addresses cannot be reached. Git hooks, git config, .pi and .orbit are read-only. To write another folder, name it in write with a short reason; the user is asked. Cargo needs ~/.cargo/registry to download. Programs written in Go, such as go and gh, cannot check certificates here, so they need unsandboxed to use the network. If a command still fails because of this, run it again with unsandboxed: true and a short reason; the user is asked. Do not work around it.`;
+  return `Commands run in a sandbox: they can write only to ${where}, and the user is asked when one connects to a new site. Local servers and private addresses cannot be reached. Git hooks, git config, .pi and .orbit are read-only. Plain git push, pull, fetch and commit with a configured remote need no approval when run alone, not joined with other programs, forced or with quoted text the shell has to work out. To write another folder, name it in write with a short reason; the user is asked. Cargo needs ~/.cargo/registry to download. Programs written in Go, such as go and gh, cannot check certificates here, so they need unsandboxed to use the network. If a command still fails because of this, run it again with unsandboxed: true and a short reason; the user is asked. Do not work around it.`;
 }
 
 /**
@@ -162,7 +163,9 @@ function editTarget(file, cwd, home) {
 /**
  * One session's sandbox. `verdict` answers for one tool call: `null` when the
  * sandbox has nothing to say, `{ block }` with the reason, or `{ ask, detail,
- * allows }`, with `options` when the answers are not just once and no.
+ * allows }`, with `options` when the answers are not just once and no. `plain`
+ * beside any of these is what to approve instead, unasked, where the access mode
+ * would not ask about the command itself.
  */
 export function createSandbox(pi, {
   platform = process.platform,
@@ -333,6 +336,12 @@ export function createSandbox(pi, {
     const { shellPath, shellCommandPrefix: commandPrefix } = pi.getSettings?.() ?? {};
     const local = sdk.createLocalBashOperations({ shellPath });
     const outside = sdk.createBashToolDefinition(cwd, { shellPath, commandPrefix });
+    const plainGit = sdk.createBashToolDefinition(cwd, {
+      commandPrefix,
+      operations: {
+        exec: (command, dir, options) => local.exec(command, dir, { ...options, env: gitEnv(options?.env ?? process.env) }),
+      },
+    });
     const inside = (call) => sdk.createBashToolDefinition(cwd, {
       commandPrefix,
       operations: { exec: (...run) => runConfined(local.exec, call, ...run) },
@@ -354,6 +363,9 @@ export function createSandbox(pi, {
         const allowed = approved.get(id);
         approved.delete(id);
         if (!isOn()) return outside.execute(id, params, signal, onUpdate, ctx);
+        if (allowed?.git !== undefined && allowed.git === command) {
+          return plainGit.execute(id, params, signal, onUpdate, ctx);
+        }
         if (!broken && unsandboxed !== true) {
           // Folders were asked for beside a command the user read.
           if (allowed?.folders && allowed.command !== command) {
@@ -391,8 +403,17 @@ export function createSandbox(pi, {
     };
   }
 
-  function commandVerdict({ command, unsandboxed, reason, write }) {
+  function commandVerdict(input) {
     if (!registered && !broken) return { block: "Blocked: the sandbox was just turned on. It starts with the next message." };
+    const { command, unsandboxed, write } = input;
+    const question = commandQuestion(input);
+    // Git that needs no network works inside, unless it signs with a key.
+    const leaves = registered && (broken || unsandboxed === true || parseGit(command)?.network);
+    if (!leaves || (write !== undefined && write !== null) || !isPlainGit(command, cwd)) return question;
+    return { ...question, plain: { git: command } };
+  }
+
+  function commandQuestion({ command, unsandboxed, reason, write }) {
     const confined = !broken && unsandboxed !== true;
     if (confined && (write === undefined || write === null)) return null;
     const text = String(command ?? "");

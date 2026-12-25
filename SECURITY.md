@@ -53,7 +53,10 @@ A few properties are **by design** and are not vulnerabilities on their own:
   be allowed. An allowed site can receive anything the command can read, and the
   proxy believes the name a program gives, so a service that hosts many sites can
   be told another inside the encryption. Git hooks, git
-  config, `.pi`, `.orbit` and Orbit's and pi's own settings stay read-only. By design it does **not** cover pi itself, MCP
+  config, `.pi`, `.orbit` and Orbit's and pi's own settings stay read-only.
+  Everyday git (`push`, `pull`, `fetch`, `commit`, with a remote from git's
+  config) leaves the sandbox without a question, so the project's git hooks, and
+  any script they call, run unconfined then. By design it does **not** cover pi itself, MCP
   servers, other extensions' tools, `!` commands or the Terminal panel; commands
   can read any file the user can, and change files other programs keep under
   names made up by `mktemp` in the shared temporary folder; and code the agent writes is unconfined when

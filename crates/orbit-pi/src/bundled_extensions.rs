@@ -58,6 +58,8 @@ const GUARD_POLICY_JS: &str = include_str!("../../../contrib/orbit-guard-extensi
 const GUARD_APPROVALS_JS: &str =
     include_str!("../../../contrib/orbit-guard-extension/approvals.js");
 const GUARD_NETWORK_JS: &str = include_str!("../../../contrib/orbit-guard-extension/network.js");
+const GUARD_PLAIN_GIT_JS: &str =
+    include_str!("../../../contrib/orbit-guard-extension/plain-git.js");
 const GUARD_SANDBOX_JS: &str = include_str!("../../../contrib/orbit-guard-extension/sandbox.js");
 const GUARD_SANDBOX_TOOL_JS: &str =
     include_str!("../../../contrib/orbit-guard-extension/sandbox-tool.js");
@@ -73,6 +75,7 @@ const GUARD_FILES: &[(&str, &str)] = &[
     ("policy.js", GUARD_POLICY_JS),
     ("approvals.js", GUARD_APPROVALS_JS),
     ("network.js", GUARD_NETWORK_JS),
+    ("plain-git.js", GUARD_PLAIN_GIT_JS),
     ("sandbox.js", GUARD_SANDBOX_JS),
     ("sandbox-tool.js", GUARD_SANDBOX_TOOL_JS),
 ];
