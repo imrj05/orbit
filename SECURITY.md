@@ -61,8 +61,8 @@ A few properties are **by design** and are not vulnerabilities on their own:
   can read any file the user can, and change files other programs keep under
   names made up by `mktemp` in the shared temporary folder; and code the agent writes is unconfined when
   the user runs it. pi's edit and write tools are checked by Orbit before they
-  leave the project and again as they write, not held by the system: a command
-  running at that very moment could still redirect one.
+  leave the project, and the write itself runs under the same macOS rules as a
+  command.
 - **Project trust is explicit.** Unknown and denied workspaces run with
   `--no-approve`: project settings, extensions, skills, and MCP servers stay
   disabled and MCP secrets are withheld. Only an explicit decision stored in

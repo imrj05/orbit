@@ -11,7 +11,7 @@
  *
  * Design and known limits: docs/superpowers/specs/2026-12-25-sandboxing-design.md
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -424,6 +424,38 @@ export function buildProfile({ root, gitDirs, locked, submodules, settings }, { 
     fixed.length > 0 ? `(deny file-write-create file-write-unlink ${fixed.join(" ")})` : "",
     port === null ? "" : `(allow network-outbound (remote ip "localhost:${port}"))`,
   ].filter(Boolean).join("\n");
+}
+
+/** The profile for writing `file`, and making the folders it is in, alone. */
+export function fileProfile(file) {
+  const places = [file];
+  for (let dir = path.dirname(file); dir !== path.dirname(dir); dir = path.dirname(dir)) places.push(dir);
+  return `${BASE}\n(allow file-write* ${places.map(literal).join(" ")})`;
+}
+
+/**
+ * Make the folder `file`, or with `content` write that file, under `profile`.
+ * pi's own process may write anywhere, and a path that was checked can lead
+ * elsewhere a moment later. macOS checks the real place as it is opened.
+ */
+export function writeInSandbox(profile, file, content) {
+  const [program, ...args] = content === undefined
+    ? ["/bin/mkdir", "-p", "--", file]
+    : ["/bin/sh", "-c", 'exec /bin/cat > "$1"', "sh", file];
+  return new Promise((resolve, reject) => {
+    const child = spawn(SANDBOX_EXEC, ["-p", profile, program, ...args], { cwd: "/", env: {}, stdio: ["pipe", "ignore", "pipe"] });
+    let problem = "";
+    child.stderr.setEncoding("utf8").on("data", (text) => { problem += text; });
+    child.once("error", reject);
+    child.once("close", (code) => {
+      if (code === 0) resolve();
+      else if (/Operation not permitted/.test(problem)) reject(new Error("Blocked: this file is outside the sandbox, or changed place after it was checked."));
+      else reject(new Error(problem.trim() || `Could not write ${file}`));
+    });
+    // It may end before it has read everything; its exit code says why.
+    child.stdin.on("error", () => {});
+    child.stdin.end(content);
+  });
 }
 
 function shellQuote(text) {

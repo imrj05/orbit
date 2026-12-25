@@ -35,6 +35,7 @@ let work;
 let proxies;
 let output;
 let proxyFails;
+let written;
 
 /** Stands in for `startProxy`: a command "connects" by calling `reach`. */
 async function fakeProxy({ allow, onBlocked }) {
@@ -54,7 +55,15 @@ async function fakeProxy({ allow, onBlocked }) {
   return made;
 }
 
+/** Stands in for `writeInSandbox`, which sandbox.test.mjs tries for real. */
+async function fakeWrite(profile, file, content) {
+  written.push({ profile, file });
+  if (content === undefined) fs.mkdirSync(file, { recursive: true });
+  else fs.writeFileSync(file, content);
+}
+
 beforeEach(() => {
+  written = [];
   home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "orbit-sandbox-tool-")));
   project = path.join(home, "project");
   fs.mkdirSync(project);
@@ -157,7 +166,7 @@ async function session({ cwd = project, hasUI = true, all = [], tools = ["read",
       },
     },
   };
-  activate(pi, { platform, loadPi, probe: async () => probeOk, parentRoot, parentAllow, proxy: fakeProxy });
+  activate(pi, { platform, loadPi, probe: async () => probeOk, parentRoot, parentAllow, proxy: fakeProxy, write: fakeWrite });
   const fire = async (event, payload = {}) => {
     let last;
     for (const handler of handlers.get(event) ?? []) last = (await handler(payload, ctx)) ?? last;
@@ -279,10 +288,21 @@ test("a write is checked again as it happens", async () => {
   assert.equal(fs.readFileSync(path.join(project, "new/deep/a"), "utf8"), "in!");
   await call("write", { path: path.join(home, "far/b"), content: "out" }, { between: nothing });
   assert.equal(fs.readFileSync(path.join(home, "far/b"), "utf8"), "out", "an allowed one goes through, folder and all");
+  const rules = (name) => written.findLast(({ file }) => file.endsWith(name)).profile;
+  assert.ok(rules("deep/a").includes(`(subpath "${project}")`), "written as a command would");
+  assert.ok(rules("far/b").includes(`(literal "${home}/far/b")`) && !rules("far/b").includes(`(subpath "${home}`), "that file alone");
   await assert.rejects(registered.get("write").execute("unasked", { path: rc, content: "x" }), /Blocked:/);
 
   fs.symlinkSync(path.join(home, "nowhere"), path.join(project, "dangling"));
   assert.match((await call("write", { path: "dangling" })).blocked, /^Blocked: .*link/);
+});
+
+test("edits still work when the sandbox does not start", async () => {
+  probeOk = false;
+  const { call } = await session();
+  await call("write", { path: "new/a", content: "in" }, { between: () => {} });
+  assert.equal(fs.readFileSync(path.join(project, "new/a"), "utf8"), "in");
+  assert.deepEqual(written, [], "nothing could start it for a write either");
 });
 
 test("another extension's edit tool is left in place", async () => {
@@ -651,7 +671,7 @@ test("a subagent starts with what the chat allowed", async () => {
   assert.equal(reached, true);
   assert.equal(asked.length, 1);
   await session();
-  assert.doesNotMatch(process.env.ORBIT_SANDBOX_ALLOW, /a\.com/, "the next chat in this process starts afresh");
+  assert.deepEqual(JSON.parse(process.env.ORBIT_SANDBOX_ALLOW).sites, [], "the next chat in this process starts afresh");
 });
 
 const cache = (...parts) => {

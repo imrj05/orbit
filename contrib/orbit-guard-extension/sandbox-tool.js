@@ -22,11 +22,13 @@ import {
   SANDBOX_EXEC,
   buildProfile,
   canWrite,
+  fileProfile,
   folderRequest,
   readSandboxEnabled,
   resolveScope,
   resolved,
   wrapCommand,
+  writeInSandbox,
 } from "./sandbox.js";
 
 /** What the approval bar is asked about. Kept in sync with `crate::dialog`. */
@@ -175,6 +177,7 @@ export function createSandbox(pi, {
   parentAllow = inherited("ORBIT_SANDBOX_ALLOW"),
   ask = async () => undefined,
   proxy = startProxy,
+  write = writeInSandbox,
 } = {}) {
   const home = process.env.HOME || os.homedir();
   const supported = platform === "darwin";
@@ -231,8 +234,8 @@ export function createSandbox(pi, {
 
   /**
    * pi writes some time after the guard has answered, and a command may be
-   * running meanwhile, so its edit tools ask again as they write. The moment
-   * between that and the write itself remains.
+   * running meanwhile, so its edit tools ask again as they write, and the write
+   * itself happens in the sandbox.
    */
   function registerEdits(sdk) {
     const makers = { edit: sdk.createEditToolDefinition, write: sdk.createWriteToolDefinition };
@@ -255,7 +258,7 @@ export function createSandbox(pi, {
 
   /** File access that stays inside, or at the one file the user allowed. */
   function checkedFiles(allowed) {
-    const { open, mkdir, readFile, access } = fs.promises;
+    const { readFile, access } = fs.promises;
     const check = (file, ok) => {
       const target = resolved(file);
       if (target === null || !(ok(target) || canWrite(scope, target, { tmp, folders: folders() }))) {
@@ -263,23 +266,25 @@ export function createSandbox(pi, {
       }
       return target;
     };
+    const inside = async (target, content) => {
+      if (broken) {
+        // Nothing runs confined then, so nothing can move the folders meanwhile.
+        if (content === undefined) await fs.promises.mkdir(target, { recursive: true });
+        else await fs.promises.writeFile(target, content);
+        return;
+      }
+      // The one file the user allowed, or what any command may write.
+      const own = allowed !== undefined && (target === allowed || allowed.startsWith(`${target}/`));
+      await write(own ? fileProfile(allowed) : buildProfile(scope, { tmp, userTemp, folders: folders() }), target, content);
+    };
     return {
       access: (file) => access(file, constants.R_OK | constants.W_OK),
       readFile: (file) => readFile(file),
       mkdir: async (dir) => {
         if (fs.existsSync(dir)) return;
-        await mkdir(check(dir, (target) => allowed?.startsWith(`${target}/`)), { recursive: true });
+        await inside(check(dir, (target) => allowed?.startsWith(`${target}/`)));
       },
-      writeFile: async (file, content) => {
-        const target = check(file, (found) => found === allowed);
-        const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = constants;
-        const handle = await open(target, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o666);
-        try {
-          await handle.writeFile(content, "utf8");
-        } finally {
-          await handle.close();
-        }
-      },
+      writeFile: async (file, content) => inside(check(file, (found) => found === allowed), content),
     };
   }
 
