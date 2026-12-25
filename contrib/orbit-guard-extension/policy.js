@@ -59,6 +59,11 @@ export const OPTION_DENY = "Deny";
 /** The option list, in display order. */
 export const CONFIRM_OPTIONS = [OPTION_ALLOW_ONCE, OPTION_ALWAYS_ALLOW, OPTION_DENY];
 
+/** For what a sandboxed command may reach: how long each answer lasts. */
+export const OPTION_ALLOW_CHAT = "Allow for this chat";
+export const OPTION_ALWAYS = "Always allow";
+export const LASTING_OPTIONS = [OPTION_ALLOW_ONCE, OPTION_ALLOW_CHAT, OPTION_ALWAYS, OPTION_DENY];
+
 /**
  * The tool families a rule may name. They are exactly [`classify`]'s kinds
  * plus `"any"`, so a rule can never target something the decision table does
