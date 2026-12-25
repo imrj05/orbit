@@ -46,7 +46,7 @@ beforeEach(async () => {
     },
     lookup: (host) => {
       lookups.push(host);
-      return addresses(host);
+      return addresses();
     },
     interfaces: () => interfaces,
     // Every address leads to the local server; the test sees which was dialled.

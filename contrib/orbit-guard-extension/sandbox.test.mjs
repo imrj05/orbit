@@ -16,7 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
 
-import { buildProfile, canWrite, folderRequest, readSandboxEnabled, resolveScope, wrapCommand } from "./sandbox.js";
+import { buildProfile, canWrite, folderRequest, readSandboxEnabled, resolveScope, wrapCommand, fileProfile, writeInSandbox } from "./sandbox.js";
 
 const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "orbit-sandbox-test-")));
 after(() => fs.rmSync(base, { recursive: true, force: true }));
@@ -471,18 +471,56 @@ print(r.stdout,r.stderr)`,
   assert.doesNotMatch(holder.stdout, /^reached/m, holder.stdout);
 });
 
+test("pi's own writes land only where they were allowed to", { skip }, async () => {
+  const repo = folder("writes");
+  const outside = folder("writes-outside");
+  const profile = buildProfile(resolveScope(repo, { home }), { tmp: runTmp, userTemp });
+  const read = (file) => fs.readFileSync(file, "utf8");
+  const file = path.join(repo, `a 'b' "é" $c`);
+  await writeInSandbox(profile, file, "long text\n");
+  fs.chmodSync(file, 0o755);
+  await writeInSandbox(profile, file, "é\n");
+  assert.equal(read(file), "é\n");
+  assert.equal(fs.statSync(file).mode & 0o777, 0o755, "still the same file");
+  const big = "x".repeat(3_000_000);
+  await writeInSandbox(profile, file, big);
+  assert.equal(read(file).length, big.length);
+  await writeInSandbox(profile, path.join(repo, "new/deep"));
+  assert.ok(fs.statSync(path.join(repo, "new/deep")).isDirectory());
+  await assert.rejects(writeInSandbox(profile, repo, "x"), /directory/);
+
+  // The folder became a link between the check and the write.
+  fs.symlinkSync(outside, path.join(repo, "sub"));
+  const [mine, other] = ["mine", "other"].map((name) => path.join(outside, name));
+  fs.writeFileSync(mine, "mine");
+  for (const allowed of [profile, fileProfile(path.join(repo, "sub/mine")), fileProfile(other)]) {
+    await assert.rejects(writeInSandbox(allowed, path.join(repo, "sub/mine"), "x"), /^Error: Blocked:/);
+    await assert.rejects(writeInSandbox(allowed, path.join(repo, "sub/made")), /^Error: Blocked:/);
+  }
+  assert.equal(read(mine), "mine", "not even emptied");
+  assert.deepEqual(fs.readdirSync(outside), ["mine"]);
+  const far = path.join(outside, "far/away/file");
+  await writeInSandbox(fileProfile(far), path.dirname(far));
+  await writeInSandbox(fileProfile(far), far, "out");
+  assert.equal(read(far), "out");
+});
+
 test("one port on this Mac can be opened, and no other", { skip }, () => {
   const repo = folder("port");
   // The server has to answer while the test waits, so it is its own process.
   const code = `const net=require("net");const make=()=>new Promise(r=>{const s=net.createServer(c=>c.end("hi"));s.listen(0,"127.0.0.1",()=>r(s.address().port))});
 Promise.all([make(),make()]).then(p=>{console.log(p.join(" "))});`;
   const ports = path.join(repo, "ports");
-  const out = fs.openSync(ports, "w");
+  const out = fs.openSync(ports, "w+");
+  const written = () => {
+    const text = Buffer.alloc(64);
+    return text.toString("utf8", 0, fs.readSync(out, text, 0, text.length, 0));
+  };
   const server = spawn(process.execPath, ["-e", code], { stdio: ["ignore", out, "ignore"] });
   try {
     const until = Date.now() + 5000;
-    while (!/\d+ \d+/.test(fs.readFileSync(ports, "utf8")) && Date.now() < until) spawnSync("/bin/sleep", ["0.05"]);
-    const [port, other] = fs.readFileSync(ports, "utf8").trim().split(" ").map(Number);
+    while (!/\d+ \d+\n/.test(written()) && Date.now() < until) spawnSync("/bin/sleep", ["0.05"]);
+    const [port, other] = written().trim().split(" ").map(Number);
     const reach = (to) => `test "$(exec 3<>/dev/tcp/127.0.0.1/${to} && cat <&3)" = hi`;
     works(repo, reach(port), { port });
     refused(repo, reach(other), { port });
