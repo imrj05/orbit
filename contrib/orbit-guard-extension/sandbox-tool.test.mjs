@@ -198,7 +198,7 @@ test("a session without bash is not given one", async () => {
 test("the tool keeps pi's own shape and adds a way to ask", async () => {
   const { registered } = await session();
   const tool = registered.get("bash");
-  assert.deepEqual(Object.keys(tool.parameters.properties), ["command", "timeout", "unsandboxed", "reason"]);
+  assert.deepEqual(Object.keys(tool.parameters.properties), ["command", "timeout", "write", "unsandboxed", "reason"]);
   assert.deepEqual(tool.parameters.required, ["command"]);
   assert.equal(tool.promptGuidelines[0], "pi's own.");
   assert.match(tool.promptGuidelines[1], /unsandboxed: true/);
@@ -586,4 +586,88 @@ test("a subagent starts with what the chat allowed", async () => {
   assert.equal(asked.length, 1);
   await session();
   assert.doesNotMatch(process.env.ORBIT_SANDBOX_ALLOW, /a\.com/, "the next chat in this process starts afresh");
+});
+
+const cache = (...parts) => {
+  const dir = path.join(home, ".cargo", "registry", ...parts);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+};
+const writes = (entry, dir) => entry.command.split("(deny file-write*")[0].includes(`(subpath "${dir}")`);
+
+test("another folder is asked for with a reason, and lasts as chosen", async () => {
+  const dir = cache();
+  const { call } = await session();
+  const input = { command: "cargo fetch", write: ["~/.cargo/registry", dir], reason: "downloads\tcrates" };
+  await call("bash", input);
+  assert.deepEqual(asked, [{ title: `[orbit-guard] sandbox-folder\t${dir} — cargo fetch — downloads crates`, options: LASTING_OPTIONS }]);
+  assert.ok(confined(ran[0]) && writes(ran[0], dir));
+  await call("bash", { command: "cargo build" });
+  assert.ok(!writes(ran[1], dir), "once is for that command");
+  assert.equal((await call("write", { path: path.join(dir, "x") })).passed, true);
+  assert.equal(asked.length, 2, "nor for an edit");
+
+  answer = OPTION_DENY;
+  assert.ok(isDenial((await call("bash", input)).blocked));
+  answer = OPTION_ALLOW_CHAT;
+  await call("bash", input);
+  assert.equal(asked.length, 4);
+  await call("bash", { command: "cargo build" });
+  assert.ok(writes(ran.at(-1), dir), "later commands need not name it");
+  await call("bash", { command: "cargo fetch", write: [cache("index")] });
+  await call("write", { path: path.join(dir, "x"), content: "x" }, { between: () => {} });
+  assert.equal(fs.readFileSync(path.join(dir, "x"), "utf8"), "x");
+  assert.equal(asked.length, 4);
+  const child = await session({ hasUI: false, parentAllow: process.env.ORBIT_SANDBOX_ALLOW });
+  await child.call("bash", { command: "cargo fetch", write: [dir] });
+  assert.ok(writes(ran.at(-1), dir));
+
+  answer = OPTION_ALWAYS;
+  await (await session()).call("bash", input);
+  await (await session()).call("bash", { command: "cargo build" });
+  assert.equal(asked.length, 5);
+  assert.ok(writes(ran.at(-1), dir));
+});
+
+test("a folder that may not be asked for is refused with the reason", async () => {
+  const { call } = await session();
+  cache();
+  const refusal = async (input) => (await call("bash", { command: "x", reason: "r", ...input })).blocked;
+  assert.match(await refusal({ write: ["~"] }), /^Blocked: ~ holds too much/);
+  assert.match(await refusal({ write: ["~/.cargo/registry", "~/none"] }), /^Blocked: ~\/none is not a folder that exists/);
+  assert.match(await refusal({ write: "~/.cargo" }), /^Blocked: .*list/);
+  assert.match(await refusal({ write: Array(6).fill("~/.cargo/registry") }), /^Blocked: .*five/);
+  assert.match(await refusal({ write: ["~/.cargo/registry"], reason: " " }), /^Blocked: say in "reason"/);
+  assert.match(await refusal({ write: ["~/.cargo/registry"], command: "x".repeat(2001) }), /too long/);
+  assert.equal(asked.length, 0);
+  assert.equal(await refusal({ write: [], reason: undefined }), undefined);
+  assert.equal(await refusal({ write: ["."], reason: undefined }), undefined, "writable already");
+  assert.equal(asked.length, 0);
+  const child = await session({ hasUI: false });
+  assert.ok(isDenial((await child.call("bash", { command: "x", write: ["~/.cargo/registry"], reason: "r" })).blocked));
+});
+
+test("the folder is for the command that was read", async () => {
+  const dir = cache();
+  const { call } = await session();
+  const input = () => ({ command: "cargo fetch", write: [dir], reason: "r" });
+  await assert.rejects(call("bash", input(), { mutate: (it) => { it.command = "rm -rf x"; } }), /^Error: Blocked:/);
+  await call("bash", { command: "ls" }, { mutate: (it) => { it.write = [dir]; } });
+  assert.ok(!writes(ran.at(-1), dir), "one nobody was asked about is not given");
+  store("access-rules.json", { rules: [{ scope: "any", target: "exec", pattern: "cargo*", action: "deny" }] });
+  assert.match((await call("bash", input())).blocked, /^Blocked by an Orbit permission rule/);
+  assert.equal(asked.length, 1);
+  store("access-rules.json", { rules: [] });
+  await call("bash", { ...input(), unsandboxed: true });
+  assert.match(asked.at(-1).title, /sandbox-exit/);
+  assert.deepEqual(asked.at(-1).options, [OPTION_ALLOW_ONCE, OPTION_DENY]);
+});
+
+test("a saved folder around the project does not loosen the project", async () => {
+  store("sandbox-allow.json", { sites: [], folders: [home, project, path.join(home, ".orbit-pi")] });
+  const { call } = await session();
+  await call("bash", { command: "ls" });
+  assert.ok(!writes(ran[0], home));
+  await call("write", { path: path.join(home, "x") });
+  assert.equal(asked.length, 1);
 });

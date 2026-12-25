@@ -157,10 +157,10 @@ export default function activate(pi, options) {
         return { block: true, reason: "Blocked: this needs the user's approval to go outside the sandbox, and there is no one to ask here" };
       }
       const title = formatTitle(crossing.ask, crossing.detail);
-      if ((await ask(ctx, title, [OPTION_ALLOW_ONCE, OPTION_DENY])) !== OPTION_ALLOW_ONCE) {
-        return { block: true, reason: "Denied in Orbit" };
-      }
-      sandbox.approve(event.toolCallId, crossing.allows);
+      const answers = crossing.options ?? [OPTION_ALLOW_ONCE, OPTION_DENY];
+      const answer = await ask(ctx, title, answers);
+      if (answer === OPTION_DENY || !answers.includes(answer)) return { block: true, reason: "Denied in Orbit" };
+      sandbox.approve(event.toolCallId, crossing.allows, answer);
       return;
     }
 

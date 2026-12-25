@@ -33,10 +33,12 @@ export const ASK_EXIT = "sandbox-exit";
 export const ASK_UNAVAILABLE = "sandbox-unavailable";
 export const ASK_EDIT = "outside-edit";
 export const ASK_SITE = "sandbox-site";
+export const ASK_FOLDER = "sandbox-folder";
 
 /** Longer commands cannot be read in the approval bar, so cannot be approved. */
 const MAX_COMMAND = 2000;
 const MAX_REASON = 300;
+const MAX_FOLDERS = 5;
 /** How much of a command a question about a site shows. */
 const MAX_SHOWN = 300;
 /** The longest time limit pi takes; it refuses others itself. */
@@ -76,7 +78,7 @@ function darwinTemp() {
 
 function guideline(root) {
   const where = root === null ? "$TMPDIR" : "the project and $TMPDIR";
-  return `Commands run in a sandbox: they can write only to ${where}, and the user is asked when one connects to a new site. Local servers and private addresses cannot be reached. Git hooks, git config and .pi are read-only. If a command fails because of this, run it again with unsandboxed: true and a short reason; the user is asked. Do not work around it.`;
+  return `Commands run in a sandbox: they can write only to ${where}, and the user is asked when one connects to a new site. Local servers and private addresses cannot be reached. Git hooks, git config and .pi are read-only. To write another folder, name it in write with a short reason; the user is asked. Cargo needs ~/.cargo/registry to download, Go needs ~/go/pkg. If a command still fails because of this, run it again with unsandboxed: true and a short reason; the user is asked. Do not work around it.`;
 }
 
 /**
@@ -155,7 +157,8 @@ function editTarget(file, cwd, home) {
 
 /**
  * One session's sandbox. `verdict` answers for one tool call: `null` when the
- * sandbox has nothing to say, `{ block }` with the reason, or `{ ask, detail, allows }`.
+ * sandbox has nothing to say, `{ block }` with the reason, or `{ ask, detail,
+ * allows }`, with `options` when the answers are not just once and no.
  */
 export function createSandbox(pi, {
   platform = process.platform,
@@ -277,7 +280,7 @@ export function createSandbox(pi, {
    * Run `command` in the sandbox, asking `ctx`'s person about each new site.
    * `shown` is the command as the agent wrote it.
    */
-  async function runConfined(run, { shown, ctx }, command, dir, { onData, signal, timeout, env, ...options }) {
+  async function runConfined(run, { shown, ctx, once }, command, dir, { onData, signal, timeout, env, ...options }) {
     const blocked = new Map();
     const over = new AbortController();
     const clock = startClock(timeout, () => over.abort());
@@ -298,7 +301,7 @@ export function createSandbox(pi, {
     }
     try {
       const port = way?.port ?? null;
-      const profile = buildProfile(scope, { tmp, userTemp, home, port, folders: folders() });
+      const profile = buildProfile(scope, { tmp, userTemp, home, port, folders: folders(once) });
       return await run(wrapCommand(profile, command), dir, {
         ...options,
         onData,
@@ -337,8 +340,9 @@ export function createSandbox(pi, {
         ...outside.parameters,
         properties: {
           ...outside.parameters.properties,
+          write: { type: "array", items: { type: "string" }, description: "Folders outside the project this command has to write. The user is asked first." },
           unsandboxed: { type: "boolean", description: "Run outside the sandbox. The user is asked first." },
-          reason: { type: "string", description: "With unsandboxed: why, in one short sentence the user reads." },
+          reason: { type: "string", description: "With write or unsandboxed: why, in one short sentence the user reads." },
         },
       },
       execute: async (id, { command, timeout, unsandboxed }, signal, onUpdate, ctx) => {
@@ -347,7 +351,11 @@ export function createSandbox(pi, {
         approved.delete(id);
         if (!isOn()) return outside.execute(id, params, signal, onUpdate, ctx);
         if (!broken && unsandboxed !== true) {
-          return inside({ shown: command, ctx }).execute(id, params, signal, onUpdate, ctx);
+          // Folders were asked for beside a command the user read.
+          if (allowed?.folders && allowed.command !== command) {
+            throw new Error("Blocked: this is not the command the user allowed to write there.");
+          }
+          return inside({ shown: command, ctx, once: allowed?.folders }).execute(id, params, signal, onUpdate, ctx);
         }
         // The guard asked about one command. Another extension may have changed
         // it since, or this call may never have been asked about.
@@ -359,13 +367,35 @@ export function createSandbox(pi, {
     });
   }
 
-  function commandVerdict({ command, unsandboxed, reason }) {
+  /** What to ask, or refuse, about the folders a command names. */
+  function folderVerdict({ command, write, reason }) {
+    if (!Array.isArray(write) || write.length > MAX_FOLDERS) return { block: "Blocked: write is a list of at most five folders." };
+    const wanted = new Set();
+    for (const text of write) {
+      const { path: folder, block } = folderRequest(text, scope, { cwd, home, tmp });
+      if (block) return { block: `Blocked: ${oneLine(String(text)).slice(0, MAX_REASON)} ${block}.` };
+      if (folder && !canWrite(scope, folder, { tmp, home, folders: folders() })) wanted.add(folder);
+    }
+    if (wanted.size === 0) return null;
+    if (typeof reason !== "string" || !reason.trim()) return { block: 'Blocked: say in "reason" why this has to write there.' };
+    const list = [...wanted];
+    return {
+      ask: ASK_FOLDER,
+      detail: `${list.map(oneLine).join(", ")} — ${oneLine(command)} — ${oneLine(reason).slice(0, MAX_REASON)}`,
+      allows: { command, folders: list },
+      options: LASTING_OPTIONS,
+    };
+  }
+
+  function commandVerdict({ command, unsandboxed, reason, write }) {
     if (!registered && !broken) return { block: "Blocked: the sandbox was just turned on. It starts with the next message." };
-    if (!broken && unsandboxed !== true) return null;
+    const confined = !broken && unsandboxed !== true;
+    if (confined && (write === undefined || write === null)) return null;
     const text = String(command ?? "");
     if (text.length > MAX_COMMAND) {
       return { block: "Blocked: this command is too long for the user to review. Put it in a script in the project and run that." };
     }
+    if (confined) return folderVerdict({ command: text, write, reason });
     if (broken) return { ask: ASK_UNAVAILABLE, detail: oneLine(text), allows: command };
     if (typeof reason !== "string" || !reason.trim()) {
       return { block: 'Blocked: say in "reason" why this has to run outside the sandbox.' };
@@ -397,8 +427,9 @@ export function createSandbox(pi, {
       if (tool === "bash") return commandVerdict(input ?? {});
       return kind === "edit" ? editVerdict(tool, input ?? {}) : null;
     },
-    /** The user allowed this one command, or file, outside the sandbox once. */
-    approve(id, allows) {
+    /** The user allowed this one command, file or folder; `answer` says how long. */
+    approve(id, allows, answer) {
+      for (const folder of allows?.folders ?? []) approvals.remember("folders", folder, answer);
       approved.set(id, allows);
     },
     stop() {
