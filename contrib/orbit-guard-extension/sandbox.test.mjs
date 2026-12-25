@@ -9,14 +9,14 @@
  */
 
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
 
-import { buildProfile, canWrite, readSandboxEnabled, resolveScope, wrapCommand } from "./sandbox.js";
+import { buildProfile, canWrite, folderRequest, readSandboxEnabled, resolveScope, wrapCommand } from "./sandbox.js";
 
 const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "orbit-sandbox-test-")));
 after(() => fs.rmSync(base, { recursive: true, force: true }));
@@ -165,9 +165,9 @@ const userTemp = process.platform === "darwin"
 const runTmp = folder("run-tmp");
 
 /** Run `command` as the tool would for a session in `cwd`. */
-function sandboxed(cwd, command) {
+function sandboxed(cwd, command, more = {}) {
   const tmp = runTmp;
-  const profile = buildProfile(resolveScope(cwd, { home }), { tmp, userTemp, home });
+  const profile = buildProfile(resolveScope(cwd, { home }), { tmp, userTemp, home, ...more });
   const run = spawnSync("/bin/bash", ["-c", wrapCommand(profile, command)], {
     cwd,
     env: { ...gitEnv, TMPDIR: tmp },
@@ -177,15 +177,15 @@ function sandboxed(cwd, command) {
   return { ok: run.status === 0, text: `${run.stdout}${run.stderr}` };
 }
 
-function works(cwd, command) {
-  const { ok, text } = sandboxed(cwd, command);
+function works(cwd, command, more) {
+  const { ok, text } = sandboxed(cwd, command, more);
   assert.ok(ok, `${command}\n${text}`);
   return text;
 }
 
 /** A profile that fails to load refuses everything, so first prove it ran. */
-function refused(cwd, command) {
-  const { ok, text } = sandboxed(cwd, `echo started; ${command}`);
+function refused(cwd, command, more) {
+  const { ok, text } = sandboxed(cwd, `echo started; ${command}`, more);
   assert.match(text, /^started$/m, command);
   assert.ok(!ok, `${command} should be refused\n${text}`);
 }
@@ -396,4 +396,76 @@ print(r.stdout,r.stderr)`,
   { encoding: "utf8", timeout: 20_000 });
   assert.match(holder.stdout, /started/);
   assert.doesNotMatch(holder.stdout, /^reached/m, holder.stdout);
+});
+
+test("one port on this Mac can be opened, and no other", { skip }, () => {
+  const repo = folder("port");
+  // The server has to answer while the test waits, so it is its own process.
+  const code = `const net=require("net");const make=()=>new Promise(r=>{const s=net.createServer(c=>c.end("hi"));s.listen(0,"127.0.0.1",()=>r(s.address().port))});
+Promise.all([make(),make()]).then(p=>{console.log(p.join(" "))});`;
+  const ports = path.join(repo, "ports");
+  const out = fs.openSync(ports, "w");
+  const server = spawn(process.execPath, ["-e", code], { stdio: ["ignore", out, "ignore"] });
+  try {
+    const until = Date.now() + 5000;
+    while (!/\d+ \d+/.test(fs.readFileSync(ports, "utf8")) && Date.now() < until) spawnSync("/bin/sleep", ["0.05"]);
+    const [port, other] = fs.readFileSync(ports, "utf8").trim().split(" ").map(Number);
+    const reach = (to) => `test "$(exec 3<>/dev/tcp/127.0.0.1/${to} && cat <&3)" = hi`;
+    works(repo, reach(port), { port });
+    refused(repo, reach(other), { port });
+    refused(repo, reach(port));
+    refused(repo, "exec 3<>/dev/tcp/1.1.1.1/443", { port });
+  } finally {
+    server.kill();
+    fs.closeSync(out);
+  }
+});
+
+test("an allowed folder can be written, but not what runs later in it", { skip }, () => {
+  const repo = folder("with-folder");
+  const cache = folder("caches", `it's a (test) v1.0 "é"`);
+  folder("caches", `it's a (test) v1x0 "é"`);
+  folder("caches", `it's a (test) v1.0 "é"`, "kept", ".git", "objects");
+  folder("caches", `it's a (test) v1.0 "é"`, ".pi");
+  const more = { folders: [cache] };
+  const at = (file) => `'${path.join(cache, file).replaceAll("'", `'\\''`)}'`;
+  const agree = (file, expected) =>
+    assert.equal(canWrite(resolveScope(repo, { home }), path.join(cache, file), { tmp: runTmp, home, ...more }), expected, file);
+  works(repo, `mkdir ${at("a")} && echo x > ${at("a/b")} && mv ${at("a")} ${at("c")}`, more);
+  agree("a/b", true);
+  refused(repo, `echo x > ${at("a")}`);
+  for (const file of ["kept/.git/objects/x", "kept/.git/config", ".pi/settings.json", ".PI/x", "new/.git", "../other", "../it's a (test) v1x0 \"é\"/x"]) {
+    agree(file, false);
+    refused(repo, `mkdir -p ${at("new")}; echo x > ${at(file)}`, more);
+  }
+  refused(repo, `mkdir ${at(".GIT")}`, more);
+  refused(repo, `mkdir made && mv made ${at("c/.git")}`, more);
+  refused(repo, `mv ${at("kept/.git")} ${at("gone")}`, more);
+  refused(repo, `mv ${at("")} away`, more);
+  refused(repo, `rm -rf ${at("")}; test ! -d ${at("")}`, more);
+});
+
+test("which folders may be asked for", () => {
+  const project = repository("home", "asks");
+  const cache = folder("home", ".cache", "tool");
+  const bare = folder("home", "bare", "data");
+  folder("home", "asks", "src");
+  folder("home", "asks", ".pi");
+  folder("home", ".pi", "agent");
+  folder("home", ".orbit-pi");
+  folder("home", ".cache", ".git", "objects");
+  fs.writeFileSync(path.join(home, ".cache", "file"), "");
+  fs.rmSync(path.join(base, "to-cache"), { force: true });
+  fs.symlinkSync(cache, path.join(base, "to-cache"));
+  const scope = { ...resolveScope(project, { home }), gitDirs: [{ path: path.join(bare, "x.git"), kind: "common" }] };
+  const ask = (text) => folderRequest(text, scope, { cwd: project, home, tmp: runTmp });
+  assert.deepEqual(ask("~/.cache/tool"), { path: cache });
+  assert.deepEqual(ask("../.cache/tool/"), { path: cache });
+  assert.deepEqual(ask(path.join(base, "to-cache")), { path: cache }, "the real place is asked about");
+  assert.deepEqual(ask("src"), { inside: true });
+  assert.deepEqual(ask(runTmp), { inside: true });
+  for (const bad of ["~", "~/", "/", base, "", 7, "~/none", "~/.cache/file", "~/bare", "~/bare/data", "~/.pi", "~/.pi/agent", "~/.orbit-pi",
+    "~/.cache/.git", "~/.cache/.git/objects", ".git", ".pi", path.dirname(runTmp)]) {
+    assert.equal(typeof ask(bad).block, "string", String(bad));
+  }
 });

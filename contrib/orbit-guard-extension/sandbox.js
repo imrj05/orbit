@@ -4,7 +4,8 @@
  * leaves it.
  *
  * A command may read files, but write only to the session's folder and its
- * temporary one, with no network. Inside the folder, what would run later
+ * temporary one, and any the person allowed. It reaches no network but one port
+ * on this Mac, where `network.js` asks about each site. What would run later
  * *outside* the sandbox stays read-only: git's hooks and config, and `.pi`.
  *
  * Design and known limits: docs/superpowers/specs/2026-12-25-sandboxing-design.md
@@ -192,6 +193,8 @@ const GIT_PATTERN = `/${anyCase(".git")}(/(.*/)?${GIT_CODE})?$`;
 const LINKED_PATTERN = `/worktrees/[^/]+/${GIT_CODE}$`;
 
 /** Project settings, extensions and MCP servers, which pi itself runs. */
+/** All of any `.git`. Nothing says which of it is safe in a folder of others. */
+const GIT_WHOLE = `/${anyCase(".git")}(/.*)?$`;
 const PI_PATTERN = `/${anyCase(".pi")}(/.*)?$`;
 
 /**
@@ -267,8 +270,8 @@ function generatedNames(userTemp) {
 }
 
 /** The Seatbelt profile for `scope`. The last matching rule wins. */
-export function buildProfile({ root, gitDirs, locked, submodules }, { tmp, userTemp, home }) {
-  const allow = [subpath(tmp), ...generatedNames(userTemp)];
+export function buildProfile({ root, gitDirs, locked, submodules }, { tmp, userTemp, home, port = null, folders = [] }) {
+  const allow = [subpath(tmp), ...generatedNames(userTemp), ...folders.map(subpath)];
   // A folder prepared anywhere could be moved into the project whole, so the
   // protected names are refused in the temporary folders too.
   const places = [tmp, userTemp];
@@ -294,7 +297,9 @@ export function buildProfile({ root, gitDirs, locked, submodules }, { tmp, userT
   submodules.forEach(history);
 
   if (root !== null) places.push(root);
+  places.push(...folders);
   const always = [path.join(home, ".pi"), path.join(home, ".orbit-pi"), ...locked].map(subpath);
+  always.push(...folders.flatMap((dir) => [literal(dir), matching(dir, GIT_WHOLE)]));
   always.push(...places.map((dir) => matching(dir, PI_PATTERN)));
   // The folders the rules are about must stay where they are, and so must
   // those on the way to a locked file.
@@ -319,6 +324,7 @@ export function buildProfile({ root, gitDirs, locked, submodules }, { tmp, userT
     allowAgain.length > 0 ? `(allow file-write* ${allowAgain.join(" ")})` : "",
     `(deny file-write* ${always.join(" ")})`,
     fixed.length > 0 ? `(deny file-write-create file-write-unlink ${fixed.join(" ")})` : "",
+    port === null ? "" : `(allow network-outbound (remote ip "localhost:${port}"))`,
   ].filter(Boolean).join("\n");
 }
 
@@ -350,15 +356,38 @@ const PI_EDIT = /\/\.pi(\/|$)/i;
  * Whether pi's own edit tools may write `file`, an absolute path, without
  * asking. They run outside the sandbox, so this answers in its place.
  */
-export function canWrite({ root, locked = [] }, file, { tmp, home }) {
+export function canWrite({ root, locked = [] }, file, { tmp, home, folders = [] }) {
   const target = resolved(file);
   if (target === null) return false;
   const realHome = real(home) ?? home;
   if ([".pi", ".orbit-pi"].some((name) => within(path.join(realHome, name), target))) return false;
   // Both were resolved before any command ran. Resolving them again would
   // follow a link a command has put in their place.
-  const place = [tmp, root].find((dir) => dir && within(dir, target));
+  const place = [tmp, root, ...folders].find((dir) => dir && within(dir, target));
   if (!place || locked.some((entry) => within(entry, target))) return false;
   const inside = target.slice(place.length);
   return !GIT_EDIT.test(inside) && !PI_EDIT.test(inside);
+}
+
+/**
+ * A folder a command asks to write, as `{ path }`, its real place; or
+ * `{ inside }` if commands may write there already; or `{ block }`, how to end
+ * the sentence that begins with its name.
+ */
+export function folderRequest(text, scope, { cwd, home, tmp }) {
+  if (typeof text !== "string" || !text.trim()) return { block: "is not a folder" };
+  const expanded = text === "~" || text.startsWith("~/") ? path.join(home, text.slice(1)) : text;
+  const folder = real(path.resolve(cwd, expanded));
+  if (folder === null || !fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) return { block: "is not a folder that exists" };
+  const realHome = real(home) ?? home;
+  if (GIT_EDIT.test(folder) || PI_EDIT.test(folder) || [".pi", ".orbit-pi"].some((name) => within(path.join(realHome, name), folder))) {
+    return { block: "holds files that run outside the sandbox, so it stays read-only" };
+  }
+  if (canWrite(scope, folder, { tmp, home })) return { inside: true };
+  const { root, gitDirs, locked = [] } = scope;
+  if ([realHome, tmp, root, ...gitDirs.map((dir) => dir.path)].some((dir) => dir && within(folder, dir))
+    || gitDirs.some((dir) => within(dir.path, folder)) || locked.some((entry) => within(entry, folder))) {
+    return { block: "holds too much to allow: name a folder inside it" };
+  }
+  return { path: folder };
 }
