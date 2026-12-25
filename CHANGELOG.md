@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Session details shows the access mode the session runs under.
 - Session details has an **Instructions** row naming the `AGENTS.md` or `CLAUDE.md` the agent reads for the folder. Point at it to see every file that applies; click it to open the nearest one.
 - Session details lists your enabled MCP servers and how each one stands, those that failed or need a sign-in first. Click a server to open it in Settings.
+- On macOS, text fields take the Ctrl keys of native Mac fields and shells: **⌃A** / **⌃E** go to the start or end of the line, **⌃B** / **⌃F** move one character, and **⌃P** / **⌃N** do what ↑ / ↓ do, including earlier prompts and picker lists. On Windows and Linux, **Ctrl+E** goes to the end of the line; the others are already Orbit shortcuts there and are unchanged (#266).
 
 ### Changed
 

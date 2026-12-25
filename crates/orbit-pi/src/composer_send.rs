@@ -552,6 +552,55 @@ mod tests {
         });
     }
 
+    /// The text fields' Ctrl keys (issue #266) take no key a command has, on
+    /// any platform: off macOS, most of them are commands.
+    #[test]
+    fn control_keys_leave_every_command_its_key() {
+        use gpui::OperatingSystem::{Linux, Mac, Windows};
+        for os in [Mac, Linux, Windows] {
+            let bindings = crate::control_key_bindings(os == Mac);
+            assert!(!bindings.is_empty());
+            for binding in bindings {
+                let key = binding.keystrokes()[0].inner().unparse(os);
+                for command in crate::commands::BINDINGS {
+                    let taken = gpui::Keystroke::parse_with_os(command.chord, os).unwrap();
+                    assert_ne!(key, taken.unparse(os), "{os:?}: {:?}", command.id);
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn control_keys_work_in_every_text_field(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::bind_keys(cx);
+            for context in ["Composer ChatComposer", "Composer Picker", "Editor Files"] {
+                assert!(bound_action(cx, "ctrl-e", context)
+                    .unwrap()
+                    .as_any()
+                    .is::<crate::ParagraphEnd>());
+                let start = bound_action(cx, "ctrl-a", context).unwrap();
+                if cfg!(target_os = "macos") {
+                    assert!(start.as_any().is::<crate::ParagraphStart>(), "{context}");
+                } else {
+                    assert!(start.as_any().is::<crate::SelectAll>(), "{context}");
+                }
+            }
+            let next = bound_action(cx, "ctrl-n", "Composer Picker").unwrap();
+            let previous = bound_action(cx, "ctrl-p", "Composer Picker").unwrap();
+            if cfg!(target_os = "macos") {
+                // The picker's highlight, not the field's caret.
+                assert!(next.as_any().is::<crate::PickerSelectNext>());
+                assert!(previous.as_any().is::<crate::PickerSelectPrev>());
+            } else {
+                assert!(next.as_any().is::<crate::NewSession>());
+                assert!(previous.as_any().is::<crate::ToggleCommandPalette>());
+            }
+            // The shell keeps its own.
+            assert!(!cfg!(target_os = "macos") || bound_action(cx, "ctrl-a", "Terminal").is_none());
+        });
+    }
+
     #[test]
     fn idle_hints_show_only_send() {
         for default in [SendMode::FollowUp, SendMode::Steer] {
