@@ -1176,9 +1176,14 @@ impl ComposerInput {
             return;
         }
         let from = self.selected_range.end;
-        let end = self.content[from..]
-            .find('\n')
-            .map_or(self.content.len(), |at| from + at);
+        let end = match self.content[from..].find('\n') {
+            Some(at) => {
+                // A CRLF ending stays whole: the Explorer keeps a file's own.
+                let line = &self.content[..from + at];
+                line.strip_suffix('\r').unwrap_or(line).len()
+            }
+            None => self.content.len(),
+        };
         self.move_to(end, cx);
     }
 
@@ -4097,6 +4102,39 @@ mod geometry_tests {
             caret(cx),
             11,
             "the primary modifier + right moves to the line end"
+        );
+    }
+
+    /// The Explorer keeps a file's CRLF endings: Ctrl+E stops before the pair,
+    /// so typing there cannot split it.
+    #[gpui::test]
+    fn ctrl_e_stops_before_a_crlf_ending(cx: &mut TestAppContext) {
+        let input = cx.update(|cx| {
+            cx.set_global(theme::Theme::for_id(theme::ThemeId::Orbit));
+            crate::bind_keys(cx);
+            cx.new(ComposerInput::new)
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Harness { input: input.clone() });
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                input.set_text("abc\r\n\r\nxyz", cx);
+                input.focus(window, cx);
+            })
+        });
+        cx.run_until_parked();
+        // Inside a line, at its end, between the pair, on an empty line, and
+        // on the last line, which has no ending.
+        for (from, end) in [(1, 3), (3, 3), (4, 3), (5, 5), (8, 10)] {
+            cx.update(|_, cx| input.update(cx, |input, cx| input.move_to(from, cx)));
+            cx.simulate_keystrokes("ctrl-e");
+            let caret = cx.update(|_, cx| input.read(cx).selected_range.clone());
+            assert_eq!(caret, end..end, "from {from}");
+        }
+        cx.update(|_, cx| input.update(cx, |input, cx| input.move_to(0, cx)));
+        cx.simulate_keystrokes("ctrl-e X");
+        assert_eq!(
+            cx.update(|_, cx| input.read(cx).text().to_string()),
+            "abcX\r\n\r\nxyz"
         );
     }
 
