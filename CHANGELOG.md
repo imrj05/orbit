@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Pull requests, issues, comments and reviews on the Git page now read as they do on GitHub. Badges sit in their line at their own size, `<details>` sections fold, and quotes, numbered lists, tables and diagrams inside them are drawn. Hidden `<!-- … -->` notes no longer show, and images no longer leave a large blank area under them.
+- Text after a **bold** or *italic* passage is no longer bold or italic too, in chat as well.
 - When a question lets you pick several options, the ones you ticked are now sent along with an answer you type. Typing used to drop them.
 - The `+N −N` in the top bar and **Changes** in session details count what is uncommitted now. They used to add up every edit the agent made in the session, so they stayed after you had committed. In session details, **Review** and **Commit** show only for uncommitted changes, **Push** or **Publish branch** for commits you have not pushed, and neither once your pull request has everything.
 - **Open in Default App** in the Explorer's right-click menu no longer closes Orbit on Windows. Links and folders opened from Settings, Skills, Subagents, bug reports, sign-in and port previews had the same fault and are fixed too (#261).

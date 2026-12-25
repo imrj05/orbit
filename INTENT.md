@@ -1528,6 +1528,19 @@ plain `http://` URL) falls back to the alt text and an **Open** action. `file://
 still omits remote images. Covered by layout tests for inline, wide, quoted and
 failing images; not yet verified by hand in the running app.
 
+GitHub bodies (pull requests, issues, comments, reviews) are Markdown with raw HTML in it.
+`gh_html.rs` rewrites the tags GitHub allows as Markdown and drops comments;
+`transcript_view::render_github_document` draws the result under `LineBreaks::GitHub`,
+where a line break is one, `<details>` folds and a quote holds blocks of its own. In
+documents an image flows with the text beside it, takes its `width`/`height`/`align` and
+its dark-mode source, and an SVG paints at its own size rather than its bitmap's. A body
+GitHub cut short closes what was still open. Nesting stops at a fixed depth, so a hostile
+comment cannot run the stack out. In the transcript, where the text is one selectable run,
+an image inside a line stays a link. Not covered: small `<sub>` text, `#123` and
+`@name` links, and Mermaid types other than flowcharts. Covered by converter, parser and
+layout tests, and by painting real comments of this repository offscreen; not yet verified
+by hand in the running app.
+
 The shared tooltip fades in on the interaction motion role; persistent update
 notice actions and their close control use the retargetable hover treatment.
 Reduce Motion presents their final appearance immediately.

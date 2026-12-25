@@ -85,6 +85,7 @@ slots; catalog additions/removals can reassign them):
 - **Fast mode for OpenAI** — a **Fast** switch before the model name asks OpenAI for quicker replies, for ChatGPT sign-in and API keys. Its label names the extra cost (2× or 2.5×). Off by default, set per session, and not passed to subagents; SSH sessions do not have it
 - GPU-rendered transcript — virtualized so cost is independent of message count, with stick-to-latest streaming and coalesced commits
 - GFM markdown and syntax-highlighted code; highlighting is paint-only so streaming code blocks never reflow. Markdown images (issue and PR bodies, agent replies) load inline over HTTPS at their own size, scaled to the column; an image that cannot load shows its alt text and an **Open** action for the browser
+- **GitHub bodies as GitHub shows them** — pull requests, issues, comments and reviews keep their inline badges, folding `<details>`, quotes, tables and diagrams, with no webview
 - **Wide transcript tables** wrap to fit the chat; past their minimum column width they pan sideways with Shift+wheel; a plain wheel scrolls the conversation
 - **Mermaid flowcharts drawn natively** — a `flowchart`/`graph` fence paints as a real diagram
   (GPUI paths and text, no webview), `subgraph` groups included, with the copyable source one

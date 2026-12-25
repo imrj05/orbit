@@ -188,6 +188,7 @@ crates/orbit-pi/        GPUI app — window, shell, chat, settings
                         comments/draw.rs draws drafts and the field, comments/threads.rs
                         threads, the open count and Not in this view
   src/git.rs            git plumbing: branch discovery, review diffs, status/staging/history/graph
+  src/gh_html.rs        GitHub bodies (Markdown + raw HTML) → the Markdown transcript_view.rs reads
   src/git_panel.rs      full-page Git surface: Changes / History / Graph + commit bar
   src/terminal.rs       bottom terminal panel (⌘J): tabbed shells (one PTY per tab, background tabs keep
                         running) with each tab's login-shell profile mark; alacritty_terminal VT grid,

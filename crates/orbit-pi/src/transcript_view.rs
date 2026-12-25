@@ -49,6 +49,7 @@ use orbit_rpc::MessageUsage;
 
 use crate::motion::{Lift, LiftExt, Lifted};
 use crate::ui::button::disclosure_toggle;
+use crate::ui::style::control::ControlExt;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::agent_call_display::AgentCallDisplay;
 use crate::app::OrbitApp;
@@ -9651,12 +9652,82 @@ struct InlineSpan {
     /// A bare URL the parser recognized, as opposed to a `[label](url)`
     /// link. Autolinks get an external-link mark in the rendered text.
     autolink: bool,
+    /// The picture this span stands for. Its `text` is what a line that cannot
+    /// hold one shows instead: the alt text, linked to where the picture leads.
+    image: Option<MarkdownImage>,
 }
 
+/// An image as Markdown or GitHub's HTML describes it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct MarkdownImage {
+    alt: String,
+    url: String,
+    /// What a `<picture>` shows on a dark page instead (see `gh_html.rs`).
+    dark: Option<String>,
+    /// The size its tag asks for, in pixels.
+    width: Option<f32>,
+    height: Option<f32>,
+    /// `align="right"`: at the end of its line.
+    right: bool,
+}
+
+impl MarkdownImage {
+    fn url_for(&self, theme: &Theme) -> &str {
+        match &self.dark {
+            Some(dark) if theme.mode == ThemeMode::Dark => dark,
+            _ => &self.url,
+        }
+    }
+
+    /// The size it is drawn at, given the `natural` one once it is known. One
+    /// side alone sets the other through the picture's own proportions.
+    fn display_size(&self, natural: Option<gpui::Size<Pixels>>) -> Option<gpui::Size<Pixels>> {
+        let natural = natural.filter(|size| size.width > px(0.) && size.height > px(0.));
+        match (self.width, self.height, natural) {
+            (Some(width), Some(height), _) => Some(gpui::size(px(width), px(height))),
+            (Some(width), None, Some(natural)) => Some(gpui::size(
+                px(width),
+                px(width) * (natural.height / natural.width),
+            )),
+            (None, Some(height), Some(natural)) => Some(gpui::size(
+                px(height) * (natural.width / natural.height),
+                px(height),
+            )),
+            (_, _, natural) => natural,
+        }
+    }
+}
+
+/// End the span being read. The next one starts in the same style: whoever
+/// closes `**` still has to see that it was open.
 fn flush_span(spans: &mut Vec<InlineSpan>, current: &mut InlineSpan) {
     if !current.text.is_empty() {
-        spans.push(std::mem::take(current));
+        let text = std::mem::take(&mut current.text);
+        spans.push(InlineSpan {
+            text,
+            ..current.clone()
+        });
     }
+}
+
+/// The image at `at`, and the index past it.
+fn image_at(chars: &[char], at: usize) -> Option<(MarkdownImage, usize)> {
+    let line: String = chars[at..].iter().take_while(|&&c| c != '\n').collect();
+    let (image, len) = leading_image(&line)?;
+    Some((image, at + line[..len].chars().count()))
+}
+
+fn push_image(spans: &mut Vec<InlineSpan>, current: &mut InlineSpan, image: MarkdownImage) {
+    flush_span(spans, current);
+    let mut span = current.clone();
+    span.text = if image.alt.trim().is_empty() {
+        image.url.clone()
+    } else {
+        image.alt.clone()
+    };
+    span.link = Some(image.url.clone());
+    span.image = Some(image);
+    spans.push(span);
 }
 
 /// The end index (exclusive) of a bare `http://` or `https://` URL starting
@@ -9698,47 +9769,89 @@ fn autolink_end(chars: &[char], start: usize) -> Option<usize> {
     (end > start).then_some(end)
 }
 
-/// Parse GFM inline syntax: `` `code` ``, `**bold**`, `*italic*`, `_italic_`,
-/// `~~strike~~`, `[links](url)`, and bare `http(s)://` URLs. `\*`-style
-/// escapes render literally.
-/// An image inside a line of text, at `at`: `![alt](src)`, or the same wrapped
-/// in a link, `[![alt](src)](url)`, as README badges are written. A line can't
-/// hold a picture, so it reads as its alt text, linked to where the image leads:
-/// `(alt, target, end)`.
-fn image_span(chars: &[char], at: usize) -> Option<(String, String, usize)> {
-    /// `label](target)` from `from`: both parts, and the index past the `)`.
-    fn link_tail(chars: &[char], from: usize) -> Option<(String, String, usize)> {
-        let line_end = (from..chars.len())
-            .find(|&i| chars[i] == '\n')
-            .unwrap_or(chars.len());
-        let label = (from..line_end).find(|&i| chars[i] == ']')?;
-        if chars.get(label + 1) != Some(&'(') {
-            return None;
-        }
-        let close = (label + 2..line_end).find(|&i| chars[i] == ')')?;
-        let text = |range: Range<usize>| chars[range].iter().collect::<String>();
-        Some((text(from..label), text(label + 2..close), close + 1))
+/// The image that opens `text`, and how many bytes it takes: Markdown
+/// `![alt](url "title")`, with optional `<…>` around the URL, or an `<img>` tag.
+fn leading_image(text: &str) -> Option<(MarkdownImage, usize)> {
+    let line = text.split('\n').next()?;
+    if let Some(rest) = line.strip_prefix("![") {
+        let close = rest.find("](")?;
+        let after = &rest[close + 2..];
+        let (raw, len) = match after.strip_prefix('<').and_then(|url| url.split_once('>')) {
+            Some((url, tail)) => (url, url.len() + 2 + tail.find(')')?),
+            None => {
+                let end = after.find(')')?;
+                (after[..end].split_whitespace().next()?, end)
+            }
+        };
+        let image = MarkdownImage {
+            alt: rest[..close].to_string(),
+            url: normalize_image_url(raw),
+            ..MarkdownImage::default()
+        };
+        return Some((image, 2 + close + 2 + len + 1));
     }
-    let linked = chars[at] == '[';
-    let image = if linked { at + 1 } else { at };
-    if chars.get(image) != Some(&'!') || chars.get(image + 1) != Some(&'[') {
+    if !line.starts_with("<img") {
         return None;
     }
-    let (alt, src, end) = link_tail(chars, image + 2)?;
-    let (target, end) = if linked {
-        if chars.get(end) != Some(&']') {
-            return None;
-        }
-        let (_, url, end) = link_tail(chars, end)?;
-        (url, end)
-    } else {
-        (src, end)
+    let end = line.find('>')?;
+    let tag = &line[..end];
+    let pixels = |name| html_attr(tag, name)?.parse::<f32>().ok().filter(|size| *size > 0.);
+    let url = html_attr(tag, "src").filter(|src| !src.is_empty())?;
+    let image = MarkdownImage {
+        alt: html_attr(tag, "alt").unwrap_or_default(),
+        url: normalize_image_url(&url),
+        dark: html_attr(tag, "data-dark"),
+        width: pixels("width"),
+        height: pixels("height"),
+        right: html_attr(tag, "align").is_some_and(|side| side == "right"),
     };
-    let alt = if alt.trim().is_empty() { target.clone() } else { alt };
-    Some((alt, target, end))
+    Some((image, end + 1))
 }
 
+/// `[label](url)` at `at`: the label, the URL, and the index past the link.
+/// Brackets in the label pair up, so an image in it does not end it.
+fn link_span(chars: &[char], at: usize) -> Option<(String, String, usize)> {
+    let mut depth = 0usize;
+    let close = (at + 1..chars.len())
+        .take_while(|&i| chars[i] != '\n')
+        .find(|&i| match chars[i] {
+            '[' => {
+                depth += 1;
+                false
+            }
+            ']' if depth > 0 => {
+                depth -= 1;
+                false
+            }
+            ']' => true,
+            _ => false,
+        })?;
+    if chars.get(close + 1) != Some(&'(') {
+        return None;
+    }
+    let end = (close + 2..chars.len())
+        .take_while(|&i| chars[i] != '\n')
+        .find(|&i| chars[i] == ')')?;
+    let text = |range: Range<usize>| chars[range].iter().collect::<String>();
+    Some((text(at + 1..close), text(close + 2..end), end + 1))
+}
+
+/// Parse GFM inline syntax: `` `code` ``, `**bold**`, `*italic*`, `_italic_`,
+/// `~~strike~~`, `[links](url)`, images, and bare `http(s)://` URLs.
+/// `\*`-style escapes render literally.
 fn parse_inline(text: &str) -> Vec<InlineSpan> {
+    parse_inline_with(text, false)
+}
+
+/// [`parse_inline`], reading `<img>` tags too when `html`. A chat message that
+/// mentions one means the tag; a document means the picture.
+fn parse_inline_with(text: &str, html: bool) -> Vec<InlineSpan> {
+    parse_inline_in(text, html, false)
+}
+
+/// [`parse_inline_with`], for a link's label when `in_link`. A link holds
+/// styles and pictures but no other link, which also bounds the recursion.
+fn parse_inline_in(text: &str, html: bool, in_link: bool) -> Vec<InlineSpan> {
     let mut spans: Vec<InlineSpan> = Vec::new();
     let mut current = InlineSpan::default();
     let chars: Vec<char> = text.chars().collect();
@@ -9809,46 +9922,50 @@ fn parse_inline(text: &str) -> Vec<InlineSpan> {
                 }
                 i += 1;
             }
-            '!' | '[' if image_span(&chars, i).is_some() => {
-                let (alt, target, end) = image_span(&chars, i).unwrap_or_default();
-                flush_span(&mut spans, &mut current);
-                let mut span = current.clone();
-                span.text = alt;
-                span.link = Some(target);
-                spans.push(span);
-                i = end;
+            '!' if chars.get(i + 1) == Some(&'[') => match image_at(&chars, i) {
+                Some((image, end)) => {
+                    push_image(&mut spans, &mut current, image);
+                    i = end;
+                }
+                None => {
+                    current.text.push('!');
+                    i += 1;
+                }
+            },
+            '<' if html && chars[i..].starts_with(&['<', 'i', 'm', 'g', ' ']) => {
+                match image_at(&chars, i) {
+                    Some((image, end)) => {
+                        push_image(&mut spans, &mut current, image);
+                        i = end;
+                    }
+                    None => {
+                        current.text.push('<');
+                        i += 1;
+                    }
+                }
             }
-            '[' => {
-                // Try `[label](url)` — fall back to a literal `[`.
-                let mut label_end = None;
-                let mut j = i + 1;
-                while j < chars.len() && chars[j] != '\n' {
-                    if chars[j] == ']' && j + 1 < chars.len() && chars[j + 1] == '(' {
-                        label_end = Some(j);
-                        break;
-                    }
-                    j += 1;
-                }
-                let mut matched = false;
-                if let Some(label_end) = label_end {
-                    if let Some(close) = (label_end + 2..chars.len())
-                        .take_while(|&k| chars[k] != '\n')
-                        .find(|&k| chars[k] == ')')
-                    {
-                        flush_span(&mut spans, &mut current);
-                        let mut span = current.clone();
-                        span.text = chars[i + 1..label_end].iter().collect();
-                        span.link = Some(chars[label_end + 2..close].iter().collect());
+            '[' if !in_link => match link_span(&chars, i) {
+                Some((label, url, end)) => {
+                    flush_span(&mut spans, &mut current);
+                    // The label has its own styles, on top of the text's around it.
+                    for mut span in parse_inline_in(&label, html, true) {
+                        span.bold |= current.bold;
+                        span.italic |= current.italic;
+                        span.strikethrough |= current.strikethrough;
+                        span.autolink = false;
+                        if span.image.as_ref().is_some_and(|image| image.alt.trim().is_empty()) {
+                            span.text = url.clone();
+                        }
+                        span.link = Some(url.clone());
                         spans.push(span);
-                        i = close + 1;
-                        matched = true;
                     }
+                    i = end;
                 }
-                if !matched {
+                None => {
                     current.text.push('[');
                     i += 1;
                 }
-            }
+            },
             'h' => {
                 // A bare URL is a link even without `[label](url)` syntax.
                 if let Some(end) = autolink_end(&chars, i) {
@@ -10255,8 +10372,14 @@ fn paragraph_text_live(
     key: ElementId,
     theme: Theme,
     live: bool,
-) -> impl IntoElement {
-    let spans = parse_inline(text);
+) -> AnyElement {
+    // The transcript's text is one selectable run, so there an image reads as
+    // its alt text. A document has no selection to keep and shows the picture.
+    let document = text_scope().is_none();
+    let spans = parse_inline_with(text, document);
+    if document && spans.iter().any(|span| span.image.is_some()) {
+        return inline_flow(&spans, size, line_height, weight, color, key, theme);
+    }
     let (body, mut runs, mut links, marks) = inline_runs(&spans, weight, color, theme);
     if let Some(scope) = text_scope() {
         link_project_files(&spans, &mut runs, &mut links, &scope.state.borrow());
@@ -10334,6 +10457,128 @@ fn paragraph_text_live(
     }
 }
 
+/// Cut `spans` where a line may wrap: after each space, and around an image.
+/// One piece can hold several spans, so `**bold**,` keeps its comma.
+fn flow_pieces(spans: &[InlineSpan]) -> Vec<Vec<InlineSpan>> {
+    let mut pieces: Vec<Vec<InlineSpan>> = Vec::new();
+    let mut open = false;
+    for span in spans {
+        if span.image.is_some() {
+            pieces.push(vec![span.clone()]);
+            open = false;
+            continue;
+        }
+        // Inline code is one chip, spaces and all.
+        let words: Vec<&str> = if span.code {
+            vec![&span.text]
+        } else {
+            span.text.split_inclusive(' ').collect()
+        };
+        for word in words {
+            let part = InlineSpan {
+                text: word.to_string(),
+                ..span.clone()
+            };
+            match pieces.last_mut().filter(|_| open) {
+                Some(piece) => piece.push(part),
+                None => pieces.push(vec![part]),
+            }
+            open = span.code || !word.ends_with(' ');
+        }
+    }
+    pieces
+}
+
+/// A paragraph with pictures in its lines, as GitHub sets review badges. Text
+/// here cannot hold an image, so each word is an element of its own and the
+/// row wraps them.
+fn inline_flow(
+    spans: &[InlineSpan],
+    size: f32,
+    line_height: f32,
+    weight: FontWeight,
+    color: Hsla,
+    key: ElementId,
+    theme: Theme,
+) -> AnyElement {
+    let mut lines: Vec<Vec<InlineSpan>> = vec![Vec::new()];
+    for span in spans {
+        for (ix, text) in span.text.split('\n').enumerate() {
+            if ix > 0 {
+                lines.push(Vec::new());
+            }
+            if let Some(line) = lines.last_mut().filter(|_| !text.is_empty()) {
+                line.push(InlineSpan {
+                    text: text.to_string(),
+                    ..span.clone()
+                });
+            }
+        }
+    }
+    let mut count = 0usize;
+    let rows = lines.iter().map(|line| {
+        let mut right = false;
+        let pieces: Vec<AnyElement> = flow_pieces(line)
+            .into_iter()
+            .map(|piece| {
+                count += 1;
+                let id = format!("{key}-{count}");
+                if let Some(image) = piece.iter().find_map(|span| span.image.as_ref()) {
+                    let link = piece[0].link.as_deref().unwrap_or(&image.url);
+                    // The first one takes the free space; the rest follow it.
+                    let follows = image.right && right;
+                    let push = image.right && !std::mem::replace(&mut right, image.right);
+                    return div()
+                        .max_w_full()
+                        .when(push, |node| node.ml_auto())
+                        .when(follows, |node| node.ml(DynamicSpacing::Base06.px(&theme)))
+                        .child(render_inline_image(image, link, id, line_height, theme))
+                        .into_any_element();
+                }
+                let (body, runs, links, _) = inline_runs(&piece, weight, color, theme);
+                let text = StyledText::new(body)
+                    .with_runs(runs)
+                    .with_background_chips(inline_code_chip(&theme));
+                let word = div().flex_none().max_w_full();
+                if links.is_empty() {
+                    return word.child(text).into_any_element();
+                }
+                let ranges = links.iter().map(|(range, _)| range.clone()).collect();
+                word.child(
+                    InteractiveText::new(SharedString::from(id), text).on_click(
+                        ranges,
+                        move |range_ix, _, cx| {
+                            if let Some((_, url)) = links.get(range_ix) {
+                                cx.open_url(url);
+                            }
+                        },
+                    ),
+                )
+                .into_any_element()
+            })
+            .collect();
+        div()
+            .w_full()
+            .min_w_0()
+            .min_h(theme.ui_px(line_height))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .children(pieces)
+    });
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .whitespace_normal()
+        .text_size(theme.ui_px(size))
+        .line_height(theme.ui_px(line_height))
+        .text_color(color)
+        .children(rows.collect::<Vec<_>>())
+        .into_any_element()
+}
+
 fn md_id(ix: usize, id_namespace: u64, block_ix: usize, sub: usize) -> ElementId {
     ElementId::NamedInteger(
         "md".into(),
@@ -10367,10 +10612,51 @@ enum Block {
     /// A standalone image: a Markdown `![alt](url)` line or an HTML
     /// `<img src="…">` tag. GitHub issue screenshots usually land on their
     /// own line, so the block model is enough to render them inline.
-    Image {
-        alt: String,
-        url: String,
+    Image(MarkdownImage),
+    /// GitHub's `<details>`. `open` is how it starts out.
+    Details {
+        summary: String,
+        open: bool,
+        inner: Nested,
     },
+    /// A GitHub quote or alert, whose lists, tables and headings are its own.
+    Panel(Option<AlertKind>, Nested),
+}
+
+/// Blocks inside another block. They are numbered after the blocks around them,
+/// from `first`, so every block of a document has an index of its own: element
+/// ids and folds are keyed by it.
+#[derive(Clone, Default)]
+struct Nested {
+    first: usize,
+    blocks: Vec<Block>,
+}
+
+impl Nested {
+    /// How deep blocks nest. A GitHub body is somebody else's text, so past
+    /// this it stays plain text instead of running the stack out.
+    const MAX_DEPTH: usize = 16;
+
+    /// The blocks `text` holds, `depth` levels down.
+    fn parse(text: &str, breaks: LineBreaks, depth: usize) -> Self {
+        let blocks = if depth < Self::MAX_DEPTH {
+            parse_blocks_at(text, breaks, depth)
+        } else {
+            vec![Block::Paragraph(vec![text.to_string()])]
+        };
+        Self { first: 0, blocks }
+    }
+}
+
+/// Number the blocks nested in `blocks` from `next` on.
+fn number_nested(blocks: &mut [Block], next: &mut usize) {
+    for block in blocks {
+        if let Block::Details { inner, .. } | Block::Panel(_, inner) = block {
+            inner.first = *next;
+            *next += inner.blocks.len();
+            number_nested(&mut inner.blocks, next);
+        }
+    }
 }
 
 /// GFM column alignment parsed from a table's delimiter row.
@@ -10474,41 +10760,12 @@ fn is_rule(trimmed: &str) -> bool {
     }
 }
 
-/// Parse a line that is solely an image into `(alt, url)`.
-///
-/// Handles Markdown `![alt](url "title")` (with optional `<…>` wrapping) and
-/// the HTML `<img src="…">` form GitHub sometimes stores. Returns `None` for
-/// a line that merely contains an image among other text, so prose is never
-/// split mid-sentence.
-fn image_line(trimmed: &str) -> Option<(String, String)> {
-    let t = trimmed.trim();
-    if let Some(rest) = t.strip_prefix("![") {
-        let close = rest.find("](")?;
-        let alt = rest[..close].to_string();
-        let after = &rest[close + 2..];
-        let end = after.find(')')?;
-        // A title follows the URL after whitespace; the URL itself may be
-        // wrapped in angle brackets (Markdown's escape for spaces).
-        let raw = after[..end].trim();
-        let url = raw
-            .strip_prefix('<')
-            .and_then(|rest| rest.split('>').next())
-            .unwrap_or_else(|| raw.split_whitespace().next().unwrap_or(""));
-        if !url.is_empty() {
-            return Some((alt, normalize_image_url(url)));
-        }
-        return None;
-    }
-    if t.starts_with("<img") {
-        let src = html_attr(t, "src")?;
-        if !src.is_empty() {
-            return Some((
-                html_attr(t, "alt").unwrap_or_default(),
-                normalize_image_url(&src),
-            ));
-        }
-    }
-    None
+/// A line that is solely an image. `None` when it also says something, so no
+/// text is lost and prose is never split mid-sentence.
+fn image_line(line: &str) -> Option<MarkdownImage> {
+    let line = line.trim();
+    let (image, len) = leading_image(line)?;
+    line[len..].trim().is_empty().then_some(image)
 }
 
 /// Rewrite GitHub's signed `private-user-images` CDN URL to the durable
@@ -10613,8 +10870,25 @@ fn task_status(body: &str) -> Option<(bool, &str)> {
 fn split_table_row(line: &str) -> Vec<String> {
     let s = line.trim();
     let s = s.strip_prefix('|').unwrap_or(s);
-    let s = s.strip_suffix('|').unwrap_or(s);
-    s.split('|').map(|cell| cell.trim().to_string()).collect()
+    let s = match s.strip_suffix('|') {
+        Some(row) if !row.ends_with('\\') => row,
+        _ => s,
+    };
+    let mut cells = vec![String::new()];
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match (ch, cells.last_mut()) {
+            // `\|` is a pipe in the cell, not its edge.
+            ('\\', Some(cell)) if chars.peek() == Some(&'|') => {
+                chars.next();
+                cell.push('|');
+            }
+            ('|', _) => cells.push(String::new()),
+            (_, Some(cell)) => cell.push(ch),
+            _ => {}
+        }
+    }
+    cells.iter().map(|cell| cell.trim().to_string()).collect()
 }
 
 /// Parse a GFM delimiter row (`| --- | :--: | ---: |`) into per-column
@@ -10674,10 +10948,83 @@ enum LineBreaks {
     /// lines between them stay as they were typed. For a message the reader
     /// wrote, who saw those lines in the composer.
     Typed,
+    /// GitHub's rule for comments: a line break is one. Its bodies come through
+    /// `gh_html.rs`, so `<details>` folds and a quote holds blocks of its own.
+    GitHub,
+}
+
+/// A line that opens a block even under a list item, in a GitHub body.
+fn opens_block(trimmed: &str) -> bool {
+    trimmed.starts_with("```")
+        || trimmed.starts_with("~~~")
+        || trimmed.starts_with('>')
+        || trimmed.starts_with("<details")
+}
+
+/// `line` without up to `indent` leading spaces.
+fn unindent(line: &str, indent: usize) -> &str {
+    let spaces = line.len() - line.trim_start_matches(' ').len();
+    &line[spaces.min(indent)..]
+}
+
+/// The `<details>` that opens at `lines[at]`, and the line after it. One that
+/// never closes runs to the end, as on GitHub.
+fn details_block(lines: &[&str], at: usize, level: usize) -> (Block, usize) {
+    let indent = lines[at].len() - lines[at].trim_start().len();
+    let open = lines[at].trim() == "<details open>";
+    let mut summary = String::new();
+    let mut body: Vec<&str> = Vec::new();
+    let mut fence: Option<&str> = None;
+    let mut depth = 1usize;
+    let mut i = at + 1;
+    while i < lines.len() {
+        let line = unindent(lines[i], indent);
+        let trimmed = line.trim();
+        i += 1;
+        match fence {
+            Some(marker) => {
+                if trimmed.starts_with(marker) {
+                    fence = None;
+                }
+            }
+            None if trimmed.starts_with("```") => fence = Some("```"),
+            None if trimmed.starts_with("~~~") => fence = Some("~~~"),
+            None if trimmed == "<details>" || trimmed == "<details open>" => depth += 1,
+            None if trimmed == "</details>" => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            None if summary.is_empty() && depth == 1 => {
+                if let Some(text) = trimmed
+                    .strip_prefix("<summary>")
+                    .and_then(|text| text.strip_suffix("</summary>"))
+                {
+                    summary = text.to_string();
+                    continue;
+                }
+            }
+            None => {}
+        }
+        body.push(line);
+    }
+    let block = Block::Details {
+        summary,
+        open,
+        inner: Nested::parse(&body.join("\n"), LineBreaks::GitHub, level + 1),
+    };
+    (block, i)
 }
 
 fn parse_blocks_with(text: &str, breaks: LineBreaks) -> Vec<Block> {
+    parse_blocks_at(text, breaks, 0)
+}
+
+/// [`parse_blocks_with`], for text held by `level` other blocks.
+fn parse_blocks_at(text: &str, breaks: LineBreaks, level: usize) -> Vec<Block> {
     let typed = breaks == LineBreaks::Typed;
+    let github = breaks == LineBreaks::GitHub;
     let mut blocks: Vec<Block> = Vec::new();
     let mut paragraph: Vec<String> = Vec::new();
     let lines: Vec<&str> = text.lines().collect();
@@ -10711,9 +11058,11 @@ fn parse_blocks_with(text: &str, breaks: LineBreaks) -> Vec<Block> {
                 .filter(|lang| !lang.is_empty())
                 .map(str::to_string);
             let mut body = Vec::new();
+            // Under a list item the whole block is indented, not the code.
+            let indent = if github { line.len() - trimmed.len() } else { 0 };
             i += 1;
             while i < lines.len() && !lines[i].trim_start().starts_with(marker) {
-                body.push(lines[i].to_string());
+                body.push(unindent(lines[i], indent).to_string());
                 i += 1;
             }
             i += 1; // closing fence (or EOF)
@@ -10744,9 +11093,17 @@ fn parse_blocks_with(text: &str, breaks: LineBreaks) -> Vec<Block> {
         // A line that is only an image becomes its own block, so a screenshot
         // pasted under a heading actually paints instead of rendering as a
         // stray `!` and a link.
-        if let Some((alt, url)) = image_line(trimmed) {
+        if github && matches!(trimmed.trim_end(), "<details>" | "<details open>") {
             flush_paragraph(&mut paragraph, &mut blocks);
-            blocks.push(Block::Image { alt, url });
+            let (details, next) = details_block(&lines, i, level);
+            blocks.push(details);
+            i = next;
+            continue;
+        }
+
+        if let Some(image) = image_line(trimmed) {
+            flush_paragraph(&mut paragraph, &mut blocks);
+            blocks.push(Block::Image(image));
             i += 1;
             continue;
         }
@@ -10789,7 +11146,12 @@ fn parse_blocks_with(text: &str, breaks: LineBreaks) -> Vec<Block> {
                     None => break,
                 }
             }
+            let nested = |body: &[String]| Nested::parse(&body.join("\n"), breaks, level + 1);
             match alert_marker(&body) {
+                Some(kind) if github => {
+                    blocks.push(Block::Panel(Some(kind), nested(&body[1..])));
+                }
+                None if github => blocks.push(Block::Panel(None, nested(&body))),
                 Some(kind) => {
                     body.remove(0);
                     // Drop the blank separator line GitHub allows after the
@@ -10846,9 +11208,11 @@ fn parse_blocks_with(text: &str, breaks: LineBreaks) -> Vec<Block> {
                         },
                     ));
                     i += 1;
+                } else if github && opens_block(l.trim_start()) {
+                    break;
                 } else if l.starts_with("  ") || l.starts_with('\t') {
                     // Indented continuation of the pending item.
-                    pending.text.push(if typed { '\n' } else { ' ' });
+                    pending.text.push(if typed || github { '\n' } else { ' ' });
                     pending.text.push_str(l.trim());
                     i += 1;
                 } else {
@@ -10875,13 +11239,15 @@ fn parse_blocks_with(text: &str, breaks: LineBreaks) -> Vec<Block> {
         i += 1;
     }
     flush_paragraph(&mut paragraph, &mut blocks);
-    if typed {
+    if typed || github {
         for block in &mut blocks {
             if let Block::Paragraph(lines) = block {
                 *lines = vec![lines.join("\n")];
             }
         }
     }
+    let mut next = blocks.len();
+    number_nested(&mut blocks, &mut next);
     blocks
 }
 
@@ -10998,20 +11364,7 @@ fn render_prose(
     } else {
         parse_blocks_live((ix, id_namespace), text)
     };
-    let gaps: Vec<f32> = blocks
-        .iter()
-        .enumerate()
-        .map(|(i, block)| {
-            // Space adds to the gap between its neighbours; it has none itself.
-            let prev = blocks[..i]
-                .iter()
-                .rfind(|prev| !matches!(prev, Block::Space(_)));
-            match (prev, block) {
-                (None, _) | (_, Block::Space(_)) => 0.0,
-                (Some(prev), _) => block_gap(prev, block),
-            }
-        })
-        .collect();
+    let gaps = block_gaps(&blocks);
     div().w_full().min_w_0().flex().flex_col().children(
         blocks
             .iter()
@@ -11074,6 +11427,19 @@ pub(crate) fn render_markdown_document(
     // Nothing opened in it is remembered.
     let expanded = ExpandedBlocks::default();
     render_document(text, LineBreaks::Markdown, ix, id_namespace, expanded, theme)
+}
+
+/// [`render_markdown_document`] for a body from GitHub, laid out as GitHub does
+/// (see [`LineBreaks::GitHub`]). `folds` keeps what the reader opened in it from
+/// one draw to the next.
+pub(crate) fn render_github_document(
+    text: &str,
+    ix: usize,
+    id_namespace: u64,
+    folds: &ExpandedBlocks,
+    theme: Theme,
+) -> impl IntoElement + use<> {
+    render_document(text, LineBreaks::GitHub, ix, id_namespace, folds.clone(), theme)
 }
 
 /// [`render_markdown_document`] for a review comment. What a person `typed`
@@ -11146,11 +11512,29 @@ fn render_document(
     )
 }
 
+/// The space above each of `blocks`.
+fn block_gaps(blocks: &[Block]) -> Vec<f32> {
+    blocks
+        .iter()
+        .enumerate()
+        .map(|(i, block)| {
+            // Space adds to the gap between its neighbours; it has none itself.
+            let prev = blocks[..i]
+                .iter()
+                .rfind(|prev| !matches!(prev, Block::Space(_)));
+            match (prev, block) {
+                (None, _) | (_, Block::Space(_)) => 0.0,
+                (Some(prev), _) => block_gap(prev, block),
+            }
+        })
+        .collect()
+}
+
 /// Vertical space to place *above* `next`, given `prev`. More room above a
 /// heading than below it, tight joins for lists and their introducer, and a
 /// clear break around code and tables (the brief's rhythm table).
 fn block_gap(prev: &Block, next: &Block) -> f32 {
-    use Block::{Alert, Code, Heading, Image, List, Paragraph, Quote, Rule, Table};
+    use Block::{Alert, Code, Details, Heading, Image, List, Panel, Paragraph, Quote, Rule, Table};
     match (prev, next) {
         (_, Heading(..)) => 20.0,
         (Heading(..), _) => 8.0,
@@ -11161,9 +11545,12 @@ fn block_gap(prev: &Block, next: &Block) -> f32 {
         (List(..), _) => 14.0,
         (_, Quote(..)) | (Quote(..), _) => 12.0,
         (_, Alert(..)) | (Alert(..), _) => 12.0,
+        (_, Panel(..)) | (Panel(..), _) => 12.0,
+        (Details { .. }, Details { .. }) => 8.0,
+        (_, Details { .. }) | (Details { .. }, _) => 14.0,
         (_, Table { .. }) | (Table { .. }, _) => 14.0,
         (Rule, _) => 14.0,
-        (_, Image { .. }) | (Image { .. }, _) => 14.0,
+        (_, Image(..)) | (Image(..), _) => 14.0,
         _ => 10.0,
     }
 }
@@ -11181,6 +11568,32 @@ fn render_block(
     settled: bool,
     scroller: MessageScrollerState,
 ) -> AnyElement {
+    let render_nested = |inner: &Nested| {
+        let gaps = block_gaps(&inner.blocks);
+        inner
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(at, block)| {
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .when(gaps[at] > 0., |node| node.mt(px(gaps[at])))
+                    .child(render_block(
+                        block,
+                        ix,
+                        id_namespace,
+                        inner.first + at,
+                        theme,
+                        copied_sections.clone(),
+                        expanded_blocks.clone(),
+                        collapsible,
+                        settled,
+                        scroller.clone(),
+                    ))
+            })
+            .collect::<Vec<_>>()
+    };
     match block {
         Block::Paragraph(lines) => paragraph_text_live(
             &lines.join(" "),
@@ -11194,13 +11607,7 @@ fn render_block(
         )
         .into_any_element(),
         Block::Heading(level, text) => {
-            let (size, line_height, color) = match level {
-                1 => (20., 30., theme.text_primary),
-                2 => (18., 28., theme.text_primary),
-                3 => (16., 26., theme.text_primary),
-                4 => (15., 24., theme.text_primary),
-                _ => (14., 24., theme.text_secondary),
-            };
+            let (size, line_height, color) = heading_style(*level, theme);
             div()
                 .id(ElementId::Name(
                     format!("heading-{}", md_id(ix, id_namespace, block_ix, 0)).into(),
@@ -11240,16 +11647,55 @@ fn render_block(
         Block::Alert(kind, lines) => {
             render_alert(*kind, lines, ix, id_namespace, block_ix, theme).into_any_element()
         }
-        Block::Quote(lines) => div()
-            .w_full()
-            .min_w_0()
-            .border_l_2()
-            .border_color(theme.text_muted)
-            .bg(theme.overlay)
-            .rounded_r(Radius::Large.px(&theme))
-            .pl(px(14.))
-            .pr(DynamicSpacing::Base12.px(&theme))
-            .py(DynamicSpacing::Base08.px(&theme))
+        Block::Panel(kind, inner) => match kind {
+            Some(kind) => alert_frame(*kind, theme),
+            None => quote_frame(theme),
+        }
+        .child(div().w_full().min_w_0().children(render_nested(inner)))
+        .into_any_element(),
+        Block::Details {
+            summary,
+            open,
+            inner,
+        } => {
+            let fold = (ix, id_namespace, block_ix);
+            // The set holds what the reader changed from how it starts out.
+            let open = *open != expanded_blocks.borrow().contains(&fold);
+            let toggled = ON_TOGGLE.with_borrow(Clone::clone);
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(details_summary(summary, open, fold, theme).on_click({
+                    let expanded_blocks = expanded_blocks.clone();
+                    let scroller = scroller.clone();
+                    move |_, _, cx| {
+                        let mut folds = expanded_blocks.borrow_mut();
+                        if !folds.remove(&fold) {
+                            folds.insert(fold);
+                        }
+                        drop(folds);
+                        scroller.remeasure_toggle(ix);
+                        if let Some(toggled) = &toggled {
+                            toggled(cx);
+                        }
+                        cx.refresh_windows();
+                    }
+                }))
+                .when(open && !inner.blocks.is_empty(), |node| {
+                    node.child(
+                        div()
+                            .debug_selector(move || format!("details-body-{ix}-{block_ix}"))
+                            .w_full()
+                            .min_w_0()
+                            .pt(DynamicSpacing::Base08.px(&theme))
+                            .children(render_nested(inner)),
+                    )
+                })
+                .into_any_element()
+        }
+        Block::Quote(lines) => quote_frame(theme)
             .flex()
             .flex_col()
             .gap(DynamicSpacing::Base04.px(&theme))
@@ -11285,9 +11731,97 @@ fn render_block(
         } => {
             render_table(header, rows, aligns, ix, id_namespace, block_ix, theme).into_any_element()
         }
-        Block::Image { alt, url } => {
-            render_markdown_image(alt, url, ix, id_namespace, block_ix, 0, theme).into_any_element()
+        Block::Image(image) => {
+            render_markdown_image(image, ix, id_namespace, block_ix, 0, theme).into_any_element()
         }
+    }
+}
+
+/// The card a quote sits on.
+fn quote_frame(theme: Theme) -> gpui::Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .border_l_2()
+        .border_color(theme.text_muted)
+        .bg(theme.overlay)
+        .rounded_r(Radius::Large.px(&theme))
+        .pl(px(14.))
+        .pr(DynamicSpacing::Base12.px(&theme))
+        .py(DynamicSpacing::Base08.px(&theme))
+}
+
+/// The line that opens and closes a `<details>`. Its text is a heading's when
+/// the summary holds one.
+fn details_summary(
+    summary: &str,
+    open: bool,
+    (ix, id_namespace, block_ix): (usize, u64, usize),
+    theme: Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let (level, text) = heading_line(summary).unwrap_or((0, summary.to_string()));
+    let (size, line_height, color) = match level {
+        0 => (14., 26., theme.text_primary),
+        level => heading_style(level, theme),
+    };
+    let name: String = parse_inline_with(&text, true)
+        .into_iter()
+        .map(|span| span.text)
+        .collect();
+    div()
+        .id(ElementId::Name(
+            format!("details-{ix}-{id_namespace}-{block_ix}").into(),
+        ))
+        .debug_selector(move || format!("details-{ix}-{block_ix}"))
+        .role(gpui::Role::Button)
+        .aria_label(name)
+        .aria_expanded(open)
+        .tab_index(0)
+        .focus_ring_reserved(&theme)
+        .rounded(Radius::Small.px(&theme))
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_start()
+        .gap(DynamicSpacing::Base06.px(&theme))
+        .cursor_pointer()
+        .child(
+            div()
+                .flex_none()
+                .h(theme.ui_px(line_height))
+                .flex()
+                .items_center()
+                .child(disclosure_chevron(
+                    format!("details-caret-{ix}-{id_namespace}-{block_ix}"),
+                    open,
+                    IconSize::XSmall.px(&theme),
+                    theme.text_muted,
+                    &theme,
+                )),
+        )
+        .child(div().flex_1().min_w_0().child(paragraph_text(
+            &text,
+            size,
+            line_height,
+            if level == 0 {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::SEMIBOLD
+            },
+            color,
+            md_id(ix, id_namespace, block_ix, 0),
+            theme,
+        )))
+}
+
+/// A heading's text size, line height and ink.
+fn heading_style(level: u8, theme: Theme) -> (f32, f32, Hsla) {
+    match level {
+        1 => (20., 30., theme.text_primary),
+        2 => (18., 28., theme.text_primary),
+        3 => (16., 26., theme.text_primary),
+        4 => (15., 24., theme.text_primary),
+        _ => (14., 24., theme.text_secondary),
     }
 }
 
@@ -11401,8 +11935,8 @@ fn markdown_image_source(url: SharedString) -> ImageSource {
         let resource = gpui::Resource::Uri(gpui::SharedUri::from(url.to_string()));
         let result = window.use_asset::<gpui::ImgResourceLoader>(&resource, cx)?;
         if let Ok(image) = &result {
-            let size = image.size(0);
-            let size = gpui::size(px(size.width.0 as f32), px(size.height.0 as f32));
+            // Not the bitmap's size: an SVG is drawn at twice its own.
+            let size = image.render_size(0);
             let fresh = MARKDOWN_IMAGE_SIZES
                 .with(|sizes| sizes.borrow_mut().insert(url.clone(), size).is_none());
             let released = MARKDOWN_IMAGE_BITMAPS
@@ -11441,8 +11975,7 @@ fn markdown_image_max_w(natural: gpui::Size<Pixels>, max_h: Pixels) -> Option<(P
 /// non-HTTPS URL) the alt text and an explicit Open action take its place.
 /// Local-file and data URLs never load and never open.
 fn render_markdown_image(
-    alt: &str,
-    url: &str,
+    image: &MarkdownImage,
     ix: usize,
     id_namespace: u64,
     block_ix: usize,
@@ -11450,7 +11983,8 @@ fn render_markdown_image(
     theme: Theme,
 ) -> impl IntoElement {
     let open_selector = format!("markdown-image-open-{ix}-{id_namespace}-{block_ix}-{sub}");
-    let open_url = markdown_image_open_url(url);
+    let alt = image.alt.as_str();
+    let open_url = markdown_image_open_url(image.url_for(&theme));
     let open_action = {
         let open_url = open_url.clone();
         move || {
@@ -11490,6 +12024,7 @@ fn render_markdown_image(
     let alt = alt.to_string();
     let image_selector = format!("markdown-image-{ix}-{id_namespace}-{block_ix}-{sub}");
     let loading_h = theme.rems(MARKDOWN_IMAGE_LOADING_H_REMS);
+    let display_size = markdown_image_size(&url).and_then(|size| image.display_size(Some(size)));
     let image = img(markdown_image_source(SharedString::from(url.clone())))
         .size_full()
         .object_fit(ObjectFit::Contain)
@@ -11515,20 +12050,77 @@ fn render_markdown_image(
             alt.clone()
         })
         .on_click(move |_, _, cx| cx.open_url(&open_url));
-    let frame = match markdown_image_size(&url)
-        .and_then(|natural| markdown_image_max_w(natural, theme.rems(MARKDOWN_IMAGE_MAX_H_REMS)))
+    let frame = match display_size
+        .and_then(|size| markdown_image_max_w(size, theme.rems(MARKDOWN_IMAGE_MAX_H_REMS)))
     {
-        Some((max_w, ratio)) => {
-            let mut frame = frame.max_w(max_w);
-            // The height follows the width through the image's own ratio.
-            frame.style().aspect_ratio = Some(ratio);
-            frame
-        }
+        // Its own width, narrowed to the column, and never the column's width
+        // capped at its own: the height follows the width as it was set, so
+        // that left a badge a column's width of empty space.
+        Some((width, ratio)) => frame.w(width).max_w_full().aspect_ratio(ratio),
         // Not loaded yet (or it failed): no box of our own, so the loading
         // bar and the fallback card size themselves.
         None => frame,
     };
     column.child(frame.child(image))
+}
+
+/// An image in a line of text, at its own size; a click opens `link`. Where it
+/// cannot be shown its alt text stands in, as a link.
+fn render_inline_image(
+    image: &MarkdownImage,
+    link: &str,
+    id: String,
+    line_height: f32,
+    theme: Theme,
+) -> AnyElement {
+    let label = if image.alt.trim().is_empty() {
+        link.to_string()
+    } else {
+        image.alt.clone()
+    };
+    let fallback = {
+        let label = label.clone();
+        move || {
+            div()
+                .text_color(theme.accent_text)
+                .underline()
+                .child(label.clone())
+                .into_any_element()
+        }
+    };
+    let target = markdown_image_open_url(link);
+    let selector = format!("inline-image-{id}");
+    let frame = div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .max_w_full()
+        .tip(label)
+        .when_some(target, |frame, target| {
+            frame.cursor_pointer().on_click(move |_, _, cx| cx.open_url(&target))
+        });
+    let Some(url) = markdown_image_open_url(image.url_for(&theme)) else {
+        return frame.child(fallback()).into_any_element();
+    };
+    let size = image
+        .display_size(markdown_image_size(&url))
+        .and_then(|size| markdown_image_max_w(size, theme.rems(MARKDOWN_IMAGE_MAX_H_REMS)));
+    let frame = match size {
+        Some((width, ratio)) => frame.w(width).aspect_ratio(ratio),
+        None => frame,
+    };
+    // Badge-sized until the picture says otherwise, so a line rarely moves.
+    let loading = theme.ui_px(line_height * 0.7);
+    frame
+        .child(
+            img(markdown_image_source(url.into()))
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .with_loading(move || {
+                    crate::ui::feedback::skeleton_bar(loading, loading, &theme).into_any_element()
+                })
+                .with_fallback(fallback),
+        )
+        .into_any_element()
 }
 
 /// Normalize the URL handed to the OS opener, rejecting malformed targets and
@@ -11580,6 +12172,24 @@ fn render_alert(
     block_ix: usize,
     theme: Theme,
 ) -> impl IntoElement {
+    alert_frame(kind, theme).children(lines.iter().enumerate().map(move |(sub, line)| {
+        render_container_line(
+            line,
+            ix,
+            id_namespace,
+            block_ix,
+            sub,
+            14.,
+            26.,
+            FontWeight::NORMAL,
+            theme.assistant_text,
+            theme,
+        )
+    }))
+}
+
+/// An alert's tinted card and its label; the caller adds the body.
+fn alert_frame(kind: AlertKind, theme: Theme) -> gpui::Div {
     let color = kind.color(theme);
     div()
         .w_full()
@@ -11606,20 +12216,6 @@ fn render_alert(
                         .child(kind.label()),
                 ),
         )
-        .children(lines.iter().enumerate().map(move |(sub, line)| {
-            render_container_line(
-                line,
-                ix,
-                id_namespace,
-                block_ix,
-                sub,
-                14.,
-                26.,
-                FontWeight::NORMAL,
-                theme.assistant_text,
-                theme,
-            )
-        }))
 }
 
 /// Render one line inside a quote or alert. A standalone image line (GitHub
@@ -11638,8 +12234,8 @@ fn render_container_line(
     color: Hsla,
     theme: Theme,
 ) -> AnyElement {
-    if let Some((alt, url)) = image_line(line) {
-        return render_markdown_image(&alt, &url, ix, id_namespace, block_ix, sub, theme)
+    if let Some(image) = image_line(line) {
+        return render_markdown_image(&image, ix, id_namespace, block_ix, sub, theme)
             .into_any_element();
     }
     paragraph_text(
@@ -12343,6 +12939,17 @@ fn mono_font() -> Font {
     }
 }
 
+/// How many characters of a cell show: a link's address does not.
+fn visible_chars(cell: &str) -> usize {
+    if !cell.contains("](") && !cell.contains("<img") {
+        return cell.chars().count();
+    }
+    parse_inline_with(cell, true)
+        .iter()
+        .map(|span| span.text.chars().count())
+        .sum()
+}
+
 /// Shared sizing policy for both the cells and the strip-breakout decision.
 /// Columns follow their content, with a readable baseline and a wrapping cap.
 /// The narrowest a Markdown table column shrinks to before the table scrolls.
@@ -12355,12 +12962,9 @@ fn table_column_widths(header: &[String], rows: &[Vec<String>]) -> Vec<f32> {
     let mut widths = vec![96f32; columns];
     for (col, width) in widths.iter_mut().enumerate() {
         let mut longest = 4usize;
-        if let Some(cell) = header.get(col) {
-            longest = longest.max(cell.chars().count());
-        }
-        for row in rows {
-            if let Some(cell) = row.get(col) {
-                longest = longest.max(cell.chars().count());
+        for cell in std::iter::once(header).chain(rows.iter().map(Vec::as_slice)) {
+            if let Some(cell) = cell.get(col) {
+                longest = longest.max(visible_chars(cell));
             }
         }
         *width = (longest as f32 * 6.8 + 28.).clamp(96., 340.);
@@ -14751,6 +15355,149 @@ mod tests {
     }
 
     #[test]
+    fn a_style_ends_where_it_is_closed() {
+        let styles: Vec<_> = parse_inline("a **b** c *d* e ~~f~~ g")
+            .into_iter()
+            .map(|span| (span.text, span.bold, span.italic, span.strikethrough))
+            .collect();
+        let plain = |text: &str| (text.to_string(), false, false, false);
+        assert_eq!(
+            styles,
+            [
+                plain("a "),
+                ("b".to_string(), true, false, false),
+                plain(" c "),
+                ("d".to_string(), false, true, false),
+                plain(" e "),
+                ("f".to_string(), false, false, true),
+                plain(" g"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_link_label_keeps_its_own_styles_and_images() {
+        let spans = parse_inline("[1] see [`b8c5a1b` **now**](https://x.dev) end");
+        assert_eq!(spans[0].text, "[1] see ");
+        assert!(spans[0].link.is_none());
+        assert_eq!(spans[1].text, "b8c5a1b");
+        assert!(spans[1].code && spans[1].link.is_some());
+        assert!(spans[3].bold && spans[3].link.is_some());
+        assert_eq!(spans[4].text, " end");
+        assert!(spans[4].link.is_none());
+
+        let badge = "[<img alt=\"Fix\" src=\"https://b.dev/f.svg\" height=\"24\" align=\"right\" data-dark=\"https://b.dev/d.svg\">](https://x.dev)";
+        let spans = parse_inline_with(badge, true);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].link.as_deref(), Some("https://x.dev"));
+        let image = spans[0].image.as_ref().expect("the label is an image");
+        assert_eq!((image.height, image.right), (Some(24.), true));
+        assert_eq!(image.url_for(&Theme::dark()), "https://b.dev/d.svg");
+        assert_eq!(
+            image.url_for(&Theme::for_id(theme::ThemeId::OrbitLight)),
+            "https://b.dev/f.svg"
+        );
+        // In a chat message, a tag someone writes about stays text.
+        let chat = parse_inline("why does <img src=\"a.png\"> fail");
+        assert!(chat.iter().all(|span| span.image.is_none()));
+    }
+
+    #[test]
+    fn an_image_with_text_beside_it_loses_none_of_it() {
+        assert!(image_line("![a](https://x.dev/a.png) caption").is_none());
+        assert!(image_line("<img src=\"https://x.dev/a.png\"> caption").is_none());
+        assert!(image_line("<img src=\"https://x.dev/a.png\">").is_some());
+    }
+
+    #[test]
+    fn one_side_of_an_image_sets_the_other() {
+        let natural = Some(gpui::size(px(40.), px(20.)));
+        let sized = |width, height| {
+            MarkdownImage {
+                width,
+                height,
+                ..MarkdownImage::default()
+            }
+            .display_size(natural)
+        };
+        assert_eq!(sized(None, Some(10.)), Some(gpui::size(px(20.), px(10.))));
+        assert_eq!(sized(Some(80.), None), Some(gpui::size(px(80.), px(40.))));
+        assert_eq!(sized(None, None), natural);
+        // Both are known before the picture loads, so its place is kept.
+        let known = MarkdownImage {
+            width: Some(30.),
+            height: Some(10.),
+            ..MarkdownImage::default()
+        };
+        assert_eq!(known.display_size(None), Some(gpui::size(px(30.), px(10.))));
+    }
+
+    #[test]
+    fn github_bodies_fold_details_and_nest_blocks() {
+        let text = "one\ntwo\n\n<details>\n<summary>### Notes</summary>\n\n> ## v1\n>\n> - fix\n\n<details open>\n<summary>More</summary>\n\n```\n</details>\n```\n\n</details>\n\n</details>\n\n1. step\n   ```sh\n   run\n   ```\n2. next";
+        let blocks = parse_blocks_with(text, LineBreaks::GitHub);
+        assert!(matches!(&blocks[0], Block::Paragraph(lines) if lines[0] == "one\ntwo"));
+        let Block::Details { summary, open, inner } = &blocks[1] else {
+            panic!("expected details");
+        };
+        assert_eq!((summary.as_str(), *open), ("### Notes", false));
+        let Block::Panel(None, quote) = &inner.blocks[0] else {
+            panic!("expected a quote with blocks in it");
+        };
+        assert!(matches!(&quote.blocks[0], Block::Heading(2, text) if text == "v1"));
+        assert!(matches!(&quote.blocks[1], Block::List(items) if items.len() == 1));
+        let Block::Details { open: true, inner: more, .. } = &inner.blocks[1] else {
+            panic!("expected the open one inside");
+        };
+        assert!(matches!(&more.blocks[0], Block::Code(None, code) if code[0] == "</details>"));
+        assert!(matches!(&blocks[2], Block::List(items) if items.len() == 1));
+        assert!(matches!(&blocks[3], Block::Code(Some(tag), code) if tag == "sh" && code[0] == "run"));
+        assert!(matches!(&blocks[4], Block::List(items) if items[0].number == 2));
+
+        // Ids are made from the index, so no two blocks may share one.
+        let mut seen: Vec<usize> = (0..blocks.len()).collect();
+        for nested in [inner, quote, more] {
+            seen.extend(nested.first..nested.first + nested.blocks.len());
+        }
+        let count = seen.len();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), count, "{seen:?}");
+    }
+
+    /// Text written to nest deeply must not run the stack out.
+    #[test]
+    fn deep_nesting_stops_somewhere() {
+        fn levels(blocks: &[Block]) -> usize {
+            blocks
+                .iter()
+                .map(|block| match block {
+                    Block::Details { inner, .. } | Block::Panel(_, inner) => {
+                        1 + levels(&inner.blocks)
+                    }
+                    _ => 0,
+                })
+                .max()
+                .unwrap_or(0)
+        }
+        for text in [
+            format!("{} deep", ">".repeat(20_000)),
+            format!("{}deep", "<details>\n".repeat(20_000)),
+        ] {
+            let blocks = parse_blocks_with(&text, LineBreaks::GitHub);
+            assert_eq!(levels(&blocks), Nested::MAX_DEPTH);
+        }
+        let link = format!("{}deep{}", "[".repeat(5_000), "](https://x.dev)".repeat(5_000));
+        assert!(parse_inline(&link).iter().any(|span| span.text.contains("deep")));
+    }
+
+    #[test]
+    fn an_escaped_pipe_stays_in_its_cell() {
+        assert_eq!(split_table_row(r"| a \| b | c |"), ["a | b", "c"]);
+        assert_eq!(split_table_row(r"| a | b \|"), ["a", "b |"]);
+    }
+
+    #[test]
     fn parse_inline_keeps_unmatched_markers_literal() {
         let spans = parse_inline("a * b ` c [d");
         let joined: String = spans.iter().map(|s| s.text.as_str()).collect();
@@ -15089,9 +15836,9 @@ mod tests {
         assert!(
             matches!(&blocks[0], Block::Paragraph(lines) if lines == &["Screenshots or recordings".to_string()])
         );
-        assert!(matches!(&blocks[1], Block::Image { alt, url }
+        assert!(matches!(&blocks[1], Block::Image(MarkdownImage { alt, url, .. })
                 if alt == "shot" && url == "https://example.com/a b.png"));
-        assert!(matches!(&blocks[2], Block::Image { alt, url }
+        assert!(matches!(&blocks[2], Block::Image(MarkdownImage { alt, url, .. })
                 if alt == "html" && url == "https://example.com/c.png"));
     }
 
@@ -15104,7 +15851,7 @@ mod tests {
             "### What happened?\n\n{tag}\n\n### Steps\n\n1. Open\n"
         ));
         assert!(
-            matches!(&blocks[1], Block::Image { alt, url }
+            matches!(&blocks[1], Block::Image(MarkdownImage { alt, url, .. })
                 if alt == "Image"
                     && url.starts_with("https://private-user-images.githubusercontent.com/1/2-a.png?jwt=")),
             "expected an image block at index 1"
@@ -15132,7 +15879,7 @@ mod tests {
         };
         assert!(image_line(&lines[1]).is_some());
         assert_eq!(
-            image_line(&lines[1]).unwrap().1,
+            image_line(&lines[1]).unwrap().url,
             "https://private-user-images.githubusercontent.com/1/2-a.png?jwt=eyJ0eXAi.eyJpc3Mi.OiJnaXRodWI"
         );
     }
@@ -20205,6 +20952,77 @@ mod tests {
             .expect("the image paints inline");
         assert_eq!(image.size.width, px(120.));
         assert_eq!(image.size.height, px(60.));
+    }
+
+    /// What follows a small image sits right under it. The box once took the
+    /// column's width for its height, which left a screenful of nothing under
+    /// a 20px review badge.
+    #[gpui::test]
+    fn a_small_image_leaves_no_blank_space_under_it(cx: &mut gpui::TestAppContext) {
+        let cx = paint_markdown_doc(
+            cx,
+            Arc::new(PngHttpClient {
+                requested: Arc::default(),
+            }),
+            "![badge](https://example.com/small-in-wide-column.png)",
+            900.,
+        );
+        let page = cx.debug_bounds("image-doc").expect("the document paints");
+        assert_eq!(page.size.height, px(100.), "as tall as its 200x100 image");
+    }
+
+    /// Review badges sit in the line they label, and a `<details>` starts
+    /// closed and opens on a click.
+    #[gpui::test]
+    fn a_github_comment_keeps_badges_inline_and_folds_details(cx: &mut gpui::TestAppContext) {
+        struct CommentView(ExpandedBlocks);
+        impl gpui::Render for CommentView {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().id("comment").w(px(700.)).child(render_github_document(
+                    "- <img alt=\"P1\" src=\"https://example.com/p1-badge.png\" height=\"20\"> **Race can redirect writes** [open](https://x.dev)\n\n<details>\n<summary>Summary</summary>\n\nHidden until asked for.\n\n</details>",
+                    0,
+                    0,
+                    &self.0,
+                    theme::Theme::for_id(theme::ThemeId::Orbit),
+                ))
+            }
+        }
+        let cx = cx.add_empty_window();
+        cx.update(|_, cx| {
+            cx.set_global(theme::Theme::for_id(theme::ThemeId::Orbit));
+            cx.set_http_client(Arc::new(PngHttpClient {
+                requested: Arc::default(),
+            }));
+        });
+        let folds = ExpandedBlocks::default();
+        let view = cx.update(|_, cx| cx.new(|_| CommentView(folds.clone())));
+        let paint = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                let view = view.clone();
+                cx.draw(
+                    point(px(0.), px(0.)),
+                    gpui::size(px(800.), px(600.)),
+                    move |_, _| view.clone().into_element(),
+                );
+                cx.run_until_parked();
+            }
+        };
+        paint(cx);
+        let badge = cx
+            .debug_bounds("inline-image-md-0-1")
+            .expect("the badge paints in the line");
+        assert_eq!(badge.size, gpui::size(px(40.), px(20.)), "2:1, 20px tall");
+        let summary = cx.debug_bounds("details-0-1").expect("the summary paints");
+        assert!(
+            summary.top() < px(50.),
+            "the finding takes one line, not a line per piece: {summary:?}"
+        );
+        assert!(cx.debug_bounds("details-body-0-1").is_none(), "it starts closed");
+
+        folds.borrow_mut().insert((0, 0, 1));
+        paint(cx);
+        let body = cx.debug_bounds("details-body-0-1").expect("it opened");
+        assert!(body.top() >= summary.bottom());
     }
 
     /// A quoted GitHub screenshot loads from its durable asset URL, not the

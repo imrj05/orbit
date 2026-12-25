@@ -75,6 +75,7 @@ mod export_prefs;
 mod fast_mode;
 mod favorites;
 mod gh;
+mod gh_html;
 mod gh_templates;
 mod git;
 mod git_accounts;
