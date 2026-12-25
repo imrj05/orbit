@@ -194,6 +194,39 @@ test("what is not a proxy request is refused", async () => {
   assert.deepEqual(asked, []);
 });
 
+test("a reply that is no answer ends the request, not pi", async () => {
+  const thrown = [];
+  const note = (error) => thrown.push(error);
+  process.prependListener("uncaughtException", note);
+  let reply;
+  let end;
+  site.removeAllListeners("connection");
+  site.on("connection", (socket) => {
+    socket.on("error", () => {});
+    socket.once("data", () => (end ? socket.end(reply) : socket.write(reply)));
+  });
+  const ask = () => raw("GET http://a.com/ HTTP/1.1\r\nHost: a.com\r\nConnection: close\r\n\r\n", { quiet: 500 });
+  try {
+    for (end of [false, true]) {
+      for (reply of ["HTTP/1.1 099 x\r\n\r\n", "HTTP/1.1 000 x\r\n\r\n", "HTTP/1.1 101 x\r\nUpgrade: a\r\nConnection: upgrade\r\n\r\n"]) {
+        assert.match(await Promise.race([ask(), sleep(2000).then(() => "no answer")]), /^HTTP\/1\.1 502 /, reply);
+      }
+    }
+    // Everything else passes on as it came.
+    reply = "HTTP/1.1 404 x\r\nSet-Cookie: a\r\nSet-Cookie: b\r\nConnection: X-Drop\r\nX-Drop: 1\r\n\r\ngone";
+    const passed = await ask();
+    assert.match(passed, /^HTTP\/1\.1 404 /);
+    assert.match(passed, /set-cookie: a\r\nset-cookie: b\r\n/i);
+    assert.doesNotMatch(passed, /x-drop/i);
+    assert.match(passed, /gone/);
+    reply = "HTTP/1.1 204 x\r\n\r\n";
+    assert.match(await ask(), /^HTTP\/1\.1 204 /);
+  } finally {
+    process.off("uncaughtException", note);
+  }
+  assert.deepEqual(thrown, []);
+});
+
 test("hanging up while the question is open connects nowhere", async () => {
   let decide;
   answer = () => new Promise((done) => { decide = done; });

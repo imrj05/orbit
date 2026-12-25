@@ -185,12 +185,25 @@ export async function startProxy({
       // With any `agent`, even `false`, node ignores this and dials by itself.
       createConnection: () => answer.socket,
     });
+    const fail = () => (response.headersSent ? response.destroy() : response.writeHead(502).end());
     upstream.on("response", (reply) => {
-      response.writeHead(reply.statusCode, forwarded(reply.headers));
-      reply.pipe(response);
       reply.on("error", () => response.destroy());
+      // Node throws at a status below 100, and here that would end pi.
+      if (!(reply.statusCode >= 200 && reply.statusCode <= 999)) {
+        fail();
+        return;
+      }
+      response.statusCode = reply.statusCode;
+      response.setHeaders(new Map(Object.entries(forwarded(reply.headers))));
+      response.flushHeaders();
+      reply.pipe(response);
     });
-    upstream.on("error", () => (response.headersSent ? response.destroy() : response.writeHead(502).end()));
+    // Nobody asked for one: `upgrade` is not passed on.
+    upstream.on("upgrade", (_reply, socket) => {
+      socket.destroy();
+      fail();
+    });
+    upstream.on("error", fail);
     response.once("close", () => answer.socket.destroy());
     request.pipe(upstream);
   }
