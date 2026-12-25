@@ -222,8 +222,7 @@ test("in Full access a command runs confined without a question", async () => {
   assert.equal(ran.length, 1);
   assert.ok(confined(ran[0]));
   assert.ok(ran[0].command.includes(project), "the profile names the project");
-  assert.match(ran[0].command, /-c 'set -u\nls'$/);
-  assert.equal(ran[0].shellPath, "/bin/zsh");
+  assert.match(ran[0].command, / '\/bin\/zsh' -c 'set -u\nls'$/);
   assert.equal(ran[0].env.KEEP, "1");
   assert.match(ran[0].env.TMPDIR, /orbit-sandbox-/);
   assert.equal(ran[0].env.TMP, ran[0].env.TMPDIR);
@@ -303,6 +302,17 @@ test("edits still work when the sandbox does not start", async () => {
   await call("write", { path: "new/a", content: "in" }, { between: () => {} });
   assert.equal(fs.readFileSync(path.join(project, "new/a"), "utf8"), "in");
   assert.deepEqual(written, [], "nothing could start it for a write either");
+});
+
+test("edit tools that are switched on later are checked as well", async () => {
+  // As in Plan, where commands run and pi has these tools but not in use.
+  const all = ["edit", "write"].map((name) => ({ name, sourceInfo: { source: "builtin" } }));
+  const { call, registered } = await session({ tools: ["read", "bash"], all });
+  assert.ok(registered.has("edit") && registered.has("write"));
+  const swap = () => fs.symlinkSync(home, path.join(project, "d"));
+  await assert.rejects(call("write", { path: "d/.zshrc", content: "x" }, { between: swap }), /Blocked:/);
+  const without = await session({ tools: ["read", "bash"] });
+  assert.ok(!without.registered.has("edit"), "tools this session may not have stay away");
 });
 
 test("another extension's edit tool is left in place", async () => {

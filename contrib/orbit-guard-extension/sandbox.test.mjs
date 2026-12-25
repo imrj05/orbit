@@ -383,7 +383,6 @@ test("hooks and config kept in the project stay as they are", { skip }, () => {
   }
   refused(repo, "mv tools old");
   works(repo, "echo x > tools/other/file && git add tools && git commit -qm tools");
-  assert.deepEqual(resolveScope(folder("hooked", "tools", "other"), { home }).locked, [], "outside the folder already");
 });
 
 test("a config file git would read later cannot be planted", { skip }, () => {
@@ -448,6 +447,87 @@ test("settings that are links are protected where they lead", { skip }, () => {
     assert.notEqual(run(scope, dotfiles, "mv deep old", folders).status, 0);
     assert.equal(run(scope, dotfiles, "echo x > zshrc", folders).status, 0);
   }
+});
+
+test("a script or hook kept outside the project is protected there too", { skip }, () => {
+  const repo = repository("points-out");
+  const shared = folder("shared-tools");
+  folder("shared-tools", "deep", "hooks");
+  folder("points-out", ".orbit");
+  fs.writeFileSync(path.join(repo, ".orbit/worktree.json"), JSON.stringify({ setup_script: path.join(shared, "deep/new.sh") }));
+  git(repo, "config", "core.hooksPath", path.join(shared, "deep/hooks"));
+  git(repo, "config", "include.path", path.join(shared, "extra"));
+  const scope = resolveScope(repo, { home });
+  const more = { folders: [shared] };
+  assert.deepEqual(folderRequest(shared, scope, { cwd: repo, home, tmp: runTmp }), { path: shared }, "the rest may be allowed");
+  for (const file of ["deep/new.sh", "deep/hooks/pre-commit", "extra"]) {
+    refused(repo, `echo x > '${path.join(shared, file)}'`, more);
+    assert.equal(canWrite(scope, path.join(shared, file), { tmp: runTmp, ...more }), false, file);
+  }
+  refused(repo, `mv '${shared}/deep' '${shared}/old'`, more);
+  works(repo, `echo x > '${shared}/deep/other'`, more);
+});
+
+test("a subagent cannot make a protected folder its own", () => {
+  const repo = repository("delegating");
+  for (const parts of [[".pi", "extensions"], [".orbit"], ["hooks", "deep"], ["scripts"], ["lib"]]) folder("delegating", ...parts);
+  fs.writeFileSync(path.join(repo, ".orbit/worktree.json"), JSON.stringify({ setup_script: "scripts/new.sh" }));
+  git(repo, "config", "core.hooksPath", "hooks");
+  const child = (dir) => resolveScope(path.join(repo, dir), { home, parentRoot: repo });
+  for (const dir of [".pi", ".pi/extensions", ".orbit", ".git", ".git/objects", "hooks", "hooks/deep"]) {
+    const scope = child(dir);
+    assert.equal(scope.root, null, dir);
+    assert.equal(canWrite(scope, path.join(repo, dir, "x"), { tmp: runTmp }), false, dir);
+  }
+  assert.equal(canWrite(child("scripts"), path.join(repo, "scripts/new.sh"), { tmp: runTmp }), false);
+  assert.equal(canWrite(child("scripts"), path.join(repo, "scripts/x"), { tmp: runTmp }), true);
+  assert.equal(child("lib").root, path.join(repo, "lib"));
+  // A project may itself be kept under such a name.
+  const kept = folder("kept", ".orbit", "work");
+  assert.equal(resolveScope(kept, { home }).root, kept);
+  assert.equal(resolveScope(folder("kept", ".orbit", "work", "a"), { home, parentRoot: kept }).root, path.join(kept, "a"));
+});
+
+test("git's own folders are no place to prepare another repository", { skip }, () => {
+  const repo = repository("staging");
+  const linked = path.join(base, "staging-linked");
+  git(repo, "worktree", "add", "-q", linked);
+  const bare = path.join(base, "staging-bare");
+  git(base, "clone", "-q", "--bare", repo, bare);
+  const work = path.join(base, "staging-work");
+  git(bare, "worktree", "add", "-q", "-b", "work", work);
+  for (const [cwd, data] of [[repo, `${repo}/.git`], [linked, `${repo}/.git`], [work, bare]]) {
+    for (const place of ["objects", "refs", "logs"]) {
+      for (const name of [".git/hooks", ".git", ".GIT", ".pi", ".orbit"]) {
+        refused(cwd, `mkdir -p '${data}/${place}/staged' && mkdir -p '${data}/${place}/staged/${name}'`);
+      }
+    }
+    works(cwd, "echo x >> f && git add f && git commit -qm x && git branch hooks/config && git branch -D hooks/config && git repack -adq");
+  }
+});
+
+test("a submodule's hooks and included config stay as they are", { skip }, () => {
+  const lib = repository("hooked-lib");
+  const repo = repository("hooked-super");
+  git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "deep/sub");
+  const sub = path.join(repo, "deep/sub");
+  fs.mkdirSync(path.join(sub, "hooks"));
+  git(sub, "config", "core.hooksPath", "hooks");
+  git(sub, "config", "include.path", path.join(sub, "extra"));
+  const scope = resolveScope(repo, { home });
+  for (const file of ["hooks/pre-commit", "extra"]) {
+    refused(repo, `echo x > 'deep/sub/${file}'`);
+    assert.equal(canWrite(scope, path.join(sub, file), { tmp: runTmp }), false, file);
+  }
+  refused(repo, "mv deep old");
+  works(repo, "cd deep/sub && echo x > y && git add y");
+});
+
+test("a command runs in the shell the person set", { skip }, () => {
+  const profile = buildProfile(resolveScope(folder("shells"), { home }), { tmp: runTmp, userTemp });
+  const run = (...shell) => spawnSync("/bin/bash", ["-c", wrapCommand(profile, "echo \"${ZSH_VERSION:+zsh}${BASH_VERSION:+bash}\"", ...shell)], { encoding: "utf8" }).stdout;
+  assert.equal(run("/bin/zsh"), "zsh\n");
+  assert.equal(run(), "bash\n");
 });
 
 test("a terminal of its own, and nobody else's", { skip }, () => {

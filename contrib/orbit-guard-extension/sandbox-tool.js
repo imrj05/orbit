@@ -235,14 +235,17 @@ export function createSandbox(pi, {
   /**
    * pi writes some time after the guard has answered, and a command may be
    * running meanwhile, so its edit tools ask again as they write, and the write
-   * itself happens in the sandbox.
+   * itself happens in the sandbox. Those not in use now, as in Plan, are replaced
+   * as well: they may be switched on later, and pi leaves them off until then.
    */
   function registerEdits(sdk) {
     const makers = { edit: sdk.createEditToolDefinition, write: sdk.createWriteToolDefinition };
     const active = pi.getActiveTools();
-    const others = (pi.getAllTools() ?? []).filter((tool) => tool.sourceInfo && tool.sourceInfo.source !== "builtin");
+    const known = (pi.getAllTools() ?? []).filter((tool) => tool.sourceInfo);
+    const others = known.filter((tool) => tool.sourceInfo.source !== "builtin");
     for (const [name, make] of Object.entries(makers)) {
-      if (!active.includes(name) || others.some((tool) => tool.name === name)) continue;
+      if (!active.includes(name) && !known.some((tool) => tool.name === name)) continue;
+      if (others.some((tool) => tool.name === name)) continue;
       const plain = make(cwd);
       pi.registerTool({
         ...plain,
@@ -292,7 +295,7 @@ export function createSandbox(pi, {
    * Run `command` in the sandbox, asking `ctx`'s person about each new site.
    * `shown` is the command as the agent wrote it.
    */
-  async function runConfined(run, { shown, ctx, once }, command, dir, { onData, signal, timeout, env, ...options }) {
+  async function runConfined(run, { shown, ctx, once, shell }, command, dir, { onData, signal, timeout, env, ...options }) {
     const blocked = new Map();
     const over = new AbortController();
     const clock = startClock(timeout, () => over.abort());
@@ -314,7 +317,7 @@ export function createSandbox(pi, {
     try {
       const port = way?.port ?? null;
       const profile = buildProfile(scope, { tmp, userTemp, port, folders: folders(once) });
-      return await run(wrapCommand(profile, command), dir, {
+      return await run(wrapCommand(profile, command, shell), dir, {
         ...options,
         onData,
         signal: AbortSignal.any([over.signal, ...(signal ? [signal] : [])]),
@@ -347,9 +350,11 @@ export function createSandbox(pi, {
         exec: (command, dir, options) => local.exec(command, dir, { ...options, env: gitEnv(options?.env ?? process.env) }),
       },
     });
+    // The line that starts the sandbox is written for bash, not for any shell.
+    const starter = sdk.createLocalBashOperations();
     const inside = (call) => sdk.createBashToolDefinition(cwd, {
       commandPrefix,
-      operations: { exec: (...run) => runConfined(local.exec, call, ...run) },
+      operations: { exec: (...run) => runConfined(starter.exec, { ...call, shell: shellPath }, ...run) },
     });
     pi.registerTool({
       ...outside,

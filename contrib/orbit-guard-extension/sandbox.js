@@ -73,7 +73,8 @@ function readLine(file) {
  * keep the answer: the agent can change what is on disk.
  *
  * `parentRoot` is `ORBIT_SANDBOX_ROOT`. The agent picks a subagent's folder, so
- * without it delegating would be a way out. `agentDir` is
+ * without it delegating would be a way out, and so would a folder whose name
+ * or place protects it in the parent. `agentDir` is
  * `PI_CODING_AGENT_DIR`, for a pi whose settings are not in `~/.pi`.
  */
 export function resolveScope(cwd, { home, parentRoot = "", agentDir = "" }) {
@@ -83,15 +84,20 @@ export function resolveScope(cwd, { home, parentRoot = "", agentDir = "" }) {
   const realHome = real(home) ?? home;
   if (root === null || within(root, realHome) || parentRoot === NO_ROOT) return none;
   // As the parent resolved it: by now a link may stand in its place.
-  if (parentRoot && !within(parentRoot, root)) return none;
+  if (parentRoot && (!within(parentRoot, root) || isProtected(root.slice(parentRoot.length)))) return none;
   const gitDirs = gitDirsOf(root);
   const whole = [path.join(root, ".git"), ...gitDirs.filter((dir) => dir.kind === "main").map((dir) => dir.path)];
-  const locked = [...gitFilesIn(root, home), ...setupScripts(root, home), ...settings];
+  const submodules = whole.flatMap(submodulesOf);
+  const repositories = new Set([root, parentRoot, ...submodules.map(worktreeOf)].filter(Boolean));
+  const locked = [...[...repositories].flatMap((dir) => gitFilesIn(dir, home)), ...setupScripts(root, home), ...settings];
+  if (parentRoot && locked.some((file) => within(file, root))) return none;
   return {
     root,
     gitDirs,
-    locked: [...new Set(locked)].filter((file) => file !== root && within(root, file) && !GIT_EDIT.test(file.slice(root.length))),
-    submodules: whole.flatMap(submodulesOf),
+    // Those outside the folder count as well: the person may allow where they are.
+    locked: [...new Set(locked)].filter((file) =>
+      !within(file, root) && !(within(root, file) && GIT_EDIT.test(file.slice(root.length)))),
+    submodules,
     settings,
   };
 }
@@ -149,16 +155,27 @@ function settingsOf(home, agentDir) {
   return [...new Set(found)];
 }
 
-/** The script Orbit itself runs in a new worktree, where a setting names one. */
+/**
+ * The script Orbit itself runs in a new worktree, where a setting names one. The
+ * repository it belongs to may begin above `root`.
+ */
 function setupScripts(root, home) {
-  return [path.join(root, ".orbit", "worktree.json"), path.join(home, ".orbit-pi", "worktrees.json")].flatMap((file) => {
+  const named = (file) => {
     try {
       const script = JSON.parse(fs.readFileSync(file, "utf8"))?.setup_script;
-      return typeof script === "string" && script.trim() ? trail(expanded(script.trim(), root, home)) : [];
+      return typeof script === "string" ? script.trim() : "";
     } catch {
-      return [];
+      return "";
     }
-  });
+  };
+  const general = named(path.join(home, ".orbit-pi", "worktrees.json"));
+  const found = [];
+  for (let dir = root; ; dir = path.dirname(dir)) {
+    for (const script of [named(path.join(dir, ".orbit", "worktree.json")), general]) {
+      if (script) found.push(...trail(expanded(script, dir, home)));
+    }
+    if (dir === path.dirname(dir)) return found;
+  }
 }
 
 /** Git data outside `root`: `main` whole, `linked` whole, `common` in part. */
@@ -193,12 +210,16 @@ function pointedAt(entry) {
 /** Whether `data` is where the repository around `dir` keeps submodule `dir`. */
 function isSubmodule(data, dir) {
   const [above, name] = data.split("/.git/modules/");
-  if (!name || dir === above || !within(above, dir)) return false;
+  return Boolean(name) && dir !== above && within(above, dir) && worktreeOf(data) === dir;
+}
+
+/** Where the files of the submodule with the git folder `data` are, or `null`. */
+function worktreeOf(data) {
   try {
     const worktree = execFileSync("git", ["config", "--file", path.join(data, "config"), "core.worktree"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
-    return real(path.resolve(data, worktree.trimEnd())) === dir;
+    return real(path.resolve(data, worktree.trimEnd()));
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -300,6 +321,12 @@ const GIT_FOLDERS = "/(modules|worktrees)(/.*)?$";
 /** Where git keeps branches and history: a branch may be called `feat/hooks`. */
 const GIT_DATA = ["objects", "refs", "logs"];
 
+/**
+ * A `.git` among a repository's history, which git never puts there. It could be
+ * moved into the project whole, with hooks and config of its own.
+ */
+const GIT_NESTED = `/${anyCase(".git")}/(.*/)?(${GIT_DATA.join("|")})/(.*/)?${anyCase(".git")}(/.*)?$`;
+
 /** Folders git itself makes and removes as it works. */
 const GIT_STATE = [...GIT_DATA, "rebase-merge", "rebase-apply", "sequencer"];
 
@@ -372,7 +399,12 @@ export function buildProfile({ root, gitDirs, locked, submodules, settings }, { 
   const places = [tmp, userTemp];
   const deny = places.map((dir) => matching(dir, GIT_PATTERN));
   const allowAgain = [];
-  const history = (dir) => allowAgain.push(...GIT_DATA.map((name) => subpath(path.join(dir, name))));
+  const always = [];
+  const history = (dir) => {
+    allowAgain.push(...GIT_DATA.map((name) => subpath(path.join(dir, name))));
+    // A bare repository's own path has no `.git` to tell the two apart by.
+    always.push(matching(dir, /\/\.git(\/|$)/i.test(dir) ? GIT_NESTED : GIT_WHOLE), matching(dir, PI_PATTERN));
+  };
 
   if (root !== null) {
     allow.push(subpath(root));
@@ -393,7 +425,7 @@ export function buildProfile({ root, gitDirs, locked, submodules, settings }, { 
 
   if (root !== null) places.push(root);
   places.push(...folders);
-  const always = [...settings, ...locked].map(subpath);
+  always.push(...[...settings, ...locked].map(subpath));
   always.push(...folders.flatMap((dir) => [literal(dir), matching(dir, GIT_WHOLE)]));
   always.push(...places.map((dir) => matching(dir, PI_PATTERN)));
   // The folders the rules are about must stay where they are, and so must
@@ -463,11 +495,12 @@ function shellQuote(text) {
 }
 
 /**
- * A shell line that runs `command` under `profile`. `exec` keeps the process id
- * pi stops when a run is cancelled.
+ * A line for bash that runs `command` under `profile`, in `shell` where the
+ * person set one. `exec` keeps the process id pi stops when a run is cancelled.
  */
-export function wrapCommand(profile, command) {
-  return `exec ${SANDBOX_EXEC} -p ${shellQuote(profile)} "\${BASH:-/bin/bash}" -c ${shellQuote(command)}`;
+export function wrapCommand(profile, command, shell) {
+  const program = shell ? shellQuote(shell) : '"${BASH:-/bin/bash}"';
+  return `exec ${SANDBOX_EXEC} -p ${shellQuote(profile)} ${program} -c ${shellQuote(command)}`;
 }
 
 /** Follow links in the part of `file` that exists; `null` if one leads nowhere. */
@@ -482,6 +515,11 @@ export function resolved(file) {
 const GIT_EDIT = /\/\.git(\/|$)/i;
 const PI_EDIT = /\/\.(pi|orbit)(\/|$)/i;
 
+/** Whether `inside`, a path from an allowed folder on, has a protected name. */
+function isProtected(inside) {
+  return GIT_EDIT.test(inside) || PI_EDIT.test(inside);
+}
+
 /**
  * Whether pi's own edit tools may write `file`, an absolute path, without
  * asking. They run outside the sandbox, so this answers in its place.
@@ -494,8 +532,7 @@ export function canWrite({ root, locked, settings }, file, { tmp, folders = [] }
   // follow a link a command has put in their place.
   const place = [tmp, root, ...folders].find((dir) => dir && within(dir, target));
   if (!place || locked.some((entry) => within(entry, target))) return false;
-  const inside = target.slice(place.length);
-  return !GIT_EDIT.test(inside) && !PI_EDIT.test(inside);
+  return !isProtected(target.slice(place.length));
 }
 
 /**
@@ -508,7 +545,7 @@ export function folderRequest(text, scope, { cwd, home, tmp }) {
   const folder = real(expanded(text, cwd, home));
   if (folder === null || !fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) return { block: "is not a folder that exists" };
   const { root, gitDirs, locked, settings } = scope;
-  if (GIT_EDIT.test(folder) || PI_EDIT.test(folder) || settings.some((entry) => within(entry, folder))) {
+  if (isProtected(folder) || settings.some((entry) => within(entry, folder))) {
     return { block: "holds files that run outside the sandbox, so it stays read-only" };
   }
   if (canWrite(scope, folder, { tmp })) return { inside: true };

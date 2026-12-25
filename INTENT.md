@@ -1118,7 +1118,8 @@ reaches the network only through a proxy that asks. Design and later stages:
 - **`trustd` stays closed**, though Go and `gh` then cannot use HTTPS inside: it downloads from
   whatever address a certificate names, so a command could send anything out without a question.
 - **Whatever Orbit or pi obeys is read-only where it really is:** links in `~/.orbit-pi` and `~/.pi`,
-  git config files that are only named, and `.orbit` with its worktree setup script.
+  git config files that are only named, `.orbit` with its worktree setup script, and hooks and
+  scripts kept in an allowed folder outside the project. A subagent cannot take such a folder as its own.
 - **One more folder is asked for in advance** (`write` on `bash`). Answers last for the command, the
   chat, or always (`~/.orbit-pi/sandbox-allow.json`, `approvals.js`). Leaving is never remembered.
 - **Everyday git leaves without a question** (`plain-git.js`), because most pushes need the person's
