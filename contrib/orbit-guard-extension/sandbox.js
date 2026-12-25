@@ -9,6 +9,7 @@
  *
  * Design and known limits: docs/superpowers/specs/2026-12-25-sandboxing-design.md
  */
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -73,12 +74,13 @@ function readLine(file) {
  * without it delegating would be a way out.
  */
 export function resolveScope(cwd, { home, parentRoot = "" }) {
-  const none = { root: null, gitDirs: [] };
+  const none = { root: null, gitDirs: [], locked: [] };
   const root = real(cwd);
   const realHome = real(home) ?? home;
   if (root === null || within(root, realHome) || parentRoot === NO_ROOT) return none;
-  if (parentRoot && !within(real(parentRoot) ?? parentRoot, root)) return none;
-  return { root, gitDirs: gitDirsOf(root) };
+  // As the parent resolved it: by now a link may stand in its place.
+  if (parentRoot && !within(parentRoot, root)) return none;
+  return { root, gitDirs: gitDirsOf(root), locked: gitFilesIn(root) };
 }
 
 /** Git data outside `root`: `main` whole, `linked` whole, `common` in part. */
@@ -109,6 +111,33 @@ function linkedWorktree(entry) {
   return [{ path: linked, kind: "linked" }, { path: common, kind: "common" }];
 }
 
+/**
+ * Git's hooks and config files that the project keeps among its own files, as
+ * husky does with `core.hooksPath`. Git runs or obeys them wherever they are.
+ */
+function gitFilesIn(root) {
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
+  let top;
+  let entries;
+  try {
+    top = git("rev-parse", "--show-toplevel").trimEnd();
+    entries = git("config", "--list", "--show-origin", "-z").split("\0");
+  } catch {
+    return [];
+  }
+  const found = [];
+  for (let ix = 0; ix + 1 < entries.length; ix += 2) {
+    if (entries[ix].startsWith("file:")) found.push(path.resolve(top, entries[ix].slice("file:".length)));
+    const [key, value] = entries[ix + 1].split(/\n(.*)/s);
+    if (key !== "core.hookspath" || !value) continue;
+    const hooks = path.resolve(top, value);
+    // husky's own folder only calls the scripts beside it.
+    found.push(path.basename(hooks) === "_" ? path.dirname(hooks) : hooks);
+  }
+  const both = found.flatMap((file) => [file, real(file) ?? file]);
+  return [...new Set(both)].filter((file) => file !== root && within(root, file) && !GIT_EDIT.test(file.slice(root.length)));
+}
+
 // ── the protected names ─────────────────────────────────────────────────
 
 /** Any letter case, as the disk ignores it: `[gG][iI][tT]`. */
@@ -126,6 +155,13 @@ const LINKED_PATTERN = `/worktrees/[^/]+/${GIT_CODE}$`;
 
 /** Project settings, extensions and MCP servers, which pi itself runs. */
 const PI_PATTERN = `/${anyCase(".pi")}(/.*)?$`;
+
+/**
+ * The folders of submodules and linked worktrees. macOS checks a folder that is
+ * moved by its own name, not by what it holds, so none may come or go.
+ */
+const GIT_FOLDERS = "/(modules|worktrees)(/.*)?$";
+const GIT_FOLDERS_DATA = "/(modules|worktrees)/.+/(objects|refs|logs)/.+$";
 
 /** Where git keeps branches and history: a branch may be called `feat/hooks`. */
 const GIT_DATA = ["objects", "refs", "logs"];
@@ -165,7 +201,7 @@ const BASE = `(version 1)
 (allow ipc-posix-sem)
 (allow ipc-posix-shm*)
 (allow mach-lookup ${SERVICES.map((name) => `(global-name "${name}")`).join(" ")})
-(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper") (subpath "/dev/fd") (regex #"^/dev/ttys[0-9]+$"))`;
+(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper") (subpath "/dev/fd") (literal "/dev/ptmx") (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))`;
 
 function quoted(text) {
   return `"${text.replace(/[\\"]/g, "\\$&")}"`;
@@ -191,9 +227,12 @@ function generatedNames(userTemp) {
 }
 
 /** The Seatbelt profile for `scope`. The last matching rule wins. */
-export function buildProfile({ root, gitDirs }, { tmp, userTemp, home }) {
+export function buildProfile({ root, gitDirs, locked }, { tmp, userTemp, home }) {
   const allow = [subpath(tmp), ...generatedNames(userTemp)];
-  const deny = [];
+  // A folder prepared anywhere could be moved into the project whole, so the
+  // protected names are refused in the temporary folders too.
+  const places = [tmp, userTemp];
+  const deny = places.map((dir) => matching(dir, GIT_PATTERN));
   const allowAgain = [];
   const history = (dir) => allowAgain.push(...GIT_DATA.map((name) => subpath(path.join(dir, name))));
 
@@ -213,14 +252,29 @@ export function buildProfile({ root, gitDirs }, { tmp, userTemp, home }) {
     if (kind === "main") history(dir);
   }
 
-  const always = [path.join(home, ".pi"), path.join(home, ".orbit-pi")].map(subpath);
-  if (root !== null) always.push(matching(root, PI_PATTERN));
+  if (root !== null) places.push(root);
+  const always = [path.join(home, ".pi"), path.join(home, ".orbit-pi"), ...locked].map(subpath);
+  always.push(...places.map((dir) => matching(dir, PI_PATTERN)));
+  // The folders the rules are about must stay where they are, and so must
+  // those on the way to a locked file.
+  always.push(literal(tmp), ...gitDirs.map((dir) => literal(dir.path)));
+  if (root !== null) always.push(literal(root));
+  for (const file of locked) {
+    for (let dir = path.dirname(file); dir !== root; dir = path.dirname(dir)) always.push(literal(dir));
+  }
+  const gitData = [...gitDirs.map((dir) => dir.path), ...(root === null ? [] : [path.join(root, ".git")])];
+  const fixed = gitData.flatMap((dir) => [
+    `(require-all (vnode-type DIRECTORY) ${subpath(dir)} (regex #"${GIT_FOLDERS}") (require-not (regex #"${GIT_FOLDERS_DATA}")))`,
+    // Git outside the sandbox would write through a link to anywhere.
+    `(require-all (vnode-type SYMLINK) ${subpath(dir)})`,
+  ]);
   return [
     BASE,
     `(allow file-write* ${allow.join(" ")})`,
-    deny.length > 0 ? `(deny file-write* ${deny.join(" ")})` : "",
+    `(deny file-write* ${deny.join(" ")})`,
     allowAgain.length > 0 ? `(allow file-write* ${allowAgain.join(" ")})` : "",
     `(deny file-write* ${always.join(" ")})`,
+    fixed.length > 0 ? `(deny file-write-create file-write-unlink ${fixed.join(" ")})` : "",
   ].filter(Boolean).join("\n");
 }
 
@@ -237,7 +291,7 @@ export function wrapCommand(profile, command) {
 }
 
 /** Follow links in the part of `file` that exists; `null` if one leads nowhere. */
-function resolved(file) {
+export function resolved(file) {
   const existing = real(file);
   if (existing !== null) return existing;
   if (fs.lstatSync(file, { throwIfNoEntry: false }) || path.dirname(file) === file) return null;
@@ -252,13 +306,15 @@ const PI_EDIT = /\/\.pi(\/|$)/i;
  * Whether pi's own edit tools may write `file`, an absolute path, without
  * asking. They run outside the sandbox, so this answers in its place.
  */
-export function canWrite({ root }, file, { tmp, home }) {
+export function canWrite({ root, locked = [] }, file, { tmp, home }) {
   const target = resolved(file);
   if (target === null) return false;
-  if (tmp && within(real(tmp) ?? tmp, target)) return true;
   const realHome = real(home) ?? home;
   if ([".pi", ".orbit-pi"].some((name) => within(path.join(realHome, name), target))) return false;
-  if (root === null || !within(root, target)) return false;
-  const inside = `/${path.relative(root, target)}`;
+  // Both were resolved before any command ran. Resolving them again would
+  // follow a link a command has put in their place.
+  const place = [tmp, root].find((dir) => dir && within(dir, target));
+  if (!place || locked.some((entry) => within(entry, target))) return false;
+  const inside = target.slice(place.length);
   return !GIT_EDIT.test(inside) && !PI_EDIT.test(inside);
 }

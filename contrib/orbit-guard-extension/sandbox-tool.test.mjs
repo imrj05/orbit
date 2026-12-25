@@ -54,6 +54,25 @@ const piPackage = {
       return { exitCode: 0 };
     },
   }),
+  createWriteToolDefinition: (cwd, { operations } = {}) => ({
+    name: "write",
+    parameters: {},
+    execute: async (_id, { path: file, content }) => {
+      const target = path.resolve(cwd, file.replace(/^~/, home));
+      if (!operations) return fs.writeFileSync(target, content);
+      await operations.mkdir(path.dirname(target));
+      await operations.writeFile(target, content);
+    },
+  }),
+  createEditToolDefinition: (cwd, { operations } = {}) => ({
+    name: "edit",
+    parameters: {},
+    execute: async (_id, { path: file }) => {
+      const target = path.resolve(cwd, file);
+      await operations.access(target);
+      await operations.writeFile(target, `${await operations.readFile(target)}!`);
+    },
+  }),
   createBashToolDefinition: (cwd, { operations, commandPrefix, shellPath } = {}) => ({
     name: "bash",
     description: "Runs a command.",
@@ -68,13 +87,13 @@ const piPackage = {
   }),
 };
 
-async function session({ cwd = project, hasUI = true, tools = ["read", "bash", "edit", "write"], platform = "darwin", settings = {}, parentRoot = "", loadPi = async () => piPackage } = {}) {
+async function session({ cwd = project, hasUI = true, all = [], tools = ["read", "bash", "edit", "write"], platform = "darwin", settings = {}, parentRoot = "", loadPi = async () => piPackage } = {}) {
   const handlers = new Map();
   const registered = new Map();
   const pi = {
     on: (event, handler) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
     getActiveTools: () => tools,
-    getAllTools: () => [],
+    getAllTools: () => all,
     getSettings: () => settings,
     registerTool: (tool) => registered.set(tool.name, tool),
   };
@@ -96,13 +115,14 @@ async function session({ cwd = project, hasUI = true, tools = ["read", "bash", "
   };
   await fire("session_start");
   let id = 0;
-  const call = async (toolName, input, { mutate } = {}) => {
+  const call = async (toolName, input, { mutate, between } = {}) => {
     const toolCallId = `call-${++id}`;
     const verdict = await fire("tool_call", { toolName, toolCallId, input });
     if (verdict?.block) return { blocked: verdict.reason };
-    if (toolName !== "bash" || !registered.has("bash")) return { passed: true };
+    await between?.();
+    if ((toolName !== "bash" && !between) || !registered.has(toolName)) return { passed: true };
     mutate?.(input);
-    return registered.get("bash").execute(toolCallId, input, undefined, undefined, ctx);
+    return registered.get(toolName).execute(toolCallId, input, undefined, undefined, ctx);
   };
   return { call, fire, registered, ctx };
 }
@@ -147,6 +167,7 @@ test("in Full access a command runs confined without a question", async () => {
   assert.equal(ran[0].env.KEEP, "1");
   assert.match(ran[0].env.TMPDIR, /orbit-sandbox-/);
   assert.equal(ran[0].env.TMP, ran[0].env.TMPDIR);
+  assert.ok(ran[0].env.GOCACHE.startsWith(ran[0].env.TMPDIR), "Go keeps its cache where it can write");
 });
 
 test("leaving asks in every mode, once, and runs only when allowed", async () => {
@@ -167,6 +188,51 @@ test("leaving asks in every mode, once, and runs only when allowed", async () =>
     assert.ok(isDenial(denied.blocked), denied.blocked);
     assert.equal(ran.length, 1, mode);
   }
+});
+
+test("nothing in the question can hide or reorder what it says", async () => {
+  const { call } = await session();
+  await call("bash", { command: "echo a\u202Eb\u200Bc\x1b[2Jd\u2028e", unsandboxed: true, reason: "r\u202E" });
+  assert.equal(asked[0].title, "[orbit-guard] sandbox-exit\techo a\\u{202e}b\\u{200b}c\\u{1b}[2Jd\\u{2028}e — r\\u{202e}");
+});
+
+test("a write is checked again as it happens", async () => {
+  const { call, registered } = await session();
+  const rc = path.join(home, ".zshrc");
+  fs.writeFileSync(rc, "mine");
+  const swap = () => fs.symlinkSync(home, path.join(project, "d"));
+  await assert.rejects(call("write", { path: "d/.zshrc", content: "x" }, { between: swap }), /Blocked:/);
+  assert.equal(fs.readFileSync(rc, "utf8"), "mine");
+
+  // Allowed for one file, so for no other.
+  const link = path.join(project, "notes");
+  fs.symlinkSync(path.join(home, "allowed"), link);
+  fs.writeFileSync(path.join(home, "allowed"), "");
+  const relink = () => { fs.unlinkSync(link); fs.symlinkSync(rc, link); };
+  await assert.rejects(call("write", { path: "notes", content: "x" }, { between: relink }), /Blocked:/);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].title, `[orbit-guard] outside-edit\tnotes → ${path.join(home, "allowed")}`, "where it really goes");
+  assert.equal(fs.readFileSync(rc, "utf8"), "mine");
+
+  const nothing = () => {};
+  await call("write", { path: "new/deep/a", content: "in" }, { between: nothing });
+  assert.equal(fs.readFileSync(path.join(project, "new/deep/a"), "utf8"), "in");
+  await call("edit", { path: "new/deep/a" }, { between: nothing });
+  assert.equal(fs.readFileSync(path.join(project, "new/deep/a"), "utf8"), "in!");
+  await call("write", { path: path.join(home, "far/b"), content: "out" }, { between: nothing });
+  assert.equal(fs.readFileSync(path.join(home, "far/b"), "utf8"), "out", "an allowed one goes through, folder and all");
+  await assert.rejects(registered.get("write").execute("unasked", { path: rc, content: "x" }), /Blocked:/);
+
+  fs.symlinkSync(path.join(home, "nowhere"), path.join(project, "dangling"));
+  assert.match((await call("write", { path: "dangling" })).blocked, /^Blocked: .*link/);
+});
+
+test("another extension's edit tool is left in place", async () => {
+  const { registered } = await session({ all: [
+    { name: "edit", sourceInfo: { source: "npm:other", path: "/x.js" } },
+    { name: "write", sourceInfo: { source: "builtin" } },
+  ] });
+  assert.deepEqual([...registered.keys()].sort(), ["bash", "write"]);
 });
 
 test("rules cannot open the sandbox but can keep it shut", async () => {
@@ -275,7 +341,7 @@ test("the switch reaches a running session", async () => {
   store("sandbox.json", { enabled: true });
   assert.equal((await call("bash", { command: "ls" })).blocked, "Blocked: the sandbox was just turned on. It starts with the next message.");
   await fire("before_agent_start");
-  assert.equal(registered.size, 1);
+  assert.ok(registered.has("bash"));
   await call("bash", { command: "ls" });
   assert.ok(confined(ran.at(-1)));
   store("sandbox.json", { enabled: false });

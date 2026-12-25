@@ -61,6 +61,10 @@ const GUARD_SANDBOX_TOOL_JS: &str =
 const GUARD_PACKAGE_JSON: &str =
     include_str!("../../../contrib/orbit-guard-extension/package.json");
 
+/// A host has no sandbox yet. Without this, one that is itself a Mac with the
+/// switch on would start a sandbox that Orbit does not show.
+const REMOTE_SANDBOX_JS: &str = "export const createSandbox = () => ({ start() {}, prepare() {}, stop() {}, approve() {}, verdict: () => null });\n";
+
 const GUARD_FILES: &[(&str, &str)] = &[
     ("index.js", GUARD_INDEX_JS),
     ("policy.js", GUARD_POLICY_JS),
@@ -71,7 +75,7 @@ const GUARD_FILES: &[(&str, &str)] = &[
 /// The guard as it is written onto a remote host. `package.json` ships too:
 /// it carries `"type": "module"`, without which Node loads `index.js` as
 /// CommonJS and the guard fails to import.
-const REMOTE_GUARD_FILES: [RemoteFile<'static>; 5] = [
+const REMOTE_GUARD_FILES: [RemoteFile<'static>; 4] = [
     RemoteFile {
         name: "index.js",
         contents: GUARD_INDEX_JS,
@@ -80,14 +84,9 @@ const REMOTE_GUARD_FILES: [RemoteFile<'static>; 5] = [
         name: "policy.js",
         contents: GUARD_POLICY_JS,
     },
-    // `index.js` imports both; on a host they stay idle.
-    RemoteFile {
-        name: "sandbox.js",
-        contents: GUARD_SANDBOX_JS,
-    },
     RemoteFile {
         name: "sandbox-tool.js",
-        contents: GUARD_SANDBOX_TOOL_JS,
+        contents: REMOTE_SANDBOX_JS,
     },
     RemoteFile {
         name: "package.json",
@@ -1138,20 +1137,35 @@ mod tests {
     /// imports.
     #[test]
     fn every_file_the_guard_imports_ships_with_it() {
+        fn imports(source: &str) -> impl Iterator<Item = &str> {
+            source
+                .split("from \"./")
+                .skip(1)
+                .map(|rest| rest.split('"').next().unwrap())
+        }
         for (name, source) in GUARD_FILES {
-            for import in source.split("from \"./").skip(1) {
-                let import = import.split('"').next().unwrap();
+            for import in imports(source) {
                 assert!(
                     GUARD_FILES.iter().any(|(file, _)| *file == import),
                     "{name} imports {import}"
                 );
             }
-            assert!(
-                REMOTE_GUARD_FILES
-                    .iter()
-                    .any(|file| file.name == *name && file.contents == *source),
-                "{name} on a host"
-            );
+        }
+        for file in &REMOTE_GUARD_FILES {
+            for import in imports(file.contents) {
+                assert!(
+                    REMOTE_GUARD_FILES.iter().any(|other| other.name == import),
+                    "{} imports {import} on a host",
+                    file.name
+                );
+            }
+        }
+        // The stand-in answers everything the guard asks of the real one.
+        for call in GUARD_INDEX_JS.split("sandbox.").skip(1) {
+            let name = call.split('(').next().unwrap();
+            if name.chars().all(|c| c.is_ascii_lowercase()) {
+                assert!(REMOTE_SANDBOX_JS.contains(name), "{name}");
+            }
         }
         assert!(!GUARD_FILES.iter().any(|(file, _)| *file == "package.json"));
     }

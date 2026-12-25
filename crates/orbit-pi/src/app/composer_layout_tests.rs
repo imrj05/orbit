@@ -1025,6 +1025,55 @@ fn the_queue_tray_is_layered_onto_the_composer(cx: &mut gpui::TestAppContext) {
     }
 }
 
+/// What runs outside the sandbox is approved by reading it, so the bar shows
+/// all of it, and scrolls when that is long.
+#[gpui::test]
+fn a_command_leaving_the_sandbox_is_shown_whole(cx: &mut gpui::TestAppContext) {
+    use crate::theme::{Theme, ThemeId};
+
+    cx.update(|cx| {
+        let mut theme = Theme::for_id(ThemeId::Orbit);
+        theme.ui.motion = crate::theme::MotionPreference::Reduced;
+        cx.set_global(theme);
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| OrbitApp::new(cx));
+    let size = gpui::size(px(1000.), px(720.));
+    cx.simulate_resize(size);
+    let mut draw = |tool: &str, detail: String| {
+        cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                for dependency in &mut app.deps {
+                    dependency.installed = true;
+                }
+                app.setup_open = false;
+                app.layout_restored = true;
+                app.approval = Some(crate::dialog::ApprovalRequest {
+                    id: "fixture".into(),
+                    tool: tool.into(),
+                    detail,
+                    options: vec!["Allow once".into(), "Deny".into()],
+                });
+            });
+        });
+        let _ = cx.draw(point(px(0.), px(0.)), size, |_, _| app.clone().into_element());
+        let bar = cx.debug_bounds("approval-bar").expect("approval drawn");
+        let detail = cx.debug_bounds("approval-detail").expect("detail drawn");
+        let composer = cx.debug_bounds("composer-box").expect("composer drawn");
+        assert!(bar.contains(&detail.origin) && detail.bottom() <= bar.bottom());
+        assert!(detail.right() <= bar.right() && bar.bottom() <= composer.top());
+        (bar.size.height, detail.size.height)
+    };
+    let (plain, one_line) = draw("bash", "x ".repeat(400));
+    let (_, short) = draw("sandbox-exit", "git push".into());
+    let (_, wrapped) = draw("sandbox-exit", "word ".repeat(60));
+    let (tall, longest) = draw("sandbox-exit", "word ".repeat(400));
+    let (_, unbroken) = draw("sandbox-exit", "x".repeat(300));
+    assert!(wrapped >= one_line * 2., "{wrapped:?} {one_line:?}");
+    assert!(unbroken >= one_line * 2., "{unbroken:?} {one_line:?}");
+    assert!(short < wrapped && wrapped < longest);
+    assert!(tall > plain && tall < px(260.), "{tall:?}");
+}
+
 /// The composer card with an OpenAI model on it, drawn at `width`.
 fn fast_mode_composer<'a>(
     cx: &'a mut gpui::TestAppContext,

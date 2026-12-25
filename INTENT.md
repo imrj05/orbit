@@ -1111,8 +1111,14 @@ has no network. Design and later stages:
   refuses one, in Full access too.
 - **What would run later, outside, stays read-only:** git hooks and config, and `.pi`. Commits and
   branches still work, also in linked worktrees (D14), whose git data is outside the folder.
+  Hooks and config files the project itself keeps (`core.hooksPath`, `include.path`) count too, as
+  read when the session starts.
+- **Seatbelt checks a moved folder by its own name, not by what it holds.** So the protected names
+  are refused in the temporary folders as well, and the project folder, the temporary one and the
+  folders of submodules and worktrees cannot be moved or replaced.
 - **pi's own edit and write tools run outside it**, so the guard asks before they touch a path a
-  command could not. That is Orbit's check, not the system's.
+  command could not, and Orbit's versions of them check again as they write. That is Orbit's check,
+  not the system's.
 - **A subagent is held to its parent's folder** (`ORBIT_SANDBOX_ROOT`): the agent picks the child's
   folder, so delegating would otherwise be a way out.
 - **It fails towards asking.** A sandbox that cannot start asks before every command, and an

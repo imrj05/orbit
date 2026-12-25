@@ -98,7 +98,13 @@ After one release as opt-in, macOS turns it on by default.
 - Code the agent writes is unconfined when the person runs it: build scripts,
   `package.json` scripts, git's `rebase-merge` to-do list.
 - A read-write bare repository inside the project can still carry its own config.
-- These have to ask: `git init`, `git clone`, adding a remote or an upstream,
+- Files other programs keep in the shared temporary folder under names made up
+  by `mktemp` or clang can be changed: their names look like the command's own.
+- Hooks and config a project keeps among its files are found when the session
+  starts. Scripts those hooks call, and folders made later, are not covered.
+- A folder can be swapped for a link at the very moment pi's edit tool writes.
+- These have to ask: `git init` (also in the temporary folder, so test suites
+  that make repositories), `git clone`, adding a worktree or submodule, adding a remote or an upstream,
   Swift builds, `ps`, anything binding a port, and commits signed through an
   agent or the keychain.
 - Apple calls `sandbox-exec` deprecated. It is what Zed uses, and has no

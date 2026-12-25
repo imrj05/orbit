@@ -49,9 +49,11 @@ A few properties are **by design** and are not vulnerabilities on their own:
   folder, with no network, unless the user approves one command. Git hooks, git
   config and `.pi` stay read-only. By design it does **not** cover pi itself, MCP
   servers, other extensions' tools, `!` commands or the Terminal panel; commands
-  can read any file the user can; and code the agent writes is unconfined when
+  can read any file the user can, and change files other programs keep under
+  names made up by `mktemp` in the shared temporary folder; and code the agent writes is unconfined when
   the user runs it. pi's edit and write tools are checked by Orbit before they
-  leave the project, not held by the system.
+  leave the project and again as they write, not held by the system: a command
+  running at that very moment could still redirect one.
 - **Project trust is explicit.** Unknown and denied workspaces run with
   `--no-approve`: project settings, extensions, skills, and MCP servers stay
   disabled and MCP secrets are withheld. Only an explicit decision stored in

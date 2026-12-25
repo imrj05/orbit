@@ -1,13 +1,14 @@
 /**
  * The sandbox at work: replaces pi's `bash` with one that runs each command
- * through macOS's sandbox, and tells the guard (`index.js`) what has to be
- * asked first. The rules themselves are in `sandbox.js`.
+ * through macOS's sandbox, and its `edit` and `write` with ones that check again
+ * as they write. It tells the guard (`index.js`) what has to be asked first.
+ * The rules themselves are in `sandbox.js`.
  *
  * pi loads extensions named on its command line first and the first tool of a
  * name wins, so this one stands ahead of any other extension's `bash`.
  */
 import { execFile, execFileSync } from "node:child_process";
-import fs from "node:fs";
+import fs, { constants } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +20,7 @@ import {
   canWrite,
   readSandboxEnabled,
   resolveScope,
+  resolved,
   wrapCommand,
 } from "./sandbox.js";
 
@@ -63,9 +65,15 @@ function guideline(root) {
   return `Commands run in a sandbox: they can write only to ${where}, and have no network. Git hooks, git config and .pi are read-only. If a command fails because of this, run it again with unsandboxed: true and a short reason; the user is asked. Do not work around it.`;
 }
 
-/** One line, so the approval bar shows all of it and a tab cannot split it. */
+/**
+ * One line, with nothing in it that could hide or reorder the rest: the person
+ * approves what they read.
+ */
 function oneLine(text) {
-  return text.trim().replace(/\r?\n|\r/g, "⏎").replace(/\s+/g, " ");
+  return text.trim()
+    .replace(/\r?\n|\r/g, "⏎")
+    .replace(/[\t\v\f ]+/g, " ")
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) => `\\u{${char.codePointAt(0).toString(16)}}`);
 }
 
 /** Where pi would write `file` (its `resolveToCwd`), or `null`. */
@@ -81,7 +89,7 @@ function editTarget(file, cwd, home) {
 
 /**
  * One session's sandbox. `verdict` answers for one tool call: `null` when the
- * sandbox has nothing to say, `{ block }` with the reason, or `{ ask, detail }`.
+ * sandbox has nothing to say, `{ block }` with the reason, or `{ ask, detail, allows }`.
  */
 export function createSandbox(pi, {
   platform = process.platform,
@@ -120,7 +128,9 @@ export function createSandbox(pi, {
       tmp ??= fs.mkdtempSync(path.join(userTemp, "orbit-sandbox-"));
       profile = buildProfile(scope, { tmp, userTemp, home });
       if (!registered) {
-        register(await loadPi());
+        const sdk = await loadPi();
+        registerBash(sdk);
+        registerEdits(sdk);
         registered = true;
       }
       broken = !(await probe(profile));
@@ -129,7 +139,61 @@ export function createSandbox(pi, {
     }
   }
 
-  function register(sdk) {
+  /**
+   * pi writes some time after the guard has answered, and a command may be
+   * running meanwhile, so its edit tools ask again as they write. The moment
+   * between that and the write itself remains.
+   */
+  function registerEdits(sdk) {
+    const makers = { edit: sdk.createEditToolDefinition, write: sdk.createWriteToolDefinition };
+    const active = pi.getActiveTools();
+    const others = (pi.getAllTools() ?? []).filter((tool) => tool.sourceInfo && tool.sourceInfo.source !== "builtin");
+    for (const [name, make] of Object.entries(makers)) {
+      if (!active.includes(name) || others.some((tool) => tool.name === name)) continue;
+      const plain = make(cwd);
+      pi.registerTool({
+        ...plain,
+        execute: async (id, ...rest) => {
+          const allowed = approved.get(id);
+          approved.delete(id);
+          const tool = isOn() ? make(cwd, { operations: checkedFiles(allowed) }) : plain;
+          return tool.execute(id, ...rest);
+        },
+      });
+    }
+  }
+
+  /** File access that stays inside, or at the one file the user allowed. */
+  function checkedFiles(allowed) {
+    const { open, mkdir, readFile, access } = fs.promises;
+    const check = (file, ok) => {
+      const target = resolved(file);
+      if (target === null || !(ok(target) || canWrite(scope, target, { tmp, home }))) {
+        throw new Error("Blocked: this file is outside the sandbox, or changed place after it was checked.");
+      }
+      return target;
+    };
+    return {
+      access: (file) => access(file, constants.R_OK | constants.W_OK),
+      readFile: (file) => readFile(file),
+      mkdir: async (dir) => {
+        if (fs.existsSync(dir)) return;
+        await mkdir(check(dir, (target) => allowed?.startsWith(`${target}/`)), { recursive: true });
+      },
+      writeFile: async (file, content) => {
+        const target = check(file, (found) => found === allowed);
+        const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = constants;
+        const handle = await open(target, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o666);
+        try {
+          await handle.writeFile(content, "utf8");
+        } finally {
+          await handle.close();
+        }
+      },
+    };
+  }
+
+  function registerBash(sdk) {
     const { shellPath, shellCommandPrefix: commandPrefix } = pi.getSettings?.() ?? {};
     const local = sdk.createLocalBashOperations({ shellPath });
     const outside = sdk.createBashToolDefinition(cwd, { shellPath, commandPrefix });
@@ -138,7 +202,7 @@ export function createSandbox(pi, {
       operations: {
         exec: (command, dir, options) => local.exec(wrapCommand(profile, command), dir, {
           ...options,
-          env: { ...(options.env ?? process.env), TMPDIR: tmp, TMP: tmp, TEMP: tmp },
+          env: { ...(options.env ?? process.env), TMPDIR: tmp, TMP: tmp, TEMP: tmp, GOCACHE: path.join(tmp, "go-build") },
         }),
       },
     });
@@ -176,11 +240,11 @@ export function createSandbox(pi, {
     if (text.length > MAX_COMMAND) {
       return { block: "Blocked: this command is too long for the user to review. Put it in a script in the project and run that." };
     }
-    if (broken) return { ask: ASK_UNAVAILABLE, detail: oneLine(text) };
+    if (broken) return { ask: ASK_UNAVAILABLE, detail: oneLine(text), allows: command };
     if (typeof reason !== "string" || !reason.trim()) {
       return { block: 'Blocked: say in "reason" why this has to run outside the sandbox.' };
     }
-    return { ask: ASK_EXIT, detail: `${oneLine(text)} — ${oneLine(reason).slice(0, MAX_REASON)}` };
+    return { ask: ASK_EXIT, detail: `${oneLine(text)} — ${oneLine(reason).slice(0, MAX_REASON)}`, allows: command };
   }
 
   function editVerdict(tool, input) {
@@ -193,7 +257,10 @@ export function createSandbox(pi, {
       if (tool !== "edit" || fs.existsSync(target)) return null;
       return { block: `Blocked: ${oneLine(file)} was not found. Use the file's exact name.` };
     }
-    return { ask: ASK_EDIT, detail: oneLine(file) };
+    const place = target === null ? null : resolved(target);
+    if (place === null) return { block: `Blocked: ${oneLine(file)} is a link that leads nowhere.` };
+    const detail = place === target ? oneLine(file) : `${oneLine(file)} → ${oneLine(place)}`;
+    return { ask: ASK_EDIT, detail, allows: place };
   }
 
   return {
@@ -204,9 +271,9 @@ export function createSandbox(pi, {
       if (tool === "bash") return commandVerdict(input ?? {});
       return kind === "edit" ? editVerdict(tool, input ?? {}) : null;
     },
-    /** The user allowed this very command outside the sandbox, once. */
-    approve(id, command) {
-      approved.set(id, command);
+    /** The user allowed this one command, or file, outside the sandbox once. */
+    approve(id, allows) {
+      approved.set(id, allows);
     },
     stop() {
       if (tmp !== null) fs.rmSync(tmp, { recursive: true, force: true });

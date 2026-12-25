@@ -142,12 +142,11 @@ export default function activate(pi, options) {
       if (!ctx?.hasUI) {
         return { block: true, reason: "Blocked: this needs the user's approval to go outside the sandbox, and there is no one to ask here" };
       }
-      const { command } = event.input ?? {};
       const title = formatTitle(crossing.ask, crossing.detail);
       if ((await ask(ctx, title, [OPTION_ALLOW_ONCE, OPTION_DENY])) !== OPTION_ALLOW_ONCE) {
         return { block: true, reason: "Denied in Orbit" };
       }
-      if (tool === "bash") sandbox.approve(event.toolCallId, command);
+      sandbox.approve(event.toolCallId, crossing.allows);
       return;
     }
 

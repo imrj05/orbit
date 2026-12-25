@@ -5925,6 +5925,8 @@ impl OrbitApp {
         /// Fixed row height — a single-line prompt, so the reveal can animate
         /// a known height and the surrounding layout can never reflow abruptly.
         const BAR_H: f32 = 48.;
+        /// The most a whole command takes under that row before it scrolls.
+        const WHOLE_H: f32 = 160.;
 
         let request = self.approval.as_ref()?;
         let theme = *theme::get(cx);
@@ -5941,6 +5943,9 @@ impl OrbitApp {
                 tr!("approval.allow_tool", tool = request.tool)
             };
         let detail = request.detail.clone();
+        // What would leave the sandbox is approved by reading it, so nothing of
+        // it may hide behind an ellipsis.
+        let whole = request.sandbox_heading().is_some() && !detail.trim().is_empty();
 
         let mut buttons = div()
             .flex()
@@ -5981,22 +5986,13 @@ impl OrbitApp {
             );
         }
 
-        let bar = div()
-            .id("approval-bar")
-            .debug_selector(|| "approval-bar".to_string())
+        let row = div()
             .w_full()
             .h(px(BAR_H))
-            .px(DynamicSpacing::Base12.px(&theme))
+            .flex_none()
             .flex()
             .items_center()
             .gap(px(10.))
-            .overflow_hidden()
-            .key_context("Approval")
-            .track_focus(&self.approval_focus)
-            .on_action(cx.listener(Self::on_approval_next))
-            .on_action(cx.listener(Self::on_approval_prev))
-            .on_action(cx.listener(Self::on_approval_confirm))
-            .on_action(cx.listener(Self::on_approval_close))
             .child(icon(
                 if crate::transcript_view::mcp_tool_parts(&request.tool).is_some() {
                     "icons/tools/mcp.svg"
@@ -6024,10 +6020,12 @@ impl OrbitApp {
                             .text_color(theme.text_primary)
                             .child(heading),
                     )
-                    .when(!detail.trim().is_empty(), |line| {
+                    .when(!whole && !detail.trim().is_empty(), |line| {
+                        let detail = detail.clone();
                         line.child(
                             div()
                                 .id("approval-detail")
+                                .debug_selector(|| "approval-detail".to_string())
                                 .min_w_0()
                                 .truncate()
                                 .font_family(theme::code_font_family())
@@ -6040,6 +6038,44 @@ impl OrbitApp {
             )
             .child(buttons);
 
+        let bar = div()
+            .id("approval-bar")
+            .debug_selector(|| "approval-bar".to_string())
+            .w_full()
+            .px(DynamicSpacing::Base12.px(&theme))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .key_context("Approval")
+            .track_focus(&self.approval_focus)
+            .on_action(cx.listener(Self::on_approval_next))
+            .on_action(cx.listener(Self::on_approval_prev))
+            .on_action(cx.listener(Self::on_approval_confirm))
+            .on_action(cx.listener(Self::on_approval_close))
+            .child(row)
+            .when(whole, |bar| {
+                bar.child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("approval-whole-{}", request.id).into(),
+                        ))
+                        .debug_selector(|| "approval-detail".to_string())
+                        .w_full()
+                        .max_h(px(WHOLE_H))
+                        .mb(DynamicSpacing::Base12.px(&theme))
+                        .overflow_y_scroll()
+                        .font_family(theme::code_font_family())
+                        .text_size(theme.code_px(12.))
+                        .text_color(theme.text_primary)
+                        .child(detail),
+                )
+            });
+        let full_h = if whole {
+            BAR_H + WHOLE_H + f32::from(DynamicSpacing::Base12.px(&theme))
+        } else {
+            BAR_H
+        };
+
         // Reveal by easing the bar's own height from zero, so the
         // prompt unfolds in place instead of the page snapping down a row.
         let bar: AnyElement = if theme::reduce_motion(cx) {
@@ -6049,7 +6085,7 @@ impl OrbitApp {
                 "approval-in",
                 Animation::new(Motion::Layout.duration(&theme))
                     .with_easing(Motion::Layout.easing()),
-                move |el, d| el.max_h(px(BAR_H * d)).opacity(d),
+                move |el, d| el.max_h(px(full_h * d)).opacity(d),
             )
             .into_any_element()
         };

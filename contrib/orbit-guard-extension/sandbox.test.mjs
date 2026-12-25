@@ -67,7 +67,7 @@ test("the setting is off when missing and on when it cannot be read", () => {
 
 test("a folder that holds the home folder is never writable", () => {
   for (const cwd of [home, base, "/"]) {
-    assert.deepEqual(resolveScope(cwd, { home }), { root: null, gitDirs: [] }, cwd);
+    assert.deepEqual(resolveScope(cwd, { home }), { root: null, gitDirs: [], locked: [] }, cwd);
   }
   const project = folder("home", "project");
   assert.equal(resolveScope(project, { home }).root, project);
@@ -85,6 +85,13 @@ test("a subagent gets no folder its parent did not have", () => {
   assert.equal(resolveScope(beside, { home, parentRoot: parent }).root, null);
   assert.equal(resolveScope(inside, { home, parentRoot: "none" }).root, null);
   assert.equal(resolveScope(inside, { home, parentRoot: "" }).root, inside);
+});
+
+test("a parent's folder is compared as it was given, not where it leads now", () => {
+  const other = folder("home", "other", "deep");
+  const swapped = path.join(base, "swapped");
+  fs.symlinkSync(path.dirname(other), swapped);
+  assert.equal(resolveScope(other, { home, parentRoot: swapped }).root, null);
 });
 
 test("the session's own git data is found wherever git keeps it", () => {
@@ -135,6 +142,14 @@ test("edits are checked against what a command could write", () => {
   ]) {
     assert.equal(check(file), false, file);
   }
+  for (const file of ["s/.git/config", "s/.pi/x.js"]) {
+    assert.equal(check(path.join(tmp, file)), false, `temporary ${file}`);
+  }
+  // Someone swapped the temporary folder for a way out.
+  fs.rmSync(tmp, { recursive: true });
+  fs.symlinkSync(home, tmp);
+  assert.equal(check(path.join(tmp, ".zshrc")), false);
+  assert.equal(check(path.join(home, ".orbit-pi/sandbox.json")), false);
   assert.equal(canWrite({ root: null, gitDirs: [] }, path.join(project, "x"), { tmp, home }), false);
 });
 
@@ -147,9 +162,11 @@ const userTemp = process.platform === "darwin"
   ? fs.realpathSync.native(execFileSync("getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8" }).trim())
   : os.tmpdir();
 
+const runTmp = folder("run-tmp");
+
 /** Run `command` as the tool would for a session in `cwd`. */
 function sandboxed(cwd, command) {
-  const tmp = folder("run-tmp");
+  const tmp = runTmp;
   const profile = buildProfile(resolveScope(cwd, { home }), { tmp, userTemp, home });
   const run = spawnSync("/bin/bash", ["-c", wrapCommand(profile, command)], {
     cwd,
@@ -255,4 +272,78 @@ test("there is no network, not even to this machine", { skip }, async () => {
 test("a session with no folder of its own writes only to its temporary one", { skip }, () => {
   works(home, "echo x > \"$TMPDIR/x\"");
   refused(home, "echo x > x");
+});
+
+/** Every way found to carry a prepared folder past rules on its contents. */
+test("nothing that runs later can be moved into place", { skip }, async (t) => {
+  const lib = repository("lib");
+  const repo = repository("moves");
+  git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "sub");
+  git(repo, "commit", "-qm", "sub");
+  const linked = path.join(base, "moves-linked");
+  git(repo, "worktree", "add", "-q", linked);
+  const generated = path.join(userTemp, "tmp.orbitTEST1");
+  after(() => fs.rmSync(generated, { recursive: true, force: true }));
+  for (const [cwd, command] of [
+    [repo, "rm -rf \"$TMPDIR\" && ln -s /tmp \"$TMPDIR\""],
+    [repo, "mv \"$TMPDIR\" ./taken"],
+    [repo, `mv '${repo}' \"$TMPDIR/old\"`],
+    [repo, "mkdir -p \"$TMPDIR/s/.git\""],
+    [repo, "mkdir -p \"$TMPDIR/s/.pi/extensions\""],
+    [repo, `mkdir -p '${generated}/.git'`],
+    [repo, `mkdir -p '${generated}/.pi'`],
+    [repo, "mv .git/modules/sub old"],
+    [repo, "mv .git/modules old"],
+    [repo, "mkdir staged && mv staged .git/modules/new"],
+    [repo, "mv .git/worktrees/moves-linked old"],
+    [linked, `mv '${repo}/.git/worktrees/moves-linked' old`],
+    [repo, "ln -sf ../../out .git/logs/HEAD"],
+    [repo, "ln -s ../../out link && mv link .git/logs/new"],
+    [repo, "ln -s ../../out .git/refs/heads/new"],
+    [linked, `ln -sf ../out '${repo}/.git/worktrees/moves-linked/logs/HEAD'`],
+  ]) {
+    await t.test(command, () => refused(cwd, command));
+  }
+  assert.ok(fs.lstatSync(runTmp).isDirectory() && fs.existsSync(repo));
+  works(repo, "echo b > b && git add b && git commit -qm b && git stash list && rm \"$(mktemp)\"");
+  works(linked, "echo b > b && git add b && git commit -qm b");
+  works(repo, "cd sub && echo b > b && git add b && git commit -qm b");
+});
+
+test("hooks and config kept in the project stay as they are", { skip }, () => {
+  const repo = repository("hooked");
+  folder("hooked", "tools", ".husky", "_");
+  folder("hooked", "tools", "other");
+  fs.writeFileSync(path.join(repo, "tools/.husky/pre-commit"), "");
+  fs.writeFileSync(path.join(repo, "tools/shared.gitconfig"), "[a]\nb = c\n");
+  git(repo, "config", "core.hooksPath", "tools/.husky/_");
+  git(repo, "config", "include.path", "../tools/shared.gitconfig");
+  for (const file of ["tools/.husky/pre-commit", "tools/.husky/_/pre-commit", "tools/shared.gitconfig"]) {
+    refused(repo, `echo x > ${file}`);
+    assert.equal(canWrite(resolveScope(repo, { home }), path.join(repo, file), { tmp: runTmp, home }), false, file);
+  }
+  refused(repo, "mv tools old");
+  works(repo, "echo x > tools/other/file && git add tools && git commit -qm tools");
+  assert.deepEqual(resolveScope(folder("hooked", "tools", "other"), { home }).locked, [], "outside the folder already");
+});
+
+test("a terminal of its own, and nobody else's", { skip }, () => {
+  const repo = folder("terminal");
+  const script = path.join(repo, "terminal.py");
+  // The outer half opens a terminal and has the inner half write to it.
+  fs.writeFileSync(script, `import os,pty,sys
+pid,fd=pty.fork()
+if pid==0:
+    print("own"); sys.exit(0)
+print(os.read(fd,99).decode()); os.waitpid(pid,0)
+`);
+  assert.match(works(repo, "/usr/bin/python3 terminal.py"), /own/);
+  const holder = spawnSync("/usr/bin/python3", ["-c", `import os,pty,subprocess,sys
+master,slave=pty.openpty()
+r=subprocess.run(["/bin/bash","-c",sys.argv[1].replace("TTY",os.ttyname(slave))],capture_output=True,text=True)
+print(r.stdout,r.stderr)`,
+  wrapCommand(buildProfile(resolveScope(repo, { home }), { tmp: runTmp, userTemp, home }), "echo started; echo hi > TTY && echo reached")],
+  { encoding: "utf8", timeout: 20_000 });
+  assert.match(holder.stdout, /started/);
+  assert.doesNotMatch(holder.stdout, /^reached/m, holder.stdout);
 });
